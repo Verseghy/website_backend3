@@ -13,8 +13,9 @@
 //! - [`job_queue`]: Loco's job queue table, read for `/metrics`; a model
 //!   module without an entity.
 //! - [`labels`]: the post labels (parity LBL-01, LBL-02), with the live-row
-//!   finders every read of them goes through (ADR 0011 §3), and the create
-//!   and edit that write a label under the safety net (ADR 0011 §7).
+//!   finders every read of them goes through (ADR 0011 §3), the create and
+//!   edit that write a label under the safety net (ADR 0011 §7), and their
+//!   trash.
 //! - [`list_page`]: one page of an admin list and its total, read in one
 //!   snapshot (the shared admin list contract); a model module without an
 //!   entity.
@@ -36,6 +37,8 @@
 //!   an entity.
 //! - [`task_lock`]: the advisory lock every task runs under (ADR 0016 §4); a
 //!   model module without an entity.
+//! - [`trash`]: the delete, restore and purge that every entity with a trash
+//!   shares (ADR 0011 §6); a model module without an entity.
 //! - [`unique_index`]: which unique index refused a write, the conflict
 //!   that an admin write answers `409` (the write contract); a model module
 //!   without an entity.
@@ -71,6 +74,7 @@ pub mod revisions;
 pub mod roles;
 pub mod search;
 pub mod task_lock;
+pub mod trash;
 pub mod unique_index;
 pub mod user_permissions;
 pub mod user_roles;

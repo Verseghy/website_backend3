@@ -1,7 +1,9 @@
 //! The labels, „címkék”, of the admin API (parity LBL-01, LBL-02): the
 //! list, `GET /api/admin/labels`, one label, `GET /api/admin/labels/{id}`,
-//! and the two writes, `POST /api/admin/labels` (create) and
-//! `PUT /api/admin/labels/{id}` (edit).
+//! the two writes, `POST /api/admin/labels` (create) and
+//! `PUT /api/admin/labels/{id}` (edit), and the trash (parity NEW-05,
+//! SHR-12): `DELETE /api/admin/labels/{id}`, `POST .../{id}/restore` and
+//! `POST .../{id}/purge`.
 //!
 //! The list is the first admin list, and follows the shared admin list
 //! contract (recipe 11 of the project skill): the query is read and checked
@@ -37,13 +39,26 @@
 //! An edit reads its id before its body: an id that cannot name a label is
 //! `404` whatever the body.
 //!
+//! The trash is the first one, and follows the shared trash convention
+//! (recipe 13 of the project skill; `crate::models::trash`). None of its
+//! routes reads a body. Each acts on a label in one state, and answers
+//! `404 not_found` for a label in the other one, as for a missing label:
+//!
+//! - the delete moves a live label to the trash and answers `200` with it;
+//! - the restore brings a trashed label back and answers `200` with it, or
+//!   `409 label.restore_name_taken`, which names the live label that has
+//!   taken the name;
+//! - the purge, „Végleges törlés”, deletes a trashed label and its revisions
+//!   and answers `204`: there is no label left to send.
+//!
 //! Who may call them: the reads ([`READ`]) an account with `edit labels`, or
 //! with `edit posts`, whose post form picks labels from this list (ADR 0007
-//! §4); the writes ([`WRITE`]) `edit labels` only. The admin route table
+//! §4); the writes, the delete and the restore ([`WRITE`]) `edit labels`
+//! only; the purge ([`PURGE`]) the `admin` role only. The admin route table
 //! checks that before any handler runs, so a refused account's body is
-//! never read. The access map offers every label action to `edit labels`
-//! alone (`crate::domain::authz::RESOURCE_ACCESS`): `edit posts` reads labels
-//! only through the picker.
+//! never read. The access map offers every other label action to `edit
+//! labels` alone (`crate::domain::authz::RESOURCE_ACCESS`): `edit posts`
+//! reads labels only through the picker.
 //!
 //! The record routes read their id as text and answer `404 not_found` for
 //! one that cannot name a label (not ASCII digits, 0, or above 2^53 − 1, the
@@ -70,7 +85,7 @@ use crate::{
     },
     dtos::admin::{
         error::ErrorCode,
-        labels::{LabelRequest, LabelResponse, name_taken_envelope},
+        labels::{LabelRequest, LabelResponse, name_taken_envelope, restore_name_taken_envelope},
         list::{ListResponse, list_query_error_envelope},
         write::field_error_envelope,
     },
@@ -85,6 +100,10 @@ pub const READ: Requirement =
 /// What the label writes ask of the account: `edit labels` (ADR 0007 §4,
 /// "create, update, delete, restore").
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditLabels);
+
+/// What the permanent delete of a label asks of the account: the `admin`
+/// role, which no permission stands in for (ADR 0007 §2, ADR 0011 §6).
+pub const PURGE: Requirement = Requirement::AdminRole;
 
 /// The wire form of a label: the allow-listed columns only (ADR 0005).
 ///
@@ -303,6 +322,179 @@ pub async fn update(
             // The index's refusal aborted `txn`; nothing was written.
             txn.rollback().await?;
             Ok(envelope_response(name_taken_envelope(input.name())))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `DELETE /api/admin/labels/{id}`: moves a live label to the trash, with a
+/// `delete` entry and no revision, and answers `200` with the label.
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   label's `deleted_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no live label, or that cannot name one, answers
+/// `404 not_found`.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the delete back.
+#[debug_handler]
+pub async fn delete(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<Response> {
+    let Some(id) = label_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    let txn = ctx.db.begin().await?;
+    let deleted = match labels::Model::find_live_by_id(&txn, id).await {
+        Ok(label) => {
+            label
+                .into_active_model()
+                .move_to_trash(&txn, actor, request_id_of(request_id))
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match deleted {
+        Ok(label) => {
+            txn.commit().await?;
+            format::json(label_response(label))
+        }
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            Ok(error_response(ErrorCode::NotFound))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `POST /api/admin/labels/{id}/restore`: brings a label back from the
+/// trash, with a `restore` entry and no revision, and answers `200` with the
+/// label.
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   label's `updated_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no label in the trash,
+/// or that cannot name one, and `409 label.restore_name_taken` while a live
+/// label has the name, whatever its case. A refused restore writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the restore back.
+#[debug_handler]
+pub async fn restore(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<Response> {
+    let Some(id) = label_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    let txn = ctx.db.begin().await?;
+    let trashed = match labels::Model::find_trashed_by_id(&txn, id).await {
+        Ok(label) => label,
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            return Ok(error_response(ErrorCode::NotFound));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let name = trashed.name.clone();
+    match trashed
+        .into_active_model()
+        .restore(&txn, actor, request_id_of(request_id))
+        .await
+    {
+        Ok(label) => {
+            txn.commit().await?;
+            format::json(label_response(label))
+        }
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            Ok(error_response(ErrorCode::NotFound))
+        }
+        Err(ModelError::EntityAlreadyExists) => {
+            // The index's refusal aborted `txn`, so the live label is read
+            // after the rollback. It may have been renamed or deleted since;
+            // the trashed label's own name then stands for it, the same but
+            // for case.
+            txn.rollback().await?;
+            let holder = labels::Model::find_live_by_name(&ctx.db, &name).await?;
+            let live_name = holder.map_or(name, |label| label.name);
+            Ok(envelope_response(restore_name_taken_envelope(&live_name)))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `POST /api/admin/labels/{id}/purge`, „Végleges törlés”: deletes a label
+/// in the trash for good, with its revisions, writes a `purge` entry that
+/// keeps its name, and answers `204 No Content` (ADR 0011 §6).
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session, of an account with the `admin`
+///   role ([`PURGE`]); its account is the actor.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no label in the trash, a live label's included, or that
+/// cannot name one, answers `404 not_found`: a label is always moved to the
+/// trash first.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the purge back.
+#[debug_handler]
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<Response> {
+    let Some(id) = label_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    // The purge marks this transaction as a permanent delete, so it is the
+    // outermost one (`activity_log::with_permanent_delete_flag`).
+    let txn = ctx.db.begin().await?;
+    let purged = match labels::Model::find_trashed_by_id(&txn, id).await {
+        Ok(label) => {
+            label
+                .into_active_model()
+                .purge(&txn, actor, request_id_of(request_id))
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match purged {
+        Ok(_) => {
+            txn.commit().await?;
+            format::render().status(StatusCode::NO_CONTENT).empty()
+        }
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            Ok(error_response(ErrorCode::NotFound))
         }
         Err(error) => Err(error.into()),
     }

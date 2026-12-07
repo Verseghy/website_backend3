@@ -48,6 +48,11 @@
 //! writes add the first resource rule, `label.name_taken`, the `409` of a
 //! name that a live label already has (ADR 0021 §4's 409 row).
 //!
+//! The trash (the first one, the labels') adds `label.restore_name_taken`,
+//! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
+//! It is a code of its own, because its message names the live label and
+//! cannot ask for another name at a field, as `label.name_taken` does.
+//!
 //! The upload model adds the image refusals of ADR 0015 §6 and §7 and the
 //! four CPU limits of ADR 0033 §4 (`image_*`), and the free-space refusal
 //! (`insufficient_storage`, 507 Insufficient Storage: the maintainer's
@@ -203,6 +208,11 @@ pub enum ErrorCode {
     /// `params`: `name`, the name as sent, trimmed.
     #[serde(rename = "label.name_taken")]
     LabelNameTaken,
+    /// `409`: a label cannot be restored from the trash, because a live
+    /// label has its name, compared without regard to case. `params`:
+    /// `name`, the live label's name.
+    #[serde(rename = "label.restore_name_taken")]
+    LabelRestoreNameTaken,
 }
 
 impl ErrorCode {
@@ -264,7 +274,7 @@ impl ErrorCode {
             | Self::FieldInvalidColor => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
             // labels decide, not the submitted value alone.
-            Self::LabelNameTaken => 409,
+            Self::LabelNameTaken | Self::LabelRestoreNameTaken => 409,
             // ADR 0021 §4 has no row for it, and ADR 0015 §6 asks only for
             // a clear message. 507 Insufficient Storage (RFC 4918 §11.5):
             // the server cannot store what the request needs, and nothing
@@ -336,6 +346,9 @@ impl ErrorCode {
             Self::LabelNameTaken => {
                 "A label that is not in the trash already has this name, compared without regard \
                  to case"
+            }
+            Self::LabelRestoreNameTaken => {
+                "The label cannot be restored: a live label has its name (compared without case)"
             }
         }
     }
@@ -469,6 +482,11 @@ mod tests {
             ),
             (ErrorCode::FieldInvalidColor, 422, "field_invalid_color"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
+            (
+                ErrorCode::LabelRestoreNameTaken,
+                409,
+                "label.restore_name_taken",
+            ),
         ] {
             assert_eq!(code.status(), status, "{code:?}");
             assert_eq!(serde_json::to_value(code).expect("serializes"), json!(wire));
@@ -528,7 +546,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken" | "label.restore_name_taken";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

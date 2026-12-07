@@ -54,11 +54,12 @@ const UPLOAD_REFUSAL_PARAMS = {
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 /**
- * The `params` of each refusal of a create or an update (the write
- * contract), as src/dtos/admin/error.rs documents them and
- * src/dtos/admin/write.rs and src/dtos/admin/labels.rs send them; the Rust
- * tests of those modules and tests/requests/admin_labels_write.rs pin the
- * same names.
+ * The `params` of each refusal of a create, an update or a restore (the
+ * write contract and the trash convention), as src/dtos/admin/error.rs
+ * documents them and src/dtos/admin/write.rs and src/dtos/admin/labels.rs
+ * send them; the Rust tests of those modules,
+ * tests/requests/admin_labels_write.rs and
+ * tests/requests/admin_labels_trash.rs pin the same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
@@ -66,6 +67,7 @@ const WRITE_REFUSAL_PARAMS = {
   field_invalid_character: [],
   field_invalid_color: [],
   "label.name_taken": ["name"],
+  "label.restore_name_taken": ["name"],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {

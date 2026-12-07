@@ -710,9 +710,10 @@ pub struct ResourceAccess {
 ///   form's label picker (ADR 0007 §4), which is no screen of the resource,
 ///   so `edit posts` alone is not offered them, as the maintainer answered
 ///   (research: DECISIONS R35 (D153); [`ActionRule`] says why).
-///   `create` and `edit`, the label writes, ask for `edit labels` as their
-///   routes do. The trash and the history add their actions with their
-///   routes.
+///   `create` and `edit`, the label writes, and `delete` and `restore`, the
+///   way into the trash and back, ask for `edit labels` as their routes do;
+///   `purge`, the permanent delete, asks for the `admin` role (ADR 0007 §2).
+///   The history adds its action with its route.
 /// - `roles` and `permissions`: `list` only, for `edit users`. Both lists are
 ///   read-only, because roles and permissions are defined in this module
 ///   (ADR 0007 §3), and neither has a record page.
@@ -754,6 +755,15 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::EditLabels)],
             ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
         ],
     },
     ResourceAccess {
@@ -1169,8 +1179,10 @@ mod tests {
     }
 
     #[test]
-    fn the_labels_row_offers_the_screens_and_the_writes_to_edit_labels_only() {
-        // ADR 0007 §4: `edit labels` lists, shows, creates and edits labels.
+    fn the_labels_row_offers_purge_to_the_admin_role_and_the_rest_to_edit_labels_only() {
+        // ADR 0007 §4: `edit labels` lists, shows, creates, edits, deletes
+        // and restores labels; only the admin role deletes one for good, so
+        // no set of grants does.
         // `edit posts` reads them for the post form's picker, which is no
         // screen, so the access map offers it none of the labels' actions
         // (the read routes still let it in, the write routes do not).
@@ -1180,16 +1192,18 @@ mod tests {
                 .map(|actions| actions.iter().map(|action| action.name()).collect())
                 .unwrap_or_default()
         };
-        for role in [Role::Writer, Role::Supervisor, Role::Admin] {
-            assert_eq!(
-                labels(&account(&[role], &[])),
-                ["list", "show", "create", "edit"],
-                "{role}"
-            );
+        let editor = ["list", "show", "create", "edit", "delete", "restore"];
+        for grants in [
+            account(&[Role::Writer], &[]),
+            account(&[Role::Supervisor], &[]),
+            account(&[], &[Permission::EditLabels]),
+            account(&[], &Permission::ALL),
+        ] {
+            assert_eq!(labels(&grants), editor, "{grants:?}");
         }
         assert_eq!(
-            labels(&account(&[], &[Permission::EditLabels])),
-            ["list", "show", "create", "edit"]
+            labels(&account(&[Role::Admin], &[])),
+            [&editor[..], &["purge"]].concat()
         );
         for grants in [
             account(&[], &[Permission::EditPosts]),

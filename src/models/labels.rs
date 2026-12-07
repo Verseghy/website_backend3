@@ -1,7 +1,8 @@
 //! Labels, „címkék” (parity LBL-01, LBL-02), on top of the generated
 //! `labels` entity: the live-row finders that every read of labels goes
-//! through (ADR 0011 §3), and the create and the edit, which write a label
-//! under the safety net (ADR 0011 §7).
+//! through (ADR 0011 §3), the create and the edit, which write a label under
+//! the safety net (ADR 0011 §7), and the three steps of the trash (ADR 0011
+//! §6).
 //!
 //! A label in the trash has `deleted_at` set. [`Model::find_live`] is the one
 //! place that leaves such rows out, and every other finder here starts from
@@ -9,8 +10,10 @@
 //! finder built on it, has the word `live`: the architecture test lets the
 //! public API call only such finders, and fails on a finder of that name
 //! that does not filter the trash (`tests/architecture.rs`; recipe 2 step 4
-//! of the project skill). The admin list reads live rows too; the trash
-//! filter comes with the trash (ADR 0011 §8).
+//! of the project skill). The admin list reads live rows too; its trash
+//! filter comes with the trash screens (ADR 0011 §8).
+//! [`Model::find_trashed`] is the opposite select, for the restore and the
+//! purge.
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked
@@ -21,8 +24,14 @@
 //! `update` entry that names it and, for an update, its changed fields,
 //! through `revisions::record_save`, in the caller's transaction (ADR 0011
 //! §4, §5, §7): a failure of any part fails the save, and the caller's
-//! rollback leaves nothing behind. Delete, restore and purge come with the
-//! trash.
+//! rollback leaves nothing behind.
+//!
+//! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+//! [`ActiveModel::purge`]) is the shared convention of `super::trash`: a
+//! label is content, so its `delete`, `restore` and `purge` entries carry
+//! its name. Labels are tags, so nothing refuses a label's delete (ADR 0011
+//! §3), and a label owns no file. A restore takes the name back, so the
+//! live-name index below may refuse it like a save.
 //!
 //! **The audit columns** (ADR 0011 §2): `created_by` and `updated_by` are
 //! the actor's user id, NULL for the system; the instants are PostgreSQL's
@@ -59,6 +68,7 @@ pub use super::_entities::labels::{ActiveModel, Column, Entity, Model};
 use super::{
     list_page::{self, Page},
     revisions::{self, Save},
+    trash::{self, Trashable},
     unique_index,
 };
 use crate::domain::{
@@ -75,7 +85,7 @@ pub type Labels = Entity;
 /// The partial unique index that keeps the names of live labels apart,
 /// compared without regard to case: `lower(name)` among the rows with
 /// `deleted_at IS NULL` (the migration `m20261115_090000_labels`). Its
-/// refusal of a write is the `409` of a label save.
+/// refusal of a write is the `409` of a label save or restore.
 pub const LIVE_NAME_INDEX: &str = "labels_live_lower_name_key";
 
 /// `lower(name) = lower($1)`: whether a label's name equals `name` but for
@@ -90,6 +100,17 @@ pub const LIVE_NAME_INDEX: &str = "labels_live_lower_name_key";
 fn lower_name_equals(name: &str) -> Expr {
     use sea_orm::sea_query::ExprTrait as _;
     Func::lower(Expr::col(Column::Name)).eq(Func::lower(name))
+}
+
+impl Trashable for Entity {
+    type Snapshot = LabelRevision;
+
+    /// The label's name: a label is content, not a person (ADR 0011 §5).
+    ///
+    /// - `record`: the stored label.
+    fn entry_label(record: &Model) -> Option<String> {
+        Some(record.name.clone())
+    }
 }
 
 /// Why [`ActiveModel::edit`] refused a label before it wrote anything. A
@@ -148,6 +169,55 @@ impl Model {
         C: ConnectionTrait,
     {
         Self::find_live()
+            .filter(Column::Id.eq(id))
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The live label whose name equals `name` but for case, if there is
+    /// one: the label that keeps a trashed namesake from being restored
+    /// ([`LIVE_NAME_INDEX`] lets at most one exist).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `name`: the name to look for, as stored.
+    ///
+    /// It names the holder for the refusal's message. Whether a name is free
+    /// is the index's decision, never this lookup's.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn find_live_by_name<C>(db: &C, name: &str) -> ModelResult<Option<Self>>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(Self::find_live()
+            .filter(lower_name_equals(name))
+            .one(db)
+            .await?)
+    }
+
+    /// The select of every label in the trash.
+    #[must_use]
+    pub fn find_trashed() -> Select<Entity> {
+        Entity::find().filter(Column::DeletedAt.is_not_null())
+    }
+
+    /// The label with `id` in the trash.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the label's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no label has the id or it is
+    /// live; a database error otherwise.
+    pub async fn find_trashed_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_trashed()
             .filter(Column::Id.eq(id))
             .one(db)
             .await?
@@ -356,6 +426,87 @@ impl ActiveModel {
             .ok_or(ModelError::EntityNotFound)?;
         record_save(txn, actor, &label, Reason::Update, request_id).await?;
         Ok(label)
+    }
+
+    /// Moves this live label to the trash as `actor`, with a `delete` entry
+    /// ([`trash::move_to_trash`]), and returns the stored row. The name is
+    /// free for another label from then on.
+    ///
+    /// - `self`: the label, from a stored row; only its `id` is read.
+    /// - `txn`: the delete's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no live label has the id, and
+    /// every other error of [`trash::move_to_trash`].
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::move_to_trash::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Brings this trashed label back as `actor`, with a `restore` entry
+    /// ([`trash::restore`]), and returns the stored row.
+    ///
+    /// - `self`: the label, from a stored row; only its `id` is read.
+    /// - `txn`: the restore's transaction; the caller commits it, or rolls
+    ///   it back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::EntityNotFound`] when no trashed label has the id;
+    /// - [`ModelError::EntityAlreadyExists`] when a live label has taken the
+    ///   name, compared without regard to case ([`LIVE_NAME_INDEX`]); `txn`
+    ///   is aborted then, and only a rollback is left to do
+    ///   ([`Model::find_live_by_name`] then names that label);
+    /// - every other error of [`trash::restore`].
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::restore::<Entity>(txn, actor, self, request_id)
+            .await
+            .map_err(|error| match error {
+                ModelError::DbErr(error) => unique_index::conflict_or_error(error, LIVE_NAME_INDEX),
+                error => error,
+            })
+    }
+
+    /// Deletes this trashed label for good as `actor`, with its revisions
+    /// and a `purge` entry that keeps its name ([`trash::purge`]), and
+    /// returns the row as it was.
+    ///
+    /// - `self`: the label, from a stored row; only its `id` is read.
+    /// - `txn`: the **outermost** transaction of the purge, which becomes a
+    ///   permanent-delete transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who purges it.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no trashed label has the id, and
+    /// every other error of [`trash::purge`].
+    pub async fn purge(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::purge::<Entity>(txn, actor, self, request_id).await
     }
 }
 

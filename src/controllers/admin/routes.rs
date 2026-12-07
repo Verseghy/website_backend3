@@ -175,6 +175,15 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("labels", &[AccessAction::Create]),
         AdminRoute::put("/labels/{id}", labels::WRITE, labels::update)
             .serving("labels", &[AccessAction::Edit]),
+        // The label trash (NEW-05, SHR-12; recipe 13 of the project skill):
+        // into the trash and back with `edit labels`, and the permanent
+        // delete with the `admin` role only (ADR 0007 §2, §4).
+        AdminRoute::delete("/labels/{id}", labels::WRITE, labels::delete)
+            .serving("labels", &[AccessAction::Delete]),
+        AdminRoute::post("/labels/{id}/restore", labels::WRITE, labels::restore)
+            .serving("labels", &[AccessAction::Restore]),
+        AdminRoute::post("/labels/{id}/purge", labels::PURGE, labels::purge)
+            .serving("labels", &[AccessAction::Purge]),
         // Authors (AUT-01): the list and the record, which `edit authors`
         // reads and `edit posts` reads for the post form's author picker
         // (ADR 0007 §4), with an access row for `edit authors` only, as for
@@ -728,6 +737,38 @@ mod tests {
                 !path.ends_with('/') && !path.contains("//"),
                 "{method} {path}"
             );
+        }
+    }
+
+    #[test]
+    fn the_table_declares_the_label_trash_with_its_requirements() {
+        use crate::domain::authz::Permission::EditLabels;
+        // ADR 0007 §4: delete and restore need the resource's permission,
+        // the permanent delete the `admin` role.
+        for (method, path, requirement) in [
+            (
+                Method::DELETE,
+                "/api/admin/labels/{id}",
+                Requirement::Permission(EditLabels),
+            ),
+            (
+                Method::POST,
+                "/api/admin/labels/{id}/restore",
+                Requirement::Permission(EditLabels),
+            ),
+            (
+                Method::POST,
+                "/api/admin/labels/{id}/purge",
+                Requirement::AdminRole,
+            ),
+        ] {
+            let declared: Vec<_> = table()
+                .iter()
+                .filter(|route| *route.method() == method && route.path() == path)
+                .map(|route| (route.requirement(), route.scopes()))
+                .collect();
+            let expected = (requirement, &[SessionScope::Admin][..]);
+            assert_eq!(declared, [expected], "{method} {path}");
         }
     }
 

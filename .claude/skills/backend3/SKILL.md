@@ -1,11 +1,11 @@
 ---
 name: backend3
-description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering, searching), or an admin create or update (the write contract: request DTOs, field errors, conflicts). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
+description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering, searching), an admin create or update (the write contract: request DTOs, field errors, conflicts), or an entity's trash (delete, restore and permanent delete, the purge). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
 ---
 
 # backend3 recipes
 
-These recipes are backend3's way of doing its twelve repeated tasks. They sit on
+These recipes are backend3's way of doing its thirteen repeated tasks. They sit on
 top of the vendored Loco skill (`.claude/skills/loco/`, which says how Loco
 works) and under the project rules in `CLAUDE.md` (which win where the two
 disagree). The ADRs in `docs/design/adr/` are the source of truth: each step
@@ -329,7 +329,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    revision and the `create`, `update` or `revert` entry (recipe 8) that
    names it, with the changed field names of an update computed against the
    latest revision; set the entry's `label` for a content record only.
-   Delete and restore write only the activity entry. An update or restore
+   Delete, restore and purge are the shared ones of `models::trash` (recipe
+   13); delete and restore write only the activity entry. An update or restore
    sets `updated_at` (and delete `deleted_at`) to
    `Expr::current_timestamp()`, never to an app-clock instant (recipe 7
    step 6). A relation change (labels on a post)
@@ -359,7 +360,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
 5. **Dependencies**: refuse a delete while live rows depend on the target, and
    a restore while a row it depends on is trashed or a live row holds its
    unique value (409). The refusal names the blocking rows in a Hungarian
-   message through an `ErrorCode` (ADR 0011 section 3, ADR 0021 section 4).
+   message through an `ErrorCode` (ADR 0011 section 3, ADR 0021 section 4);
+   recipe 13 steps 2 and 3 show both.
 6. **Revision snapshot**: a plain struct in the entity's domain module that
    implements `domain::revision::RevisionSnapshot`: `ENTITY_TYPE` is the
    table name, `FIELDS` the explicit allow-list of the editable fields plus
@@ -373,7 +375,9 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    a gap in the registry. The importer's `import` revisions use the same
    type, so it exists before the entity's importer step.
 7. **Permanent delete** (`admin` role only) follows the entity's row of the
-   ADR 0011 section 6 table, in a transaction that called
+   ADR 0011 section 6 table. `models::trash::purge` (recipe 13) does it in
+   this order for an entity that is purged; an anonymisation writes its own.
+   It runs in a transaction that called
    `activity_log::with_permanent_delete_flag` first: the `revisions`
    trigger lets a `DELETE` of the record's revisions through only then.
    Write the record first (the purge deletes the row on the condition that
@@ -402,7 +406,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    never fails; `AfterCommit::NotEnqueued` means the files stay as harmless
    orphans, which the log names.
 8. **Admin API and UI**: the restore, purge and revisions routes of ADR 0011
-   section 8 behind the resource's permission (ADR 0007 section 4), the
+   section 8 (recipe 13 for the first two, with the delete) behind the
+   resource's permission (ADR 0007 section 4), the
    trash filter on the list, and the „Előzmények” panel on the edit page.
 9. **Tests**: in the entity's model tests, implement
    `tests/support::safety_net::SafetyNetEntity` for the entity's own create
@@ -412,8 +417,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    both, and that a refused activity entry rolls the save back
    (`tests/models/safety_net.rs` proves it on the test-only `probe_notes`
    entity of `tests/support/probe_notes.rs`, which is also a complete
-   example). Add model tests for delete, restore, each refusal and the
-   entries they write, and a request test that every public read path
+   example). For delete, restore and purge, run the trash helper and test
+   each refusal (recipe 13 step 5). Add a request test that every public read path
    ignores trashed rows, through the soft-deleted twins of the public
    fixtures (recipe 3 step 6).
 
@@ -1579,3 +1584,76 @@ updates, and both answer the saved record as the record route sends it.
    update's `404`s; and that every refusal writes nothing. The end-to-end
    NULL of an empty optional text is pinned by the first resource that has
    one (the authors' description).
+
+---
+
+## 13. Add an entity's trash (the trash convention)
+
+Every entity with a trash is deleted, restored and purged the same way, which
+the labels settled first (parity NEW-05, SHR-12; ADR 0007 §4, ADR 0011 §2 to
+§6): `DELETE /api/admin/<resource>/{id}` moves a live record to the trash,
+`POST .../{id}/restore` brings it back, and `POST .../{id}/purge`, „Végleges
+törlés”, deletes a trashed record for good. The ADR 0011 §6 table says what
+each entity's purge removes besides the row and its revisions: a post's, for
+example, its `post_labels` rows and then its owned files. Only accounts are
+anonymised instead of purged.
+
+1. **Join the convention**: `impl Trashable for Entity` in
+   `src/models/<name>.rs`, with the entity's revision snapshot type (recipe 2
+   step 6) and `entry_label`, the label of its entries: a content record's
+   title or name, `None` for people (ADR 0011 §5).
+2. **The model methods** on `impl ActiveModel`: `move_to_trash`, `restore`
+   and `purge`, each `(self, txn, actor, request_id)`, reading only the
+   record's `id` and calling the function of the same name in
+   `models::trash`. That function changes the row in one statement, on the
+   condition that it is live (delete) or in the trash (restore, purge), and a
+   row that does not match is `ModelError::EntityNotFound`; then it writes
+   the one activity entry. Delete sets `deleted_at` and `deleted_by` and
+   leaves `updated_*` alone; restore clears them and sets `updated_at` and
+   `updated_by`; neither writes a revision. Every instant is
+   `Expr::current_timestamp()` (recipe 7 step 6). The entity's method adds
+   only its own rules, in the same transaction: `restore` maps the refusal
+   of a live-row unique index with `models::unique_index::conflict_or_error`
+   (recipe 12 step 3); a delete refused while live rows depend on the record
+   and a restore refused while a row it depends on is in the trash lock
+   those rows first. Add `find_trashed_by_id` beside `find_live_by_id`.
+   `purge` sets the permanent-delete flag, so its transaction is the
+   outermost one, never a savepoint. An entity with files collects them
+   before the purge and ends with `commit_then_enqueue` instead of
+   `commit` (recipe 2 step 7).
+3. **The handlers** read no body: the id as in recipe 12 step 4, one
+   transaction, `find_live_by_id(&txn, id)` for the delete or
+   `find_trashed_by_id(&txn, id)` for the other two, then the step. Delete
+   and restore answer `200` with the record's DTO, and purge `204 No
+   Content`. A missing record, and one in the other state, is `404
+   not_found`. A restore whose unique value a live row has taken is a `409`
+   with a code of its own, `<resource>.restore_<value>_taken`, whose
+   `params` name the live row (`dtos::admin::labels::restore_name_taken_envelope`)
+   and whose `field` is `null`: the create's `409` asks for another value at
+   a field, and a restore has no field. The index's refusal aborts the
+   transaction, so roll it back first and look the live row up on the pool.
+4. **The routes** (recipe 10): delete and restore with the resource's write
+   permission, purge with `Requirement::AdminRole`, marked
+   `.serving("<resource>", &[AccessAction::Delete])`, `Restore` and `Purge`.
+   Add the three rules to the resource's access row, update the `access` of
+   its cases in `tests/fixtures/authz_cases.json`, and add a case that
+   allows and one that refuses each action, with every permission but no
+   `admin` role refused the purge. Every new `ErrorCode` gets its Hungarian
+   message (recipe 12 step 6).
+5. **Tests**: implement `TrashEntity` and `PurgeEntity` of
+   `tests/support/trash.rs` beside the entity's `SafetyNetEntity`,
+   addressing the record by its id alone, and call `assert_trash` for a user
+   and for the system
+   (`tests/models/labels_trash.rs`). It checks the columns each step changes
+   and no other, the one entry, that delete and restore write no revision,
+   the revisions gone after the purge, each step in the wrong state, and the
+   rollback when the entry is refused; `tests/models/trash.rs` proves it on
+   `probe_notes`. Add the entity's own refusals, and a restore that meets
+   the value in an uncommitted row. In the request tests
+   (`tests/requests/admin_labels_trash.rs`) call `assert_trash_routes`,
+   which checks who may call the three routes, their `404`s and answers, the
+   list and the record route without the trashed record, and the entries'
+   request id; then test each `409` and that it writes nothing. Users, who
+   have no purge, implement only `TrashEntity` and call
+   `assert_delete_and_restore` and `assert_delete_and_restore_routes`, the
+   first part of each helper.
