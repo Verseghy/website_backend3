@@ -91,9 +91,10 @@ ADR 0005 (bindings) before changing anything here.
     ra-core report;
   - decode-uri-component 0.4 and later, which are ESM-only: the `require()`
     gets a namespace object and every non-empty query throws.
-    `npm run build`, the other unit tests and the E2E suite stay green (no
-    screen reads a query yet); only that test fails, in Node and in a
-    production bundle.
+    `npm run build` stays green. That test fails, in Node and in a
+    production bundle, and so do the tests that sort, page, search or open a
+    list by its URL, such as `LabelList.test.tsx`. The unit tests of the
+    screens do not see a Vite alias; that test's bundle does.
 
   The app's own query-string (10, for the kit's `filter-form.tsx`) is a
   separate package. Drop this note, and that test's override reasoning, when

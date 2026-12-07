@@ -438,7 +438,9 @@ mod tests {
 
     use super::*;
 
-    /// The deployed configuration, byte for byte.
+    /// `deploy/media/nginx.conf`, byte for byte. The media server runs a copy
+    /// of it without the comment lines, so with the same directives
+    /// (`deploy/media/README.md`).
     const CONFIG: &str = include_str!("../../../deploy/media/nginx.conf");
 
     /// `directives` with every line number set to 0, to compare shapes.
@@ -471,8 +473,8 @@ mod tests {
         }
     }
 
-    /// The problems of the deployed configuration with `from` replaced by
-    /// `to` once; `from` must occur in it.
+    /// The problems of [`CONFIG`] with `from` replaced by `to` once; `from`
+    /// must occur in it.
     fn problems_with(from: &str, to: &str) -> Vec<String> {
         assert!(CONFIG.contains(from), "{from:?} is not in nginx.conf");
         let changed = CONFIG.replacen(from, to, 1);

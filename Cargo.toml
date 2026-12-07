@@ -563,9 +563,10 @@ loco-rs = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["net", "sync", "io-util", "time"] }
 # `process` for `umask`: the upload model test that the stored file and the
 # new folders keep their modes in a process started with a strict umask
-# (tests/models/media.rs). A feature of the crate the application already
-# links, so it adds no crate.
-rustix = { workspace = true, features = ["process"] }
+# (tests/models/media.rs). `time` for the process's CPU clock, in which the
+# cost of a failed sign-in is measured (tests/models/users.rs). Features of the
+# crate the application already links, so they add no crate.
+rustix = { workspace = true, features = ["process", "time"] }
 proptest = { workspace = true }
 axum-test = { workspace = true }
 insta = { workspace = true }
