@@ -323,6 +323,9 @@ pub struct TableReport {
     pub rows: usize,
     /// The ids of the legacy rows that a resolution drops (D6, D8).
     pub dropped: BTreeSet<i64>,
+    /// The dropped rows that a resolution merges into another row (D8), each
+    /// with the id of the row that is kept instead.
+    pub merged: BTreeMap<i64, i64>,
     /// The rows that a rule of the target refuses: every one in a dry run,
     /// the first in `apply`, which stops there.
     pub refused: Vec<RowRefusal>,
@@ -350,6 +353,7 @@ impl TableReport {
             source_rows,
             rows: 0,
             dropped: BTreeSet::new(),
+            merged: BTreeMap::new(),
             refused: Vec::new(),
             exempted: Vec::new(),
             next_id: None,

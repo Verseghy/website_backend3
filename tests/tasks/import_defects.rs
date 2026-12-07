@@ -4,17 +4,17 @@
 //! over synthetic legacy rows, and the report and sign-off sheet that the
 //! task writes from what the detector recorded.
 //!
-//! The table steps that bring the real rules come with their own slices;
-//! these tests pin what every one of them inherits: `apply` stops at the
-//! first problem, a dry run lists every problem and fails at its end, and
-//! the sign-off sheet holds ids, public paths and proposed resolutions,
-//! never a row's content. Most of them need no database: they end the run
-//! with the same `DefectsPart::conclude` as the task's `run`, and write the
-//! report with the task's own writer. The last two go through the task's
-//! own `run` (`tasks::import_mysql::run`), against the MySQL source of
-//! compose.yaml and the test's own database, so that `run` itself is seen
-//! to fail a dry run that collected a problem, after every step, and to
-//! pass a run whose defect check holds.
+//! The table steps bring the real rules with their own slices, D8 the first
+//! (`import_labels.rs`); these tests pin what every one of them inherits:
+//! `apply` stops at the first problem, a dry run lists every problem and
+//! fails at its end, and the sign-off sheet holds ids, public paths and
+//! proposed resolutions, never a row's content. Most of them need no
+//! database: they end the run with the same `DefectsPart::conclude` as the
+//! task's `run`, and write the report with the task's own writer. The last
+//! two go through the task's own `run` (`tasks::import_mysql::run`), against
+//! the MySQL source of compose.yaml and the test's own database, so that
+//! `run` itself is seen to fail a dry run that collected a problem, after
+//! every step, and to pass a run whose defect check holds.
 
 use std::{fs, num::NonZeroU32, os::unix::fs::PermissionsExt, path::PathBuf};
 

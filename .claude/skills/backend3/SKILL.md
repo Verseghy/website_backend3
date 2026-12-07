@@ -560,9 +560,10 @@ is its specification; each slice adds the step for its own tables.
    adds it there, to `Section::fields` and to the schema table of section
    8.2 (`tests/image_data/` compares the two), with a test of every new
    message. Each defect of the table is a `DefectRule`
-   (`src/domain/import_mysql/defects.rs`, ADR 0017 §3, ADR 0047): `detect`
-   finds every instance in the source rows on every run, never from the
-   file, each with its row ids, its public paths (`/posts/<id>`,
+   (`src/domain/import_mysql/defects.rs`, ADR 0017 §3, ADR 0047; D8's
+   `DuplicateNames` in `src/domain/import_mysql/labels.rs` is the model):
+   `detect` finds every instance in the source rows on every run, never from
+   the file, each with its row ids, its public paths (`/posts/<id>`,
    `/information/<slug>`) and the defect's proposed default of section 8.1
    where the rule can compute one; `found` reads the precondition of an
    entry whose row the rule no longer finds (for D3 it decides whether the
@@ -655,10 +656,11 @@ is its specification; each slice adds the step for its own tables.
    accounted for: `add` (the active model with every column set, `None`
    included, and the entity's revision snapshot, recipe 2 step 6), `refuse`
    (a field rule of `src/domain/` that the import keeps, or a NULL for a
-   `NOT NULL` target column, `TargetRule::not_null`) or `drop_row` (a
-   resolution drops it). A save-time rule that section 4.3 exempts is a
-   variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and each
-   row it applies to goes into `exempted`; the ids that each resolution
+   `NOT NULL` target column, `TargetRule::not_null`), `drop_row` (a
+   resolution drops it) or `merge_row` (a resolution merges it into another
+   row, which the report names). A save-time rule that section 4.3 exempts
+   is a variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and
+   each row it applies to goes into `exempted`; the ids that each resolution
    changed go into `resolved`. `TableWriter::write` does the rest, so no
    step repeats it: the bulk inserts without save hooks, the `import`
    revisions, the one `import` activity entry with the resolution file's
