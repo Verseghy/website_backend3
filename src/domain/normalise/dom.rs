@@ -16,8 +16,9 @@
 //! N7 sees, including the one tree-dependent question of the parser, an
 //! `annotation-xml` integration point.
 //!
-//! **N8.** The tree is written with html5ever's serializer and its default
-//! options, as the sanitiser's structural pass writes it: in text only `&`,
+//! **N8.** The tree is written with the sanitiser's serializer
+//! (`domain::rich_text`'s `serialize.rs`), which writes what html5ever's
+//! serializer writes with its default options: in text only `&`,
 //! `<`, `>` and U+00A0 are escaped, in attributes also `"`, so no other
 //! character reference is left (editor.md §3.8). scraper's own `html()` and
 //! `inner_html()` are not used: they serialise with scripting disabled,
@@ -52,7 +53,7 @@ use std::io;
 
 use ego_tree::iter::Edge;
 use ego_tree::{NodeId, NodeMut, NodeRef};
-use html5ever::serialize::{HtmlSerializer, SerializeOpts, Serializer};
+use html5ever::serialize::Serializer;
 use html5ever::tendril::StrTendril;
 use html5ever::{Attribute, LocalName, QualName, ns};
 use scraper::node::Element;
@@ -60,6 +61,7 @@ use scraper::{Html, Node};
 
 use crate::domain::rich_text::policy::element_rule;
 use crate::domain::rich_text::report::parse_like_ammonia;
+use crate::domain::rich_text::serialize::HtmlWriter;
 use crate::domain::rich_text::walks::visit;
 pub(super) use crate::domain::rich_text::walks::{
     ancestors, children_of, descendants, next_siblings, parent, prev_siblings, traverse,
@@ -77,8 +79,7 @@ pub(super) fn parse(html: &str) -> Html {
 /// - `html`: a parsed body, edited or not.
 pub(super) fn serialise(html: &Html) -> String {
     let root = html.root_element();
-    let mut out = Vec::new();
-    let mut serializer = HtmlSerializer::new(&mut out, SerializeOpts::default());
+    let mut serializer = HtmlWriter::default();
     for edge in traverse(*root) {
         match edge {
             Edge::Open(node) if node.id() != root.id() => {
@@ -104,9 +105,7 @@ pub(super) fn serialise(html: &Html) -> String {
             Edge::Open(_) | Edge::Close(_) => {}
         }
     }
-    drop(serializer);
-    // The serializer writes only `&str` data and ASCII markup.
-    String::from_utf8(out).expect("html5ever's serializer writes UTF-8")
+    serializer.into_html()
 }
 
 /// The attributes of `element` in the order N8 writes them: for an HTML
@@ -144,10 +143,10 @@ fn written_attributes(element: &Element) -> Vec<(&QualName, &str)> {
     ordered
 }
 
-/// The result of one serializer call. The serializer writes into a
-/// `Vec<u8>`, whose `io::Write` never fails.
+/// The result of one serializer call, which never fails: [`HtmlWriter`]
+/// writes into a string.
 fn written(result: io::Result<()>) {
-    result.expect("writing into a Vec<u8> cannot fail");
+    result.expect("writing into a string cannot fail");
 }
 
 /// The id of the `html` element that holds the parsed body.

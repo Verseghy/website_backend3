@@ -467,7 +467,7 @@ pub struct SanitizePolicy {
     /// The largest input the sanitiser accepts, in bytes.
     pub max_input_bytes: usize,
     /// The deepest element nesting the sanitiser accepts. It is checked by a
-    /// linear scan before anything is parsed into a tree, because the HTML
+    /// scan of the tags before anything is parsed into a tree, because the HTML
     /// tree builder's cost grows with the nesting depth (editor.md §7.2).
     pub max_nesting_depth: usize,
     /// The largest output of one sanitiser pass, in bytes. The output can be

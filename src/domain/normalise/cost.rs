@@ -46,14 +46,24 @@
 //! | the sanitiser's blocks | the structural pass reads the earlier siblings of each element | 128 | 16 |
 //! | | the removal report does | 64 | 8 |
 //!
-//! **What is not counted.** Work that visits no node of these trees: on
+//! **Writing text.** One test counts something else: the bytes of text and
+//! attribute values that the sanitiser's serializer (`serialize.rs`), which N8
+//! uses too, searches for characters to escape. Each time a text is written,
+//! each of its bytes is searched once. The test asserts the exact count, so it
+//! also fails when a step writes with another serializer, which counts
+//! nothing. A search of the rest of the text at each escaped character, as
+//! html5ever's serializer does it, would count about 160 times as much for
+//! the third [`PIECES`] pieces.
+//!
+//! **What is not counted.** Other work that visits no node of these trees: on
 //! strings, lists and maps (the sanitiser's depth scan is such work), and
-//! inside html5ever, which also writes the text, and ammonia. A rule that
-//! becomes slower for each node but stays linear passes too.
+//! inside html5ever's parser and ammonia. A rule that becomes slower for
+//! each node but stays linear passes too.
 
 use super::tests::SANITIZER;
 use super::{NormaliseReport, Normalised, Rule, apply_rules, dom, normalise};
 use crate::domain::rich_text::RemovalRule;
+use crate::domain::rich_text::serialize::searched;
 use crate::domain::rich_text::walks::visits;
 
 /// How many pieces the smallest body of a test has. The others have twice
@@ -332,4 +342,57 @@ fn the_sanitiser_walks_a_body_of_many_blocks_once_in_each_step() {
             assert_eq!(out.report.count(RemovalRule::AttributeNotAllowed), pieces);
         },
     );
+}
+
+#[test]
+fn text_with_many_escapes_is_searched_once_each_time_it_is_written() {
+    // What the second and the third `PIECES` characters add to the bytes
+    // searched.
+    let added = |open: &str, character: &str, close: &str, work: &dyn Fn(&str)| {
+        let [one, two, three] = [PIECES, 2 * PIECES, 3 * PIECES].map(|pieces| {
+            let before = searched();
+            work(&format!("{open}{}{close}", character.repeat(pieces)));
+            searched() - before
+        });
+        (two - one, three - two)
+    };
+    let sanitise = |raw: &str| {
+        SANITIZER.sanitize(raw).expect("a small body");
+    };
+    let normalise = |raw: &str| {
+        rules(raw);
+    };
+    for (open, close) in [
+        ("<p>", "</p>"),
+        (
+            r#"<p><a href="https://example.org/?"#,
+            r#"" target="_blank" rel="noopener noreferrer">x</a></p>"#,
+        ),
+        (r#"<p><img src="/storage/uploads/a.jpg" alt=""#, r#""></p>"#),
+    ] {
+        // `»` is not escaped, but starts with the same byte as U+00A0.
+        for character in ["&", "\u{a0}", "»"] {
+            // The bytes that `PIECES` characters add to each text written.
+            let bytes = PIECES * character.len();
+            // Each pass writes the body twice, after ammonia and after the
+            // structural pass. The first pass changes the body, unless it
+            // holds `»` and nothing else that changes; the second confirms.
+            let passes = if character == "»" && !open.contains("<img") {
+                1
+            } else {
+                2
+            };
+            assert_eq!(
+                added(open, character, close, &sanitise),
+                (2 * passes * bytes, 2 * passes * bytes),
+                "{open}{character}"
+            );
+            // N8 writes the rules' tree once.
+            assert_eq!(
+                added(open, character, close, &normalise),
+                (bytes, bytes),
+                "{open}{character}"
+            );
+        }
+    }
 }
