@@ -300,6 +300,48 @@ describe("postPass", () => {
     }
   )
 
+  // A paragraph directly inside a paragraph, built by hand because parsing
+  // `<p><p>` closes the first one. The random trees below found the first
+  // case (seed -337336477, path 67:5:5:6:5:5): one pass left
+  // `<td><p></p></td>`.
+  const centred: [string, string][] = [["style", "text-align: center"]]
+  const right: [string, string][] = [["style", "text-align: right"]]
+  const list = element("ul", [], [element("li", [], [text("b")])])
+  it.each<[string, StoredElement, string]>([
+    [
+      "an empty cell",
+      element("td", [], [element("p", [], [element("p")])]),
+      "<td></td>",
+    ],
+    [
+      "a list item before its lists",
+      element(
+        "li",
+        [],
+        [element("p", [], [element("p", [], [text("a")])]), list]
+      ),
+      "<li>a<ul><li>b</li></ul></li>",
+    ],
+    [
+      "a list item before its lists, the empty paragraph kept (§3.7)",
+      element("li", [], [element("p", [], [element("p")]), list]),
+      "<li><p></p><ul><li>b</li></ul></li>",
+    ],
+    [
+      "an aligned cell, the inner alignment last",
+      element(
+        "td",
+        [],
+        [element("p", centred, [element("p", right, [text("a")])])]
+      ),
+      '<td style="text-align: right">a</td>',
+    ],
+  ])("tightens nested paragraphs in one pass: %s", (_name, node, expected) => {
+    const once = postPass([node], POLICY)
+    expect(html(once)).toBe(expected)
+    expect(html(postPass(once, POLICY))).toBe(expected)
+  })
+
   it("is idempotent on random trees", () => {
     const leaf = fc.oneof(
       fc.constantFrom("a", " ", "b c").map((value) => text(value)),
