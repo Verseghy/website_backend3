@@ -11,7 +11,9 @@
 //!   hand it down (ADR 0023 §9, ADR 0008 rule 3). It also stores the upload
 //!   handles ([`MediaUploads`]: the media settings and the process's one
 //!   image optimiser permit, ADR 0015 §7), which upload handlers take from
-//!   there, the handles of the `DeleteOwnedFiles` worker ([`OwnedFiles`]:
+//!   there, the media library's handle ([`MediaLibrary`]: the media settings
+//!   and the public site address, ADR 0015 §5), the handles of the
+//!   `DeleteOwnedFiles` worker ([`OwnedFiles`]:
 //!   the media settings and the file-owner registry, ADR 0011 §6), the
 //!   session limits ([`SessionLimits`]: the absolute limit of ADR 0006 §8),
 //!   which the sliding refresh of the admin session reads, the sign-in
@@ -118,8 +120,8 @@ use crate::{
     controllers::{
         self,
         admin::{
-            auth::SignInRules, media::MediaUploads, origin::set_admin_origin,
-            session::SessionLimits,
+            auth::SignInRules, media::MediaUploads, media_library::MediaLibrary,
+            origin::set_admin_origin, session::SessionLimits,
         },
         admin_ui::{self, DistRequirement},
         metrics::{self, HttpMetrics, Metrics, runtime::RuntimeMetrics},
@@ -443,6 +445,9 @@ impl Hooks for App {
         // validated the settings, so this parse cannot fail on them.
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
         ctx.shared_store.insert(MediaUploads::new(&settings));
+        // The media library's volume and the public site address of its
+        // copied URLs (ADR 0015 §5).
+        ctx.shared_store.insert(MediaLibrary::new(&settings));
         // The handles of the DeleteOwnedFiles worker: the media settings and
         // the file-owner registry, refused here when a name in it is not a
         // plain identifier, because the worker writes the names into SQL.

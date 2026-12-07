@@ -1,0 +1,103 @@
+/**
+ * The „Médiatár” screen (ADR 0015 §5; parity FILE-01): the folder tree of
+ * `uploads/`, the entries of one folder, „Új mappa” and „URL másolása”.
+ *
+ * The folder is in the address, `/admin/media?path=uploads/posts`, so a
+ * reload, a bookmark and the Back button keep it (ADR 0004). The path is the
+ * list's permanent filter; ra-core keeps none of its own list parameters in
+ * the address or the store, because a folder comes whole and in one order
+ * (`media-handlers.ts`). A path that the server refuses or does not find
+ * shows the Hungarian message over an empty table, and the tree leads back.
+ */
+import { Folder } from "lucide-react"
+import { Link, useSearchParams } from "react-router-dom"
+
+import { ResourceAccessGate } from "@/auth/access-buttons"
+import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
+import { DataTable } from "@/components/admin"
+import { formatInstant } from "@/i18n/dates"
+import { useT } from "@/i18n/keys"
+import { ResourceList } from "@/resources/ResourceList"
+
+import { CopyUrlButton } from "./CopyUrlButton"
+import { FolderTree } from "./FolderTree"
+import { NewFolderButton } from "./NewFolderButton"
+import { FOLDER_SORT } from "./folder-query"
+import { folderSearch, formatSize } from "./media-format"
+import { UPLOADS } from "./media-handlers"
+
+/**
+ * The list screen of the `media` resource.
+ *
+ * @returns the page.
+ */
+export function MediaLibrary() {
+  const t = useT()
+  const [search] = useSearchParams()
+  const path = search.get("path") ?? UPLOADS
+  return (
+    <ResourceList<MediaEntryResponse>
+      filter={{ path }}
+      sort={FOLDER_SORT}
+      pagination={false}
+      disableSyncWithLocation
+      storeKey={false}
+      actions={<NewFolderButton parent={path} />}
+    >
+      <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-[16rem_minmax(0,1fr)]">
+        {/* Once canAccess has answered, as the table asks, so that both share
+            one request; the kit renders a list's children before that. */}
+        <ResourceAccessGate action="list">
+          <FolderTree current={path} />
+        </ResourceAccessGate>
+        <DataTable<MediaEntryResponse>
+          rowClick={false}
+          bulkActionButtons={false}
+        >
+          <DataTable.Col<MediaEntryResponse>
+            source="name"
+            disableSort
+            cellClassName="min-w-48 wrap-anywhere whitespace-normal"
+            render={({ id, name, kind }) =>
+              kind === "folder" ? (
+                <Link
+                  to={folderSearch(id)}
+                  className="inline-flex items-center gap-2 hover:underline"
+                >
+                  <Folder aria-hidden className="size-4 shrink-0" />
+                  {name}
+                </Link>
+              ) : (
+                name
+              )
+            }
+          />
+          <DataTable.Col<MediaEntryResponse>
+            source="kind"
+            disableSort
+            render={({ kind }) => t(`enums.media_kind.${kind}`)}
+          />
+          <DataTable.Col<MediaEntryResponse>
+            source="size"
+            disableSort
+            render={({ size }) => (size === null ? null : formatSize(size))}
+          />
+          <DataTable.Col<MediaEntryResponse>
+            source="modified_at"
+            disableSort
+            render={({ modified_at }) => formatInstant(modified_at)}
+          />
+          <DataTable.Col<MediaEntryResponse>
+            source="public_url"
+            disableSort
+            render={({ name, public_url }) =>
+              public_url === null ? null : (
+                <CopyUrlButton name={name} url={public_url} />
+              )
+            }
+          />
+        </DataTable>
+      </div>
+    </ResourceList>
+  )
+}

@@ -10,6 +10,7 @@ mod labels_write;
 mod legacy_passwords;
 mod login_throttle;
 mod media;
+mod media_library;
 mod owned_files;
 mod posts;
 mod revisions;

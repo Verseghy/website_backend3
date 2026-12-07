@@ -68,6 +68,10 @@
 //! lie inside one another. Whether the directories exist is checked by every
 //! upload, not here, so production starts before its volume is mounted and
 //! tasks, which never upload, do not need it.
+//!
+//! The public site address (`settings.public_site_url`) is checked by the
+//! same rule as the media base URL, because links are built on it by plain
+//! concatenation too (`crate::domain::public_urls`).
 
 use std::{
     net::IpAddr,
@@ -119,6 +123,36 @@ pub struct Settings {
     /// Where uploaded media live and how their public URLs start
     /// (ADR 0015 §3, public-api.md §2.3).
     pub media: MediaSettings,
+    /// The public website's address, `https://verseghy-gimnazium.net` in
+    /// production: absolute, canonical, with no trailing slash. Every link
+    /// to the public website that backend3 hands out starts with it, first
+    /// the media library's „URL másolása” (ADR 0015 §5), and never with
+    /// [`MediaSettings::public_base_url`], the base of the public API's media
+    /// URLs. Production reads it from `PUBLIC_SITE_URL`, which has no
+    /// default.
+    #[serde(deserialize_with = "public_site_url")]
+    pub public_site_url: BaseUrl,
+}
+
+/// The full key of [`Settings::public_site_url`], for error messages.
+pub const PUBLIC_SITE_URL_KEY: &str = "settings.public_site_url";
+
+/// The environment variable that `config/production.yaml` reads
+/// [`Settings::public_site_url`] from, named in error messages.
+pub const PUBLIC_SITE_URL_ENV: &str = "PUBLIC_SITE_URL";
+
+/// Reads [`Settings::public_site_url`] and checks it with
+/// [`BaseUrl::parse`], as [`public_base_url`] does for the media base URL.
+///
+/// - `deserializer`: the deserializer at that key.
+fn public_site_url<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BaseUrl, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    BaseUrl::parse(&text).map_err(|error| {
+        D::Error::custom(format!(
+            "the public site address ({PUBLIC_SITE_URL_ENV} in production, such as \
+             https://example.org) {error}"
+        ))
+    })
 }
 
 /// The media volume and the base of the public media URLs (ADR 0015 §3).
@@ -176,14 +210,17 @@ pub const MEDIA_KEY: &str = "settings.media";
 
 /// Reads [`MediaSettings::public_base_url`] and checks it with
 /// [`BaseUrl::parse`]. The error goes back through serde, so
-/// [`Settings::from_section`] reports it at the key's full path.
+/// [`Settings::from_section`] reports it at the key's full path. The example
+/// in it ends with `/storage`, which [`BaseUrl::parse`] does not ask for and
+/// without which every media URL of the public API would be wrong.
 ///
 /// - `deserializer`: the deserializer at that key.
 fn public_base_url<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BaseUrl, D::Error> {
     let text = String::deserialize(deserializer)?;
     BaseUrl::parse(&text).map_err(|error| {
         D::Error::custom(format!(
-            "the public media base URL ({MEDIA_PUBLIC_BASE_URL_ENV} in production) {error}"
+            "the public media base URL ({MEDIA_PUBLIC_BASE_URL_ENV} in production, such as \
+             https://example.org/storage) {error}"
         ))
     })
 }
@@ -609,9 +646,9 @@ pub enum SettingsError {
          {TEMP_PASSWORD_TTL_SECS_KEY}, {FORCE_CHANGE_SHORT_LEGACY_PASSWORD_KEY}, \
          {LOGIN_THROTTLE_ACCOUNT_KEY}, \
          {IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY}, \
-         {IMAGE_OPTIMISATION_PNG_KEY}, {IMPORT_SOURCE_DATABASE_URL_KEY} and {MEDIA_KEY} \
-         (root, tmp_dir, trash_dir, min_free_bytes, public_base_url, serve_storage); see \
-         config/test.yaml for an example"
+         {IMAGE_OPTIMISATION_PNG_KEY}, {IMPORT_SOURCE_DATABASE_URL_KEY}, {MEDIA_KEY} \
+         (root, tmp_dir, trash_dir, min_free_bytes, public_base_url, serve_storage) and \
+         {PUBLIC_SITE_URL_KEY}; see config/test.yaml for an example"
     )]
     Missing,
     /// A key is missing, unknown or has the wrong type.
@@ -709,8 +746,8 @@ impl Settings {
     /// session limit below 7,200 s, a credential lifetime of 0 s, a sign-in
     /// throttle that [`AccountThrottle::new`] refuses, a PNG effort that
     /// [`PngEffort::new`] refuses, a pixel budget of 0, a public media base
-    /// URL that [`BaseUrl::parse`] refuses, or media directories that
-    /// [`check_media_dirs`] refuses.
+    /// URL or a public site address that [`BaseUrl::parse`] refuses, or media
+    /// directories that [`check_media_dirs`] refuses.
     pub fn from_section(section: Option<&serde_json::Value>) -> Result<Self, SettingsError> {
         let section = section.ok_or(SettingsError::Missing)?;
         let settings: Self =
@@ -946,6 +983,9 @@ mod tests {
         }
     }
 
+    /// The `public_site_url` of the committed test configuration.
+    const SITE_URL: &str = "http://localhost";
+
     /// The `image_optimisation` value of the committed configuration files.
     fn image_optimisation() -> Value {
         json!({ "pixel_budget": 50_000_000, "png": png() })
@@ -973,6 +1013,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "image_optimisation": image_optimisation(),
             "media": media,
+            "public_site_url": SITE_URL,
             "import": import(),
         })
     }
@@ -1004,6 +1045,7 @@ mod tests {
             "image_optimisation": image_optimisation(),
             "import": { "source_database_url": source },
             "media": media(),
+            "public_site_url": SITE_URL,
         })
     }
 
@@ -1025,6 +1067,7 @@ mod tests {
             "image_optimisation": { "pixel_budget": 50_000_000, "png": png },
             "import": import(),
             "media": media(),
+            "public_site_url": SITE_URL,
         })
     }
 
@@ -1038,6 +1081,7 @@ mod tests {
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
+            "public_site_url": SITE_URL,
         })
     }
 
@@ -1051,6 +1095,7 @@ mod tests {
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
+            "public_site_url": SITE_URL,
         })
     }
 
@@ -1153,6 +1198,7 @@ mod tests {
                     public_base_url: BaseUrl::parse("http://localhost/storage").expect("valid"),
                     serve_storage: false,
                 },
+                public_site_url: BaseUrl::parse(SITE_URL).expect("valid"),
             }
         );
     }
@@ -1174,6 +1220,7 @@ mod tests {
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
+            "public_site_url": SITE_URL,
         })
     }
 
@@ -1350,6 +1397,7 @@ mod tests {
                 "image_optimisation": image_optimisation(),
                 "import": {},
                 "media": media(),
+                "public_site_url": SITE_URL,
             }))
             .0,
             "settings.import"
@@ -1363,6 +1411,7 @@ mod tests {
                 "image_optimisation": image_optimisation(),
                 "import": { "source_database_url": "", "source_url": "" },
                 "media": media(),
+                "public_site_url": SITE_URL,
             }))
             .0,
             "settings.import.source_url"
@@ -1475,8 +1524,48 @@ mod tests {
                 message.contains(MEDIA_PUBLIC_BASE_URL_ENV),
                 "{url}: {message}"
             );
+            assert!(
+                message.contains("such as https://example.org/storage)"),
+                "{url}: {message}"
+            );
             assert!(message.contains(fix), "{url}: {message}");
         }
+    }
+
+    #[test]
+    fn a_missing_or_bad_public_site_url_names_the_key_and_the_fix() {
+        let mut section = with_media(&media());
+        for (url, fix) in [
+            ("", "is empty"),
+            ("verseghy-gimnazium.net", "is not an absolute URL"),
+            ("https://example.org/", "remove the trailing `/`"),
+            ("https://example.org?a=1", "has a query or a fragment"),
+            ("https://Example.org", "write it as https://example.org"),
+        ] {
+            section["public_site_url"] = json!(url);
+            let (path, message) = invalid(&section);
+            assert_eq!(path, PUBLIC_SITE_URL_KEY, "{url}");
+            assert!(message.contains(PUBLIC_SITE_URL_ENV), "{url}: {message}");
+            assert!(
+                message.contains("such as https://example.org)"),
+                "{url}: {message}"
+            );
+            assert!(message.contains(fix), "{url}: {message}");
+        }
+        section["public_site_url"] = json!(5);
+        assert_eq!(invalid(&section).0, PUBLIC_SITE_URL_KEY);
+        // No default: without the key the boot stops and names it.
+        section
+            .as_object_mut()
+            .expect("an object")
+            .remove("public_site_url");
+        assert_eq!(
+            invalid(&section),
+            (
+                SETTINGS_KEY.to_owned(),
+                "missing field `public_site_url`".to_owned()
+            )
+        );
     }
 
     #[test]
@@ -1529,6 +1618,7 @@ mod tests {
                 "login_throttle": login_throttle(),
                 "image_optimisation": { "pixel_budget": value, "png": png() },
                 "media": media(),
+                "public_site_url": SITE_URL,
                 "import": import(),
             })
         };
@@ -1544,6 +1634,7 @@ mod tests {
             "login_throttle": login_throttle(),
             "image_optimisation": { "png": png() },
             "media": media(),
+            "public_site_url": SITE_URL,
             "import": import(),
         }));
         assert_eq!(path, "settings.image_optimisation");
@@ -1576,6 +1667,7 @@ mod tests {
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
+                    "public_site_url": SITE_URL,
                     "admin_uii": {},
                 }),
                 "settings.admin_uii",
@@ -1589,6 +1681,7 @@ mod tests {
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
+                    "public_site_url": SITE_URL,
                 }),
                 "settings",
             ),
@@ -1618,6 +1711,7 @@ mod tests {
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
+                    "public_site_url": SITE_URL,
                 }),
                 "settings",
             ),
@@ -1630,6 +1724,7 @@ mod tests {
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
+                    "public_site_url": SITE_URL,
                 }),
                 "settings.admin_auth",
             ),
@@ -1720,6 +1815,7 @@ mod tests {
                     "login_throttle": login_throttle(),
                     "import": import(),
                     "media": media(),
+                    "public_site_url": SITE_URL,
                 }),
                 "settings",
             ),
@@ -2085,6 +2181,7 @@ mod tests {
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
+            "public_site_url": SITE_URL,
             "admin_uii": {},
         });
         let message = Settings::from_section(Some(&section))

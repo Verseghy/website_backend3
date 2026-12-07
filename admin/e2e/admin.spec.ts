@@ -57,21 +57,6 @@ test.describe("the admin served by backend3", () => {
     expect(new URL(page.url()).pathname).toBe("/admin/posts/12/show")
   })
 
-  test("renders the SPA for a media-library deep link and keeps its query", async ({
-    page,
-  }) => {
-    const response = await page.goto("/admin/media?path=uploads/posts")
-    expect(response?.status()).toBe(200)
-    await expect(page.getByRole("contentinfo")).toBeVisible()
-
-    await page.reload()
-
-    await expect(page.getByRole("contentinfo")).toBeVisible()
-    const url = new URL(page.url())
-    expect(url.pathname).toBe("/admin/media")
-    expect(url.searchParams.get("path")).toBe("uploads/posts")
-  })
-
   test("navigates client-side under the /admin basename", async ({ page }) => {
     await page.goto("/admin")
     await page

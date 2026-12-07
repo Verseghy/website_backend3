@@ -52,6 +52,7 @@
  * way.
  */
 import type { ErrorCode } from "../bindings/ErrorCode"
+import type { MediaKind } from "../bindings/MediaKind"
 import type { Permission } from "../bindings/Permission"
 import type { Role } from "../bindings/Role"
 
@@ -415,6 +416,16 @@ export const hu = {
         last_login_before: "Utolsó belépés e nap előtt",
       },
     },
+    media: {
+      name: "Médiatár |||| Médiatár",
+      fields: {
+        name: "Név",
+        kind: "Típus",
+        size: "Méret",
+        modified_at: "Módosítva",
+        public_url: "URL",
+      },
+    },
   },
   // Display names of values the server sends as English identifiers
   // (ADR 0021 §2, §6).
@@ -452,6 +463,41 @@ export const hu = {
       "edit site settings": "Oldalbeállítások szerkesztése",
       "edit diaktoll": "Diáktoll-számok szerkesztése",
     } satisfies Record<Permission, string>,
+    // What an entry of the media library is, by its extension.
+    media_kind: {
+      folder: "Mappa",
+      image: "Kép",
+      pdf: "PDF-dokumentum",
+      document: "Word-dokumentum",
+      spreadsheet: "Excel-munkafüzet",
+      presentation: "PowerPoint-bemutató",
+      other: "Egyéb fájl",
+    } satisfies Record<MediaKind, string>,
+  },
+  // The media library screen (ADR 0015 §5).
+  media: {
+    tree: {
+      label: "Mappák",
+      toggle: "„%{name}” almappáinak megjelenítése vagy elrejtése",
+      empty: "Nincs almappa",
+      failed: "A mappák betöltése nem sikerült.",
+    },
+    new_folder: {
+      open: "Új mappa",
+      // `path` is the folder that gets the new one.
+      description: "Az új mappa ide kerül: %{path}",
+      name: "A mappa neve",
+      submit: "Létrehozás",
+      created: "A mappa elkészült.",
+    },
+    copy: {
+      button: "URL másolása",
+      // The button's name for a screen reader: every row has one.
+      button_for: "URL másolása: %{name}",
+      copied: "Az URL a vágólapra került.",
+      // The browser refused the clipboard: the URL is there to copy by hand.
+      failed: "A másolás nem sikerült. Másold ki innen: %{url}",
+    },
   },
   dashboard: {
     welcome: "Üdv a Verseghy-adminban!",
@@ -676,6 +722,16 @@ export const hu = {
     // live label's name, whose case may differ from the trashed label's.
     "label.restore_name_taken":
       "A címke nem állítható vissza, mert már van „%{name}” nevű címke (a kis- és nagybetűk nem számítanak). Előbb azt nevezd át vagy töröld!",
+    // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
+    // `max`, a limit in bytes: an accented letter counts as two.
+    "media.invalid_path":
+      "Ez nem a médiatár egyik mappája. Válassz egy mappát a listából!",
+    "media.invalid_name":
+      "A név nem kezdődhet ponttal, és nem lehet benne perjel (/), fordított perjel (\\) vagy vezérlőkarakter.",
+    "media.name_too_long":
+      "A név túl hosszú: legfeljebb %{max} bájt lehet, és egy ékezetes betű legalább két bájt.",
+    "media.name_taken":
+      "Ebben a mappában már van „%{name}” nevű elem. Válassz másik nevet!",
   } satisfies Record<ErrorCode, string>,
 } as const satisfies MessageTree
 

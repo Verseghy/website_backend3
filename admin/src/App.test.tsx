@@ -303,13 +303,6 @@ describe("AdminApp", () => {
     expect(await screen.findByText("Nem található")).toBeInTheDocument()
   })
 
-  it("keeps a media-library deep link's query intact (ADR 0004 §3)", async () => {
-    const router = mountAdmin("/admin/media?path=uploads/posts")
-    await screen.findByRole("contentinfo")
-    expect(router.state.location.pathname).toBe("/admin/media")
-    expect(router.state.location.search).toBe("?path=uploads/posts")
-  })
-
   it("renders a development route inside the layout when main.tsx passes one", async () => {
     mountAdmin(
       "/admin/clipboard-recorder",

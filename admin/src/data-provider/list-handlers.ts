@@ -249,12 +249,14 @@ function validateOptions<Row extends AnyRow>(
 }
 
 /**
- * Sends one `GET` through the provider and reads its JSON body.
+ * Sends one request through the provider and reads its JSON body.
  *
  * @param context - the provider's context, whose `request` sends it.
  * @param target - the path below the API base path, with any query, for
  *   example `/labels?page=2`.
  * @param signal - ra-core's abort signal of the query, if it passed one.
+ * @param payload - the value a `POST` sends as its JSON body; without one
+ *   the request is a `GET`.
  * @returns the answer's status and parsed body.
  * @throws {Error} with `ra.notification.http_error` on a network failure.
  * @throws {HttpError} from `refusalError` for a refused answer, a `401`
@@ -262,16 +264,25 @@ function validateOptions<Row extends AnyRow>(
  * Rejects unchanged when `signal` ended the request or its wait for the
  * sign-in (an `AbortError`, which ra-core does not report).
  */
-async function get(
+export async function requestJson(
   context: DataProviderContext,
   target: string,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  payload?: object
 ): Promise<{ status: number; body: unknown }> {
   let response: Response
   try {
     response = await context.request(target, {
-      method: "GET",
-      headers: { Accept: "application/json" },
+      ...(payload === undefined
+        ? { method: "GET", headers: { Accept: "application/json" } }
+        : {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+          }),
       ...(signal === undefined ? {} : { signal }),
     })
   } catch (error) {
@@ -304,10 +315,10 @@ async function get(
  * @param search - the query string; an empty one is left out.
  * @param signal - ra-core's abort signal of the query, if any.
  * @returns the page.
- * @throws as `get` does, and {@link UnreadableAnswerError} for a body
- *   that is not a page.
+ * @throws as {@link requestJson} does, and {@link UnreadableAnswerError}
+ *   for a body that is not a page.
  */
-async function getPage<Row extends AnyRow>(
+export async function getPage<Row extends AnyRow>(
   { path, parseRow }: ListHandlersOptions<Row>,
   context: DataProviderContext,
   search: URLSearchParams,
@@ -315,7 +326,7 @@ async function getPage<Row extends AnyRow>(
 ): Promise<ListPage<Row>> {
   const query = search.toString()
   const target = `${path}${query === "" ? "" : `?${query}`}`
-  const { status, body } = await get(context, target, signal)
+  const { status, body } = await requestJson(context, target, signal)
   const parsed = parseListPage(body, parseRow)
   if (parsed === undefined) {
     throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
@@ -372,7 +383,7 @@ export function createListHandlers<Row extends ListRow>(
         throw new HttpError(errorCodeKey("not_found"), 404, null)
       }
       const target = `${path}/${id}`
-      const { status, body } = await get(context, target, params.signal)
+      const { status, body } = await requestJson(context, target, params.signal)
       const record = parseRow(body)
       // The record of another id would be a defect on one side; showing it
       // under this id would be worse than an error.

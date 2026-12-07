@@ -56,6 +56,7 @@ pub mod authz;
 pub mod client_context;
 pub mod labels;
 pub mod media;
+pub mod media_library;
 pub mod origin;
 pub mod routes;
 pub mod session;

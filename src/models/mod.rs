@@ -25,6 +25,8 @@
 //! - [`media`]: the uploads volume: an upload streamed to staging, optimised
 //!   and renamed into place (ADR 0015 §6, §7); a model module without an
 //!   entity.
+//! - [`media_library`]: the folders and files of `uploads/`, listed, and a new
+//!   folder (ADR 0015 §5); a model module without an entity.
 //! - [`owned_files`]: whether anything still refers to an owned file, and
 //!   the removal of those nothing refers to (ADR 0011 §6, ADR 0016 §3); a
 //!   model module without an entity.
@@ -72,6 +74,7 @@ pub mod list_page;
 pub mod login_throttle;
 pub mod login_throttle_accounts;
 pub mod media;
+pub mod media_library;
 pub mod owned_files;
 pub mod post_labels;
 pub mod posts;
