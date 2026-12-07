@@ -132,7 +132,7 @@ use crate::{
         seed,
     },
     models::{
-        authors, labels, login_throttle_accounts,
+        authors, labels, login_throttle_accounts, post_labels, posts,
         users::{self, SeedOutcome},
     },
     settings::{
@@ -622,14 +622,14 @@ impl Hooks for App {
     /// four rows that only its migration writes, which nothing would put
     /// back (ADR 0007 §3).
     ///
-    /// The entity tables so far: `labels` and `authors`. Their rows
-    /// reference `users` (the audit columns), which this leaves alone, and
-    /// nothing references them yet; a table that later references one
-    /// (`post_labels`, `posts`) is emptied before it, by the slice that adds
-    /// it. The sign-in throttle's
-    /// `login_throttle_accounts` goes too: it references nothing, and
-    /// without its rows every lock is simply over.
+    /// The entity tables so far: `post_labels`, `posts`, `labels` and
+    /// `authors`, each before the tables it references. The last three also
+    /// reference `users` (the audit columns), which this leaves alone. The
+    /// sign-in throttle's `login_throttle_accounts` goes too: it references
+    /// nothing, and without its rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
+        truncate_table(&ctx.db, post_labels::Entity).await?;
+        truncate_table(&ctx.db, posts::Entity).await?;
         truncate_table(&ctx.db, labels::Entity).await?;
         truncate_table(&ctx.db, authors::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;

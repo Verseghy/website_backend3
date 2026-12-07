@@ -28,6 +28,9 @@
 //! - [`owned_files`]: whether anything still refers to an owned file, and
 //!   the removal of those nothing refers to (ADR 0011 §6, ADR 0016 §3); a
 //!   model module without an entity.
+//! - [`post_labels`]: the labels on each post (parity POS-H11).
+//! - [`posts`]: the news posts (ADR 0018 §1), with the live-row finders every
+//!   read of them goes through (ADR 0011 §3).
 //! - [`revisions`]: the append-only revisions of every admin-editable
 //!   entity, and the save that writes a revision with its activity entry
 //!   (ADR 0011 §4, §7).
@@ -70,6 +73,8 @@ pub mod login_throttle;
 pub mod login_throttle_accounts;
 pub mod media;
 pub mod owned_files;
+pub mod post_labels;
+pub mod posts;
 pub mod revisions;
 pub mod roles;
 pub mod search;

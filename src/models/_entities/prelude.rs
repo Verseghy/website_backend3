@@ -4,6 +4,8 @@ pub use super::activity_log::Entity as ActivityLog;
 pub use super::authors::Entity as Authors;
 pub use super::labels::Entity as Labels;
 pub use super::login_throttle_accounts::Entity as LoginThrottleAccounts;
+pub use super::post_labels::Entity as PostLabels;
+pub use super::posts::Entity as Posts;
 pub use super::revisions::Entity as Revisions;
 pub use super::roles::Entity as Roles;
 pub use super::user_permissions::Entity as UserPermissions;
