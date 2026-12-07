@@ -4,6 +4,7 @@ mod activity_log;
 mod authors;
 mod authz;
 mod labels;
+mod posts;
 mod revisions;
 mod search_support;
 mod users;

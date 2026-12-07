@@ -11,6 +11,7 @@ mod legacy_passwords;
 mod login_throttle;
 mod media;
 mod owned_files;
+mod posts;
 mod revisions;
 mod roles;
 mod safety_net;

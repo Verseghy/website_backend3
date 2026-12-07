@@ -77,11 +77,23 @@ pub struct FileOwner {
 ///
 /// A folder without a line here has no owner yet, and the worker refuses its
 /// paths ([`require_owners`]).
-pub const FILE_OWNERS: &[FileOwner] = &[FileOwner {
-    entity: "authors",
-    column: "image",
-    folder: EntityImageFolder::AuthorImages,
-}];
+pub const FILE_OWNERS: &[FileOwner] = &[
+    FileOwner {
+        entity: "authors",
+        column: "image",
+        folder: EntityImageFolder::AuthorImages,
+    },
+    FileOwner {
+        entity: "posts",
+        column: "index_image",
+        folder: EntityImageFolder::PostIndexImages,
+    },
+    FileOwner {
+        entity: "posts",
+        column: "images",
+        folder: EntityImageFolder::PostImages,
+    },
+];
 
 /// A registry that breaks a rule of [`check_file_owners`]: a mistake of the
 /// code that defines it.
