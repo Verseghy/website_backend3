@@ -1,7 +1,7 @@
 //! One page of an admin list and its total, read in one snapshot: the
-//! database half of the shared admin list contract (parity SHR-02, SHR-03;
-//! ADR 0020 §4). A model module without an entity (ADR 0008 rule 5): every
-//! entity's list finder shares it.
+//! database half of the shared admin list contract (parity SHR-02, SHR-03,
+//! SHR-04; ADR 0020 §3 and §4). A model module without an entity (ADR 0008
+//! rule 5): every entity's list finder shares it.
 //!
 //! The pure half, `crate::domain::list_query`, has checked the request
 //! against the resource's allow-list and says what to read: the filters,
@@ -34,10 +34,11 @@ use std::str::FromStr;
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    AccessMode, DatabaseConnection, IntoSimpleExpr, IsolationLevel, Order, PaginatorTrait,
-    QueryOrder, QuerySelect, Select, TransactionTrait, sea_query::Expr,
+    AccessMode, Condition, DatabaseConnection, IntoSimpleExpr, IsolationLevel, Order,
+    PaginatorTrait, QueryOrder, QuerySelect, Select, TransactionTrait, sea_query::Expr,
 };
 
+use super::search;
 use crate::domain::list_query::{Direction, FilterValue, ListQuery, OrderTerm};
 
 /// One page of a list: its rows, and how many rows the whole list has.
@@ -94,17 +95,23 @@ where
     Ok(Page { rows, total })
 }
 
-/// `select` with every filter of `query`: the rows must match all of them.
+/// `select` with every filter of `query`: the rows must match all of them,
+/// each in at least one of the filter's columns.
 ///
 /// - `select`: the entity's narrowed select.
 /// - `query`: the checked request.
 fn filter<E: EntityTrait>(select: Select<E>, query: &ListQuery) -> ModelResult<Select<E>> {
     let mut select = select;
     for filter in &query.filters {
-        let column = column::<E>(filter.key.column)?;
-        select = match &filter.value {
-            FilterValue::Ids(ids) => select.filter(column.is_in(ids.iter().copied())),
-        };
+        let mut any_column = Condition::any();
+        for name in filter.key.kind.columns() {
+            let column = column::<E>(name)?;
+            any_column = any_column.add(match &filter.value {
+                FilterValue::Ids(ids) => column.is_in(ids.iter().copied()),
+                FilterValue::Search(term) => search::contains(column.into_simple_expr(), term),
+            });
+        }
+        select = select.filter(any_column);
     }
     Ok(select)
 }
@@ -160,15 +167,20 @@ mod tests {
     use crate::{
         domain::{
             labels::LIST,
-            list_query::{TIE_BREAK, parse},
+            list_query::{FilterKey, ListSpec, TIE_BREAK, parse},
         },
         models::_entities::labels,
     };
 
-    /// The SQL of `query`'s window over the labels, as [`fetch`] builds it,
-    /// for PostgreSQL.
+    /// The SQL of the window that the query `raw` asks of the labels' list, as
+    /// [`fetch`] builds it, for PostgreSQL.
     fn sql(raw: &str) -> String {
-        let query = parse(&LIST, Some(raw)).expect("a valid query");
+        sql_of(&LIST, raw)
+    }
+
+    /// [`sql`] for another list over the labels' table, declared by `spec`.
+    fn sql_of(spec: &ListSpec, raw: &str) -> String {
+        let query = parse(spec, Some(raw)).expect("a valid query");
         let mut select = filter(labels::Entity::find(), &query).expect("filters");
         for term in query.order() {
             select = select.order_by(
@@ -207,6 +219,43 @@ mod tests {
     fn an_id_filter_is_an_in_list_of_bound_values() {
         let sql = sql("id=7&id=3");
         assert!(sql.contains(r#"WHERE "labels"."id" IN (3, 7)"#), "{sql}");
+    }
+
+    #[test]
+    fn a_search_is_one_condition_beside_the_other_filters() {
+        // The predicate itself is pinned in `models::search`.
+        let sql = sql("q=%C5%90z&id=7");
+        assert!(
+            sql.contains(
+                r#"WHERE "labels"."id" IN (7) AND (unaccent(lower("labels"."name" COLLATE hu_icu)) LIKE"#
+            ),
+            "{sql}"
+        );
+        assert_eq!(sql.matches(" LIKE ").count(), 1, "{sql}");
+    }
+
+    #[test]
+    fn a_search_over_several_columns_matches_in_any_of_them() {
+        // The labels search one column, which cannot tell OR from AND.
+        const TWO_COLUMNS: ListSpec = ListSpec {
+            filters: &[
+                FilterKey::ids("id", "id"),
+                FilterKey::search(&["name", "color"]),
+            ],
+            ..LIST
+        };
+        let sql = sql_of(&TWO_COLUMNS, "q=x&id=7");
+        let (_, search) = sql
+            .split_once(r#"WHERE "labels"."id" IN (7) AND (("#)
+            .unwrap_or_else(|| panic!("the search is one group beside the id filter: {sql}"));
+        let (name, color) = search
+            .split_once(") OR (")
+            .unwrap_or_else(|| panic!("the columns are alternatives: {sql}"));
+        for (predicate, column) in [(name, "name"), (color, "color")] {
+            let start = format!(r#"unaccent(lower("labels"."{column}" COLLATE hu_icu)) LIKE"#);
+            assert!(predicate.starts_with(&start), "{sql}");
+        }
+        assert_eq!(sql.matches(" LIKE ").count(), 2, "{sql}");
     }
 
     #[test]

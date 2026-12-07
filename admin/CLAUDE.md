@@ -39,7 +39,10 @@ ADR 0005 (bindings) before changing anything here.
   1,000 rows, none of which the list contract serves (25 rows to a page,
   10, 25, 50 or 100, no "all": parity SHR-02).
   `src/resources/ResourceList.test.tsx` fails on a screen under
-  `src/resources/` that imports the kit's `List`.
+  `src/resources/` that imports the kit's `List`. A search box is the
+  kit's `SearchInput` in `filters`, with `source={SEARCH_PARAM}` and
+  `alwaysOn` (parity SHR-04); the server does the matching, so a screen
+  never filters or folds accents itself.
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice
   to set it to `false` does not apply (the copied files use `import type`, and
   `npm run typecheck` passes with it on).

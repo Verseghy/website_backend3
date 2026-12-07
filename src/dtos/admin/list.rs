@@ -1,5 +1,6 @@
 //! The answer of every admin list endpoint, and its refusals (the shared
-//! admin list contract; parity SHR-02, SHR-03; ADR 0005, ADR 0021 §4).
+//! admin list contract; parity SHR-02, SHR-03, SHR-04; ADR 0005, ADR 0020
+//! §3, ADR 0021 §4).
 //!
 //! A list endpoint answers one page as a [`ListResponse`]: the rows and the
 //! total that ra-core's pagination needs. Its query is read by
@@ -12,7 +13,10 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use super::error::{ErrorCode, ErrorEnvelope};
-use crate::domain::list_query::ListQueryError;
+use crate::domain::{
+    list_query::{FilterError, ListQueryError},
+    search_term::SearchTermError,
+};
 
 /// One page of an admin list: the rows, and the number of rows of the
 /// whole list with its filters, as ra-core's `getList` returns them.
@@ -46,7 +50,15 @@ pub fn list_query_error_envelope(error: &ListQueryError) -> ErrorEnvelope {
         ListQueryError::Sort => ErrorCode::InvalidSort,
         ListQueryError::Order => ErrorCode::InvalidOrder,
         ListQueryError::UnknownFilter(_) => ErrorCode::UnknownFilter,
-        ListQueryError::Filter(_) => ErrorCode::InvalidFilter,
+        ListQueryError::Filter(_, FilterError::Ids | FilterError::Repeated) => {
+            ErrorCode::InvalidFilter
+        }
+        ListQueryError::Filter(_, FilterError::Term(SearchTermError::TooLong)) => {
+            ErrorCode::SearchTermTooLong
+        }
+        ListQueryError::Filter(_, FilterError::Term(SearchTermError::InvalidCharacter)) => {
+            ErrorCode::SearchInvalidTerm
+        }
     };
     ErrorEnvelope {
         description: error.to_string(),
@@ -89,11 +101,30 @@ mod tests {
             (ListQueryError::Sort, "invalid_sort", "sort"),
             (ListQueryError::Order, "invalid_order", "order"),
             (
-                ListQueryError::UnknownFilter("q".to_owned()),
+                ListQueryError::UnknownFilter("x".to_owned()),
                 "unknown_filter",
+                "x",
+            ),
+            (
+                ListQueryError::Filter("id", FilterError::Ids),
+                "invalid_filter",
+                "id",
+            ),
+            (
+                ListQueryError::Filter("q", FilterError::Repeated),
+                "invalid_filter",
                 "q",
             ),
-            (ListQueryError::Filter("id"), "invalid_filter", "id"),
+            (
+                ListQueryError::Filter("q", FilterError::Term(SearchTermError::TooLong)),
+                "search.term_too_long",
+                "q",
+            ),
+            (
+                ListQueryError::Filter("q", FilterError::Term(SearchTermError::InvalidCharacter)),
+                "search.invalid_term",
+                "q",
+            ),
         ] {
             let envelope = list_query_error_envelope(&error);
             assert_eq!(envelope.error.status(), 422, "{error:?}");

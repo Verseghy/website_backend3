@@ -12,6 +12,7 @@ mod owned_files;
 mod revisions;
 mod roles;
 mod safety_net;
+mod search;
 mod sign_in_entries;
 mod task_lock;
 mod users;

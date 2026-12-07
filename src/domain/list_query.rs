@@ -1,5 +1,6 @@
 //! The query of an admin list endpoint: paging, sorting and filtering, the
-//! shared admin list contract (parity SHR-02, SHR-03; ADR 0005, ADR 0020 §4).
+//! shared admin list contract (parity SHR-02, SHR-03, SHR-04; ADR 0005,
+//! ADR 0020 §3 and §4).
 //!
 //! Why this module exists: every admin resource is listed the same way.
 //! ra-core's list screens, its pickers and its `getMany` call all ask one
@@ -24,8 +25,9 @@
 //! | `order` | the spec's default direction without `sort`, else `ASC` | `ASC` or `DESC`, as ra-core spells them |
 //! | a filter of the spec | no filter | its kind's values ([`FilterKind`]) |
 //!
-//! `page`, `perPage`, `sort` and `order` may appear once each: a second value
-//! would leave the meaning to a guess, so it is refused like a wrong value.
+//! `page`, `perPage`, `sort`, `order` and the search term `q` may appear once
+//! each: a second value would leave the meaning to a guess, so it is refused
+//! like a wrong value.
 //! Every other parameter must be a filter of the spec; an unknown one is
 //! refused, so a misspelt filter never silently lists everything. Leading
 //! zeros are accepted (`07` is 7), as in the public API (public-api.md
@@ -61,7 +63,10 @@ use std::{borrow::Cow, collections::BTreeSet, fmt};
 
 use url::form_urlencoded;
 
-use super::v1_params;
+use super::{
+    search_term::{SearchTerm, SearchTermError},
+    v1_params,
+};
 
 /// The query parameter of the page number, counted from 1.
 pub const PAGE_PARAM: &str = "page";
@@ -74,6 +79,10 @@ pub const SORT_PARAM: &str = "sort";
 
 /// The query parameter of the sort direction.
 pub const ORDER_PARAM: &str = "order";
+
+/// The query parameter of the search term, the list's one search box (parity
+/// SHR-04): the name of every [`FilterKind::Search`] filter, and of no other.
+pub const SEARCH_PARAM: &str = "q";
 
 /// The parameters that are not filters, which no [`ListSpec`] may use as a
 /// filter's name.
@@ -218,19 +227,43 @@ impl SortKey {
     }
 }
 
-/// What a filter's values are.
+/// What a filter's values are, and the columns it filters, each a lower-case
+/// `snake_case` identifier.
 ///
-/// One kind so far; the slices that add a list search (`q`, ADR 0020 §3) and
-/// the trash filter (ADR 0011 §8) add theirs here with their checks.
+/// The slice that adds the trash filter (ADR 0011 §8) adds its kind here
+/// with its checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilterKind {
     /// One or more record ids, the parameter repeated once per id
-    /// (`id=3&id=7`): the rows whose column holds one of them. Each id is
+    /// (`id=3&id=7`): the rows whose `column` holds one of them. Each id is
     /// ASCII digits from 1 to `v1_params::MAX_ID`, as a path id is, and at
     /// most [`MAX_FILTER_IDS`] are given; repeats count once. ra-core's
     /// `getMany`, which reads the records a form refers to, asks for them
     /// this way.
-    Ids,
+    Ids {
+        /// The column that holds the ids.
+        column: &'static str,
+    },
+    /// A search term ([`SearchTerm`]), given once: the rows in which one of
+    /// `columns` contains it, without regard to case and accents
+    /// (`models::search`, ADR 0020 §3). An empty term, or one of only white
+    /// space, sets no filter. Its parameter is [`SEARCH_PARAM`].
+    Search {
+        /// The text columns the search box covers (parity SHR-04), at least
+        /// one.
+        columns: &'static [&'static str],
+    },
+}
+
+impl FilterKind {
+    /// The columns the filter reads.
+    #[must_use]
+    pub const fn columns(&self) -> &[&'static str] {
+        match self {
+            Self::Ids { column } => std::slice::from_ref(column),
+            Self::Search { columns } => columns,
+        }
+    }
 }
 
 /// A filter that a list accepts: one entry of a [`ListSpec`]'s allow-list.
@@ -238,10 +271,37 @@ pub enum FilterKind {
 pub struct FilterKey {
     /// The query parameter's name.
     pub param: &'static str,
-    /// The column it filters, a lower-case `snake_case` identifier.
-    pub column: &'static str,
-    /// What its values are.
+    /// What its values are, and the columns it filters.
     pub kind: FilterKind,
+}
+
+impl FilterKey {
+    /// An id-list filter ([`FilterKind::Ids`]).
+    ///
+    /// - `param`: the query parameter's name.
+    /// - `column`: the column that holds the ids.
+    #[must_use]
+    pub const fn ids(param: &'static str, column: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::Ids { column },
+        }
+    }
+
+    /// The list's search box ([`FilterKind::Search`]), under
+    /// [`SEARCH_PARAM`].
+    ///
+    /// - `columns`: the columns it covers, those backend1's search box covered
+    ///   (ADR 0020 §3 and the resource's parity row). Text columns only: on
+    ///   any other type every search is a `500`, which
+    ///   [`ListSpec::problems`] can tell only for the id.
+    #[must_use]
+    pub const fn search(columns: &'static [&'static str]) -> Self {
+        Self {
+            param: SEARCH_PARAM,
+            kind: FilterKind::Search { columns },
+        }
+    }
 }
 
 /// What one admin list accepts: its sort fields, its default order and its
@@ -292,8 +352,10 @@ impl ListSpec {
     /// a sort key on [`ID_COLUMN`], and every key on it plain
     /// ([`Collation::Default`]); the default sort among the keys; no
     /// filter named like a [`RESERVED_PARAMS`] parameter or an empty name;
-    /// and every column a lower-case `snake_case` identifier, the only names
-    /// the SQL may receive from a spec.
+    /// a search, and nothing else, under [`SEARCH_PARAM`], with at least one
+    /// column and never [`ID_COLUMN`]; and every column a lower-case
+    /// `snake_case` identifier, the only names the SQL may receive from a
+    /// spec.
     #[must_use]
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
@@ -353,10 +415,29 @@ impl ListSpec {
             if !params.insert(key.param) {
                 problems.push(format!("filter {:?} is listed twice", key.param));
             }
-            if !is_identifier(key.column) {
+            for column in key.kind.columns() {
+                if !is_identifier(column) {
+                    problems.push(format!(
+                        "filter {:?}: column {column:?} is not a lower-case snake_case identifier",
+                        key.param
+                    ));
+                }
+            }
+            let search = matches!(key.kind, FilterKind::Search { .. });
+            if search != (key.param == SEARCH_PARAM) {
                 problems.push(format!(
-                    "filter {:?}: column {:?} is not a lower-case snake_case identifier",
-                    key.param, key.column
+                    "filter {:?}: a search, and only a search, is named {SEARCH_PARAM:?}",
+                    key.param
+                ));
+            }
+            if search && key.kind.columns().is_empty() {
+                problems.push(format!("filter {:?} searches no column", key.param));
+            }
+            // PostgreSQL has no lower(bigint): every search would be a 500.
+            if search && key.kind.columns().contains(&ID_COLUMN) {
+                problems.push(format!(
+                    "filter {:?} searches {ID_COLUMN:?}, which is not text",
+                    key.param
                 ));
             }
         }
@@ -370,6 +451,8 @@ pub enum FilterValue {
     /// The ids of a [`FilterKind::Ids`] filter, each once, in ascending
     /// order; never empty.
     Ids(BTreeSet<i64>),
+    /// The term of a [`FilterKind::Search`] filter; never empty.
+    Search(SearchTerm),
 }
 
 /// One filter of a request: which filter, and its checked values.
@@ -465,18 +548,33 @@ pub enum ListQueryError {
     /// of the list; it holds the parameter's name as the request sent it.
     #[error("the parameter {0:?} is not a filter of this list")]
     UnknownFilter(String),
-    /// A filter's values are not what its kind takes; it holds the
-    /// filter's name. Its message describes [`FilterKind::Ids`], the only
-    /// kind so far: a slice that adds a kind gives the kind's refusal its
-    /// own text.
+    /// A filter's values are not what its kind takes; it holds the filter's
+    /// name and why.
+    #[error("the filter {0:?} {1}")]
+    Filter(&'static str, FilterError),
+}
+
+/// Why a filter's values were refused.
+///
+/// The message is the end of an English sentence that starts with the
+/// filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, thiserror::Error)]
+pub enum FilterError {
+    /// A [`FilterKind::Ids`] value is no id, or there are too many.
     // The limits come from their constants, so that the description
     // follows a change of either.
     #[error(
-        "the filter {0:?} takes one to {max} record ids, each a whole number from 1 to {id}",
+        "takes one to {max} record ids, each a whole number from 1 to {id}",
         max = MAX_FILTER_IDS,
         id = v1_params::MAX_ID
     )]
-    Filter(&'static str),
+    Ids,
+    /// A [`FilterKind::Search`] parameter appears twice.
+    #[error("must appear at most once")]
+    Repeated,
+    /// The term of a [`FilterKind::Search`] was refused.
+    #[error(transparent)]
+    Term(#[from] SearchTermError),
 }
 
 impl ListQueryError {
@@ -490,7 +588,7 @@ impl ListQueryError {
             Self::Sort => SORT_PARAM,
             Self::Order => ORDER_PARAM,
             Self::UnknownFilter(name) => name,
-            Self::Filter(name) => name,
+            Self::Filter(name, _) => name,
         }
     }
 }
@@ -562,12 +660,12 @@ pub fn parse(spec: &ListSpec, raw: Option<&str>) -> Result<ListQuery, ListQueryE
         if values.is_empty() {
             continue;
         }
-        let value = match key.kind {
-            FilterKind::Ids => {
-                FilterValue::Ids(ids(&values).ok_or(ListQueryError::Filter(key.param))?)
-            }
-        };
-        filters.push(Filter { key: *key, value });
+        let value = filter_value(key.kind, &values)
+            .map_err(|error| ListQueryError::Filter(key.param, error))?;
+        // An empty search term sets no filter.
+        if let Some(value) = value {
+            filters.push(Filter { key: *key, value });
+        }
     }
 
     Ok(ListQuery {
@@ -577,6 +675,26 @@ pub fn parse(spec: &ListSpec, raw: Option<&str>) -> Result<ListQuery, ListQueryE
         direction,
         filters,
     })
+}
+
+/// The checked value of a filter that the request names, or `None` when its
+/// value sets no filter.
+///
+/// - `kind`: what the filter takes.
+/// - `values`: the parameter's values, at least one, in request order.
+fn filter_value(kind: FilterKind, values: &[&str]) -> Result<Option<FilterValue>, FilterError> {
+    match kind {
+        FilterKind::Ids { .. } => {
+            let ids = ids(values).ok_or(FilterError::Ids)?;
+            Ok(Some(FilterValue::Ids(ids)))
+        }
+        FilterKind::Search { .. } => {
+            let [value] = values else {
+                return Err(FilterError::Repeated);
+            };
+            Ok(SearchTerm::parse(value)?.map(FilterValue::Search))
+        }
+    }
 }
 
 /// The ids of an id-list filter's values: each a path-style id
@@ -625,8 +743,8 @@ mod tests {
     use super::*;
 
     /// A probe spec: two text fields, an id and an instant, a default sort
-    /// that is descending, and two id-list filters. Invented names: no
-    /// resource slice owns them.
+    /// that is descending, two id-list filters and a search over both text
+    /// columns. Invented names: no resource slice owns them.
     const PROBE: ListSpec = ListSpec {
         sort_keys: &[
             SortKey::text("title", "title"),
@@ -637,16 +755,9 @@ mod tests {
         default_sort: "createdAt",
         default_direction: Direction::Desc,
         filters: &[
-            FilterKey {
-                param: "id",
-                column: "id",
-                kind: FilterKind::Ids,
-            },
-            FilterKey {
-                param: "authorId",
-                column: "author_id",
-                kind: FilterKind::Ids,
-            },
+            FilterKey::ids("id", "id"),
+            FilterKey::ids("authorId", "author_id"),
+            FilterKey::search(&["title", "author_name"]),
         ],
     };
 
@@ -829,7 +940,8 @@ mod tests {
     #[test]
     fn an_unknown_parameter_is_refused_and_named() {
         for (raw, name) in [
-            ("q=alma", "q"),
+            ("search=alma", "search"),
+            ("Q=alma", "Q"),
             ("ID=1", "ID"),
             ("filter=%7B%7D", "filter"),
             ("_sort=title", "_sort"),
@@ -893,11 +1005,14 @@ mod tests {
         ] {
             assert_eq!(
                 probe(&format!("id={value}")),
-                Err(ListQueryError::Filter("id")),
+                Err(ListQueryError::Filter("id", FilterError::Ids)),
                 "{value:?}"
             );
         }
-        assert_eq!(probe("id=1&id=x&id=2"), Err(ListQueryError::Filter("id")));
+        assert_eq!(
+            probe("id=1&id=x&id=2"),
+            Err(ListQueryError::Filter("id", FilterError::Ids))
+        );
         assert_eq!(
             probe("id=9007199254740991")
                 .expect("the largest id")
@@ -907,32 +1022,84 @@ mod tests {
         );
         // 101 values are refused, even when they repeat one id.
         let too_many = vec!["id=1"; 101].join("&");
-        assert_eq!(probe(&too_many), Err(ListQueryError::Filter("id")));
+        assert_eq!(
+            probe(&too_many),
+            Err(ListQueryError::Filter("id", FilterError::Ids))
+        );
+    }
+
+    /// The search term that `raw` filters the probe by, or `None`.
+    fn searched(raw: &str) -> Result<Option<String>, ListQueryError> {
+        probe(raw).map(|query| {
+            query.filters.iter().find_map(|filter| match &filter.value {
+                FilterValue::Search(term) => Some(term.as_str().to_owned()),
+                FilterValue::Ids(_) => None,
+            })
+        })
+    }
+
+    #[test]
+    fn the_search_term_is_decoded_and_trimmed_and_an_empty_one_is_no_filter() {
+        // As `URLSearchParams` writes „ Ő & ű=1 %_ ”.
+        assert_eq!(
+            searched("q=+%C5%90+%26+%C5%B1%3D1+%25_+"),
+            Ok(Some("Ő & ű=1 %_".to_owned()))
+        );
+        for empty in ["q=", "q", "q=++", "q=%C2%A0", ""] {
+            assert_eq!(probe(empty).map(|query| query.filters), Ok(Vec::new()));
+        }
+        assert_eq!(
+            PROBE.filters[2].kind.columns(),
+            ["title", "author_name"],
+            "the search covers both text columns"
+        );
+        assert_eq!(PROBE.filters[1].kind.columns(), ["author_id"]);
+    }
+
+    #[test]
+    fn a_search_term_is_refused_when_it_is_too_long_holds_nul_or_is_repeated() {
+        let refused = |error| Err(ListQueryError::Filter("q", error));
+        let longest = "x".repeat(200);
+        assert_eq!(searched(&format!("q={longest}")), Ok(Some(longest.clone())));
+        assert_eq!(
+            searched(&format!("q={longest}x")),
+            refused(FilterError::Term(SearchTermError::TooLong))
+        );
+        assert_eq!(
+            searched("q=a%00b"),
+            refused(FilterError::Term(SearchTermError::InvalidCharacter))
+        );
+        for repeated in ["q=a&q=b", "q=a&q=a", "q=&q="] {
+            assert_eq!(searched(repeated), refused(FilterError::Repeated));
+        }
     }
 
     #[test]
     fn the_first_failing_check_wins_whatever_the_query_order() {
         assert_eq!(
-            probe("q=x&order=up&sort=nope&perPage=7&page=0"),
+            probe("x=1&q=%00&order=up&sort=nope&perPage=7&page=0"),
             Err(ListQueryError::Page)
         );
         assert_eq!(
-            probe("q=x&order=up&sort=nope&perPage=7"),
+            probe("x=1&order=up&sort=nope&perPage=7"),
             Err(ListQueryError::PerPage)
         );
-        assert_eq!(probe("q=x&order=up&sort=nope"), Err(ListQueryError::Sort));
-        assert_eq!(probe("id=x&q=x&order=up"), Err(ListQueryError::Order));
+        assert_eq!(probe("x=1&order=up&sort=nope"), Err(ListQueryError::Sort));
+        assert_eq!(probe("id=x&x=1&order=up"), Err(ListQueryError::Order));
         // An unknown name before a bad value, wherever it is.
         assert_eq!(
-            probe("id=x&q=x"),
-            Err(ListQueryError::UnknownFilter("q".to_owned()))
+            probe("id=x&q=%00&x=1"),
+            Err(ListQueryError::UnknownFilter("x".to_owned()))
         );
         // Then the filters in the spec's order.
-        assert_eq!(probe("authorId=x&id=x"), Err(ListQueryError::Filter("id")));
+        assert_eq!(
+            probe("q=%00&authorId=x&id=x"),
+            Err(ListQueryError::Filter("id", FilterError::Ids))
+        );
         // The derived order is the check order.
         let mut errors = [
-            ListQueryError::Filter("id"),
-            ListQueryError::UnknownFilter("q".to_owned()),
+            ListQueryError::Filter("id", FilterError::Ids),
+            ListQueryError::UnknownFilter("x".to_owned()),
             ListQueryError::Order,
             ListQueryError::Sort,
             ListQueryError::PerPage,
@@ -946,8 +1113,8 @@ mod tests {
                 ListQueryError::PerPage,
                 ListQueryError::Sort,
                 ListQueryError::Order,
-                ListQueryError::UnknownFilter("q".to_owned()),
-                ListQueryError::Filter("id"),
+                ListQueryError::UnknownFilter("x".to_owned()),
+                ListQueryError::Filter("id", FilterError::Ids),
             ]
         );
     }
@@ -971,11 +1138,25 @@ mod tests {
             (ListQueryError::Sort, "sort", "can be sorted on"),
             (ListQueryError::Order, "order", "ASC or DESC"),
             (
-                ListQueryError::UnknownFilter("q".to_owned()),
-                "q",
-                "\"q\" is not a filter",
+                ListQueryError::UnknownFilter("x".to_owned()),
+                "x",
+                "\"x\" is not a filter",
             ),
-            (ListQueryError::Filter("id"), "id", "one to 100 record ids"),
+            (
+                ListQueryError::Filter("id", FilterError::Ids),
+                "id",
+                "one to 100 record ids",
+            ),
+            (
+                ListQueryError::Filter("q", FilterError::Repeated),
+                "q",
+                "the filter \"q\" must appear at most once",
+            ),
+            (
+                ListQueryError::Filter("q", FilterError::Term(SearchTermError::TooLong)),
+                "q",
+                "the filter \"q\" is longer than 200 characters",
+            ),
         ] {
             assert_eq!(error.parameter(), parameter, "{error:?}");
             let message = error.to_string();
@@ -983,7 +1164,7 @@ mod tests {
         }
         // The filter's limits are read from their constants.
         assert_eq!(
-            ListQueryError::Filter("id").to_string(),
+            ListQueryError::Filter("id", FilterError::Ids).to_string(),
             format!(
                 "the filter \"id\" takes one to {MAX_FILTER_IDS} record ids, each a whole number \
                  from 1 to {}",
@@ -1060,25 +1241,18 @@ mod tests {
         const INJECTED_COLUMN: SortKey = SortKey::text("name", "name; DROP");
         // PostgreSQL refuses a collation on the bigint id.
         const TEXT_ID: SortKey = SortKey::text("id", "id");
-        const IDS: FilterKey = FilterKey {
-            param: "id",
-            column: "id",
-            kind: FilterKind::Ids,
-        };
-        const NAMED_SORT: FilterKey = FilterKey {
-            param: "sort",
-            column: "id",
-            kind: FilterKind::Ids,
-        };
-        const UNNAMED: FilterKey = FilterKey {
-            param: "",
-            column: "id",
-            kind: FilterKind::Ids,
-        };
-        const DIGIT_COLUMN: FilterKey = FilterKey {
+        const IDS: FilterKey = FilterKey::ids("id", "id");
+        const NAMED_SORT: FilterKey = FilterKey::ids("sort", "id");
+        const UNNAMED: FilterKey = FilterKey::ids("", "id");
+        const DIGIT_COLUMN: FilterKey = FilterKey::ids("x", "1x");
+        const SEARCH: FilterKey = FilterKey::search(&["name"]);
+        const SEARCH_NOTHING: FilterKey = FilterKey::search(&[]);
+        const SEARCH_ID: FilterKey = FilterKey::search(&["name", "id"]);
+        const SEARCH_INJECTED: FilterKey = FilterKey::search(&["name", "name; DROP"]);
+        const IDS_NAMED_Q: FilterKey = FilterKey::ids("q", "id");
+        const SEARCH_NAMED_X: FilterKey = FilterKey {
             param: "x",
-            column: "1x",
-            kind: FilterKind::Ids,
+            kind: FilterKind::Search { columns: &["name"] },
         };
         let spec = |sort_keys: &'static [SortKey],
                     default_sort: &'static str,
@@ -1116,6 +1290,17 @@ mod tests {
                 spec(&[ID], "id", &[DIGIT_COLUMN]),
                 "not a lower-case snake_case identifier",
             ),
+            (
+                spec(&[ID], "id", &[SEARCH_INJECTED]),
+                "column \"name; DROP\" is not a lower-case snake_case identifier",
+            ),
+            (spec(&[ID], "id", &[SEARCH_NOTHING]), "searches no column"),
+            (spec(&[ID], "id", &[SEARCH_ID]), "which is not text"),
+            (spec(&[ID], "id", &[IDS_NAMED_Q]), "only a search, is named"),
+            (
+                spec(&[ID], "id", &[SEARCH_NAMED_X]),
+                "only a search, is named",
+            ),
         ] {
             let problems = defective.problems();
             assert!(
@@ -1123,7 +1308,10 @@ mod tests {
                 "{defect}: {problems:?}"
             );
         }
-        assert_eq!(spec(&[ID], "id", &[IDS]).problems(), Vec::<String>::new());
+        assert_eq!(
+            spec(&[ID], "id", &[IDS, SEARCH]).problems(),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -1152,68 +1340,86 @@ mod tests {
             proptest::collection::vec(1..=v1_params::MAX_ID, 0..=MAX_FILTER_IDS),
             // Few distinct values, so that repeats occur.
             proptest::collection::vec(1..=5i64, 0..=6),
+            // Any text, so that some are empty or white space and set none.
+            proptest::option::of("[ \\PC]{0,12}"),
         )
-            .prop_map(|(page, per_page, sort, direction, ids, author_ids)| {
-                let mut params = Vec::new();
-                if let Some(page) = page {
-                    params.push(format!("page={page}"));
-                }
-                if let Some(per_page) = per_page {
-                    params.push(format!("perPage={per_page}"));
-                }
-                if let Some(sort) = sort {
-                    params.push(format!("sort={}", sort.field));
-                }
-                if let Some(direction) = direction {
-                    params.push(format!("order={direction}"));
-                }
-                params.extend(ids.iter().map(|id| format!("id={id}")));
-                params.extend(author_ids.iter().map(|id| format!("authorId={id}")));
-                let mut filters = Vec::new();
-                if !ids.is_empty() {
-                    filters.push(Filter {
-                        key: PROBE.filters[0],
-                        value: FilterValue::Ids(ids.iter().copied().collect()),
+            .prop_map(
+                |(page, per_page, sort, direction, ids, author_ids, search)| {
+                    let mut params = Vec::new();
+                    if let Some(page) = page {
+                        params.push(format!("page={page}"));
+                    }
+                    if let Some(per_page) = per_page {
+                        params.push(format!("perPage={per_page}"));
+                    }
+                    if let Some(sort) = sort {
+                        params.push(format!("sort={}", sort.field));
+                    }
+                    if let Some(direction) = direction {
+                        params.push(format!("order={direction}"));
+                    }
+                    params.extend(ids.iter().map(|id| format!("id={id}")));
+                    params.extend(author_ids.iter().map(|id| format!("authorId={id}")));
+                    if let Some(search) = &search {
+                        let value: String =
+                            form_urlencoded::byte_serialize(search.as_bytes()).collect();
+                        params.push(format!("q={value}"));
+                    }
+                    let mut filters = Vec::new();
+                    if !ids.is_empty() {
+                        filters.push(Filter {
+                            key: PROBE.filters[0],
+                            value: FilterValue::Ids(ids.iter().copied().collect()),
+                        });
+                    }
+                    if !author_ids.is_empty() {
+                        filters.push(Filter {
+                            key: PROBE.filters[1],
+                            value: FilterValue::Ids(author_ids.iter().copied().collect()),
+                        });
+                    }
+                    let term = search.and_then(|search| SearchTerm::parse(&search).expect("short"));
+                    if let Some(term) = term {
+                        filters.push(Filter {
+                            key: PROBE.filters[2],
+                            value: FilterValue::Search(term),
+                        });
+                    }
+                    let direction = direction.unwrap_or(if sort.is_none() {
+                        PROBE.default_direction
+                    } else {
+                        Direction::Asc
                     });
-                }
-                if !author_ids.is_empty() {
-                    filters.push(Filter {
-                        key: PROBE.filters[1],
-                        value: FilterValue::Ids(author_ids.iter().copied().collect()),
-                    });
-                }
-                let direction = direction.unwrap_or(if sort.is_none() {
-                    PROBE.default_direction
-                } else {
-                    Direction::Asc
-                });
-                let query = ListQuery {
-                    page: page.unwrap_or(1),
-                    per_page: per_page.unwrap_or(DEFAULT_PER_PAGE),
-                    sort: sort.unwrap_or_else(|| {
-                        PROBE.sort_key(PROBE.default_sort).expect("the default")
-                    }),
-                    direction,
-                    filters,
-                };
-                (params, query)
-            })
+                    let query = ListQuery {
+                        page: page.unwrap_or(1),
+                        per_page: per_page.unwrap_or(DEFAULT_PER_PAGE),
+                        sort: sort.unwrap_or_else(|| {
+                            PROBE.sort_key(PROBE.default_sort).expect("the default")
+                        }),
+                        direction,
+                        filters,
+                    };
+                    (params, query)
+                },
+            )
             .prop_flat_map(|(params, query)| (Just(params).prop_shuffle(), Just(query)))
             .prop_map(|(params, query)| (params.join("&"), query))
     }
 
-    /// A lower-case `snake_case` identifier other than `id` and the names of
-    /// the paging and sort parameters, so that a generated spec stays valid.
+    /// A lower-case `snake_case` identifier other than `id`, `q` and the names
+    /// of the paging and sort parameters, so that a generated spec stays
+    /// valid.
     fn identifier() -> impl Strategy<Value = String> {
-        "[a-z_][a-z0-9_]{0,11}".prop_filter("neither id nor a reserved name", |name| {
-            name != ID_COLUMN && !RESERVED_PARAMS.contains(&name.as_str())
+        "[a-z_][a-z0-9_]{0,11}".prop_filter("no name with a meaning of its own", |name| {
+            name != ID_COLUMN && name != SEARCH_PARAM && !RESERVED_PARAMS.contains(&name.as_str())
         })
     }
 
     /// A spec built from generated names: a plain key on `id`, a text key
     /// per column of `columns` (its field named like the column), an
-    /// id-list filter per column of `filter_columns` (named like it), and
-    /// the default sort picked by `default` among the keys. Its slices are
+    /// id-list filter per column of `filter_columns` (named like it), a
+    /// search over `columns` when there are any, and the default sort picked
+    /// by `default` among the keys. Its slices are
     /// leaked to get the `'static` slices a spec holds; a test process ends
     /// soon.
     ///
@@ -1233,17 +1439,17 @@ mod tests {
             let column = leak(column);
             SortKey::text(column, column)
         }));
-        let filters: Vec<FilterKey> = filter_columns
+        let mut filters: Vec<FilterKey> = filter_columns
             .iter()
             .map(|column| {
                 let column = leak(column);
-                FilterKey {
-                    param: column,
-                    column,
-                    kind: FilterKind::Ids,
-                }
+                FilterKey::ids(column, column)
             })
             .collect();
+        if !columns.is_empty() {
+            let searched: Vec<&'static str> = columns.iter().map(leak).collect();
+            filters.push(FilterKey::search(Vec::leak(searched)));
+        }
         let default_sort = sort_keys[default % sort_keys.len()].field;
         ListSpec {
             sort_keys: Vec::leak(sort_keys),
@@ -1261,7 +1467,14 @@ mod tests {
             .sort_keys
             .iter()
             .flat_map(|key| [key.field, key.column])
-            .chain(PROBE.filters.iter().flat_map(|key| [key.param, key.column]))
+            .chain(PROBE.filters.iter().map(|key| key.param))
+            .chain(
+                PROBE
+                    .filters
+                    .iter()
+                    .flat_map(|key| key.kind.columns())
+                    .copied(),
+            )
             .collect();
         prop_oneof![
             proptest::sample::select(listed.clone()).prop_map(str::to_owned),
@@ -1288,10 +1501,10 @@ mod tests {
     /// value that may be wrong for it; or any text.
     fn refused_or_any_query() -> impl Strategy<Value = String> {
         let names = vec![
-            "page", "perPage", "sort", "order", "id", "authorId", "q", "",
+            "page", "perPage", "sort", "order", "id", "authorId", "q", "x", "",
         ];
         let values = vec![
-            "1", "0", "25", "30", "title", "nope", "ASC", "asc", "7", "x", "",
+            "1", "0", "25", "30", "title", "nope", "ASC", "asc", "7", "x", "%00", "",
         ];
         prop_oneof![
             proptest::collection::vec(
@@ -1329,9 +1542,13 @@ mod tests {
                 prop_assert!(PROBE.sort_keys.contains(&query.sort));
                 for filter in &query.filters {
                     prop_assert!(PROBE.filters.contains(&filter.key));
-                    let FilterValue::Ids(ids) = &filter.value;
-                    prop_assert!(!ids.is_empty() && ids.len() <= MAX_FILTER_IDS);
-                    prop_assert!(ids.iter().all(|id| (1..=v1_params::MAX_ID).contains(id)));
+                    match &filter.value {
+                        FilterValue::Ids(ids) => {
+                            prop_assert!(!ids.is_empty() && ids.len() <= MAX_FILTER_IDS);
+                            prop_assert!(ids.iter().all(|id| (1..=v1_params::MAX_ID).contains(id)));
+                        }
+                        FilterValue::Search(term) => prop_assert!(!term.as_str().is_empty()),
+                    }
                 }
             }
         }
@@ -1439,11 +1656,7 @@ mod tests {
             let mut spec = spec_of(&columns, &filter_columns, 0, Direction::Asc);
             if in_a_filter {
                 let mut filters = spec.filters.to_vec();
-                filters.push(FilterKey {
-                    param: "Bad",
-                    column: bad,
-                    kind: FilterKind::Ids,
-                });
+                filters.push(FilterKey::ids("Bad", bad));
                 spec.filters = Vec::leak(filters);
             } else {
                 let mut sort_keys = spec.sort_keys.to_vec();

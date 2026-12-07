@@ -228,6 +228,8 @@ describe("hu.ts", () => {
       invalid_order: [],
       unknown_filter: [],
       invalid_filter: [],
+      "search.term_too_long": [],
+      "search.invalid_term": [],
       ...WRITE_REFUSAL_PARAMS,
     }
     const unknown = Object.entries(hu.errors).flatMap(([code, message]) =>

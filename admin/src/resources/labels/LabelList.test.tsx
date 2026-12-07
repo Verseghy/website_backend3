@@ -276,6 +276,65 @@ describe("the „Címkék” list", () => {
     expect(screen.queryByText("Próbacímke 01")).toBeNull()
   })
 
+  it("searches by name from the first page, and an emptied box lists every label again (SHR-04)", async () => {
+    const { api, router } = mountAdmin("/admin/labels?page=2&perPage=25")
+    await screen.findByText("Próbacímke 26")
+    const box = screen.getByRole("textbox", { name: hu.ra.action.search })
+
+    await userEvent.type(box, "ünnep %")
+    await waitFor(() => {
+      expect(api.listQueries()).toContain(`${FIRST_PAGE}&q=%C3%BCnnep+%25`)
+    })
+
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.ra.action.clear_search })
+    )
+    expect(box).toHaveValue("")
+    // The whole first page may come from ra-core's cache, so the list's
+    // address says what it shows.
+    await waitFor(() => {
+      const shown = new URLSearchParams(router.state.location.search)
+      expect([shown.get("filter"), shown.get("page")]).toEqual(["{}", "1"])
+    })
+  })
+
+  it("says in Hungarian why the server refused a search term", async () => {
+    // ra-core also logs a refused list request to the console.
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    const { api } = mountAdmin("/admin/labels")
+    await screen.findByText("Próbacímke 01")
+    api.fetch.mockImplementation(async () =>
+      json(422, {
+        error: "search.term_too_long",
+        description: "d",
+        field: "q",
+        params: {},
+      })
+    )
+    await userEvent.click(
+      screen.getByRole("textbox", { name: hu.ra.action.search })
+    )
+    await userEvent.paste("x".repeat(201))
+    expect(
+      await screen.findByText(
+        "A keresett kifejezés legfeljebb 200 karakter lehet."
+      )
+    ).toBeInTheDocument()
+    expect(logged.mock.calls.map(([error]) => String(error))).toEqual([
+      "HttpError: errors.search.term_too_long",
+    ])
+  })
+
+  it("opens with the search term a URL asks for in the box", async () => {
+    const filter = encodeURIComponent(JSON.stringify({ q: "próba" }))
+    const { api } = mountAdmin(`/admin/labels?filter=${filter}`)
+    await screen.findByText("Próbacímke 01")
+    expect(
+      screen.getByRole("textbox", { name: hu.ra.action.search })
+    ).toHaveValue("próba")
+    expect(api.listQueries()).toEqual([`${FIRST_PAGE}&q=pr%C3%B3ba`])
+  })
+
   it("opens the page size a URL asks for", async () => {
     const { api } = mountAdmin("/admin/labels?page=1&perPage=10")
     expect(await screen.findByText("Próbacímke 10")).toBeInTheDocument()

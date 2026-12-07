@@ -214,6 +214,8 @@ describe("getList", () => {
     [401, "unauthorized", null, "errors.unauthorized"],
     [422, "invalid_per_page", "perPage", "errors.invalid_per_page"],
     [422, "invalid_sort", "sort", "errors.invalid_sort"],
+    [422, "search.term_too_long", "q", "errors.search.term_too_long"],
+    [422, "search.invalid_term", "q", "errors.search.invalid_term"],
   ])(
     "rejects a %d %s with the envelope's Hungarian message and the status checkError reads",
     async (status, code, field, key) => {
@@ -233,12 +235,12 @@ describe("getList", () => {
   it("shows a code this build does not know with the server's text", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () =>
       json(422, {
-        ...envelope("search.term_too_long", "q"),
-        description: "Too long",
+        ...envelope("probe.too_new", "q"),
+        description: "Too new",
       })
     )
     const error = await rejection(provider(fetch).getList("probes", {}))
-    expect(error).toMatchObject({ status: 422, message: "Too long" })
+    expect(error).toMatchObject({ status: 422, message: "Too new" })
   })
 
   it("rejects a refusal without an envelope with the generic Hungarian message", async () => {
