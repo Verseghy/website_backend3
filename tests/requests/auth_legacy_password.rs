@@ -330,7 +330,7 @@ async fn the_sign_in_rules_come_from_the_settings() {
             SignInRules::new(&settings),
             SignInRules {
                 force_change_short_legacy_password: true,
-                throttle: settings.login_throttle.account,
+                throttle: settings.login_throttle,
             }
         );
     })

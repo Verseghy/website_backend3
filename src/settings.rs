@@ -44,9 +44,10 @@
 //! budget beside it.
 //!
 //! The sign-in throttle (`settings.login_throttle`, ADR 0023 §3) is checked
-//! here in full, through [`AccountThrottle::new`]: every number is at least
-//! 1, the longest lock is not shorter than the first one, and the failures
-//! are not forgotten before their lock ends.
+//! here in full, through [`AccountThrottle::new`] and the types of
+//! [`AddressThrottle::new`]: every number is at least 1, the longest lock is
+//! not shorter than the first one, and the failures are not forgotten before
+//! their lock ends.
 //!
 //! The limits of password hashing (`settings.password_hashing`) are checked
 //! here through [`HashPermits`] and [`HashWait`]. How many permits `auto`
@@ -102,7 +103,7 @@ use crate::domain::{
         ExpirationError, JwtSecret, LocationsError, TokenLocation, check_expiration,
         check_locations,
     },
-    throttle::AccountThrottle,
+    throttle::{AccountThrottle, AddressThrottle},
     totp_secret::TotpEncryptionKey,
 };
 
@@ -119,7 +120,8 @@ pub struct Settings {
     pub metrics: MetricsSettings,
     /// Admin sign-in and the admin session (ADR 0006 §3, §6, §8).
     pub admin_auth: AdminAuthSettings,
-    /// When failed sign-in attempts lock an account (ADR 0023 §3).
+    /// When failed sign-in attempts lock an account or a client address
+    /// (ADR 0023 §3).
     pub login_throttle: LoginThrottleSettings,
     /// How many passwords are hashed at once
     /// (`crate::models::password_hashing`).
@@ -298,6 +300,12 @@ pub struct LoginThrottleSettings {
     /// `decay_secs` (86,400) after the last one.
     #[serde(deserialize_with = "account_throttle")]
     pub account: AccountThrottle,
+    /// The per-address part: after `max_failures` failures (20) from one
+    /// client address within `window_secs` (900), its attempts are refused
+    /// until the oldest of them is that old. An IPv6 client is counted by its
+    /// /64 network (ADR 0050 §3), which is no setting.
+    #[serde(deserialize_with = "address_throttle")]
+    pub address: AddressThrottle,
 }
 
 /// The full key of [`LoginThrottleSettings::account`], for error messages.
@@ -337,6 +345,33 @@ fn account_throttle<'de, D: Deserializer<'de>>(
         fields.decay_secs,
     )
     .map_err(D::Error::custom)
+}
+
+/// The full key of [`LoginThrottleSettings::address`], for error messages.
+pub const LOGIN_THROTTLE_ADDRESS_KEY: &str = "settings.login_throttle.address";
+
+/// The keys of `settings.login_throttle.address`, as written in the YAML.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AddressThrottleFields {
+    /// The failures that fill the window.
+    max_failures: NonZeroU16,
+    /// How long a failure counts, in seconds.
+    window_secs: NonZeroU32,
+}
+
+/// Reads `settings.login_throttle.address`. A value that is 0 or no whole
+/// number is reported at its key's full path, as for [`account_throttle`].
+///
+/// - `deserializer`: the deserializer at that key.
+fn address_throttle<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<AddressThrottle, D::Error> {
+    let fields = AddressThrottleFields::deserialize(deserializer)?;
+    Ok(AddressThrottle::new(
+        fields.max_failures,
+        fields.window_secs,
+    ))
 }
 
 /// The limits of password hashing (`crate::models::password_hashing`).
@@ -710,7 +745,8 @@ pub enum SettingsError {
          {ADMIN_UI_DIST_DIR_KEY}, {METRICS_BINDING_KEY}, {METRICS_PORT_KEY}, \
          {TOTP_ENCRYPTION_KEY_KEY}, {SESSION_ABSOLUTE_MAX_SECS_KEY}, {RESET_LINK_TTL_SECS_KEY}, \
          {TEMP_PASSWORD_TTL_SECS_KEY}, {FORCE_CHANGE_SHORT_LEGACY_PASSWORD_KEY}, \
-         {LOGIN_THROTTLE_ACCOUNT_KEY}, {PASSWORD_HASHING_KEY} (permits, wait_secs), \
+         {LOGIN_THROTTLE_ACCOUNT_KEY}, {LOGIN_THROTTLE_ADDRESS_KEY}, \
+         {PASSWORD_HASHING_KEY} (permits, wait_secs), \
          {IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY}, \
          {IMAGE_OPTIMISATION_PNG_KEY}, {IMPORT_SOURCE_DATABASE_URL_KEY}, {MEDIA_KEY} \
          (root, tmp_dir, trash_dir, min_free_bytes, public_base_url, serve_storage) and \
@@ -977,6 +1013,7 @@ mod tests {
                 "max_lock_secs": 900,
                 "decay_secs": 86_400,
             },
+            "address": { "max_failures": 20, "window_secs": 900 },
         })
     }
 
@@ -985,16 +1022,16 @@ mod tests {
         json!({ "permits": "auto", "wait_secs": 5 })
     }
 
-    /// A complete section whose `login_throttle.account.<key>` is `value`, or
+    /// A complete section whose `login_throttle.<part>.<key>` is `value`, or
     /// has no `<key>` when `value` is `None`.
-    fn with_account_throttle(key: &str, value: Option<Value>) -> Value {
+    fn with_throttle(part: &str, key: &str, value: Option<Value>) -> Value {
         let mut section = section("x", &metrics());
-        let account = section["login_throttle"]["account"]
+        let part = section["login_throttle"][part]
             .as_object_mut()
             .expect("an object");
         match value {
-            Some(value) => account.insert(key.to_owned(), value),
-            None => account.remove(key),
+            Some(value) => part.insert(key.to_owned(), value),
+            None => part.remove(key),
         };
         section
     }
@@ -1035,7 +1072,7 @@ mod tests {
                 "decay_secs is 899, less than max_lock_secs (900);",
             ),
         ] {
-            let found = invalid(&with_account_throttle(key, Some(value.clone())));
+            let found = invalid(&with_throttle("account", key, Some(value.clone())));
             assert_eq!(found.0, path, "{key} = {value}: {}", found.1);
             assert!(
                 found.1.starts_with(expected),
@@ -1046,13 +1083,62 @@ mod tests {
         // No default: a missing key stops the boot and names it.
         for key in ["max_failures", "lock_secs", "max_lock_secs", "decay_secs"] {
             assert_eq!(
-                invalid(&with_account_throttle(key, None)),
+                invalid(&with_throttle("account", key, None)),
                 (
                     LOGIN_THROTTLE_ACCOUNT_KEY.to_owned(),
                     format!("missing field `{key}`")
                 )
             );
         }
+    }
+
+    #[test]
+    fn bad_address_throttle_values_name_their_key() {
+        for (key, value, expected) in [
+            (
+                "max_failures",
+                json!(0),
+                "invalid value: integer `0`, expected a nonzero",
+            ),
+            (
+                "max_failures",
+                json!(65_536),
+                "invalid value: integer `65536`",
+            ),
+            (
+                "window_secs",
+                json!(0),
+                "invalid value: integer `0`, expected a nonzero",
+            ),
+            ("window_secs", json!("15m"), "invalid type: string"),
+            ("extra", json!(1), "unknown field `extra`"),
+        ] {
+            let (path, message) = invalid(&with_throttle("address", key, Some(value.clone())));
+            assert_eq!(path, format!("{LOGIN_THROTTLE_ADDRESS_KEY}.{key}"));
+            assert!(message.starts_with(expected), "{key} = {value}: {message}");
+        }
+        // No default: a missing key, or the whole part, stops the boot.
+        for key in ["max_failures", "window_secs"] {
+            assert_eq!(
+                invalid(&with_throttle("address", key, None)),
+                (
+                    LOGIN_THROTTLE_ADDRESS_KEY.to_owned(),
+                    format!("missing field `{key}`")
+                )
+            );
+        }
+        let mut section = section("x", &metrics());
+        let throttle = section["login_throttle"]
+            .as_object_mut()
+            .expect("an object");
+        throttle.remove("address");
+        assert_eq!(
+            invalid(&section),
+            (
+                "settings.login_throttle".to_owned(),
+                "missing field `address`".to_owned()
+            )
+        );
     }
 
     /// A complete section whose `password_hashing` value is `limits`.
@@ -1352,6 +1438,10 @@ mod tests {
                         NonZeroU32::new(86_400).expect("positive"),
                     )
                     .expect("in order"),
+                    address: AddressThrottle::new(
+                        NonZeroU16::new(20).expect("positive"),
+                        NonZeroU32::new(900).expect("positive"),
+                    ),
                 },
                 image_optimisation: ImageOptimisationSettings {
                     pixel_budget: PixelBudget::DEFAULT,
@@ -1616,6 +1706,7 @@ mod tests {
             TEMP_PASSWORD_TTL_SECS_KEY,
             FORCE_CHANGE_SHORT_LEGACY_PASSWORD_KEY,
             LOGIN_THROTTLE_ACCOUNT_KEY,
+            LOGIN_THROTTLE_ADDRESS_KEY,
             IMAGE_OPTIMISATION_PNG_KEY,
             IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY,
             IMPORT_SOURCE_DATABASE_URL_KEY,

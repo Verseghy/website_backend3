@@ -698,10 +698,11 @@ fn every_config_writes_out_the_admin_auth_defaults_of_adr_0006() {
 #[test]
 fn every_config_writes_out_the_sign_in_throttle_of_adr_0023() {
     // ADR 0023 §3: 5 failures, 1 minute doubling up to 15, forgotten after
-    // 24 hours. The code has no default, and a limit tried locally is the
-    // one production enforces.
+    // 24 hours; 20 failures of one client address in 15 minutes. The code has
+    // no default, and a limit tried locally is the one production enforces.
     let expected = "\n  login_throttle:\n    account:\n      max_failures: 5\n      \
-                    lock_secs: 60\n      max_lock_secs: 900\n      decay_secs: 86400\n";
+                    lock_secs: 60\n      max_lock_secs: 900\n      decay_secs: 86400\n    \
+                    address:\n      max_failures: 20\n      window_secs: 900\n";
     for file in [
         "config/development.yaml",
         "config/test.yaml",

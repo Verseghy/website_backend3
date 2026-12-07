@@ -56,14 +56,15 @@
 //! its own, because ADR 0011 §5 has no such action and the `login` entry
 //! already records the sign-in that made it. Every failed sign-in counts on
 //! the sign-in throttle, and one of a known account writes `login_failed`
-//! with it ([`record_failed_sign_in`]); a logout writes `logout`
+//! with it, and `account_locked` when it locks the account
+//! ([`record_failed_sign_in`]); a logout writes `logout`
 //! ([`ActiveModel::log_out`]). Each entry is about the account (`entity`
 //! `users/<id>`, never a label: ADR 0011 §5 keeps names of people out of the
 //! log) and holds the request id and the client address of the request
 //! ([`RequestContext`]). The entries of a completed sign-in and of a logout
 //! record a change of the account and are written on its transaction; a
-//! failed sign-in changes nothing but its throttle counter, and its entry
-//! commits with that counter, on a transaction of its own (ADR 0011 §5). The
+//! failed sign-in changes nothing but its throttle counters, and its entries
+//! commit with them, on a transaction of their own (ADR 0011 §5). The
 //! [`Authenticable`] impl lets Loco's `JWTWithUser` extractor load the
 //! account a token names, and [`Model::session_state`] hands the admin session check
 //! (`open_session` in `controllers::admin::session`, which the admin route
@@ -101,10 +102,11 @@ use crate::domain::{
     },
     seed::SeedAccount,
     session::{AUTH_TIME_CLAIM, AccountState, SCOPE_CLAIM, SessionScope, TOKEN_VERSION_CLAIM},
-    throttle::{AccountThrottle, Locked, ThrottleKey},
+    throttle::{Locked, ThrottleKey},
     totp::TotpSecret,
     totp_secret::{self, DecryptError, TotpEncryptionKey},
 };
+use crate::settings::LoginThrottleSettings;
 
 /// The roles and the extra grants of the account `$1`, in one statement:
 /// each row carries either a `user_roles.role_id` or a
@@ -361,9 +363,10 @@ pub enum RecordSignInError {
 ///
 /// Both sign-ins answer [`SignInOutcome::Refused`] and
 /// [`SignInOutcome::UnknownAccount`] with the same `401`; the two differ only
-/// in what the activity log records (ADR 0011 §5): a failed sign-in of a known
-/// account writes `login_failed`, and one that names no known account writes
-/// nothing (research: DECISIONS R9 (D09), "Known accounts only").
+/// in what the activity log records (ADR 0011 §5, ADR 0050): a failed sign-in
+/// of a known account writes `login_failed`, with `account_locked` when it
+/// locks the account, and one that names no known account writes nothing
+/// (research: DECISIONS R9 (D09), "Known accounts only"; R32 (D149)).
 // `Debug` prints the account's password hash in `Accepted`, as `Model`'s
 // own does: for test assertions only, never for logging.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,7 +382,7 @@ pub enum SignInOutcome {
     /// legacy password that ADR 0006 §6 sends to the password change
     /// (research: DECISIONS R15 (D74); [`legacy_password_must_change`]).
     Refused {
-        /// The account's id, for its `login_failed` entry
+        /// The account's id, for its activity entries
         /// ([`record_failed_sign_in`]).
         account_id: i64,
     },
@@ -462,20 +465,20 @@ fn account_entry(action: Action, account_id: i64, request: RequestContext) -> En
     }
 }
 
-/// The record of the entry that [`record_failed_sign_in`] rolls back when no
-/// account has the address. Account ids start at 1.
+/// The record of the entries that [`record_failed_sign_in`] rolls back when
+/// no account has the address. Account ids start at 1.
 const NO_ACCOUNT_ID: i64 = 0;
 
 /// Records a failed sign-in: counts it on the sign-in throttle and, for a
-/// known account, writes one `login_failed` entry about the account, on one
-/// transaction that is committed before this returns (ADR 0023 §3, ADR 0011
-/// §5).
+/// known account, writes a `login_failed` entry about the account, and an
+/// `account_locked` one when this failure locks it, on one transaction that
+/// is committed before this returns (ADR 0023 §3, ADR 0011 §5, ADR 0050).
 ///
 /// - `db`: the application's connection pool. Never the request's
 ///   transaction: a rollback of the request's other work must not take the
 ///   failure back. The type takes a pool only, so a transaction cannot be
 ///   passed by mistake.
-/// - `throttle`: `settings.login_throttle.account`.
+/// - `throttle`: `settings.login_throttle`.
 /// - `now`: the instant that the attempt passed to
 ///   [`login_throttle::throttle_check`].
 /// - `key`: the key that the attempt passed to it.
@@ -483,45 +486,55 @@ const NO_ACCOUNT_ID: i64 = 0;
 ///   [`SignInOutcome::Refused`], or `None` for
 ///   [`SignInOutcome::UnknownAccount`], which leaves no entry (research:
 ///   DECISIONS R9 (D09)).
-/// - `request`: the request id and the client address of the attempt.
+/// - `request`: the request id and the client address of the attempt, the
+///   address that it passed to [`login_throttle::throttle_check`]. The
+///   failure counts on that address too.
 ///
-/// Returns [`Locked`], with nothing written, when another attempt locked the
-/// key while this one was being verified; the caller answers
-/// `429 too_many_attempts` then ([`login_throttle`] says why).
+/// Returns [`Locked`], with nothing written, when other attempts locked the
+/// key or the client address while this one was being verified; the caller
+/// answers `429 too_many_attempts` then ([`login_throttle`] says why).
+///
+/// **The lock's entry.** The failure that reaches the limit locks the
+/// account, and so does every failure after a lock has ended, so each of
+/// them writes `account_locked` after its `login_failed`. A client address
+/// whose window is full locks no account and writes no entry (ADR 0050).
 ///
 /// **A known and an unknown address do the same work**, so that the time of
 /// the answer does not tell them apart (ADR 0023 §3; research: DECISIONS R32
-/// (D150)). Both count the failure, insert an entry inside a savepoint and
+/// (D150)). Both count the failure, insert each entry inside a savepoint and
 /// commit once. The savepoint is released for a known account and rolled
-/// back for an unknown address, which leaves no row. Its entry names account
+/// back for an unknown address, which leaves no row. Its entries name account
 /// 0, never the typed address.
 ///
 /// ADR 0011 §5 writes the entry of a failed sign-in "on its own" because the
-/// sign-in changes no data. The throttle counter is the failure's own
-/// bookkeeping, not the request's other work, so the entry commits with it.
+/// sign-in changes no data. The throttle counters are the failure's own
+/// bookkeeping, not the request's other work, so the entries commit with
+/// them.
 ///
-/// The savepoint also keeps a refused entry from undoing the count. The lost
-/// entry is logged as an error, with the account's id and the request id,
-/// and the failure is answered as usual: a different answer would tell which
-/// addresses belong to an account.
+/// The savepoints also keep a refused entry from undoing the count or the
+/// other entry. The lost entry is logged as an error, with the account's id
+/// and the request id, and the failure is answered as usual: a different
+/// answer would tell which addresses belong to an account.
 ///
 /// The actor is [`Actor::System`]: the caller has not signed in, so no
 /// account is the one who acted, and the entry names the account it is
 /// about as its record instead. The anonymisation of an account finds these
 /// entries by their record (ADR 0011 §6, "`login_failed` entries for the
-/// account"), beside the entries whose actor the account is.
+/// account", to which ADR 0050 adds the `account_locked` ones), beside the
+/// entries whose actor the account is.
 ///
 /// A transaction does not compile:
 ///
 /// ```compile_fail,E0308
-/// # use backend3::domain::throttle::{AccountThrottle, ThrottleKey};
+/// # use backend3::domain::throttle::ThrottleKey;
 /// # use backend3::models::{activity_log::RequestContext, users::record_failed_sign_in};
+/// # use backend3::settings::LoginThrottleSettings;
 /// # use chrono::{DateTime, Utc};
 /// # use loco_rs::model::ModelResult;
 /// # use sea_orm::DatabaseTransaction;
 /// # async fn sign_in(
 /// #     txn: &DatabaseTransaction,
-/// #     throttle: AccountThrottle,
+/// #     throttle: LoginThrottleSettings,
 /// #     now: DateTime<Utc>,
 /// # ) -> ModelResult<()> {
 /// let key = ThrottleKey::email("szerkeszto@example.test");
@@ -540,39 +553,52 @@ const NO_ACCOUNT_ID: i64 = 0;
 /// [`Model::authenticate`] found.
 pub async fn record_failed_sign_in(
     db: &DatabaseConnection,
-    throttle: AccountThrottle,
+    throttle: LoginThrottleSettings,
     now: DateTime<Utc>,
     key: &ThrottleKey,
     account_id: Option<i64>,
     request: RequestContext,
 ) -> ModelResult<Result<(), Locked>> {
     let txn = db.begin().await?;
-    if let Err(locked) = login_throttle::record_failure(&txn, throttle, now, key).await? {
-        txn.rollback().await?;
-        return Ok(Err(locked));
-    }
-    let request_id = request.request_id.clone();
-    let record_id = account_id.unwrap_or(NO_ACCOUNT_ID);
-    let savepoint = txn.begin().await?;
-    let written = activity_log::record(
-        &savepoint,
-        Actor::System,
-        account_entry(Action::LoginFailed, record_id, request),
-    )
-    .await;
-    if written.is_ok() && account_id.is_some() {
-        savepoint.commit().await?;
-    } else {
-        savepoint.rollback().await?;
+    let counted = login_throttle::record_failure(&txn, throttle, now, key, request.ip).await?;
+    let failures = match counted {
+        Ok(failures) => failures,
+        Err(locked) => {
+            txn.rollback().await?;
+            return Ok(Err(locked));
+        }
+    };
+    // The counter alone decides this, so it is the same for an address
+    // without an account.
+    let locks = throttle.account.lock_duration(failures.count).is_some();
+    let actions = [
+        Some(Action::LoginFailed),
+        locks.then_some(Action::AccountLocked),
+    ];
+    let mut lost = Vec::new();
+    for action in actions.into_iter().flatten() {
+        let record_id = account_id.unwrap_or(NO_ACCOUNT_ID);
+        let entry = account_entry(action, record_id, request.clone());
+        let savepoint = txn.begin().await?;
+        let written = activity_log::record(&savepoint, Actor::System, entry).await;
+        if written.is_ok() && account_id.is_some() {
+            savepoint.commit().await?;
+        } else {
+            savepoint.rollback().await?;
+        }
+        lost.extend(written.err().map(|error| (action, error)));
     }
     txn.commit().await?;
-    if let (Err(error), Some(account_id)) = (written, account_id) {
-        tracing::error!(
-            account_id,
-            request_id = request_id.as_deref(),
-            error = %error,
-            "the login_failed entry of a failed sign-in could not be written"
-        );
+    if let Some(account_id) = account_id {
+        for (action, error) in lost {
+            tracing::error!(
+                account_id,
+                request_id = request.request_id.as_deref(),
+                %action,
+                %error,
+                "an activity entry of a failed sign-in could not be written"
+            );
+        }
     }
     Ok(Ok(()))
 }

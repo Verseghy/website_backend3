@@ -103,17 +103,23 @@ async fn a_freshly_migrated_target_passes_both_checks() {
 
 /// The tables of the migrated schema that the import never writes, other
 /// than `READ_ONLY_TARGET_TABLES` and the frameworks' tables, each with the
-/// reason. None so far.
+/// reason.
 ///
 /// A migration that adds a table puts it on exactly one list: a table that
 /// the import writes goes into `IMPORT_TARGET_TABLES`
 /// (`src/domain/import_mysql/target.rs`) under its name in the insert order
 /// of data-migration.md §4.3, and any other table (the release-1 tables of
 /// ADR 0019 §5, for example) comes here.
-const NEVER_WRITTEN: &[(&str, &str)] = &[(
-    "login_throttle_accounts",
-    "the sign-in throttle's counters, which sign-in attempts write, before the import too",
-)];
+const NEVER_WRITTEN: &[(&str, &str)] = &[
+    (
+        "login_throttle_accounts",
+        "the sign-in throttle's counters, which sign-in attempts write, before the import too",
+    ),
+    (
+        "login_throttle_addresses",
+        "the sign-in throttle's failures per client address, written by the same attempts",
+    ),
+];
 
 /// Every table of the migrated schema is on one of the lists, so an entity
 /// table created under another name than `IMPORT_TARGET_TABLES` gives it

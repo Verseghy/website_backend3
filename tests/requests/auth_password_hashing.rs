@@ -253,7 +253,8 @@ async fn fail<C: TransactionTrait<Transaction = sea_orm::DatabaseTransaction>>(
     let throttle = sign_in_rules(ctx).expect("rules").throttle;
     let txn = db.begin().await.expect("begin");
     for _ in 0..count {
-        login_throttle::record_failure(&txn, throttle, instant(), &ThrottleKey::email(KNOWN))
+        let key = ThrottleKey::email(KNOWN);
+        login_throttle::record_failure(&txn, throttle, instant(), &key, None)
             .await
             .expect("write")
             .expect("not locked");

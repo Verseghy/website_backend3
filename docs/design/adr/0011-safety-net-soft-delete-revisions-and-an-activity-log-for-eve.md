@@ -1,6 +1,6 @@
 # 0011. Safety net: soft delete, revisions and an activity log for every entity
 
-- Status: Accepted (2026-10-24)
+- Status: Amended by [0050](0050-account-locked-entries-for-known-accounts-only.md) (2026-12-08)
 - Decision questions: Q11, 11b (the scope answer). Related: Q30 (the newsletter is retired, so it is out of scope), Q19 (the importer keeps each original body as a revision), Q28 (the Logs screen is retired as a documented parity exception; operators use `oc logs` and the runbook. The activity log exists because of Q11, not as a Logs replacement)
 
 ## Context

@@ -116,8 +116,8 @@ pub enum ActionGroup {
 /// drift apart.
 macro_rules! actions {
     ($($group:ident { $($variant:ident => $name:literal, $doc:literal;)+ })+) => {
-        /// What an entry records: every action of ADR 0011 §5, stored as
-        /// `action`.
+        /// What an entry records: every action of ADR 0011 §5, as amended by
+        /// ADR 0050, stored as `action`.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Action {
             $($(#[doc = $doc] $variant,)+)+
@@ -174,6 +174,7 @@ actions! {
         TotpReset => "totp_reset", "An admin reset an account's two-factor sign-in.";
         RecoveryCodeUsed => "recovery_code_used", "A recovery code was used to sign in.";
         RecoveryCodesRegenerated => "recovery_codes_regenerated", "A new set of recovery codes replaced the old one.";
+        AccountLocked => "account_locked", "Failed sign-ins locked a known account (ADR 0050).";
         AccountUnlocked => "account_unlocked", "An admin cleared an account's sign-in lock.";
         UserActivated => "user_activated", "An account was activated.";
         UserDeactivated => "user_deactivated", "An account was deactivated.";
@@ -508,7 +509,7 @@ mod tests {
         );
     }
 
-    /// ADR 0011 §5's action table, group by group, as written there.
+    /// ADR 0011 §5's action table, as amended by ADR 0050, group by group.
     const CONTENT: &[&str] = &[
         "create",
         "update",
@@ -534,6 +535,7 @@ mod tests {
         "totp_reset",
         "recovery_code_used",
         "recovery_codes_regenerated",
+        "account_locked",
         "account_unlocked",
         "user_activated",
         "user_deactivated",

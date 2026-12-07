@@ -225,15 +225,23 @@ settings:
   # verified. `account`: after `max_failures` consecutive failures an e-mail
   # address is locked for `lock_secs`, whether it has an account or not; each
   # failure after a lock doubles the next one, up to `max_lock_secs`; a
-  # sign-in, or `decay_secs` without a failure, clears them. No key has a
-  # default in the code; boot refuses a 0, a `max_lock_secs` below
-  # `lock_secs` and a `decay_secs` below `max_lock_secs`, naming the key.
+  # sign-in, or `decay_secs` without a failure, clears them. `address`: after
+  # `max_failures` failures from one client address within `window_secs`, its
+  # attempts are refused until the oldest of those failures is that old,
+  # whatever e-mail addresses they name; a sign-in clears none of them. An
+  # IPv4 client is counted by its address, an IPv6 client by its /64 network
+  # (ADR 0050). No key has a default in the code; boot refuses a 0, a
+  # `max_lock_secs` below `lock_secs` and a `decay_secs` below
+  # `max_lock_secs`, naming the key.
   login_throttle:
     account:
       max_failures: 5
       lock_secs: 60
       max_lock_secs: 900
       decay_secs: 86400
+    address:
+      max_failures: 20
+      window_secs: 900
   # How many passwords are hashed at once, off the request threads, so that
   # probes and other requests keep answering while people sign in
   # (src/models/password_hashing.rs). `permits`: `auto` is one fewer than the

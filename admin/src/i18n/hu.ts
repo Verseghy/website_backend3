@@ -745,8 +745,10 @@ export const hu = {
     origin_mismatch:
       "A szerver elutasította a kérést, mert nem a szerkesztőfelület saját címéről érkezett. Nyisd meg a szerkesztőfelületet a megszokott címén, és próbáld újra!",
     // An account, or an address without one, that too many failed attempts
-    // locked (ADR 0023 §3). A right password is refused too until the lock
-    // ends, so the message asks the user to wait, not to type it again.
+    // locked, or a client address with too many recent failures, whatever
+    // account they named (ADR 0023 §3). A right password is refused too until
+    // the lock ends, so the message asks the user to wait, not to type it
+    // again.
     too_many_attempts: "Túl sok sikertelen próbálkozás. Próbáld újra később!",
     // The server is checking as many passwords as it can, and did not get to
     // this one. Nothing is wrong with what was typed, and a few seconds

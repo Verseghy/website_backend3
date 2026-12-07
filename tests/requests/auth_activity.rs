@@ -6,9 +6,12 @@
 //! - a failed sign-in of a known account writes `login_failed`, whatever
 //!   made it fail, including an account deactivated while its password was
 //!   being verified, and the answer stays the one `401`;
-//! - a failed sign-in that names no known account, and a body refused
-//!   before any lookup (`422` or `413`), write nothing (research: DECISIONS
-//!   R9 (D09));
+//! - a failure that locks a known account also writes `account_locked`
+//!   (ADR 0050);
+//! - a failed sign-in that names no known account, whether it locks the
+//!   address or not, and a body refused before any lookup (`422` or `413`),
+//!   write nothing (research: DECISIONS R9 (D09), R32 (D149)), so attempts
+//!   against an empty database leave it ready for the import;
 //! - a logout writes `logout`, and a refused logout writes nothing;
 //! - each entry is about the account, carries the client address that
 //!   `remote_ip` resolved (ADR 0023 §2: the rightmost `X-Forwarded-For`
@@ -44,7 +47,7 @@ use backend3::{
         users::{self, ActiveModel, Model},
     },
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use loco_rs::{
     app::AppContext,
     controller::middleware::limit_payload::DefaultBodyLimitKind,
@@ -56,7 +59,7 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
-use crate::support::{ADMIN_ORIGIN, with_server};
+use crate::support::{ADMIN_ORIGIN, with_server, with_server_at};
 
 const LOGIN: &str = "/api/admin/auth/login";
 const LOGOUT: &str = "/api/admin/auth/logout";
@@ -432,6 +435,116 @@ async fn failures_that_name_no_known_account_write_nothing() {
     .await;
 }
 
+/// Counts `count` failures of `email` at [`instant`] without a request, so a
+/// test of what follows them hashes no password.
+async fn earlier_failures(ctx: &AppContext, email: &str, ip: Option<IpAddr>, count: u32) {
+    let throttle = sign_in_rules(ctx).expect("rules").throttle;
+    let key = ThrottleKey::email(email);
+    let txn = ctx.db.begin().await.expect("begin");
+    for _ in 0..count {
+        login_throttle::record_failure(&txn, throttle, instant(), &key, ip)
+            .await
+            .expect("write")
+            .expect("not locked");
+    }
+    txn.commit().await.expect("commit");
+}
+
+#[tokio::test]
+async fn a_failure_that_locks_a_known_account_also_writes_account_locked() {
+    with_server_at(instant(), |server, ctx, clock| async move {
+        let email = "zarolt@example.test";
+        let user = account(&ctx, email, |_| {}).await;
+        earlier_failures(&ctx, email, None, 4).await;
+
+        // The fifth failure locks the account, and so does the next one
+        // after the lock of a minute has ended.
+        let mut written = 0;
+        for pause in [0, 60] {
+            clock.advance(TimeDelta::seconds(pause));
+            let failed = login(&server, email, "rossz jelszó").await;
+            assert_eq!(failed.status_code(), StatusCode::UNAUTHORIZED);
+            // An attempt that the lock refuses writes nothing.
+            let refused = login(&server, email, PASSWORD).await;
+            assert_eq!(refused.status_code(), StatusCode::TOO_MANY_REQUESTS);
+
+            let all = entries(&ctx).await;
+            let [failure, lock] = &all[written..] else {
+                panic!("two new entries expected: {all:?}");
+            };
+            assert_entry(failure, Action::LoginFailed, Actor::System, &user, &failed);
+            assert_entry(lock, Action::AccountLocked, Actor::System, &user, &failed);
+            written = all.len();
+        }
+        assert_eq!(stored(&ctx, &user).await, user);
+        assert_eq!(revision_count(&ctx).await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_trashed_account_is_locked_without_an_entry() {
+    // Research: DECISIONS R32 (D149): "known accounts" are the live ones. The
+    // throttle counts and locks a trashed account's address like any other.
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        let email = "lomtar@example.test";
+        let trashed = account(&ctx, email, |new| {
+            new.deleted_at = ActiveValue::Set(Some(instant().fixed_offset()));
+        })
+        .await;
+        earlier_failures(&ctx, email, None, 4).await;
+        let fifth = login(&server, email, PASSWORD).await;
+        assert_eq!(fifth.status_code(), StatusCode::UNAUTHORIZED);
+        let locked = login(&server, email, PASSWORD).await;
+        assert_eq!(locked.status_code(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(entries(&ctx).await, NO_ENTRIES);
+        assert_eq!(stored(&ctx, &trashed).await, trashed);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn attempts_with_unknown_addresses_leave_an_empty_database_ready_for_the_import() {
+    // The pre-import invariant (research: DECISIONS R9 (D10); `AGENTS.md`):
+    // the import refuses a target in which one of these tables holds a row,
+    // and production answers sign-ins before it. Failures, a locked e-mail
+    // address and a full client window write to the throttle only.
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        let unknown = "nincs@example.test";
+        for path in [LOGIN, "/api/admin/auth/token", LOGIN, LOGIN, LOGIN, LOGIN] {
+            server
+                .post(path)
+                .add_header("x-forwarded-for", FORWARDED_FOR)
+                .json(&json!({ "email": unknown, "password": PASSWORD }))
+                .await;
+        }
+        let locked = login(&server, unknown, PASSWORD).await;
+        assert_eq!(locked.header("retry-after"), "60", "the e-mail address");
+        for number in 0..15 {
+            let email = format!("{number}@example.test");
+            earlier_failures(&ctx, &email, CLIENT.parse().ok(), 1).await;
+        }
+        let full = login(&server, "masik@example.test", PASSWORD).await;
+        assert_eq!(full.header("retry-after"), "900", "the client address");
+
+        for table in ["users", "activity_log", "revisions"] {
+            let count: i64 = ctx
+                .db
+                .query_one_raw(Statement::from_string(
+                    DbBackend::Postgres,
+                    format!("SELECT count(*) FROM {table}"),
+                ))
+                .await
+                .expect("count")
+                .expect("one row")
+                .try_get_by_index(0)
+                .expect("a count");
+            assert_eq!(count, 0, "{table}");
+        }
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn an_account_deactivated_during_its_sign_in_gets_no_session() {
     // ADR 0006 §1, §2: an `edit users` holder deactivates the account while
@@ -450,7 +563,7 @@ async fn an_account_deactivated_during_its_sign_in_gets_no_session() {
         let key = ThrottleKey::email("kozben@example.test");
         let earlier = ctx.db.begin().await.expect("begin");
         for _ in 0..2 {
-            login_throttle::record_failure(&earlier, throttle, now, &key)
+            login_throttle::record_failure(&earlier, throttle, now, &key, None)
                 .await
                 .expect("write")
                 .expect("not locked");

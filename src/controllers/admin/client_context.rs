@@ -1,4 +1,5 @@
-//! The request's part of a sign-in or account activity entry (ADR 0011 §5):
+//! The request's part of a sign-in or account activity entry (ADR 0011 §5),
+//! and the client address on which the sign-in throttle counts (ADR 0023 §3):
 //! [`ClientContext`] reads the request id and the client address that Loco's
 //! middlewares resolved, and hands them to the model method that records the
 //! event as a [`RequestContext`] (ADR 0008 rule 3: models never read the
@@ -16,11 +17,14 @@
 //!   `X-Forwarded-For` value, which the router appends and a client cannot
 //!   choose, and the socket address for a request without that header (an
 //!   in-cluster caller). Where the configuration leaves the middleware off,
-//!   Loco resolves no address, and the entry holds none: backend3 never
-//!   reads an address that the configured source does not give. An IPv4
-//!   address that reaches backend3 in its IPv6 form (`::ffff:192.0.2.1`, as
-//!   a dual-stack socket reports it) is stored as the IPv4 address, so one
-//!   client has one address in the log.
+//!   Loco resolves no address, the entry holds none, and the throttle counts
+//!   the attempt on its e-mail address only: backend3 never reads an address
+//!   that the configured source does not give. An IPv4 address that reaches
+//!   backend3 in its IPv6 form (`::ffff:192.0.2.1`, as a dual-stack socket
+//!   reports it) becomes the IPv4 address, so one client has one address in
+//!   the log. It is always the full address: the throttle itself counts an
+//!   IPv6 client by its /64 network (`crate::domain::throttle::client_network`,
+//!   ADR 0050 §3), and the log keeps what is resolved here.
 
 use std::{convert::Infallible, net::IpAddr};
 
@@ -30,8 +34,8 @@ use loco_rs::controller::middleware::{remote_ip::RemoteIP, request_id::LocoReque
 use crate::models::activity_log::RequestContext;
 
 /// The request id and the client address of the request, for an account
-/// activity entry; extract it in a handler and pass the inner
-/// [`RequestContext`] down.
+/// activity entry and the sign-in throttle; extract it in a handler and pass
+/// the inner [`RequestContext`] down.
 ///
 /// It never refuses a request: a request without either part gets `None`
 /// for it, and the entry leaves the column empty.
@@ -62,8 +66,8 @@ where
     }
 }
 
-/// The address an entry records for `remote`, or `None` when Loco resolved
-/// none.
+/// The address that an entry records and the sign-in throttle counts on for
+/// `remote`, or `None` when Loco resolved none.
 ///
 /// - `remote`: what Loco's `RemoteIP` extractor resolved.
 ///
