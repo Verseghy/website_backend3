@@ -51,7 +51,7 @@ fn local_environments() -> [Environment; 3] {
 fn local_configs_pass_the_guard_and_have_typed_settings() {
     for environment in local_environments() {
         let config = load(&environment);
-        enforce_database_guard(&environment, &config)
+        enforce_database_guard(&environment, &config, None)
             .unwrap_or_else(|error| panic!("{environment}: {error}"));
         let settings = Settings::from_section(config.settings.as_ref())
             .unwrap_or_else(|error| panic!("{environment}: {error}"));

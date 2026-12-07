@@ -1,6 +1,6 @@
-//! An integration test that a non-local database URI in the test (and
-//! development, e2e) environment fails before connecting (ADR 0024 §4,
-//! layer 3).
+//! Integration tests that a non-local database URI, and a non-local
+//! `PGHOSTADDR` beside a local URI, fail before connecting in the test (and
+//! development, e2e) environment (ADR 0024 §4, layer 3).
 //!
 //! The probe listens on 127.0.0.2: a loopback address, so the test needs no
 //! network, but not one of the addresses the guard accepts as local.
@@ -12,6 +12,7 @@ use crate::support::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+const LOCAL: &str = "127.0.0.1";
 const NON_LOCAL: &str = "127.0.0.2";
 
 #[test]
@@ -86,4 +87,81 @@ fn the_probe_address_is_reachable_when_no_guard_applies() {
         "expected a connection: {}",
         run.stderr
     );
+}
+
+/// `App::load_config` reads `PGHOSTADDR` itself: the URI names only the local
+/// probe here, and the variable names the other one.
+#[test]
+fn local_only_environments_refuse_a_non_local_pghostaddr_before_connecting() {
+    for environment in ["test", "development", "e2e"] {
+        let (local, non_local) = ConnectionProbe::bind_pair(LOCAL, NON_LOCAL);
+        let url = format!(
+            "postgres://loco:loco@{LOCAL}:{}/backend3_test",
+            local.port()
+        );
+
+        let run = run_cli(
+            &[
+                ("LOCO_ENV", environment),
+                ("DATABASE_URL", &url),
+                ("PGHOSTADDR", NON_LOCAL),
+            ],
+            &["start"],
+            TIMEOUT,
+        );
+
+        assert_eq!(run.status.code(), Some(1), "{environment}: {}", run.stderr);
+        assert!(
+            run.stderr.contains(&format!(
+                "Refusing to start: LOCO_ENV={environment}, but the environment variable \
+                 PGHOSTADDR is '{NON_LOCAL}'"
+            )),
+            "{environment}: {}",
+            run.stderr
+        );
+        assert!(
+            !run.stderr.contains(":loco@"),
+            "the URI is never printed: {}",
+            run.stderr
+        );
+        assert!(
+            !non_local.was_connected(),
+            "{environment}: connected to {NON_LOCAL}"
+        );
+        assert!(
+            !local.was_connected(),
+            "{environment}: connected to {LOCAL}"
+        );
+    }
+}
+
+/// Positive control for `PGHOSTADDR`: with a local address in it, the same
+/// command passes the guard and connects to the local probe, which both
+/// sqlx 0.9.0 (by the URI) and 0.9.1 (by the variable) reach.
+#[test]
+fn a_local_pghostaddr_passes_the_guard() {
+    let (local, non_local) = ConnectionProbe::bind_pair(LOCAL, NON_LOCAL);
+    let url = format!(
+        "postgres://loco:loco@{LOCAL}:{}/backend3_test",
+        local.port()
+    );
+
+    let run = run_cli(
+        &[
+            ("LOCO_ENV", "test"),
+            ("DATABASE_URL", &url),
+            ("PGHOSTADDR", LOCAL),
+            ("DB_CONNECT_TIMEOUT", "300"),
+        ],
+        &["db", "status"],
+        TIMEOUT,
+    );
+
+    assert!(!run.status.success());
+    assert!(
+        local.was_connected(),
+        "expected a connection: {}",
+        run.stderr
+    );
+    assert!(!non_local.was_connected(), "connected to {NON_LOCAL}");
 }

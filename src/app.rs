@@ -22,7 +22,8 @@
 //!   cookie-authenticated writes (ADR 0006 §3, ADR 0044). It checks the file-owner registry before
 //!   storing it and refuses to start on a name that is not a plain
 //!   identifier, because the worker writes the names into SQL.
-//! - `load_config` runs the database-target guard of ADR 0024 §4 (layer 3)
+//! - `load_config` runs the database-target guard of ADR 0024 §4 (layer 3),
+//!   handing it the `PGHOSTADDR` variable that the PostgreSQL driver reads,
 //!   and validates the typed settings, including that `settings.metrics.port`
 //!   is not `server.port`, and the admin session's `auth.jwt` section
 //!   (ADR 0006 §1). In production it also refuses every public throwaway key
@@ -242,6 +243,9 @@ pub fn trim_trailing_slash(router: AxumRouter) -> NormalizePath<AxumRouter> {
 ///
 /// - `environment`: the environment the configuration was loaded for.
 /// - `config`: the loaded configuration.
+/// - `pghostaddr`: the value of the `PGHOSTADDR` environment variable, `None`
+///   when it is unset. The PostgreSQL driver may connect to the address in it
+///   instead of the host in either URI (`domain::database_target`).
 ///
 /// It checks the application database (`database.uri`, with
 /// `dangerously_truncate` and `dangerously_recreate`) and, when present, the
@@ -253,7 +257,11 @@ pub fn trim_trailing_slash(router: AxumRouter) -> NormalizePath<AxumRouter> {
 /// Returns the guard's refusal as an [`Error::Message`]. A queue kind other
 /// than Postgres is refused as well: backend3 compiles no other queue
 /// backend and runs no Redis (ADR 0016 §1).
-pub fn enforce_database_guard(environment: &Environment, config: &Config) -> Result<()> {
+pub fn enforce_database_guard(
+    environment: &Environment,
+    config: &Config,
+    pghostaddr: Option<&str>,
+) -> Result<()> {
     let database = &config.database;
     let mut database_flags = Vec::new();
     if database.dangerously_truncate {
@@ -289,7 +297,7 @@ pub fn enforce_database_guard(environment: &Environment, config: &Config) -> Res
         }
     }
 
-    database_target::check(&environment.to_string(), &connections).map_err(Error::msg)
+    database_target::check(&environment.to_string(), &connections, pghostaddr).map_err(Error::msg)
 }
 
 /// The bound listener of `settings.metrics`, from [`bind_metrics_listener`].
@@ -469,7 +477,14 @@ impl Hooks for App {
     /// its configuration here.
     async fn load_config(env: &Environment) -> Result<Config> {
         let config = env.load()?;
-        enforce_database_guard(env, &config)?;
+        // Like the driver, this ignores a value that is not UTF-8.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "sqlx reads PGHOSTADDR from the process environment, not from the \
+                      configuration, so the guard must see the same value (ADR 0024 §4)"
+        )]
+        let pghostaddr = std::env::var(database_target::HOSTADDR_VARIABLE).ok();
+        enforce_database_guard(env, &config, pghostaddr.as_deref())?;
         Settings::from_section(config.settings.as_ref())
             .and_then(|settings| {
                 settings.check_server_port(config.server.port)?;

@@ -1826,6 +1826,17 @@ reason_mentions_env() {
     report fail "reason for '$1' with $2 mentions '$3'" "  exit $status; stderr: $(cat "$work/err")"
   fi
 }
+# Asserts that a command is blocked for a reason that does not hold a text.
+#   $1 - the command; $2 - one VAR=value of the environment; $3 - the text.
+reason_omits_env() {
+  payload_for "$1" >"$work/payload.json"
+  run_hook_file "$work/payload.json" "$2"
+  if [[ "$status" == 2 ]] && grep -qF 'would use the database target' "$work/err" && ! grep -qF -- "$3" "$work/err"; then
+    report ok "reason for '$1' with $2 omits '$3'" ""
+  else
+    report fail "reason for '$1' with $2 omits '$3'" "  exit $status; stderr: $(cat "$work/err")"
+  fi
+}
 reason_mentions_env 'cargo test' "DATABASE_URL=$remote_pg" "the environment's DATABASE_URL"
 
 # A local inline PGHOST never hides a remote DATABASE_URL that the command
@@ -1845,6 +1856,46 @@ blocks 'PGHOSTADDR=10.0.0.1 psql'
 blocks 'PGHOST=localhost PGHOSTADDR=10.0.0.1 psql'
 blocks 'psql -h localhost' 'PGHOSTADDR=10.0.0.1'
 blocks 'cargo test' 'PGHOSTADDR=10.0.0.1'
+# sqlx 0.9.1 connects to PGHOSTADDR even when the URI names a local host, so
+# for cargo and sea-orm-cli it counts beside every URI: inline, exported or
+# from the environment, with a TCP host, a socket or a -u option.
+blocks "PGHOSTADDR=192.0.2.1 DATABASE_URL=$local_pg cargo test"
+blocks "export PGHOSTADDR=192.0.2.1; DATABASE_URL=$local_pg cargo nextest run"
+blocks "env PGHOSTADDR=192.0.2.1 cargo loco db migrate" "DATABASE_URL=$local_pg"
+for cmd in 'cargo test' 'cargo t' 'cargo nextest run' 'cargo loco start' 'cargo loco-tool start' \
+  'cargo run -- start' 'cargo r -- start' 'sea-orm-cli migrate status'; do
+  blocks "DATABASE_URL=$local_pg $cmd" 'PGHOSTADDR=192.0.2.1'
+  blocks "$cmd" "DATABASE_URL=$local_pg" 'PGHOSTADDR=192.0.2.1'
+  allows "$cmd" "DATABASE_URL=$local_pg" 'PGHOSTADDR=127.0.0.1'
+done
+blocks "DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=2001:db8::1'
+blocks "DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=127.0.0.2'
+blocks 'DATABASE_URL=postgres:///backend3_test?host=/var/run/postgresql cargo test' 'PGHOSTADDR=192.0.2.1'
+blocks "sea-orm-cli migrate status -u $local_pg" 'PGHOSTADDR=192.0.2.1'
+blocks "PGHOSTADDR=192.0.2.1 sea-orm-cli generate entity --database-url=$local_pg -o src/models/_entities"
+# A local or empty inline value replaces the environment's, and PGHOST still
+# counts only when the URI names no host.
+allows "PGHOSTADDR=127.0.0.1 DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=192.0.2.1'
+allows "PGHOSTADDR= DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=192.0.2.1'
+allows "DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=::1'
+allows "sea-orm-cli migrate status -u $local_pg" 'PGHOSTADDR=::1'
+allows "sea-orm-cli migrate status -u $local_pg" 'PGHOST=db.example.org'
+allows "DATABASE_URL=$local_pg cargo test" 'PGHOST=db.example.org' 'PGHOSTADDR=127.0.0.1'
+allows 'cargo build --release --locked' 'PGHOSTADDR=192.0.2.1'
+reason_mentions_env "DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=192.0.2.1' "the environment's PGHOSTADDR"
+# Known false positives: the hook does not read `unset` or `env -u`. The
+# reason gives the spelling that works, for each kind of command, and only
+# when the environment's PGHOSTADDR is the target.
+blocks "unset PGHOSTADDR; DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=192.0.2.1'
+blocks "env -u PGHOSTADDR DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=192.0.2.1'
+for cmd in "DATABASE_URL=$local_pg cargo test" "unset PGHOSTADDR; DATABASE_URL=$local_pg cargo test" \
+  "sea-orm-cli migrate status -u $local_pg" 'psql -h localhost'; do
+  reason_mentions_env "$cmd" 'PGHOSTADDR=192.0.2.1' "Put an empty \`PGHOSTADDR=\` before each such command"
+done
+allows "PGHOSTADDR= sea-orm-cli migrate status -u $local_pg" 'PGHOSTADDR=192.0.2.1'
+allows 'PGHOSTADDR= psql -h localhost' 'PGHOSTADDR=192.0.2.1'
+reason_omits_env 'cargo test' "DATABASE_URL=$remote_pg" 'PGHOSTADDR'
+reason_omits_env "PGHOSTADDR=192.0.2.1 DATABASE_URL=$local_pg cargo test" "DATABASE_URL=$local_pg" 'Put an empty'
 blocks 'psql service=prod'
 blocks "psql 'postgres:///backend3?service=prod'"
 blocks 'PGSERVICE=prod psql'
