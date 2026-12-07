@@ -15,7 +15,13 @@ import {
   warning,
 } from "ra-core";
 import { Loader2, Save } from "lucide-react";
-import { FormProvider, useFormContext, useFormState } from "react-hook-form";
+import type { FieldError } from "react-hook-form";
+import {
+  FormProvider,
+  get,
+  useFormContext,
+  useFormState,
+} from "react-hook-form";
 import type { UseMutationOptions } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { Label } from "@/components/ui/label";
@@ -33,19 +39,25 @@ const FormItemContext = createContext<FormItemContextValue>(
 );
 
 const useFormField = () => {
-  const { getFieldState, formState } = useFormContext();
+  const { formState } = useFormContext();
   const { id, name } = useContext(FormItemContext);
 
-  const fieldState = getFieldState(name, formState);
+  // backend3: only the error is read. `getFieldState(name, formState)` also
+  // reads `validatingFields`, and reading it makes react-hook-form report
+  // every validation to the whole form. ra-core gives each input an async
+  // validator, and after a reset the input registers again while it renders,
+  // so that report set the form's state during another component's render.
+  const error = get(formState.errors, name) as FieldError | undefined;
 
   return useMemo(
     () => ({
       formItemId: id,
       formDescriptionId: `${id}-description`,
       formMessageId: `${id}-message`,
-      ...fieldState,
+      invalid: !!error,
+      error,
     }),
-    [id, fieldState],
+    [id, error],
   );
 };
 

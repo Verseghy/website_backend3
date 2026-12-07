@@ -1,6 +1,6 @@
 ---
 name: backend3
-description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering), or an admin create or update (the write contract: request DTOs, field errors, conflicts). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
+description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering, searching), or an admin create or update (the write contract: request DTOs, field errors, conflicts). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
 ---
 
 # backend3 recipes
@@ -1309,8 +1309,8 @@ outside the table; its documentation lists what a text check cannot see.
 ## 11. Add an admin list endpoint and its screen (the list contract)
 
 Every admin resource is listed through one contract, which the labels
-settled first (parity SHR-02, SHR-03; ADR 0005, ADR 0020 §4): ra-core's list
-screens, its pickers and its `getMany` all call
+settled first (parity SHR-02 to SHR-04; ADR 0005, ADR 0020 §3, §4):
+ra-core's list screens, its pickers and its `getMany` all call
 `GET /api/admin/<resource>` with the same query parameters and get the same
 answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
 
@@ -1323,10 +1323,16 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    and `SortKey::plain` for an id, a number or an instant. It must have a key
    on `id`, which ra-core sorts on when a screen sets none. Give the
    resource's default order (`default_sort`, `default_direction`), and its
-   `filters` (`FilterKind::Ids` on `id` for ra-core's `getMany`; an id list
-   on a foreign key, such as `author_id`, for a `getManyReference`). A unit
-   test asserts `LIST.problems()` is empty, and the spec's own tests pin the
-   default order and the sortable fields.
+   `filters`: `FilterKey::ids("id", "id")` for ra-core's `getMany`, another
+   id list on a foreign key, such as `author_id`, for a `getManyReference`,
+   and `FilterKey::search(&[...])`, the search box (SHR-04), over the text
+   columns that backend1's search box covered, which ADR 0020 §3 and the
+   resource's parity row give (the labels: `name`). Never name a column that
+   is not text, such as an id or a date: every search would be a `500`. A
+   list without text columns (the canteen days), or whose ADR gives it other
+   filters and no search (the activity log, ADR 0011 §8), declares no search.
+   A unit test asserts `LIST.problems()` is empty, and the spec's own tests
+   pin the default order, the sortable fields and the searched columns.
 2. **What the contract fixes** (`src/domain/list_query.rs`, never per
    resource): `page` from 1, `perPage` one of 10, 25, 50 and 100 (default 25,
    no "all"), `sort` and `order` (`ASC` or `DESC`) at most once each, every
@@ -1344,10 +1350,18 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `dtos::admin::list::list_query_error_envelope` as a `422`
    (`invalid_page`, `invalid_per_page`, `invalid_sort`,
    `invalid_order`, `unknown_filter`, `invalid_filter`) whose `field` is the
-   parameter. A new kind of filter (the search term `q` of ADR 0020 §3, the
-   trash filter of ADR 0011 §8) is a `FilterKind` variant with its checks and
-   tests there, a `FilterValue` variant, and its SQL in
-   `models::list_page::filter`.
+   parameter. The search term is `q`, at most once: `domain::search_term`
+   trims it, an empty one applies no filter, and one over 200 characters or
+   with a NUL is a `422` (`search.term_too_long`, `search.invalid_term`).
+   It matches a row when one of the searched columns contains it, whatever
+   the case and accents, with `%`, `_` and `\` as plain characters. That
+   predicate is `models::search`, the only place that writes it: never a
+   `LIKE`, an `ILIKE` or a sea-orm `contains` of a resource's own. A spec's
+   columns are the entity's own, so a search over a joined table (the
+   posts' author name) extends `models::list_page::filter` in the slice that
+   needs it. Another kind of filter (the trash filter of ADR 0011 §8) is a
+   `FilterKind` variant with its checks and tests there, a `FilterValue`
+   variant, and its SQL in `models::list_page::filter`.
 3. **The model** (`src/models/<resource>.rs`): `Model::find_live()`, the
    live-row helper (recipe 2 step 4), and `Model::list_live_page(db, &query)`,
    which hands it to `models::list_page::fetch`: that applies the filters,
@@ -1355,7 +1369,10 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    read-only `REPEATABLE READ` snapshot, so it takes the pool, not a
    transaction. `find_live_by_id` reads the record. The spec's columns are
    resolved by name on the entity; a name it lacks is a `500`, which the
-   model tests catch.
+   model tests catch. A type-ahead with an endpoint of its own reads its rows
+   with `models::search::type_ahead`, which returns at most 20 (ADR 0020
+   §3). A ra-core picker that searches through this list endpoint asks for
+   `perPage=10`, the one page size within that cap.
 4. **The handlers** (`src/controllers/admin/<resource>.rs`): the list takes
    axum's `RawQuery`, calls `domain::list_query::parse(&LIST, raw.as_deref())`,
    answers a refusal with `envelope_response(list_query_error_envelope(&e))`
@@ -1376,10 +1393,12 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    (`tests/models/labels.rs`, which also pins once that `list_page` reads
    the page and the total in its snapshot); request tests for `401`, `403` (a
    list the account may not see is never `[]`), the picker's permission,
-   paging, header sorts, the `id` filter, each `422` with its `field`, the
-   record's `404`s, and that trashed rows never show
-   (`tests/requests/admin_labels.rs`). A resource whose default order is by a
-   name or title also runs ADR 0020's ten-word order test.
+   paging, header sorts, the `id` filter, a search on each searched column,
+   each `422` with its `field`, the record's `404`s, and that trashed rows
+   never show (`tests/requests/admin_labels.rs`). `tests/models/search.rs`
+   covers the match itself (accents, wildcards, the cap) for every resource.
+   A resource whose default order is by a name or title also runs ADR 0020's
+   ten-word order test.
 7. **The admin** (`admin/src/`): the reads need no request code of their
    own. Register `createListHandlers({ path, parseRow })` of
    `data-provider/list-handlers.ts` under the resource's name in
@@ -1392,29 +1411,32 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `parseLabel`): `getList` sends ra-core's paging, sort and filters as the
    query (`data-provider/list-contract.ts`, whose constants
    `tests/domain/list_contract.rs` holds to `domain::list_query`; add the
-   resource's spec to its `LIST_SPECS`), `getOne` reads the record route,
-   and `getMany` reads the list's `id` filter, 100 ids to a request. A
-   refused answer rejects with `refusalError`, so a `403` shows
-   `errors.forbidden`, never an empty list. The list screen is a
+   resource's spec and its searched columns, if any, to its `LIST_SPECS`),
+   `getOne` reads the record route, and `getMany` reads the list's `id`
+   filter, 100 ids to a request. A refused answer rejects with
+   `refusalError`, so a `403` shows `errors.forbidden`, never an empty list.
+   The list screen is a
    `resources/ResourceList.tsx` (25 rows to a page, 10, 25, 50 and 100 on
    offer, no export: the kit's `List` would ask for 10 rows, offer 5 and
    export 1,000, which the contract refuses, and `ResourceList.test.tsx`
    fails on a screen in `src/resources/` that imports it) with the
    resource's default order as its `sort`, and the kit's `DataTable`, one
    `DataTable.Col` per field with its `resources.<name>.fields.<field>`
-   label in `hu.ts`. Until the resource has a show or edit page and a
-   bulk action, the table takes `rowClick={false}` and
-   `bulkActionButtons={false}`. Register it with `<Resource>` in
-   `src/App.tsx` (`LabelList` is the first), with its
+   label in `hu.ts`. A list's search box is the kit's `SearchInput` in the
+   list's `filters`, with `SEARCH_PARAM` of `list-contract.ts` as its
+   `source` and `alwaysOn` (`LABEL_LIST_FILTERS`). Until the resource
+   has a show or edit page and a bulk action, the table takes
+   `rowClick={false}` and `bulkActionButtons={false}`. Register it with
+   `<Resource>` in `src/App.tsx` (`LabelList` is the first), with its
    `resources.<name>.name` (`"<one> |||| <other>"`) in `hu.ts`, which
    `resources/resource-coverage.test.tsx` checks for every `<Resource>`
    together with its handlers. Test the row reader, the
    screen through `AdminApp` over a `fetch` stub
    (`resources/labels/LabelList.test.tsx`), and in Playwright paging,
-   header sorts with the tie-break and, for a name order, the Hungarian
-   alphabet against the server (`e2e/labels.spec.ts`); the rows it lists
-   come from the seed (`SEED_LABELS` in `src/domain/seed.rs`, mirrored in
-   `admin/e2e/seed-labels.ts`, which `tests/seed/mod.rs` checks).
+   the search, header sorts with the tie-break and, for a name order, the
+   Hungarian alphabet against the server (`e2e/labels.spec.ts`); the rows
+   it lists come from the seed (`SEED_LABELS` in `src/domain/seed.rs`,
+   mirrored in `admin/e2e/seed-labels.ts`, which `tests/seed/mod.rs` checks).
 
 ---
 

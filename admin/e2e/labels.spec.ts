@@ -1,8 +1,9 @@
 /**
  * The „Címkék” list in a real browser against backend3 (parity SHR-02,
- * SHR-03, LBL-01): server-side paging, 25 rows by default with 10, 25, 50
+ * SHR-03, SHR-04, LBL-01): server-side paging, 25 rows by default with 10, 25, 50
  * and 100 on offer; a sort by any column header, with the id as the
- * tie-break; and names in the Hungarian alphabet (ADR 0020 §4). Every test
+ * tie-break; names in the Hungarian alphabet (ADR 0020 §4); and a search by
+ * name, whatever the case and accents (ADR 0020 §3). Every test
  * also passes the CSP and console guard of `fixtures.ts`, which a missing
  * Hungarian key fails in the CI build.
  *
@@ -276,5 +277,44 @@ test.describe("the „Címkék” list", () => {
     expect(tenWords(descending.data)).toEqual([...HUNGARIAN_ORDER].reverse())
     checkOrder(descending.data, "name", "DESC")
     await expect(nameCells(page)).toHaveText(names(descending.data))
+  })
+
+  test("searches the names without regard to case and accents, with wildcards as characters (SHR-04)", async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.goto("/admin/labels")
+    const box = page.getByRole("textbox", { name: "Keresés", exact: true })
+
+    const one = await listAnswer(page, { page: "1", q: "ZSAK" }, () =>
+      box.fill("ZSAK")
+    )
+    expect(names(one.data)).toEqual(["zsák"])
+    await expect(nameCells(page)).toHaveText(["zsák"])
+
+    // Several matches, in the order of the list: „Próbacímke 10” to „19”. The
+    // term holds the number, because other tests may write labels of their
+    // own with the word in their names.
+    const seeded = SEED_LABELS.map(({ name }) => name).filter((name) =>
+      name.startsWith("Próbacímke 1")
+    )
+    expect(seeded).toHaveLength(10)
+    const many = await listAnswer(page, { page: "1", q: "probacimke 1" }, () =>
+      box.fill("probacimke 1")
+    )
+    expect(names(many.data)).toEqual(seeded)
+    await expect(nameCells(page)).toHaveText(seeded)
+
+    // As a wildcard, `%` would match every label.
+    const none = await listAnswer(page, { page: "1", q: "%" }, () =>
+      box.fill("%")
+    )
+    expect(none).toEqual({ data: [], total: 0 })
+    await expect(page.getByText("zsák", { exact: true })).toHaveCount(0)
+
+    // The clear button lists every label again.
+    await page.getByRole("button", { name: "Keresés törlése" }).click()
+    await expect(box).toHaveValue("")
+    await expect(nameCells(page)).toHaveCount(25)
   })
 })

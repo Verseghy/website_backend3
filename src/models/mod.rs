@@ -29,6 +29,9 @@
 //!   entity, and the save that writes a revision with its activity entry
 //!   (ADR 0011 §4, §7).
 //! - [`roles`]: the four roles that a migration seeds (ADR 0007 §3).
+//! - [`search`]: the one case- and accent-insensitive substring match, which
+//!   every search and type-ahead uses (ADR 0020 §3); a model module without
+//!   an entity.
 //! - [`task_lock`]: the advisory lock every task runs under (ADR 0016 §4); a
 //!   model module without an entity.
 //! - [`unique_index`]: which unique index refused a write, the conflict
@@ -63,6 +66,7 @@ pub mod media;
 pub mod owned_files;
 pub mod revisions;
 pub mod roles;
+pub mod search;
 pub mod task_lock;
 pub mod unique_index;
 pub mod user_permissions;

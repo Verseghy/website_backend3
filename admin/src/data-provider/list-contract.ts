@@ -1,6 +1,6 @@
 /**
- * The admin's side of the shared admin list contract (parity SHR-02, SHR-03;
- * ADR 0005): how an ra-core list request becomes the query string of
+ * The admin's side of the shared admin list contract (parity SHR-02, SHR-03,
+ * SHR-04; ADR 0005): how an ra-core list request becomes the query string of
  * `GET /api/admin/<resource>`, and which ids can name a record.
  *
  * Why it exists: every admin resource is listed through one endpoint shape,
@@ -40,6 +40,13 @@ export const ORDER_PARAM = "order"
  * every resource's list takes it, for ra-core's `getMany`.
  */
 export const ID_FILTER_PARAM = "id"
+
+/**
+ * The filter that a list's search box sends (SHR-04): the rows whose text
+ * contains the term, whatever the case and accents (ADR 0020 §3). The
+ * server trims it, and an empty one sets no filter.
+ */
+export const SEARCH_PARAM = "q"
 
 /** The page sizes an admin list offers (SHR-02): no other, and no "all". */
 export const PAGE_SIZES = [10, 25, 50, 100] as const

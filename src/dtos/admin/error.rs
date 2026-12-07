@@ -34,7 +34,10 @@
 //! parameter kind: `invalid_page`, `invalid_per_page`, `invalid_sort`,
 //! `invalid_order`, `unknown_filter` and `invalid_filter`, each a `422` whose
 //! `field` is the query parameter (`dtos::admin::list`). Every list has
-//! them, so they belong to no resource and are `snake_case`.
+//! them, so they belong to no resource and are `snake_case`. The list search
+//! (parity SHR-04) adds the two refusals of a search term that ADR 0020 §3
+//! names, `search.term_too_long` and `search.invalid_term`, also `422`s on
+//! the parameter.
 //!
 //! The shared write contract (the first writes, labels, parity SHR-10 and
 //! SHR-13) adds the four refusals of a field that a create or an update
@@ -171,8 +174,17 @@ pub enum ErrorCode {
     /// `field`: the parameter's name.
     UnknownFilter,
     /// `422`: a list filter's value is not what the filter takes, such as
-    /// an id that is not a whole number. `field`: the filter's name.
+    /// an id that is not a whole number, or a search term given twice.
+    /// `field`: the filter's name.
     InvalidFilter,
+    /// `422`: a search term is longer than 200 characters once trimmed.
+    /// `field`: the parameter, `q`.
+    #[serde(rename = "search.term_too_long")]
+    SearchTermTooLong,
+    /// `422`: a search term holds the character U+0000. `field`: the
+    /// parameter, `q`.
+    #[serde(rename = "search.invalid_term")]
+    SearchInvalidTerm,
     /// `422`: a required field of a create or an update is empty, or only
     /// white space once trimmed. `field`: the field.
     FieldRequired,
@@ -241,6 +253,9 @@ impl ErrorCode {
             | Self::InvalidOrder
             | Self::UnknownFilter
             | Self::InvalidFilter
+            // ADR 0020 §3's "Term, admin" row.
+            | Self::SearchTermTooLong
+            | Self::SearchInvalidTerm
             // The write contract: a submitted value that cannot be stored
             // (SHR-13).
             | Self::FieldRequired
@@ -309,6 +324,8 @@ impl ErrorCode {
             Self::InvalidOrder => "The sort direction is not valid",
             Self::UnknownFilter => "The list has no such filter",
             Self::InvalidFilter => "The filter value is not valid",
+            Self::SearchTermTooLong => "The search term is longer than 200 characters",
+            Self::SearchInvalidTerm => "The search term holds the character U+0000",
             // A refused field sends its refusal's own text, which names the
             // field and the rule (`dtos::admin::write`); these are the
             // fallbacks.
@@ -441,6 +458,8 @@ mod tests {
             (ErrorCode::InvalidOrder, 422, "invalid_order"),
             (ErrorCode::UnknownFilter, 422, "unknown_filter"),
             (ErrorCode::InvalidFilter, 422, "invalid_filter"),
+            (ErrorCode::SearchTermTooLong, 422, "search.term_too_long"),
+            (ErrorCode::SearchInvalidTerm, 422, "search.invalid_term"),
             (ErrorCode::FieldRequired, 422, "field_required"),
             (ErrorCode::FieldTooLong, 422, "field_too_long"),
             (
@@ -509,7 +528,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");
