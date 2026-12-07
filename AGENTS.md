@@ -184,7 +184,8 @@ entry pins the index image that editors set in the source, and an N7
 entry whose unchanged body no longer has an unplanned removal is listed
 as no longer needed, not a problem (research: DECISIONS R38 (D161)).
 The steps write their tables through one writer
-(`src/tasks/import_mysql/writer.rs`), so far `labels` from `posts_labels`:
+(`src/tasks/import_mysql/writer.rs`), so far `labels` from `posts_labels`,
+whose duplicate names D8 merges as the resolution list says:
 bulk inserts with every value explicit, an `import` revision per row, one
 `import` activity entry per table, also for an empty one, the identity
 sequence above every id MySQL issued, and the checks V1 to V3 of

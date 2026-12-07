@@ -166,8 +166,10 @@ const NOT_RUN: TableChecks = TableChecks {
     v3: CheckOutcome::NotRun,
 };
 
-/// More rows than one batch, a dropped row and a resolved one: every row gets
-/// its revision, and the table one activity entry with ids and counts.
+/// More rows than one batch, a dropped row, a merged one and a resolved one:
+/// every written row gets its revision, and the table one activity entry with
+/// ids and counts. A merged row is a dropped one whose report names the kept
+/// row.
 #[tokio::test]
 async fn a_table_is_written_with_its_revisions_one_entry_and_its_sequence() {
     with_app(|_router, ctx| async move {
@@ -175,14 +177,18 @@ async fn a_table_is_written_with_its_revisions_one_entry_and_its_sequence() {
         let count = u32::try_from(BATCH_ROWS).expect("small") + 2;
         let mut table = table((1..=count).map(|number| label(number, &format!("Címke {number}"))));
         table.drop_row(id(count + 1));
+        table.merge_row(id(count + 2), 1);
         table
             .resolved
-            .insert(DefectId::D8, [1, i64::from(count) + 1].into());
+            .insert(DefectId::D8, [1, i64::from(count) + 2].into());
         let (result, report) = write(db, Mode::Apply, Some(900), table).await;
         result.expect("apply");
 
         let rows = usize::try_from(count).expect("small");
-        assert_eq!((report.source_rows, report.rows), (rows + 1, rows));
+        assert_eq!((report.source_rows, report.rows), (rows + 2, rows));
+        let last = i64::from(count);
+        assert_eq!(report.dropped, [last + 1, last + 2].into());
+        assert_eq!(report.merged, [(last + 2, 1)].into());
         assert_eq!(report.next_id, Some(900));
         assert_eq!(report.checks, PASSED);
         assert_eq!(
@@ -219,11 +225,11 @@ async fn a_table_is_written_with_its_revisions_one_entry_and_its_sequence() {
             entry.details,
             Some(json!({
                 "source_table": "posts_labels",
-                "source_rows": rows + 1,
+                "source_rows": rows + 2,
                 "rows": rows,
                 "snapshot_at": "2026-10-23T17:01:02Z",
                 "resolutions_sha256": FileDigest::of(b"version = 1\n").to_string(),
-                "resolved": { "D8": [1, count + 1] },
+                "resolved": { "D8": [1, count + 2] },
             }))
         );
     })

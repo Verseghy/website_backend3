@@ -106,11 +106,11 @@ pub const DEFECTS_HOLDS: &str = "Every detected instance of D1-D10 and N7, with 
 /// What the Tables section holds (data-migration.md §11.3), which the table
 /// steps fill ([`super::tables`]).
 pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, the rows the import \
-                                wrote, the legacy rows that a resolution dropped, the rows that a \
-                                rule of the target refuses, the id its sequence gives next, and \
-                                the checks V1 (row count), V2 (ids) and V3 (sequence) of \
-                                data-migration.md §10. A dry run goes on without a refused row; \
-                                apply stops at the first.";
+                                wrote, the legacy rows that a resolution dropped, with the row \
+                                that each merged one went into, the rows that a rule of the target \
+                                refuses, the id its sequence gives next, and the checks V1 (row \
+                                count), V2 (ids) and V3 (sequence) of data-migration.md §10. A dry \
+                                run goes on without a refused row; apply stops at the first.";
 
 /// The section of [`STEP_SECTIONS`] that also lists the rows exempted from a
 /// save-time rule.
@@ -394,6 +394,8 @@ struct TableJson {
     rows: usize,
     /// The ids of the legacy rows that a resolution dropped.
     dropped: Vec<i64>,
+    /// The dropped rows that a resolution merged into another row.
+    merged: Vec<MergedRowJson>,
     refused: Vec<RefusedRowJson>,
     exempted: Vec<ExemptedRowJson>,
     /// The id the table's sequence gives next, or `null` when the run
@@ -401,6 +403,13 @@ struct TableJson {
     next_id: Option<i64>,
     /// `passed`, `failed` or `not_run`, by check id.
     checks: BTreeMap<&'static str, &'static str>,
+}
+
+/// A dropped row and the row that is kept instead.
+#[derive(Serialize)]
+struct MergedRowJson {
+    id: i64,
+    into: i64,
 }
 
 /// A row that a rule of the target refuses.
@@ -432,6 +441,11 @@ impl TableJson {
             source_rows: report.source_rows,
             rows: report.rows,
             dropped: report.dropped.iter().copied().collect(),
+            merged: report
+                .merged
+                .iter()
+                .map(|(&id, &into)| MergedRowJson { id, into })
+                .collect(),
             refused: report
                 .refused
                 .iter()
@@ -492,9 +506,10 @@ impl RunSummary {
     /// the subject and `proposed` where the source value is kept).
     /// `tables` is the table steps' part, one object per target table in the
     /// order they ran: `table`, `source_table`, the counts `source_rows` and
-    /// `rows`, `dropped` (ids), `refused` (`row` and `rule`), `exempted`
-    /// (`row`, `field`, `exemption` and `detail`), `next_id` and `checks`
-    /// (`V1`, `V2` and `V3`). Equal summaries give equal bytes.
+    /// `rows`, `dropped` (ids), `merged` (the `id` of a dropped row and the
+    /// one it went `into`), `refused` (`row` and `rule`), `exempted` (`row`,
+    /// `field`, `exemption` and `detail`), `next_id` and `checks` (`V1`, `V2`
+    /// and `V3`). Equal summaries give equal bytes.
     ///
     /// # Panics
     ///
@@ -692,9 +707,9 @@ impl RunSummary {
         section
     }
 
-    /// The `## Tables` section of `report.md`: one row per target table, and
-    /// one per row that a rule of the target refuses, or a line that says no
-    /// table was written.
+    /// The `## Tables` section of `report.md`: one row per target table, one
+    /// per merged row and one per row that a rule of the target refuses, or a
+    /// line that says no table was written.
     fn tables_section(&self) -> String {
         let mut section = ["\n## Tables\n\n", TABLES_HOLDS, "\n\n"].concat();
         if self.parts.tables.is_empty() {
@@ -721,6 +736,23 @@ impl RunSummary {
                 report.checks.v2.as_str(),
                 report.checks.v3.as_str(),
             ]));
+        }
+        if self
+            .parts
+            .tables
+            .iter()
+            .any(|table| !table.merged.is_empty())
+        {
+            section.push_str("\n| Table | Merged row | Kept row |\n|---|---|---|\n");
+            for report in &self.parts.tables {
+                for (id, into) in &report.merged {
+                    section.push_str(&cells_row(&[
+                        report.table,
+                        &format!("id {id}"),
+                        &format!("id {into}"),
+                    ]));
+                }
+            }
         }
         if self.parts.refused_rows().next().is_some() {
             section.push_str("\n| Table | Row | Refused by |\n|---|---|---|\n");
@@ -1154,12 +1186,13 @@ mod tests {
     }
 
     /// The report of `labels`: two rows refused, one over the length limit,
-    /// one dropped.
+    /// one merged into another and therefore dropped.
     fn labels_report() -> TableReport {
         let source = SourceTable::from_name("posts_labels").expect("allow-listed");
         let mut report = TableReport::new("labels", source, 93);
         report.rows = 90;
         report.dropped.insert(8);
+        report.merged.insert(8, 4);
         report.refused = [5, 7]
             .map(|id| RowRefusal {
                 table: "labels",
@@ -1200,6 +1233,7 @@ mod tests {
                 "source_rows": 93,
                 "rows": 90,
                 "dropped": [8],
+                "merged": [{ "id": 8, "into": 4 }],
                 "refused": [
                     { "row": "id 5", "rule": "CHECK labels_color_format" },
                     { "row": "id 7", "rule": "CHECK labels_color_format" },
@@ -1217,7 +1251,8 @@ mod tests {
         let markdown = run.to_markdown();
         for part in [
             "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run |\n",
-            "\n\n| Table | Row | Refused by |\n|---|---|---|\n\
+            "\n\n| Table | Merged row | Kept row |\n|---|---|---|\n| labels | id 8 | id 4 |\n\
+             \n| Table | Row | Refused by |\n|---|---|---|\n\
              | labels | id 5 | CHECK labels\\_color\\_format |\n",
             "\nRows exempted from a save-time rule: 1. The hits of N1-N7",
             "| labels | id 9 | name | 65 characters, over the limit of 64 |\n",
@@ -1304,15 +1339,20 @@ mod tests {
         }
     }
 
-    /// Any table report, with rule names that hold Markdown.
+    /// Any table report, with no, one or several merged rows and rule names
+    /// that hold Markdown.
     fn any_table() -> impl Strategy<Value = TableReport> {
         (
+            proptest::collection::btree_map(any::<i64>(), any::<i64>(), 0..3),
             proptest::collection::vec(any_text(), 0..3),
             0..3usize,
             proptest::option::of(any::<i64>()),
         )
-            .prop_map(|(constraints, exempted, next_id)| {
+            .prop_map(|(merged, constraints, exempted, next_id)| {
                 let mut report = labels_report();
+                // A merged row is a dropped one, as the table writer counts it.
+                report.dropped = merged.keys().copied().collect();
+                report.merged = merged;
                 report.refused = constraints
                     .into_iter()
                     .map(|constraint| RowRefusal {
@@ -1904,23 +1944,43 @@ mod tests {
             }
 
             // The wider tables, each there only when it has a row: the
-            // Defects table, the target tables, the refused rows and the
-            // exempted rows. Every row is one line with all of its cells.
+            // Defects table, the target tables, the merged rows, the refused
+            // rows and the exempted rows. Every row is one line with all of
+            // its cells.
             let tables = &run.parts.tables;
-            for (cells, rows) in [
-                (8, run.parts.defects.records().len()),
-                (10, tables.len()),
-                (3, tables.iter().map(|table| table.refused.len()).sum()),
-                (4, tables.iter().map(|table| table.exempted.len()).sum()),
+            for (head, rows) in [
+                (
+                    "| Defect | Subject | Outcome | Rows | Entry | Expected | Found | Proposed |",
+                    run.parts.defects.records().len(),
+                ),
+                (
+                    "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id \
+                     | V1 | V2 | V3 |",
+                    tables.len(),
+                ),
+                (
+                    "| Table | Merged row | Kept row |",
+                    tables.iter().map(|table| table.merged.len()).sum(),
+                ),
+                (
+                    "| Table | Row | Refused by |",
+                    tables.iter().map(|table| table.refused.len()).sum(),
+                ),
+                (
+                    "| Table | Row | Field | Exempted |",
+                    tables.iter().map(|table| table.exempted.len()).sum(),
+                ),
             ] {
+                let cells = unescaped_pipes(head) - 1;
                 let separator = format!("|{}", "---|".repeat(cells));
                 let found: Vec<&[&str]> = lines
                     .split(|line| line.is_empty())
-                    .filter(|paragraph| paragraph.get(1) == Some(&separator.as_str()))
+                    .filter(|paragraph| paragraph.first() == Some(&head))
                     .collect();
-                prop_assert_eq!(found.len(), usize::from(rows > 0), "{} cells", cells);
+                prop_assert_eq!(found.len(), usize::from(rows > 0), "{}", head);
                 for table in found {
                     prop_assert_eq!(table.len(), 2 + rows);
+                    prop_assert_eq!(table[1], separator.as_str());
                     for row in table {
                         prop_assert!(row.starts_with("| ") || *row == separator, "{}", row);
                         prop_assert!(row.ends_with(" |") || *row == separator, "{}", row);

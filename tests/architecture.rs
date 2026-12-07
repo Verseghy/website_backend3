@@ -179,7 +179,8 @@ const IMPORT_TASK_DIR: &str = "tasks/import_mysql";
 /// source guard can be passed by. `source.rs` holds the pool and the reads
 /// of legacy rows; `session.rs` holds the locked source session (the session
 /// settings, `LOCK TABLES`, the schema fingerprint, the `AUTO_INCREMENT` and
-/// latest-timestamp reads and `UNLOCK TABLES`), whose statements come from
+/// latest-timestamp reads, the groups of equal label names and `UNLOCK
+/// TABLES`), whose statements come from
 /// `src/domain/import_mysql/source_session.rs` and name their tables from
 /// `SOURCE_TABLES`. A file that adds another kind of statement joins this
 /// list in the PR that adds it, so that PR's review sees the new statement
