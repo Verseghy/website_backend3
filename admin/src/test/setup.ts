@@ -2,6 +2,9 @@
  * Shared setup of the unit tests.
  *
  * - Registers the jest-dom matchers (`toBeInTheDocument` …).
+ * - Gives `findBy...` and `waitFor` five seconds instead of Testing Library's
+ *   one, which a slow or loaded machine exceeds while it renders a page. The
+ *   waits after a sign-out (`AFTER_SIGN_OUT`) are as long.
  * - Unmounts rendered trees after each test.
  * - Fails any test that writes to `console.error` without expecting it. The
  *   i18n provider reports a missing Hungarian key through `console.error`
@@ -12,8 +15,10 @@
  * `vi.spyOn(console, "error").mockImplementation(...)`; `restoreMocks` undoes it.
  */
 import "@testing-library/jest-dom/vitest"
-import { cleanup } from "@testing-library/react"
+import { cleanup, configure } from "@testing-library/react"
 import { afterEach, beforeEach, vi } from "vitest"
+
+configure({ asyncUtilTimeout: 5_000 })
 
 // jsdom implements neither matchMedia nor ResizeObserver. The kit's theme
 // provider and sidebar call matchMedia, and Base UI popups observe sizes, so

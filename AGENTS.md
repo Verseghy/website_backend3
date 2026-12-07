@@ -473,6 +473,19 @@ rm -rf target/licenses && bash scripts/crate-notices.sh --out target/licenses  #
 (cd admin && npx playwright install --with-deps chromium firefox webkit && npm run test:browser)  # the paste tests in three engines (editor.md §13.5)
 ```
 
+Some Rust tests fail when something takes too long: the cost tests
+(`tests/normalise/cost.rs`, `tests/domain/import_resolutions.rs`), whose
+limits tell linear code from quadratic code, and the waits that end a hang.
+The limits fit CI's runners. On a much slower machine, set
+`TEST_TIME_LIMIT_FACTOR` for the run
+(`TEST_TIME_LIMIT_FACTOR=2.5 TZ=UTC cargo nextest run ...`): a number from 1
+to 10, by default 1, that multiplies them (`tests/support/time_limit.rs`).
+Use the smallest factor with which the tests pass: with one well above the
+machine's real slowdown, quadratic code passes the cost tests too. CI never
+sets it, and a cost test's limit is never raised in the code for a slow
+machine: quadratic code would then pass on a fast one. A new limit that only
+speed can exceed goes through `support::time_limit`.
+
 A change to `admin/` or to the user flows also runs `npm run e2e` as described
 above. A change to a DTO regenerates `admin/src/bindings/` and the OpenAPI
 snapshot, and commits them (ADR 0005). A change to the rich-text policy

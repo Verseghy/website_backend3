@@ -11,7 +11,7 @@ use backend3::{
 use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
 use tokio::time::timeout;
 
-use crate::support::{QueueTableLock, create_queue_table, enqueue_job, with_app};
+use crate::support::{QueueTableLock, create_queue_table, enqueue_job, time_limit, with_app};
 
 /// A limit that a healthy query never reaches.
 const GENEROUS: Duration = Duration::from_secs(30);
@@ -140,7 +140,7 @@ async fn the_server_cancels_a_blocked_read_at_the_time_limit() {
 
         let started = Instant::now();
         let error = timeout(
-            Duration::from_secs(5),
+            time_limit(Duration::from_secs(5)),
             jobs_by_status(&ctx.db, Duration::from_millis(200)),
         )
         .await
@@ -148,7 +148,7 @@ async fn the_server_cancels_a_blocked_read_at_the_time_limit() {
         .expect_err("cancelled");
         assert!(error.to_string().contains("statement timeout"), "{error}");
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < time_limit(Duration::from_secs(2)),
             "{:?}",
             started.elapsed()
         );
@@ -178,13 +178,13 @@ async fn a_read_the_caller_abandons_gives_its_connection_back() {
         // While the lock is still held, so only the server's limit can have
         // freed the connection.
         let pool = ctx.db.get_postgres_connection_pool();
-        timeout(Duration::from_secs(5), async {
+        timeout(time_limit(Duration::from_secs(5)), async {
             while pool_usage(pool.size(), pool.num_idle()).used > 0 {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("the connection is back in the pool within 5 s");
+        .expect("the connection is back in the pool in time");
         // It came back outside any transaction and without the limit.
         assert_eq!(session_statement_timeout(&ctx).await, "0");
         lock.release().await;

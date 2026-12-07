@@ -79,7 +79,7 @@ use crate::{
     media_contract::{
         HyperTransport, LAST_MODIFIED, Origin, Request, Response, Server, Transport, run, seed,
     },
-    support::{TempMedia, header_text, with_app, with_server},
+    support::{TempMedia, header_text, time_limit, with_app, with_server},
 };
 
 /// A text fixture of the seeded tree: 300 bytes, `text/plain`, a download.
@@ -148,10 +148,11 @@ async fn send(transport: &HyperTransport, origin: &Origin, request: &Request) ->
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// A transport whose every exchange must finish within five seconds, so a
-/// request that hangs fails the test instead of stalling it.
+/// A transport whose every exchange must finish within five seconds
+/// (stretched by [`time_limit`]), so a request that hangs fails the test
+/// instead of stalling it.
 fn transport() -> HyperTransport {
-    HyperTransport::new(Duration::from_secs(5))
+    HyperTransport::new(time_limit(Duration::from_secs(5)))
 }
 
 /// Asserts the headers that every `/storage` answer that is not a file
@@ -200,7 +201,7 @@ async fn the_fallback_router_meets_the_media_contract() {
         let router = fallback_router(&ctx, root).await;
         let report = while_serving(router, |origin| async move {
             run(
-                &HyperTransport::new(Duration::from_secs(10)),
+                &HyperTransport::new(time_limit(Duration::from_secs(10))),
                 &origin,
                 Server::Fallback,
             )

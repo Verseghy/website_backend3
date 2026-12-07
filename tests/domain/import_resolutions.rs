@@ -14,8 +14,11 @@ use std::time::{Duration, Instant};
 
 use backend3::domain::import_mysql::resolutions::{MAX_FILE_BYTES, parse};
 
-/// The longest a parse of one largest file may take, in any build. A linear
-/// parser takes well under a second for one in a test build.
+use crate::support::time_limit;
+
+/// The longest a parse of one largest file may take, in any build; a slow
+/// machine stretches it with [`time_limit`]. A linear parser takes well under
+/// a second for one in a test build.
 const BUDGET: Duration = Duration::from_secs(20);
 
 /// The ids `1, 2, 3, ...` as a TOML array body (without the brackets), as
@@ -59,7 +62,7 @@ fn one_array_as_long_as_the_size_limit_allows_parses_within_the_budget() {
     assert!(count > 100_000, "{count} ids");
     let elapsed = timed_parse(&format!("{head}{ids}{tail}"));
     assert!(
-        elapsed < BUDGET,
+        elapsed < time_limit(BUDGET),
         "{count} ids took {elapsed:?}: the parser is not linear in the file"
     );
 
@@ -69,7 +72,7 @@ fn one_array_as_long_as_the_size_limit_allows_parses_within_the_budget() {
     let (ids, count) = ids_within((limit - head.len() - middle.len() - tail.len()) / 2);
     let elapsed = timed_parse(&format!("{head}{ids}{middle}{ids}{tail}"));
     assert!(
-        elapsed < BUDGET,
+        elapsed < time_limit(BUDGET),
         "two arrays of {count} ids took {elapsed:?}: the parser is not linear in the file"
     );
 }
@@ -96,7 +99,7 @@ fn as_many_entries_as_the_size_limit_allows_parse_within_the_budget() {
     assert!(entries > 10_000, "{entries} entries");
     let elapsed = timed_parse(&text);
     assert!(
-        elapsed < BUDGET,
+        elapsed < time_limit(BUDGET),
         "{entries} entries took {elapsed:?}: the parser is not linear in the file"
     );
 }

@@ -36,7 +36,7 @@ use loco_rs::{
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use tokio::{sync::Notify, time};
 
-use crate::support::{hold_task_lock, with_app};
+use crate::support::{hold_task_lock, time_limit, with_app};
 
 /// The task name the tests lock under.
 const TASK: &str = "lock_probe";
@@ -151,7 +151,7 @@ async fn two_concurrent_calls_run_the_work_once() {
         let runs = AtomicUsize::new(0);
         let (first_returned, second_returned) = (Notify::new(), Notify::new());
 
-        let both = time::timeout(Duration::from_secs(30), async {
+        let both = time::timeout(time_limit(Duration::from_secs(30)), async {
             tokio::join!(
                 concurrent_run(&ctx.db, &runs, &second_returned, &first_returned),
                 concurrent_run(&ctx.db, &runs, &first_returned, &second_returned),
@@ -304,7 +304,7 @@ async fn idle_until_the_server_ends_it(pool: &DatabaseConnection, observer: &Dat
     let control = pool.begin().await.expect("open a control transaction");
     let pid = backend_pid(&control).await;
     let sql = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1";
-    let ended = time::timeout(Duration::from_secs(30), async {
+    let ended = time::timeout(time_limit(Duration::from_secs(30)), async {
         while query_one::<i64>(observer, sql, vec![pid.into()]).await > 0 {
             time::sleep(Duration::from_millis(20)).await;
         }

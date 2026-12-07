@@ -42,7 +42,9 @@ use tokio::{
 
 use sea_orm::{ConnectionTrait, TransactionTrait};
 
-use crate::support::{QueueTableLock, create_queue_table, enqueue_job, with_app, with_server};
+use crate::support::{
+    QueueTableLock, create_queue_table, enqueue_job, time_limit, with_app, with_server,
+};
 
 /// The application's metrics, from the shared store.
 fn shared_metrics(ctx: &AppContext) -> Metrics {
@@ -308,7 +310,7 @@ async fn a_checked_out_connection_counts_as_used() {
 
         // sqlx returns a connection to the pool from a background task, after
         // a ping, so it counts as idle again shortly after the rollback.
-        timeout(Duration::from_secs(5), async {
+        timeout(time_limit(Duration::from_secs(5)), async {
             loop {
                 let body = scrape_now(&ctx).await;
                 if sample(&body, r#"db_client_connections{state="used"}"#) == Some(0.0) {
@@ -318,7 +320,7 @@ async fn a_checked_out_connection_counts_as_used() {
             }
         })
         .await
-        .expect("the connection is idle again within 5 s");
+        .expect("the connection is idle again in time");
     })
     .await;
 }
@@ -503,11 +505,11 @@ async fn serve_until_serves_both_ports_and_still_runs_on_shutdown() {
 
         // A bound, so that a server that ignores the signal fails the test
         // instead of hanging the job.
-        let (outcome, ()) = timeout(Duration::from_secs(10), async {
+        let (outcome, ()) = timeout(time_limit(Duration::from_secs(10)), async {
             tokio::join!(server, client)
         })
         .await
-        .expect("serve_until did not return within 10 s of the shutdown signal");
+        .expect("serve_until did not return in time after the shutdown signal");
         outcome.expect("both servers stop cleanly");
         assert!(
             hook_ran.load(Ordering::SeqCst),

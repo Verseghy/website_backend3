@@ -30,7 +30,7 @@ use std::{
 use axum::http::{Method, StatusCode};
 
 use super::{HyperTransport, Origin, Server, Transport, fixtures::LINKS, http::Request, run, seed};
-use crate::support::repository_root;
+use crate::support::{repository_root, time_limit};
 
 mod config;
 mod stub_status;
@@ -79,7 +79,7 @@ async fn the_deployed_config_meets_the_media_contract() {
     let tree = Scratch::new();
     seed(tree.path()).expect("seed the fixture tree");
     let container = Container::start(tree.path());
-    let transport = HyperTransport::new(Duration::from_secs(10));
+    let transport = HyperTransport::new(time_limit(Duration::from_secs(10)));
     let origin = container.wait_until_ready(&transport).await;
 
     let report = run(&transport, &origin, Server::Nginx).await;
@@ -411,7 +411,8 @@ impl Container {
     /// The published media port as an origin, once `/healthz` answers.
     async fn wait_until_ready(&self, transport: &HyperTransport) -> Origin {
         let origin = self.published(MEDIA_PORT);
-        let deadline = Instant::now() + START_TIMEOUT;
+        let timeout = time_limit(START_TIMEOUT);
+        let deadline = Instant::now() + timeout;
         let probe = Request::new(Method::GET, "/healthz");
         loop {
             match transport.send(&origin, &probe).await {
@@ -419,7 +420,7 @@ impl Container {
                 outcome if Instant::now() >= deadline => {
                     let (stdout, stderr) = self.logs();
                     panic!(
-                        "nginx did not answer /healthz within {START_TIMEOUT:?} ({outcome:?}); \
+                        "nginx did not answer /healthz within {timeout:?} ({outcome:?}); \
                          log:\n{stdout}{stderr}"
                     )
                 }

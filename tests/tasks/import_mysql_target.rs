@@ -35,7 +35,7 @@ use loco_rs::{Error, app::AppContext, db};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use tokio::time;
 
-use crate::support::with_app;
+use crate::support::{time_limit, with_app};
 
 /// The single value in the first column of the first row of `sql`.
 async fn scalar<T: sea_orm::TryGetable>(db: &impl ConnectionTrait, sql: &str) -> T {
@@ -220,7 +220,7 @@ async fn the_guard_sees_a_row_committed_while_its_lock_waited_under_any_default_
             let waiting = "SELECT count(*) FROM pg_locks WHERE relation = 'users'::regclass AND \
                            mode = 'ShareRowExclusiveLock' AND NOT granted";
             let commit_once_the_guard_waits = async {
-                time::timeout(Duration::from_secs(30), async {
+                time::timeout(time_limit(Duration::from_secs(30)), async {
                     while scalar::<i64>(observer, waiting).await == 0 {
                         time::sleep(Duration::from_millis(10)).await;
                     }
