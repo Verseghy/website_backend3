@@ -19,6 +19,7 @@ import {
   createAuthorHandlers,
 } from "./authors/author-handlers"
 import { LABELS_RESOURCE, createLabelHandlers } from "./labels/label-handlers"
+import { MEDIA_RESOURCE, createMediaHandlers } from "./media/media-handlers"
 import {
   PERMISSIONS_RESOURCE,
   createPermissionHandlers,
@@ -40,5 +41,6 @@ export function createResourceHandlers(): Readonly<
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
     [USERS_RESOURCE]: createUserHandlers(),
+    [MEDIA_RESOURCE]: createMediaHandlers(),
   }
 }

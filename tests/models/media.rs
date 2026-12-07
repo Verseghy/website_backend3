@@ -1002,7 +1002,7 @@ async fn a_header_beyond_the_window_is_judged_once_the_upload_is_in() {
 }
 
 /// Restores the process's umask when it is dropped.
-struct RestoreUmask(rustix::fs::Mode);
+pub(super) struct RestoreUmask(rustix::fs::Mode);
 
 impl Drop for RestoreUmask {
     fn drop(&mut self) {
@@ -1010,8 +1010,17 @@ impl Drop for RestoreUmask {
     }
 }
 
+/// Gives the process a strict umask, `0077`, until the returned guard is
+/// dropped. nextest runs each test in a process of its own, so no other test
+/// sees it.
+pub(super) fn strict_umask() -> RestoreUmask {
+    RestoreUmask(rustix::process::umask(rustix::fs::Mode::from_raw_mode(
+        0o077,
+    )))
+}
+
 /// The permission bits of `path`.
-fn mode(path: &Path) -> u32 {
+pub(super) fn mode(path: &Path) -> u32 {
     std::fs::metadata(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
         .permissions()
@@ -1024,11 +1033,7 @@ async fn the_modes_do_not_depend_on_the_umask() {
     // A process started with a strict umask: without the `fchmod`s, the
     // stored file and the new folders would be private to backend3, and the
     // media server, which reads them with the volume's group, could not.
-    // nextest runs each test in a process of its own, so no other test sees
-    // this umask; it is restored at the end all the same.
-    let _restore = RestoreUmask(rustix::process::umask(rustix::fs::Mode::from_raw_mode(
-        0o077,
-    )));
+    let _restore = strict_umask();
     let volume = TempMedia::new();
     let received = receive(volume.settings(), "a.gif", &image_fixture("gif/still.gif"))
         .await

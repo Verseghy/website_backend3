@@ -1475,6 +1475,16 @@ route, and its access row offers `list` only. In the admin its handler is
 `pagination={false}` and `disableSort` on every column
 (`resources/roles/RoleList.tsx`).
 
+The media library (`src/controllers/admin/media_library.rs`) is answered whole
+too, one folder at a time: its one parameter, `path`, is read with
+`list_query::only_parameter`, and its data-provider handler sorts the rows
+(`resources/media/media-handlers.ts`).
+
+**Links to the public website.** An absolute link that an editor copies or
+sends is built by a function of `src/domain/public_urls.rs` on
+`settings.public_site_url`, never on `media.public_base_url` (the public API's
+media URLs) and never in the admin.
+
 ---
 
 ## 12. Add an admin write endpoint (the write contract)

@@ -122,7 +122,7 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, auth, authors, authz, error_response, labels, origin,
+    JSON_BODY_LIMIT, auth, authors, authz, error_response, labels, media_library, origin,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -204,6 +204,16 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::get("/users", users::READ, users::list).serving("users", &[AccessAction::List]),
         AdminRoute::get("/users/{id}", users::READ, users::show)
             .serving("users", &[AccessAction::Show]),
+        // The media library (FILE-01): every operation asks for `manage
+        // media` (ADR 0015 §5).
+        AdminRoute::get("/media", media_library::MANAGE, media_library::list)
+            .serving("media", &[AccessAction::List]),
+        AdminRoute::post(
+            "/media/folders",
+            media_library::MANAGE,
+            media_library::create_folder,
+        )
+        .serving("media", &[AccessAction::Create]),
     ]
 }
 

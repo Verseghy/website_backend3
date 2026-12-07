@@ -723,6 +723,9 @@ pub struct ResourceAccess {
 ///   their actions with their routes.
 /// - `users`: `list` and `show`, for `edit users`. The editor, the
 ///   deactivation and the trash add their actions with their routes.
+/// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
+///   `list` browses the folders and `create` makes one. Uploads, renames and
+///   the trash add their actions with their routes.
 ///
 /// The tests of this module hold every row to the shape of ADR 0007 §4:
 /// unique resource names, each
@@ -805,6 +808,19 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditUsers)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "media",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::ManageMedia)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::ManageMedia)],
             ),
         ],
     },

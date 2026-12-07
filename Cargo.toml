@@ -252,8 +252,9 @@ base64 = "0.23"
 bcrypt = "0.19.3"
 # Unicode normalisation, for the length of a password as ADR 0006 §6 counts
 # it: Unicode scalar values after NFC (src/domain/password_hash.rs). The
-# sign-in measures a legacy password with it. sqlx-postgres already builds it
-# through stringprep, so it adds no crate.
+# sign-in measures a legacy password with it. The media library normalises new
+# folder names with it (src/domain/media_paths.rs, ADR 0015 §6).
+# sqlx-postgres already builds it through stringprep, so it adds no crate.
 unicode-normalization = "0.1"
 # DTO-to-TypeScript bindings for the admin API (ADR 0005 §2): major 12 with
 # chrono-impl and serde-compat, as in Loco's own template.
@@ -356,6 +357,8 @@ gif = { version = "0.14.2", default-features = false, features = ["std"] }
 # link under media.root is ever followed; `renameat2` with
 # `RENAME_NOREPLACE`, so the atomic rename into place never overwrites a
 # file; and `statvfs`, for the free-space refusal below media.min_free_bytes.
+# The media library (src/models/media_library.rs) lists and creates folders
+# the same way.
 # The fallback /storage router (src/controllers/storage.rs) opens each segment
 # of a request path with `O_PATH | O_NOFOLLOW` and `fstat`s the last one, so it
 # serves only regular files and never through a link (ADR 0015 §1, research:

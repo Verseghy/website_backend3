@@ -688,7 +688,8 @@ pub enum FilterError {
         id = v1_params::MAX_ID
     )]
     Ids,
-    /// A parameter of any kind but [`FilterKind::Ids`] appears twice.
+    /// A parameter of any kind but [`FilterKind::Ids`], or the one of
+    /// [`only_parameter`], appears twice.
     #[error("must appear at most once")]
     Repeated,
     /// The term of a [`FilterKind::Search`] was refused.
@@ -827,6 +828,34 @@ pub fn refuse_parameters(raw: Option<&str>) -> Result<(), ListQueryError> {
         Some((name, _)) => Err(ListQueryError::UnknownFilter(name.into_owned())),
         None => Ok(()),
     }
+}
+
+/// The value of the one parameter that a list takes when it is answered whole
+/// but not fixed, such as the media library's folder, or `None` when the
+/// query does not name it. Any other parameter is refused, for the reason
+/// [`refuse_parameters`] gives.
+///
+/// - `raw`: the query string as the request carried it, as for [`parse`].
+/// - `name`: the parameter. Its value is decoded and not checked.
+///
+/// # Errors
+///
+/// [`ListQueryError::UnknownFilter`] with the first other parameter, or
+/// [`ListQueryError::Filter`] when the query names `name` twice.
+pub fn only_parameter(
+    raw: Option<&str>,
+    name: &'static str,
+) -> Result<Option<String>, ListQueryError> {
+    let mut found = None;
+    for (key, value) in form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        if key != name {
+            return Err(ListQueryError::UnknownFilter(key.into_owned()));
+        }
+        if found.replace(value.into_owned()).is_some() {
+            return Err(ListQueryError::Filter(name, FilterError::Repeated));
+        }
+    }
+    Ok(found)
 }
 
 /// The checked value of a filter that the request names, or `None` when its
@@ -1169,6 +1198,33 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn a_whole_list_takes_its_one_parameter_once() {
+        for (raw, value) in [
+            (None, None),
+            (Some("&"), None),
+            (Some("path="), Some("")),
+            (Some("path=uploads%2Fa+b"), Some("uploads/a b")),
+        ] {
+            assert_eq!(
+                only_parameter(raw, "path"),
+                Ok(value.map(str::to_owned)),
+                "{raw:?}"
+            );
+        }
+        for raw in ["page=1", "path=a&page=1", "page=1&path=a"] {
+            assert_eq!(
+                only_parameter(Some(raw), "path"),
+                Err(ListQueryError::UnknownFilter("page".to_owned())),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            only_parameter(Some("path=a&path=a"), "path"),
+            Err(ListQueryError::Filter("path", FilterError::Repeated))
+        );
     }
 
     #[test]
@@ -2158,6 +2214,14 @@ mod tests {
                 refuse_parameters(Some(&raw)).is_ok(),
                 raw.chars().all(|character| character == '&')
             );
+        }
+
+        #[test]
+        fn the_one_parameter_reads_back_whatever_its_value(value in "\\PC{0,24}") {
+            let raw = form_urlencoded::Serializer::new(String::new())
+                .append_pair("path", &value)
+                .finish();
+            prop_assert_eq!(only_parameter(Some(&raw), "path"), Ok(Some(value)));
         }
 
         #[test]

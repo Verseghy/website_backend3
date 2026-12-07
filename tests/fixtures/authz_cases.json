@@ -615,6 +615,36 @@
       "record": { "id": 7 },
       "access": ["list", "show"],
       "expected": false
+    },
+    {
+      "name": "manage media alone may browse the media library",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "list",
+      "record": null,
+      "access": ["list", "create"],
+      "expected": true
+    },
+    {
+      "name": "manage media alone may create a media folder",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "create",
+      "record": null,
+      "access": ["list", "create"],
+      "expected": true
+    },
+    {
+      "name": "edit posts does not open the media library",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
     }
   ]
 }

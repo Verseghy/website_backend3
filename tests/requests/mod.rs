@@ -6,6 +6,7 @@ mod admin_authz;
 mod admin_labels;
 mod admin_labels_trash;
 mod admin_labels_write;
+mod admin_media;
 mod admin_origin;
 mod admin_routes;
 mod admin_ui;

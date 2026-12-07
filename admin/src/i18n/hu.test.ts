@@ -68,6 +68,10 @@ const WRITE_REFUSAL_PARAMS = {
   field_invalid_color: [],
   "label.name_taken": ["name"],
   "label.restore_name_taken": ["name"],
+  "media.invalid_path": [],
+  "media.invalid_name": [],
+  "media.name_too_long": ["max"],
+  "media.name_taken": ["name"],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {

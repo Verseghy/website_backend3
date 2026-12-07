@@ -33,6 +33,9 @@ ADR 0005 (bindings) before changing anything here.
   whose few rows the server's code defines (the roles, the permissions),
   is `createFixedListHandlers`: `getList` only, sent without a query, and
   a screen with `pagination={false}` and `disableSort` on every column.
+  The media library reads one folder whole and posts a new one with handlers
+  of its own over `getPage` and `requestJson` of the same module
+  (`src/resources/media/media-handlers.ts`).
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
