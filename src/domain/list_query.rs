@@ -29,7 +29,8 @@
 //! | `order` | the spec's default direction without `sort`, else `ASC` | `ASC` or `DESC`, as ra-core spells them |
 //! | a filter of the spec | no filter | its kind's values ([`FilterKind`]) |
 //!
-//! `page`, `perPage`, `sort`, `order` and the search term `q` may appear once
+//! `page`, `perPage`, `sort`, `order` and every filter but an id list
+//! ([`FilterKind::Ids`]), the search term `q` included, may appear once
 //! each: a second value would leave the meaning to a guess, so it is refused
 //! like a wrong value.
 //! Every other parameter must be a filter of the spec; an unknown one is
@@ -65,9 +66,12 @@
 
 use std::{borrow::Cow, collections::BTreeSet, fmt};
 
+use chrono::{DateTime, Utc};
 use url::form_urlencoded;
 
 use super::{
+    authz::{Permission, Role},
+    budapest, date_text,
     search_term::{SearchTerm, SearchTermError},
     v1_params,
 };
@@ -174,6 +178,13 @@ pub enum Collation {
     /// The Hungarian alphabet, `COLLATE hu_icu` (ADR 0020 §4): every text
     /// column, so that `cs` follows every `c…` and `zs` every `z…`.
     Hungarian,
+    /// The column's own order, with NULL before every value: an instant that
+    /// is NULL until something first happens, such as an account's last
+    /// sign-in. Ascending lists the rows where it never happened first, then
+    /// the oldest; descending lists the latest first. PostgreSQL's own order
+    /// puts NULL after every value, so a click on „latest first” would open
+    /// on the rows that have no value at all.
+    NullSmallest,
 }
 
 impl Collation {
@@ -183,7 +194,7 @@ impl Collation {
     #[must_use]
     pub const fn sql_name(self) -> Option<&'static str> {
         match self {
-            Self::Default => None,
+            Self::Default | Self::NullSmallest => None,
             Self::Hungarian => Some("hu_icu"),
         }
     }
@@ -229,6 +240,20 @@ impl SortKey {
             collation: Collation::Default,
         }
     }
+
+    /// A nullable field sorted in its column's own order, NULL first when
+    /// ascending and last when descending ([`Collation::NullSmallest`]).
+    ///
+    /// - `field`: its name in `sort`.
+    /// - `column`: its column.
+    #[must_use]
+    pub const fn null_smallest(field: &'static str, column: &'static str) -> Self {
+        Self {
+            field,
+            column,
+            collation: Collation::NullSmallest,
+        }
+    }
 }
 
 /// What a filter's values are, and the columns it filters, each a lower-case
@@ -257,6 +282,34 @@ pub enum FilterKind {
         /// one.
         columns: &'static [&'static str],
     },
+    /// A role's name ([`Role::from_name`]), given once: the rows whose
+    /// `column` holds the id of an account with that role (`user_roles`).
+    Role {
+        /// The column that holds the account's id.
+        column: &'static str,
+    },
+    /// A permission's name ([`Permission::from_name`]), given once: the rows
+    /// whose `column` holds the id of an account that has it as an extra
+    /// grant (`user_permissions`, ADR 0007 §3). An account that has the
+    /// permission only through a role does not match.
+    ExtraPermission {
+        /// The column that holds the account's id.
+        column: &'static str,
+    },
+    /// `true`, given once: the rows whose `column` is NULL. No other value:
+    /// a list without the filter shows the rows of both kinds.
+    IsNull {
+        /// The nullable column.
+        column: &'static str,
+    },
+    /// A calendar day, `YYYY-MM-DD` (`super::date_text`), given once: the
+    /// rows whose `column` is earlier than the start of that day in
+    /// Europe/Budapest (ADR 0010). NULL is not earlier than any day, so a
+    /// row without a value never matches.
+    BeforeDay {
+        /// The column that holds the instant.
+        column: &'static str,
+    },
 }
 
 impl FilterKind {
@@ -264,7 +317,11 @@ impl FilterKind {
     #[must_use]
     pub const fn columns(&self) -> &[&'static str] {
         match self {
-            Self::Ids { column } => std::slice::from_ref(column),
+            Self::Ids { column }
+            | Self::Role { column }
+            | Self::ExtraPermission { column }
+            | Self::IsNull { column }
+            | Self::BeforeDay { column } => std::slice::from_ref(column),
             Self::Search { columns } => columns,
         }
     }
@@ -304,6 +361,55 @@ impl FilterKey {
         Self {
             param: SEARCH_PARAM,
             kind: FilterKind::Search { columns },
+        }
+    }
+
+    /// A filter by a role the account holds ([`FilterKind::Role`]).
+    ///
+    /// - `param`: the query parameter's name.
+    /// - `column`: the column that holds the account's id.
+    #[must_use]
+    pub const fn role(param: &'static str, column: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::Role { column },
+        }
+    }
+
+    /// A filter by an extra grant of the account
+    /// ([`FilterKind::ExtraPermission`]).
+    ///
+    /// - `param`: the query parameter's name.
+    /// - `column`: the column that holds the account's id.
+    #[must_use]
+    pub const fn extra_permission(param: &'static str, column: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::ExtraPermission { column },
+        }
+    }
+
+    /// A filter for the rows without a value ([`FilterKind::IsNull`]).
+    ///
+    /// - `param`: the query parameter's name.
+    /// - `column`: the nullable column.
+    #[must_use]
+    pub const fn is_null(param: &'static str, column: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::IsNull { column },
+        }
+    }
+
+    /// A filter for the instants before a day ([`FilterKind::BeforeDay`]).
+    ///
+    /// - `param`: the query parameter's name.
+    /// - `column`: the column that holds the instant, a `timestamptz`.
+    #[must_use]
+    pub const fn before_day(param: &'static str, column: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::BeforeDay { column },
         }
     }
 }
@@ -457,6 +563,15 @@ pub enum FilterValue {
     Ids(BTreeSet<i64>),
     /// The term of a [`FilterKind::Search`] filter; never empty.
     Search(SearchTerm),
+    /// The role of a [`FilterKind::Role`] filter.
+    Role(Role),
+    /// The permission of a [`FilterKind::ExtraPermission`] filter.
+    ExtraPermission(Permission),
+    /// A [`FilterKind::IsNull`] filter that is set: its one value is `true`.
+    IsNull,
+    /// The start of the day of a [`FilterKind::BeforeDay`] filter, its
+    /// Budapest midnight.
+    Before(DateTime<Utc>),
 }
 
 /// One filter of a request: which filter, and its checked values.
@@ -573,12 +688,26 @@ pub enum FilterError {
         id = v1_params::MAX_ID
     )]
     Ids,
-    /// A [`FilterKind::Search`] parameter appears twice.
+    /// A parameter of any kind but [`FilterKind::Ids`] appears twice.
     #[error("must appear at most once")]
     Repeated,
     /// The term of a [`FilterKind::Search`] was refused.
     #[error(transparent)]
     Term(#[from] SearchTermError),
+    /// A [`FilterKind::Role`] value names no role.
+    #[error("takes one role: writer, secretary, supervisor or admin")]
+    Role,
+    /// A [`FilterKind::ExtraPermission`] value names no permission.
+    #[error("takes one permission by its name, such as \"edit posts\"")]
+    Permission,
+    /// A [`FilterKind::IsNull`] value is not `true`.
+    #[error("takes only the value true; leave it out to list every row")]
+    True,
+    /// A [`FilterKind::BeforeDay`] value is no calendar day, or a day that
+    /// has no midnight in Europe/Budapest, which only a few days of the
+    /// twentieth century lack.
+    #[error("takes one calendar day in the form YYYY-MM-DD, such as 2026-09-01")]
+    Day,
 }
 
 impl ListQueryError {
@@ -712,12 +841,43 @@ fn filter_value(kind: FilterKind, values: &[&str]) -> Result<Option<FilterValue>
             Ok(Some(FilterValue::Ids(ids)))
         }
         FilterKind::Search { .. } => {
-            let [value] = values else {
-                return Err(FilterError::Repeated);
-            };
-            Ok(SearchTerm::parse(value)?.map(FilterValue::Search))
+            Ok(SearchTerm::parse(only_value(values)?)?.map(FilterValue::Search))
         }
+        FilterKind::Role { .. } => Role::from_name(only_value(values)?)
+            .map(|role| Some(FilterValue::Role(role)))
+            .ok_or(FilterError::Role),
+        FilterKind::ExtraPermission { .. } => Permission::from_name(only_value(values)?)
+            .map(|permission| Some(FilterValue::ExtraPermission(permission)))
+            .ok_or(FilterError::Permission),
+        FilterKind::IsNull { .. } => match only_value(values)? {
+            "true" => Ok(Some(FilterValue::IsNull)),
+            _ => Err(FilterError::True),
+        },
+        FilterKind::BeforeDay { .. } => day_start(only_value(values)?)
+            .map(|start| Some(FilterValue::Before(start)))
+            .ok_or(FilterError::Day),
     }
+}
+
+/// The value of a parameter that may be given once.
+///
+/// - `values`: the parameter's values, at least one.
+///
+/// # Errors
+///
+/// [`FilterError::Repeated`] when there are more.
+fn only_value<'a>(values: &[&'a str]) -> Result<&'a str, FilterError> {
+    match values {
+        [value] => Ok(value),
+        _ => Err(FilterError::Repeated),
+    }
+}
+
+/// The Budapest midnight that starts the calendar day `text`, or `None` when
+/// it is no day in the form `YYYY-MM-DD`, or a day without a midnight.
+fn day_start(text: &str) -> Option<DateTime<Utc>> {
+    let day = date_text::parse_date(text).ok()?;
+    budapest::date_to_midnight(day).ok()
 }
 
 /// The ids of an id-list filter's values: each a path-style id
@@ -765,15 +925,17 @@ mod tests {
 
     use super::*;
 
-    /// A probe spec: two text fields, an id and an instant, a default sort
-    /// that is descending, two id-list filters and a search over both text
-    /// columns. Invented names: no resource slice owns them.
+    /// A probe spec: two text fields, an id, an instant and a nullable one, a
+    /// default sort that is descending, two id-list filters, a search over
+    /// both text columns and one filter of each other kind. Invented names:
+    /// no resource slice owns them.
     const PROBE: ListSpec = ListSpec {
         sort_keys: &[
             SortKey::text("title", "title"),
             SortKey::text("authorName", "author_name"),
             SortKey::plain("id", "id"),
             SortKey::plain("createdAt", "created_at"),
+            SortKey::null_smallest("seenAt", "seen_at"),
         ],
         default_sort: "createdAt",
         default_direction: Direction::Desc,
@@ -781,6 +943,10 @@ mod tests {
             FilterKey::ids("id", "id"),
             FilterKey::ids("authorId", "author_id"),
             FilterKey::search(&["title", "author_name"]),
+            FilterKey::role("role", "author_id"),
+            FilterKey::extra_permission("permission", "author_id"),
+            FilterKey::is_null("unseen", "seen_at"),
+            FilterKey::before_day("seenBefore", "seen_at"),
         ],
     };
 
@@ -1078,7 +1244,7 @@ mod tests {
         probe(raw).map(|query| {
             query.filters.iter().find_map(|filter| match &filter.value {
                 FilterValue::Search(term) => Some(term.as_str().to_owned()),
-                FilterValue::Ids(_) => None,
+                _ => None,
             })
         })
     }
@@ -1116,6 +1282,129 @@ mod tests {
         );
         for repeated in ["q=a&q=b", "q=a&q=a", "q=&q="] {
             assert_eq!(searched(repeated), refused(FilterError::Repeated));
+        }
+    }
+
+    /// The filters that `raw` sets on the probe, by parameter.
+    fn filtered(raw: &str) -> Result<Vec<(&'static str, FilterValue)>, ListQueryError> {
+        probe(raw).map(|query| {
+            query
+                .filters
+                .into_iter()
+                .map(|filter| (filter.key.param, filter.value))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_role_and_a_permission_filter_take_one_exact_name() {
+        for role in Role::ALL {
+            assert_eq!(
+                filtered(&format!("role={role}")),
+                Ok(vec![("role", FilterValue::Role(role))])
+            );
+            // The refusal names every role that the filter takes.
+            assert!(
+                FilterError::Role.to_string().contains(role.name()),
+                "{role}"
+            );
+        }
+        for permission in Permission::ALL {
+            // As `URLSearchParams` writes the space.
+            let name = permission.name().replace(' ', "+");
+            assert_eq!(
+                filtered(&format!("permission={name}")),
+                Ok(vec![(
+                    "permission",
+                    FilterValue::ExtraPermission(permission)
+                )])
+            );
+        }
+        for value in ["", "Writer", "1", "writer,admin", "edit+posts", "+admin"] {
+            assert_eq!(
+                filtered(&format!("role={value}")),
+                Err(ListQueryError::Filter("role", FilterError::Role)),
+                "{value:?}"
+            );
+        }
+        for value in ["", "Edit+posts", "edit_posts", "edit++posts", "writer"] {
+            assert_eq!(
+                filtered(&format!("permission={value}")),
+                Err(ListQueryError::Filter(
+                    "permission",
+                    FilterError::Permission
+                )),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_is_null_filter_takes_only_true() {
+        assert_eq!(
+            filtered("unseen=true"),
+            Ok(vec![("unseen", FilterValue::IsNull)])
+        );
+        // `false` would ask for the rows with a value, or for no filter: the
+        // request must not leave that to a guess.
+        for value in ["", "false", "True", "1", "true+"] {
+            assert_eq!(
+                filtered(&format!("unseen={value}")),
+                Err(ListQueryError::Filter("unseen", FilterError::True)),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_before_day_filter_reads_the_start_of_the_day_in_budapest() {
+        for (day, start) in [
+            // Winter time, summer time, and the two days of 2026 on which the
+            // clocks change, which still start at the old offset.
+            ("2026-01-15", "2026-01-14T23:00:00Z"),
+            ("2026-07-15", "2026-07-14T22:00:00Z"),
+            ("2026-03-29", "2026-03-28T23:00:00Z"),
+            ("2026-10-25", "2026-10-24T22:00:00Z"),
+        ] {
+            assert_eq!(
+                filtered(&format!("seenBefore={day}")),
+                Ok(vec![(
+                    "seenBefore",
+                    FilterValue::Before(start.parse().expect("RFC 3339"))
+                )]),
+                "{day}"
+            );
+        }
+        for value in [
+            "",
+            "2026-02-30",
+            "2026-2-3",
+            "2026.+02.+03.",
+            "2026-02-03T00:00:00Z",
+            "0000-01-01",
+            "today",
+        ] {
+            assert_eq!(
+                filtered(&format!("seenBefore={value}")),
+                Err(ListQueryError::Filter("seenBefore", FilterError::Day)),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_filter_but_an_id_list_is_given_once() {
+        for (name, value) in [
+            ("role", "writer"),
+            ("permission", "edit+posts"),
+            ("unseen", "true"),
+            ("seenBefore", "2026-01-15"),
+        ] {
+            assert_eq!(
+                filtered(&format!("{name}={value}&{name}={value}")),
+                Err(ListQueryError::Filter(name, FilterError::Repeated)),
+                "{name}"
+            );
         }
     }
 
@@ -1202,6 +1491,26 @@ mod tests {
                 "q",
                 "the filter \"q\" is longer than 200 characters",
             ),
+            (
+                ListQueryError::Filter("role", FilterError::Role),
+                "role",
+                "the filter \"role\" takes one role",
+            ),
+            (
+                ListQueryError::Filter("permission", FilterError::Permission),
+                "permission",
+                "such as \"edit posts\"",
+            ),
+            (
+                ListQueryError::Filter("unseen", FilterError::True),
+                "unseen",
+                "only the value true",
+            ),
+            (
+                ListQueryError::Filter("seenBefore", FilterError::Day),
+                "seenBefore",
+                "YYYY-MM-DD",
+            ),
         ] {
             assert_eq!(error.parameter(), parameter, "{error:?}");
             let message = error.to_string();
@@ -1273,6 +1582,11 @@ mod tests {
             Collation::Hungarian
         );
         assert_eq!(SortKey::plain("id", "id").collation, Collation::Default);
+        assert_eq!(Collation::NullSmallest.sql_name(), None);
+        assert_eq!(
+            SortKey::null_smallest("seenAt", "seen_at").collation,
+            Collation::NullSmallest
+        );
     }
 
     #[test]
@@ -1286,6 +1600,7 @@ mod tests {
         const INJECTED_COLUMN: SortKey = SortKey::text("name", "name; DROP");
         // PostgreSQL refuses a collation on the bigint id.
         const TEXT_ID: SortKey = SortKey::text("id", "id");
+        const NULLABLE_ID: SortKey = SortKey::null_smallest("id", "id");
         const IDS: FilterKey = FilterKey::ids("id", "id");
         const NAMED_SORT: FilterKey = FilterKey::ids("sort", "id");
         const UNNAMED: FilterKey = FilterKey::ids("", "id");
@@ -1322,6 +1637,10 @@ mod tests {
             (spec(&[NAME], "name", &[]), "no sort key on \"id\""),
             (
                 spec(&[NAME, TEXT_ID], "name", &[]),
+                "the sort key on \"id\" must be SortKey::plain",
+            ),
+            (
+                spec(&[NAME, NULLABLE_ID], "name", &[]),
                 "the sort key on \"id\" must be SortKey::plain",
             ),
             (spec(&[ID], "name", &[]), "default sort"),
@@ -1373,6 +1692,33 @@ mod tests {
         assert_eq!(parse(&broken, None), Err(ListQueryError::Sort));
     }
 
+    /// A parameter of the probe's filter `index` with the value it stands for:
+    /// a role, an extra permission, `unseen=true` or a day from 1984 on, when
+    /// every day has a midnight.
+    fn single_filter() -> impl Strategy<Value = (usize, String, FilterValue)> {
+        prop_oneof![
+            proptest::sample::select(Role::ALL.to_vec()).prop_map(|role| (
+                3,
+                format!("role={role}"),
+                FilterValue::Role(role)
+            )),
+            proptest::sample::select(Permission::ALL.to_vec()).prop_map(|permission| (
+                4,
+                format!("permission={}", permission.name().replace(' ', "%20")),
+                FilterValue::ExtraPermission(permission),
+            )),
+            Just((5, "unseen=true".to_owned(), FilterValue::IsNull)),
+            (1984i32..=9999, 1u32..=12, 1u32..=28).prop_map(|(year, month, day)| {
+                let date = chrono::NaiveDate::from_ymd_opt(year, month, day).expect("a day");
+                (
+                    6,
+                    format!("seenBefore={year:04}-{month:02}-{day:02}"),
+                    FilterValue::Before(budapest::date_to_midnight(date).expect("a midnight")),
+                )
+            }),
+        ]
+    }
+
     /// A query string over [`PROBE`] that `parse` accepts, with the query it
     /// stands for: the parameters in a shuffled order, ids possibly
     /// repeated.
@@ -1387,9 +1733,13 @@ mod tests {
             proptest::collection::vec(1..=5i64, 0..=6),
             // Any text, so that some are empty or white space and set none.
             proptest::option::of("[ \\PC]{0,12}"),
+            // Some of the filters that take one value, each at most once.
+            proptest::collection::vec(single_filter(), 0..=4),
         )
             .prop_map(
-                |(page, per_page, sort, direction, ids, author_ids, search)| {
+                |(page, per_page, sort, direction, ids, author_ids, search, mut singles)| {
+                    singles.sort_by_key(|(index, _, _)| *index);
+                    singles.dedup_by_key(|(index, _, _)| *index);
                     let mut params = Vec::new();
                     if let Some(page) = page {
                         params.push(format!("page={page}"));
@@ -1428,6 +1778,13 @@ mod tests {
                         filters.push(Filter {
                             key: PROBE.filters[2],
                             value: FilterValue::Search(term),
+                        });
+                    }
+                    for (index, param, value) in singles {
+                        params.push(param);
+                        filters.push(Filter {
+                            key: PROBE.filters[index],
+                            value,
                         });
                     }
                     let direction = direction.unwrap_or(if sort.is_none() {
@@ -1546,10 +1903,37 @@ mod tests {
     /// value that may be wrong for it; or any text.
     fn refused_or_any_query() -> impl Strategy<Value = String> {
         let names = vec![
-            "page", "perPage", "sort", "order", "id", "authorId", "q", "x", "",
+            "page",
+            "perPage",
+            "sort",
+            "order",
+            "id",
+            "authorId",
+            "q",
+            "role",
+            "permission",
+            "unseen",
+            "seenBefore",
+            "x",
+            "",
         ];
         let values = vec![
-            "1", "0", "25", "30", "title", "nope", "ASC", "asc", "7", "x", "%00", "",
+            "1",
+            "0",
+            "25",
+            "30",
+            "title",
+            "nope",
+            "ASC",
+            "asc",
+            "7",
+            "x",
+            "%00",
+            "",
+            "admin",
+            "edit+posts",
+            "true",
+            "2026-01-15",
         ];
         prop_oneof![
             proptest::collection::vec(
@@ -1593,6 +1977,10 @@ mod tests {
                             prop_assert!(ids.iter().all(|id| (1..=v1_params::MAX_ID).contains(id)));
                         }
                         FilterValue::Search(term) => prop_assert!(!term.as_str().is_empty()),
+                        FilterValue::Role(_)
+                        | FilterValue::ExtraPermission(_)
+                        | FilterValue::IsNull
+                        | FilterValue::Before(_) => {}
                     }
                 }
             }

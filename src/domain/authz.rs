@@ -721,6 +721,8 @@ pub struct ResourceAccess {
 ///   in `edit posts` for the post form's author picker, which is no screen,
 ///   as for the labels (D153). The writes, the trash and the history add
 ///   their actions with their routes.
+/// - `users`: `list` and `show`, for `edit users`. The editor, the
+///   deactivation and the trash add their actions with their routes.
 ///
 /// The tests of this module hold every row to the shape of ADR 0007 §4:
 /// unique resource names, each
@@ -790,6 +792,19 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "users",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditUsers)],
             ),
         ],
     },

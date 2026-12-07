@@ -17,6 +17,7 @@ use backend3::domain::{
         DEFAULT_PER_PAGE, FilterKey, ListSpec, MAX_FILTER_IDS, ORDER_PARAM, PAGE_PARAM, PAGE_SIZES,
         PER_PAGE_PARAM, SEARCH_PARAM, SORT_PARAM,
     },
+    users,
 };
 
 use crate::support::repository_root;
@@ -35,6 +36,7 @@ const ID_FILTER_PARAM: &str = "id";
 const LIST_SPECS: &[(&str, &ListSpec, &[&str])] = &[
     ("labels", &labels::LIST, &["name"]),
     ("authors", &authors::LIST, &["name", "description"]),
+    ("users", &users::LIST, &["name", "email"]),
 ];
 
 #[test]

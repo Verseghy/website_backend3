@@ -46,6 +46,17 @@ ADR 0005 (bindings) before changing anything here.
   kit's `SearchInput` in `filters`, with `source={SEARCH_PARAM}` and
   `alwaysOn` (parity SHR-04); the server does the matching, so a screen
   never filters or folds accents itself.
+- **Dates.** A date input is `DateInput` of `src/resources/DateInput.tsx`,
+  never the kit's `DateInput` or `DateTimeInput`: those are the browser's own
+  inputs, which show a day in the browser's language, not as
+  `2026. 10. 24.` (ADR 0021 §5). `src/resources/DateInput.test.tsx` fails on
+  a screen under `src/resources/` that imports one. The form holds
+  `YYYY-MM-DD` or nothing, never a text that names no day. In a list's
+  `filters` it takes the `filter` prop, so that such a text does not hold
+  back the other filters. Its calendar popup is still the browser's: the
+  popup's language and its first weekday follow the browser, not §5's Monday.
+  A day or an instant that a screen shows goes through
+  `formatDay` or `formatInstant` of `src/i18n/dates.ts`.
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice
   to set it to `false` does not apply (the copied files use `import type`, and
   `npm run typecheck` passes with it on).

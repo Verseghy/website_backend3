@@ -64,9 +64,15 @@ pub fn list_query_error_envelope(error: &ListQueryError) -> ErrorEnvelope {
         ListQueryError::Sort => ErrorCode::InvalidSort,
         ListQueryError::Order => ErrorCode::InvalidOrder,
         ListQueryError::UnknownFilter(_) => ErrorCode::UnknownFilter,
-        ListQueryError::Filter(_, FilterError::Ids | FilterError::Repeated) => {
-            ErrorCode::InvalidFilter
-        }
+        ListQueryError::Filter(
+            _,
+            FilterError::Ids
+            | FilterError::Repeated
+            | FilterError::Role
+            | FilterError::Permission
+            | FilterError::True
+            | FilterError::Day,
+        ) => ErrorCode::InvalidFilter,
         ListQueryError::Filter(_, FilterError::Term(SearchTermError::TooLong)) => {
             ErrorCode::SearchTermTooLong
         }
@@ -139,6 +145,26 @@ mod tests {
                 ListQueryError::Filter("q", FilterError::Repeated),
                 "invalid_filter",
                 "q",
+            ),
+            (
+                ListQueryError::Filter("role", FilterError::Role),
+                "invalid_filter",
+                "role",
+            ),
+            (
+                ListQueryError::Filter("extra_permission", FilterError::Permission),
+                "invalid_filter",
+                "extra_permission",
+            ),
+            (
+                ListQueryError::Filter("never_signed_in", FilterError::True),
+                "invalid_filter",
+                "never_signed_in",
+            ),
+            (
+                ListQueryError::Filter("last_login_before", FilterError::Day),
+                "invalid_filter",
+                "last_login_before",
             ),
             (
                 ListQueryError::Filter("q", FilterError::Term(SearchTermError::TooLong)),

@@ -575,6 +575,46 @@
       "record": { "id": 7 },
       "access": ["list", "show"],
       "expected": false
+    },
+    {
+      "name": "edit users alone may list the users",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit users alone shows a user",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "view logs does not show a user",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the user editor is not offered before its route exists",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": false
     }
   ]
 }

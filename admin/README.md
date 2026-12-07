@@ -11,11 +11,11 @@ licences (see `../THIRD_PARTY.md`).
 |---|---|
 | `src/main.tsx` | composition root: the only place that reads the build environment |
 | `src/App.tsx`, `src/router.tsx` | the `<Admin>` root and its browser-history router under `/admin` |
-| `src/i18n/` | `hu.ts`, the single message file, and the provider (ADR 0021) |
+| `src/i18n/` | `hu.ts`, the single message file, the provider, and `dates.ts`, the Hungarian date forms (ADR 0021) |
 | `src/auth/` | the auth provider, the only client of `/api/admin/auth`, the Hungarian sign-in screen, the sign-out hook and the navigation to the sign-in page (ADR 0006) |
 | `src/api/` | helpers shared by the auth and data providers: the same-origin API base path and the error-envelope reader (ADR 0021 §4) |
 | `src/data-provider/` | backend3's own ra-core data provider, and the generic reads: `createListHandlers` for every stored resource, over the shared admin list contract, and `createFixedListHandlers` for a fixed list, whose few rows the server's code defines (`list-handlers.ts`, `list-contract.ts`) |
-| `src/resources/` | the resources' screens, one directory each (so far `labels/`, the „Címkék” list, `authors/`, the „Szerzők” list, and the read-only `roles/`, „Szerepkörök”, and `permissions/`, „Jogosultságok”), `ResourceList`, the list page every resource uses, and `handlers.ts`, every resource's data-provider handlers |
+| `src/resources/` | the resources' screens, one directory each (so far `labels/`, the „Címkék” list, `authors/`, the „Szerzők” list, the read-only `roles/`, „Szerepkörök”, and `permissions/`, „Jogosultságok”, and `users/`, the „Felhasználók” list and an account's page), `ResourceList`, the list page every resource uses, `DateInput`, the date input every screen uses, and `handlers.ts`, every resource's data-provider handlers |
 | `src/update-prompt/` | the reload prompt after a deploy (ADR 0004 §5) |
 | `src/source-link/`, `src/about/`, `src/layout/` | the AGPL source link, the about page and the footer (ADR 0012 §4), and the header's user menu with „Kijelentkezés” (ADR 0006 §2) |
 | `src/recorder/` | the development-only clipboard recorder for paste fixtures (editor.md §13.1); not in the default build |

@@ -81,6 +81,8 @@ function mountAdmin(entry: string, me: MeResponse = ME) {
         return json(200, { data: ROLES, total: ROLES.length })
       case "/api/admin/permissions":
         return json(200, { data: PERMISSIONS, total: PERMISSIONS.length })
+      case "/api/admin/users":
+        return json(200, { data: [], total: 0 })
       default:
         throw new Error(`unexpected request: ${pathname}`)
     }
@@ -181,6 +183,23 @@ describe("the „Szerepkörök” list", () => {
     expect(router.state.location.pathname).toBe("/admin/roles")
     // The server refuses a query on a fixed list.
     expect(new Set(listRequests())).toEqual(new Set(["/api/admin/roles"]))
+  })
+
+  it("links a role's user count to the users who hold it", async () => {
+    const { listRequests, router } = mountAdmin("/admin/roles", {
+      ...ME,
+      access: { ...ME.access, users: ["list", "show"] },
+    })
+    await userEvent.click(
+      await screen.findByRole("link", { name: /^12\s345$/ })
+    )
+    expect(
+      await screen.findByRole("heading", { name: "Felhasználók" })
+    ).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe("/admin/users")
+    expect(listRequests()).toContain(
+      "/api/admin/users?page=1&perPage=25&sort=name&order=ASC&role=writer"
+    )
   })
 })
 

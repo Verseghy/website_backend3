@@ -396,6 +396,25 @@ export const hu = {
         extra_user_count: "Felhasználók egyéni jogosultsággal",
       },
     },
+    users: {
+      name: "Felhasználó |||| Felhasználók",
+      fields: {
+        name: "Név",
+        email: "E-mail-cím",
+        roles: "Szerepkörök",
+        extra_permissions: "Egyéni jogosultságok",
+        active: "Aktív",
+        // The account's page: active, deactivated or in the trash.
+        status: "Állapot",
+        last_login_at: "Utolsó belépés",
+        // The filters; „Soha nem lépett be” is also what the column shows
+        // for such an account.
+        role: "Szerepkör",
+        extra_permission: "Egyéni jogosultság",
+        never_signed_in: "Soha nem lépett be",
+        last_login_before: "Utolsó belépés e nap előtt",
+      },
+    },
   },
   // Display names of values the server sends as English identifiers
   // (ADR 0021 §2, §6).
@@ -408,6 +427,12 @@ export const hu = {
       supervisor: "Főszerkesztő",
       admin: "Adminisztrátor",
     } satisfies Record<Role, string>,
+    // What an account's `active` and `deleted_at` say together.
+    user_status: {
+      active: "Aktív",
+      inactive: "Inaktív",
+      trashed: "Lomtárban",
+    },
     // ADR 0007 §1's labels.
     permission: {
       "edit posts": "Bejegyzések szerkesztése",
