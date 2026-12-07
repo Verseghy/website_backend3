@@ -48,6 +48,7 @@ use loco_rs::prelude::*;
 use crate::{
     domain::throttle::Locked,
     dtos::admin::error::{ErrorCode, ErrorEnvelope},
+    models::password_hashing::{Busy, PasswordHashing},
 };
 
 pub mod auth;
@@ -102,6 +103,37 @@ pub fn too_many_attempts_response(locked: Locked, now: DateTime<Utc>) -> Respons
     let seconds = HeaderValue::from(locked.retry_after_secs(now));
     response.headers_mut().insert(RETRY_AFTER, seconds);
     response
+}
+
+/// The answer to a request whose password was not hashed, because no permit
+/// became free in time: `503 server_busy` with `Retry-After`
+/// ([`crate::models::password_hashing`]).
+///
+/// - `busy`: the refusal of [`PasswordHashing::run`].
+#[must_use]
+pub fn server_busy_response(busy: Busy) -> Response {
+    let mut response = error_response(ErrorCode::ServerBusy);
+    let seconds = HeaderValue::from(busy.retry_after_secs);
+    response.headers_mut().insert(RETRY_AFTER, seconds);
+    response
+}
+
+/// The permits under which this process hashes passwords, which every
+/// handler that checks or sets one passes down to its model.
+///
+/// - `ctx`: the request's app context.
+///
+/// # Errors
+///
+/// [`Error::Message`] when the context carries none: every context Loco
+/// builds has them (`App::after_context`), one built by hand does not.
+pub fn password_hashing(ctx: &AppContext) -> Result<PasswordHashing> {
+    ctx.shared_store.get::<PasswordHashing>().ok_or_else(|| {
+        Error::string(
+            "the password hashing permits are missing from the shared store; App::after_context \
+             registers them, so this context was not built by App::boot",
+        )
+    })
 }
 
 /// The admin error envelope for a request body that axum's `Json` extractor
@@ -268,6 +300,20 @@ mod tests {
         assert_eq!(
             (StatusCode::TOO_MANY_REQUESTS, body.to_vec()),
             envelope(ErrorCode::TooManyAttempts)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_busy_server_says_when_to_try_again() {
+        let response = server_busy_response(Busy {
+            retry_after_secs: 5,
+        });
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[RETRY_AFTER], "5");
+        let body = to_bytes(response.into_body(), 4096).await.expect("body");
+        assert_eq!(
+            (StatusCode::SERVICE_UNAVAILABLE, body.to_vec()),
+            envelope(ErrorCode::ServerBusy)
         );
     }
 

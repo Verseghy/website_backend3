@@ -96,6 +96,10 @@
 //! `dom.rs` and `walks.rs`, which count every node visited for the cost
 //! tests. It reuses the scanner of [`admin_mounts`].
 //!
+//! A tenth check, in [`password_hashing`], covers all of `src/` as well:
+//! async code hashes a password only inside `PasswordHashing::run`, off the
+//! request threads and under a permit.
+//!
 //! The scan is a text check, so a determined bypass is possible (ADR 0008,
 //! Consequences); it exists to catch honest mistakes early.
 
@@ -116,6 +120,9 @@ mod admin_mounts;
 
 #[path = "architecture/tree_walks.rs"]
 mod tree_walks;
+
+#[path = "architecture/password_hashing.rs"]
+mod password_hashing;
 
 /// Identifiers that must not appear as tokens in `src/domain/`.
 const BANNED_IDENTIFIERS: &[&str] = &["loco_rs", "sea_orm", "sqlx", "tokio", "rand", "AppContext"];

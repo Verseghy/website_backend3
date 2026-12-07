@@ -735,6 +735,7 @@ mod tests {
                     "decay_secs": 86_400,
                 },
             },
+            "password_hashing": { "permits": "auto", "wait_secs": 5 },
             "image_optimisation": {
                 "pixel_budget": 50_000_000,
                 "png": { "threshold_pixels": 6_000_000, "large_preset": 0 },

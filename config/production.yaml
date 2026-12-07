@@ -51,7 +51,8 @@
 # migration, so backend3 also boots against a read-only database, ADR 0003),
 # DB_MAX_CONNECTIONS, DB_CONNECT_TIMEOUT, DB_IDLE_TIMEOUT,
 # PNG_PRESET_THRESHOLD_PIXELS (below; set by the Deployment from the
-# measurement on the production node, ADR 0033 §5), MEDIA_SERVE_STORAGE
+# measurement on the production node, ADR 0033 §5), PASSWORD_HASHING_PERMITS
+# (default auto: from the container's CPU limit, below), MEDIA_SERVE_STORAGE
 # (default false; true only for the /storage fallback of ADR 0015 §4), and
 # IMPORT_SOURCE_DATABASE_URL, the legacy MySQL source of the import_mysql
 # task (below; unset, empty or `disabled` outside the cut-over window and
@@ -229,6 +230,20 @@ settings:
       lock_secs: 60
       max_lock_secs: 900
       decay_secs: 86400
+  # How many passwords are hashed at once, off the request threads, so that
+  # probes and other requests keep answering while people sign in
+  # (src/models/password_hashing.rs). `permits`: `auto` is one fewer than the
+  # CPUs the container may use (its CPU limit, rounded down), from 1 to 16; a
+  # number from 1 to 16 replaces it. Each permit can use 19 MiB (Argon2id), so
+  # count permits x 19 MiB into the memory limit. The process keeps none of it
+  # after a hash, because the image sets MALLOC_MMAP_THRESHOLD_ (Containerfile);
+  # without that variable it can keep many times as much. `wait_secs`: how long
+  # a sign-in waits for its turn before it answers 503 with Retry-After, from 1
+  # to 20. Boot refuses any other value, naming the key, and the server logs
+  # the number it uses.
+  password_hashing:
+    permits: <%= get_env(name="PASSWORD_HASHING_PERMITS", default="auto") %>
+    wait_secs: 5
   # How uploaded images are optimised (ADR 0015 §7, ADR 0033). `png`: oxipng's
   # preset 2 up to `threshold_pixels` pixels and the cheaper `large_preset`
   # (0 or 1) above, so a PNG at the pixel budget finishes inside the 120 s

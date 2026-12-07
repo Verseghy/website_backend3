@@ -151,6 +151,11 @@ describe("SignInPage", () => {
       "too_many_attempts",
       "Túl sok sikertelen próbálkozás. Próbáld újra később!",
     ],
+    [
+      503,
+      "server_busy",
+      "A szerver most túl van terhelve. Próbáld újra néhány másodperc múlva!",
+    ],
   ])(
     "shows the envelope's message for a %i %s",
     async (status, error, text) => {

@@ -42,7 +42,7 @@ use sea_orm::{
 };
 use serde_json::json;
 
-use crate::support::with_app;
+use crate::support::{hashing, with_app};
 
 /// The password of the hashing tests.
 const PASSWORD: &str = "any password";
@@ -390,7 +390,9 @@ const SEED: SeedAccount = SeedAccount {
 #[tokio::test]
 async fn seed_account_creates_an_active_account_that_signs_in() {
     with_app(|_router, ctx| async move {
-        let outcome = Model::seed_account(&ctx.db, &SEED).await.expect("seed");
+        let outcome = Model::seed_account(&ctx.db, &hashing(), &SEED)
+            .await
+            .expect("seed");
 
         let SeedOutcome::Created(created) = outcome else {
             panic!("expected Created, got {outcome:?}");
@@ -405,9 +407,15 @@ async fn seed_account_creates_an_active_account_that_signs_in() {
         // A fresh Argon2id hash, with the hasher's default cost.
         let hash = created.password_hash.as_deref().expect("hash");
         assert_eq!(phc_head(hash), ["", "argon2id", "v=19", "m=19456,t=2,p=1"]);
-        let signed_in = Model::authenticate(&ctx.db, "mag.proba@EXAMPLE.test", SEED.password, true)
-            .await
-            .expect("authenticate");
+        let signed_in = Model::authenticate(
+            &ctx.db,
+            &hashing(),
+            "mag.proba@EXAMPLE.test",
+            SEED.password,
+            true,
+        )
+        .await
+        .expect("authenticate");
         assert_eq!(signed_in.accepted().map(|user| user.id), Some(created.id));
         // Its roles, and no extra grant.
         assert_eq!(
@@ -433,7 +441,7 @@ async fn seed_account_writes_nothing_when_a_role_cannot_be_written() {
             .await
             .expect("remove the secretary row");
 
-        let error = Model::seed_account(&ctx.db, &SEED)
+        let error = Model::seed_account(&ctx.db, &hashing(), &SEED)
             .await
             .expect_err("the secretary link is refused");
 
@@ -479,7 +487,9 @@ async fn seed_account_leaves_an_existing_account_with_the_address_alone() {
         })
         .await;
 
-        let outcome = Model::seed_account(&ctx.db, &SEED).await.expect("seed");
+        let outcome = Model::seed_account(&ctx.db, &hashing(), &SEED)
+            .await
+            .expect("seed");
 
         let SeedOutcome::AlreadyPresent(found) = outcome else {
             panic!("expected AlreadyPresent, got {outcome:?}");
@@ -547,10 +557,11 @@ async fn fastest_runs(
     paths: &[(&'static str, &'static str)],
     so_far: &[Duration],
 ) -> Vec<Duration> {
+    let hashing = hashing();
     let mut fastest = Vec::new();
     for (index, (email, password)) in paths.iter().enumerate() {
         let start = Instant::now();
-        let outcome = Model::authenticate(db, email, password, true).await;
+        let outcome = Model::authenticate(db, &hashing, email, *password, true).await;
         let run = start.elapsed();
         assert_eq!(outcome.expect("query").accepted(), None, "{email:?}");
         fastest.push(so_far.get(index).map_or(run, |earlier| run.min(*earlier)));

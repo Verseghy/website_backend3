@@ -39,7 +39,7 @@ use loco_rs::{
 use sea_orm::{ConnectionTrait, EntityTrait, PaginatorTrait};
 use serde_json::{Map, Value, json};
 
-use crate::support::{repository_root, with_app, with_server};
+use crate::support::{hashing, repository_root, with_app, with_server};
 
 /// The `--from` directory Loco passes by default; backend3's seed ignores it.
 const DEFAULT_FROM: &str = "src/fixtures";
@@ -118,11 +118,17 @@ async fn the_seed_creates_the_invented_account_with_a_hash_made_at_seed_time() {
             }
         );
         assert!(
-            users::Model::authenticate(&ctx.db, SEED_ACCOUNT.email, SEED_ACCOUNT.password, true)
-                .await
-                .expect("authenticate")
-                .accepted()
-                .is_some()
+            users::Model::authenticate(
+                &ctx.db,
+                &hashing(),
+                SEED_ACCOUNT.email,
+                SEED_ACCOUNT.password,
+                true
+            )
+            .await
+            .expect("authenticate")
+            .accepted()
+            .is_some()
         );
     })
     .await;

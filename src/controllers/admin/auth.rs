@@ -21,6 +21,14 @@
 //! being verified while others locked its address answers the `429` too,
 //! whether its password was right or wrong.
 //!
+//! The passwords are hashed off the request threads, a few at a time
+//! ([`crate::models::password_hashing`]), so other requests keep answering
+//! while many sign-ins arrive at once. A sign-in waits for its turn without a
+//! database connection. When its turn does not come in time, it answers
+//! `503 server_busy` with `Retry-After`: no password was checked, so nothing
+//! is counted or recorded. An address with an account and one without
+//! wait in the same queue and get the same answer.
+//!
 //! A script signs in at `/auth/token` with the same `{email, password}` and
 //! gets `200 {token, expires_at}`: a full `admin` session token for its
 //! `Authorization: Bearer` header, which it never gets from the browser
@@ -31,13 +39,14 @@
 //! script signs in again (ADR 0006 §3; the explicit refresh answers it `204`
 //! without a cookie, research: DECISIONS R35 (D154)). Its refusals are the
 //! browser sign-in's, byte for byte: the one `401` for every credential
-//! failure, the `429`, the `422` and the `413`. Requests with the Bearer token
-//! are exempt from the `Origin` check of cookie writes, as long as they carry
-//! no credential cookie (ADR 0044 §2 and its reading 1, research: DECISIONS
-//! R35 (D151)), so a script needs no `Origin` header. An account that has
-//! two-factor on or must change its password is refused like a wrong password
-//! until the token's TOTP code and the `password_change_required` answer of
-//! ADR 0006 §3 exist (research: DECISIONS R15 (D74)).
+//! failure, the `429`, the `503`, the `422` and the `413`. Requests with the
+//! Bearer token are exempt from the `Origin` check of cookie writes, as long
+//! as they carry no credential cookie (ADR 0044 §2 and its reading 1,
+//! research: DECISIONS R35 (D151)), so a script needs no `Origin` header. An
+//! account that has two-factor on or must change its password is refused like
+//! a wrong password until the token's TOTP code and the
+//! `password_change_required` answer of ADR 0006 §3 exist (research: DECISIONS
+//! R15 (D74)).
 //!
 //! Both sign-ins check the password the same way. A legacy bcrypt hash
 //! (`$2y$`, `$2a$`, `$2b$`), which the importer copies unchanged, is
@@ -111,7 +120,8 @@
 //!   wrong password and for a known or an unknown address, so nobody can
 //!   guess passwords or look for accounts while nothing is counted
 //!   (ADR 0006 §4, "Same answer for every failure"; ADR 0023 §3);
-//! - an attempt that the throttle refuses writes nothing;
+//! - an attempt that the throttle refuses, or that finds the server busy,
+//!   writes nothing;
 //! - a logout writes `logout` on the transaction of its revocation
 //!   ([`users::ActiveModel::log_out`]), so a failed entry keeps every session
 //!   and the cookie.
@@ -146,7 +156,7 @@ use loco_rs::{auth::jwt::JWT, config::JWT as JwtConfig, prelude::*};
 
 use super::{
     client_context::ClientContext,
-    error_response, json_rejection_response,
+    error_response, json_rejection_response, password_hashing, server_busy_response,
     session::{
         AdminOrPasswordChange, AdminSession, renewed_session_cookie, session_limits, session_times,
     },
@@ -232,7 +242,8 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 /// A body that is not a JSON `{email, password}` answers `422 invalid_body`,
 /// and one above the request body limit `413 body_too_large`, before any
 /// lookup (the module documentation says why). A locked address answers
-/// `429 too_many_attempts`. A credential failure answers
+/// `429 too_many_attempts`, and a server that hashes as many passwords as it
+/// may `503 server_busy`. A credential failure answers
 /// `401 invalid_credentials`, once it is counted ([`refuse_sign_in`]). A
 /// success sets `last_login_at`,
 /// replaces a legacy password hash and writes the `login` entry before it
@@ -243,12 +254,12 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 ///
 /// An internal error (`500`) when the sign-in succeeds but its writes fail
 /// (a refused `login` entry included), when the account lookup fails, when
-/// the context has no app clock, no sign-in rules or no `auth.jwt` section,
-/// when the rehash of a legacy password cannot be made, or when the token
-/// or its cookie cannot be built (a secret that is not base64). Also when
-/// the throttle counter cannot be read or written; a failed sign-in whose
-/// activity entry alone is refused still answers the one `401` (the module
-/// documentation says why).
+/// the context has no app clock, no sign-in rules, no hashing permits or no
+/// `auth.jwt` section, when the rehash of a legacy password cannot be made,
+/// when the hashing panics, or when the token or its cookie cannot be built
+/// (a secret that is not base64). Also when the throttle counter cannot be
+/// read or written; a failed sign-in whose activity entry alone is refused
+/// still answers the one `401` (the module documentation says why).
 #[debug_handler]
 pub async fn login(
     State(ctx): State<AppContext>,
@@ -263,7 +274,7 @@ pub async fn login(
         &ctx,
         client,
         &request.email,
-        &request.password,
+        request.password,
         |token, jwt| {
             // The token travels only in the `HttpOnly` cookie, never in the
             // body (ADR 0006 §3).
@@ -319,7 +330,7 @@ pub async fn token(
         &ctx,
         client,
         &request.email,
-        &request.password,
+        request.password,
         |token, jwt| {
             let expires_at = token_expiry(&jwt.secret, token)?;
             format::json(TokenResponse {
@@ -340,13 +351,14 @@ pub async fn token(
 /// - `client`: the request id and the client address, for the activity
 ///   entry.
 /// - `email`: the address as typed.
-/// - `password`: the password as typed.
+/// - `password`: the password as typed; it moves to the thread that hashes it.
 /// - `answer`: builds the success answer from the signed token and the
 ///   `auth.jwt` configuration it was signed with: the session cookie of the
 ///   browser, or the token in the body for a script.
 ///
 /// A locked address answers `429 too_many_attempts` before anything is
-/// looked up or hashed ([`login_throttle::throttle_check`]). A credential
+/// looked up or hashed ([`login_throttle::throttle_check`]), and an attempt
+/// that gets no hashing permit in time `503 server_busy`. A credential
 /// failure answers the one `401 invalid_credentials`, once it is counted
 /// ([`refuse_sign_in`]). The token and the answer are built before anything
 /// is written, so that a sign-in is recorded only when its answer can be
@@ -364,13 +376,14 @@ async fn sign_in_with_password<F>(
     ctx: &AppContext,
     client: RequestContext,
     email: &str,
-    password: &str,
+    password: String,
     answer: F,
 ) -> Result<Response>
 where
     F: FnOnce(&str, &JwtConfig) -> Result<Response>,
 {
     let rules = sign_in_rules(ctx)?;
+    let hashing = password_hashing(ctx)?;
     // One reading of the app clock for the whole attempt (recipe 7 step 1 of
     // the project skill): the throttle's "now" and the token's `auth_time`.
     let now = clock(ctx)?.now();
@@ -378,6 +391,7 @@ where
     let checked = login_throttle::throttle_check(&ctx.db, rules.throttle, now, &key, || {
         users::Model::authenticate(
             &ctx.db,
+            &hashing,
             email,
             password,
             rules.force_change_short_legacy_password,
@@ -386,6 +400,7 @@ where
     .await?;
     let sign_in = match checked {
         Err(locked) => return Ok(too_many_attempts_response(locked, now)),
+        Ok(SignInOutcome::Busy(busy)) => return Ok(server_busy_response(busy)),
         Ok(SignInOutcome::Accepted(sign_in)) => *sign_in,
         Ok(SignInOutcome::Refused { account_id }) => {
             return refuse_sign_in(&ctx.db, rules.throttle, now, &key, Some(account_id), client)
@@ -396,9 +411,6 @@ where
         }
     };
     let account_id = sign_in.user.id;
-    // An accepted legacy password has cost a bcrypt check and an Argon2id
-    // hash already; any other only its Argon2id check.
-    let ran_bcrypt = sign_in.rehashed_password.is_some();
     // Loco's `exp` still reads the system time (recipe 7 step 4 of the
     // project skill); in production the app clock is the system clock, so
     // the two agree.
@@ -407,20 +419,17 @@ where
         .user
         .generate_session_token(&jwt.secret, jwt.expiration, now)?;
     let response = answer(&token, jwt)?;
+    // A sign-in that fails here after all, a failed write included, has
+    // hashed as much as every other failure (`users::Model::authenticate`), so
+    // its time does not tell that the password was right.
     let completed =
-        complete_sign_in(&ctx.db, rules.throttle, now, &key, sign_in, client.clone()).await;
-    if matches!(completed, Ok(Ok(true))) {
-        return Ok(response);
-    }
-    // The sign-in failed after all, so it costs what every other failure
-    // costs, a failed write included: a faster answer would tell that the
-    // password was right.
-    if !ran_bcrypt {
-        users::verify_dummy_legacy_password(password);
-    }
-    match completed? {
+        complete_sign_in(&ctx.db, rules.throttle, now, &key, sign_in, client.clone()).await?;
+    match completed {
+        Ok(true) => Ok(response),
         Err(locked) => Ok(too_many_attempts_response(locked, now)),
-        Ok(_) => refuse_sign_in(&ctx.db, rules.throttle, now, &key, Some(account_id), client).await,
+        Ok(false) => {
+            refuse_sign_in(&ctx.db, rules.throttle, now, &key, Some(account_id), client).await
+        }
     }
 }
 

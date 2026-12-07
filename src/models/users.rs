@@ -17,6 +17,11 @@
 //! stored value needs is [`crate::domain::password_hash`]; this module
 //! performs the verification.
 //!
+//! The functions that hash ([`hash_password`], [`check_stored_password`] and
+//! the others) block their thread for tens of milliseconds. Async code calls
+//! them only inside [`PasswordHashing::run`], which keeps them off the
+//! request threads and limits how many run at once.
+//!
 //! Every failed check costs one bcrypt and one Argon2id verification,
 //! whatever made it fail: a wrong password for either kind of hash, an
 //! account without a password or with a value that cannot be verified, an
@@ -28,7 +33,9 @@
 //! "Equalise: every failure pays one bcrypt and one Argon2id check",
 //! research: DECISIONS R39 (D171)). A stored value is verified with its own
 //! parameters: backend3 stores no Argon2id value other than `hash_password`
-//! output, and every imported bcrypt hash has cost 10.
+//! output, and every imported bcrypt hash has cost 10. A sign-in that is
+//! accepted computes one hash of each kind too ([`Model::authenticate`] says
+//! why).
 //!
 //! Account events (sign-in, rehash, `token_version` and the two-factor
 //! columns) are not content updates: they write no revision and leave
@@ -76,14 +83,14 @@
 
 use chrono::{DateTime, Utc};
 use loco_rs::{auth::jwt::JWT, hash, prelude::*};
-use sea_orm::{
-    DatabaseTransaction, DbBackend, FromQueryResult, Statement, TransactionSession, sea_query::Func,
-};
+use sea_orm::{DatabaseTransaction, DbBackend, FromQueryResult, Statement, sea_query::Func};
 
 pub use super::_entities::users::{self, ActiveModel, Column, Entity, Model};
 use super::{
     activity_log::{self, EntityRef, Entry, RequestContext},
-    login_throttle, user_roles,
+    login_throttle,
+    password_hashing::{Busy, PasswordHashing},
+    user_roles,
 };
 use crate::domain::{
     activity::{Action, Actor},
@@ -197,6 +204,8 @@ impl ActiveModelBehavior for ActiveModel {
 ///   rule of ADR 0006 §6 (12 to 128 characters) before hashing; this function
 ///   hashes whatever it is given.
 ///
+/// It blocks: async code calls it inside [`PasswordHashing::run`].
+///
 /// # Errors
 ///
 /// Returns [`ModelError::Any`] when the hasher fails, which with the default
@@ -263,6 +272,8 @@ impl PasswordCheck {
 ///
 /// It writes nothing: the sign-in stores the rehash of a legacy password
 /// ([`Model::authenticate`], [`ActiveModel::record_sign_in`]).
+///
+/// It blocks: async code calls it inside [`PasswordHashing::run`].
 #[must_use]
 pub fn check_stored_password(stored: Option<&str>, password: &str) -> PasswordCheck {
     let Some(stored) = stored else {
@@ -294,6 +305,8 @@ pub fn check_stored_password(stored: Option<&str>, password: &str) -> PasswordCh
 /// - `stored`: the account's `users.password_hash`, or `None` for an account
 ///   that has no password (pending, or anonymised).
 /// - `password`: the plain-text password to check.
+///
+/// It blocks: async code calls it inside [`PasswordHashing::run`].
 #[must_use]
 pub fn verify_stored_password(stored: Option<&str>, password: &str) -> bool {
     check_stored_password(stored, password).matched()
@@ -346,11 +359,11 @@ pub enum RecordSignInError {
 /// What [`Model::authenticate`] found for a password sign-in, the browser's
 /// (`/auth/login`) or a script's (`/auth/token`) (ADR 0006 §3, §4).
 ///
-/// Both sign-ins answer every outcome but [`SignInOutcome::Accepted`] with
-/// the same `401`; the outcomes differ only in what the activity log records
-/// (ADR 0011 §5): a failed sign-in of a known account writes `login_failed`,
-/// and one that names no known account writes nothing (research: DECISIONS
-/// R9 (D09), "Known accounts only").
+/// Both sign-ins answer [`SignInOutcome::Refused`] and
+/// [`SignInOutcome::UnknownAccount`] with the same `401`; the two differ only
+/// in what the activity log records (ADR 0011 §5): a failed sign-in of a known
+/// account writes `login_failed`, and one that names no known account writes
+/// nothing (research: DECISIONS R9 (D09), "Known accounts only").
 // `Debug` prints the account's password hash in `Accepted`, as `Model`'s
 // own does: for test assertions only, never for logging.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +389,10 @@ pub enum SignInOutcome {
     /// never recorded: a mistyped address is personal data that the
     /// append-only log could never drop again.
     UnknownAccount,
+    /// The password was not checked, because the server was hashing as many
+    /// as it may. No sign-in failed, so nothing is counted or recorded, and
+    /// the answer is the same `503` with and without an account.
+    Busy(Busy),
 }
 
 impl SignInOutcome {
@@ -384,7 +401,7 @@ impl SignInOutcome {
     pub fn accepted(self) -> Option<Model> {
         match self {
             Self::Accepted(sign_in) => Some(sign_in.user),
-            Self::Refused { .. } | Self::UnknownAccount => None,
+            Self::Refused { .. } | Self::UnknownAccount | Self::Busy(_) => None,
         }
     }
 }
@@ -790,8 +807,9 @@ pub enum SeedOutcome {
 ///
 /// A failed sign-in calls it when no Argon2id hash was verified for it, so
 /// that every failure takes the same time (ADR 0006 §4; research: DECISIONS
-/// R39 (D171)). The attempt has already failed; nothing depends on the
-/// verification's outcome.
+/// R39 (D171)). Nothing depends on the verification's outcome.
+///
+/// It blocks: async code calls it inside [`PasswordHashing::run`].
 pub fn verify_dummy_password(password: &str) {
     // The value is discarded on purpose: only the time spent matters.
     let _ = hash::verify_password(password, DUMMY_PASSWORD_HASH);
@@ -799,9 +817,11 @@ pub fn verify_dummy_password(password: &str) {
 
 /// Spends one bcrypt verification of `password` against
 /// [`DUMMY_BCRYPT_HASH`] and discards the result: [`verify_dummy_password`]
-/// for a failed sign-in for which no bcrypt hash was verified.
+/// for a sign-in for which no bcrypt hash was verified.
 ///
-/// - `password`: the plain-text password of the failed attempt.
+/// - `password`: the plain-text password of the attempt.
+///
+/// It blocks: async code calls it inside [`PasswordHashing::run`].
 pub fn verify_dummy_legacy_password(password: &str) {
     let _ = bcrypt::verify(password, DUMMY_BCRYPT_HASH);
 }
@@ -813,6 +833,63 @@ pub fn verify_dummy_legacy_password(password: &str) {
 fn verify_both_dummies(password: &str) {
     verify_dummy_password(password);
     verify_dummy_legacy_password(password);
+}
+
+/// The part of [`Model::authenticate`] that hashes: checks `password` for
+/// `user` and decides the outcome. It blocks.
+///
+/// - `user`: the live account with the typed address, or `None`.
+/// - `password`: the password as typed.
+/// - `force_change_short_legacy_password`: as `authenticate` takes it.
+///
+/// Every path computes exactly one bcrypt and one Argon2id hash.
+///
+/// # Errors
+///
+/// The error of [`hash_password`], for the rehash of a legacy password.
+fn check_sign_in(
+    user: Option<Model>,
+    password: &str,
+    force_change_short_legacy_password: bool,
+) -> ModelResult<SignInOutcome> {
+    let Some(user) = user else {
+        verify_both_dummies(password);
+        return Ok(SignInOutcome::UnknownAccount);
+    };
+    // The password first, before any state check could end the evaluation,
+    // so an account that may not sign in costs what a wrong password costs.
+    let check = check_stored_password(user.password_hash.as_deref(), password);
+    let legacy = check == PasswordCheck::MatchesLegacy;
+    let short_legacy =
+        legacy && legacy_password_must_change(password, force_change_short_legacy_password);
+    let may_sign_in = user.active
+        && user.totp_enabled_at.is_none()
+        && !user.must_change_password
+        && !short_legacy;
+    let accepted = check.matched() && may_sign_in;
+    // `Fails` has run both kinds; a match has run its own kind only.
+    let rehashed_password = match check {
+        PasswordCheck::Fails => None,
+        PasswordCheck::Matches => {
+            verify_dummy_legacy_password(password);
+            None
+        }
+        PasswordCheck::MatchesLegacy if accepted => Some(hash_password(password)?),
+        PasswordCheck::MatchesLegacy => {
+            verify_dummy_password(password);
+            None
+        }
+    };
+    Ok(if accepted {
+        SignInOutcome::Accepted(Box::new(AcceptedSignIn {
+            user,
+            rehashed_password,
+        }))
+    } else {
+        SignInOutcome::Refused {
+            account_id: user.id,
+        }
+    })
 }
 
 impl Model {
@@ -900,6 +977,8 @@ impl Model {
     /// The account's state (active, trashed) is not checked here; sign-in
     /// checks it after the password, so a disabled account costs the same.
     /// Nothing is rehashed: only a sign-in replaces a legacy hash.
+    ///
+    /// It blocks: async code calls it inside [`PasswordHashing::run`].
     #[must_use]
     pub fn verify_password(&self, password: &str) -> bool {
         verify_stored_password(self.password_hash.as_deref(), password)
@@ -909,10 +988,15 @@ impl Model {
     /// its [`SignInOutcome`]: the account that may start a full `admin`
     /// session, or why the sign-in failed (ADR 0006 §3, §4).
     ///
-    /// - `db`: the connection or transaction to query.
+    /// - `db`: the application's connection pool. Never a transaction, which
+    ///   would stay open while the password waits and is hashed; the type
+    ///   takes a pool only. The lookup's connection is back in the pool by
+    ///   then.
+    /// - `hashing`: the process's hashing permits.
     /// - `email`: the address as the user typed it, matched without regard
     ///   to case ([`Model::find_live_by_email`]).
-    /// - `password`: the password as typed.
+    /// - `password`: the password as typed. A `String` is moved to the
+    ///   hashing thread, not copied.
     /// - `force_change_short_legacy_password`:
     ///   `settings.admin_auth.force_change_short_legacy_password`
     ///   (ADR 0006 §6, §8), passed in by the caller (ADR 0008 rule 2).
@@ -923,8 +1007,19 @@ impl Model {
     /// hold, verifies both dummy hashes ([`SignInOutcome::UnknownAccount`]).
     /// The account's state is checked only after its own password
     /// ([`check_stored_password`]), and a refused account whose password
-    /// matched verifies the dummy of the other kind. A sign-in of a live
-    /// account fails
+    /// matched verifies the dummy of the other kind. An accepted sign-in pays
+    /// the same, with the dummy bcrypt hash or the rehash, because it can
+    /// still fail when the caller records it (the account changed, its
+    /// address was locked, a write failed), and must then have cost what
+    /// every failure costs. It cannot make up for it then: that would wait
+    /// for a second permit, and on a busy server the longer answer would tell
+    /// that the password was right.
+    ///
+    /// All of it is one [`PasswordHashing::run`], which every address waits
+    /// for alike. Without a permit in time the outcome is
+    /// [`SignInOutcome::Busy`], whether or not the address has an account.
+    ///
+    /// A sign-in of a live account fails
     /// ([`SignInOutcome::Refused`]) when the password is wrong, when the
     /// account has none, when it is inactive, and, until the two-factor step
     /// and the forced password change of ADR 0006 §4 exist, when it has
@@ -951,71 +1046,38 @@ impl Model {
     /// through [`login_throttle::throttle_check`], so that a locked address
     /// is refused before this hashes anything (ADR 0023 §3).
     ///
-    /// The Argon2 and bcrypt work runs on the request's task, as in Loco's
-    /// own sign-in handler.
-    ///
     /// # Errors
     ///
     /// [`ModelError::DbErr`] when the query fails, and [`ModelError::Any`]
-    /// when the rehash of a legacy password cannot be made, which with the
-    /// hasher's default parameters only happens if the system random number
-    /// generator fails. A failed sign-in is an `Ok` outcome, never an error.
-    pub async fn authenticate<C>(
-        db: &C,
+    /// when the hashing panics or the rehash of a legacy password cannot be
+    /// made, which with the hasher's default parameters only happens if the
+    /// system random number generator fails. A failed sign-in is an `Ok`
+    /// outcome, never an error.
+    pub async fn authenticate(
+        db: &DatabaseConnection,
+        hashing: &PasswordHashing,
         email: &str,
-        password: &str,
+        password: impl Into<String>,
         force_change_short_legacy_password: bool,
-    ) -> ModelResult<SignInOutcome>
-    where
-        C: ConnectionTrait,
-    {
+    ) -> ModelResult<SignInOutcome> {
         let user = match Self::find_live_by_email(db, email).await {
-            Ok(user) => user,
-            Err(ModelError::EntityNotFound) => {
-                verify_both_dummies(password);
-                return Ok(SignInOutcome::UnknownAccount);
-            }
+            Ok(user) => Some(user),
+            Err(ModelError::EntityNotFound) => None,
             Err(error) => return Err(error),
         };
-        // The password first, before any state check could end the
-        // evaluation, so an account that may not sign in costs what a wrong
-        // password costs.
-        let check = check_stored_password(user.password_hash.as_deref(), password);
-        let legacy = check == PasswordCheck::MatchesLegacy;
-        let short_legacy =
-            legacy && legacy_password_must_change(password, force_change_short_legacy_password);
-        let may_sign_in = user.active
-            && user.totp_enabled_at.is_none()
-            && !user.must_change_password
-            && !short_legacy;
-        if !(check.matched() && may_sign_in) {
-            // `Fails` has run both kinds; a match has run its own kind only.
-            match check {
-                PasswordCheck::Matches => verify_dummy_legacy_password(password),
-                PasswordCheck::MatchesLegacy => verify_dummy_password(password),
-                PasswordCheck::Fails => {}
-            }
-            return Ok(SignInOutcome::Refused {
-                account_id: user.id,
-            });
-        }
-        let rehashed_password = if legacy {
-            Some(hash_password(password)?)
-        } else {
-            None
-        };
-        Ok(SignInOutcome::Accepted(Box::new(AcceptedSignIn {
-            user,
-            rehashed_password,
-        })))
+        let password = password.into();
+        let checked = hashing
+            .run(move || check_sign_in(user, &password, force_change_short_legacy_password))
+            .await?;
+        checked.unwrap_or_else(|busy| Ok(SignInOutcome::Busy(busy)))
     }
 
     /// Creates the seed account `account`, with its roles, unless an account
     /// already has its address, for `Hooks::seed` (`crate::domain::seed`).
     ///
-    /// - `db`: the connection or transaction to write to; the method runs in
-    ///   a transaction of its own (a savepoint inside a caller's
-    ///   transaction).
+    /// - `db`: the application's connection pool. The password is hashed
+    ///   before the transaction that writes the account begins.
+    /// - `hashing`: the process's hashing permits.
     /// - `account`: the account to create; its password is hashed here, with
     ///   [`hash_password`] and a fresh salt, so no hash of it is ever
     ///   committed.
@@ -1043,26 +1105,32 @@ impl Model {
     ///
     /// # Errors
     ///
-    /// [`ModelError::Any`] when hashing fails; [`ModelError::DbErr`] when a
+    /// [`ModelError::Any`] when hashing fails, or with [`Busy`] when no
+    /// hashing permit became free in time; [`ModelError::DbErr`] when a
     /// query fails, including the unique violation of a concurrent seed that
     /// inserted the same address first. Nothing is written then.
-    pub async fn seed_account<C>(db: &C, account: &SeedAccount) -> ModelResult<SeedOutcome>
-    where
-        C: ConnectionTrait + TransactionTrait,
-    {
-        let txn = db.begin().await?;
+    pub async fn seed_account(
+        db: &DatabaseConnection,
+        hashing: &PasswordHashing,
+        account: &SeedAccount,
+    ) -> ModelResult<SeedOutcome> {
         if let Some(existing) = Entity::find()
             .filter(lower_email_equals(account.email))
-            .one(&txn)
+            .one(db)
             .await?
         {
-            txn.commit().await?;
             return Ok(SeedOutcome::AlreadyPresent(existing));
         }
+        let password = account.password;
+        let password_hash = hashing
+            .run(move || hash_password(password))
+            .await?
+            .map_err(ModelError::wrap)??;
+        let txn = db.begin().await?;
         let created = ActiveModel {
             email: ActiveValue::Set(Some(account.email.to_owned())),
             name: ActiveValue::Set(account.name.to_owned()),
-            password_hash: ActiveValue::Set(Some(hash_password(account.password)?)),
+            password_hash: ActiveValue::Set(Some(password_hash)),
             ..Default::default()
         }
         .insert(&txn)

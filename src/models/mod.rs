@@ -25,6 +25,8 @@
 //! - [`owned_files`]: whether anything still refers to an owned file, and
 //!   the removal of those nothing refers to (ADR 0011 §6, ADR 0016 §3); a
 //!   model module without an entity.
+//! - [`password_hashing`]: the few permits under which passwords are hashed,
+//!   off the request threads; a model module without an entity.
 //! - [`revisions`]: the append-only revisions of every admin-editable
 //!   entity, and the save that writes a revision with its activity entry
 //!   (ADR 0011 §4, §7).
@@ -64,6 +66,7 @@ pub mod login_throttle;
 pub mod login_throttle_accounts;
 pub mod media;
 pub mod owned_files;
+pub mod password_hashing;
 pub mod revisions;
 pub mod roles;
 pub mod search;

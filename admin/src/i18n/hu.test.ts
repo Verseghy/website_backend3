@@ -219,6 +219,7 @@ describe("hu.ts", () => {
       forbidden: [],
       origin_mismatch: [],
       too_many_attempts: [],
+      server_busy: [],
       ...UPLOAD_REFUSAL_PARAMS,
       // The list contract's refusals name their parameter in `field` and
       // send no params (src/dtos/admin/list.rs).

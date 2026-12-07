@@ -17,7 +17,8 @@
 //!   which the sliding refresh of the admin session reads, the sign-in
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
 //!   §8 and the sign-in throttle of ADR 0023 §3), which the two password
-//!   sign-ins read, and the admin origin (`settings.admin_auth.origin`),
+//!   sign-ins read, the permits under which passwords are hashed
+//!   ([`PasswordHashing`]), and the admin origin (`settings.admin_auth.origin`),
 //!   which the admin route table's guard reads for the `Origin` check of
 //!   cookie-authenticated writes (ADR 0006 §3, ADR 0044). It checks the file-owner registry before
 //!   storing it and refuses to start on a name that is not a plain
@@ -77,7 +78,7 @@
 //! the names the injected lines use are imported below even before anything
 //! uses them.
 
-use std::{future::IntoFuture, net::SocketAddr, path::Path, sync::Arc};
+use std::{future::IntoFuture, net::SocketAddr, num::NonZeroUsize, path::Path, sync::Arc, thread};
 
 use async_trait::async_trait;
 use axum::{Router as AxumRouter, ServiceExt, extract::Request};
@@ -118,7 +119,7 @@ use crate::{
     controllers::{
         self,
         admin::{
-            auth::SignInRules, media::MediaUploads, origin::set_admin_origin,
+            auth::SignInRules, media::MediaUploads, origin::set_admin_origin, password_hashing,
             session::SessionLimits,
         },
         admin_ui::{self, DistRequirement},
@@ -133,6 +134,7 @@ use crate::{
     },
     models::{
         labels, login_throttle_accounts,
+        password_hashing::PasswordHashing,
         users::{self, SeedOutcome},
     },
     settings::{
@@ -385,6 +387,17 @@ pub async fn serve_until(
     Ok(())
 }
 
+/// How many CPUs this process may use: the smallest of the machine's count,
+/// the CPU affinity and the CPU limit of its cgroup (v1 or v2), which is the
+/// container's limit in the cluster, rounded down to whole CPUs and at least
+/// 1. tokio sizes its worker threads by the same number.
+///
+/// When the system does not tell, it counts as 1, which gives one hashing
+/// permit.
+fn available_cpus() -> NonZeroUsize {
+    thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
+}
+
 /// The [`Metrics`] that `after_context` put into the shared store.
 fn shared_metrics(ctx: &AppContext) -> Result<Metrics> {
     ctx.shared_store.get::<Metrics>().ok_or_else(|| {
@@ -425,7 +438,8 @@ impl Hooks for App {
     /// file-owner registry it checks, the session limits that the sliding
     /// refresh reads ([`SessionLimits`]), the rule of a short legacy
     /// password and the throttle that the sign-ins read ([`SignInRules`]),
-    /// and the admin origin of `settings.admin_auth.origin`
+    /// the hashing permits ([`PasswordHashing`]), one set per process, and
+    /// the admin origin of `settings.admin_auth.origin`
     /// ([`set_admin_origin`]).
     async fn after_context(ctx: AppContext) -> Result<AppContext> {
         set_clock(&ctx, Arc::new(SystemClock));
@@ -454,6 +468,12 @@ impl Hooks for App {
         // The password sign-ins' legacy password rule (ADR 0006 §6, §8) and
         // throttle (ADR 0023 §3).
         ctx.shared_store.insert(SignInRules::new(&settings));
+        // The permits under which this process hashes passwords, counted
+        // from the CPUs it may use unless the settings say how many.
+        ctx.shared_store.insert(PasswordHashing::new(
+            settings.password_hashing.permits.count(available_cpus()),
+            settings.password_hashing.wait_secs.duration(),
+        ));
         // The admin origin, which the route table's guard compares with the
         // `Origin` of every cookie-authenticated write (ADR 0006 §3,
         // ADR 0044).
@@ -504,6 +524,12 @@ impl Hooks for App {
             binding = %settings.metrics.binding,
             port = settings.metrics.port,
             "serving /metrics on its own port"
+        );
+        let hashing = password_hashing(ctx)?;
+        tracing::info!(
+            permits = hashing.permits(),
+            wait_secs = hashing.wait().as_secs(),
+            "hashing passwords off the request threads"
         );
         let shutdown_ctx = ctx.clone();
         serve_until(
@@ -655,7 +681,8 @@ impl Hooks for App {
     /// the CLI, such as Loco's testing helper `loco_rs::testing::db::seed`.
     async fn seed(ctx: &AppContext, _base: &Path) -> Result<()> {
         seed::check_environment(&ctx.environment.to_string()).map_err(Error::msg)?;
-        match users::Model::seed_account(&ctx.db, &seed::SEED_ACCOUNT).await? {
+        let hashing = password_hashing(ctx)?;
+        match users::Model::seed_account(&ctx.db, &hashing, &seed::SEED_ACCOUNT).await? {
             SeedOutcome::Created(_) => {
                 tracing::info!(email = seed::SEED_ACCOUNT.email, "created the seed account");
             }

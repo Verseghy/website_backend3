@@ -289,9 +289,9 @@ async fn no_sign_in_tells_anything_when_failures_cannot_be_counted() {
 
 #[tokio::test]
 async fn a_right_password_that_fails_late_costs_what_a_wrong_one_costs() {
-    // A right password whose sign-in cannot be recorded has verified its
-    // Argon2id hash only, so it must verify the bcrypt dummy before its
-    // `500`; a faster `500` would tell that the password was right. The
+    // A right password whose sign-in cannot be recorded must have verified
+    // the bcrypt dummy too before its `500`; a faster `500` would tell that
+    // the password was right. The
     // method is that of `no_failed_sign_in_costs_much_more_than_another`
     // (tests/models/users.rs): the fastest run of each, because load on the
     // machine only slows a run down, and at least eight rounds, because on a

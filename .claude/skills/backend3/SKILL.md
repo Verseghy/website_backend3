@@ -1149,7 +1149,18 @@ outside the table; its documentation lists what a text check cannot see.
 1. **Write the handler** in `src/controllers/admin/<name>.rs` (recipe 1
    step 7). It takes `AdminSession` when it needs the account, and never
    checks a permission itself: the table's guard has done that before the
-   handler runs.
+   handler runs. A handler that checks or sets a password (or a recovery
+   code, ADR 0006 section 6) takes the permits with
+   `controllers::admin::password_hashing(&ctx)` and passes them to its model,
+   which hashes inside `PasswordHashing::run`
+   (`src/models/password_hashing.rs`): one `run` for everything the answer
+   hashes, dummy hashes included, with no database connection or transaction
+   held across it, and after the throttle check
+   (`login_throttle::throttle_check`). `Busy` is answered with
+   `server_busy_response` and counts as no failure.
+   `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
+   and on a new blocking helper in `src/models/users.rs` that hashes until its
+   `HASHING_FUNCTIONS` names it.
 2. **Add the entry** to `table()`:
    `AdminRoute::get(path, requirement, handler)` (or `post`, `put`,
    `patch`, `delete`), with the path below `/api/admin` (`/labels/{id}`)

@@ -34,7 +34,7 @@ use sea_orm::{
     entity::prelude::DateTimeWithTimeZone,
 };
 
-use crate::support::with_app;
+use crate::support::{hashing, with_app};
 
 /// The password of every account below.
 const PASSWORD: &str = "helyes jelszó 2026";
@@ -180,7 +180,7 @@ async fn authenticate_tells_a_known_account_from_an_unknown_address() {
         let outcome = |email: &'static str, password: &'static str| {
             let db = db.clone();
             async move {
-                Model::authenticate(&db, email, password, true)
+                Model::authenticate(&db, &hashing(), email, password, true)
                     .await
                     .expect("query")
             }
