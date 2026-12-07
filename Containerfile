@@ -28,8 +28,10 @@
 #   - `cargo build --release --locked`, with no cargo-chef: the vfs builder
 #     keeps no layer cache between pushes, so chef would only add its own
 #     compile time. The target is the default x86_64-unknown-linux-gnu and
-#     RUSTFLAGS stay empty, never `-C target-cpu=native`: the binary must run
-#     on the edge node, not only on the machine that built it.
+#     the RUSTFLAGS variable stays unset, never `-C target-cpu=native`: the
+#     binary must run on the edge node, not only on the machine that built
+#     it. The one flag, `--cfg ammonia_unstable`, comes from
+#     .cargo/config.toml, which such a variable would replace.
 #   - No SQLite and no OpenSSL are linked (ADR 0022 sections 2 and 4), so the
 #     rust stage needs only gcc as the linker and C compiler for build scripts,
 #     and jq for scripts/crate-notices.sh.

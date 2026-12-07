@@ -349,6 +349,13 @@ job) rejects a requirement declared anywhere else, or written in a form that
 Dependabot does not find, and says how to fix it. The steps are recipe 5 of
 `.claude/skills/backend3/SKILL.md`.
 
+`.cargo/config.toml` passes `--cfg ammonia_unstable` to the compiler in every
+build; the sanitiser needs it to read ammonia's tree (editor.md §7.4). A
+`RUSTFLAGS` variable replaces that flag, and the build then fails in
+`src/domain/rich_text/sanitize.rs`: leave the variable unset, or add the flag
+to it. Cargo reads the file from the working directory, so run it inside the
+repository.
+
 Every image ships the licence notices of the crates in the binary
 (`/app/licenses/`, ADR 0042). `scripts/crate-notices.sh` writes them with
 cargo-about in the Containerfile's rust stage, and the required
@@ -508,7 +515,10 @@ code visits, so their result is the same on every machine. The code therefore
 walks a parsed body only through functions that count: `dom.rs` in
 `src/domain/normalise/`, and `walks.rs` in the sanitiser's files of
 `src/domain/rich_text/`. The lint `tests/architecture/tree_walks.rs` fails on
-any other walk. A new cost test counts its work in the same way if it can.
+any other walk. One of these cost tests counts the bytes that the sanitiser's
+serializer (`src/domain/rich_text/serialize.rs`) searches instead: write a
+parsed body with it, never with html5ever's or ammonia's own. A new cost test
+counts its work in the same way if it can.
 
 A change to `admin/` or to the user flows also runs `npm run e2e` as described
 above. A change to a DTO regenerates `admin/src/bindings/` and the OpenAPI
