@@ -8,6 +8,11 @@
 //! object only, parity SHR-10), and answer the saved label as a
 //! [`LabelResponse`]. A name that a live label already has is answered with
 //! [`name_taken_envelope`], the `409` of ADR 0021 §4.
+//!
+//! `DELETE /api/admin/labels/{id}` (into the trash) and
+//! `POST /api/admin/labels/{id}/restore` read no body and answer the label
+//! as a [`LabelResponse`]; a restore whose name a live label has taken is
+//! answered with [`restore_name_taken_envelope`].
 
 use std::collections::BTreeMap;
 
@@ -101,6 +106,22 @@ pub fn name_taken_envelope(name: &str) -> ErrorEnvelope {
         field: Some(NAME_FIELD.to_owned()),
         params: BTreeMap::from([("name".to_owned(), ErrorParam::Text(name.to_owned()))]),
         ..ErrorEnvelope::new(ErrorCode::LabelNameTaken)
+    }
+}
+
+/// The admin error envelope for a restore of a trashed label whose name a
+/// live label has taken (`409 label.restore_name_taken`, ADR 0011 §3).
+///
+/// - `live_name`: the live label's name, as stored, which the Hungarian
+///   message shows so that the editor finds the label in the way.
+///
+/// `field` is `null`: a restore sends no field, so the admin shows the
+/// message as a notification.
+#[must_use]
+pub fn restore_name_taken_envelope(live_name: &str) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([("name".to_owned(), ErrorParam::Text(live_name.to_owned()))]),
+        ..ErrorEnvelope::new(ErrorCode::LabelRestoreNameTaken)
     }
 }
 
@@ -211,6 +232,21 @@ mod tests {
                 "error": "label.name_taken",
                 "description": ErrorCode::LabelNameTaken.default_description(),
                 "field": "name",
+                "params": {"name": "HÍREK"},
+            })
+        );
+    }
+
+    #[test]
+    fn a_restore_into_a_taken_name_is_a_409_that_names_the_live_label() {
+        let envelope = restore_name_taken_envelope("HÍREK");
+        assert_eq!(envelope.error.status(), 409);
+        assert_eq!(
+            serde_json::to_value(&envelope).expect("serializes"),
+            json!({
+                "error": "label.restore_name_taken",
+                "description": ErrorCode::LabelRestoreNameTaken.default_description(),
+                "field": null,
                 "params": {"name": "HÍREK"},
             })
         );

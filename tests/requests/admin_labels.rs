@@ -11,7 +11,7 @@
 //! `no-store`. The writes have their own tests (`admin_labels_write.rs`).
 //! Every account and label is invented.
 
-use axum::http::{StatusCode, header::COOKIE};
+use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
 use backend3::{
     domain::{
@@ -200,7 +200,7 @@ async fn the_access_map_offers_the_label_screens_to_edit_labels_only() {
         let body = get(&server, &ctx, me, Some(&writer)).await.json::<Value>();
         assert_eq!(
             body["access"]["labels"],
-            json!(["list", "show", "create", "edit"])
+            json!(["list", "show", "create", "edit", "delete", "restore"])
         );
         let picker_only = account_with(
             &ctx,
@@ -533,28 +533,25 @@ async fn the_record_route_answers_a_live_label_and_404_for_anything_else() {
 
 #[tokio::test]
 async fn the_label_routes_take_only_their_methods() {
-    // GET and POST on the list, GET and PUT on the record; delete comes
-    // with the trash. axum answers 405 to every other method, with the
-    // admin's `no-store`.
+    // GET and POST on the list, GET, PUT and DELETE on the record, POST on
+    // its restore and its purge. axum answers 405 to every other method,
+    // with the admin's `no-store`.
     with_server(|server, ctx| async move {
         let user = writer(&ctx).await;
         let token = session_token(&ctx, &user, SessionScope::Admin);
         for (path, methods) in [
             (
                 LIST.to_owned(),
-                [
-                    axum::http::Method::PUT,
-                    axum::http::Method::PATCH,
-                    axum::http::Method::DELETE,
-                ],
+                &[Method::PUT, Method::PATCH, Method::DELETE][..],
+            ),
+            (format!("{LIST}/1"), &[Method::POST, Method::PATCH]),
+            (
+                format!("{LIST}/1/restore"),
+                &[Method::GET, Method::PUT, Method::DELETE],
             ),
             (
-                format!("{LIST}/1"),
-                [
-                    axum::http::Method::POST,
-                    axum::http::Method::PATCH,
-                    axum::http::Method::DELETE,
-                ],
+                format!("{LIST}/1/purge"),
+                &[Method::GET, Method::PUT, Method::DELETE],
             ),
         ] {
             for method in methods {

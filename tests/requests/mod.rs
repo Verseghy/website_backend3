@@ -4,6 +4,7 @@
 mod admin_authors;
 mod admin_authz;
 mod admin_labels;
+mod admin_labels_trash;
 mod admin_labels_write;
 mod admin_origin;
 mod admin_routes;

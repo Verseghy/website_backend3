@@ -123,7 +123,7 @@ async fn create(
     response.json::<Value>()["id"].as_i64().expect("an id")
 }
 
-/// Moves the label `id` to the trash, as the trash slice will.
+/// Moves the label `id` to the trash, straight in the table.
 async fn trash(ctx: &AppContext, id: i64) {
     ctx.db
         .execute_unprepared(&format!(

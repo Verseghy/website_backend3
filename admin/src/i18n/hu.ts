@@ -646,6 +646,11 @@ export const hu = {
     // `errors.label.name_taken`, and `lookupMessage` finds the dotted leaf.
     "label.name_taken":
       "Már van „%{name}” nevű címke. A kis- és nagybetűk nem számítanak, ezért válassz másik nevet!",
+    // A restore from the trash while a live label has the name (ADR 0011
+    // §3). It belongs to no field, so it is a notification; `name` is the
+    // live label's name, whose case may differ from the trashed label's.
+    "label.restore_name_taken":
+      "A címke nem állítható vissza, mert már van „%{name}” nevű címke (a kis- és nagybetűk nem számítanak). Előbb azt nevezd át vagy töröld!",
   } satisfies Record<ErrorCode, string>,
 } as const satisfies MessageTree
 
