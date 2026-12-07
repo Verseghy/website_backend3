@@ -91,6 +91,11 @@
 //! such as `before_routes`. It reuses this file's scanners for comments and
 //! literals.
 //!
+//! A ninth check, in [`tree_walks`], covers `src/domain/normalise/` and the
+//! sanitiser in `src/domain/rich_text/`: they walk a parsed body only through
+//! `dom.rs` and `walks.rs`, which count every node visited for the cost
+//! tests. It reuses the scanner of [`admin_mounts`].
+//!
 //! The scan is a text check, so a determined bypass is possible (ADR 0008,
 //! Consequences); it exists to catch honest mistakes early.
 
@@ -108,6 +113,9 @@ mod sql_dates;
 
 #[path = "architecture/admin_mounts.rs"]
 mod admin_mounts;
+
+#[path = "architecture/tree_walks.rs"]
+mod tree_walks;
 
 /// Identifiers that must not appear as tokens in `src/domain/`.
 const BANNED_IDENTIFIERS: &[&str] = &["loco_rs", "sea_orm", "sqlx", "tokio", "rand", "AppContext"];

@@ -147,6 +147,7 @@ use scraper::{Html, Node};
 use super::css::{self, canonical};
 use super::policy::{ElementRule, element_rule};
 use super::report::{RemovalReport, RemovalRule, parse_like_ammonia};
+use super::walks;
 
 /// An invariant of editor.md §7.5 that the input of the structural pass
 /// broke. ammonia's output never does, so each one is a bug in the
@@ -332,9 +333,7 @@ pub fn restructure(html: &str, report: &mut RemovalReport) -> Result<String, Vio
 fn walk(parsed: &Html, capacity: usize, report: &mut RemovalReport) -> Result<String, Violation> {
     let mut out = Vec::with_capacity(capacity);
     let mut serializer = HtmlSerializer::new(&mut out, SerializeOpts::default());
-    let mut stack: Vec<Step<_>> = parsed
-        .root_element()
-        .children()
+    let mut stack: Vec<Step<_>> = walks::children_of(*parsed.root_element())
         .rev()
         .map(Step::Enter)
         .collect();
@@ -382,7 +381,7 @@ fn walk(parsed: &Html, capacity: usize, report: &mut RemovalReport) -> Result<St
             // The children take the element's place; they stay inside the
             // outer element of the same kind, so the counter is unchanged.
             report.record(rule, tag, None);
-            stack.extend(node.children().rev().map(Step::Enter));
+            stack.extend(walks::children_of(node).rev().map(Step::Enter));
             continue;
         }
         match tag {
@@ -421,7 +420,7 @@ fn walk(parsed: &Html, capacity: usize, report: &mut RemovalReport) -> Result<St
             name: element.name.clone(),
             counted,
         });
-        stack.extend(node.children().rev().map(Step::Enter));
+        stack.extend(walks::children_of(node).rev().map(Step::Enter));
     }
     drop(serializer);
     // The serializer writes only `&str` data and ASCII markup.

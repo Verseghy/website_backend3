@@ -8,5 +8,4 @@
 //! normaliser meets. Reading them needs the file system, so the runner
 //! cannot live in the pure `src/domain/` (ADR 0008).
 
-mod cost;
 mod fixtures;

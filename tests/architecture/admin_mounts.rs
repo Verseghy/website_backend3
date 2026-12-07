@@ -60,10 +60,11 @@ const APP_FILE: &str = "app.rs";
 /// table: `routes()` (the application's) and `build(table)`.
 const ROUTER_BUILDERS: &[&str] = &["routes", "build"];
 
-/// One token of a Rust source for this lint. Unlike the purity check's
-/// tokens, a string literal stays, as one token with its text.
+/// One token of a Rust source for this lint and [`super::tree_walks`].
+/// Unlike the purity check's tokens, a string literal stays, as one token
+/// with its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Piece {
+pub(super) enum Piece {
     /// An identifier or keyword.
     Word(String),
     /// The text of a string literal (raw or not), escapes left as written.
@@ -76,7 +77,7 @@ enum Piece {
 
 /// The pieces of `source`, each with its line (from 1). Comments, character
 /// literals, lifetimes' quotes and numbers are dropped.
-fn pieces(source: &str) -> Vec<(Piece, usize)> {
+pub(super) fn pieces(source: &str) -> Vec<(Piece, usize)> {
     let chars: Vec<char> = source.chars().collect();
     let mut found = Vec::new();
     let mut line = 1;
@@ -183,7 +184,7 @@ fn item_end(pieces: &[Piece], start: usize) -> usize {
 /// The piece ranges of the `#[cfg(test)]` items of `pieces`, each from its
 /// attribute to the end of the item; the whole file under an inner
 /// `#![cfg(test)]`.
-fn test_items(pieces: &[Piece]) -> Vec<Range<usize>> {
+pub(super) fn test_items(pieces: &[Piece]) -> Vec<Range<usize>> {
     let attribute = |index: usize, inner: bool| -> Option<usize> {
         let mut cursor = index + 1;
         if inner {
