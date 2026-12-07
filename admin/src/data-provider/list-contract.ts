@@ -3,15 +3,15 @@
  * SHR-04; ADR 0005): how an ra-core list request becomes the query string of
  * `GET /api/admin/<resource>`, and which ids can name a record.
  *
- * Why it exists: every admin resource is listed through one endpoint shape,
- * which the server reads with `src/domain/list_query.rs` and answers with
- * `ListResponse<T>` (`src/dtos/admin/list.rs`). ra-core's list screens, its
- * pickers and its `getMany` all ask that endpoint, so the admin writes the
- * query in one place, and the generic handlers of `./list-handlers.ts` use
- * it for every resource. The constants below mirror the server's; the Rust
- * test `tests/domain/list_contract.rs` reads these lines and fails when
- * they differ from `domain::list_query`, so keep each one on its own line,
- * as written.
+ * Why it exists: every stored admin resource is listed through one endpoint
+ * shape, which the server reads with `src/domain/list_query.rs` and answers
+ * with `ListResponse<T>` (`src/dtos/admin/list.rs`). ra-core's list screens,
+ * its pickers and its `getMany` all ask that endpoint, so the admin writes
+ * the query in one place, and the generic handlers of `./list-handlers.ts`
+ * use it for every stored resource. The constants below mirror the server's;
+ * the Rust test `tests/domain/list_contract.rs` reads these lines and fails
+ * when they differ from `domain::list_query`, so keep each one on its own
+ * line, as written.
  *
  * The server decides what a request may ask: an unknown sort field, a page
  * size that is not offered, or a filter the resource does not take is

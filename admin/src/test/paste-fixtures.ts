@@ -74,9 +74,11 @@ export function pasteFixtures(): PasteFixture[] {
  * it returns; otherwise, as under jsdom, the stand-in of `site-schema.ts`.
  *
  * @param data - the clipboard formats, by MIME type.
+ * @param files - the clipboard's files.
  */
 export function clipboardPasteEvent(
-  data: Readonly<Record<string, string>>
+  data: Readonly<Record<string, string>>,
+  files: readonly File[] = []
 ): ClipboardEvent {
   try {
     if (
@@ -87,8 +89,12 @@ export function clipboardPasteEvent(
       for (const [type, value] of Object.entries(data)) {
         transfer.setData(type, value)
       }
+      for (const file of files) {
+        transfer.items.add(file)
+      }
       const event = new ClipboardEvent("paste", { clipboardData: transfer })
       if (
+        event.clipboardData?.files.length === files.length &&
         Object.entries(data).every(
           ([type, value]) => event.clipboardData?.getData(type) === value
         )
@@ -99,5 +105,5 @@ export function clipboardPasteEvent(
   } catch {
     // An engine that cannot build the event takes the stand-in.
   }
-  return pasteEvent(data)
+  return pasteEvent(data, files)
 }

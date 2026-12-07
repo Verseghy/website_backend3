@@ -96,9 +96,13 @@
 //! `dom.rs` and `walks.rs`, which count every node visited for the cost
 //! tests. It reuses the scanner of [`admin_mounts`].
 //!
-//! A tenth check, in [`password_hashing`], covers all of `src/` as well:
-//! async code hashes a password only inside `PasswordHashing::run`, off the
-//! request threads and under a permit.
+//! A tenth check, in [`publish_at`], covers `src/` and `migration/`: nothing
+//! reads or writes `posts.publish_at`, which is reserved for scheduled
+//! publishing (ADR 0018 §1.6).
+//!
+//! An eleventh check, in [`password_hashing`], covers all of `src/`: async
+//! code hashes a password only inside `PasswordHashing::run`, off the request
+//! threads and under a permit.
 //!
 //! The scan is a text check, so a determined bypass is possible (ADR 0008,
 //! Consequences); it exists to catch honest mistakes early.
@@ -120,6 +124,9 @@ mod admin_mounts;
 
 #[path = "architecture/tree_walks.rs"]
 mod tree_walks;
+
+#[path = "architecture/publish_at.rs"]
+mod publish_at;
 
 #[path = "architecture/password_hashing.rs"]
 mod password_hashing;
@@ -186,7 +193,8 @@ const IMPORT_TASK_DIR: &str = "tasks/import_mysql";
 /// source guard can be passed by. `source.rs` holds the pool and the reads
 /// of legacy rows; `session.rs` holds the locked source session (the session
 /// settings, `LOCK TABLES`, the schema fingerprint, the `AUTO_INCREMENT` and
-/// latest-timestamp reads and `UNLOCK TABLES`), whose statements come from
+/// latest-timestamp reads, the groups of equal label names and `UNLOCK
+/// TABLES`), whose statements come from
 /// `src/domain/import_mysql/source_session.rs` and name their tables from
 /// `SOURCE_TABLES`. A file that adds another kind of statement joins this
 /// list in the PR that adds it, so that PR's review sees the new statement

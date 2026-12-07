@@ -198,3 +198,7 @@ settings:
     min_free_bytes: 2147483648
     public_base_url: "http://localhost/storage"
     serve_storage: false
+  # The public website's address, absolute and with no trailing slash: the
+  # media library's copied URLs start with it (ADR 0015 §5), here the test
+  # server.
+  public_site_url: "http://localhost"

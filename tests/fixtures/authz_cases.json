@@ -187,7 +187,7 @@
       "resource": "posts",
       "action": "export",
       "record": null,
-      "access": [],
+      "access": ["list", "show"],
       "expected": false
     },
     {
@@ -232,7 +232,7 @@
       "resource": "posts",
       "action": "publish",
       "record": { "id": 3 },
-      "access": [],
+      "access": ["list", "show"],
       "expected": false
     },
     {
@@ -259,7 +259,7 @@
       "resource": "posts",
       "action": "purge",
       "record": { "id": 3 },
-      "access": [],
+      "access": ["list", "show"],
       "expected": false
     },
     {
@@ -274,7 +274,7 @@
       "resource": "labels",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit"],
+      "access": ["list", "show", "create", "edit", "delete", "restore"],
       "expected": true
     },
     {
@@ -284,7 +284,7 @@
       "resource": "labels",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit"],
+      "access": ["list", "show", "create", "edit", "delete", "restore"],
       "expected": true
     },
     {
@@ -319,7 +319,7 @@
       "resource": "labels",
       "action": "edit",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit"],
+      "access": ["list", "show", "create", "edit", "delete", "restore"],
       "expected": true
     },
     {
@@ -329,7 +329,7 @@
       "resource": "labels",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit"],
+      "access": ["list", "show", "create", "edit", "delete", "restore"],
       "expected": true
     },
     {
@@ -353,7 +353,7 @@
       "expected": false
     },
     {
-      "name": "the label delete is not offered before its route exists",
+      "name": "a writer may delete a label",
       "permissions": [
         "edit posts",
         "edit labels",
@@ -364,7 +364,326 @@
       "resource": "labels",
       "action": "delete",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit"],
+      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "expected": true
+    },
+    {
+      "name": "edit labels alone may restore a label",
+      "permissions": ["edit labels"],
+      "is_admin": false,
+      "resource": "labels",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone, the picker's permission, may not delete a label",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "labels",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a secretary may not restore a label",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "labels",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the admin role may purge a label",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "labels",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "restore",
+        "purge"
+      ],
+      "expected": true
+    },
+    {
+      "name": "every permission without the admin role may not purge a label",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "labels",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "expected": false
+    },
+    {
+      "name": "edit users alone may list the roles",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "roles",
+      "action": "list",
+      "record": null,
+      "access": ["list"],
+      "expected": true
+    },
+    {
+      "name": "a secretary may not list the roles",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "roles",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a role is defined in code, so even the admin role may not edit one",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "roles",
+      "action": "edit",
+      "record": { "id": 1 },
+      "access": ["list"],
+      "expected": false
+    },
+    {
+      "name": "edit users alone may list the permissions",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "permissions",
+      "action": "list",
+      "record": null,
+      "access": ["list"],
+      "expected": true
+    },
+    {
+      "name": "view logs does not list the permissions",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "permissions",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a writer may list authors",
+      "permissions": ["edit posts", "edit labels", "edit authors", "manage media"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit authors alone shows an author",
+      "permissions": ["edit authors"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone reads authors only through the post form's picker, so no author screen is offered",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a secretary may not list authors",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the author edit is not offered before its route exists",
+      "permissions": ["edit posts", "edit labels", "edit authors", "manage media"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": false
+    },
+    {
+      "name": "edit users alone may list the users",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit users alone shows a user",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "view logs does not show a user",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the user editor is not offered before its route exists",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": false
+    },
+    {
+      "name": "manage media alone may browse the media library",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "list",
+      "record": null,
+      "access": ["list", "create"],
+      "expected": true
+    },
+    {
+      "name": "manage media alone may create a media folder",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "create",
+      "record": null,
+      "access": ["list", "create"],
+      "expected": true
+    },
+    {
+      "name": "edit posts does not open the media library",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "media",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit posts alone lists posts",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone shows a post",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "publish posts without edit posts may not list posts",
+      "permissions": ["publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the post edit is not offered before its route exists",
+      "permissions": ["edit posts", "publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
       "expected": false
     }
   ]

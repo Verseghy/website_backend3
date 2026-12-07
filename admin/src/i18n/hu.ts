@@ -48,8 +48,13 @@
  * from the envelope's `params` (ADR 0021 §4). It is declared
  * `satisfies Record<ErrorCode, string>` against the ts-rs binding, so a code
  * the server adds without a Hungarian message fails `npm run typecheck`.
+ * `enums.role` and `enums.permission` are held to their bindings the same
+ * way.
  */
 import type { ErrorCode } from "../bindings/ErrorCode"
+import type { MediaKind } from "../bindings/MediaKind"
+import type { Permission } from "../bindings/Permission"
+import type { Role } from "../bindings/Role"
 
 export const hu = {
   ra: {
@@ -363,6 +368,156 @@ export const hu = {
         color: "Szín",
       },
     },
+    authors: {
+      name: "Szerző |||| Szerzők",
+      fields: {
+        name: "Név",
+        description: "Rövid leírás",
+        image: "Kép",
+      },
+      // The thumbnail's alternative text; `name` is the author's name.
+      image_alt: "%{name} képe",
+    },
+    posts: {
+      name: "Bejegyzés |||| Bejegyzések",
+      fields: {
+        title: "Cím",
+        color: "Szín",
+        index_image: "Indexkép",
+        author_name: "Szerző",
+        featured: "Kiemelt",
+        date: "Dátum",
+        // Draft or published, shown as `enums.post_state`.
+        published: "Állapot",
+      },
+      // The thumbnail's alternative text; `title` is the post's title.
+      image_alt: "A(z) „%{title}” bejegyzés képe",
+    },
+    roles: {
+      name: "Szerepkör |||| Szerepkörök",
+      fields: {
+        name: "Szerepkör",
+        permissions: "Jogosultságok",
+        user_count: "Felhasználók",
+      },
+    },
+    permissions: {
+      name: "Jogosultság |||| Jogosultságok",
+      fields: {
+        // The permission's identifier, shown as `enums.permission.<id>`.
+        id: "Jogosultság",
+        roles: "Szerepkörök",
+        // The accounts that hold it as an extra grant („Egyéni
+        // jogosultságok”, ADR 0007 §3), not through a role.
+        extra_user_count: "Felhasználók egyéni jogosultsággal",
+      },
+    },
+    users: {
+      name: "Felhasználó |||| Felhasználók",
+      fields: {
+        name: "Név",
+        email: "E-mail-cím",
+        roles: "Szerepkörök",
+        extra_permissions: "Egyéni jogosultságok",
+        active: "Aktív",
+        // The account's page: active, deactivated or in the trash.
+        status: "Állapot",
+        last_login_at: "Utolsó belépés",
+        // The filters; „Soha nem lépett be” is also what the column shows
+        // for such an account.
+        role: "Szerepkör",
+        extra_permission: "Egyéni jogosultság",
+        never_signed_in: "Soha nem lépett be",
+        last_login_before: "Utolsó belépés e nap előtt",
+      },
+    },
+    media: {
+      name: "Médiatár |||| Médiatár",
+      fields: {
+        name: "Név",
+        kind: "Típus",
+        size: "Méret",
+        modified_at: "Módosítva",
+        public_url: "URL",
+      },
+    },
+  },
+  // Display names of values the server sends as English identifiers
+  // (ADR 0021 §2, §6).
+  enums: {
+    // ADR 0021 §6 settles the roles' names here. A writer is „író”, not
+    // „szerző”, which is a post's by-line.
+    role: {
+      writer: "Író",
+      secretary: "Titkár",
+      supervisor: "Főszerkesztő",
+      admin: "Adminisztrátor",
+    } satisfies Record<Role, string>,
+    // What an account's `active` and `deleted_at` say together.
+    user_status: {
+      active: "Aktív",
+      inactive: "Inaktív",
+      trashed: "Lomtárban",
+    },
+    // What a post's `published` says; „Piszkozat” is also the list's filter.
+    post_state: {
+      draft: "Piszkozat",
+      published: "Közzétéve",
+    },
+    // ADR 0007 §1's labels.
+    permission: {
+      "edit posts": "Bejegyzések szerkesztése",
+      "publish posts": "Bejegyzések közzététele",
+      "edit labels": "Címkék szerkesztése",
+      "edit authors": "Szerzők szerkesztése",
+      "edit events": "Események szerkesztése",
+      "edit canteens": "Menza szerkesztése",
+      "edit colleagues": "Munkatársak szerkesztése",
+      "edit users": "Felhasználók kezelése",
+      "edit pages": "Oldalak szerkesztése",
+      "edit menu": "Információk menü szerkesztése",
+      "manage media": "Médiatár kezelése",
+      "view logs": "Tevékenységnapló megtekintése",
+      "edit notices": "Értesítések szerkesztése",
+      "edit banners": "Partnerbannerek szerkesztése",
+      "edit site settings": "Oldalbeállítások szerkesztése",
+      "edit diaktoll": "Diáktoll-számok szerkesztése",
+    } satisfies Record<Permission, string>,
+    // What an entry of the media library is, by its extension.
+    media_kind: {
+      folder: "Mappa",
+      image: "Kép",
+      pdf: "PDF-dokumentum",
+      document: "Word-dokumentum",
+      spreadsheet: "Excel-munkafüzet",
+      presentation: "PowerPoint-bemutató",
+      other: "Egyéb fájl",
+    } satisfies Record<MediaKind, string>,
+  },
+  // The media library screen (ADR 0015 §5).
+  media: {
+    tree: {
+      label: "Mappák",
+      toggle: "„%{name}” almappáinak megjelenítése vagy elrejtése",
+      empty: "Nincs almappa",
+      failed: "A mappák betöltése nem sikerült.",
+    },
+    new_folder: {
+      open: "Új mappa",
+      // `path` is the folder that gets the new one.
+      description: "Az új mappa ide kerül: %{path}",
+      name: "A mappa neve",
+      submit: "Létrehozás",
+      created: "A mappa elkészült.",
+    },
+    copy: {
+      button: "URL másolása",
+      // The button's name for a screen reader: every row has one.
+      button_for: "URL másolása: %{name}",
+      copied: "Az URL a vágólapra került.",
+      // The browser refused the clipboard: the URL is there to copy by hand.
+      failed: "A másolás nem sikerült. Másold ki innen: %{url}",
+    },
   },
   dashboard: {
     welcome: "Üdv a Verseghy-adminban!",
@@ -463,9 +618,12 @@ export const hu = {
         "Videót csak önálló bekezdésbe lehet beágyazni, listába, táblázatba, idézetbe vagy címsorba nem, ezért a YouTube-cím szövegként maradt.",
       insert: "Beillesztés",
     },
-    // The paste filter (editor.md §5.5): shown once when the filter could
-    // not process a paste and only its text was pasted.
+    // The paste filter: `fallback` (editor.md §5.5) is shown once when the
+    // filter could not process a paste and only its text was pasted,
+    // `pictures` (§5.3) once per paste that left pictures or files out.
     paste: {
+      pictures:
+        "A más programból vagy weboldalról beillesztett képek kimaradtak. Képet a Kép gombbal tölthetsz fel, vagy választhatsz a médiatárból.",
       fallback:
         "A beillesztett tartalom formázását nem sikerült feldolgozni, ezért csak a szövege került be.",
     },
@@ -476,10 +634,6 @@ export const hu = {
       input_label: "Padlet-cím",
       not_padlet:
         "Ez nem Padlet beágyazási cím. A címnek így kell kezdődnie: https://padlet.com/embed/",
-      // The paste extension's plain-text route (editor.md §5.1): Padlet's
-      // embed code pasted where media cannot go stays text.
-      not_top_level:
-        "Padletet csak önálló bekezdésbe lehet beágyazni, listába, táblázatba, idézetbe vagy címsorba nem, ezért a beágyazási kód szövegként maradt.",
       insert: "Beillesztés",
     },
   },
@@ -588,6 +742,21 @@ export const hu = {
     // `errors.label.name_taken`, and `lookupMessage` finds the dotted leaf.
     "label.name_taken":
       "Már van „%{name}” nevű címke. A kis- és nagybetűk nem számítanak, ezért válassz másik nevet!",
+    // A restore from the trash while a live label has the name (ADR 0011
+    // §3). It belongs to no field, so it is a notification; `name` is the
+    // live label's name, whose case may differ from the trashed label's.
+    "label.restore_name_taken":
+      "A címke nem állítható vissza, mert már van „%{name}” nevű címke (a kis- és nagybetűk nem számítanak). Előbb azt nevezd át vagy töröld!",
+    // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
+    // `max`, a limit in bytes: an accented letter counts as two.
+    "media.invalid_path":
+      "Ez nem a médiatár egyik mappája. Válassz egy mappát a listából!",
+    "media.invalid_name":
+      "A név nem kezdődhet ponttal, és nem lehet benne perjel (/), fordított perjel (\\) vagy vezérlőkarakter.",
+    "media.name_too_long":
+      "A név túl hosszú: legfeljebb %{max} bájt lehet, és egy ékezetes betű legalább két bájt.",
+    "media.name_taken":
+      "Ebben a mappában már van „%{name}” nevű elem. Válassz másik nevet!",
   } satisfies Record<ErrorCode, string>,
 } as const satisfies MessageTree
 

@@ -749,6 +749,7 @@ mod tests {
                 "public_base_url": "http://localhost/storage",
                 "serve_storage": false,
             },
+            "public_site_url": "http://localhost",
         })))
         .expect("valid settings");
         assert_eq!(SessionLimits::new(&settings).absolute.secs(), 9000);

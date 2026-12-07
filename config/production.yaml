@@ -41,6 +41,10 @@
 #                 uses today (public-api.md §2.3, ADR 0015 §3): absolute, in
 #                 canonical form, with no trailing slash. Every command
 #                 refuses to start when it is unset or not such a URL.
+#   PUBLIC_SITE_URL
+#                 https://verseghy-gimnazium.net, the public website's
+#                 address, which the media library's copied URLs start with
+#                 (ADR 0015 §5): checked like MEDIA_PUBLIC_BASE_URL.
 #
 # `backend3-cli doctor --config` prints the whole rendered configuration,
 # these secrets included, so backend3-cli refuses it here (ADR 0039); plain
@@ -291,3 +295,7 @@ settings:
     # since the separate media server is in use; the Deployment can turn it
     # on with MEDIA_SERVE_STORAGE=true without a new image.
     serve_storage: <%= get_env(name="MEDIA_SERVE_STORAGE", default="false") %>
+  # The public website's address, the start of every link to it that
+  # backend3 hands out (ADR 0015 §5, "Copy URL"), never media.public_base_url.
+  # No default, and quoted, escaped and checked like public_base_url above.
+  public_site_url: "<%= get_env(name='PUBLIC_SITE_URL') | replace(from='\\', to='\\\\') | replace(from='\"', to='\\\"') %>"

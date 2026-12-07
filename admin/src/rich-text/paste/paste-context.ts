@@ -6,9 +6,9 @@
  * The report is for the paste handlers and the tests: `handlePaste` shows
  * the dropped-options notice (§4.3 row 9, D134) and the message of each
  * refused YouTube address (D129, D132) from it, and the tests assert what
- * each step removed or moved. The picture counts of §5.3 and the files of
- * §5.1 join it with the picture rules, which are not part of the generic
- * path's first slice.
+ * each step removed or moved. `handlePaste` shows the picture notice of
+ * §5.3 from `pictures`, and adds the clipboard's files and the media it
+ * places itself ({@link HandledPasteReport}).
  *
  * Its shape as built differs from §5.2 step 12's sketch, as §5.5 ("As
  * built") records: the detected source sits beside the report, in
@@ -42,13 +42,24 @@ export interface MovedMedia {
   /**
    * Where it was: the tag of the element it was taken out of (`td`, `th`,
    * `li`, `blockquote`, `h1`-`h4` or `a`), or `text` when it split a
-   * paragraph of running text in two.
+   * paragraph of running text in two. For media that `handlePaste` placed
+   * after a block (§5.3), the tag of the element it was pasted into.
    */
   readonly from: string
 }
 
 /** What the filter removed or moved, besides the markup it rewrote. */
 export interface PasteReport {
+  /** The pictures of the pasted HTML (step 11, §5.3). */
+  readonly pictures: {
+    /**
+     * Pictures removed: every one from an outside source, and those of the
+     * editor's own clipboard whose address the server refuses.
+     */
+    readonly removed: number
+    /** Images of the editor's own clipboard that stay. */
+    readonly kept: number
+  }
   /** Media moved to the top level (step 11a). */
   readonly moved: { readonly media: readonly MovedMedia[] }
   /** What was left out. */
@@ -87,8 +98,19 @@ export interface PasteReport {
   }
 }
 
+/**
+ * The report of a whole paste or drop: the filter's (an empty one when no
+ * HTML was filtered), with the moves of `handlePaste` after step 11a's.
+ */
+export interface HandledPasteReport extends PasteReport {
+  /** The clipboard's files, none of which is ever inserted (§5.3). */
+  readonly files: { readonly ignored: number }
+}
+
 /** The report while the steps fill it in. */
 export interface PasteReportDraft {
+  picturesRemoved: number
+  picturesKept: number
   hiddenRows: number
   hiddenCells: number
   hiddenOther: number
@@ -117,6 +139,8 @@ export interface PasteContext {
 /** An empty report draft. */
 export function emptyReportDraft(): PasteReportDraft {
   return {
+    picturesRemoved: 0,
+    picturesKept: 0,
     hiddenRows: 0,
     hiddenCells: 0,
     hiddenOther: 0,
@@ -138,6 +162,7 @@ export function emptyReportDraft(): PasteReportDraft {
  */
 export function finishReport(draft: PasteReportDraft): PasteReport {
   return {
+    pictures: { removed: draft.picturesRemoved, kept: draft.picturesKept },
     moved: { media: [...draft.moved] },
     dropped: {
       hiddenRows: draft.hiddenRows,

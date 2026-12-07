@@ -1,6 +1,6 @@
 /**
  * The YouTube embed of the site schema (editor.md §4.3 row 9, §3.7;
- * ADR 0013 §2, amended by ADR 0043).
+ * ADR 0013 §2, amended by ADR 0043 and ADR 0049).
  *
  * An own node, not stock `@tiptap/extension-youtube`, which writes about a
  * dozen option attributes and parses only its own wrapper. It is an atom in
@@ -28,8 +28,9 @@
  *
  * The lone-URL paste rule turns a paste that is exactly one YouTube URL
  * into an embed titled „Videó” (D130, D131, D135) and reports the playback
- * options it dropped (D134). A YouTube link it cannot embed (a wrong id, a
- * user-uploads or search list) stays text, and staff are told why. So does a
+ * options it dropped (D134), a link's Mix list among them (D164). A YouTube
+ * link it cannot embed (a wrong id, a user-uploads or search list, a whole
+ * Mix) stays text, and staff are told why. So does a
  * link pasted where media cannot go (a list item, quote, table cell or
  * heading, `isMediaPlace`), which the insert command refuses too (§4.2).
  */

@@ -39,7 +39,7 @@ async fn label(db: &DatabaseConnection, id: i64, name: &str, color: &str) {
     .unwrap_or_else(|error| panic!("{name}: {error}"));
 }
 
-/// Moves the label `id` to the trash, as the trash slice will.
+/// Moves the label `id` to the trash, straight in the table.
 async fn trash(db: &DatabaseConnection, id: i64) {
     db.execute_unprepared(&format!(
         "UPDATE labels SET deleted_at = {TRASHED_AT} WHERE id = {id}"

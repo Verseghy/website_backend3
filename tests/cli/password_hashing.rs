@@ -6,7 +6,8 @@
 use std::time::Duration;
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, ConnectionProbe, cli_jwt_secret, cli_totp_key, run_cli,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, ConnectionProbe, cli_jwt_secret, cli_totp_key,
+    run_cli,
 };
 
 #[test]
@@ -28,9 +29,9 @@ fn bad_hashing_permits_are_refused_before_connecting() {
             "postgres://loco:loco@127.0.0.1:{}/backend3_test",
             probe.port()
         );
-        // config/production.yaml also requires both keys and the media base
-        // URL. Production refuses a committed key, so both are made when the
-        // test runs (ADR 0034 §3).
+        // config/production.yaml also requires both keys and both public
+        // addresses. Production refuses a committed key, so both keys are
+        // made when the test runs (ADR 0034 §3).
         let jwt_secret = cli_jwt_secret();
         let totp_key = cli_totp_key();
         let mut env = vec![
@@ -38,6 +39,7 @@ fn bad_hashing_permits_are_refused_before_connecting() {
             ("DATABASE_URL", url.as_str()),
             ("HOST", "http://localhost"),
             ("MEDIA_PUBLIC_BASE_URL", CLI_MEDIA_PUBLIC_BASE_URL),
+            ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL),
             ("JWT_SECRET", jwt_secret.as_str()),
             ("TOTP_ENCRYPTION_KEY", totp_key.as_str()),
             // The probe never answers the PostgreSQL handshake.

@@ -1,0 +1,319 @@
+/**
+ * The „Médiatár” screen (parity FILE-01, ADR 0015 §5) mounted as `main.tsx`
+ * mounts the admin, over one `fetch` stub that plays `/api/admin/auth/me` and
+ * the media library. Every file and account is invented.
+ */
+import { QueryClient } from "@tanstack/react-query"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { RouterProvider, createMemoryRouter } from "react-router-dom"
+import { toast } from "sonner"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { AdminApp } from "@/App"
+import { createAuthProvider } from "@/auth/auth-provider"
+import { createSessionExpiry } from "@/auth/session-expiry"
+import type { AccessAction } from "@/bindings/AccessAction"
+import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
+import type { MeResponse } from "@/bindings/MeResponse"
+import { createDataProvider } from "@/data-provider/data-provider"
+import { hu } from "@/i18n/hu"
+import { createI18nProvider } from "@/i18n/provider"
+import { createResourceHandlers } from "@/resources/handlers"
+import { adminRoutes } from "@/router"
+
+/** The address of the invented file. */
+const FILE_URL =
+  "https://verseghy-gimnazium.net/storage/uploads/posts/2026/Meghivo.pdf"
+
+/** The folder at `id`. */
+function folder(id: string): MediaEntryResponse {
+  return {
+    id,
+    name: id.slice(id.lastIndexOf("/") + 1),
+    kind: "folder",
+    size: null,
+    modified_at: "2026-10-24T12:05:00Z",
+    public_url: null,
+  }
+}
+
+/** A JSON answer. */
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status })
+}
+
+/** A refusal's envelope. */
+function refusal(error: string, params: object = {}) {
+  return { error, description: "d", field: null, params }
+}
+
+/**
+ * Mounts the admin at `entry` for an account with `actions` on the library.
+ *
+ * @returns the router, the server's folders by path, and the paths that were
+ *   listed so far.
+ */
+function mountAdmin(
+  entry: string,
+  actions: AccessAction[] = ["list", "create"]
+) {
+  const me: MeResponse = {
+    pid: "5d0e6a3c-1f2b-4c3d-8e4f-5a6b7c8d9e0f",
+    name: "Próba Szerkesztő",
+    email: "proba@example.test",
+    scope: "admin",
+    roles: [],
+    permissions: ["manage media"],
+    is_admin: false,
+    access: actions.length === 0 ? {} : { media: actions },
+  }
+  const folders = new Map<string, MediaEntryResponse[]>([
+    ["uploads", [folder("uploads/docs"), folder("uploads/posts")]],
+    ["uploads/docs", []],
+    ["uploads/posts", [folder("uploads/posts/2026")]],
+    [
+      "uploads/posts/2026",
+      [
+        {
+          ...folder("uploads/posts/2026/Meghivo.pdf"),
+          kind: "pdf",
+          size: 1536,
+          public_url: FILE_URL,
+        },
+      ],
+    ],
+  ])
+  const listed: string[] = []
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const url = new URL(String(input), "https://backend3.example")
+    if (url.pathname === "/api/admin/auth/me") {
+      return json(200, me)
+    }
+    if (url.pathname === "/api/admin/media/folders") {
+      const { parent, name } = JSON.parse(String(init?.body)) as {
+        parent: string
+        name: string
+      }
+      const siblings = folders.get(parent) ?? []
+      if (siblings.some((entry) => entry.name === name)) {
+        return json(409, refusal("media.name_taken", { name }))
+      }
+      const created = folder(`${parent}/${name}`)
+      folders.set(parent, [...siblings, created]).set(created.id, [])
+      return json(201, created)
+    }
+    const path = url.searchParams.get("path") ?? ""
+    listed.push(path)
+    const data = folders.get(path)
+    return data === undefined
+      ? json(404, refusal("not_found"))
+      : json(200, { data, total: data.length })
+  })
+  const sessionExpiry = createSessionExpiry()
+  const options = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const router = createMemoryRouter(
+    adminRoutes(
+      <AdminApp
+        dataProvider={createDataProvider({
+          ...options,
+          resources: createResourceHandlers(),
+        })}
+        authProvider={createAuthProvider(options)}
+        i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+        queryClient={new QueryClient()}
+        sourceCommit={undefined}
+        activityTarget={new EventTarget()}
+        now={() => 0}
+        sessionExpiry={sessionExpiry}
+      />
+    ),
+    { initialEntries: [entry] }
+  )
+  render(<RouterProvider router={router} />)
+  return { router, folders, listed }
+}
+
+/** The folder tree. */
+const tree = () => screen.findByRole("navigation", { name: "Mappák" })
+
+beforeEach(() => {
+  localStorage.clear()
+  // sonner keeps its notifications outside React and shows those of the last
+  // test again, where a test would find them in place of its own.
+  toast.dismiss()
+})
+
+describe("the „Médiatár” screen", () => {
+  it("opens on uploads and reads each folder once", async () => {
+    const { listed } = mountAdmin("/admin/media")
+    const table = await screen.findByRole("table")
+    expect(
+      await within(table).findByRole("link", { name: "posts" })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("heading", { name: "Médiatár" })
+    ).toBeInTheDocument()
+    const top = within(await tree())
+    expect(top.getByRole("link", { name: "uploads" })).toHaveAttribute(
+      "aria-current",
+      "page"
+    )
+    expect(top.getByRole("link", { name: "docs" })).toBeInTheDocument()
+    // The table and the tree share one request, and no closed folder is
+    // read.
+    expect(listed).toEqual(["uploads"])
+  })
+
+  it("opens the folder of the address, with its ancestors open in the tree (ADR 0004 §3)", async () => {
+    const { router } = mountAdmin("/admin/media?path=uploads/posts/2026")
+    const row = await screen.findByRole("row", { name: /Meghivo\.pdf/ })
+    expect(row).toHaveTextContent("PDF-dokumentum")
+    expect(row).toHaveTextContent("1,5 kB")
+    expect(row).toHaveTextContent("2026. 10. 24. 14:05")
+    const nodes = within(await tree())
+    expect(await nodes.findByRole("link", { name: "2026" })).toHaveAttribute(
+      "aria-current",
+      "page"
+    )
+    expect(await nodes.findByText("Nincs almappa")).toBeInTheDocument()
+    // ra-core adds none of its own list parameters to the address.
+    expect(router.state.location.pathname).toBe("/admin/media")
+    expect(router.state.location.search).toBe("?path=uploads/posts/2026")
+  })
+
+  it("keeps the folder in the address, from the table and the tree", async () => {
+    const { router } = mountAdmin("/admin/media")
+    const table = await screen.findByRole("table")
+    await userEvent.click(
+      await within(table).findByRole("link", { name: "posts" })
+    )
+    expect(router.state.location.pathname).toBe("/admin/media")
+    expect(router.state.location.search).toBe("?path=uploads/posts")
+    const nodes = within(await tree())
+    await userEvent.click(await nodes.findByRole("link", { name: "2026" }))
+    expect(router.state.location.search).toBe("?path=uploads/posts/2026")
+    expect(await screen.findByText("Meghivo.pdf")).toBeInTheDocument()
+    await router.navigate(-1)
+    await waitFor(() => {
+      expect(screen.queryByText("Meghivo.pdf")).toBeNull()
+    })
+  })
+
+  it("opens and closes a folder of the tree without leaving the page", async () => {
+    const { router } = mountAdmin("/admin/media")
+    const nodes = within(await tree())
+    const toggle = await nodes.findByRole("button", { name: /„posts”/ })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(await nodes.findByRole("link", { name: "2026" })).toBeInTheDocument()
+    await userEvent.click(toggle)
+    expect(nodes.queryByRole("link", { name: "2026" })).toBeNull()
+    expect(router.state.location.search).toBe("")
+  })
+
+  it("says so when a folder does not exist", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    mountAdmin("/admin/media?path=uploads/nincs")
+    expect(await screen.findByText(hu.errors.not_found)).toBeInTheDocument()
+    expect(
+      await within(await tree()).findByRole("link", { name: "posts" })
+    ).toBeInTheDocument()
+  })
+
+  it("says so at once when a folder of the tree is gone by now", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { folders, listed } = mountAdmin("/admin/media")
+    const link = await within(await tree()).findByRole("link", { name: "docs" })
+    folders.delete("uploads/docs")
+    await userEvent.click(link)
+    expect(await screen.findByText(hu.errors.not_found)).toBeInTheDocument()
+    // Without the rows of the folder before, and without a second try.
+    expect(screen.queryByRole("row", { name: /posts/ })).toBeNull()
+    expect(listed.filter((path) => path === "uploads/docs")).toHaveLength(1)
+  })
+
+  it("copies the public URL of a file", async () => {
+    const user = userEvent.setup()
+    mountAdmin("/admin/media?path=uploads/posts/2026")
+    await user.click(
+      await screen.findByRole("button", { name: "URL másolása: Meghivo.pdf" })
+    )
+    expect(await screen.findByText(hu.media.copy.copied)).toBeInTheDocument()
+    await expect(navigator.clipboard.readText()).resolves.toBe(FILE_URL)
+  })
+
+  it("shows the URL until it is closed when the browser refuses the clipboard", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+      new Error("NotAllowedError")
+    )
+    mountAdmin("/admin/media?path=uploads/posts/2026")
+    const copy = await screen.findByRole("button", {
+      name: "URL másolása: Meghivo.pdf",
+    })
+    // Before the click, so that the notification's own timer is a fake one.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await user.click(copy)
+      const message = await screen.findByText(
+        new RegExp(`Másold ki innen: ${FILE_URL}`)
+      )
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(message).toBeInTheDocument()
+      // By keyboard: jsdom lacks the pointer capture that sonner asks for.
+      screen.getByRole("button", { name: "Close toast" }).focus()
+      await user.keyboard("{Enter}")
+      await waitFor(() => {
+        expect(message).not.toBeInTheDocument()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("creates a folder in the current one, and keeps the name after a refusal", async () => {
+    // ra-core logs the refused request.
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    mountAdmin("/admin/media?path=uploads/posts")
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Új mappa" })
+    )
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent("Az új mappa ide kerül: uploads/posts")
+    const input = within(dialog).getByRole("textbox", { name: "A mappa neve" })
+    await userEvent.type(input, "2026{Enter}")
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Ebben a mappában már van „2026” nevű elem."
+    )
+    expect(input).toHaveValue("2026")
+    expect(input).toHaveAccessibleDescription(/már van „2026”/)
+    expect(logged.mock.calls.map(([error]) => String(error))).toEqual([
+      "HttpError: errors.media.name_taken",
+    ])
+
+    await userEvent.type(input, " ősz{Enter}")
+    expect(
+      await screen.findByText(hu.media.new_folder.created)
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    // In the table and in the tree.
+    await waitFor(() => {
+      expect(screen.getAllByRole("link", { name: "2026 ősz" })).toHaveLength(2)
+    })
+  })
+
+  it("offers no new folder without the create action", async () => {
+    mountAdmin("/admin/media", ["list"])
+    await within(await tree()).findByRole("link", { name: "posts" })
+    expect(screen.queryByRole("button", { name: "Új mappa" })).toBeNull()
+  })
+
+  it("is closed to an account without access", async () => {
+    const { router } = mountAdmin("/admin/media", [])
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/access-denied")
+    })
+  })
+})

@@ -5,10 +5,12 @@
 //! rows, as sets; an account with neither reads an empty set, never "not
 //! found" (which Loco would answer with `404`); a row that the code does not
 //! know, which only a change outside the migrations can store, is an error
-//! that names it; and a database failure is a database error. Every account
-//! is invented.
+//! that names it; and a database failure is a database error. The numbers of
+//! live accounts per role and per extra grant (`count_live_users`), which the
+//! roles and permissions lists show, are tested here too. Every account is
+//! invented.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use backend3::{
     domain::authz::{AccountGrants, Permission, Role, StoredGrantError},
@@ -159,6 +161,77 @@ async fn a_change_shows_on_the_next_read() {
 }
 
 #[tokio::test]
+async fn the_user_counts_hold_live_accounts_only_inactive_ones_included() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        for (email, change) in [
+            ("aktiv@example.test", None),
+            ("inaktiv@example.test", Some("active = false")),
+            (
+                "lomtar@example.test",
+                Some("active = false, deleted_at = CURRENT_TIMESTAMP"),
+            ),
+            // The anonymisation removes the links too (ADR 0011 §6); one that
+            // stayed behind still does not count.
+            (
+                "torolt@example.test",
+                Some(
+                    "active = false, deleted_at = CURRENT_TIMESTAMP, email = NULL, \
+                     anonymised_at = CURRENT_TIMESTAMP",
+                ),
+            ),
+        ] {
+            let user = account(db, email).await;
+            give_role(db, &user, Role::Secretary).await;
+            // A grant that the role gives too, and one that it does not.
+            give_grant(db, &user, Permission::EditEvents).await;
+            give_grant(db, &user, Permission::ViewLogs).await;
+            if let Some(change) = change {
+                db.execute_unprepared(&format!("UPDATE users SET {change} WHERE id = {}", user.id))
+                    .await
+                    .expect("change the account");
+            }
+        }
+        let writer = account(db, "iro@example.test").await;
+        give_role(db, &writer, Role::Writer).await;
+
+        // What nobody holds is absent.
+        assert_eq!(
+            user_roles::Model::count_live_users(db)
+                .await
+                .expect("roles"),
+            BTreeMap::from([(Role::Writer, 1), (Role::Secretary, 2)])
+        );
+        assert_eq!(
+            user_permissions::Model::count_live_users(db)
+                .await
+                .expect("grants"),
+            BTreeMap::from([(Permission::EditEvents, 2), (Permission::ViewLogs, 2)])
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_user_counts_are_empty_without_accounts() {
+    with_app(|_router, ctx| async move {
+        assert_eq!(
+            user_roles::Model::count_live_users(&ctx.db)
+                .await
+                .expect("roles"),
+            BTreeMap::new()
+        );
+        assert_eq!(
+            user_permissions::Model::count_live_users(&ctx.db)
+                .await
+                .expect("grants"),
+            BTreeMap::new()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_stored_value_the_code_does_not_know_is_an_error_that_names_it() {
     // Only a change made outside the migrations can store one: this test's
     // own database gets a fifth role and loses the permission CHECK.
@@ -193,6 +266,24 @@ async fn a_stored_value_the_code_does_not_know_is_an_error_that_names_it() {
             assert!(matches!(error, ModelError::Any(_)), "{error:?}");
             assert_eq!(error.to_string(), expected.to_string());
         }
+        // The counts of the roles and permissions lists refuse them too.
+        for (error, expected) in [
+            (
+                user_roles::Model::count_live_users(db)
+                    .await
+                    .expect_err("refused"),
+                StoredGrantError::UnknownRoleId(5),
+            ),
+            (
+                user_permissions::Model::count_live_users(db)
+                    .await
+                    .expect_err("refused"),
+                StoredGrantError::UnknownPermission("edit newsletter".to_owned()),
+            ),
+        ] {
+            assert!(matches!(error, ModelError::Any(_)), "{error:?}");
+            assert_eq!(error.to_string(), expected.to_string());
+        }
     })
     .await;
 }
@@ -203,8 +294,17 @@ async fn a_database_failure_is_a_database_error() {
         let user = account(&ctx.db, "kieses@example.test").await;
         // `with_app` closes the pool again afterwards, which is a no-op.
         ctx.db.close_by_ref().await.expect("close the pool");
-        let error = user.grants(&ctx.db).await.expect_err("no database");
-        assert!(matches!(error, ModelError::DbErr(_)), "{error:?}");
+        for error in [
+            user.grants(&ctx.db).await.expect_err("no database"),
+            user_roles::Model::count_live_users(&ctx.db)
+                .await
+                .expect_err("no database"),
+            user_permissions::Model::count_live_users(&ctx.db)
+                .await
+                .expect_err("no database"),
+        ] {
+            assert!(matches!(error, ModelError::DbErr(_)), "{error:?}");
+        }
     })
     .await;
 }

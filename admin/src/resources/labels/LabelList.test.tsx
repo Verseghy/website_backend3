@@ -12,10 +12,17 @@
  * looks up must exist: the test setup fails a test on a missing one.
  */
 import { QueryClient } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
@@ -159,6 +166,26 @@ function mountAdmin(entry: string, me: MeResponse = ME) {
   return { api, router, queryClient }
 }
 
+/**
+ * Moves the fake clock on until `text` is shown, and fails the test if that
+ * takes more than 20 steps of a tenth of a second. It counts steps, so a busy
+ * machine only makes it slower; `findByText` gives up after five real seconds
+ * (src/test/setup.ts), which a busy machine has exceeded here. React renders
+ * at the end of each `act`, so an answer that goes through several renders
+ * takes several steps.
+ *
+ * @param text - the whole text of the element; `vi.useFakeTimers()` must have
+ *   been called before the admin was mounted.
+ */
+async function stepUntilShown(text: string) {
+  let steps = 0
+  while (screen.queryByText(text) === null && steps < 20) {
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    steps += 1
+  }
+  expect(screen.getByText(text)).toBeInTheDocument()
+}
+
 /** The default first request: page 1 of 25, by name, A to Zs. */
 const FIRST_PAGE = "page=1&perPage=25&sort=name&order=ASC"
 
@@ -167,6 +194,11 @@ beforeEach(() => {
   // (localStorageStore), which every test of this file shares: a sort that
   // one test chose would otherwise open the next one's list.
   localStorage.clear()
+})
+
+afterEach(() => {
+  // For the test that takes the timers over, also when it fails.
+  vi.useRealTimers()
 })
 
 describe("the „Címkék” list", () => {
@@ -301,8 +333,11 @@ describe("the „Címkék” list", () => {
   it("says in Hungarian why the server refused a search term", async () => {
     // ra-core also logs a refused list request to the console.
     const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    // The test moves the clock itself, so no wait in it depends on how fast
+    // the machine renders.
+    vi.useFakeTimers()
     const { api } = mountAdmin("/admin/labels")
-    await screen.findByText("Próbacímke 01")
+    await stepUntilShown("Próbacímke 01")
     api.fetch.mockImplementation(async () =>
       json(422, {
         error: "search.term_too_long",
@@ -311,15 +346,13 @@ describe("the „Címkék” list", () => {
         params: {},
       })
     )
-    await userEvent.click(
-      screen.getByRole("textbox", { name: hu.ra.action.search })
+    // `fireEvent`, because user-event waits for a timer between its steps.
+    fireEvent.change(
+      screen.getByRole("textbox", { name: hu.ra.action.search }),
+      { target: { value: "x".repeat(201) } }
     )
-    await userEvent.paste("x".repeat(201))
-    expect(
-      await screen.findByText(
-        "A keresett kifejezés legfeljebb 200 karakter lehet."
-      )
-    ).toBeInTheDocument()
+    // ra-core sends the term half a second after the last change.
+    await stepUntilShown("A keresett kifejezés legfeljebb 200 karakter lehet.")
     expect(logged.mock.calls.map(([error]) => String(error))).toEqual([
       "HttpError: errors.search.term_too_long",
     ])

@@ -151,6 +151,18 @@ impl Permission {
         }
     }
 
+    /// The roles whose row of [`ROLE_PERMISSIONS`] grants this permission, in
+    /// id order: the „Jogosultságok” list shows them (parity RBAC-04).
+    ///
+    /// Never empty, because `admin` grants every permission (ADR 0007 §2).
+    #[must_use]
+    pub fn granting_roles(self) -> Vec<Role> {
+        Role::ALL
+            .into_iter()
+            .filter(|role| role.permissions().contains(&self))
+            .collect()
+    }
+
     /// The permission whose identifier is exactly `name`, or `None`.
     ///
     /// - `name`: a stored or submitted permission identifier.
@@ -698,9 +710,24 @@ pub struct ResourceAccess {
 ///   form's label picker (ADR 0007 §4), which is no screen of the resource,
 ///   so `edit posts` alone is not offered them, as the maintainer answered
 ///   (research: DECISIONS R35 (D153); [`ActionRule`] says why).
-///   `create` and `edit`, the label writes, ask for `edit labels` as their
-///   routes do. The trash and the history add their actions with their
-///   routes.
+///   `create` and `edit`, the label writes, and `delete` and `restore`, the
+///   way into the trash and back, ask for `edit labels` as their routes do;
+///   `purge`, the permanent delete, asks for the `admin` role (ADR 0007 §2).
+///   The history adds its action with its route.
+/// - `roles` and `permissions`: `list` only, for `edit users`. Both lists are
+///   read-only, because roles and permissions are defined in this module
+///   (ADR 0007 §3), and neither has a record page.
+/// - `authors`: `list` and `show`, for `edit authors`. Their routes also let
+///   in `edit posts` for the post form's author picker, which is no screen,
+///   as for the labels (D153). The writes, the trash and the history add
+///   their actions with their routes.
+/// - `users`: `list` and `show`, for `edit users`. The editor, the
+///   deactivation and the trash add their actions with their routes.
+/// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
+///   `list` browses the folders and `create` makes one. Uploads, renames and
+///   the trash add their actions with their routes.
+/// - `posts`: `list` and `show`, for `edit posts`. The writes, publishing,
+///   the trash and the history add their actions with their routes.
 ///
 /// The tests of this module hold every row to the shape of ADR 0007 §4:
 /// unique resource names, each
@@ -715,27 +742,104 @@ pub struct ResourceAccess {
 /// only an action that a row offers, and a row may offer an action only to
 /// accounts that every route serving it lets in, so the sidebar never
 /// shows an entry that answers `403`.
-pub const RESOURCE_ACCESS: &[ResourceAccess] = &[ResourceAccess {
-    resource: "labels",
-    rules: &[
-        ActionRule::new(
+pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
+    ResourceAccess {
+        resource: "labels",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+        ],
+    },
+    ResourceAccess {
+        resource: "roles",
+        rules: &[ActionRule::new(
             AccessAction::List,
-            &[Requirement::Permission(Permission::EditLabels)],
-        ),
-        ActionRule::new(
-            AccessAction::Show,
-            &[Requirement::Permission(Permission::EditLabels)],
-        ),
-        ActionRule::new(
-            AccessAction::Create,
-            &[Requirement::Permission(Permission::EditLabels)],
-        ),
-        ActionRule::new(
-            AccessAction::Edit,
-            &[Requirement::Permission(Permission::EditLabels)],
-        ),
-    ],
-}];
+            &[Requirement::Permission(Permission::EditUsers)],
+        )],
+    },
+    ResourceAccess {
+        resource: "permissions",
+        rules: &[ActionRule::new(
+            AccessAction::List,
+            &[Requirement::Permission(Permission::EditUsers)],
+        )],
+    },
+    ResourceAccess {
+        resource: "authors",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "users",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "media",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::ManageMedia)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::ManageMedia)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "posts",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+        ],
+    },
+];
 
 /// An account's access map: for each resource, the actions the account may
 /// take, in [`AccessAction`] order (ADR 0007 §7).
@@ -924,6 +1028,19 @@ mod tests {
     }
 
     #[test]
+    fn the_granting_roles_are_the_ticked_columns_of_the_role_matrix() {
+        for (permission, granted) in MATRIX {
+            let expected: Vec<Role> = Role::ALL
+                .into_iter()
+                .zip(granted)
+                .filter_map(|(role, granted)| granted.then_some(role))
+                .collect();
+            assert_eq!(permission.granting_roles(), expected, "{permission}");
+            assert!(expected.contains(&Role::Admin), "{permission}");
+        }
+    }
+
+    #[test]
     fn the_mapping_lists_each_role_once_in_order_without_repeats() {
         assert_eq!(ROLE_PERMISSIONS.map(|(role, _)| role), Role::ALL);
         for (index, role) in Role::ALL.into_iter().enumerate() {
@@ -1108,8 +1225,10 @@ mod tests {
     }
 
     #[test]
-    fn the_labels_row_offers_the_screens_and_the_writes_to_edit_labels_only() {
-        // ADR 0007 §4: `edit labels` lists, shows, creates and edits labels.
+    fn the_labels_row_offers_purge_to_the_admin_role_and_the_rest_to_edit_labels_only() {
+        // ADR 0007 §4: `edit labels` lists, shows, creates, edits, deletes
+        // and restores labels; only the admin role deletes one for good, so
+        // no set of grants does.
         // `edit posts` reads them for the post form's picker, which is no
         // screen, so the access map offers it none of the labels' actions
         // (the read routes still let it in, the write routes do not).
@@ -1119,16 +1238,18 @@ mod tests {
                 .map(|actions| actions.iter().map(|action| action.name()).collect())
                 .unwrap_or_default()
         };
-        for role in [Role::Writer, Role::Supervisor, Role::Admin] {
-            assert_eq!(
-                labels(&account(&[role], &[])),
-                ["list", "show", "create", "edit"],
-                "{role}"
-            );
+        let editor = ["list", "show", "create", "edit", "delete", "restore"];
+        for grants in [
+            account(&[Role::Writer], &[]),
+            account(&[Role::Supervisor], &[]),
+            account(&[], &[Permission::EditLabels]),
+            account(&[], &Permission::ALL),
+        ] {
+            assert_eq!(labels(&grants), editor, "{grants:?}");
         }
         assert_eq!(
-            labels(&account(&[], &[Permission::EditLabels])),
-            ["list", "show", "create", "edit"]
+            labels(&account(&[Role::Admin], &[])),
+            [&editor[..], &["purge"]].concat()
         );
         for grants in [
             account(&[], &[Permission::EditPosts]),
@@ -1136,6 +1257,84 @@ mod tests {
             AccountGrants::default(),
         ] {
             assert!(labels(&grants).is_empty(), "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_posts_row_offers_the_screens_to_edit_posts_only() {
+        // ADR 0007 §4: `publish posts` alone opens no post screen.
+        for (grants, expected) in [
+            (account(&[Role::Writer], &[]), true),
+            (account(&[Role::Admin], &[]), true),
+            (account(&[], &[Permission::EditPosts]), true),
+            (
+                account(&[], &[Permission::PublishPosts, Permission::EditAuthors]),
+                false,
+            ),
+            (account(&[Role::Secretary], &[]), false),
+            (AccountGrants::default(), false),
+        ] {
+            assert_eq!(
+                access_map(RESOURCE_ACCESS, &grants).get("posts"),
+                expected
+                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
+                    .as_ref(),
+                "{grants:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_authors_row_offers_the_screens_to_edit_authors_only() {
+        // ADR 0007 §4; `edit posts` reads authors only through the post
+        // form's picker, which is no screen (D153).
+        for (grants, expected) in [
+            (account(&[Role::Writer], &[]), true),
+            (account(&[Role::Supervisor], &[]), true),
+            (account(&[Role::Admin], &[]), true),
+            (account(&[], &[Permission::EditAuthors]), true),
+            (
+                account(&[], &[Permission::EditPosts, Permission::EditLabels]),
+                false,
+            ),
+            (account(&[Role::Secretary], &[]), false),
+            (AccountGrants::default(), false),
+        ] {
+            assert_eq!(
+                access_map(RESOURCE_ACCESS, &grants).get("authors"),
+                expected
+                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
+                    .as_ref(),
+                "{grants:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_roles_and_permissions_lists_are_offered_to_edit_users_only() {
+        // ADR 0007 §4: both lists ask for `edit users`, and neither has a
+        // write, not even for the admin role.
+        let everything_else: Vec<Permission> = Permission::ALL
+            .into_iter()
+            .filter(|permission| *permission != Permission::EditUsers)
+            .collect();
+        for (grants, expected) in [
+            (account(&[Role::Admin], &[]), true),
+            (account(&[], &[Permission::EditUsers]), true),
+            (account(&[], &everything_else), false),
+            (account(&[Role::Supervisor, Role::Secretary], &[]), false),
+            (AccountGrants::default(), false),
+        ] {
+            let map = access_map(RESOURCE_ACCESS, &grants);
+            for resource in ["roles", "permissions"] {
+                assert_eq!(
+                    map.get(resource),
+                    expected
+                        .then(|| BTreeSet::from([AccessAction::List]))
+                        .as_ref(),
+                    "{resource}: {grants:?}"
+                );
+            }
         }
     }
 

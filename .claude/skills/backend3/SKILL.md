@@ -1,11 +1,11 @@
 ---
 name: backend3
-description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering, searching), or an admin create or update (the write contract: request DTOs, field errors, conflicts). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
+description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering, searching), an admin create or update (the write contract: request DTOs, field errors, conflicts), or an entity's trash (delete, restore and permanent delete, the purge). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
 ---
 
 # backend3 recipes
 
-These recipes are backend3's way of doing its twelve repeated tasks. They sit on
+These recipes are backend3's way of doing its thirteen repeated tasks. They sit on
 top of the vendored Loco skill (`.claude/skills/loco/`, which says how Loco
 works) and under the project rules in `CLAUDE.md` (which win where the two
 disagree). The ADRs in `docs/design/adr/` are the source of truth: each step
@@ -171,7 +171,8 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    (`media_rules::stored_value`, data-migration.md §6), never `stored.path`,
    the path below the root: the public URL is
    `{public_base_url}/{disk}/{stored value}` (public-api.md §2.3), and the
-   admin's is `/storage/` followed by `stored.path` (ADR 0015 §3). The
+   admin's is `/storage/` followed by `stored.path` (ADR 0015 §3), which
+   `storage_rules::entity_image_url` builds from the column's value. The
    slice that adds the column joins the file-owner registry with one line,
    `FileOwner { entity: "<table>", column: "<column>", folder: <the
    EntityImageFolder> }` in `FILE_OWNERS` (`src/domain/owned_files.rs`):
@@ -262,7 +263,8 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     models (`AGENTS.md`, "The seed account"), which refuses every environment
     but development, test and e2e; the values the E2E suite expects are
     mirrored in a file of `admin/e2e/` that `tests/seed/mod.rs` holds to the
-    seed's constants (`seed-account.ts`, `seed-labels.ts`), and a
+    seed's constants (`seed-account.ts`, `seed-labels.ts`, `seed-authors.ts`,
+    `seed-posts.ts`), and a
     test that writes such rows must leave the seeded ones as the other
     tests, which run in parallel, expect them. Tests that a generator writes use
     `boot_test` and `serial_test`, which backend3 does not depend on: rewrite
@@ -328,7 +330,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    revision and the `create`, `update` or `revert` entry (recipe 8) that
    names it, with the changed field names of an update computed against the
    latest revision; set the entry's `label` for a content record only.
-   Delete and restore write only the activity entry. An update or restore
+   Delete, restore and purge are the shared ones of `models::trash` (recipe
+   13); delete and restore write only the activity entry. An update or restore
    sets `updated_at` (and delete `deleted_at`) to
    `Expr::current_timestamp()`, never to an app-clock instant (recipe 7
    step 6). A relation change (labels on a post)
@@ -358,7 +361,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
 5. **Dependencies**: refuse a delete while live rows depend on the target, and
    a restore while a row it depends on is trashed or a live row holds its
    unique value (409). The refusal names the blocking rows in a Hungarian
-   message through an `ErrorCode` (ADR 0011 section 3, ADR 0021 section 4).
+   message through an `ErrorCode` (ADR 0011 section 3, ADR 0021 section 4);
+   recipe 13 steps 2 and 3 show both.
 6. **Revision snapshot**: a plain struct in the entity's domain module that
    implements `domain::revision::RevisionSnapshot`: `ENTITY_TYPE` is the
    table name, `FIELDS` the explicit allow-list of the editable fields plus
@@ -372,7 +376,9 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    a gap in the registry. The importer's `import` revisions use the same
    type, so it exists before the entity's importer step.
 7. **Permanent delete** (`admin` role only) follows the entity's row of the
-   ADR 0011 section 6 table, in a transaction that called
+   ADR 0011 section 6 table. `models::trash::purge` (recipe 13) does it in
+   this order for an entity that is purged; an anonymisation writes its own.
+   It runs in a transaction that called
    `activity_log::with_permanent_delete_flag` first: the `revisions`
    trigger lets a `DELETE` of the record's revisions through only then.
    Write the record first (the purge deletes the row on the condition that
@@ -401,7 +407,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    never fails; `AfterCommit::NotEnqueued` means the files stay as harmless
    orphans, which the log names.
 8. **Admin API and UI**: the restore, purge and revisions routes of ADR 0011
-   section 8 behind the resource's permission (ADR 0007 section 4), the
+   section 8 (recipe 13 for the first two, with the delete) behind the
+   resource's permission (ADR 0007 section 4), the
    trash filter on the list, and the „Előzmények” panel on the edit page.
 9. **Tests**: in the entity's model tests, implement
    `tests/support::safety_net::SafetyNetEntity` for the entity's own create
@@ -411,8 +418,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    both, and that a refused activity entry rolls the save back
    (`tests/models/safety_net.rs` proves it on the test-only `probe_notes`
    entity of `tests/support/probe_notes.rs`, which is also a complete
-   example). Add model tests for delete, restore, each refusal and the
-   entries they write, and a request test that every public read path
+   example). For delete, restore and purge, run the trash helper and test
+   each refusal (recipe 13 step 5). Add a request test that every public read path
    ignores trashed rows, through the soft-deleted twins of the public
    fixtures (recipe 3 step 6).
 
@@ -560,9 +567,10 @@ is its specification; each slice adds the step for its own tables.
    adds it there, to `Section::fields` and to the schema table of section
    8.2 (`tests/image_data/` compares the two), with a test of every new
    message. Each defect of the table is a `DefectRule`
-   (`src/domain/import_mysql/defects.rs`, ADR 0017 §3, ADR 0047): `detect`
-   finds every instance in the source rows on every run, never from the
-   file, each with its row ids, its public paths (`/posts/<id>`,
+   (`src/domain/import_mysql/defects.rs`, ADR 0017 §3, ADR 0047; D8's
+   `DuplicateNames` in `src/domain/import_mysql/labels.rs` is the model):
+   `detect` finds every instance in the source rows on every run, never from
+   the file, each with its row ids, its public paths (`/posts/<id>`,
    `/information/<slug>`) and the defect's proposed default of section 8.1
    where the rule can compute one; `found` reads the precondition of an
    entry whose row the rule no longer finds (for D3 it decides whether the
@@ -655,10 +663,11 @@ is its specification; each slice adds the step for its own tables.
    accounted for: `add` (the active model with every column set, `None`
    included, and the entity's revision snapshot, recipe 2 step 6), `refuse`
    (a field rule of `src/domain/` that the import keeps, or a NULL for a
-   `NOT NULL` target column, `TargetRule::not_null`) or `drop_row` (a
-   resolution drops it). A save-time rule that section 4.3 exempts is a
-   variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and each
-   row it applies to goes into `exempted`; the ids that each resolution
+   `NOT NULL` target column, `TargetRule::not_null`), `drop_row` (a
+   resolution drops it) or `merge_row` (a resolution merges it into another
+   row, which the report names). A save-time rule that section 4.3 exempts
+   is a variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and
+   each row it applies to goes into `exempted`; the ids that each resolution
    changed go into `resolved`. `TableWriter::write` does the rest, so no
    step repeats it: the bulk inserts without save hooks, the `import`
    revisions, the one `import` activity entry with the resolution file's
@@ -1319,7 +1328,7 @@ outside the table; its documentation lists what a text check cannot see.
 
 ## 11. Add an admin list endpoint and its screen (the list contract)
 
-Every admin resource is listed through one contract, which the labels
+Every stored admin resource is listed through one contract, which the labels
 settled first (parity SHR-02 to SHR-04; ADR 0005, ADR 0020 §3, §4):
 ra-core's list screens, its pickers and its `getMany` all call
 `GET /api/admin/<resource>` with the same query parameters and get the same
@@ -1331,12 +1340,17 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    one `SortKey` per field a column header may sort, named as the DTO
    serialises the field (ra-core sorts on record fields), with
    `SortKey::text` for a text column (sorted `COLLATE hu_icu`, ADR 0020 §4)
-   and `SortKey::plain` for an id, a number or an instant. It must have a key
+   and `SortKey::plain` for an id, a number or an instant.
+   `SortKey::null_smallest` is for a date or an instant that some rows lack
+   (an account's last sign-in, the date of a draft post): NULL sorts before
+   every value, not after it as in PostgreSQL's own order, so that „latest
+   first” does not open on those rows. It must have a key
    on `id`, which ra-core sorts on when a screen sets none. Give the
    resource's default order (`default_sort`, `default_direction`), and its
    `filters`: `FilterKey::ids("id", "id")` for ra-core's `getMany`, another
    id list on a foreign key, such as `author_id`, for a `getManyReference`,
-   and `FilterKey::search(&[...])`, the search box (SHR-04), over the text
+   `FilterKey::flag` for a boolean column (the posts' `published`), and
+   `FilterKey::search(&[...])`, the search box (SHR-04), over the text
    columns that backend1's search box covered, which ADR 0020 §3 and the
    resource's parity row give (the labels: `name`). Never name a column that
    is not text, such as an id or a date: every search would be a `500`. A
@@ -1368,9 +1382,15 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    the case and accents, with `%`, `_` and `\` as plain characters. That
    predicate is `models::search`, the only place that writes it: never a
    `LIKE`, an `ILIKE` or a sea-orm `contains` of a resource's own. A spec's
-   columns are the entity's own, so a search over a joined table (the
-   posts' author name) extends `models::list_page::filter` in the slice that
-   needs it. Another kind of filter (the trash filter of ADR 0011 §8) is a
+   column is the entity's own, or a joined table's as `<table>.<column>`
+   (the posts' `authors.name`), whose to-one join the model's select makes.
+   The other kinds, each given once (`domain::users::LIST` has them all but
+   `FilterKey::flag`): `FilterKey::role` and `FilterKey::extra_permission`,
+   the rows whose column is the id of an account that holds a role or an
+   extra grant; `FilterKey::is_null`, which takes only `true`;
+   `FilterKey::before_day`, an instant before a day's start in Budapest; and
+   `FilterKey::flag`, a boolean column, which takes `true` or `false`.
+   Another kind of filter (the trash filter of ADR 0011 §8) is a
    `FilterKind` variant with its checks and tests there, a `FilterValue`
    variant, and its SQL in `models::list_page::filter`.
 3. **The model** (`src/models/<resource>.rs`): `Model::find_live()`, the
@@ -1378,7 +1398,9 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    which hands it to `models::list_page::fetch`: that applies the filters,
    the order and the window, and reads the page and the total in one
    read-only `REPEATABLE READ` snapshot, so it takes the pool, not a
-   transaction. `find_live_by_id` reads the record. The spec's columns are
+   transaction. A list that joins, or leaves out a long column, gives
+   `models::list_page::fetch_rows` a select of its row type's columns
+   (`PostRow`). `find_live_by_id` reads the record. The spec's columns are
    resolved by name on the entity; a name it lacks is a `500`, which the
    model tests catch. A type-ahead with an endpoint of its own reads its rows
    with `models::search::type_ahead`, which returns at most 20 (ADR 0020
@@ -1393,7 +1415,11 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `Result<Path<String>, PathRejection>` and reads the id with
    `domain::v1_params::id` (digits, 1 to 2^53 − 1): an id that cannot name a
    row, a missing row and a trashed row all answer `404 not_found`, never
-   axum's plain-text `400`.
+   axum's plain-text `400`. The accounts are the one exception: a trashed
+   account still shows its name, marked (ADR 0006 §7), so
+   `GET /api/admin/users/{id}` also answers an account in the trash, with its
+   `deleted_at` (`users::Model::find_not_anonymised_by_id`), and only an
+   anonymised one is a `404`. The list leaves out both.
 5. **The routes** (recipe 10): both with the resource's read requirement
    (`AnyPermission` when ADR 0007 §4 adds a picker), marked
    `.serving("<resource>", &[AccessAction::List])` and
@@ -1406,7 +1432,8 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    list the account may not see is never `[]`), the picker's permission,
    paging, header sorts, the `id` filter, a search on each searched column,
    each `422` with its `field`, the record's `404`s, and that trashed rows
-   never show (`tests/requests/admin_labels.rs`). `tests/models/search.rs`
+   never show, but for an account's record, step 4
+   (`tests/requests/admin_labels.rs`). `tests/models/search.rs`
    covers the match itself (accents, wildcards, the cap) for every resource.
    A resource whose default order is by a name or title also runs ADR 0020's
    ten-word order test.
@@ -1435,9 +1462,16 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `DataTable.Col` per field with its `resources.<name>.fields.<field>`
    label in `hu.ts`. A list's search box is the kit's `SearchInput` in the
    list's `filters`, with `SEARCH_PARAM` of `list-contract.ts` as its
-   `source` and `alwaysOn` (`LABEL_LIST_FILTERS`). Until the resource
-   has a show or edit page and a bulk action, the table takes
-   `rowClick={false}` and `bulkActionButtons={false}`. Register it with
+   `source` and `alwaysOn` (`LABEL_LIST_FILTERS`). The other filters follow
+   it without `alwaysOn`, so the filter button adds them
+   (`USER_LIST_FILTERS`): the kit's `SelectInput` for a choice, backend3's
+   `resources/DateInput.tsx` with its `filter` prop for a day, and for an
+   `is_null` filter a badge with `defaultValue`, never a switch, whose "off"
+   the server refuses. A filter of one click may stay in view beside the
+   search box instead, as a button that is `alwaysOn` and says whether it is
+   pressed (the posts' „Piszkozat”, `DraftFilter`).
+   Until the resource has a show or edit page and a bulk action, the table
+   takes `rowClick={false}` and `bulkActionButtons={false}`. Register it with
    `<Resource>` in `src/App.tsx` (`LabelList` is the first), with its
    `resources.<name>.name` (`"<one> |||| <other>"`) in `hu.ts`, which
    `resources/resource-coverage.test.tsx` checks for every `<Resource>`
@@ -1448,6 +1482,27 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    Hungarian alphabet against the server (`e2e/labels.spec.ts`); the rows
    it lists come from the seed (`SEED_LABELS` in `src/domain/seed.rs`,
    mirrored in `admin/e2e/seed-labels.ts`, which `tests/seed/mod.rs` checks).
+
+**Fixed lists.** A list whose few rows the code defines, so far the roles and
+the permissions (`src/controllers/admin/authz.rs`, parity RBAC-03, RBAC-04),
+does not follow the contract: it has no table to sort or filter. Its handler
+answers the whole list in the code's order with `ListResponse::whole`, after
+`list_query::refuse_parameters`, which answers any query parameter with
+`422 unknown_filter`. It has no spec, no `LIST_SPECS` entry and no record
+route, and its access row offers `list` only. In the admin its handler is
+`createFixedListHandlers`, and its screen a `ResourceList` with
+`pagination={false}` and `disableSort` on every column
+(`resources/roles/RoleList.tsx`).
+
+The media library (`src/controllers/admin/media_library.rs`) is answered whole
+too, one folder at a time: its one parameter, `path`, is read with
+`list_query::only_parameter`, and its data-provider handler sorts the rows
+(`resources/media/media-handlers.ts`).
+
+**Links to the public website.** An absolute link that an editor copies or
+sends is built by a function of `src/domain/public_urls.rs` on
+`settings.public_site_url`, never on `media.public_base_url` (the public API's
+media URLs) and never in the admin.
 
 ---
 
@@ -1576,3 +1631,79 @@ updates, and both answer the saved record as the record route sends it.
    update's `404`s; and that every refusal writes nothing. The end-to-end
    NULL of an empty optional text is pinned by the first resource that has
    one (the authors' description).
+
+---
+
+## 13. Add an entity's trash (the trash convention)
+
+Every entity with a trash is deleted, restored and purged the same way, which
+the labels settled first (parity NEW-05, SHR-12; ADR 0007 §4, ADR 0011 §2 to
+§6): `DELETE /api/admin/<resource>/{id}` moves a live record to the trash,
+`POST .../{id}/restore` brings it back, and `POST .../{id}/purge`, „Végleges
+törlés”, deletes a trashed record for good. The ADR 0011 §6 table says what
+each entity's purge removes besides the row and its revisions: a post's, for
+example, its `post_labels` rows and then its owned files. Only accounts are
+anonymised instead of purged.
+
+1. **Join the convention**: `impl Trashable for Entity` in
+   `src/models/<name>.rs`, with the entity's revision snapshot type (recipe 2
+   step 6) and `entry_label`, the label of its entries: a content record's
+   title or name, `None` for people (ADR 0011 §5).
+2. **The model methods** on `impl ActiveModel`: `move_to_trash`, `restore`
+   and `purge`, each `(self, txn, actor, request_id)`, reading only the
+   record's `id` and calling the function of the same name in
+   `models::trash`. That function changes the row in one statement, on the
+   condition that it is live (delete) or in the trash (restore, purge), and a
+   row that does not match is `ModelError::EntityNotFound`; then it writes
+   the one activity entry. Delete sets `deleted_at` and `deleted_by` and
+   leaves `updated_*` alone; restore clears them and sets `updated_at` and
+   `updated_by`; neither writes a revision. Every instant is
+   `Expr::current_timestamp()` (recipe 7 step 6). The entity's method adds
+   only its own rules, in the same transaction: `restore` maps the refusal
+   of a live-row unique index with `models::unique_index::conflict_or_error`
+   (recipe 12 step 3); a delete refused while live rows depend on the record
+   and a restore refused while a row it depends on is in the trash lock
+   those rows first. Add `find_trashed_by_id` beside `find_live_by_id`.
+   `purge` sets the permanent-delete flag, so its transaction is the
+   outermost one, never a savepoint. An entity with files collects them
+   before the purge and ends with `commit_then_enqueue` instead of
+   `commit` (recipe 2 step 7).
+3. **The handlers** read no body: the id as in recipe 12 step 4, one
+   transaction, `find_live_by_id(&txn, id)` for the delete or
+   `find_trashed_by_id(&txn, id)` for the other two, then the step. Delete
+   and restore answer `200` with the record's DTO, and purge `204 No
+   Content`. A missing record, and one in the other state, is `404
+   not_found`. A restore whose unique value a live row has taken is a `409`
+   with a code of its own, `<resource>.restore_<value>_taken`, whose
+   `params` name the live row (`dtos::admin::labels::restore_name_taken_envelope`)
+   and whose `field` is `null`: the create's `409` asks for another value at
+   a field, and a restore has no field. The index's refusal aborts the
+   transaction, so roll it back first and look the live row up on the pool.
+4. **The routes** (recipe 10): delete and restore with the resource's write
+   permission, purge with `Requirement::AdminRole`, marked
+   `.serving("<resource>", &[AccessAction::Delete])`, `Restore` and `Purge`.
+   Add the three rules to the resource's access row, update the `access` of
+   its cases in `tests/fixtures/authz_cases.json`, and add a case that
+   allows and one that refuses each action, with every permission but no
+   `admin` role refused the purge. Every new `ErrorCode` gets its Hungarian
+   message (recipe 12 step 6).
+5. **Tests**: implement `TrashEntity` and `PurgeEntity` of
+   `tests/support/trash.rs` beside the entity's `SafetyNetEntity`,
+   addressing the record by its id alone, and call `assert_trash` for a user
+   and for the system
+   (`tests/models/labels_trash.rs`). It checks the columns each step changes
+   and no other, the one entry, that delete and restore write no revision,
+   the revisions gone after the purge, each step in the wrong state, and the
+   rollback when the entry is refused; `tests/models/trash.rs` proves it on
+   `probe_notes`. Add the entity's own refusals, and a restore that meets
+   the value in an uncommitted row. In the request tests
+   (`tests/requests/admin_labels_trash.rs`) call `assert_trash_routes`,
+   which checks who may call the three routes, their `404`s and answers, the
+   list and the record route without the trashed record, and the entries'
+   request id; then test each `409` and that it writes nothing. Users, who
+   have no purge, implement only `TrashEntity` and call
+   `assert_delete_and_restore` and `assert_delete_and_restore_routes`, the
+   first part of each helper. The latter takes the status that the record
+   route answers for a trashed record: `200` for the users, whose record
+   route still answers a trashed account (recipe 11 step 4), and `404` for
+   every other resource, which `assert_trash_routes` passes itself.

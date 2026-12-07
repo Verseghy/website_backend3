@@ -42,9 +42,8 @@
 //!    and trash directories hold partial and deleted files, so neither may
 //!    lie inside the served tree, nor the tree inside them.
 //!
-//! The human file names of the media library (`uploads/`, NFC, ` (1)` on a
-//! conflict) are not entity image names; their rules come with the media
-//! library.
+//! The human names of the media library (`uploads/`, NFC) are not entity
+//! image names; their rules are in `super::media_paths`.
 
 use std::path::{Component, Path};
 

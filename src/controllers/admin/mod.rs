@@ -52,12 +52,17 @@ use crate::{
 };
 
 pub mod auth;
+pub mod authors;
+pub mod authz;
 pub mod client_context;
 pub mod labels;
 pub mod media;
+pub mod media_library;
 pub mod origin;
+pub mod posts;
 pub mod routes;
 pub mod session;
+pub mod users;
 
 /// The largest JSON request body an admin endpoint reads: 4 MiB (4,194,304
 /// bytes), the per-route limit of ADR 0023 §5. The largest stored body is

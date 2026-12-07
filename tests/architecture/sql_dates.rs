@@ -706,7 +706,7 @@ fn file_report(relative: &Path, source: &str) -> Vec<String> {
 }
 
 /// Every Rust and SQL file below `dir`, skipping build output.
-fn source_files(dir: &Path, files: &mut Vec<PathBuf>) {
+pub(super) fn source_files(dir: &Path, files: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display())) {
         let path = entry.expect("directory entry").path();
         if path.is_dir() {

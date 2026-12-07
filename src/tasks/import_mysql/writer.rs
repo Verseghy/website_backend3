@@ -28,7 +28,10 @@
 //! The decisions and messages are pure (`domain::import_mysql::tables`). The
 //! raw SQL is here because it serves only the import (ADR 0008 rule 5).
 
-use std::{collections::BTreeSet, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
 use chrono::{DateTime, Utc};
 use loco_rs::{Error, Result};
@@ -79,9 +82,9 @@ pub struct EntityRow<A, S> {
 /// legacy table.
 ///
 /// Every legacy row is added ([`Self::add`]), refused ([`Self::refuse`]) or
-/// dropped by a resolution ([`Self::drop_row`]). The writer's checks compare
-/// the target with all of them, so a row that a step counted but did not
-/// write fails V1 and V2.
+/// dropped by a resolution ([`Self::drop_row`], [`Self::merge_row`]). The
+/// writer's checks compare the target with all of them, so a row that a step
+/// counted but did not write fails V1 and V2.
 #[derive(Debug, Clone)]
 pub struct EntityTable<A, S> {
     source: SourceTable,
@@ -89,6 +92,7 @@ pub struct EntityTable<A, S> {
     rows: Vec<EntityRow<A, S>>,
     refused: Vec<(NonZeroU32, TargetRule)>,
     dropped: BTreeSet<i64>,
+    merged: BTreeMap<i64, i64>,
     /// The added rows that are exempted from a save-time rule
     /// (data-migration.md §4.3). The report lists those that are written.
     pub exempted: Vec<ExemptedRow>,
@@ -109,6 +113,7 @@ impl<A, S> EntityTable<A, S> {
             rows: Vec::new(),
             refused: Vec::new(),
             dropped: BTreeSet::new(),
+            merged: BTreeMap::new(),
             exempted: Vec::new(),
             resolved: ResolvedIds::new(),
         }
@@ -140,6 +145,17 @@ impl<A, S> EntityTable<A, S> {
     pub fn drop_row(&mut self, id: NonZeroU32) {
         self.source_ids.insert(id.get().into());
         self.dropped.insert(id.get().into());
+    }
+
+    /// Records that a resolution merges a legacy row into another row of the
+    /// table (D8): it is dropped ([`Self::drop_row`]), and the report names
+    /// the row that is kept instead.
+    ///
+    /// - `id`: the legacy row.
+    /// - `into`: the id of the kept row, which the step hands over itself.
+    pub fn merge_row(&mut self, id: NonZeroU32, into: i64) {
+        self.drop_row(id);
+        self.merged.insert(id.get().into(), into);
     }
 }
 
@@ -204,11 +220,13 @@ impl TableWriter<'_> {
             rows,
             refused,
             dropped,
+            merged,
             mut exempted,
             resolved,
         } = table;
         let target = S::ENTITY_TYPE;
         report.dropped.clone_from(&dropped);
+        report.merged = merged;
         let mut left_out = BTreeSet::new();
         for (id, rule) in refused {
             let id = id.get().into();

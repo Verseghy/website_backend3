@@ -571,6 +571,13 @@ fn local_media_settings_point_below_target_and_only_e2e_serves_storage() {
             "{environment}: {base_url}"
         );
         assert!(base_url.ends_with("/storage"), "{environment}: {base_url}");
+        // The public website's address: local too, so a URL copied from a
+        // local media library never points at production (ADR 0015 §5).
+        let site_url = settings.public_site_url.as_str();
+        assert!(
+            site_url.starts_with("http://localhost"),
+            "{environment}: {site_url}"
+        );
         // Only the E2E server serves /storage, with the fallback router
         // (ADR 0015 §4): it stands in for the backend3 host and has no media
         // server (config/e2e.yaml). Development and the tests keep it off,
@@ -613,6 +620,13 @@ fn production_media_settings_are_the_volume_and_its_base_url_has_no_default() {
         ]
     );
     assert!(source.contains("\n    pixel_budget: 50000000\n"));
+    // The public website's address has no default either
+    // (tests/cli/public_site_url.rs).
+    assert!(source.contains(concat!(
+        "\n  public_site_url: ",
+        r#""<%= get_env(name='PUBLIC_SITE_URL') | replace(from='\\', to='\\\\') | replace(from='\"', to='\\\"') %>""#,
+        "\n"
+    )));
 }
 
 /// The lines of `settings.admin_auth` in `source` other than comments, the

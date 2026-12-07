@@ -272,6 +272,27 @@ describe("the lone-URL paste rule (D130, D131, D134, D135)", () => {
     expect(notices).toEqual(["editor.youtube.options_dropped"])
   })
 
+  it("embeds only the video of a Mix link, with the notice (D164)", () => {
+    expect(paste(youtubeFixture("youtube-watch-url-mix"))).toBe(
+      stored("https://www.youtube-nocookie.com/embed/71ya_JC_IbM")
+    )
+    expect(notices).toEqual(["editor.youtube.options_dropped"])
+  })
+
+  it("keeps the link of a whole Mix as text and says why (D164)", () => {
+    const link = "https://www.youtube.com/playlist?list=RD71ya_JC_IbM"
+    expect(paste(link)).toBe(`<p>${link}</p>`)
+    expect(notices).toEqual(["editor.youtube.list_type"])
+  })
+
+  it("loads a stored Mix list back unchanged (D164)", () => {
+    const body = stored(
+      "https://www.youtube-nocookie.com/embed/71ya_JC_IbM?list=RD71ya_JC_IbM"
+    )
+    loadDocument(editor, body)
+    expect(save()).toBe(body)
+  })
+
   it("keeps a link it cannot embed as text and says why", () => {
     expect(paste("https://youtu.be/abc")).toBe("<p>https://youtu.be/abc</p>")
     expect(notices).toEqual(["editor.youtube.video_id"])

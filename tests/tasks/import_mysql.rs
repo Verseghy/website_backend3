@@ -105,7 +105,7 @@ impl Paths {
         self.root.path().join("report")
     }
 
-    fn resolutions(&self) -> PathBuf {
+    pub(crate) fn resolutions(&self) -> PathBuf {
         self.root.path().join("resolutions.toml")
     }
 
@@ -225,8 +225,8 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 summary["tables"],
                 json!([{
                     "table": "labels", "source_table": "posts_labels", "source_rows": 0,
-                    "rows": 0, "dropped": [], "refused": [], "exempted": [], "next_id": 1,
-                    "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
+                    "rows": 0, "dropped": [], "merged": [], "refused": [], "exempted": [],
+                    "next_id": 1, "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
                 }]),
                 "{mode}"
             );
@@ -252,17 +252,17 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 let cell = escape_cell(row.table);
                 assert!(markdown.contains(&cell), "{cell} in {markdown}");
             }
-            // The run reached its end with no detector in this build, so
-            // its Defects part is complete and empty, and so is the sheet.
+            // D8 ran over the empty table, so the Defects part is complete
+            // without a record, and the sheet says that no case was found.
             assert_eq!(
                 summary["defects"],
                 json!({
-                    "complete": true, "checked": [], "uncovered": 0, "refused": 0, "records": [],
+                    "complete": true, "checked": ["D8"], "uncovered": 0, "refused": 0, "records": [],
                 }),
                 "{mode}"
             );
             assert!(
-                markdown.contains("No defect detector ran: this build has none yet."),
+                markdown.contains("\nChecked: D8. Instances: 0 ("),
                 "{markdown}"
             );
             let sheet = fs::read_to_string(paths.report().join("signoff.md")).expect("signoff.md");
@@ -272,7 +272,11 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 "{sheet}"
             );
             assert!(
-                sheet.ends_with(&format!("\n\n{}\n", signoff::NO_DETECTOR)),
+                sheet.ends_with(&format!(
+                    "\n\n{}\n\n## D8: Többször szereplő címkenevek\n\n{}\n",
+                    signoff::COMPLETE,
+                    signoff::NO_INSTANCE
+                )),
                 "{sheet}"
             );
         }

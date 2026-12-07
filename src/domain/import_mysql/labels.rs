@@ -1,5 +1,6 @@
 //! The pure part of the labels step (docs/design/data-migration.md §6.2):
-//! from a row of the legacy `posts_labels` to a row of `labels`.
+//! from a row of the legacy `posts_labels` to a row of `labels`, and D8, the
+//! merge of the labels with equal names (§8.1).
 //!
 //! `id`, `name` and `color` are copied verbatim (§5.3), and the step adds
 //! `snapshot_at` as `created_at` and `updated_at`, because `posts_labels` has
@@ -12,13 +13,37 @@
 //!   (§4.3, §5.3: [`Exemption::LengthLimit`]). The next save in the admin
 //!   asks for a shorter one.
 //!
-//! Two live labels whose names are equal apart from case are the database's
-//! to refuse (`labels_live_lower_name_key`). D8, which merges the legacy
-//! duplicates and also ignores accents, comes with its own rule (§8.1).
+//! **D8.** Labels whose names are equal under the legacy collation become
+//! one label ([`DuplicateNames`]): the one that the group's
+//! `[[label_duplicate]]` entry keeps, by default the one with the most posts
+//! and, on a tie, the lowest id. The kept label is imported like any other,
+//! its name and colour as they are; the others are dropped, and
+//! [`LabelMerges`] says which label the `post_labels` step links their posts
+//! to (§6.3).
+//!
+//! Which names are equal is MySQL's answer, read with the rows
+//! (`super::source_session::label_groups_statement`). `utf8mb4_unicode_ci`
+//! ignores case, accents and trailing spaces and has rules of its own for
+//! many other characters (`ß` equals `ss`, and all characters above U+FFFF,
+//! most emoji among them, equal each other), so a copy of it here could
+//! disagree with the source. The rule therefore sees ids and counts only,
+//! never a name.
+//!
+//! The target's own rule, unique `lower(name)` among the live labels
+//! (`labels_live_lower_name_key`), tells accents apart and so asks for less.
+//! It stays the database's to enforce: a pair of names that only it finds
+//! equal, such as a letter whose case pair is younger than the legacy
+//! collation, is refused there (§4.2).
 
-use std::num::NonZeroU32;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
 use super::{
+    defects::{Decisions, DefectId, DefectRule, Instance, Proposal, Subject, Value},
+    resolutions::LabelDuplicate,
     tables::{ExemptedRow, Exemption},
     values::RowKey,
 };
@@ -29,6 +54,9 @@ use crate::domain::{
 
 /// The legacy table of the labels.
 pub const LEGACY_TABLE: &str = "posts_labels";
+
+/// The legacy join table of posts and labels.
+pub const LEGACY_LINK_TABLE: &str = "posts_pivot_labels_data";
 
 /// A row of the legacy `posts_labels`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,12 +106,191 @@ impl LegacyLabel {
     }
 }
 
+/// A row of the legacy `posts_pivot_labels_data`: a post carries a label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegacyPostLabel {
+    /// The label (`labels_id`).
+    pub label_id: i64,
+    /// The post (`posts_id`).
+    pub post_id: i64,
+}
+
+/// What the D8 rule reads of a label: the group its name belongs to and how
+/// many posts carry it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupedLabel {
+    /// The label's id.
+    pub id: NonZeroU32,
+    /// The group of the labels whose names the legacy collation finds equal
+    /// to this one's, named by its lowest id; a name of its own is a group
+    /// of one.
+    pub group: NonZeroU32,
+    /// How many posts carry the label, drafts included.
+    pub posts: usize,
+}
+
+/// The labels of `groups` with the number of their posts.
+///
+/// - `groups`: every label's id with its group's lowest id, as MySQL answers
+///   `super::source_session::label_groups_statement`.
+/// - `links`: every row of `posts_pivot_labels_data`, whose primary key
+///   holds each post once per label.
+#[must_use]
+pub fn grouped_labels(
+    groups: &[(NonZeroU32, NonZeroU32)],
+    links: &[LegacyPostLabel],
+) -> Vec<GroupedLabel> {
+    let mut posts: BTreeMap<i64, usize> = BTreeMap::new();
+    for link in links {
+        *posts.entry(link.label_id).or_default() += 1;
+    }
+    groups
+        .iter()
+        .map(|&(id, group)| GroupedLabel {
+            id,
+            group,
+            posts: posts.get(&id.get().into()).copied().unwrap_or(0),
+        })
+        .collect()
+}
+
+/// D8's resolution: the labels of a group become the one that is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelMerge {
+    /// Every label of the group, the kept one included.
+    pub labels: BTreeSet<NonZeroU32>,
+    /// The label that is kept, with its name and colour.
+    pub keep: NonZeroU32,
+}
+
+impl LabelMerge {
+    /// The merge of `labels` into `keep`, as the report and the sign-off
+    /// sheet show it: the id of the kept label.
+    fn proposal(labels: BTreeSet<NonZeroU32>, keep: NonZeroU32) -> Proposal<Self> {
+        Proposal {
+            resolution: Self { labels, keep },
+            shown: Value::Id(keep),
+        }
+    }
+}
+
+/// The D8 rule (data-migration.md §8.1): labels with equal names. A group is
+/// named by its lowest id, as its entry is ([`LabelDuplicate`]), and its
+/// precondition is the ids of all its labels, so a label that joined or left
+/// the group since the sign-off stops `apply`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DuplicateNames;
+
+impl DefectRule for DuplicateNames {
+    type Row = GroupedLabel;
+    type Entry = LabelDuplicate;
+    type Resolution = LabelMerge;
+    const DEFECT: DefectId = DefectId::D8;
+
+    /// Every group of two or more labels. The proposed default keeps the one
+    /// with the most posts and, on a tie, the lowest id.
+    fn detect(&self, rows: &[GroupedLabel]) -> Vec<Instance<LabelMerge>> {
+        let mut groups: BTreeMap<NonZeroU32, Vec<&GroupedLabel>> = BTreeMap::new();
+        for label in rows {
+            groups.entry(label.group).or_default().push(label);
+        }
+        groups
+            .into_iter()
+            .filter(|(_, labels)| labels.len() > 1)
+            .filter_map(|(group, labels)| {
+                let keep = labels
+                    .iter()
+                    .max_by_key(|label| (label.posts, Reverse(label.id)))?
+                    .id;
+                let ids: BTreeSet<NonZeroU32> = labels.iter().map(|label| label.id).collect();
+                let listed: Vec<NonZeroU32> = ids.iter().copied().collect();
+                Some(
+                    Instance::new(Subject::LabelGroup(group), Value::Ids(listed.clone()))
+                        .with_rows(listed)
+                        .with_proposed(LabelMerge::proposal(ids, keep)),
+                )
+            })
+            .collect()
+    }
+
+    /// The labels that now share the name of the entry's lowest label: that
+    /// label alone once the others were renamed or deleted, `None` when it
+    /// is gone itself.
+    fn found(&self, rows: &[GroupedLabel], subject: &Subject) -> Option<Value> {
+        let Subject::LabelGroup(lowest) = subject else {
+            return None;
+        };
+        let group = rows.iter().find(|label| label.id == *lowest)?.group;
+        let ids: BTreeSet<NonZeroU32> = rows
+            .iter()
+            .filter(|label| label.group == group)
+            .map(|label| label.id)
+            .collect();
+        Some(Value::Ids(ids.into_iter().collect()))
+    }
+
+    fn resolution(&self, entry: &LabelDuplicate) -> Proposal<LabelMerge> {
+        LabelMerge::proposal(entry.expect_ids.iter().copied().collect(), entry.keep)
+    }
+}
+
+/// The merge map of a run: for every label that D8 drops, the label that is
+/// kept instead. The labels step returns it for the `post_labels` step,
+/// which re-points the posts of a dropped label (data-migration.md §6.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LabelMerges(BTreeMap<i64, i64>);
+
+impl LabelMerges {
+    /// The label to import in place of `label`: the kept one for a label
+    /// that a merge drops, otherwise `label` itself.
+    ///
+    /// - `label`: a legacy label id, such as [`LegacyPostLabel::label_id`].
+    #[must_use]
+    pub fn label_for(&self, label: i64) -> i64 {
+        self.0.get(&label).copied().unwrap_or(label)
+    }
+
+    /// The ids that the merges change, dropped and kept ones alike, for the
+    /// activity entry of `labels` (data-migration.md §5.4).
+    #[must_use]
+    pub fn changed_ids(&self) -> BTreeSet<i64> {
+        self.0.iter().flat_map(|(from, to)| [*from, *to]).collect()
+    }
+}
+
+impl From<&Decisions<LabelMerge>> for LabelMerges {
+    /// The merges that a run of [`DuplicateNames`] decided.
+    fn from(decisions: &Decisions<LabelMerge>) -> Self {
+        Self(
+            decisions
+                .iter()
+                .filter_map(|(_, decision)| decision.resolution())
+                .flat_map(|merge| {
+                    let keep = merge.keep;
+                    merge
+                        .labels
+                        .iter()
+                        .filter(move |label| **label != keep)
+                        .map(move |label| (label.get().into(), keep.get().into()))
+                })
+                .collect(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::domain::labels::LabelInput;
+    use crate::domain::{
+        import_mysql::{
+            defects::{DefectDetector, DefectOutcome, DefectsPart},
+            options::Mode,
+            resolutions::parse,
+        },
+        labels::LabelInput,
+    };
 
     fn label(name: &str, color: &str) -> LegacyLabel {
         LegacyLabel {
@@ -141,6 +348,171 @@ mod tests {
         }
     }
 
+    fn id(number: u32) -> NonZeroU32 {
+        NonZeroU32::new(number).expect("an id")
+    }
+
+    fn ids(numbers: &[u32]) -> Vec<NonZeroU32> {
+        numbers.iter().copied().map(id).collect()
+    }
+
+    fn grouped(number: u32, group: u32, posts: usize) -> GroupedLabel {
+        GroupedLabel {
+            id: id(number),
+            group: id(group),
+            posts,
+        }
+    }
+
+    /// Two groups and a label of its own: 9 has the most posts of the first
+    /// group, 5 and 31 tie in the second.
+    fn groups() -> [GroupedLabel; 6] {
+        [
+            grouped(4, 4, 2),
+            grouped(5, 5, 3),
+            grouped(9, 4, 7),
+            grouped(20, 20, 40),
+            grouped(22, 5, 1),
+            grouped(31, 5, 3),
+        ]
+    }
+
+    /// Runs the D8 rule over `rows` with the resolution file `entries`, and
+    /// returns the merge map with the run's records and problems.
+    fn merge(mode: Mode, entries: &str, rows: &[GroupedLabel]) -> (LabelMerges, DefectsPart) {
+        let file = parse(&format!("version = 1\n{entries}")).expect("a valid file");
+        let mut part = DefectsPart::default();
+        let decisions = DefectDetector::new(mode, &file)
+            .run(&DuplicateNames, rows, &mut part)
+            .expect("no problem that stops the run");
+        (LabelMerges::from(&decisions), part)
+    }
+
+    /// The outcomes, subjects, found values and proposals of `part`.
+    fn records(part: &DefectsPart) -> Vec<(DefectOutcome, String, Option<String>, Option<String>)> {
+        part.records()
+            .iter()
+            .map(|record| {
+                assert_eq!(record.defect, DefectId::D8);
+                (
+                    record.outcome,
+                    record.subject.to_string(),
+                    record.found.as_ref().map(ToString::to_string),
+                    record.proposed.as_ref().map(ToString::to_string),
+                )
+            })
+            .collect()
+    }
+
+    const BOTH_SIGNED: &str = "[[label_duplicate]]\nexpect_ids = [9, 4]\nkeep = 4\n\
+                               [[label_duplicate]]\nexpect_ids = [5, 22, 31]\nkeep = 22\n";
+
+    #[test]
+    fn the_posts_of_a_label_are_counted_from_its_links() {
+        let link = |label_id, post_id| LegacyPostLabel { label_id, post_id };
+        let links = [link(4, 1), link(9, 1), link(9, 2), link(77, 2)];
+        assert_eq!(
+            grouped_labels(&[(id(4), id(4)), (id(9), id(4)), (id(20), id(20))], &links),
+            [grouped(4, 4, 1), grouped(9, 4, 2), grouped(20, 20, 0)]
+        );
+    }
+
+    #[test]
+    fn without_an_entry_the_label_with_most_posts_is_proposed_then_the_lowest_id() {
+        let (merges, part) = merge(Mode::DryRun, "", &groups());
+        assert_eq!(
+            records(&part),
+            [
+                (
+                    DefectOutcome::Uncovered,
+                    "label group 4".to_owned(),
+                    Some("[4, 9]".to_owned()),
+                    Some("9".to_owned())
+                ),
+                (
+                    DefectOutcome::Uncovered,
+                    "label group 5".to_owned(),
+                    Some("[5, 22, 31]".to_owned()),
+                    Some("5".to_owned())
+                ),
+            ]
+        );
+        assert_eq!(part.records()[1].rows, ids(&[5, 22, 31]));
+        assert_eq!(merges, LabelMerges([(4, 9), (22, 5), (31, 5)].into()));
+        assert_eq!(merges.label_for(4), 9);
+        assert_eq!(merges.label_for(9), 9);
+        assert_eq!(merges.label_for(20), 20);
+        assert_eq!(merges.label_for(1_000), 1_000, "a label that is not there");
+        assert_eq!(merges.changed_ids(), [4, 5, 9, 22, 31].into());
+    }
+
+    #[test]
+    fn a_signed_entry_decides_which_label_is_kept() {
+        let (merges, mut part) = merge(Mode::Apply, BOTH_SIGNED, &groups());
+        assert_eq!(merges, LabelMerges([(9, 4), (5, 22), (31, 22)].into()));
+        assert_eq!(part.count(DefectOutcome::Covered), 2);
+        assert_eq!(part.conclude(), Ok(()));
+    }
+
+    /// The group of 4 gained label 40, the group of 5 lost its lowest label
+    /// and the one of 50 has no label left.
+    #[test]
+    fn a_group_that_changed_since_the_sign_off_is_a_problem() {
+        let rows = [
+            grouped(4, 4, 2),
+            grouped(5, 5, 3),
+            grouped(9, 4, 7),
+            grouped(22, 22, 1),
+            grouped(31, 22, 3),
+            grouped(40, 4, 7),
+        ];
+        let entries =
+            format!("{BOTH_SIGNED}[[label_duplicate]]\nexpect_ids = [50, 51]\nkeep = 50\n");
+        let (merges, part) = merge(Mode::DryRun, &entries, &rows);
+        let record = |outcome, subject: &str, found: Option<&str>, proposed: Option<&str>| {
+            (
+                outcome,
+                subject.to_owned(),
+                found.map(ToOwned::to_owned),
+                proposed.map(ToOwned::to_owned),
+            )
+        };
+        assert_eq!(
+            records(&part),
+            [
+                record(
+                    DefectOutcome::Changed,
+                    "label group 4",
+                    Some("[4, 9, 40]"),
+                    Some("9")
+                ),
+                record(DefectOutcome::Stale, "label group 5", Some("[5]"), None),
+                record(
+                    DefectOutcome::Uncovered,
+                    "label group 22",
+                    Some("[22, 31]"),
+                    Some("31")
+                ),
+                record(DefectOutcome::Stale, "label group 50", None, None),
+            ]
+        );
+        assert_eq!(merges, LabelMerges([(4, 9), (40, 9), (22, 31)].into()));
+        assert_eq!(DuplicateNames.found(&rows, &Subject::Post(id(4))), None);
+    }
+
+    /// Up to 12 labels in up to 4 groups, each group named by its lowest id.
+    fn any_groups() -> impl Strategy<Value = Vec<GroupedLabel>> {
+        proptest::collection::vec((0usize..4, 0usize..4), 0..12).prop_map(|labels| {
+            let mut lowest = BTreeMap::new();
+            (1u32..)
+                .zip(labels)
+                .map(|(number, (group, posts))| {
+                    grouped(number, *lowest.entry(group).or_insert(number), posts)
+                })
+                .collect()
+        })
+    }
+
     proptest! {
         /// Whatever an admin save accepts unchanged, the import accepts
         /// without an exemption; and whatever the import accepts, a save
@@ -162,6 +534,54 @@ mod tests {
                     "{:?}", refused
                 ),
             }
+        }
+
+        /// D8's default leaves one label per group, the one no other label
+        /// of the group beats, and maps every other label of it there.
+        #[test]
+        fn the_default_merges_every_group_into_its_best_label(rows in any_groups()) {
+            let (merges, part) = merge(Mode::DryRun, "", &rows);
+            let mut kept = BTreeMap::new();
+            for label in &rows {
+                let target = merges.label_for(label.id.get().into());
+                prop_assert_eq!(merges.label_for(target), target, "one step leads to a kept label");
+                prop_assert_eq!(*kept.entry(label.group).or_insert(target), target);
+                let best = rows
+                    .iter()
+                    .find(|row| i64::from(row.id.get()) == target)
+                    .expect("a label of the source");
+                prop_assert_eq!(best.group, label.group);
+                prop_assert!(
+                    best.posts > label.posts || (best.posts == label.posts && best.id <= label.id)
+                );
+            }
+            let in_groups: BTreeSet<i64> = rows
+                .iter()
+                .filter(|label| rows.iter().filter(|row| row.group == label.group).count() > 1)
+                .map(|label| label.id.get().into())
+                .collect();
+            prop_assert_eq!(merges.changed_ids(), in_groups);
+            prop_assert_eq!(part.uncovered(), part.records().len());
+        }
+
+        /// The counts do not depend on the order of the links, and every link
+        /// to a label of the source counts once.
+        #[test]
+        fn every_link_of_a_label_counts_once(
+            links in proptest::collection::vec((1i64..8, 1i64..50), 0..40),
+        ) {
+            let links: Vec<LegacyPostLabel> = links
+                .into_iter()
+                .map(|(label_id, post_id)| LegacyPostLabel { label_id, post_id })
+                .collect();
+            let groups: Vec<_> = (1..6).map(|number| (id(number), id(1))).collect();
+            let labels = grouped_labels(&groups, &links);
+            let reversed: Vec<_> = links.iter().rev().copied().collect();
+            prop_assert_eq!(&labels, &grouped_labels(&groups, &reversed));
+            prop_assert_eq!(
+                labels.iter().map(|label| label.posts).sum::<usize>(),
+                links.iter().filter(|link| link.label_id < 6).count()
+            );
         }
     }
 }

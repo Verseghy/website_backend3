@@ -3,7 +3,7 @@
  * `getOne` and `getMany` over the shared admin list contract (parity
  * SHR-02, SHR-03; ADR 0005).
  *
- * Why it exists: every admin resource is read the same way. Its list is
+ * Why it exists: every stored admin resource is read the same way. Its list is
  * `GET /api/admin/<resource>`, which answers one page as
  * `ListResponse<T>` (`{ data, total }`, the `ListResponse` binding), and its
  * record is `GET /api/admin/<resource>/{id}`. ra-core's list screens and
@@ -12,6 +12,10 @@
  * `id` filter. So a slice registers a resource's reads with one call,
  * {@link createListHandlers}, typed against the resource's binding, and
  * writes no request code of its own.
+ *
+ * The roles and the permissions are fixed lists: the server's code defines
+ * their few rows and answers them whole, without a query.
+ * {@link createFixedListHandlers} reads those.
  *
  * What every handler does:
  *
@@ -44,7 +48,7 @@
  * context, so the tests drive the handlers through `createDataProvider`
  * over a `fetch` stub.
  */
-import { HttpError } from "ra-core"
+import { HttpError, type Identifier } from "ra-core"
 
 import { basePathProblem } from "@/api/base-path"
 import {
@@ -67,22 +71,34 @@ import {
   recordId,
 } from "./list-contract"
 
-/** What every record of an admin resource has: its numeric id. */
-export interface ListRow {
+/** What ra-core asks of every record: an id. */
+export interface AnyRow {
+  /**
+   * The record's id: a number for a stored record, an identifier for a row
+   * that only the server's code defines (a permission).
+   */
+  readonly id: Identifier
+}
+
+/** What every stored record of an admin resource has: its numeric id. */
+export interface ListRow extends AnyRow {
   /** The record's id, an integer from 1 to 2^53 − 1 (ADR 0005 §3). */
   readonly id: number
 }
 
 /** One page of a list as the handlers return it to ra-core. */
-export interface ListPage<Row extends ListRow> {
+export interface ListPage<Row extends AnyRow> {
   /** The page's rows, in the server's order. */
   readonly data: Row[]
   /** How many rows the whole list has with its filters. */
   readonly total: number
 }
 
-/** Options of {@link createListHandlers}. */
-export interface ListHandlersOptions<Row extends ListRow> {
+/**
+ * Options of {@link createListHandlers} and
+ * {@link createFixedListHandlers}.
+ */
+export interface ListHandlersOptions<Row extends AnyRow> {
   /**
    * The resource's path below the admin API, for example `/labels`: one or
    * more `/segment` parts, with the same characters as the API base path
@@ -145,7 +161,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  *   and `total` is a whole number of rows, at least as many as `data` holds;
  *   otherwise `undefined`.
  */
-export function parseListPage<Row extends ListRow>(
+export function parseListPage<Row extends AnyRow>(
   body: unknown,
   parseRow: (value: unknown) => Row | undefined
 ): ListPage<Row> | undefined {
@@ -169,6 +185,16 @@ export function parseListPage<Row extends ListRow>(
     data.push(row)
   }
   return { data, total }
+}
+
+/**
+ * Whether `value` is a number of things the server counted.
+ *
+ * @param value - any value, such as a member of a JSON answer.
+ * @returns `true` for a whole number from 0 to 2^53 − 1.
+ */
+export function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 }
 
 /**
@@ -202,11 +228,11 @@ function chunks(ids: readonly number[]): number[][] {
 /**
  * Checks the options and throws an actionable error for the first problem.
  *
- * @param options - the options passed to {@link createListHandlers}.
+ * @param options - the options passed to either factory.
  * @throws {DataProviderConfigError} when `path` is not a root-relative
  *   path, or `parseRow` is not a function.
  */
-function validateOptions<Row extends ListRow>(
+function validateOptions<Row extends AnyRow>(
   options: ListHandlersOptions<Row>
 ): void {
   // The same rule as the API base path's: the resource path is appended to
@@ -220,6 +246,92 @@ function validateOptions<Row extends ListRow>(
       `parseRow of the handlers for ${options.path} must be a function that reads one row of the resource's binding.`
     )
   }
+}
+
+/**
+ * Sends one request through the provider and reads its JSON body.
+ *
+ * @param context - the provider's context, whose `request` sends it.
+ * @param target - the path below the API base path, with any query, for
+ *   example `/labels?page=2`.
+ * @param signal - ra-core's abort signal of the query, if it passed one.
+ * @param payload - the value a `POST` sends as its JSON body; without one
+ *   the request is a `GET`.
+ * @returns the answer's status and parsed body.
+ * @throws {Error} with `ra.notification.http_error` on a network failure.
+ * @throws {HttpError} from `refusalError` for a refused answer, a `401`
+ *   included when the user gave up the in-place sign-in.
+ * Rejects unchanged when `signal` ended the request or its wait for the
+ * sign-in (an `AbortError`, which ra-core does not report).
+ */
+export async function requestJson(
+  context: DataProviderContext,
+  target: string,
+  signal: AbortSignal | undefined,
+  payload?: object
+): Promise<{ status: number; body: unknown }> {
+  let response: Response
+  try {
+    response = await context.request(target, {
+      ...(payload === undefined
+        ? { method: "GET", headers: { Accept: "application/json" } }
+        : {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+          }),
+      ...(signal === undefined ? {} : { signal }),
+    })
+  } catch (error) {
+    if (signal?.aborted === true) {
+      // The screen that asked is gone: react-query dropped the query.
+      // Reporting a server problem for it would be wrong, and ra-core
+      // stays quiet only for the abort itself.
+      throw error
+    }
+    // No answer at all: ra-core shows the message, and no status reaches
+    // checkError, so the session is left alone.
+    throw new Error(REFUSED_WITHOUT_ENVELOPE_KEY, { cause: error })
+  }
+  const body = await readJson(response)
+  // A signal that fired while the body was read ends the body too, and
+  // `readJson` would take that for a body that is not JSON: the abort is
+  // still the answer, not an unreadable page.
+  signal?.throwIfAborted()
+  if (!response.ok) {
+    throw refusalError(response.status, body)
+  }
+  return { status: response.status, body }
+}
+
+/**
+ * Asks a list endpoint for one page.
+ *
+ * @param options - the resource's path and its row reader.
+ * @param context - the provider's context.
+ * @param search - the query string; an empty one is left out.
+ * @param signal - ra-core's abort signal of the query, if any.
+ * @returns the page.
+ * @throws as {@link requestJson} does, and {@link UnreadableAnswerError}
+ *   for a body that is not a page.
+ */
+export async function getPage<Row extends AnyRow>(
+  { path, parseRow }: ListHandlersOptions<Row>,
+  context: DataProviderContext,
+  search: URLSearchParams,
+  signal: AbortSignal | undefined
+): Promise<ListPage<Row>> {
+  const query = search.toString()
+  const target = `${path}${query === "" ? "" : `?${query}`}`
+  const { status, body } = await requestJson(context, target, signal)
+  const parsed = parseListPage(body, parseRow)
+  if (parsed === undefined) {
+    throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
+  }
+  return parsed
 }
 
 /**
@@ -254,82 +366,10 @@ export function createListHandlers<Row extends ListRow>(
   validateOptions(options)
   const { path, parseRow } = options
 
-  /**
-   * Sends one `GET` through the provider and reads its JSON body.
-   *
-   * @param context - the provider's context, whose `request` sends it.
-   * @param target - the path below the API base path, with any query, for
-   *   example `/labels?page=2`.
-   * @param signal - ra-core's abort signal of the query, if it passed one.
-   * @returns the answer's status and parsed body.
-   * @throws {Error} with `ra.notification.http_error` on a network failure.
-   * @throws {HttpError} from `refusalError` for a refused answer, a `401`
-   *   included when the user gave up the in-place sign-in.
-   * Rejects unchanged when `signal` ended the request or its wait for the
-   * sign-in (an `AbortError`, which ra-core does not report).
-   */
-  const get = async (
-    context: DataProviderContext,
-    target: string,
-    signal: AbortSignal | undefined
-  ): Promise<{ status: number; body: unknown }> => {
-    let response: Response
-    try {
-      response = await context.request(target, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        ...(signal === undefined ? {} : { signal }),
-      })
-    } catch (error) {
-      if (signal?.aborted === true) {
-        // The screen that asked is gone: react-query dropped the query.
-        // Reporting a server problem for it would be wrong, and ra-core
-        // stays quiet only for the abort itself.
-        throw error
-      }
-      // No answer at all: ra-core shows the message, and no status reaches
-      // checkError, so the session is left alone.
-      throw new Error(REFUSED_WITHOUT_ENVELOPE_KEY, { cause: error })
-    }
-    const body = await readJson(response)
-    // A signal that fired while the body was read ends the body too, and
-    // `readJson` would take that for a body that is not JSON: the abort is
-    // still the answer, not an unreadable page.
-    signal?.throwIfAborted()
-    if (!response.ok) {
-      throw refusalError(response.status, body)
-    }
-    return { status: response.status, body }
-  }
-
-  /**
-   * Asks the list endpoint for one page.
-   *
-   * @param context - the provider's context.
-   * @param search - the query string.
-   * @param signal - ra-core's abort signal of the query, if any.
-   * @returns the page.
-   * @throws as `get` does, and {@link UnreadableAnswerError} for a body
-   *   that is not a page.
-   */
-  const page = async (
-    context: DataProviderContext,
-    search: URLSearchParams,
-    signal: AbortSignal | undefined
-  ): Promise<ListPage<Row>> => {
-    const query = search.toString()
-    const target = `${path}${query === "" ? "" : `?${query}`}`
-    const { status, body } = await get(context, target, signal)
-    const parsed = parseListPage(body, parseRow)
-    if (parsed === undefined) {
-      throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
-    }
-    return parsed
-  }
-
   return {
     async getList(params, context) {
-      const { data, total } = await page(
+      const { data, total } = await getPage(
+        options,
         context,
         listSearchParams(params),
         params.signal
@@ -343,7 +383,7 @@ export function createListHandlers<Row extends ListRow>(
         throw new HttpError(errorCodeKey("not_found"), 404, null)
       }
       const target = `${path}/${id}`
-      const { status, body } = await get(context, target, params.signal)
+      const { status, body } = await requestJson(context, target, params.signal)
       const record = parseRow(body)
       // The record of another id would be a defect on one side; showing it
       // under this id would be worse than an error.
@@ -371,10 +411,35 @@ export function createListHandlers<Row extends ListRow>(
           for (const id of group) {
             search.append(ID_FILTER_PARAM, String(id))
           }
-          return page(context, search, params.signal)
+          return getPage(options, context, search, params.signal)
         })
       )
       return { data: pages.flatMap((answer) => answer.data) }
     },
+  }
+}
+
+/**
+ * Builds the `getList` handler of a fixed list: a resource whose few rows
+ * the server's code defines, such as the roles.
+ *
+ * It asks `<path>` without a query and returns every row, whatever page,
+ * order or filter ra-core asks for: the server answers the whole list in its
+ * own order and refuses a query parameter (`422 unknown_filter`). Its screen
+ * therefore shows no pagination, no sortable header and no filter. A fixed
+ * list has no record page, so there is no `getOne`.
+ *
+ * @param options - the resource's path and its row reader; see
+ *   {@link ListHandlersOptions}.
+ * @returns the handler, for `createDataProvider`'s `resources`.
+ * @throws {DataProviderConfigError} when the options are invalid.
+ */
+export function createFixedListHandlers<Row extends AnyRow>(
+  options: ListHandlersOptions<Row>
+): ResourceHandlers {
+  validateOptions(options)
+  return {
+    getList: (params, context) =>
+      getPage(options, context, new URLSearchParams(), params.signal),
   }
 }
