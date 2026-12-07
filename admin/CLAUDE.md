@@ -171,12 +171,10 @@ ADR 0005 (bindings) before changing anything here.
   /auth/logout`, whose `401` for the ended session counts as done); so is
   a `restart`, a sign-in after which `/auth/me` names another account or a
   scope other than `admin`; the waiting requests are not sent under it.
-  Only after the server's word do the waiting requests get their `401`,
-  and so does every later one until the next layout mounts, so
-  `checkError` signs out as before
-  (`src/data-provider/expired-session-edit.test.tsx`); like the user
-  menu's, the dialog never shows the sign-in page while the cookie may
-  still hold a session. These three rules are the maintainer's answer,
+  Only after the server's word does the dialog close and drop the waiting
+  requests (One sign-out, below); like the user menu's, the dialog never
+  shows the sign-in page while the cookie may still hold a session. These
+  three rules are the maintainer's answer,
   since ADR 0006 does not say who may sign in there. Asked "Should the
   three rules stay as built? (a) Only the account whose session ended
   signs in. (b) After a sign-in that leaves another account, or a session
@@ -198,6 +196,46 @@ ADR 0005 (bindings) before changing anything here.
   so far: a `change_password` or `totp` step is a failed sign-in in the
   dialog as on the sign-in screen, until the slices that add those steps
   handle them in both.
+- **One sign-out.** A sign-out, the user's own or after a session that
+  ended, is one navigation to the sign-in page, with no further `/auth/me`
+  and no notification from the page being left, and nothing of the old
+  account cached behind it (ADR 0006 §2). `src/auth/sign-out-flows.test.tsx`
+  counts these for every such way out; a slice that adds one (the forced
+  password change, say) adds its test there. Four rules keep it so:
+  - The navigation to the sign-in page, and only that one, is rendered
+    before ra-core clears its caches: the router provider of
+    `src/auth/sign-in-navigation.ts` gives it react-router's `flushSync`.
+    As the React transition that react-router makes of every navigation, it
+    came after the clear, and the old page signed out again and again. It
+    works only while `AdminApp` builds the provider in the data route's own
+    element, the route of `src/router.tsx` has no loader, middleware or lazy
+    part, and the sign-in page is not lazy. Never put
+    `useTransitions={false}` on `<RouterProvider>` instead: it blanks the
+    content area while a lazy page loads.
+  - A page that was left gets no more answers: a data-provider call or a
+    session check that began before a sign-out never settles after it
+    (`answerUnlessLeft` of `src/auth/session-expiry.ts`). Its `401` would
+    sign out again, or sign out the next user, and its `200` would put the
+    old account's record back into the cache. So nothing may wait for such a
+    call to finish before a sign-out can go on.
+  - Only a `401` ends a session. A session check that fails in any other way
+    (a `503` while backend3 restarts, no network) keeps the open page and its
+    form. Only a visit whose first check fails so goes to the sign-in page,
+    because it has no page to keep; its cookie may still hold a session.
+  - Every write sets `mutationMode="pessimistic"`, delete and bulk-delete
+    buttons included; ra-core's default is `undoable`. An undoable write is
+    sent only when its notification closes. After a sign-out that can be
+    under the next user's session.
+
+  The unsaved-changes guard (`warnWhenUnsavedChanges`) never blocks a
+  sign-out's navigation: the session has ended by then, so nothing could be
+  saved. A form that should ask before the user menu's sign-out asks before
+  `/auth/logout` is posted. The guard does ask on the browser's Back button,
+  also when the sign-in page is the step behind the form.
+
+  Going Back to the sign-in page is not a sign-out: the session and the cache
+  stay, and an account that signs in there can see the old one's data until
+  its own arrives. That gap is older than these rules and still open.
 - **Access (ADR 0007 §7).** `authProvider.canAccess` answers from the
   access map of the last `/auth/me` answer, which the provider keeps, and
   never asks the server per question: `decideAccess` in

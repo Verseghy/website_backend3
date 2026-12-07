@@ -91,6 +91,24 @@
  *   {@link RESUME_TIMEOUT_MS}, so a stalled request never leaves the dialog
  *   without a way on. Every `logout` gives the in-place sign-in up, so no
  *   `401` opens the dialog while ra-core leaves the signed-in pages.
+ * - One sign-out is enough. ra-core calls `logout({})`, which navigates to
+ *   the sign-in page and may notify, for every check that rejects, so a
+ *   check must not reject because the user has just signed out. A
+ *   `checkAuth` or `checkError` that began before a `logout` therefore never
+ *   settles after it, as the data provider's calls do not
+ *   (`answerUnlessLeft`, `session-expiry.ts`). A request that the page sent
+ *   even later, on its way out, meets a `401` too, and `checkError` does not
+ *   answer that one either, until somebody signs in or `/auth/me` names an
+ *   account again. A `checkAuth` that begins after the sign-out always asks
+ *   the server: the user may go back, and another tab may have signed in.
+ * - Only a `401` says that the session has ended. A `checkAuth` that fails
+ *   in any other way (a `5xx` while backend3 restarts, no network, an answer
+ *   this build cannot read) resolves while the provider keeps an answer of
+ *   this session: rejecting would make ra-core swap the open page, with any
+ *   unsaved form, for the sign-in page, while the cookie still holds a valid
+ *   session. The server checks every request itself, and the next check asks
+ *   again. Without a kept answer (the first check of a page load or after a
+ *   sign-in) there is no page to keep, and the check rejects.
  * - The kept answer belongs to one session: a sign-in, a sign-out and a
  *   `401` that `checkAuth` or `checkError` rejects with drop it, so the next
  *   account never sees the previous one's access. A `401` that waits for the
@@ -121,6 +139,7 @@ import type { MessageKey } from "@/i18n/keys"
 import { decideAccess } from "./access"
 import { readAccess, readPermissions, readRoles } from "./authz"
 import {
+  answerUnlessLeft,
   isSessionEnded,
   type SessionExpiry,
   type SignInWait,
@@ -732,6 +751,17 @@ export function createAuthProvider(
    */
   let generation = 0
 
+  /**
+   * Whether ra-core has left the signed-in pages since the last session
+   * this provider knew of: set by every `logout` but one that the server
+   * did not confirm, and by ra-core's own `logout({})` even when the cookie
+   * still holds a session (a first check that failed without a `401`);
+   * cleared by a sign-in and by a kept `/auth/me` answer (a session from
+   * another tab). Not the same as having no {@link account}, which is also
+   * so before the first answer, when a `401` must still reject.
+   */
+  let signedOutHere = false
+
   /** Drops the kept answer: the session it belonged to is over. */
   const forget = () => {
     generation += 1
@@ -741,15 +771,17 @@ export function createAuthProvider(
   }
 
   /**
-   * Forgets the session and the account and gives the in-place sign-in up:
-   * ra-core leaves the signed-in pages now, so no `401` may open the dialog
-   * on the way out (ra-core asks `checkAuth` once more before it signs out
-   * on a refused request). The next layout's dialog attaches again.
+   * Forgets the session and the account and tells the retry queue that the
+   * signed-in pages are left: no `401` may open the dialog on the way out,
+   * and nothing that began before gets an answer any more ("One sign-out is
+   * enough" in the module documentation). The next layout's dialog attaches
+   * again.
    */
   const signedOut = (): void => {
     forget()
     account = undefined
-    sessionExpiry.abandon()
+    signedOutHere = true
+    sessionExpiry.leave()
   }
 
   /**
@@ -764,6 +796,7 @@ export function createAuthProvider(
     const before = current
     current = me
     account = { pid: me.pid, name: me.name, email: me.email }
+    signedOutHere = false
     if (before !== undefined && !sameAccess(before, me)) {
       onAccessChange?.()
     }
@@ -890,13 +923,16 @@ export function createAuthProvider(
    * its `401 unauthorized` says the session ended: after the sign-in it runs
    * `read` again, as `sendWithSignIn` does for the data provider's
    * requests. Without a mounted dialog, or after the user gave up, the
-   * `401` rejects at once and drops the kept answer.
+   * `401` rejects at once and drops the kept answer. Any other failure says
+   * nothing about the session, so while an answer is kept, the check
+   * resolves and the open page stays (see the module documentation).
    *
    * @param read - reads `/auth/me` once ({@link readMe} or
    *   {@link refetchMe}).
    * @param signal - ra-core's abort signal of the check, if it has one: it
    *   ends only the wait, never the read, which other callers may share.
-   * @throws {SessionCheckError} as {@link askMe} does, after any wait; with
+   * @throws {SessionCheckError} as {@link askMe} does, after any wait, for a
+   *   `401`, and for any other failure while no answer is kept; with
    *   `ra.notification.http_error` and no status when `signal` ended the
    *   wait.
    */
@@ -926,11 +962,14 @@ export function createAuthProvider(
             continue
           }
         }
-        if (
-          sentIn === generation &&
-          error instanceof SessionCheckError &&
-          error.status === 401
-        ) {
+        if (!(error instanceof SessionCheckError)) {
+          throw error
+        }
+        if (error.status !== 401) {
+          if (current !== undefined) {
+            return
+          }
+        } else if (sentIn === generation) {
           // ra-core signs out on this rejection: the session is over.
           current = undefined
         }
@@ -993,6 +1032,7 @@ export function createAuthProvider(
       // A new session, perhaps of another account: nothing kept from before
       // may answer for it. The next checkAuth reads its /auth/me.
       forget()
+      signedOutHere = false
       // Resolving without `redirectTo` lets ra-core go back to the page that
       // sent the user here, or to the dashboard.
       return undefined
@@ -1033,15 +1073,27 @@ export function createAuthProvider(
     async checkAuth(params: unknown) {
       // ra-core passes react-query's abort signal with the check's params.
       const signal = (params as { signal?: unknown } | null | undefined)?.signal
-      await checkUntilSignedIn(
-        readMe,
-        signal instanceof AbortSignal ? signal : undefined
+      const began = sessionExpiry.round()
+      await answerUnlessLeft(
+        checkUntilSignedIn(
+          readMe,
+          signal instanceof AbortSignal ? signal : undefined
+        ),
+        sessionExpiry,
+        began
       )
     },
 
     async checkError(error: unknown) {
       const status = errorStatus(error)
       if (status === 401) {
+        if (signedOutHere) {
+          // A request that the left page sent on its way out: the user is
+          // signed out already, and there is nobody to tell. Resolving
+          // would show the error on the sign-in page; rejecting would sign
+          // out again.
+          return new Promise<void>(() => {})
+        }
         throw new SessionCheckError(401, SESSION_ENDED_KEY)
       }
       if (status === 403) {
@@ -1051,8 +1103,13 @@ export function createAuthProvider(
         // to re-ask its access questions when the answer changed. A
         // session that ended in between waits for the in-place sign-in
         // first, so the open page stays.
+        const began = sessionExpiry.round()
         try {
-          await checkUntilSignedIn(refetchMe)
+          await answerUnlessLeft(
+            checkUntilSignedIn(refetchMe),
+            sessionExpiry,
+            began
+          )
         } catch (failure) {
           // The session ended in between and the user gave up, or no
           // dialog can ask: that, not the 403, signs out.

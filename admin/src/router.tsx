@@ -33,6 +33,10 @@ export const ADMIN_BASENAME = "/admin"
  * The route table: one splat route that hands everything under `/admin` to
  * ra-core, which declares its own resource routes relative to it.
  *
+ * Give it no `loader`, `middleware` or `lazy`: react-router would then finish
+ * a navigation later, and a sign-out relies on the sign-in page being on
+ * screen at once (`src/auth/sign-in-navigation.ts`).
+ *
  * @param adminElement - the admin root (`<AdminApp>`).
  * @returns the route objects, shared by the browser router and test routers.
  */

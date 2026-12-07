@@ -22,6 +22,10 @@
  * send through, and signs in again with the auth provider's
  * `resumeSession`. The page, and any form on it, stays mounted behind it.
  *
+ * A sign-out puts the sign-in page on screen before ra-core empties its
+ * caches, so the page being left never checks the session again: the router
+ * provider of `src/auth/sign-in-navigation.ts`.
+ *
  * The sidebar lists only the resources whose list the account may open: the
  * kit's `app-sidebar.tsx` asks `canAccess` for `list`, which the auth
  * provider answers from the access map of `/auth/me` (ADR 0007 §7). The
@@ -49,6 +53,7 @@ import { AccessDeniedPage, AuthenticationErrorPage } from "@/auth/AccessPages"
 import type { ActivityEventTarget } from "@/auth/activity-refresh"
 import type { BackendAuthProvider } from "@/auth/auth-provider"
 import type { SessionExpiry } from "@/auth/session-expiry"
+import { useAdminRouterProvider } from "@/auth/sign-in-navigation"
 import { createSignInPage } from "@/auth/SignInPage"
 import { Admin } from "@/components/admin"
 import { Dashboard } from "@/dashboard/Dashboard"
@@ -137,6 +142,10 @@ export function AdminApp({
       ),
     [sourceCommit, activityTarget, now, refresh, sessionExpiry, account, resume]
   )
+  // Called here, in the data route's element, not below <Admin>: only here
+  // does react-router honour the `flushSync` of its sign-in navigation
+  // (`src/auth/sign-in-navigation.ts`).
+  const routerProvider = useAdminRouterProvider(sessionExpiry)
   const signInPage = useMemo(
     () => createSignInPage(sourceCommit),
     [sourceCommit]
@@ -144,6 +153,7 @@ export function AdminApp({
   return (
     <Admin
       basename={ADMIN_BASENAME}
+      routerProvider={routerProvider}
       dataProvider={dataProvider}
       authProvider={authProvider}
       i18nProvider={i18nProvider}

@@ -16,6 +16,11 @@
  * `src/data-provider/expired-session-edit.test.tsx` until an admin screen
  * with a form exists; the first such screen (the label forms) adds it here.
  *
+ * The last test counts what „Kilépés” sets off after a navigation met the
+ * ended session: one navigation, no further `/auth/me`, no notification. It
+ * slows the page's CPU down, because only a slow render leaves ra-core the
+ * time to sign out over and over (`src/auth/sign-in-navigation.ts`).
+ *
  * „Kilépés” posts `/auth/logout`, but only after this context's cookie is
  * gone: the request carries no session, the server answers `401` and ends
  * none. So nothing here ends a session on the server, and the file shares
@@ -51,8 +56,9 @@ test.use({
 })
 
 /**
- * Signs in, opens the about page and marks its element, so that a test can
- * tell the same element from a new one after the session ended.
+ * Signs in, opens the about page, waits for its last session check and marks
+ * its element, so that a test can tell the same element from a new one after
+ * the session ended.
  *
  * @param page - the test's page.
  */
@@ -61,6 +67,12 @@ async function openMarkedAboutPage(page: Page): Promise<void> {
   await page.goto("/admin/about")
   const about = page.getByTestId("about-page")
   await expect(about).toBeVisible()
+  // The identity's `/auth/me` is the page's last one. While it is on its
+  // way, a new session check shares it, and with the old cookie it would
+  // still find the session that the test is about to end.
+  await expect(page.getByRole("button", { name: "Profil" })).toHaveText(
+    SEED_ACCOUNT.name.charAt(0)
+  )
   // React never touches an attribute it did not render; a remounted page
   // would come without it.
   await about.evaluate((element) => {
@@ -165,5 +177,41 @@ test.describe("the in-place sign-in when the session ends", () => {
     await expect(page.getByTestId("sign-in-page")).toBeVisible()
     expect(new URL(page.url()).pathname).toBe("/admin/login")
     await expect(dialog).toBeHidden()
+  })
+
+  test("leaves once, on a slow machine too, when a navigation opened the dialog", async ({
+    page,
+  }) => {
+    await openMarkedAboutPage(page)
+    await page.context().clearCookies({ name: SESSION_COOKIE })
+    await page.getByRole("link", { name: "Irányítópult" }).click()
+    const dialog = page.getByRole("dialog", { name: "Lejárt a munkamenet" })
+    await expect(dialog).toBeVisible()
+
+    const events: string[] = []
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname === "/api/admin/auth/logout") {
+        events.push(`sign-out answered ${String(response.status())}`)
+      }
+    })
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/admin/auth/me") {
+        events.push("session check")
+      }
+    })
+    // Fires for client-side navigations too.
+    page.on("framenavigated", (frame) => {
+      events.push(`navigation to ${new URL(frame.url()).pathname}`)
+    })
+    const devtools = await page.context().newCDPSession(page)
+    await devtools.send("Emulation.setCPUThrottlingRate", { rate: 4 })
+    await dialog.getByRole("button", { name: "Kilépés" }).click()
+
+    await expect(page.getByTestId("sign-in-page")).toBeVisible()
+    expect(events).toEqual([
+      "sign-out answered 401",
+      "navigation to /admin/login",
+    ])
+    await expect(page.locator("[data-sonner-toast]")).toHaveCount(0)
   })
 })

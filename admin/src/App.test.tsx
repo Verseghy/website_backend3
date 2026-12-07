@@ -22,16 +22,12 @@ const SHA = "fedcba9876543210fedcba9876543210fedcba98"
 
 /**
  * How long a test waits for the page that follows a sign-out or the end of a
- * session. ra-core navigates after `logout` in a `setTimeout`, then clears its
- * caches, and React swaps the whole layout for the sign-in page; on a loaded
- * machine that takes more than a second.
- *
- * Do not raise it for a slow machine, where the test that leaves the
- * session-expiry dialog after a navigation can exceed it. That is a defect of
- * the admin, not of the test: the old page is still mounted when ra-core
- * clears its caches, so it checks the session again, and the `401` starts
- * another `logout`, over and over until the sign-in page renders. The wait
- * stays at five seconds until that loop is fixed.
+ * session. ra-core navigates after `logout` in a `setTimeout`, and React swaps
+ * the whole layout for the sign-in page in one render; on a loaded machine
+ * that takes more than a second. A wait that runs out is more likely a
+ * sign-out that loops than a slow machine:
+ * `src/auth/sign-out-flows.test.tsx` counts the navigations of every way
+ * out.
  */
 const AFTER_SIGN_OUT = { timeout: 5000 }
 
