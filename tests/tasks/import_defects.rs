@@ -271,9 +271,9 @@ fn a_dry_run_lists_every_defect_problem_in_its_report_and_fails_at_its_end() {
     let sheet = fs::read_to_string(report_dir.join("signoff.md")).expect("signoff.md");
     assert!(
         sheet.contains(&format!(
-            "\n\n{}\n\n## D1: Post dates one day early\n\n| Rows | Open on the live site | \
-             Proposed resolution |\n|---|---|---|\n| 12 | /posts/12 | 2019-05-03 |\n| 14 | \
-             /posts/14 | 2020-03-03 |\n| 30 | /posts/30 | 2021-06-02 |\n",
+            "\n\n{}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n| Azonosítók | \
+             Megnyitás az élő honlapon | Javasolt megoldás |\n|---|---|---|\n| 12 | /posts/12 | \
+             2019-05-03 |\n| 14 | /posts/14 | 2020-03-03 |\n| 30 | /posts/30 | 2021-06-02 |\n",
             signoff::COMPLETE
         )),
         "{sheet}"

@@ -199,21 +199,24 @@ impl DefectId {
     }
 
     /// The defect in a few words, after the "Defect" column of
-    /// data-migration.md §8.1, as the sign-off sheet heads it.
+    /// data-migration.md §8.1, as the editors' sign-off sheet heads it: in
+    /// Hungarian, like the whole sheet (research: DECISIONS R38 (D163)),
+    /// with the terms of ADR 0021 §6. Only the sheet shows it; the report
+    /// names a defect by its id.
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::D1 => "Post dates one day early",
-            Self::D2 => "Published posts without an author",
-            Self::D3 => "Published posts without an index image",
-            Self::D4 => "Posts without a body",
-            Self::D5 => "Sentinel dates on drafts",
-            Self::D6 => "Duplicate canteen days",
-            Self::D7 => "Canteen days that break the 2-3 dish rule",
-            Self::D8 => "Duplicate label names",
-            Self::D9 => "Menu items without a position",
-            Self::D10 => "Pages linked from nowhere",
-            Self::N7 => "Unplanned sanitiser removals in a body",
+            Self::D1 => "Bejegyzések egy nappal korábbi dátummal",
+            Self::D2 => "Közzétett bejegyzések szerző nélkül",
+            Self::D3 => "Közzétett bejegyzések indexkép nélkül",
+            Self::D4 => "Bejegyzések törzsszöveg nélkül",
+            Self::D5 => "Piszkozatok helykitöltő dátummal (1970-01-01)",
+            Self::D6 => "Többször szereplő menzanapok",
+            Self::D7 => "A 2-3 ételes szabálytól eltérő menzanapok",
+            Self::D8 => "Többször szereplő címkenevek",
+            Self::D9 => "Menüpontok sorrendi hely nélkül",
+            Self::D10 => "Oldalak, amelyekre sehonnan nem mutat hivatkozás",
+            Self::N7 => "Nem tervezett törlések a törzsszöveg HTML-tisztításakor",
         }
     }
 
@@ -367,9 +370,10 @@ impl IndexImage {
 ///
 /// A closed set, so no text from the source can become one: a `&'static
 /// str` would not do, since `String::leak` turns any string into one. A
-/// detector that needs another word adds a variant here, to [`Self::ALL`]
-/// and to [`Self::as_str`], whose tests (and the sign-off sheet's line
-/// check) then cover it.
+/// detector that needs another word adds a variant here, to [`Self::ALL`],
+/// to [`Self::as_str`] and, in Hungarian, to the sign-off sheet's
+/// `super::signoff::word_text`, whose tests (and the sheet's line check)
+/// then cover it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Word {
     /// D2's generic author `Szerkesztőség`, written `generic` as the
@@ -387,7 +391,9 @@ impl Word {
     /// Every word.
     pub const ALL: [Self; 4] = [Self::Generic, Self::Published, Self::Hidden, Self::Accepted];
 
-    /// The word as the report and the sign-off sheet show it.
+    /// The word as the report shows it and, for [`Self::Generic`], as the
+    /// resolution file writes it. The sign-off sheet shows its own Hungarian
+    /// wording (`super::signoff::word_text`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -409,7 +415,9 @@ impl Word {
 /// content into the report.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Value {
-    /// SQL NULL, shown `none` as the resolution file writes it.
+    /// SQL NULL, shown `none` in the report, as the resolution file writes
+    /// it; the sign-off sheet words it in Hungarian
+    /// (`super::signoff::NO_VALUE`).
     Null,
     /// A legacy id.
     Id(NonZeroU32),
@@ -449,7 +457,9 @@ impl Value {
 
 impl fmt::Display for Value {
     /// `none`, `55`, `[393, 398]`, `2019-05-02`, `2024-03-01T10:00:00Z`, 64
-    /// lower-case hex digits, `index/<hex>.<ext>`, or the word.
+    /// lower-case hex digits, `index/<hex>.<ext>`, or the word, as the
+    /// report shows them; the sign-off sheet words `none` and the words in
+    /// Hungarian (`super::signoff`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Null => f.write_str("none"),

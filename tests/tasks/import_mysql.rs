@@ -254,7 +254,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
             let sheet = fs::read_to_string(paths.report().join("signoff.md")).expect("signoff.md");
             assert!(sheet.starts_with(signoff::TITLE), "{sheet}");
             assert!(
-                sheet.contains("in the source snapshot of 2026-10-23T17:01:02Z,"),
+                sheet.contains("adatbázisának 2026-10-23T17:01:02Z időpontú pillanatképében"),
                 "{sheet}"
             );
             assert!(

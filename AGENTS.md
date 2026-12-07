@@ -178,7 +178,7 @@ entry pins the index image that editors set in the source, and an N7
 entry whose unchanged body no longer has an unplanned removal is listed
 as no longer needed, not a problem (research: DECISIONS R38 (D161)).
 Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
-(ids, live-site paths and proposed resolutions only;
+(in Hungarian; ids, live-site paths and proposed resolutions only;
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report
 directory.
 
