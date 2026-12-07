@@ -12,7 +12,7 @@
  * mounted with the typed value; after the sign-in the same save is sent
  * again and stores that value, and nobody is signed out.
  */
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   CoreAdminContext,
@@ -309,7 +309,7 @@ describe("an edit form whose session ends before the save", () => {
 
   it("signs out with the server's word when the user leaves the dialog, and sends the save no more", async () => {
     const api = new FakeApi()
-    const { logout, checkError } = mountEditScreen(api)
+    const { logout } = mountEditScreen(api)
     const user = userEvent.setup()
 
     const input = await screen.findByDisplayValue("Régi cím")
@@ -321,39 +321,22 @@ describe("an edit form whose session ends before the save", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "Lejárt a munkamenet",
     })
-    // ra-core logs every rejected data-provider call outside production
-    // (`useDataProvider`): the save, and the record's own refetch on the
-    // way to the sign-in page. This test expects exactly those 401s, so it
-    // owns the console spy.
-    const consoleError = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => undefined)
     await user.click(within(dialog).getByRole("button", { name: "Kilépés" }))
 
-    // „Kilépés” asked the server first: its 401 says that no session is
-    // left (the session had ended).
-    expect(logout).toHaveBeenNthCalledWith(1, SIGN_OUT_PARAMS)
-    await waitFor(() =>
-      expect(api.calls("POST", "/api/admin/auth/logout")).toBe(1)
-    )
-    // Then the save got its 401 back: checkError signed out, as before.
-    await waitFor(() =>
-      expect(checkError).toHaveBeenCalledWith(
-        expect.objectContaining({ status: 401, message: "errors.unauthorized" })
-      )
-    )
-    expect(api.saved).toEqual([])
-    expect(api.calls("PUT", "/api/admin/probes/1")).toBe(1)
-    // ra-core's own sign-outs after it found no session post nothing more.
+    // „Kilépés” asked the server: its 401 says that no session is left (the
+    // session had ended). Then the dialog closes.
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
     expect(api.calls("POST", "/api/admin/auth/logout")).toBe(1)
-    expect(consoleError.mock.calls.length).toBeGreaterThan(0)
-    for (const call of consoleError.mock.calls) {
-      expect(call).toEqual([
-        expect.objectContaining({
-          status: 401,
-          message: "errors.unauthorized",
-        }),
-      ])
-    }
+    // Time for whatever the released save could still set off. ra-core
+    // would log a rejected call with console.error, which fails the test.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)))
+    // The save was sent once, and is neither stored nor reported as done.
+    expect(api.calls("PUT", "/api/admin/probes/1")).toBe(1)
+    expect(api.saved).toEqual([])
+    expect(screen.queryByTestId("notification")).not.toBeInTheDocument()
+    // Its 401 did not make ra-core sign out again. (This screen has no
+    // sign-in page to give way to; src/auth/sign-out-flows.test.tsx counts
+    // the requests and navigations of the whole admin.)
+    expect(logout).toHaveBeenCalledExactlyOnceWith(SIGN_OUT_PARAMS)
   })
 })

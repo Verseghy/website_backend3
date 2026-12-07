@@ -8,6 +8,7 @@ import fc from "fast-check"
 import { describe, expect, it, vi } from "vitest"
 
 import {
+  answerUnlessLeft,
   createSessionExpiry,
   isSessionEnded,
   sendWithSignIn,
@@ -224,6 +225,45 @@ describe("createSessionExpiry", () => {
     expect(expiry.isWaiting()).toBe(true)
     expiry.resume()
     await expect(wait).resolves.toBe("resumed")
+  })
+
+  it("hands every waiting 401 back when the user signs out, and knows what began before", async () => {
+    const expiry = createSessionExpiry()
+    expiry.attach()
+    expect(expiry.leftSince(0)).toBe(false)
+    const wait = expiry.waitForSignIn(0)
+    const states = watch(expiry)
+    expiry.leave()
+    // Known at once: what the sign-out releases asks right away.
+    expect(expiry.leftSince(0)).toBe(true)
+    expect(expiry.leftSince(1)).toBe(false)
+    await expect(wait).resolves.toBe("abandoned")
+    expect(states).toEqual([false])
+    // Given up, as after `abandon`: no later 401 opens the dialog.
+    await expect(expiry.waitForSignIn(1)).resolves.toBe("abandoned")
+    expect(expiry.isWaiting()).toBe(false)
+  })
+
+  it("leaves no page on a sign-in or a give-up", () => {
+    const expiry = createSessionExpiry()
+    expiry.resume()
+    expiry.abandon()
+    expect([0, 1, 2].map((round) => expiry.leftSince(round))).toEqual([
+      false,
+      false,
+      false,
+    ])
+  })
+
+  it("never asks to send a request again that began before a sign-out, whoever signed in since", async () => {
+    const expiry = createSessionExpiry()
+    expiry.leave()
+    // The next user's layout, whose session is renewed in place.
+    expiry.attach()
+    expiry.resume()
+    await expect(expiry.waitForSignIn(0)).resolves.toBe("abandoned")
+    // That user's own request is sent again.
+    await expect(expiry.waitForSignIn(1)).resolves.toBe("resumed")
   })
 
   it("ends no round when a dialog unmounts with nothing waiting", () => {
@@ -492,6 +532,31 @@ describe("sendWithSignIn", () => {
   })
 })
 
+describe("answerUnlessLeft", () => {
+  it("passes an answer and a rejection on while the page is open", async () => {
+    const expiry = createSessionExpiry()
+    expiry.attach()
+    // A sign-in in place and a give-up leave no page.
+    expiry.resume()
+    expiry.abandon()
+    await expect(
+      answerUnlessLeft(Promise.resolve("saved"), expiry, 0)
+    ).resolves.toBe("saved")
+    const refusal = new Error("refused")
+    await expect(
+      answerUnlessLeft(Promise.reject(refusal), expiry, 0)
+    ).rejects.toBe(refusal)
+  })
+
+  it("passes on what began after the sign-out", async () => {
+    const expiry = createSessionExpiry()
+    expiry.leave()
+    await expect(
+      answerUnlessLeft(Promise.resolve("read"), expiry, expiry.round())
+    ).resolves.toBe("read")
+  })
+})
+
 describe("sendWithSignIn under every interleaving", () => {
   /**
    * A server whose session holds once `signedIn` is set: a request carries
@@ -560,6 +625,50 @@ describe("sendWithSignIn under every interleaving", () => {
             expect(times).toBeGreaterThanOrEqual(1)
             expect(times).toBeLessThanOrEqual(2)
           }
+          expect(expiry.isWaiting()).toBe(false)
+        }
+      )
+    )
+  })
+
+  it("answers no request that a sign-out left behind, and sends none again", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.scheduler(),
+        fc.array(fc.constantFrom(200, 401), { minLength: 1, maxLength: 6 }),
+        async (scheduler, statuses) => {
+          const expiry = createSessionExpiry()
+          expiry.attach()
+          const sends = statuses.map(() => 0)
+          let settled = 0
+          const count = () => {
+            settled += 1
+          }
+          statuses.forEach((status, index) => {
+            void answerUnlessLeft(
+              sendWithSignIn(() => {
+                sends[index] += 1
+                return scheduler.schedule(
+                  Promise.resolve(status === 200 ? answer(200) : refused401())
+                )
+              }, expiry),
+              expiry,
+              expiry.round()
+            ).then(count, count)
+          })
+          // The user signs out before any answer arrived. Then, somewhere
+          // among the answers, someone signs in and renews the session in
+          // place.
+          expiry.leave()
+          void scheduler.schedule(Promise.resolve("next user")).then(() => {
+            expiry.attach()
+            expiry.resume()
+          })
+          await scheduler.waitIdle()
+          // The last answer's own steps (reading the 401's code).
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          expect(settled).toBe(0)
+          expect(sends).toEqual(statuses.map(() => 1))
           expect(expiry.isWaiting()).toBe(false)
         }
       )

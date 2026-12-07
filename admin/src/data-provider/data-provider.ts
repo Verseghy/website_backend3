@@ -22,9 +22,14 @@
  * the layout's in-place sign-in dialog and is sent again, unchanged, after
  * the sign-in, so the form that started it stays open with what the user
  * typed (`src/auth/session-expiry.ts`). A handler sees a `401 unauthorized`
- * only when the user gave up, and rejects it with `refusalError` like any
- * refusal; ra-core's `checkError` then signs out. A `401` with another code
- * never waits: it is the request's own answer.
+ * only when the wait was given up, and rejects it with `refusalError` like
+ * any refusal; ra-core's `checkError` then signs out. A `401` with another
+ * code never waits: it is the request's own answer.
+ *
+ * A call that began before a sign-out never settles after it
+ * (`answerUnlessLeft`): its page is gone, and ra-core would sign out again
+ * on its `401`, or cache its record behind the sign-in page. The provider
+ * does this for every handler.
  *
  * The provider declares `supportAbortSignal`, so ra-core's query hooks pass
  * react-query's `signal` in a query's params. A handler passes it on in
@@ -38,7 +43,11 @@
 import type { DataProvider } from "ra-core"
 
 import { basePathProblem } from "@/api/base-path"
-import { sendWithSignIn, type SessionExpiry } from "@/auth/session-expiry"
+import {
+  answerUnlessLeft,
+  sendWithSignIn,
+  type SessionExpiry,
+} from "@/auth/session-expiry"
 import type { MessageKey } from "@/i18n/keys"
 
 /** The ra-core data provider methods backend3 implements, in ra-core's order. */
@@ -92,10 +101,11 @@ export interface DataProviderContext {
    *   sign-in.
    * @returns the first answer that does not say the session ended: a
    *   `401 unauthorized` waits for the in-place sign-in, and the request is
-   *   sent again after it. That `401` itself comes back only when the user
-   *   gave up or no dialog is mounted; the handler rejects it with
-   *   `refusalError`, and `checkError` signs out. A `401` with another code
-   *   comes back at once.
+   *   sent again after it. That `401` itself comes back only when the wait
+   *   was given up or no dialog is mounted; the handler rejects it with
+   *   `refusalError`, and `checkError` signs out, unless a sign-out is what
+   *   ended the wait: then ra-core never sees the handler's answer. A `401`
+   *   with another code comes back at once.
    * @throws {TypeError} when `path` does not start with `/` or the body is a
    *   stream, which could not be sent again.
    * Rejects with `fetch`'s rejection (a network failure, an abort).
@@ -240,7 +250,8 @@ function validateOptions(options: DataProviderOptions): void {
  *   {@link DataProviderOptions}.
  * @returns an ra-core `DataProvider` with `supportAbortSignal: true`. A
  *   call whose resource or method has no handler returns a promise rejected
- *   with {@link DataProviderNotImplementedError}.
+ *   with {@link DataProviderNotImplementedError}, and a call that began
+ *   before a sign-out never settles after it.
  * @throws {DataProviderConfigError} when the options are invalid.
  */
 export function createDataProvider(options: DataProviderOptions): DataProvider {
@@ -288,14 +299,18 @@ export function createDataProvider(options: DataProviderOptions): DataProvider {
         new DataProviderNotImplementedError(method, resource)
       )
     }
+    // Read before the handler sends anything: what began before a sign-out
+    // belongs to the page that the sign-out left.
+    const began = sessionExpiry.round()
     // The handler table is typed per method above; `dispatch` is generic over
     // the method, so TypeScript cannot relate the parameter types here.
-    return (
+    const answer = (
       handler as (
         params: unknown,
         context: DataProviderContext
       ) => Promise<unknown>
     )(params, context)
+    return answerUnlessLeft(answer, sessionExpiry, began)
   }
 
   const provider = {

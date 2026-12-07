@@ -50,9 +50,8 @@ export function signOutErrorMessage(error: unknown): UiMessage {
  * the page that ra-core's notifications sit behind.
  *
  * Unlike the user menu's, it lets ra-core return to the current page after
- * the next sign-in: ra-core's own `logout({})`, which the waiting requests'
- * `401`s set off at the same time, does so too, and the two must not race
- * to different targets.
+ * the next sign-in, as ra-core's own `logout({})` does after a session that
+ * ended.
  *
  * @returns a function that resolves once the server confirmed that no
  *   session is left (`204`, or `401` for one that had ended already) and

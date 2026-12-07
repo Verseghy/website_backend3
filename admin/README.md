@@ -12,7 +12,7 @@ licences (see `../THIRD_PARTY.md`).
 | `src/main.tsx` | composition root: the only place that reads the build environment |
 | `src/App.tsx`, `src/router.tsx` | the `<Admin>` root and its browser-history router under `/admin` |
 | `src/i18n/` | `hu.ts`, the single message file, and the provider (ADR 0021) |
-| `src/auth/` | the auth provider, the only client of `/api/admin/auth`, the Hungarian sign-in screen and the sign-out hook (ADR 0006) |
+| `src/auth/` | the auth provider, the only client of `/api/admin/auth`, the Hungarian sign-in screen, the sign-out hook and the navigation to the sign-in page (ADR 0006) |
 | `src/api/` | helpers shared by the auth and data providers: the same-origin API base path and the error-envelope reader (ADR 0021 §4) |
 | `src/data-provider/` | backend3's own ra-core data provider, and the generic reads of every resource over the shared admin list contract (`list-handlers.ts`, `list-contract.ts`) |
 | `src/resources/` | the resources' screens, one directory each (so far `labels/`, the „Címkék” list), `ResourceList`, the list page every resource uses, and `handlers.ts`, every resource's data-provider handlers |

@@ -115,6 +115,23 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
   throw new Error("expected the promise to reject")
 }
 
+/**
+ * Whether a promise is still pending once everything that is on its way has
+ * happened.
+ *
+ * @param promise - the promise to watch.
+ * @returns `false` when it resolved or rejected.
+ */
+async function staysPending(promise: Promise<unknown>): Promise<boolean> {
+  let pending = true
+  const settled = () => {
+    pending = false
+  }
+  promise.then(settled, settled)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  return pending
+}
+
 describe("createAuthProvider", () => {
   it.each(["", "api/admin", "/api/admin/", "https://example.org/api", "//x"])(
     "refuses the apiBaseUrl %j with the data provider's message",
@@ -455,7 +472,8 @@ describe("canAccess", () => {
     const slow = provider.checkAuth({})
     await provider.logout({})
     release(json(200, EDITOR))
-    await slow
+    // Nor does the check of the page that was left get an answer.
+    expect(await staysPending(slow)).toBe(true)
     await expect(
       provider.canAccess?.({ action: "list", resource: "probes" } as never)
     ).rejects.toBeInstanceOf(SessionCheckError)
@@ -666,6 +684,40 @@ describe("checkAuth", () => {
     expect(error.status).toBeNull()
     expect(error.message).toBe("ra.notification.http_error")
   })
+
+  it.each([
+    ["a 503", new Response(null, { status: 503 })],
+    ["a 200 that is not an account", json(200, { pid: "" })],
+    ["no answer", new TypeError("Failed to fetch")],
+  ])(
+    "keeps the page and its access answer on %s once the session is known",
+    async (_case, failure) => {
+      const { provider, fetch } = providerAnswering(failure)
+      fetch.mockResolvedValueOnce(json(200, EDITOR))
+      await provider.checkAuth({})
+      await expect(provider.checkAuth({})).resolves.toBeUndefined()
+      expect(fetch).toHaveBeenCalledTimes(2)
+      await expect(
+        provider.canAccess?.({ action: "list", resource: "probes" } as never)
+      ).resolves.toBe(true)
+      expect(fetch).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it.each([
+    ["a sign-in", json(200, { step: "done" })],
+    ["a 401", json(401, envelope("unauthorized"))],
+  ])("rejects a failure again after %s", async (_case, end) => {
+    const { provider, fetch } = providerAnswering(
+      new Response(null, { status: 503 })
+    )
+    fetch.mockResolvedValueOnce(json(200, ME)).mockResolvedValueOnce(end)
+    await provider.checkAuth({})
+    await (end.status === 200
+      ? provider.login({ email: ME.email, password: "jelszó" })
+      : rejection(provider.checkAuth({})))
+    await expect(provider.checkAuth({})).rejects.toMatchObject({ status: 503 })
+  })
 })
 
 describe("checkError", () => {
@@ -805,10 +857,47 @@ describe("checkError", () => {
     })
     await provider.logout({})
     await answer(json(200, EDITOR))
-    await inFlight
-    await expect(refused).resolves.toBeUndefined()
+    // The page that asked is left: neither check is answered.
+    expect(await staysPending(Promise.race([inFlight, refused]))).toBe(true)
     // The read in flight, and nothing for the session that ended.
     expect(sent()).toBe(1)
+  })
+
+  it("does not answer a 401 after a sign-out, so ra-core signs out only once", async () => {
+    const { provider } = providerAnswering(new Response(null, { status: 204 }))
+    const refusal = { status: 401, message: "errors.unauthorized" }
+    for (const params of [{}, SIGN_OUT_PARAMS]) {
+      await provider.logout(params)
+      expect(await staysPending(provider.checkError(refusal))).toBe(true)
+    }
+    // Every other error is the screen's own, as before.
+    await expect(provider.checkError({ status: 500 })).resolves.toBeUndefined()
+  })
+
+  it("signs out on a 401 again after the next sign-in", async () => {
+    const { provider } = providerAnswering(json(200, { step: "done" }))
+    await provider.logout({})
+    await provider.login({ email: ME.email, password: "jelszó" })
+    await expect(provider.checkError({ status: 401 })).rejects.toBeInstanceOf(
+      SessionCheckError
+    )
+  })
+
+  it("signs out on a 401 again once /auth/me finds a session of another tab", async () => {
+    const { provider } = providerAnswering(json(200, ME))
+    await provider.logout({})
+    await provider.checkAuth({})
+    await expect(provider.checkError({ status: 401 })).rejects.toBeInstanceOf(
+      SessionCheckError
+    )
+  })
+
+  it("signs out on a 401 after a sign-out that the server did not confirm", async () => {
+    const { provider } = providerAnswering(json(500, envelope("internal")))
+    await rejection(provider.logout(SIGN_OUT_PARAMS))
+    await expect(provider.checkError({ status: 401 })).rejects.toBeInstanceOf(
+      SessionCheckError
+    )
   })
 
   it("signs out after a waiting refetch says the session has ended", async () => {
@@ -1606,12 +1695,13 @@ describe("sessionAccount", () => {
       )
       sessionExpiry.attach()
       await provider.checkAuth({})
-      // A check is waiting when ra-core signs out.
-      const waiting = rejection(provider.checkAuth({}))
+      // A check is waiting when ra-core signs out. It gets no answer:
+      // ra-core would sign out again on a rejection.
+      const waiting = provider.checkAuth({})
       await vi.waitFor(() => expect(sessionExpiry.isWaiting()).toBe(true))
       await provider.logout(params)
-      expect(((await waiting) as SessionCheckError).status).toBe(401)
-      // ra-core's last check before it leaves: answered at once.
+      expect(await staysPending(waiting)).toBe(true)
+      // A check that begins after the sign-out is answered at once.
       const error = (await rejection(
         provider.checkAuth({})
       )) as SessionCheckError
