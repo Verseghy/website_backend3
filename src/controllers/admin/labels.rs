@@ -12,8 +12,10 @@
 //! envelope that names the parameter (`crate::dtos::admin::list`). By
 //! default the labels come by name in the Hungarian alphabet (`COLLATE
 //! hu_icu`, ADR 0020 §4), then by id descending (SHR-03), 25 to a page
-//! (SHR-02). A label in the trash is neither listed nor read: the record
-//! route answers `404 not_found` for it, as for an id that never existed.
+//! (SHR-02), and `q` searches their names, whatever the case and accents
+//! (SHR-04, ADR 0020 §3). A label in the trash is neither listed nor read:
+//! the record route answers `404 not_found` for it, as for an id that never
+//! existed.
 //!
 //! The writes are the first writes, and follow the shared write contract
 //! (recipe 12 of the project skill), in this order:
@@ -125,8 +127,8 @@ fn request_id_of(request_id: Option<Extension<LocoRequestId>>) -> Option<String>
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
-///   `order` and the `id` filter (the module documentation and
-///   `crate::domain::labels::LIST`).
+///   `order`, the `id` filter and the search `q` (the module documentation
+///   and `crate::domain::labels::LIST`).
 ///
 /// A query that the list contract refuses answers its `422` envelope before
 /// the database is asked anything.

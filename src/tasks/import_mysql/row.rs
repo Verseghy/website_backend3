@@ -1,0 +1,174 @@
+//! Reads the values of a legacy row (docs/design/data-migration.md §5.3).
+//!
+//! A step reads the rows of its table with `source::select_rows` in the
+//! source session and decodes each through a [`LegacyRow`], which knows the
+//! table and the row's key, so that a value that breaks a global rule stops
+//! the run with a message that names table, row and column. The rules are
+//! pure (`domain::import_mysql::values`); only the driver's types stay here.
+//!
+//! Which method reads a column depends on the legacy column, never on the
+//! target's: [`LegacyRow::text`] and the others are for a legacy column that
+//! is `NOT NULL`, [`LegacyRow::optional_text`] for one that admits NULL. A
+//! NULL whose target column is `NOT NULL` then refuses only its row, through
+//! `TargetRule::not_null` and `EntityTable::refuse`, so a dry run collects it
+//! (ADR 0047 §2).
+//!
+//! Text is read as bytes, not as the driver's `String`: the driver would
+//! refuse invalid UTF-8 with an error that names the column but not the row.
+//! This file sends nothing to the source.
+
+use std::num::NonZeroU32;
+
+use loco_rs::{Error, Result};
+use sqlx::{MySql, Row, mysql::MySqlRow};
+
+use super::source::source_error;
+use crate::domain::import_mysql::{
+    source_tables::SourceTable,
+    values::{LegacyCell, RowKey},
+};
+
+/// One row of a legacy table, with its key.
+pub struct LegacyRow<'r> {
+    table: SourceTable,
+    key: RowKey,
+    row: &'r MySqlRow,
+}
+
+impl<'r> LegacyRow<'r> {
+    /// The row `row` of `table`, whose key is `key_columns`.
+    ///
+    /// - `table`: the legacy table the row was read from.
+    /// - `row`: the row, which holds the key columns.
+    /// - `key_columns`: the id columns of the table's primary key: `id`, or
+    ///   the two columns of a join table. They only name the row here, so a
+    ///   join table's reference to a row that is not there passes
+    ///   ([`Self::reference`]).
+    ///
+    /// # Errors
+    ///
+    /// A key column that is missing, or whose value is no number that a
+    /// `bigint` can hold.
+    pub fn new(
+        table: SourceTable,
+        row: &'r MySqlRow,
+        key_columns: &[&'static str],
+    ) -> Result<Self> {
+        let mut legacy = Self {
+            table,
+            key: RowKey::new(Vec::new()),
+            row,
+        };
+        // A key column that cannot be read is named itself; the empty key
+        // shows as a row without a readable one.
+        let key = key_columns
+            .iter()
+            .map(|column| Ok((*column, legacy.reference(column)?)))
+            .collect::<Result<Vec<_>>>()?;
+        legacy.key = RowKey::new(key);
+        Ok(legacy)
+    }
+
+    /// The row's own id in `column`, which the target row keeps. An id of
+    /// another row is read with [`Self::reference`].
+    ///
+    /// - `column`: the unsigned integer column of the row's id.
+    ///
+    /// # Errors
+    ///
+    /// A value that is no legacy id, or a column that is missing or of
+    /// another type.
+    pub fn id(&self, column: &'static str) -> Result<NonZeroU32> {
+        let value = self.required::<u64>(column)?;
+        self.cell(column).id(value).map_err(Error::msg)
+    }
+
+    /// The id of another row in `column`, unchanged. A row that is not there
+    /// is the target's foreign key to refuse, which a dry run collects.
+    ///
+    /// - `column`: an unsigned integer column that is `NOT NULL`.
+    ///
+    /// # Errors
+    ///
+    /// A number that a `bigint` cannot hold, or a column that is missing or
+    /// of another type.
+    pub fn reference(&self, column: &'static str) -> Result<i64> {
+        let value = self.required::<u64>(column)?;
+        self.cell(column).reference(value).map_err(Error::msg)
+    }
+
+    /// The text in `column`, verbatim.
+    ///
+    /// - `column`: a text column that is `NOT NULL`.
+    ///
+    /// # Errors
+    ///
+    /// A value that is NULL, is not valid UTF-8 or holds U+0000, or a column
+    /// that is missing or of another type.
+    pub fn text(&self, column: &'static str) -> Result<String> {
+        let bytes = self.required::<Vec<u8>>(column)?;
+        self.cell(column).text(bytes).map_err(Error::msg)
+    }
+
+    /// The text in `column`, verbatim, or `None` for NULL, which stays NULL
+    /// (data-migration.md §5.3) unless the target column is `NOT NULL`.
+    ///
+    /// - `column`: a text column that admits NULL.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::text`], but for NULL.
+    pub fn optional_text(&self, column: &'static str) -> Result<Option<String>> {
+        self.value::<Vec<u8>>(column)?
+            .map(|bytes| self.cell(column).text(bytes).map_err(Error::msg))
+            .transpose()
+    }
+
+    /// The flag in the `tinyint(1)` column `column`.
+    ///
+    /// - `column`: a signed integer column that is `NOT NULL`, as every flag
+    ///   of the legacy schema is.
+    ///
+    /// # Errors
+    ///
+    /// A value that is NULL or neither 0 nor 1, or a column that is missing
+    /// or of another type.
+    pub fn boolean(&self, column: &'static str) -> Result<bool> {
+        // As a number: the driver's `bool` reads every number but 0 as true.
+        let value = self.required::<i64>(column)?;
+        self.cell(column).boolean(value).map_err(Error::msg)
+    }
+
+    /// The value in `column`, which is `NOT NULL` in the legacy schema, or
+    /// the refusal of a NULL.
+    fn required<T>(&self, column: &'static str) -> Result<T>
+    where
+        T: sqlx::Decode<'r, MySql> + sqlx::Type<MySql>,
+    {
+        let value = self.value(column)?;
+        self.cell(column).required(value).map_err(Error::msg)
+    }
+
+    /// The value in `column` as the driver decodes it, `None` for NULL.
+    fn value<T>(&self, column: &'static str) -> Result<Option<T>>
+    where
+        T: sqlx::Decode<'r, MySql> + sqlx::Type<MySql>,
+    {
+        self.row.try_get(column).map_err(|error| {
+            let table = self.table.name();
+            source_error(
+                &format!("reading `{table}`.`{column}` ({})", self.key),
+                &error,
+            )
+        })
+    }
+
+    /// Where the value of `column` stands.
+    fn cell(&self, column: &'static str) -> LegacyCell<'_> {
+        LegacyCell {
+            table: self.table,
+            key: &self.key,
+            column,
+        }
+    }
+}

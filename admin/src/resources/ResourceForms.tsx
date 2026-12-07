@@ -6,10 +6,12 @@
  * Why they exist, as `ResourceList` does for the lists: ra-core's defaults
  * do not fit the admin API.
  *
- * - An edit is saved in ra-core's `pessimistic` mode. The default,
- *   `undoable`, leaves the form and reports success before the request is
- *   even sent, so a refused field (`422`, `409`) could not be shown at its
- *   input, and the typed values would be gone.
+ * - Both pages save in ra-core's `pessimistic` mode, which a screen cannot
+ *   change. The default for an edit, `undoable`, leaves the form and reports
+ *   success before the request is even sent, so a refused field (`422`,
+ *   `409`) could not be shown at its input, the typed values would be gone,
+ *   and after a sign-out the request could go out under the next user's
+ *   session (`admin/CLAUDE.md`, "One sign-out").
  * - A plain save leads to the list from both pages. ra-core's create would
  *   lead to the edit page, which „Mentés és szerkesztés” of the
  *   `SaveToolbar` does.
@@ -87,16 +89,21 @@ function useSaveRejected(): (error: Error) => void {
 /**
  * The create page of a resource.
  *
- * @param props - the kit `Create`'s props; `redirect` defaults to the list,
- *   and `mutationOptions.onError` to the notification of the refusal.
+ * @param props - the kit `Create`'s props, without `mutationMode`, which the
+ *   page sets itself; `redirect` defaults to the list, and
+ *   `mutationOptions.onError` to the notification of the refusal.
  * @returns the page.
  */
-export function ResourceCreate({ mutationOptions, ...props }: CreateProps) {
+export function ResourceCreate({
+  mutationOptions,
+  ...props
+}: Omit<CreateProps, "mutationMode">) {
   const onError = useSaveRejected()
   return (
     <Create
       redirect="list"
       {...props}
+      mutationMode="pessimistic"
       mutationOptions={{ onError, ...mutationOptions }}
     />
   )

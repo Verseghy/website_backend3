@@ -7,8 +7,24 @@
 //! one array of about 150,000 ids, which fits in 1 MiB, take seconds in a
 //! release build and minutes in a test build. The pure module's own tests
 //! cannot measure time (ADR 0008 rule 1 keeps the clock out of
-//! `src/domain/`), so this test does, with a budget far above what a linear
-//! parser needs and far below what a quadratic one takes.
+//! `src/domain/`), so this test does. It cannot count its work instead, as
+//! the normaliser's cost tests do (`src/domain/normalise/cost.rs`): the work
+//! is in toml's parser and in lookups in lists and maps, which no code of
+//! backend3 sees one by one.
+//!
+//! **The margins**, measured in a test build on a busy development machine
+//! about 2 to 3 times slower than CI's runners, against the budget of 10
+//! seconds. The parser took at most 1.6 seconds for any of the three files,
+//! and up to about 4 in a full test run with twice as much to run as the
+//! machine has cores. A parser that searches the ids before each id of an
+//! array took 124 to 157 seconds of processor time for the first, at least
+//! 12 times the budget, so about 4 times or more on CI.
+//!
+//! The file of many entries is no such guard, and no budget makes it one: it
+//! fits only about 17,000 entries. A parser that searches a list of the
+//! earlier posts for each one took 1.1 to 1.6 seconds, as long as the good
+//! one, and one that walks its maps for every lookup 18 seconds, about 7 on
+//! CI. That test bounds how long the largest file may take, and no more.
 
 use std::time::{Duration, Instant};
 
@@ -17,9 +33,9 @@ use backend3::domain::import_mysql::resolutions::{MAX_FILE_BYTES, parse};
 use crate::support::time_limit;
 
 /// The longest a parse of one largest file may take, in any build; a slow
-/// machine stretches it with [`time_limit`]. A linear parser takes well under
-/// a second for one in a test build.
-const BUDGET: Duration = Duration::from_secs(20);
+/// machine stretches it with [`time_limit`]. The module documentation has the
+/// margins.
+const BUDGET: Duration = Duration::from_secs(10);
 
 /// The ids `1, 2, 3, ...` as a TOML array body (without the brackets), as
 /// many as fit in `bytes` bytes.
@@ -100,6 +116,6 @@ fn as_many_entries_as_the_size_limit_allows_parse_within_the_budget() {
     let elapsed = timed_parse(&text);
     assert!(
         elapsed < time_limit(BUDGET),
-        "{entries} entries took {elapsed:?}: the parser is not linear in the file"
+        "{entries} entries took {elapsed:?}: the parser is too slow for the largest file"
     );
 }

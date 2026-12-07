@@ -395,7 +395,7 @@ impl<'p> StyleReview<'p> {
             groups: BTreeMap::new(),
             counted: BTreeMap::new(),
         };
-        let mut stack: Vec<_> = html.root_element().children().collect();
+        let mut stack: Vec<_> = dom::children_of(*html.root_element()).collect();
         while let Some(node) = stack.pop() {
             let Node::Element(element) = node.value() else {
                 continue;
@@ -414,7 +414,7 @@ impl<'p> StyleReview<'p> {
                     review.style(name, style, style_rule.rule);
                 }
             }
-            stack.extend(node.children());
+            stack.extend(dom::children_of(node));
         }
         review
     }

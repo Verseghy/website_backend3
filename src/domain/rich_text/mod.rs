@@ -56,6 +56,7 @@ pub mod search_text;
 pub mod structure;
 pub mod url_rules;
 pub mod validate;
+pub(super) mod walks;
 
 pub use policy::{POLICY_VERSION, PolicyError, SanitizePolicy};
 pub use report::{Removal, RemovalReport, RemovalRule};

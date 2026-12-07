@@ -108,6 +108,44 @@ describe("createDataProvider", () => {
     )
   })
 
+  it("gives a call that began before a sign-out no answer, whether it succeeds or fails", async () => {
+    const { fetch, sessionExpiry } = stubs()
+    let finish: () => void = () => undefined
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const provider = createDataProvider({
+      fetch,
+      sessionExpiry,
+      apiBaseUrl: "/api/admin",
+      resources: {
+        labels: {
+          getOne: async () => {
+            await finished
+            return { data: { id: 1 } as never }
+          },
+          update: async () => {
+            await finished
+            throw new Error("refused")
+          },
+        },
+      },
+    })
+    const settled = vi.fn()
+    provider.getOne("labels", { id: 1 }).then(settled, settled)
+    provider
+      .update("labels", { id: 1, data: {}, previousData: { id: 1 } })
+      .then(settled, settled)
+    sessionExpiry.leave()
+    finish()
+    // A call that begins after the sign-out is answered, and so is done
+    // after the two before it would have been.
+    await expect(provider.getOne("labels", { id: 1 })).resolves.toEqual({
+      data: { id: 1 },
+    })
+    expect(settled).not.toHaveBeenCalled()
+  })
+
   it("still rejects the methods a registered resource does not implement", async () => {
     const provider = createDataProvider({
       ...stubs(),

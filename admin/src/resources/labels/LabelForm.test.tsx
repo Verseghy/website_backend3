@@ -15,7 +15,12 @@ import type { AccessAction } from "@/bindings/AccessAction"
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
-import { LABEL_EDITOR, mountLabelsAdmin, refusal } from "@/test/labels-admin"
+import {
+  AFTER_NAVIGATION,
+  LABEL_EDITOR,
+  mountLabelsAdmin,
+  refusal,
+} from "@/test/labels-admin"
 
 /** Two invented labels; the first one's name is longer than a list cell. */
 const LABELS: readonly LabelResponse[] = [
@@ -77,14 +82,6 @@ async function fill(name: string, colour: string): Promise<void> {
   await userEvent.clear(colourInput())
   await userEvent.type(colourInput(), colour)
 }
-
-/**
- * How long a test waits for the content of the page that follows a save.
- * React renders a navigation as a transition, which other work may hold
- * back until it expires after five seconds, as long as the suite's default
- * wait; a loaded machine comes that far.
- */
-const AFTER_NAVIGATION = { timeout: 15_000 }
 
 /**
  * Waits until the admin is at `path`.

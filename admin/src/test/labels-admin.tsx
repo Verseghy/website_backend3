@@ -5,8 +5,9 @@
  * provider with the handlers of `src/resources/handlers.ts`, all over one
  * `fetch` stub.
  *
- * The stub keeps the labels it is given, in that order whatever the sort:
- * ordering, trimming and the field rules are the server's
+ * The stub keeps the labels it is given and lists all of them, in that
+ * order, whatever the sort and the search term: ordering, searching,
+ * trimming and the field rules are the server's
  * (`tests/requests/admin_labels.rs`, `admin_labels_write.rs`, and the
  * Playwright suite against backend3). It stores every save but the one
  * that a test refuses with `refuseNext`. Every Hungarian key a screen looks
@@ -39,6 +40,15 @@ export const LABEL_EDITOR: MeResponse = {
   is_admin: false,
   access: { labels: ["list", "show", "create", "edit"] },
 }
+
+/**
+ * How long a test waits for what follows a navigation: the page after a
+ * save, or the list after a new page, sort or search term, which are in its
+ * address. React renders a navigation as a transition, which other work may
+ * hold back until it expires after five seconds, as long as the suite's
+ * default wait; a loaded machine comes that far.
+ */
+export const AFTER_NAVIGATION = { timeout: 15_000 }
 
 /**
  * A JSON answer.

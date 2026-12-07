@@ -26,20 +26,33 @@
  *   handed back after a give-up. Only a `401` to a request sent with the
  *   current cookie waits, so a request is never sent twice per sign-in, and
  *   it waits again only after the user signed in again.
- * - **Giving up hands the `401` back.** When the user leaves the dialog (a
- *   sign-out that the server confirmed, see `SessionExpiryDialog.tsx`), or
- *   the dialog unmounts (the sign-in page replaced the layout), every waiting
- *   request resolves with its own `401`: a data-provider handler rejects it
- *   with `refusalError`, `checkError` signs out on it, and ra-core shows the
+ * - **Giving up hands the `401` back.** When the wait is given up without a
+ *   sign-out (the dialog unmounts while requests wait), every waiting request
+ *   resolves with its own `401`: a data-provider handler rejects it with
+ *   `refusalError`, `checkError` signs out on it, and ra-core shows the
  *   sign-in page, as it did before this queue existed.
+ * - **A page that was left gets no more answers.** Every sign-out
+ *   (`leave`), „Kilépés” in the dialog included, also ends the round, and
+ *   from then on a data-provider call or session check that began before it
+ *   never settles ({@link answerUnlessLeft}). Its page is gone, and any
+ *   answer would do harm: a `401` makes ra-core sign out a second time, or
+ *   sign out whoever signed in meanwhile, and report a refused save as done;
+ *   a `200` puts the old account's record back into the query cache, behind
+ *   the sign-in page. Such a request is never sent again either, whoever
+ *   signs in next. The router provider calls `leave` once more when the
+ *   sign-in page is on screen, for what the old page sent in between
+ *   (`sign-in-navigation.ts`). A call that begins only after that is not
+ *   covered: an undoable write waits for its notification to close, also on
+ *   the sign-in page, and is then sent with the next user's cookie. So every
+ *   write is `pessimistic` (`admin/CLAUDE.md`, "One sign-out").
  * - **Given up stays given up.** After a give-up, every later `401` is
  *   handed back at once too, until a dialog is attached again (the layout
  *   mounts after the next sign-in on the sign-in page) or a sign-in ends a
  *   round. ra-core needs that: before it signs out on a refused request, it
  *   asks `checkAuth` once more whether a session is left, and that check's
- *   `401` must not open the dialog the user has just left. The auth
- *   provider gives up the same way on every sign-out, so nothing asks for
- *   an in-place sign-in while ra-core leaves the signed-in pages.
+ *   `401` must not open the dialog that was just given up. A sign-out
+ *   gives up the same way, so nothing asks for an in-place sign-in while
+ *   ra-core leaves the signed-in pages.
  * - **No dialog, no wait.** A `401` while no dialog is mounted (the first
  *   session check of a page load, the sign-in page) is handed back at once,
  *   so a visitor without a session still lands on the sign-in page.
@@ -100,8 +113,9 @@ export interface SessionExpiry {
    *   ends when it fires.
    * @returns `resumed` when the request should be sent again, `abandoned`
    *   when its `401` should be handed back. A request that left before the
-   *   last round ended gets that round's outcome at once, and every request
-   *   gets `abandoned` at once while no dialog is mounted or after a
+   *   last round ended gets that round's outcome at once, or `abandoned`
+   *   when a sign-out came after it ({@link SessionExpiry.leave}), and every
+   *   request gets `abandoned` at once while no dialog is mounted or after a
    *   give-up (see {@link SessionExpiry.abandon}).
    * @throws {RangeError} when `sentIn` is not a round that has begun: a
    *   programming error in the caller.
@@ -137,11 +151,27 @@ export interface SessionExpiry {
    */
   resume(): void
   /**
-   * The user gave up, or signed out: ends the round, hands every waiting
-   * request its `401`, and hands back every later `401` at once until a
-   * dialog is attached again or a sign-in ends a round.
+   * The user gave up: ends the round, hands every waiting request its
+   * `401`, and hands back every later `401` at once until a dialog is
+   * attached again or a sign-in ends a round.
    */
   abandon(): void
+  /**
+   * The user signed out, so ra-core leaves the signed-in pages: gives up as
+   * {@link SessionExpiry.abandon} does, and from now on
+   * {@link SessionExpiry.leftSince} is true for everything that began
+   * before. The auth provider calls it on every sign-out, and the router
+   * provider again once the sign-in page has replaced the old page.
+   */
+  leave(): void
+  /**
+   * Whether the page that began something has been left by a sign-out
+   * since.
+   *
+   * @param round - the {@link SessionExpiry.round} in which it began.
+   * @returns `true` when a {@link SessionExpiry.leave} came after it.
+   */
+  leftSince(round: number): boolean
 }
 
 /** One request that waits for the sign-in. */
@@ -165,6 +195,9 @@ export function createSessionExpiry(): SessionExpiry {
   // read only once `round` is above 0.
   let lastOutcome: SignInWait = "abandoned"
   let dialogs = 0
+  // The round that the last sign-out began: whatever began in an earlier
+  // one belongs to a page that was left.
+  let leftAt = 0
   // Set by a give-up, cleared by a newly attached dialog or a sign-in.
   let givenUp = false
   let waiting = false
@@ -209,6 +242,11 @@ export function createSessionExpiry(): SessionExpiry {
         throw new RangeError(
           `waitForSignIn expects the round the request was sent in, a whole number from 0 to ${String(round)}; got ${String(sentIn)}. Read round() right before the request is sent.`
         )
+      }
+      if (sentIn < leftAt) {
+        // Never "resumed", even when a later round ended with a sign-in: the
+        // request would be sent again for an account that did not make it.
+        return Promise.resolve<SignInWait>("abandoned")
       }
       if (sentIn < round) {
         return Promise.resolve(lastOutcome)
@@ -268,7 +306,49 @@ export function createSessionExpiry(): SessionExpiry {
     resume: () => endRound("resumed"),
 
     abandon: () => endRound("abandoned"),
+
+    leave() {
+      // Before the waiting requests are released: they ask `leftSince`.
+      leftAt = round + 1
+      endRound("abandoned")
+    },
+
+    leftSince: (began) => began < leftAt,
   }
+}
+
+/**
+ * Passes an answer on, unless the page that waits for it has been left by a
+ * sign-out meanwhile (the module documentation says why it must not get
+ * one).
+ *
+ * @param answer - the work whose answer the page waits for.
+ * @param expiry - the retry queue.
+ * @param began - {@link SessionExpiry.round}, read before the work began.
+ * @returns a promise that settles as `answer` does, or never, once
+ *   {@link SessionExpiry.leftSince} is true for `began`. A promise that
+ *   never settles holds nothing up: ra-core drops its queries and mutations
+ *   when it signs out, and the promise is garbage-collected with them.
+ */
+export function answerUnlessLeft<Answer>(
+  answer: Promise<Answer>,
+  expiry: SessionExpiry,
+  began: number
+): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    answer.then(
+      (value) => {
+        if (!expiry.leftSince(began)) {
+          resolve(value)
+        }
+      },
+      (error: unknown) => {
+        if (!expiry.leftSince(began)) {
+          reject(error)
+        }
+      }
+    )
+  })
 }
 
 /**

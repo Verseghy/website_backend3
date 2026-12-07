@@ -1,18 +1,24 @@
 /**
- * The „Címkék” list (parity LBL-01; SHR-02, SHR-03, SHR-05) in the whole
- * admin over the fake admin API of `src/test/labels-admin.tsx`. These tests
- * check what the screen shows and what it asks for; the order is the
- * server's (`tests/requests/admin_labels.rs`, `e2e/labels.spec.ts`).
+ * The „Címkék” list (parity LBL-01; SHR-02, SHR-03, SHR-04, SHR-05) in the
+ * whole admin over the fake admin API of `src/test/labels-admin.tsx`. These
+ * tests check what the screen shows and what it asks for; the order and the
+ * search are the server's (`tests/requests/admin_labels.rs`,
+ * `e2e/labels.spec.ts`).
  */
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { beforeEach, describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
-import { LABEL_EDITOR, mountLabelsAdmin } from "@/test/labels-admin"
+import {
+  AFTER_NAVIGATION,
+  LABEL_EDITOR,
+  mountLabelsAdmin,
+  refusal,
+} from "@/test/labels-admin"
 
 /** 30 invented labels: more than one page of 25. */
 const LABELS: readonly LabelResponse[] = Array.from(
@@ -141,7 +147,7 @@ describe("the „Címkék” list", () => {
       expect(api.listQueries()).toContain(
         "page=1&perPage=25&sort=color&order=ASC"
       )
-    })
+    }, AFTER_NAVIGATION)
 
     await userEvent.click(
       screen.getByRole("button", { name: hu.resources.labels.fields.color })
@@ -150,7 +156,7 @@ describe("the „Címkék” list", () => {
       expect(api.listQueries()).toContain(
         "page=1&perPage=25&sort=color&order=DESC"
       )
-    })
+    }, AFTER_NAVIGATION)
 
     // Another column sorts A to Zs again. That page may come from ra-core's
     // cache, so the list's address says what it shows.
@@ -164,7 +170,7 @@ describe("the „Címkék” list", () => {
         shown.get("order"),
         shown.get("page"),
       ]).toEqual(["name", "ASC", "1"])
-    })
+    }, AFTER_NAVIGATION)
     // Every request asked for one of the two sortable fields of the
     // server's allow-list (domain::labels::LIST), never for `id` alone.
     for (const query of api.listQueries()) {
@@ -181,10 +187,67 @@ describe("the „Címkék” list", () => {
     await userEvent.click(
       screen.getByRole("button", { name: hu.ra.navigation.next })
     )
-    expect(await screen.findByText("Próbacímke 26")).toBeInTheDocument()
+    expect(
+      await screen.findByText("Próbacímke 26", undefined, AFTER_NAVIGATION)
+    ).toBeInTheDocument()
     expect(api.listQueries()).toContain("page=2&perPage=25&sort=name&order=ASC")
     expect(screen.getByText("26–30 / 30")).toBeInTheDocument()
     expect(screen.queryByText("Próbacímke 01")).toBeNull()
+  })
+
+  it("searches by name from the first page, and an emptied box lists every label again (SHR-04)", async () => {
+    const { api, router } = mountAdmin("/admin/labels?page=2&perPage=25")
+    await screen.findByText("Próbacímke 26")
+    const box = screen.getByRole("textbox", { name: hu.ra.action.search })
+
+    await userEvent.type(box, "ünnep %")
+    await waitFor(() => {
+      expect(api.listQueries()).toContain(`${FIRST_PAGE}&q=%C3%BCnnep+%25`)
+    }, AFTER_NAVIGATION)
+
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.ra.action.clear_search })
+    )
+    expect(box).toHaveValue("")
+    // The whole first page may come from ra-core's cache, so the list's
+    // address says what it shows.
+    await waitFor(() => {
+      const shown = new URLSearchParams(router.state.location.search)
+      expect([shown.get("filter"), shown.get("page")]).toEqual(["{}", "1"])
+    }, AFTER_NAVIGATION)
+  })
+
+  it("says in Hungarian why the server refused a search term", async () => {
+    // ra-core also logs a refused list request to the console.
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    const { api } = mountAdmin("/admin/labels")
+    await screen.findByText("Próbacímke 01")
+    const refuse = refusal(422, "search.term_too_long", "q")
+    api.fetch.mockImplementation(async () => refuse())
+    await userEvent.click(
+      screen.getByRole("textbox", { name: hu.ra.action.search })
+    )
+    await userEvent.paste("x".repeat(201))
+    expect(
+      await screen.findByText(
+        "A keresett kifejezés legfeljebb 200 karakter lehet.",
+        undefined,
+        AFTER_NAVIGATION
+      )
+    ).toBeInTheDocument()
+    expect(logged.mock.calls.map(([error]) => String(error))).toEqual([
+      "HttpError: errors.search.term_too_long",
+    ])
+  })
+
+  it("opens with the search term a URL asks for in the box", async () => {
+    const filter = encodeURIComponent(JSON.stringify({ q: "próba" }))
+    const { api } = mountAdmin(`/admin/labels?filter=${filter}`)
+    await screen.findByText("Próbacímke 01")
+    expect(
+      screen.getByRole("textbox", { name: hu.ra.action.search })
+    ).toHaveValue("próba")
+    expect(api.listQueries()).toEqual([`${FIRST_PAGE}&q=pr%C3%B3ba`])
   })
 
   it("opens the page size a URL asks for", async () => {

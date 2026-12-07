@@ -23,13 +23,14 @@
  * provider's `logout` with `SIGN_OUT_PARAMS`): `POST /auth/logout`, whose
  * `401` (the usual answer: the session had ended) or `204` (a session was
  * still there, for example one that another tab or a `restart` left in the
- * cookie) says that no session is left. Only then do the waiting requests
- * get their `401`, ra-core shows the sign-in page, and what was not saved is
- * lost, as the dialog says. So the sign-in page never shows while the
- * cookie may still hold a session, which on a shared computer would be left
- * to the next person (ADR 0006 §2). A sign-out that the server did not
- * confirm keeps the dialog open with the user menu's message
- * (`signOutErrorMessage`), and the requests keep waiting.
+ * cookie) says that no session is left. Only then are the waiting requests
+ * dropped, without an answer (`session-expiry.ts`), ra-core shows the
+ * sign-in page, and what was not saved is lost, as the dialog says. So the
+ * sign-in page never shows while the cookie may still hold a session, which
+ * on a shared computer would be left to the next person (ADR 0006 §2). A
+ * sign-out that the server did not confirm keeps the dialog open with the
+ * user menu's message (`signOutErrorMessage`), and the requests keep
+ * waiting.
  *
  * These rules (only the account whose session ended continues; a `restart`
  * sends nothing that waits and ends that session; „Kilépés” is the
@@ -187,9 +188,9 @@ function SignInAgain({ expiry, email, resume, signOut }: SignInAgainProps) {
   const [pending, setPending] = useState(false)
 
   /**
-   * Signs out with the server's confirmation, then gives the waiting
-   * requests their `401`; on a failure, shows why and keeps them waiting.
-   * Called with `pending` already set.
+   * Signs out with the server's confirmation, which ends the wait; on a
+   * failure, shows why and keeps the requests waiting. Called with
+   * `pending` already set.
    */
   const leave = async () => {
     try {

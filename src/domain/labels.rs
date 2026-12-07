@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     input::{self, FieldError},
-    list_query::{Direction, FilterKey, FilterKind, ListSpec, SortKey},
+    list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::RevisionSnapshot,
 };
 
@@ -121,8 +121,9 @@ impl RevisionSnapshot for LabelRevision {
 ///   sort of its own. A list shows a label's name and colour (LBL-01).
 /// - Default order: by name, A to Zs (LBL-01, "ordered by name"; ADR 0020
 ///   §4), then by id descending (SHR-03).
-/// - Filter: `id`, the labels a post form refers to, read through ra-core's
-///   `getMany` for the label picker.
+/// - Filters: `id`, the labels a post form refers to, read through ra-core's
+///   `getMany` for the label picker; and the search box, `q`, over the name
+///   (LBL-01, "search by name"; SHR-04).
 ///
 /// The field names are those of the label DTO
 /// (`dtos::admin::labels::LabelResponse`), because ra-core sorts on a
@@ -135,11 +136,7 @@ pub const LIST: ListSpec = ListSpec {
     ],
     default_sort: "name",
     default_direction: Direction::Asc,
-    filters: &[FilterKey {
-        param: "id",
-        column: "id",
-        kind: FilterKind::Ids,
-    }],
+    filters: &[FilterKey::ids("id", "id"), FilterKey::search(&["name"])],
 };
 
 #[cfg(test)]
@@ -205,17 +202,19 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_reads_labels_by_id_and_nothing_else_filters() {
+    fn the_picker_reads_labels_by_id_the_search_box_by_name_and_nothing_else_filters() {
         let query = parse(&LIST, Some("id=4&id=2")).expect("the picker's getMany");
         assert_eq!(query.filters.len(), 1);
-        assert_eq!(query.filters[0].key.column, "id");
+        assert_eq!(query.filters[0].key.kind.columns(), ["id"]);
         assert_eq!(
             query.filters[0].value,
             FilterValue::Ids(BTreeSet::from([2, 4]))
         );
-        // Search comes with its own slice (ADR 0020 §3), the trash filter
-        // with the trash (ADR 0011 §8).
-        for param in ["q", "name", "deleted", "trashed"] {
+        let searched = parse(&LIST, Some("q=hirek")).expect("the search box");
+        assert_eq!(searched.filters.len(), 1);
+        assert_eq!(searched.filters[0].key.kind.columns(), ["name"]);
+        // The trash filter comes with the trash (ADR 0011 §8).
+        for param in ["name", "deleted", "trashed"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=x"))),
                 Err(ListQueryError::UnknownFilter(param.to_owned())),

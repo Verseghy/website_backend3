@@ -519,6 +519,19 @@ impl SourceFacts {
         &self.auto_increments
     }
 
+    /// The `AUTO_INCREMENT` of `table`, the next id MySQL would issue, or
+    /// `None` when the table has none.
+    ///
+    /// - `table`: the legacy table whose ids a target sequence continues
+    ///   (data-migration.md §5.1).
+    #[must_use]
+    pub fn auto_increment_of(&self, table: SourceTable) -> Option<u64> {
+        self.auto_increments
+            .iter()
+            .find(|entry| entry.table == table)?
+            .next_id
+    }
+
     /// The latest timestamp in the source, or `None` when no write-instant
     /// column holds a value.
     #[must_use]
@@ -856,6 +869,8 @@ mod tests {
         let facts = SourceFacts::checked(auto_increments.clone(), Some(latest), latest.at)
             .expect("at the latest timestamp");
         assert_eq!(facts.auto_increments(), auto_increments.as_slice());
+        assert_eq!(facts.auto_increment_of(SOURCE_TABLES[0]), Some(577));
+        assert_eq!(facts.auto_increment_of(SOURCE_TABLES[1]), None);
         assert_eq!(facts.latest_timestamp(), Some(latest));
         let empty = SourceFacts::checked(vec![], None, instant("2000-01-01T00:00:00Z"))
             .expect("an empty source bounds nothing");

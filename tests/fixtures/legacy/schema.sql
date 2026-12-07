@@ -7,14 +7,16 @@
 -- dump; a fresh load starts each at 1, and the import reads the source's
 -- own values (data-migration.md §3.3). Nothing else is changed, so the
 -- column types, nullability, defaults, character sets, collations, indexes
--- and the MyISAM engine are the source's. No row of data is here; the
--- synthetic fixture rows that the import steps add are written by hand,
--- never copied from a dump (data-migration.md §12).
+-- and the MyISAM engine are the source's. No row of data is here; a test
+-- that needs rows writes its own, by hand and never copied from a dump
+-- (data-migration.md §12).
 --
 -- What uses it:
 -- - compose.yaml's `mysql` service (profile `import`) loads it into its
 --   `verseghy` database when the container initialises, so CI and local
 --   runs read a source with production's schema;
+-- - tests/tasks/legacy_rows.rs loads it into the database of a test that
+--   needs legacy rows;
 -- - tests/domain/import_source_tables.rs checks that its tables are the 17
 --   of the import's source allow-list plus the 3 that the import never
 --   reads (`newsletter`, `password_resets`, `migrations`; §9.1).

@@ -206,9 +206,7 @@ pub(super) fn map_marks(html: &mut Html, report: &mut NormaliseReport) {
     // The decisions depend on the tag names alone, which no edit below
     // changes for another element, so they are taken first. An unwrapped
     // element's children keep their ids, and are still visited.
-    let mapped: Vec<(NodeId, Mapping)> = html
-        .root_element()
-        .descendants()
+    let mapped: Vec<(NodeId, Mapping)> = dom::descendants(*html.root_element())
         .filter_map(|node| Some((node.id(), mapping(dom::html_name(node)?)?)))
         .collect();
     for (id, mapping) in mapped {

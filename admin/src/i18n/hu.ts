@@ -571,6 +571,12 @@ export const hu = {
       "A lista nem szűrhető így. Töröld a szűrőket, és próbáld újra!",
     invalid_filter:
       "A szűrő értéke érvénytelen. Töröld a szűrőt, és próbáld újra!",
+    // A search term that the server refuses (the search box of every list,
+    // SHR-04). ADR 0020 §3 gives both texts.
+    "search.term_too_long":
+      "A keresett kifejezés legfeljebb 200 karakter lehet.",
+    "search.invalid_term":
+      "A keresett kifejezés érvénytelen karaktert tartalmaz.",
     // A field of a create or an update that the server cannot store (the
     // write contract, SHR-13). `field` names the input, so the form shows
     // these at it: they speak of „ez a mező” and never name the field.

@@ -1,6 +1,6 @@
 ---
 name: backend3
-description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering), or an admin create or update (the write contract: request DTOs, field errors, conflicts). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
+description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering, searching), or an admin create or update (the write contract: request DTOs, field errors, conflicts). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
 ---
 
 # backend3 recipes
@@ -602,16 +602,18 @@ is its specification; each slice adds the step for its own tables.
    cover every rule of sections 5-7 for the table, each defect including a
    precondition mismatch, and each exemption flag of section 4.3; proptests cover
    round trips and idempotence.
-3. **The step** in `src/tasks/import_mysql/` (code that only the task uses,
-   ADR 0008 rule 5), called from `run(&source_db, &target_db, &ImportOptions,
-   &mut ReportParts)` in `src/tasks/import_mysql/mod.rs`, inside the one
+3. **The step** in `src/tasks/import_mysql/<table>.rs` (code that only the
+   task uses, ADR 0008 rule 5; `labels.rs` is the model), called from
+   `run(&source_db, &target_db, &ImportOptions, &LoadedResolutions, &mut
+   ReportParts)` in `src/tasks/import_mysql/mod.rs`, inside the one
    target transaction that `run` opens (`target::in_import_transaction`,
    whose `dry-run` rolls back and `apply` commits), after the checks of the
-   code tables and of the empty target. It reads the source rows inside the
-   locked source session (`src/tasks/import_mysql/session.rs`): it extends
-   `session::read` to read them on `SourceSession::connection` before the
-   session closes, so every row is read under the one `LOCK TABLES` (only
-   the task reads `ctx` and the source setting
+   code tables and of the empty target. The source rows are read inside the
+   locked source session
+   (`src/tasks/import_mysql/session.rs`): the step adds a field to
+   `SourceRead`, which `session::read` fills on `SourceSession::connection`
+   before the session closes, so every row is read under the one `LOCK
+   TABLES` (only the task reads `ctx` and the source setting
    `settings.import.source_database_url`, which production and development
    fill from `IMPORT_SOURCE_DATABASE_URL`; data-migration.md section 4.1),
    and only with `tasks::import_mysql::source::select_rows`, the source
@@ -634,41 +636,58 @@ is its specification; each slice adds the step for its own tables.
    `IMPORT_TARGET_TABLES` (`src/domain/import_mysql/target.rs`) does not
    list joins it, so the guard refuses a target in which it holds a row
    (section 4.2), and the insert order of section 4.3 names it in the same
-   place (`tests/domain/import_target_tables.rs` compares the two). The
-   step's first test with synthetic rows also covers the refusals that the
-   empty compose source could not: the non-empty refusal for the step's
-   own entity table, and, when its legacy table has write-instant columns,
-   a `snapshot_at` earlier than its rows refused through the whole task.
-   The step inserts in the foreign-key order of
-   section 4.3 with explicit values (no model save hooks), and writes the
-   `import` (and `import_original`) revisions of the entity's revision
-   snapshot type (recipe 2 step 6) with `models::revisions::append` and
-   `Actor::Import`, or with a bulk insert that keeps the same rules
-   (`domain::revision::snapshot_object`, `check_revision`, numbers from 1
-   per record), and the per-table activity entry (ADR 0011 section 4), whose
-   details carry the resolution file's SHA-256 from the task's
-   `resolutions::load` (`LoadedResolutions::digest`, the digest of the bytes
-   it validated; data-migration.md section 5.4), never a second read of the
-   path.
+   place (`tests/domain/import_target_tables.rs` compares the two).
+
+   The step decodes the rows after the session with a `LegacyRow`
+   (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`, `text`,
+   `optional_text` and `boolean` apply the global rules of section 5.3
+   (`domain::import_mysql::values`) and stop the run, naming table, row and
+   column; a new kind of value gets its rule and its method there. Read a
+   legacy column that admits NULL with an `optional_` method, whatever its
+   target column is, and another row's id never with `id`: a NULL for a
+   `NOT NULL` target column and a reference to no row refuse only their row,
+   which a dry run collects (ADR 0047 section 2).
+
+   The step builds its target rows with the pure transforms and hands them
+   to the shared writer (`src/tasks/import_mysql/writer.rs`) as an
+   `EntityTable`, in the foreign-key order of section 4.3 and, within a
+   table whose rows refer to each other, parents first. Every legacy row is
+   accounted for: `add` (the active model with every column set, `None`
+   included, and the entity's revision snapshot, recipe 2 step 6), `refuse`
+   (a field rule of `src/domain/` that the import keeps, or a NULL for a
+   `NOT NULL` target column, `TargetRule::not_null`) or `drop_row` (a
+   resolution drops it). A save-time rule that section 4.3 exempts is a
+   variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and each
+   row it applies to goes into `exempted`; the ids that each resolution
+   changed go into `resolved`. `TableWriter::write` does the rest, so no
+   step repeats it: the bulk inserts without save hooks, the `import`
+   revisions, the one `import` activity entry with the resolution file's
+   digest (`LoadedResolutions::digest`, never a second read of the path;
+   section 5.4), the sequence of section 5.1, the checks V1 to V3 and the
+   table's part of the report. A body that the normaliser changed also needs
+   its `import_original` revision first, and a join table has neither an id
+   nor revisions: the first step that needs one of them extends the writer.
 4. **Refusals** (section 4.2): in `apply`, an uncovered defect instance
    (where the defect needs an entry), a precondition mismatch (a changed
    row, or an entry for a row that the rule no longer finds, except a D3
-   entry whose post has the pinned value) or a constraint violation stops
-   the import with a message that names the defect id, the row id and the
-   rule. A dry run
-   collects each of them and goes on (ADR 0047): the detector does it for
-   the defects, and a failing batch is retried row by row inside
-   savepoints, so each refused row is reported and left out. `run` ends by
-   concluding the defect check, which fails a dry run that collected a
-   problem, so it still exits non-zero. A legacy calendar day
+   entry whose post has the pinned value) or a row that a constraint or a
+   kept field rule refuses stops the import with a message that names the
+   defect id or the table, the row id and the rule. A dry run collects each
+   of them and goes on (ADR 0047): the detector does it for the defects, and
+   the writer for the rows, by retrying a failing batch row by row inside
+   savepoints, so each refused row is reported and left out. `run` ends with
+   `ReportParts::conclude`, which fails a dry run that collected a problem,
+   so it still exits non-zero. A refusal never shows a value of the row: it
+   may be an account. A legacy calendar day
    converts through `budapest::date_to_stored_midnight`, never
    `date_to_midnight`, and its `NoMidnight` or `AfterTzTable` (a day after
    `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`) stops the import and reports the
    row (ADR 0010 point 6, ADR 0041 §2).
-5. **Verification and report**: add the table to the row counts and digests
-   of section 10 and to the run report of section 11.3: the step's data joins
-   `ReportParts` in `src/domain/import_mysql/report.rs`, as the source
-   session's `source` does, and the step fills it through the `parts` that
+5. **Verification and report**: the writer runs V1 to V3 and reports the
+   table; add the table to the digests and the other checks of section 10
+   that touch it, and the step's further data to the run report of section
+   11.3: it joins `ReportParts` in `src/domain/import_mysql/report.rs`, as
+   the source session's `source` does, and the step fills it through the `parts` that
    `run` receives as soon as the step ends, so the report of a run that
    fails later still shows it; `RunSummary` renders `summary.json`,
    `report.md` and the editors' sign-off sheet `signoff.md` from it. The
@@ -686,9 +705,16 @@ is its specification; each slice adds the step for its own tables.
    replaces its "No import step of this build reports here yet." line. Add
    new `summary.json` fields without changing `REPORT_FORMAT`; rename or
    remove one only with a `REPORT_FORMAT` bump.
-6. **Fixtures**: extend the synthetic legacy fixture (section 12) with every
-   production shape of the table that `public-api.md` section 17.2 and the
-   ADR 0019 section 2 table list, written by hand in the legacy format, and
+6. **Fixtures**: test the step through the whole task on synthetic rows
+   (`tests/tasks/import_labels.rs` is the model): `with_legacy_rows`
+   (`tests/tasks/legacy_rows.rs`) makes a MySQL database of the test's own
+   with the legacy schema and the test's SQL, so the compose source stays
+   empty and tests with different rows run in parallel. The tests assert the
+   imported rows, the second run refused by the step's own table, the
+   collected and the stopping refusals, and, when the legacy table has
+   write-instant columns, a `snapshot_at` earlier than its rows refused. The
+   rows cover every production shape of the table that `public-api.md`
+   section 17.2 and the ADR 0019 section 2 table list, written by hand in the legacy format, and
    assert the result through the public API's request helpers.
 7. **Safety**: the source must be a local throwaway MySQL in `test`,
    `development` and `e2e`. The guard hook blocks a non-local
@@ -700,8 +726,8 @@ is its specification; each slice adds the step for its own tables.
    refused. Never point a run at the production database; the operator
    runs the production import in the cut-over window.
 8. **Run it**: start the source, `podman-compose --profile import up -d
-   mysql` (the legacy schema of `tests/fixtures/legacy/schema.sql`; a step
-   that needs rows adds its synthetic fixture), then
+   mysql` (the legacy schema of `tests/fixtures/legacy/schema.sql`, without
+   rows), then
    `IMPORT_SOURCE_DATABASE_URL=mysql://loco:loco@127.0.0.1:3306/verseghy
    cargo loco task import_mysql mode:dry-run snapshot_at:<RFC 3339, UTC>
    resolutions:data/import/resolutions.toml storage_root:<dir> report:<empty
@@ -1283,8 +1309,8 @@ outside the table; its documentation lists what a text check cannot see.
 ## 11. Add an admin list endpoint and its screen (the list contract)
 
 Every admin resource is listed through one contract, which the labels
-settled first (parity SHR-02, SHR-03; ADR 0005, ADR 0020 §4): ra-core's list
-screens, its pickers and its `getMany` all call
+settled first (parity SHR-02 to SHR-04; ADR 0005, ADR 0020 §3, §4):
+ra-core's list screens, its pickers and its `getMany` all call
 `GET /api/admin/<resource>` with the same query parameters and get the same
 answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
 
@@ -1297,10 +1323,16 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    and `SortKey::plain` for an id, a number or an instant. It must have a key
    on `id`, which ra-core sorts on when a screen sets none. Give the
    resource's default order (`default_sort`, `default_direction`), and its
-   `filters` (`FilterKind::Ids` on `id` for ra-core's `getMany`; an id list
-   on a foreign key, such as `author_id`, for a `getManyReference`). A unit
-   test asserts `LIST.problems()` is empty, and the spec's own tests pin the
-   default order and the sortable fields.
+   `filters`: `FilterKey::ids("id", "id")` for ra-core's `getMany`, another
+   id list on a foreign key, such as `author_id`, for a `getManyReference`,
+   and `FilterKey::search(&[...])`, the search box (SHR-04), over the text
+   columns that backend1's search box covered, which ADR 0020 §3 and the
+   resource's parity row give (the labels: `name`). Never name a column that
+   is not text, such as an id or a date: every search would be a `500`. A
+   list without text columns (the canteen days), or whose ADR gives it other
+   filters and no search (the activity log, ADR 0011 §8), declares no search.
+   A unit test asserts `LIST.problems()` is empty, and the spec's own tests
+   pin the default order, the sortable fields and the searched columns.
 2. **What the contract fixes** (`src/domain/list_query.rs`, never per
    resource): `page` from 1, `perPage` one of 10, 25, 50 and 100 (default 25,
    no "all"), `sort` and `order` (`ASC` or `DESC`) at most once each, every
@@ -1318,10 +1350,18 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `dtos::admin::list::list_query_error_envelope` as a `422`
    (`invalid_page`, `invalid_per_page`, `invalid_sort`,
    `invalid_order`, `unknown_filter`, `invalid_filter`) whose `field` is the
-   parameter. A new kind of filter (the search term `q` of ADR 0020 §3, the
-   trash filter of ADR 0011 §8) is a `FilterKind` variant with its checks and
-   tests there, a `FilterValue` variant, and its SQL in
-   `models::list_page::filter`.
+   parameter. The search term is `q`, at most once: `domain::search_term`
+   trims it, an empty one applies no filter, and one over 200 characters or
+   with a NUL is a `422` (`search.term_too_long`, `search.invalid_term`).
+   It matches a row when one of the searched columns contains it, whatever
+   the case and accents, with `%`, `_` and `\` as plain characters. That
+   predicate is `models::search`, the only place that writes it: never a
+   `LIKE`, an `ILIKE` or a sea-orm `contains` of a resource's own. A spec's
+   columns are the entity's own, so a search over a joined table (the
+   posts' author name) extends `models::list_page::filter` in the slice that
+   needs it. Another kind of filter (the trash filter of ADR 0011 §8) is a
+   `FilterKind` variant with its checks and tests there, a `FilterValue`
+   variant, and its SQL in `models::list_page::filter`.
 3. **The model** (`src/models/<resource>.rs`): `Model::find_live()`, the
    live-row helper (recipe 2 step 4), and `Model::list_live_page(db, &query)`,
    which hands it to `models::list_page::fetch`: that applies the filters,
@@ -1329,7 +1369,10 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    read-only `REPEATABLE READ` snapshot, so it takes the pool, not a
    transaction. `find_live_by_id` reads the record. The spec's columns are
    resolved by name on the entity; a name it lacks is a `500`, which the
-   model tests catch.
+   model tests catch. A type-ahead with an endpoint of its own reads its rows
+   with `models::search::type_ahead`, which returns at most 20 (ADR 0020
+   §3). A ra-core picker that searches through this list endpoint asks for
+   `perPage=10`, the one page size within that cap.
 4. **The handlers** (`src/controllers/admin/<resource>.rs`): the list takes
    axum's `RawQuery`, calls `domain::list_query::parse(&LIST, raw.as_deref())`,
    answers a refusal with `envelope_response(list_query_error_envelope(&e))`
@@ -1350,10 +1393,12 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    (`tests/models/labels.rs`, which also pins once that `list_page` reads
    the page and the total in its snapshot); request tests for `401`, `403` (a
    list the account may not see is never `[]`), the picker's permission,
-   paging, header sorts, the `id` filter, each `422` with its `field`, the
-   record's `404`s, and that trashed rows never show
-   (`tests/requests/admin_labels.rs`). A resource whose default order is by a
-   name or title also runs ADR 0020's ten-word order test.
+   paging, header sorts, the `id` filter, a search on each searched column,
+   each `422` with its `field`, the record's `404`s, and that trashed rows
+   never show (`tests/requests/admin_labels.rs`). `tests/models/search.rs`
+   covers the match itself (accents, wildcards, the cap) for every resource.
+   A resource whose default order is by a name or title also runs ADR 0020's
+   ten-word order test.
 7. **The admin** (`admin/src/`): the reads need no request code of their
    own. Register `createListHandlers({ path, parseRow })` of
    `data-provider/list-handlers.ts` under the resource's name in
@@ -1366,10 +1411,11 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `parseLabel`): `getList` sends ra-core's paging, sort and filters as the
    query (`data-provider/list-contract.ts`, whose constants
    `tests/domain/list_contract.rs` holds to `domain::list_query`; add the
-   resource's spec to its `LIST_SPECS`), `getOne` reads the record route,
-   and `getMany` reads the list's `id` filter, 100 ids to a request. A
-   refused answer rejects with `refusalError`, so a `403` shows
-   `errors.forbidden`, never an empty list. The list screen is a
+   resource's spec and its searched columns, if any, to its `LIST_SPECS`),
+   `getOne` reads the record route, and `getMany` reads the list's `id`
+   filter, 100 ids to a request. A refused answer rejects with
+   `refusalError`, so a `403` shows `errors.forbidden`, never an empty list.
+   The list screen is a
    `resources/ResourceList.tsx` (25 rows to a page, 10, 25, 50 and 100 on
    offer, no export: the kit's `List` would ask for 10 rows, offer 5 and
    export 1,000, which the contract refuses, and `ResourceList.test.tsx`
@@ -1377,21 +1423,23 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    resource's default order as its `sort`, and the kit's `DataTable`, one
    `DataTable.Col` per field with its `resources.<name>.fields.<field>`
    label in `hu.ts`; a text column takes `field={TruncatedTextField}`,
-   which cuts a long value to 40 characters (SHR-05). Until the resource has
-   a show or edit page, the table takes `rowClick={false}`; with one, its
-   last column is a `CanAccessEditButton`, because the keyboard cannot
-   reach a row click. Until it has a bulk action, it takes
-   `bulkActionButtons={false}`. Register it with `<Resource>` in
-   `src/App.tsx` (`LabelList` is the first), with its
+   which cuts a long value to 40 characters (SHR-05). A list's search box is
+   the kit's `SearchInput` in the list's `filters`, with `SEARCH_PARAM` of
+   `list-contract.ts` as its `source` and `alwaysOn` (`LABEL_LIST_FILTERS`).
+   Until the resource has a show or edit page, the table takes
+   `rowClick={false}`; with one, its last column is a `CanAccessEditButton`,
+   because the keyboard cannot reach a row click. Until it has a bulk
+   action, it takes `bulkActionButtons={false}`. Register it with
+   `<Resource>` in `src/App.tsx` (`LabelList` is the first), with its
    `resources.<name>.name` (`"<one> |||| <other>"`) in `hu.ts`, which
    `resources/resource-coverage.test.tsx` checks for every `<Resource>`
    together with its handlers. Test the row reader, the
    screen through `AdminApp` over a `fetch` stub
    (`resources/labels/LabelList.test.tsx`), and in Playwright paging,
-   header sorts with the tie-break and, for a name order, the Hungarian
-   alphabet against the server (`e2e/labels.spec.ts`); the rows it lists
-   come from the seed (`SEED_LABELS` in `src/domain/seed.rs`, mirrored in
-   `admin/e2e/seed-labels.ts`, which `tests/seed/mod.rs` checks).
+   the search, header sorts with the tie-break and, for a name order, the
+   Hungarian alphabet against the server (`e2e/labels.spec.ts`); the rows
+   it lists come from the seed (`SEED_LABELS` in `src/domain/seed.rs`,
+   mirrored in `admin/e2e/seed-labels.ts`, which `tests/seed/mod.rs` checks).
 
 ---
 
