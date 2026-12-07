@@ -187,7 +187,7 @@
       "resource": "posts",
       "action": "export",
       "record": null,
-      "access": [],
+      "access": ["list", "show"],
       "expected": false
     },
     {
@@ -232,7 +232,7 @@
       "resource": "posts",
       "action": "publish",
       "record": { "id": 3 },
-      "access": [],
+      "access": ["list", "show"],
       "expected": false
     },
     {
@@ -259,7 +259,7 @@
       "resource": "posts",
       "action": "purge",
       "record": { "id": 3 },
-      "access": [],
+      "access": ["list", "show"],
       "expected": false
     },
     {
@@ -644,6 +644,46 @@
       "action": "list",
       "record": null,
       "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit posts alone lists posts",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone shows a post",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "publish posts without edit posts may not list posts",
+      "permissions": ["publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the post edit is not offered before its route exists",
+      "permissions": ["edit posts", "publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
       "expected": false
     }
   ]

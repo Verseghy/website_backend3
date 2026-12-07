@@ -1,6 +1,6 @@
 //! The development, test and E2E seed: the one invented account and the
-//! invented labels and authors that `cargo loco db seed` creates, and the
-//! environments in which seeding may run at all.
+//! invented labels, authors and posts that `cargo loco db seed` creates, and
+//! the environments in which seeding may run at all.
 //!
 //! Why it exists: the E2E suite signs in through the admin's sign-in screen,
 //! and a developer who runs `cargo loco start` beside the Vite dev server
@@ -16,7 +16,8 @@
 //! them also passes the rules of a label save
 //! ([`super::labels::LabelInput::check`]), so the admin can edit a seeded
 //! label like any other. The invented authors of [`SEED_AUTHORS`] come the
-//! same way, for the author list's tests (parity AUT-01).
+//! same way, for the author list's tests (parity AUT-01), and so do the
+//! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03).
 //!
 //! The account is invented. Its name and address belong to no person
 //! (`example.org` is reserved for examples, RFC 2606), and its password,
@@ -40,6 +41,8 @@
 //! ([`super::cli_guard`]) refuses `db seed` in production before anything
 //! loads; [`check_environment`] is the second wall, which `Hooks::seed` runs
 //! on every call, whatever started it and whatever the environment is called.
+
+use chrono::NaiveDate;
 
 use super::{authz::Role, database_target::LOCAL_ONLY_ENVIRONMENTS};
 
@@ -206,6 +209,100 @@ pub const SEED_AUTHORS: &[SeedAuthor] = &[
 /// The stored image value of the one seed author with an image, in the shape
 /// an upload stores (`media_rules::is_entity_image_name`).
 const SEED_AUTHOR_IMAGE: &str = "0123456789abcdef0123456789abcdef.png";
+
+/// A post that the seed creates (`posts`, parity POS-L01). A published one
+/// also gets the index image [`SEED_POST_IMAGE`], which a published post
+/// must have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedPost {
+    /// The title, `posts.title`.
+    pub title: &'static str,
+    /// The name of the author, one of [`SEED_AUTHORS`]; `None` for a draft
+    /// without one.
+    pub author: Option<&'static str>,
+    /// The calendar day, `posts.date`; `None` for a draft without one.
+    pub date: Option<NaiveDate>,
+    /// `posts.featured`.
+    pub featured: bool,
+    /// `posts.published`; `false` for a draft.
+    pub published: bool,
+}
+
+/// One entry of [`SEED_POSTS`], with its date as plain numbers.
+///
+/// - `title`: the title.
+/// - `author`: the author's name, if any.
+/// - `date`: the year, month and day, if any.
+/// - `featured`: whether it is featured.
+/// - `published`: whether it is published.
+const fn post(
+    title: &'static str,
+    author: Option<&'static str>,
+    date: Option<(i32, u32, u32)>,
+    featured: bool,
+    published: bool,
+) -> SeedPost {
+    SeedPost {
+        title,
+        author,
+        date: match date {
+            Some((year, month, day)) => NaiveDate::from_ymd_opt(year, month, day),
+            None => None,
+        },
+        featured,
+        published,
+    }
+}
+
+/// The colour of every seed post, `posts.color`.
+pub const SEED_POST_COLOR: &str = "#1E88E5";
+
+/// The stored index image of the published seed posts, in the shape an
+/// upload stores. The seed writes no file.
+pub const SEED_POST_IMAGE: &str = "index/fedcba9876543210fedcba9876543210.png";
+
+/// The invented posts of the development, test and E2E seed, in the order
+/// the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite lists, searches and filters the post list over them
+/// (`admin/e2e/posts.spec.ts`; `admin/e2e/seed-posts.ts` holds the same
+/// values, and `tests/seed/mod.rs` checks that the two agree). Their dates
+/// are in no order, two posts share one, so that only the id orders them
+/// (SHR-03), and one draft has none (POS-L03). The E2E test writes the file
+/// of their image itself; anywhere else the list shows a missing image.
+///
+/// Every title is invented.
+pub const SEED_POSTS: &[SeedPost] = &[
+    post(
+        "Keltezetlen próbahír",
+        Some("Olló szakkör"),
+        None,
+        false,
+        false,
+    ),
+    post(
+        "Őszi próbahír",
+        Some("Csiga szakkör"),
+        Some((2026, 10, 24)),
+        true,
+        true,
+    ),
+    post(
+        "Téli próbahír",
+        Some("Őz szakkör"),
+        Some((2026, 12, 1)),
+        false,
+        true,
+    ),
+    post(
+        "Esős próbahír",
+        Some("Csiga szakkör"),
+        Some((2026, 10, 24)),
+        false,
+        true,
+    ),
+    post("Készülő próbahír", None, Some((2026, 11, 15)), false, false),
+];
 
 /// Why `Hooks::seed` refused to run. The `Display` text is the message the
 /// operator or developer sees.
@@ -445,6 +542,28 @@ mod tests {
         assert!(crate::domain::media_rules::is_entity_image_name(
             SEED_AUTHOR_IMAGE
         ));
+    }
+
+    #[test]
+    fn the_seed_posts_are_storable_and_fit_the_post_lists_tests() {
+        let mut titles = std::collections::BTreeSet::new();
+        for post in SEED_POSTS {
+            assert!(titles.insert(post.title), "{post:?}");
+            let known = |name| SEED_AUTHORS.iter().any(|author| author.name == name);
+            assert!(post.author.is_none_or(known), "{post:?}");
+            // The checks of the `posts` table on a published post.
+            assert!(
+                !post.published || (post.author.is_some() && post.date.is_some()),
+                "{post:?}"
+            );
+        }
+        assert!(is_upper_hex_colour(SEED_POST_COLOR));
+        let image = SEED_POST_IMAGE.strip_prefix("index/").expect("index/");
+        assert!(crate::domain::media_rules::is_entity_image_name(image));
+        // A shared date, and a draft without one.
+        let dates: std::collections::BTreeSet<_> =
+            SEED_POSTS.iter().map(|post| post.date).collect();
+        assert!(dates.len() < SEED_POSTS.len() && dates.contains(&None));
     }
 
     proptest! {
