@@ -46,7 +46,7 @@ test.describe("the admin served by backend3", () => {
   test("shows the same not-found screen for an unknown record route after a reload", async ({
     page,
   }) => {
-    const response = await page.goto("/admin/posts/12/show")
+    const response = await page.goto("/admin/nincs-ilyen/12/show")
     // The fallback serves index.html; the SPA, not the server, says "not found".
     expect(response?.status()).toBe(200)
     await expect(page.getByText("Nem található")).toBeVisible()
@@ -54,7 +54,7 @@ test.describe("the admin served by backend3", () => {
     await page.reload()
 
     await expect(page.getByText("Nem található")).toBeVisible()
-    expect(new URL(page.url()).pathname).toBe("/admin/posts/12/show")
+    expect(new URL(page.url()).pathname).toBe("/admin/nincs-ilyen/12/show")
   })
 
   test("navigates client-side under the /admin basename", async ({ page }) => {

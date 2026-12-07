@@ -726,6 +726,8 @@ pub struct ResourceAccess {
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
 ///   the trash add their actions with their routes.
+/// - `posts`: `list` and `show`, for `edit posts`. The writes, publishing,
+///   the trash and the history add their actions with their routes.
 ///
 /// The tests of this module hold every row to the shape of ADR 0007 §4:
 /// unique resource names, each
@@ -821,6 +823,19 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::Create,
                 &[Requirement::Permission(Permission::ManageMedia)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "posts",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditPosts)],
             ),
         ],
     },
@@ -1242,6 +1257,30 @@ mod tests {
             AccountGrants::default(),
         ] {
             assert!(labels(&grants).is_empty(), "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_posts_row_offers_the_screens_to_edit_posts_only() {
+        // ADR 0007 §4: `publish posts` alone opens no post screen.
+        for (grants, expected) in [
+            (account(&[Role::Writer], &[]), true),
+            (account(&[Role::Admin], &[]), true),
+            (account(&[], &[Permission::EditPosts]), true),
+            (
+                account(&[], &[Permission::PublishPosts, Permission::EditAuthors]),
+                false,
+            ),
+            (account(&[Role::Secretary], &[]), false),
+            (AccountGrants::default(), false),
+        ] {
+            assert_eq!(
+                access_map(RESOURCE_ACCESS, &grants).get("posts"),
+                expected
+                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
+                    .as_ref(),
+                "{grants:?}"
+            );
         }
     }
 

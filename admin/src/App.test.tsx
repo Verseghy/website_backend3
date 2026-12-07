@@ -299,7 +299,7 @@ describe("AdminApp", () => {
   })
 
   it("renders the Hungarian not-found screen for an unknown record route", async () => {
-    mountAdmin("/admin/posts/12/show")
+    mountAdmin("/admin/nincs-ilyen/12/show")
     expect(await screen.findByText("Nem található")).toBeInTheDocument()
   })
 
@@ -328,7 +328,7 @@ describe("AdminApp without a session", () => {
 
   it.each([
     "/admin/about",
-    "/admin/posts/12/show",
+    "/admin/nincs-ilyen/12/show",
     "/admin/media?path=uploads/posts",
   ])("renders no layout page at %s before the sign-in", async (entry) => {
     const router = mountAdmin(entry, undefined, new FakeAuthApi(false))

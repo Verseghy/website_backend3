@@ -213,7 +213,7 @@ async fn the_access_map_offers_the_label_screens_to_edit_labels_only() {
         let body = get(&server, &ctx, me, Some(&picker_only))
             .await
             .json::<Value>();
-        assert_eq!(body["access"], json!({}));
+        assert_eq!(body["access"], json!({"posts": ["list", "show"]}));
     })
     .await;
 }

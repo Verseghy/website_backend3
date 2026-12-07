@@ -263,7 +263,8 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     models (`AGENTS.md`, "The seed account"), which refuses every environment
     but development, test and e2e; the values the E2E suite expects are
     mirrored in a file of `admin/e2e/` that `tests/seed/mod.rs` holds to the
-    seed's constants (`seed-account.ts`, `seed-labels.ts`, `seed-authors.ts`), and a
+    seed's constants (`seed-account.ts`, `seed-labels.ts`, `seed-authors.ts`,
+    `seed-posts.ts`), and a
     test that writes such rows must leave the seeded ones as the other
     tests, which run in parallel, expect them. Tests that a generator writes use
     `boot_test` and `serial_test`, which backend3 does not depend on: rewrite
@@ -1329,14 +1330,16 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    serialises the field (ra-core sorts on record fields), with
    `SortKey::text` for a text column (sorted `COLLATE hu_icu`, ADR 0020 §4)
    and `SortKey::plain` for an id, a number or an instant.
-   `SortKey::null_smallest` is for a nullable instant where NULL means "not
-   yet", such as an account's last sign-in: NULL sorts before every value,
-   not after it as in PostgreSQL's own order. It must have a key
+   `SortKey::null_smallest` is for a date or an instant that some rows lack
+   (an account's last sign-in, the date of a draft post): NULL sorts before
+   every value, not after it as in PostgreSQL's own order, so that „latest
+   first” does not open on those rows. It must have a key
    on `id`, which ra-core sorts on when a screen sets none. Give the
    resource's default order (`default_sort`, `default_direction`), and its
    `filters`: `FilterKey::ids("id", "id")` for ra-core's `getMany`, another
    id list on a foreign key, such as `author_id`, for a `getManyReference`,
-   and `FilterKey::search(&[...])`, the search box (SHR-04), over the text
+   `FilterKey::flag` for a boolean column (the posts' `published`), and
+   `FilterKey::search(&[...])`, the search box (SHR-04), over the text
    columns that backend1's search box covered, which ADR 0020 §3 and the
    resource's parity row give (the labels: `name`). Never name a column that
    is not text, such as an id or a date: every search would be a `500`. A
@@ -1368,13 +1371,14 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    the case and accents, with `%`, `_` and `\` as plain characters. That
    predicate is `models::search`, the only place that writes it: never a
    `LIKE`, an `ILIKE` or a sea-orm `contains` of a resource's own. A spec's
-   columns are the entity's own, so a search over a joined table (the
-   posts' author name) extends `models::list_page::filter` in the slice that
-   needs it. The other kinds, each given once (`domain::users::LIST` has them
-   all): `FilterKey::role` and `FilterKey::extra_permission`, the rows whose
-   column is the id of an account that holds a role or an extra grant;
-   `FilterKey::is_null`, which takes only `true`; and
-   `FilterKey::before_day`, an instant before a day's start in Budapest.
+   column is the entity's own, or a joined table's as `<table>.<column>`
+   (the posts' `authors.name`), whose to-one join the model's select makes.
+   The other kinds, each given once (`domain::users::LIST` has them all but
+   `FilterKey::flag`): `FilterKey::role` and `FilterKey::extra_permission`,
+   the rows whose column is the id of an account that holds a role or an
+   extra grant; `FilterKey::is_null`, which takes only `true`;
+   `FilterKey::before_day`, an instant before a day's start in Budapest; and
+   `FilterKey::flag`, a boolean column, which takes `true` or `false`.
    Another kind of filter (the trash filter of ADR 0011 §8) is a
    `FilterKind` variant with its checks and tests there, a `FilterValue`
    variant, and its SQL in `models::list_page::filter`.
@@ -1383,7 +1387,9 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    which hands it to `models::list_page::fetch`: that applies the filters,
    the order and the window, and reads the page and the total in one
    read-only `REPEATABLE READ` snapshot, so it takes the pool, not a
-   transaction. `find_live_by_id` reads the record. The spec's columns are
+   transaction. A list that joins, or leaves out a long column, gives
+   `models::list_page::fetch_rows` a select of its row type's columns
+   (`PostRow`). `find_live_by_id` reads the record. The spec's columns are
    resolved by name on the entity; a name it lacks is a `500`, which the
    model tests catch. A type-ahead with an endpoint of its own reads its rows
    with `models::search::type_ahead`, which returns at most 20 (ADR 0020
@@ -1450,7 +1456,9 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    (`USER_LIST_FILTERS`): the kit's `SelectInput` for a choice, backend3's
    `resources/DateInput.tsx` with its `filter` prop for a day, and for an
    `is_null` filter a badge with `defaultValue`, never a switch, whose "off"
-   the server refuses.
+   the server refuses. A filter of one click may stay in view beside the
+   search box instead, as a button that is `alwaysOn` and says whether it is
+   pressed (the posts' „Piszkozat”, `DraftFilter`).
    Until the resource has a show or edit page and a bulk action, the table
    takes `rowClick={false}` and `bulkActionButtons={false}`. Register it with
    `<Resource>` in `src/App.tsx` (`LabelList` is the first), with its

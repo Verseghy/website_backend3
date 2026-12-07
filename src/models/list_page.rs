@@ -10,7 +10,7 @@
 //! list shows (for every list so far, the live rows: the entity's live-row
 //! helper, ADR 0011 §3).
 //!
-//! Three choices that a reader might not expect:
+//! Four choices that a reader might not expect:
 //!
 //! - **One snapshot.** The total and the page are two statements, and a
 //!   save between them could make the total disagree with the rows (a page
@@ -31,15 +31,18 @@
 //! - **Columns by name.** The spec names its columns as text, so they are
 //!   resolved through the entity's `Column::from_str`. A name the entity
 //!   does not have is a defect in the spec, answered as an error (a `500`),
-//!   which each entity's list tests would catch first.
+//!   which each entity's list tests would catch first. A joined table's
+//!   column, `<table>.<column>`, is written as the quoted name it is: the
+//!   caller's select must join the table, or PostgreSQL refuses the query.
 
 use std::str::FromStr;
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    AccessMode, Condition, DatabaseConnection, IntoSimpleExpr, IsolationLevel, Order,
-    PaginatorTrait, QueryOrder, QuerySelect, QueryTrait, Select, TransactionTrait,
-    sea_query::{Expr, NullOrdering},
+    AccessMode, Condition, DatabaseConnection, ExprTrait, FromQueryResult, IntoSimpleExpr,
+    IsolationLevel, Order, PaginatorTrait, QueryOrder, QuerySelect, QueryTrait, Select,
+    TransactionTrait,
+    sea_query::{Alias, Expr, NullOrdering},
 };
 
 use super::{search, user_permissions, user_roles};
@@ -78,6 +81,34 @@ where
     E: EntityTrait,
     E::Model: Sync,
 {
+    fetch_rows::<E, E::Model>(db, select, query).await
+}
+
+/// [`fetch`] for a list whose rows are not the entity's whole model: a select
+/// that names its columns, such as one that leaves out a post's body or adds
+/// a joined table's column.
+///
+/// - `db`: the pool, as for [`fetch`].
+/// - `select`: the entity's narrowed select, as for [`fetch`], with the
+///   columns that `R` reads, and joined to every table whose columns the
+///   list's spec names. A join must give at most one row per record, or the
+///   total counts a record more than once.
+/// - `query`: the checked request.
+///
+/// # Errors
+///
+/// As for [`fetch`]. A joined column that the select does not join is a
+/// database error.
+pub async fn fetch_rows<E, R>(
+    db: &DatabaseConnection,
+    select: Select<E>,
+    query: &ListQuery,
+) -> ModelResult<Page<R>>
+where
+    E: EntityTrait,
+    E::Model: Sync,
+    R: FromQueryResult + Send + Sync,
+{
     let filtered = filter(select, query)?;
     let window = sort(filtered.clone(), query)?
         .offset(query.offset())
@@ -90,7 +121,7 @@ where
         )
         .await?;
     let total = filtered.count(&txn).await?;
-    let rows = window.all(&txn).await?;
+    let rows = window.into_model::<R>().all(&txn).await?;
     // A read-only transaction has nothing to keep; committing ends it
     // without the warning a dropped transaction logs.
     txn.commit().await?;
@@ -107,10 +138,10 @@ fn filter<E: EntityTrait>(select: Select<E>, query: &ListQuery) -> ModelResult<S
     for filter in &query.filters {
         let mut any_column = Condition::any();
         for name in filter.key.kind.columns() {
-            let column = column::<E>(name)?;
+            let column = column_expr::<E>(name)?;
             any_column = any_column.add(match &filter.value {
                 FilterValue::Ids(ids) => column.is_in(ids.iter().copied()),
-                FilterValue::Search(term) => search::contains(column.into_simple_expr(), term),
+                FilterValue::Search(term) => search::contains(column, term),
                 FilterValue::Role(role) => column.in_subquery(
                     user_roles::Entity::find()
                         .select_only()
@@ -127,6 +158,7 @@ fn filter<E: EntityTrait>(select: Select<E>, query: &ListQuery) -> ModelResult<S
                 ),
                 FilterValue::IsNull => column.is_null(),
                 FilterValue::Before(start) => column.lt(*start),
+                FilterValue::Flag(flag) => column.eq(*flag),
             });
         }
         select = select.filter(any_column);
@@ -171,7 +203,7 @@ const fn nulls(term: &OrderTerm) -> Option<NullOrdering> {
 ///
 /// [`ModelError::Message`] when the entity has no column of the term's name.
 pub fn order_expr<E: EntityTrait>(term: &OrderTerm) -> ModelResult<Expr> {
-    let column = column::<E>(term.column)?.into_simple_expr();
+    let column = column_expr::<E>(term.column)?;
     Ok(match term.collation.sql_name() {
         None => column,
         // `$1` is sea-query's placeholder for the expression; the collation
@@ -187,6 +219,19 @@ const fn order(direction: Direction) -> Order {
         Direction::Asc => Order::Asc,
         Direction::Desc => Order::Desc,
     }
+}
+
+/// The table-qualified column that a spec calls `name`: the entity's own, or
+/// a joined table's as `<table>.<column>`.
+///
+/// # Errors
+///
+/// As for [`column`], for a name without a table.
+fn column_expr<E: EntityTrait>(name: &str) -> ModelResult<Expr> {
+    Ok(match name.split_once('.') {
+        Some((table, column)) => Expr::col((Alias::new(table), Alias::new(column))),
+        None => column::<E>(name)?.into_simple_expr(),
+    })
 }
 
 /// The entity's column called `name`.
@@ -220,11 +265,12 @@ mod tests {
 
     /// A list over the labels' table with a sort and a filter of each kind
     /// that the labels' own list does not have. `deleted_at` stands in for a
-    /// nullable instant.
+    /// nullable instant, and `owners` for a joined table.
     const OTHER_KINDS: ListSpec = ListSpec {
         sort_keys: &[
             SortKey::plain("id", "id"),
             SortKey::null_smallest("at", "deleted_at"),
+            SortKey::text("owner", "owners.name"),
         ],
         default_sort: "id",
         filters: &[
@@ -232,6 +278,8 @@ mod tests {
             FilterKey::extra_permission("permission", "id"),
             FilterKey::is_null("never", "deleted_at"),
             FilterKey::before_day("before", "deleted_at"),
+            FilterKey::search(&["name", "owners.name"]),
+            FilterKey::flag("open", "id"),
         ],
         ..LIST
     };
@@ -356,6 +404,28 @@ mod tests {
             ),
             "{sql}"
         );
+    }
+
+    #[test]
+    fn a_joined_column_is_sorted_and_searched_under_its_own_table() {
+        let sql = sql_of(&OTHER_KINDS, "sort=owner&q=x");
+        assert!(
+            sql.contains(r#"OR (unaccent(lower("owners"."name" COLLATE hu_icu)) LIKE"#),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(r#"ORDER BY "owners"."name" COLLATE hu_icu ASC, "labels"."id" DESC"#),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn a_flag_is_a_plain_comparison() {
+        for flag in ["true", "false"] {
+            let sql = sql_of(&OTHER_KINDS, &format!("open={flag}"));
+            let condition = format!(r#"WHERE "labels"."id" = {}"#, flag.to_uppercase());
+            assert!(sql.contains(&condition), "{sql}");
+        }
     }
 
     #[test]

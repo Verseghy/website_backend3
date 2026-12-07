@@ -646,9 +646,10 @@ impl Hooks for App {
     /// [`seed::SEED_ACCOUNT`], with its `admin` role, unless an account
     /// already has its address ([`users::Model::seed_account`]), the
     /// invented labels of [`seed::SEED_LABELS`] that no live label names yet
-    /// ([`labels::Model::seed_labels`]), and the invented authors of
-    /// [`seed::SEED_AUTHORS`] that no live author names yet
-    /// ([`authors::Model::seed_authors`]), which the E2E suite lists.
+    /// ([`labels::Model::seed_labels`]), and in the same way the invented
+    /// authors of [`seed::SEED_AUTHORS`] ([`authors::Model::seed_authors`])
+    /// and then the posts of [`seed::SEED_POSTS`], which name those authors
+    /// ([`posts::Model::seed_posts`]); the E2E suite lists them all.
     ///
     /// - `ctx`: the application context; the hook takes the environment and
     ///   the database from it.
@@ -686,6 +687,12 @@ impl Hooks for App {
             created,
             listed = seed::SEED_AUTHORS.len(),
             "created the seed authors that no live author named yet"
+        );
+        let created = posts::Model::seed_posts(&ctx.db, seed::SEED_POSTS).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_POSTS.len(),
+            "created the seed posts that no live post named yet"
         );
         Ok(())
     }

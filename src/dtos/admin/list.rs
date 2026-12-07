@@ -71,7 +71,8 @@ pub fn list_query_error_envelope(error: &ListQueryError) -> ErrorEnvelope {
             | FilterError::Role
             | FilterError::Permission
             | FilterError::True
-            | FilterError::Day,
+            | FilterError::Day
+            | FilterError::Flag,
         ) => ErrorCode::InvalidFilter,
         ListQueryError::Filter(_, FilterError::Term(SearchTermError::TooLong)) => {
             ErrorCode::SearchTermTooLong
@@ -165,6 +166,11 @@ mod tests {
                 ListQueryError::Filter("last_login_before", FilterError::Day),
                 "invalid_filter",
                 "last_login_before",
+            ),
+            (
+                ListQueryError::Filter("published", FilterError::Flag),
+                "invalid_filter",
+                "published",
             ),
             (
                 ListQueryError::Filter("q", FilterError::Term(SearchTermError::TooLong)),

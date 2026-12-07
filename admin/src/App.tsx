@@ -36,8 +36,9 @@
  *
  * The resources are registered here, each with its screens from
  * `src/resources/<resource>/`; their data-provider handlers come from
- * `src/resources/handlers.ts`. So far the lists of the labels („Címkék”),
- * the authors („Szerzők”), the roles („Szerepkörök”) and the permissions
+ * `src/resources/handlers.ts`. So far the list and the page of the posts
+ * („Bejegyzések”), the lists of the labels („Címkék”), the authors
+ * („Szerzők”), the roles („Szerepkörök”) and the permissions
  * („Jogosultságok”), the list and the record page of the accounts
  * („Felhasználók”), and the media library („Médiatár”).
  */
@@ -70,6 +71,9 @@ import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 import { MediaLibrary } from "@/resources/media/MediaLibrary"
 import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handlers"
 import { PermissionList } from "@/resources/permissions/PermissionList"
+import { POSTS_RESOURCE } from "@/resources/posts/post-handlers"
+import { PostList } from "@/resources/posts/PostList"
+import { PostShow } from "@/resources/posts/PostShow"
 import { ROLES_RESOURCE } from "@/resources/roles/role-handlers"
 import { RoleList } from "@/resources/roles/RoleList"
 import { USERS_RESOURCE } from "@/resources/users/user-handlers"
@@ -194,6 +198,12 @@ export function AdminApp({
           src/resources/handlers.ts, which main.tsx passes to the data
           provider. The sidebar lists one when canAccess lets the account
           list it. */}
+      <Resource
+        name={POSTS_RESOURCE}
+        list={PostList}
+        show={PostShow}
+        recordRepresentation="title"
+      />
       <Resource
         name={LABELS_RESOURCE}
         list={LabelList}

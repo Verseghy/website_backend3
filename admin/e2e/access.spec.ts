@@ -10,11 +10,12 @@
  * `authProvider.canAccess` answers from the access map without asking the
  * server, so the sidebar's questions add no request: the test counts the
  * admin API requests of a page load. The server's access table
- * (`RESOURCE_ACCESS` in `src/domain/authz.rs`) has the rows of the labels,
- * the authors, the roles, the permissions, the users and the media library,
- * so the check of the map's lists runs on them. The sidebar links every
- * resource the admin registers whose row offers `list`: so far „Címkék”,
- * „Szerzők”, „Szerepkörök”, „Jogosultságok”, „Felhasználók” and „Médiatár”. The
+ * (`RESOURCE_ACCESS` in `src/domain/authz.rs`) has the rows of the posts, the
+ * labels, the authors, the roles, the permissions, the users and the media
+ * library, so the check of the map's lists runs on them. The sidebar links
+ * every resource the admin registers whose row offers `list`: so far
+ * „Bejegyzések”, „Címkék”, „Szerzők”, „Szerepkörök”, „Jogosultságok”,
+ * „Felhasználók” and „Médiatár”. The
  * redirect to the access-denied page needs a resource and an account that
  * may not list it, which the seed does not create, so the test opens the
  * pages directly; `src/auth/AccessPages.test.tsx` drives the redirects
@@ -95,6 +96,7 @@ test.describe("the access map", () => {
     }
     // Each of these rows offers `list`, and the admin registers its list.
     for (const [resource, name] of [
+      ["posts", "Bejegyzések"],
       ["labels", "Címkék"],
       ["authors", "Szerzők"],
       ["roles", "Szerepkörök"],

@@ -1,5 +1,6 @@
 //! The `posts` and `post_labels` models (ADR 0009, ADR 0011 §3; parity
 //! POS-H11): the live finders leave trashed posts out and keep drafts, an
+//! admin list orders, searches and filters them (POS-L01 to POS-L03), an
 //! insert through the entities leaves the rest to the database's defaults,
 //! the file-owner registry finds a post's files in the column that stores them
 //! (ADR 0011 §6), and `App::truncate` empties both tables before the authors
@@ -7,7 +8,10 @@
 
 use backend3::{
     app::App,
-    domain::{media_rules::EntityImageFolder, owned_files::FILE_OWNERS},
+    domain::{
+        list_query::parse, media_rules::EntityImageFolder, owned_files::FILE_OWNERS, posts::LIST,
+        seed::SeedPost,
+    },
     models::{
         authors, labels,
         owned_files::is_referenced,
@@ -71,6 +75,126 @@ async fn the_live_finders_keep_drafts_and_leave_trashed_posts_out() {
                 "{missing}"
             );
         }
+    })
+    .await;
+}
+
+/// The ids and the total of the admin list's page that the query `raw` asks
+/// for.
+async fn page(db: &DatabaseConnection, raw: &str) -> (Vec<i64>, u64) {
+    let query = parse(&LIST, Some(raw)).unwrap_or_else(|error| panic!("{raw}: {error}"));
+    let page = Model::list_live_page(db, &query)
+        .await
+        .unwrap_or_else(|error| panic!("{raw}: {error}"));
+    (page.rows.iter().map(|row| row.id).collect(), page.total)
+}
+
+#[tokio::test]
+async fn the_admin_list_orders_searches_and_filters_the_live_posts() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // Two authors share a name; 4 and 6 are drafts without a date, and 6
+        // has no author; 7 is in the trash.
+        db.execute_unprepared(
+            "INSERT INTO authors (id, name) VALUES \
+             (1, 'Őz szakkör'), (2, 'Csiga kör'), (3, 'Csiga kör'), (4, 'Cukor kör'); \
+             INSERT INTO posts (id, title, color, preview_token, published, featured, author_id, \
+             date, index_image, deleted_at) VALUES \
+             (1, 'Zsák', '#333333', 'a', true, false, 1, '2026-10-23 22:00+00', 'index/c.jpg', NULL), \
+             (2, 'Zúgó', '#111111', 'b', true, true, 2, '2026-12-06 23:00+00', 'index/b.jpg', NULL), \
+             (3, 'Óra', '#222222', 'c', true, false, 3, '2026-10-23 22:00+00', 'index/a.jpg', NULL), \
+             (4, 'Öröm', '#111111', 'd', false, false, 4, NULL, NULL, NULL), \
+             (5, 'Őzike', '#111111', 'e', false, false, NULL, '2026-11-14 23:00+00', NULL, NULL), \
+             (6, 'Olló', '#111111', 'f', false, false, NULL, NULL, NULL, NULL), \
+             (7, 'Őz', '#111111', 'g', false, false, 1, NULL, NULL, '2026-12-07 08:00+00')",
+        )
+        .await
+        .expect("the posts");
+        for (raw, ids) in [
+            // POS-L03: the latest first, ties by id, the undated drafts last.
+            ("", &[2, 5, 3, 1, 6, 4][..]),
+            ("sort=date&order=ASC", &[6, 4, 3, 1, 5, 2]),
+            ("sort=title", &[6, 3, 4, 5, 2, 1]),
+            ("sort=color", &[6, 5, 4, 2, 3, 1]),
+            ("sort=index_image", &[3, 2, 1, 6, 5, 4]),
+            // „Cukor” before „Csiga”, and the posts without an author last.
+            ("sort=author_name", &[4, 3, 2, 1, 6, 5]),
+            ("sort=featured&order=DESC", &[2, 6, 5, 4, 3, 1]),
+            ("sort=published", &[6, 5, 4, 3, 2, 1]),
+            ("sort=id", &[1, 2, 3, 4, 5, 6]),
+            // The search by title or author (POS-L01), the drafts (POS-L02).
+            ("q=oz", &[5, 1]),
+            ("q=CSIGA", &[2, 3]),
+            ("published=false", &[5, 6, 4]),
+            ("published=true", &[2, 3, 1]),
+            ("published=false&q=kor", &[4]),
+            ("id=1&id=7", &[1]),
+        ] {
+            assert_eq!(page(db, raw).await, (ids.to_vec(), ids.len() as u64), "{raw}");
+        }
+        assert_eq!(page(db, "page=9&published=false").await, (vec![], 3));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_row_is_read_by_id_with_its_author_and_not_from_the_trash() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_posts(db).await;
+        for (id, title, author) in [
+            (1, "Közzétett", Some("Próba szakkör")),
+            (2, "Piszkozat", None),
+        ] {
+            let row = Model::find_live_row_by_id(db, id).await.expect(title);
+            assert_eq!(
+                (row.id, row.title.as_str(), row.author_name.as_deref()),
+                (id, title, author)
+            );
+        }
+        for missing in [3, 4] {
+            assert!(
+                matches!(
+                    Model::find_live_row_by_id(db, missing).await,
+                    Err(ModelError::EntityNotFound)
+                ),
+                "{missing}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn seed_posts_skips_live_titles_and_writes_nothing_without_the_author() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // Ids that the seed's own inserts do not reach.
+        db.execute_unprepared(
+            "INSERT INTO authors (id, name) VALUES (900, 'Próba szakkör'); \
+             INSERT INTO posts (id, title, color, preview_token, deleted_at) VALUES \
+             (900, 'Élő', '#123456', 'egy', NULL), \
+             (901, 'Törölt', '#123456', 'ketto', '2026-12-07 08:00+00')",
+        )
+        .await
+        .expect("a live and a trashed post");
+        let post = |title, author| SeedPost {
+            title,
+            author,
+            date: None,
+            featured: false,
+            published: false,
+        };
+        let seed = [post("Élő", None), post("Törölt", Some("Próba szakkör"))];
+        assert_eq!(Model::seed_posts(db, &seed).await.expect("first"), 1);
+        assert_eq!(Model::seed_posts(db, &seed).await.expect("second"), 0);
+
+        let unknown = [post("Új", None), post("Másik", Some("Nincs ilyen"))];
+        let error = Model::seed_posts(db, &unknown)
+            .await
+            .expect_err("no author");
+        assert!(error.to_string().contains("\"Nincs ilyen\""), "{error}");
+        assert_eq!(posts::Entity::find().count(db).await.expect("count"), 3);
     })
     .await;
 }

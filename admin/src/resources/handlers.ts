@@ -24,6 +24,7 @@ import {
   PERMISSIONS_RESOURCE,
   createPermissionHandlers,
 } from "./permissions/permission-handlers"
+import { POSTS_RESOURCE, createPostHandlers } from "./posts/post-handlers"
 import { ROLES_RESOURCE, createRoleHandlers } from "./roles/role-handlers"
 import { USERS_RESOURCE, createUserHandlers } from "./users/user-handlers"
 
@@ -36,6 +37,7 @@ export function createResourceHandlers(): Readonly<
   Record<string, ResourceHandlers>
 > {
   return {
+    [POSTS_RESOURCE]: createPostHandlers(),
     [LABELS_RESOURCE]: createLabelHandlers(),
     [AUTHORS_RESOURCE]: createAuthorHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),

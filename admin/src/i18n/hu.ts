@@ -378,6 +378,21 @@ export const hu = {
       // The thumbnail's alternative text; `name` is the author's name.
       image_alt: "%{name} képe",
     },
+    posts: {
+      name: "Bejegyzés |||| Bejegyzések",
+      fields: {
+        title: "Cím",
+        color: "Szín",
+        index_image: "Indexkép",
+        author_name: "Szerző",
+        featured: "Kiemelt",
+        date: "Dátum",
+        // Draft or published, shown as `enums.post_state`.
+        published: "Állapot",
+      },
+      // The thumbnail's alternative text; `title` is the post's title.
+      image_alt: "A(z) „%{title}” bejegyzés képe",
+    },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
       fields: {
@@ -443,6 +458,11 @@ export const hu = {
       active: "Aktív",
       inactive: "Inaktív",
       trashed: "Lomtárban",
+    },
+    // What a post's `published` says; „Piszkozat” is also the list's filter.
+    post_state: {
+      draft: "Piszkozat",
+      published: "Közzétéve",
     },
     // ADR 0007 §1's labels.
     permission: {
