@@ -680,3 +680,21 @@ fn every_config_writes_out_the_admin_auth_defaults_of_adr_0006() {
         );
     }
 }
+
+#[test]
+fn every_config_writes_out_the_sign_in_throttle_of_adr_0023() {
+    // ADR 0023 §3: 5 failures, 1 minute doubling up to 15, forgotten after
+    // 24 hours. The code has no default, and a limit tried locally is the
+    // one production enforces.
+    let expected = "\n  login_throttle:\n    account:\n      max_failures: 5\n      \
+                    lock_secs: 60\n      max_lock_secs: 900\n      decay_secs: 86400\n";
+    for file in [
+        "config/development.yaml",
+        "config/test.yaml",
+        "config/e2e.yaml",
+        "config/production.yaml",
+    ] {
+        let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
+        assert!(source.contains(expected), "{file}");
+    }
+}

@@ -209,6 +209,10 @@ async fn every_failed_sign_in_gets_the_same_401() {
                 login(&server, "aktiv\u{0}@example.test", PASSWORD).await,
             ),
             (
+                "an address longer than any account's",
+                login(&server, &"a".repeat(2_000_000), PASSWORD).await,
+            ),
+            (
                 "inactive",
                 login(&server, "inaktiv@example.test", PASSWORD).await,
             ),

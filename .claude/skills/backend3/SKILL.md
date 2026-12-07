@@ -998,14 +998,19 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    and queue jobs and `Actor::Import` in the importer (ADR 0011 section 2). A
    failed insert then rolls the change back, and a rolled-back change leaves
    no entry. Only an entry that records no data change (a failed sign-in)
-   goes on a connection of its own, so it survives the request's rollback:
+   goes on a transaction of its own, so it survives the request's rollback:
    its model function takes the pool, `&DatabaseConnection`, never a
    transaction (`users::record_failed_sign_in(&ctx.db, ...)`), so it cannot
-   be put on the request's transaction by mistake. A refused entry of a
-   failed sign-in never changes its answer: the handler logs it and answers
-   the same `401` as for an unknown address, so a database that refuses
-   writes cannot tell which addresses belong to an account (ADR 0006
-   section 4, ADR 0023 section 3; `controllers::admin::auth`).
+   be put on the request's transaction by mistake. That transaction also
+   counts the failure on the sign-in throttle (`models::login_throttle`,
+   ADR 0023 section 3), and it runs the same statements for an address
+   without an account, whose entry it rolls back to a savepoint, so the time
+   of the answer does not tell the two apart (research: DECISIONS R32
+   (D150)); an entry that a later slice adds to a failure (`account_locked`)
+   follows the same pattern. A refused entry of a failed sign-in never
+   changes its answer: it is logged, and the answer is the same `401` as for
+   an unknown address. A failure that cannot be counted answers `500`, for
+   every address and for a right password too.
    `record` refuses an entry that breaks a rule of `check_entry` before it
    writes anything. Leave `occurred_at` alone: it comes from PostgreSQL's
    clock (recipe 7 step 6).

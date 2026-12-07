@@ -37,10 +37,18 @@
 //! or account entry, the client address, and passes them down to the model
 //! (ADR 0011 §5, recipe 8 of the project skill).
 
-use axum::{Json, extract::rejection::JsonRejection, http::StatusCode};
+use axum::{
+    Json,
+    extract::rejection::JsonRejection,
+    http::{HeaderValue, StatusCode, header::RETRY_AFTER},
+};
+use chrono::{DateTime, Utc};
 use loco_rs::prelude::*;
 
-use crate::dtos::admin::error::{ErrorCode, ErrorEnvelope};
+use crate::{
+    domain::throttle::Locked,
+    dtos::admin::error::{ErrorCode, ErrorEnvelope},
+};
 
 pub mod auth;
 pub mod client_context;
@@ -81,6 +89,19 @@ pub fn envelope_response(envelope: ErrorEnvelope) -> Response {
     let status =
         StatusCode::from_u16(envelope.error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(envelope)).into_response()
+}
+
+/// The answer to an attempt that the sign-in throttle refuses:
+/// `429 too_many_attempts` with `Retry-After` (ADR 0023 §3).
+///
+/// - `locked`: the running lock.
+/// - `now`: the app clock's instant of the attempt.
+#[must_use]
+pub fn too_many_attempts_response(locked: Locked, now: DateTime<Utc>) -> Response {
+    let mut response = error_response(ErrorCode::TooManyAttempts);
+    let seconds = HeaderValue::from(locked.retry_after_secs(now));
+    response.headers_mut().insert(RETRY_AFTER, seconds);
+    response
 }
 
 /// The admin error envelope for a request body that axum's `Json` extractor
@@ -232,6 +253,22 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = to_bytes(response.into_body(), 4096).await.expect("body");
         assert_eq!(body, serde_json::to_vec(&envelope).expect("serializes"));
+    }
+
+    #[tokio::test]
+    async fn a_throttled_attempt_is_told_how_long_to_wait() {
+        let now = DateTime::from_timestamp(1_796_630_400, 0).expect("in range");
+        let locked = Locked {
+            until: now + chrono::TimeDelta::milliseconds(59_001),
+        };
+        let response = too_many_attempts_response(locked, now);
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[RETRY_AFTER], "60");
+        let body = to_bytes(response.into_body(), 4096).await.expect("body");
+        assert_eq!(
+            (StatusCode::TOO_MANY_REQUESTS, body.to_vec()),
+            envelope(ErrorCode::TooManyAttempts)
+        );
     }
 
     #[tokio::test]

@@ -16,6 +16,9 @@
 //! - [`list_page`]: one page of an admin list and its total, read in one
 //!   snapshot (the shared admin list contract); a model module without an
 //!   entity.
+//! - [`login_throttle`]: the sign-in throttle that every check of a secret
+//!   goes through (ADR 0023 §3); a model module without an entity.
+//! - [`login_throttle_accounts`]: its counters, one per typed e-mail address.
 //! - [`media`]: the uploads volume: an upload streamed to staging, optimised
 //!   and renamed into place (ADR 0015 §6, §7); a model module without an
 //!   entity.
@@ -54,6 +57,8 @@ pub mod activity_log;
 pub mod job_queue;
 pub mod labels;
 pub mod list_page;
+pub mod login_throttle;
+pub mod login_throttle_accounts;
 pub mod media;
 pub mod owned_files;
 pub mod revisions;

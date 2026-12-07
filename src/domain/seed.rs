@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn the_seed_account_is_a_storable_invented_account() {
         assert_ne!(SEED_ACCOUNT.name.trim(), "");
-        assert!(email_address::can_be_stored(SEED_ACCOUNT.email));
+        assert!(email_address::can_be_an_accounts(SEED_ACCOUNT.email));
         assert!(
             SEED_ACCOUNT.email.ends_with("@example.org"),
             "an address of the RFC 2606 example domain, which belongs to no person"

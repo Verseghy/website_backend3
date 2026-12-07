@@ -146,6 +146,11 @@ describe("SignInPage", () => {
   it.each([
     [422, "invalid_body", "A kérés formátuma hibás."],
     [413, "body_too_large", "Az elküldött adat túl nagy."],
+    [
+      429,
+      "too_many_attempts",
+      "Túl sok sikertelen próbálkozás. Próbáld újra később!",
+    ],
   ])(
     "shows the envelope's message for a %i %s",
     async (status, error, text) => {
@@ -159,16 +164,16 @@ describe("SignInPage", () => {
 
   it("shows the server's text for a code this build does not know", async () => {
     renderSignInPage(async () =>
-      json(429, {
-        error: "too_many_attempts",
-        description: "Too many attempts; try again later.",
+      json(418, {
+        error: "no_such_code",
+        description: "The server's English text.",
         field: null,
         params: {},
       })
     )
     await signIn("proba@example.test", "jelszó")
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Too many attempts; try again later."
+      "The server's English text."
     )
   })
 

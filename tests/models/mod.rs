@@ -6,6 +6,7 @@ mod job_queue;
 mod labels;
 mod labels_write;
 mod legacy_passwords;
+mod login_throttle;
 mod media;
 mod owned_files;
 mod revisions;

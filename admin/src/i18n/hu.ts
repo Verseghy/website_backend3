@@ -527,6 +527,10 @@ export const hu = {
     // admin's usual address instead of signing in again.
     origin_mismatch:
       "A szerver elutasította a kérést, mert nem a szerkesztőfelület saját címéről érkezett. Nyisd meg a szerkesztőfelületet a megszokott címén, és próbáld újra!",
+    // An account, or an address without one, that too many failed attempts
+    // locked (ADR 0023 §3). A right password is refused too until the lock
+    // ends, so the message asks the user to wait, not to type it again.
+    too_many_attempts: "Túl sok sikertelen próbálkozás. Próbáld újra később!",
     // Upload refusals (ADR 0015 §6 and §7, ADR 0033 §4): each says what
     // makes the file acceptable.
     image_not_allowed: "Csak JPEG, PNG, GIF vagy WebP kép tölthető fel.",

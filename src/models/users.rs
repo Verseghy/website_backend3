@@ -17,17 +17,18 @@
 //! stored value needs is [`crate::domain::password_hash`]; this module
 //! performs the verification.
 //!
-//! A failed check that has no hash to verify (an account without a
-//! password, pending or anonymised; a value of an unknown kind; a bcrypt
-//! value that the bcrypt crate cannot read; an e-mail address that matches
-//! no account) verifies the constant [`DUMMY_PASSWORD_HASH`] instead. That
-//! costs one Argon2id verification with the default parameters, as a wrong
-//! password does for a hash that `hash_password` wrote (ADR 0006 §4, "Same
-//! answer for every failure"). A stored Argon2id value is verified with its own
-//! parameters, and backend3 stores no Argon2id value other than
-//! `hash_password` output. A wrong password for a legacy bcrypt hash costs
-//! that hash's own bcrypt verification, at the cost the hash carries (10
-//! for every imported hash).
+//! Every failed check costs one bcrypt and one Argon2id verification,
+//! whatever made it fail: a wrong password for either kind of hash, an
+//! account without a password or with a value that cannot be verified, an
+//! account that may not sign in, an e-mail address that matches no account.
+//! The stored hash pays for its own kind, and the constants
+//! [`DUMMY_BCRYPT_HASH`] and [`DUMMY_PASSWORD_HASH`] for the kinds that
+//! nothing stored paid for, so the time of a failure does not tell which of
+//! these it was (ADR 0006 §4, "Same answer for every failure"; ADR 0023 §3;
+//! "Equalise: every failure pays one bcrypt and one Argon2id check",
+//! research: DECISIONS R39 (D171)). A stored value is verified with its own
+//! parameters: backend3 stores no Argon2id value other than `hash_password`
+//! output, and every imported bcrypt hash has cost 10.
 //!
 //! Account events (sign-in, rehash, `token_version` and the two-factor
 //! columns) are not content updates: they write no revision and leave
@@ -46,17 +47,18 @@
 //! sign-in sets `last_login_at`, replaces a legacy bcrypt hash, and writes
 //! `login` ([`ActiveModel::record_sign_in`]); the rehash writes no entry of
 //! its own, because ADR 0011 §5 has no such action and the `login` entry
-//! already records the sign-in that made it. A failed sign-in of a known
-//! account writes `login_failed` ([`record_failed_sign_in`]), and a logout
-//! writes `logout` ([`ActiveModel::log_out`]). Each entry is about the account
-//! (`entity` `users/<id>`, never a label: ADR 0011 §5 keeps names of people
-//! out of the log) and holds the request id and the client address of the
-//! request ([`RequestContext`]). The entries of a completed sign-in and of a
-//! logout record a change of the account and are written on its
-//! transaction; a failed sign-in changes no data, and its entry is written
-//! on a connection of its own (ADR 0011 §5). The [`Authenticable`]
-//! impl lets Loco's `JWTWithUser` extractor load the account a token names,
-//! and [`Model::session_state`] hands the admin session check
+//! already records the sign-in that made it. Every failed sign-in counts on
+//! the sign-in throttle, and one of a known account writes `login_failed`
+//! with it ([`record_failed_sign_in`]); a logout writes `logout`
+//! ([`ActiveModel::log_out`]). Each entry is about the account (`entity`
+//! `users/<id>`, never a label: ADR 0011 §5 keeps names of people out of the
+//! log) and holds the request id and the client address of the request
+//! ([`RequestContext`]). The entries of a completed sign-in and of a logout
+//! record a change of the account and are written on its transaction; a
+//! failed sign-in changes nothing but its throttle counter, and its entry
+//! commits with that counter, on a transaction of its own (ADR 0011 §5). The
+//! [`Authenticable`] impl lets Loco's `JWTWithUser` extractor load the
+//! account a token names, and [`Model::session_state`] hands the admin session check
 //! (`open_session` in `controllers::admin::session`, which the admin route
 //! table's guard calls) the columns that decide whether the session still
 //! holds (ADR 0006 §1). [`Model::grants`] reads the roles and extra grants
@@ -81,15 +83,18 @@ use sea_orm::{
 pub use super::_entities::users::{self, ActiveModel, Column, Entity, Model};
 use super::{
     activity_log::{self, EntityRef, Entry, RequestContext},
-    user_roles,
+    login_throttle, user_roles,
 };
 use crate::domain::{
     activity::{Action, Actor},
     authz::AccountGrants,
     email_address,
-    password_hash::{self, DUMMY_PASSWORD_HASH, PasswordHashKind, legacy_password_must_change},
+    password_hash::{
+        self, DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH, PasswordHashKind, legacy_password_must_change,
+    },
     seed::SeedAccount,
     session::{AUTH_TIME_CLAIM, AccountState, SCOPE_CLAIM, SessionScope, TOKEN_VERSION_CLAIM},
+    throttle::{AccountThrottle, Locked, ThrottleKey},
     totp::TotpSecret,
     totp_secret::{self, DecryptError, TotpEncryptionKey},
 };
@@ -240,9 +245,10 @@ impl PasswordCheck {
 ///   password longer than 72 bytes still verifies (ADR 0006 §4: the people
 ///   who sign in today keep their password).
 ///
-/// Every other case is [`PasswordCheck::Fails`] after verifying
-/// [`DUMMY_PASSWORD_HASH`], so it costs what a wrong password costs for a
-/// `hash_password` hash:
+/// [`PasswordCheck::Fails`] always costs one bcrypt and one Argon2id
+/// verification (research: DECISIONS R39 (D171)): after a wrong password the
+/// dummy hash of the other kind is verified too, and where nothing stored
+/// can be verified, both dummies are:
 ///
 /// - `None`;
 /// - a value of an unknown kind, including the other Argon2 variants, which
@@ -250,8 +256,8 @@ impl PasswordCheck {
 /// - a value with a bcrypt prefix that the bcrypt crate cannot read (a cost
 ///   outside 4 to 31, a salt or hash of the wrong length or alphabet).
 ///
-/// A malformed `$argon2id$` value never matches either, but it fails without
-/// the Argon2 work, because only the verifier parses the PHC string. Nothing
+/// A malformed `$argon2id$` value never matches either, but it fails with the
+/// bcrypt work only, because only the verifier parses the PHC string. Nothing
 /// stores one: the only Argon2id values backend3 writes are
 /// [`hash_password`] output.
 ///
@@ -260,32 +266,25 @@ impl PasswordCheck {
 #[must_use]
 pub fn check_stored_password(stored: Option<&str>, password: &str) -> PasswordCheck {
     let Some(stored) = stored else {
-        verify_dummy_password(password);
+        verify_both_dummies(password);
         return PasswordCheck::Fails;
     };
     match password_hash::classify(stored) {
         PasswordHashKind::Argon2id => {
             if hash::verify_password(password, stored) {
-                PasswordCheck::Matches
-            } else {
-                PasswordCheck::Fails
+                return PasswordCheck::Matches;
             }
+            verify_dummy_legacy_password(password);
         }
         PasswordHashKind::Bcrypt => match bcrypt::verify(password, stored) {
-            Ok(true) => PasswordCheck::MatchesLegacy,
-            Ok(false) => PasswordCheck::Fails,
-            // The crate refuses the value before any bcrypt work, so the
-            // dummy pays for it, as for a value of an unknown kind.
-            Err(_) => {
-                verify_dummy_password(password);
-                PasswordCheck::Fails
-            }
+            Ok(true) => return PasswordCheck::MatchesLegacy,
+            Ok(false) => verify_dummy_password(password),
+            // The crate refuses the value before any bcrypt work.
+            Err(_) => verify_both_dummies(password),
         },
-        PasswordHashKind::Unknown => {
-            verify_dummy_password(password);
-            PasswordCheck::Fails
-        }
+        PasswordHashKind::Unknown => verify_both_dummies(password),
     }
+    PasswordCheck::Fails
 }
 
 /// Whether `password` matches the stored hash `stored`, an Argon2id hash or
@@ -446,17 +445,48 @@ fn account_entry(action: Action, account_id: i64, request: RequestContext) -> En
     }
 }
 
-/// Records a failed sign-in of a known account: one `login_failed` entry
-/// about the account, and returns it (ADR 0011 §5).
+/// The record of the entry that [`record_failed_sign_in`] rolls back when no
+/// account has the address. Account ids start at 1.
+const NO_ACCOUNT_ID: i64 = 0;
+
+/// Records a failed sign-in: counts it on the sign-in throttle and, for a
+/// known account, writes one `login_failed` entry about the account, on one
+/// transaction that is committed before this returns (ADR 0023 §3, ADR 0011
+/// §5).
 ///
 /// - `db`: the application's connection pool. Never the request's
-///   transaction: a failed sign-in changes no data, so its entry is written
-///   on a connection of its own and commits at once, and a rollback of the
-///   request's other work cannot take it back (ADR 0011 §5). The type takes
-///   a pool only, so a transaction cannot be passed by mistake.
+///   transaction: a rollback of the request's other work must not take the
+///   failure back. The type takes a pool only, so a transaction cannot be
+///   passed by mistake.
+/// - `throttle`: `settings.login_throttle.account`.
+/// - `now`: the instant that the attempt passed to
+///   [`login_throttle::throttle_check`].
+/// - `key`: the key that the attempt passed to it.
 /// - `account_id`: the account the sign-in named, from
-///   [`SignInOutcome::Refused`].
+///   [`SignInOutcome::Refused`], or `None` for
+///   [`SignInOutcome::UnknownAccount`], which leaves no entry (research:
+///   DECISIONS R9 (D09)).
 /// - `request`: the request id and the client address of the attempt.
+///
+/// Returns [`Locked`], with nothing written, when another attempt locked the
+/// key while this one was being verified; the caller answers
+/// `429 too_many_attempts` then ([`login_throttle`] says why).
+///
+/// **A known and an unknown address do the same work**, so that the time of
+/// the answer does not tell them apart (ADR 0023 §3; research: DECISIONS R32
+/// (D150)). Both count the failure, insert an entry inside a savepoint and
+/// commit once. The savepoint is released for a known account and rolled
+/// back for an unknown address, which leaves no row. Its entry names account
+/// 0, never the typed address.
+///
+/// ADR 0011 §5 writes the entry of a failed sign-in "on its own" because the
+/// sign-in changes no data. The throttle counter is the failure's own
+/// bookkeeping, not the request's other work, so the entry commits with it.
+///
+/// The savepoint also keeps a refused entry from undoing the count. The lost
+/// entry is logged as an error, with the account's id and the request id,
+/// and the failure is answered as usual: a different answer would tell which
+/// addresses belong to an account.
 ///
 /// The actor is [`Actor::System`]: the caller has not signed in, so no
 /// account is the one who acted, and the entry names the account it is
@@ -464,42 +494,70 @@ fn account_entry(action: Action, account_id: i64, request: RequestContext) -> En
 /// entries by their record (ADR 0011 §6, "`login_failed` entries for the
 /// account"), beside the entries whose actor the account is.
 ///
-/// ```no_run
-/// # async fn sign_in(db: &sea_orm::DatabaseConnection) -> loco_rs::model::ModelResult<()> {
-/// use backend3::models::{activity_log::RequestContext, users::record_failed_sign_in};
-///
-/// record_failed_sign_in(db, 7, RequestContext::default()).await?;
-/// # Ok(())
-/// # }
-/// ```
-///
 /// A transaction does not compile:
 ///
-/// ```compile_fail
-/// # async fn sign_in(txn: &sea_orm::DatabaseTransaction) -> loco_rs::model::ModelResult<()> {
-/// use backend3::models::{activity_log::RequestContext, users::record_failed_sign_in};
-///
-/// record_failed_sign_in(txn, 7, RequestContext::default()).await?;
+/// ```compile_fail,E0308
+/// # use backend3::domain::throttle::{AccountThrottle, ThrottleKey};
+/// # use backend3::models::{activity_log::RequestContext, users::record_failed_sign_in};
+/// # use chrono::{DateTime, Utc};
+/// # use loco_rs::model::ModelResult;
+/// # use sea_orm::DatabaseTransaction;
+/// # async fn sign_in(
+/// #     txn: &DatabaseTransaction,
+/// #     throttle: AccountThrottle,
+/// #     now: DateTime<Utc>,
+/// # ) -> ModelResult<()> {
+/// let key = ThrottleKey::email("szerkeszto@example.test");
+/// record_failed_sign_in(txn, throttle, now, &key, Some(7), RequestContext::default()).await?;
 /// # Ok(())
 /// # }
 /// ```
 ///
 /// # Errors
 ///
-/// [`ModelError::DbErr`] when the insert fails. `entity_id` has no foreign
-/// key (one column serves every table), so nothing checks that the id names
-/// an account: pass only the id that [`Model::authenticate`] found.
+/// [`ModelError::DbErr`] when the failure cannot be counted, for a known and
+/// an unknown address alike. The caller answers `500`, never the `401`: an
+/// attempt that is not counted must not learn that its password was wrong.
+/// `entity_id` has no foreign key (one column serves every table), so
+/// nothing checks that the id names an account: pass only the id that
+/// [`Model::authenticate`] found.
 pub async fn record_failed_sign_in(
     db: &DatabaseConnection,
-    account_id: i64,
+    throttle: AccountThrottle,
+    now: DateTime<Utc>,
+    key: &ThrottleKey,
+    account_id: Option<i64>,
     request: RequestContext,
-) -> ModelResult<activity_log::Model> {
-    activity_log::record(
-        db,
+) -> ModelResult<Result<(), Locked>> {
+    let txn = db.begin().await?;
+    if let Err(locked) = login_throttle::record_failure(&txn, throttle, now, key).await? {
+        txn.rollback().await?;
+        return Ok(Err(locked));
+    }
+    let request_id = request.request_id.clone();
+    let record_id = account_id.unwrap_or(NO_ACCOUNT_ID);
+    let savepoint = txn.begin().await?;
+    let written = activity_log::record(
+        &savepoint,
         Actor::System,
-        account_entry(Action::LoginFailed, account_id, request),
+        account_entry(Action::LoginFailed, record_id, request),
     )
-    .await
+    .await;
+    if written.is_ok() && account_id.is_some() {
+        savepoint.commit().await?;
+    } else {
+        savepoint.rollback().await?;
+    }
+    txn.commit().await?;
+    if let (Err(error), Some(account_id)) = (written, account_id) {
+        tracing::error!(
+            account_id,
+            request_id = request_id.as_deref(),
+            error = %error,
+            "the login_failed entry of a failed sign-in could not be written"
+        );
+    }
+    Ok(Ok(()))
 }
 
 impl ActiveModel {
@@ -730,13 +788,31 @@ pub enum SeedOutcome {
 ///
 /// - `password`: the plain-text password of the failed attempt.
 ///
-/// Sign-in calls this when no live account matches the e-mail address, so
-/// the answer takes as long as for a known address with a wrong password
-/// (ADR 0006 §4). The attempt has already failed; nothing depends on the
+/// A failed sign-in calls it when no Argon2id hash was verified for it, so
+/// that every failure takes the same time (ADR 0006 §4; research: DECISIONS
+/// R39 (D171)). The attempt has already failed; nothing depends on the
 /// verification's outcome.
 pub fn verify_dummy_password(password: &str) {
     // The value is discarded on purpose: only the time spent matters.
     let _ = hash::verify_password(password, DUMMY_PASSWORD_HASH);
+}
+
+/// Spends one bcrypt verification of `password` against
+/// [`DUMMY_BCRYPT_HASH`] and discards the result: [`verify_dummy_password`]
+/// for a failed sign-in for which no bcrypt hash was verified.
+///
+/// - `password`: the plain-text password of the failed attempt.
+pub fn verify_dummy_legacy_password(password: &str) {
+    let _ = bcrypt::verify(password, DUMMY_BCRYPT_HASH);
+}
+
+/// Spends what a failed sign-in costs when nothing stored was verified for
+/// it: both dummies.
+///
+/// - `password`: the plain-text password of the failed attempt.
+fn verify_both_dummies(password: &str) {
+    verify_dummy_password(password);
+    verify_dummy_legacy_password(password);
 }
 
 impl Model {
@@ -760,9 +836,10 @@ impl Model {
     /// PostgreSQL with, it folds accented letters too (Unicode simple case
     /// mapping), under the C locale only ASCII.
     ///
-    /// An address that no account can hold ([`email_address::can_be_stored`])
-    /// is not sent to the database, where it would fail the whole query
-    /// instead of matching nothing.
+    /// An address that no account can hold
+    /// ([`email_address::can_be_an_accounts`]) is not sent to the database:
+    /// U+0000 would fail the whole query instead of matching nothing, and an
+    /// address of megabytes would be folded for nothing.
     ///
     /// # Errors
     ///
@@ -774,7 +851,7 @@ impl Model {
     where
         C: ConnectionTrait,
     {
-        if !email_address::can_be_stored(email) {
+        if !email_address::can_be_an_accounts(email) {
             return Err(ModelError::EntityNotFound);
         }
         Entity::find()
@@ -840,13 +917,14 @@ impl Model {
     ///   `settings.admin_auth.force_change_short_legacy_password`
     ///   (ADR 0006 §6, §8), passed in by the caller (ADR 0008 rule 2).
     ///
-    /// Every failure costs one password verification ("Same answer for every
-    /// failure"): an unknown, trashed or anonymised address, or one that no
-    /// account can hold, verifies [`DUMMY_PASSWORD_HASH`]
-    /// ([`SignInOutcome::UnknownAccount`]), and the account's state is
-    /// checked only after its own password ([`check_stored_password`]), so a
-    /// refused account costs what a wrong password for its stored hash
-    /// costs. A sign-in of a live account fails
+    /// Every failure costs one bcrypt and one Argon2id verification ("Same
+    /// answer for every failure"; research: DECISIONS R39 (D171)): an
+    /// unknown, trashed or anonymised address, or one that no account can
+    /// hold, verifies both dummy hashes ([`SignInOutcome::UnknownAccount`]).
+    /// The account's state is checked only after its own password
+    /// ([`check_stored_password`]), and a refused account whose password
+    /// matched verifies the dummy of the other kind. A sign-in of a live
+    /// account fails
     /// ([`SignInOutcome::Refused`]) when the password is wrong, when the
     /// account has none, when it is inactive, and, until the two-factor step
     /// and the forced password change of ADR 0006 §4 exist, when it has
@@ -856,9 +934,11 @@ impl Model {
     /// setting is on). Those accounts must never get a full `admin` session
     /// from the password alone, and they get the same failure as a wrong
     /// password until then (the maintainer's answer of 2026-10-25, research:
-    /// DECISIONS R15 (D74), which this reading extends to the short legacy
-    /// password); such an account keeps its bcrypt hash, so the rule still
-    /// applies at its next sign-in.
+    /// DECISIONS R15 (D74)). For the short legacy password this is a reading
+    /// of that answer, which the maintainer confirmed on 2026-11-15:
+    /// "Confirm the interim 401 as built (a reading of D74)" (research:
+    /// DECISIONS R39 (D170)). Such an account keeps its bcrypt hash, so the
+    /// rule still applies at its next sign-in.
     ///
     /// An accepted sign-in of an account that still has its legacy bcrypt
     /// hash carries the Argon2id hash of the password
@@ -867,7 +947,9 @@ impl Model {
     /// the sign-in (ADR 0006 §4: verified once, "then immediately" replaced).
     ///
     /// It writes nothing: the caller records the outcome
-    /// ([`ActiveModel::record_sign_in`], [`record_failed_sign_in`]).
+    /// ([`ActiveModel::record_sign_in`], [`record_failed_sign_in`]). Call it
+    /// through [`login_throttle::throttle_check`], so that a locked address
+    /// is refused before this hashes anything (ADR 0023 §3).
     ///
     /// The Argon2 and bcrypt work runs on the request's task, as in Loco's
     /// own sign-in handler.
@@ -890,7 +972,7 @@ impl Model {
         let user = match Self::find_live_by_email(db, email).await {
             Ok(user) => user,
             Err(ModelError::EntityNotFound) => {
-                verify_dummy_password(password);
+                verify_both_dummies(password);
                 return Ok(SignInOutcome::UnknownAccount);
             }
             Err(error) => return Err(error),
@@ -907,6 +989,12 @@ impl Model {
             && !user.must_change_password
             && !short_legacy;
         if !(check.matched() && may_sign_in) {
+            // `Fails` has run both kinds; a match has run its own kind only.
+            match check {
+                PasswordCheck::Matches => verify_dummy_legacy_password(password),
+                PasswordCheck::MatchesLegacy => verify_dummy_password(password),
+                PasswordCheck::Fails => {}
+            }
             return Ok(SignInOutcome::Refused {
                 account_id: user.id,
             });

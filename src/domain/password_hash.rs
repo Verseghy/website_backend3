@@ -1,5 +1,5 @@
 //! Which kind of password hash a stored `users.password_hash` value is, and
-//! the dummy hash for sign-ins that match no account (ADR 0006 §4).
+//! the two dummy hashes of a failed sign-in (ADR 0006 §4).
 //!
 //! `users.password_hash` holds one of two formats (ADR 0006 §7):
 //!
@@ -13,15 +13,17 @@
 //! [`classify`] picks the verifier from the value's prefix alone. It does not
 //! check that the rest of the string is well formed: the verifier rejects a
 //! malformed hash, so a second parser here would only duplicate it (the
-//! users model says why that rejection may skip the Argon2 work). The
+//! users model says what each such rejection costs). The
 //! prefixes are compared case-sensitively, because both formats are written
 //! in lower case and any other spelling was not written by either library.
 //!
-//! [`DUMMY_PASSWORD_HASH`] is what sign-in verifies when no account matches
-//! the e-mail address, so an unknown address costs one Argon2id
-//! verification, like a known one, and the response time does not reveal
-//! which addresses have accounts (ADR 0006 §4, "Same answer for every
-//! failure").
+//! [`DUMMY_PASSWORD_HASH`] and [`DUMMY_BCRYPT_HASH`] make every failed
+//! sign-in cost one Argon2id and one bcrypt verification: the users model
+//! verifies the dummy of each kind that no stored hash paid for. An unknown
+//! address, a wrong password for either kind of hash and an account that may
+//! not sign in then take the same time, and the response time does not
+//! reveal which addresses have accounts (ADR 0006 §4, "Same answer for every
+//! failure"; ADR 0023 §3; research: DECISIONS R39 (D171)).
 //!
 //! [`legacy_password_must_change`] decides what a legacy password that has
 //! just verified may open: ADR 0006 §6 lets one shorter than 12 characters
@@ -54,8 +56,8 @@ pub const ARGON2ID_PREFIX: &str = "$argon2id$";
 /// are the same algorithm under the names other libraries use.
 pub const BCRYPT_PREFIXES: [&str; 3] = ["$2y$", "$2a$", "$2b$"];
 
-/// A constant Argon2id hash that sign-in verifies when no account matches,
-/// so that every failed sign-in costs one password verification.
+/// A constant Argon2id hash that a failed sign-in verifies when it verified
+/// no stored one, so that every failure costs one Argon2id verification.
 ///
 /// Its parameters (`m=19456,t=2,p=1`, version 19) are the argon2 crate's
 /// defaults, which `loco_rs::hash::hash_password` uses for every real hash.
@@ -69,6 +71,18 @@ pub const BCRYPT_PREFIXES: [&str; 3] = ["$2y$", "$2a$", "$2b$"];
 /// made: it is no account's password and no credential, and the caller
 /// treats its verification as a failure whatever the result.
 pub const DUMMY_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$4f7sp9+gyHNdsULUGeMmWw$K3YoBekWANdK/na/AHC+hbYUUge5S9dN/cv84nh/JzM";
+
+/// A constant bcrypt hash that a failed sign-in verifies when it verified no
+/// stored one, so that every failure costs one bcrypt verification.
+///
+/// Its cost is 10, the cost of every imported hash (`$2y$10$`,
+/// data-migration.md §6.12), and bcrypt works at the cost stored in the
+/// hash.
+///
+/// Like [`DUMMY_PASSWORD_HASH`], it is the hash of a random value that was
+/// discarded when the hash was made: no account's password and no
+/// credential (ADR 0034 §2).
+pub const DUMMY_BCRYPT_HASH: &str = "$2y$10$MUkT0kpZPFnCOtXfsSL9VeaBCZ8GcS7ORcihO4mclwXBk2oJlO0sC";
 
 /// Returns the kind of the stored password hash `stored`.
 ///
@@ -251,6 +265,20 @@ mod tests {
         assert!(is_phc_b64(segments[4], 22), "salt {}", segments[4]);
         assert!(is_phc_b64(segments[5], 43), "hash {}", segments[5]);
         assert!(!is_phc_b64("not!base64", 10) && !is_phc_b64("abc", 4));
+    }
+
+    #[test]
+    fn the_dummy_bcrypt_hash_has_the_shape_of_an_imported_one() {
+        // `$2y$10$`, a salt of 22 characters and a hash of 31, in bcrypt's
+        // own alphabet. The model tests check that the bcrypt crate reads it.
+        assert_eq!(classify(DUMMY_BCRYPT_HASH), PasswordHashKind::Bcrypt);
+        let digest = DUMMY_BCRYPT_HASH.strip_prefix("$2y$10$").expect("cost 10");
+        assert_eq!(digest.len(), 53);
+        assert!(
+            digest
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'/')
+        );
     }
 
     proptest! {

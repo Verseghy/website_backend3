@@ -537,14 +537,14 @@ describe("login", () => {
 
   it("shows the server's description for a code this build does not know", async () => {
     const { provider } = providerAnswering(
-      json(429, envelope("too_many_attempts", { seconds: 60 }))
+      json(418, envelope("no_such_code", { seconds: 60 }))
     )
     const error = (await rejection(
       provider.login({ email: "a@example.test", password: "p" })
     )) as SignInError
     expect(error.display).toEqual({
       kind: "text",
-      text: "English text for too_many_attempts.",
+      text: "English text for no_such_code.",
     })
   })
 

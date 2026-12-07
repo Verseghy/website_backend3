@@ -727,6 +727,14 @@ mod tests {
                 "force_change_short_legacy_password": true,
                 "origin": "http://localhost:5150",
             },
+            "login_throttle": {
+                "account": {
+                    "max_failures": 5,
+                    "lock_secs": 60,
+                    "max_lock_secs": 900,
+                    "decay_secs": 86_400,
+                },
+            },
             "image_optimisation": {
                 "pixel_budget": 50_000_000,
                 "png": { "threshold_pixels": 6_000_000, "large_preset": 0 },
