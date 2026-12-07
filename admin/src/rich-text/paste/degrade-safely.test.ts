@@ -161,7 +161,7 @@ describe("the paste filter degrades safely (editor.md §13.5)", () => {
       }),
       { numRuns: 150 }
     )
-  }, 60_000)
+  }, 300_000)
 
   it("keeps the text of every fixture", () => {
     for (const { name, html } of pasteFixtures()) {

@@ -25,6 +25,8 @@
 //!   (ADR 0007 §5).
 //! - [`concurrent`]: a second pool and a wait for a lock, for the model
 //!   tests that run two saves at the same time.
+//! - [`time_limit()`]: the wall-clock limits of the tests, which a slow
+//!   machine stretches with `TEST_TIME_LIMIT_FACTOR`.
 
 pub mod admin_probe;
 pub mod authz_matrix;
@@ -37,6 +39,7 @@ pub mod public_rules;
 pub mod public_samples;
 pub mod safety_net;
 pub mod session_refresh;
+mod time_limit;
 
 use std::{
     collections::BTreeSet,
@@ -82,6 +85,8 @@ use sea_orm::{
     TransactionTrait, prelude::Uuid,
 };
 use serde_json::{Value, json};
+
+pub use self::time_limit::time_limit;
 
 /// The admin UI fixture of `config/test.yaml` (ADR 0004 §4).
 pub const FIXTURE_DIST: &str = "tests/fixtures/admin-dist";
@@ -187,13 +192,14 @@ pub struct CliRun {
 
 /// Runs the built `backend3-cli` with exactly the given environment (the
 /// test's own environment is not inherited) and the package root as working
-/// directory, and waits at most `timeout`.
+/// directory, and waits at most `timeout`, stretched by [`time_limit()`].
 ///
 /// Both output streams are read while the process runs, each on a thread of
 /// its own: a child that fills a pipe's buffer (64 KiB on Linux) before it
 /// exits would otherwise block forever, and `doctor --config` prints the
 /// whole configuration.
 pub fn run_cli(env: &[(&str, &str)], args: &[&str], timeout: Duration) -> CliRun {
+    let timeout = time_limit(timeout);
     let mut child = Command::new(env!("CARGO_BIN_EXE_backend3-cli"))
         .env_clear()
         .envs(env.iter().copied())

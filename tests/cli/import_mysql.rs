@@ -22,8 +22,8 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 use crate::{
     support::{
-        CLI_MEDIA_PUBLIC_BASE_URL, CliRun, ScratchDir, cli_jwt_secret, cli_totp_key, run_cli,
-        with_app,
+        CLI_MEDIA_PUBLIC_BASE_URL, CliRun, ScratchDir, cli_jwt_secret, cli_totp_key,
+        repository_root, run_cli, with_app,
     },
     tasks::import_mysql_source::compose_source,
 };
@@ -72,6 +72,12 @@ async fn wait_for_children_to_disconnect(ctx: &AppContext) {
 /// The password of the source URL: no output may contain it.
 const PASSWORD: &str = "pw-cli-source-never-shown-c41d";
 
+/// The queue pool's acquire timeout of a child process. No variable sets
+/// it, and Loco's default of 500 ms, which the committed files keep, is too
+/// short for a debug build's connection on a slow or loaded machine ("pool
+/// timed out while waiting for an open connection").
+const QUEUE_OVERRIDE: &str = "queue:\n  connect_timeout: 30000\n";
+
 /// The scratch directories and the resolution file of one run.
 struct Run {
     root: ScratchDir,
@@ -110,11 +116,14 @@ impl Run {
     /// `IMPORT_SOURCE_DATABASE_URL` set to `source` (unset for `None`).
     /// The variables that only config/production.yaml reads are set in
     /// every environment; the others ignore them.
+    /// The run reads the committed configuration, with [`QUEUE_OVERRIDE`].
     fn cli_in(&self, environment: &str, database_url: &str, source: Option<&str>) -> CliRun {
         let jwt_secret = cli_jwt_secret();
         let totp_key = cli_totp_key();
+        let config = self.config_folder(environment);
         let mut env = vec![
             ("LOCO_ENV", environment),
+            ("LOCO_CONFIG_FOLDER", config.as_str()),
             ("DATABASE_URL", database_url),
             ("HOST", "http://localhost"),
             ("MEDIA_PUBLIC_BASE_URL", CLI_MEDIA_PUBLIC_BASE_URL),
@@ -137,6 +146,26 @@ impl Run {
         let args = self.args();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         run_cli(&env, &args, TIMEOUT)
+    }
+
+    /// A configuration folder for the child process: the committed file of
+    /// `environment`, and [`QUEUE_OVERRIDE`] as the `.local.yaml` that Loco
+    /// merges over it.
+    fn config_folder(&self, environment: &str) -> String {
+        let folder = self.root.path().join("config");
+        let name = format!("{environment}.yaml");
+        fs::create_dir_all(&folder).expect("the configuration folder");
+        fs::copy(
+            repository_root().join("config").join(&name),
+            folder.join(&name),
+        )
+        .unwrap_or_else(|error| panic!("copy config/{name}: {error}"));
+        fs::write(
+            folder.join(format!("{environment}.local.yaml")),
+            QUEUE_OVERRIDE,
+        )
+        .expect("the queue override");
+        folder.to_string_lossy().into_owned()
     }
 
     /// Everything in the report directory, as text.

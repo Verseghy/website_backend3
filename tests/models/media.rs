@@ -46,7 +46,7 @@ use backend3::{
 };
 use futures_util::{Stream, StreamExt as _, stream};
 
-use crate::support::{TempMedia, image_fixture};
+use crate::support::{TempMedia, image_fixture, time_limit};
 
 /// The image settings of the committed configuration files.
 fn images() -> ImageOptimisationSettings {
@@ -886,7 +886,7 @@ async fn one_optimisation_runs_at_a_time() {
     let stored = storing.await.expect("stored");
     assert!(volume.settings().root.join(&stored.path).is_file());
     // The permit is free again right afterwards.
-    let permit = tokio::time::timeout(Duration::from_secs(10), waiting)
+    let permit = tokio::time::timeout(time_limit(Duration::from_secs(10)), waiting)
         .await
         .expect("the permit is free once the store has ended")
         .expect("the permit");

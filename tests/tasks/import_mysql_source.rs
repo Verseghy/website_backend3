@@ -34,7 +34,7 @@ use tracing::{
     subscriber::Interest,
 };
 
-use crate::support::ConnectionProbe;
+use crate::support::{ConnectionProbe, time_limit};
 
 /// The legacy tables that the import never reads, with a name that no
 /// legacy table has.
@@ -134,7 +134,7 @@ pub(crate) async fn compose_source() -> MySqlPool {
     .expect("the compose source is local");
     let check = MySqlPoolOptions::new()
         .max_connections(1)
-        .acquire_timeout(Duration::from_secs(5))
+        .acquire_timeout(time_limit(Duration::from_secs(5)))
         .connect_lazy_with(options.into_inner());
     if let Err(error) = sqlx::query("SELECT 1").execute(&check).await {
         panic!(

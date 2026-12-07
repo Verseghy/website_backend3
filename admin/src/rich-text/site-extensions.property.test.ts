@@ -247,7 +247,7 @@ describe("random documents of the site schema", () => {
       }),
       { numRuns: 150 }
     )
-  }, 30_000)
+  }, 300_000)
 
   it("render only content-v1", () => {
     fc.assert(

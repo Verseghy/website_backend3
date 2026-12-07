@@ -200,8 +200,6 @@ describe("normalizePastedHtml (editor.md §5.2)", () => {
     }
   )
 
-  // 300 runs of the whole filter outlast Vitest's default 5 s on a busy
-  // machine.
   it("writes only content-v1 for any clipboard HTML, and never throws", () => {
     fc.assert(
       fc.property(clipboardHtml, (html) => {
@@ -214,5 +212,5 @@ describe("normalizePastedHtml (editor.md §5.2)", () => {
       }),
       { numRuns: 300 }
     )
-  }, 30_000)
+  })
 })

@@ -24,8 +24,7 @@ import { AppUserMenu } from "./AppUserMenu"
 /**
  * How long a test waits for what follows a click on „Kijelentkezés”: the
  * request, ra-core's navigation, which it defers with a `setTimeout`, or the
- * notification. On a loaded machine that takes longer than Testing
- * Library's default of one second.
+ * notification. On a loaded machine that takes more than a second.
  */
 const AFTER_SIGN_OUT = { timeout: 5000 }
 

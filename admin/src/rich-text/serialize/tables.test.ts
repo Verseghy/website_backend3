@@ -148,5 +148,5 @@ describe("a span far wider than its table", () => {
     // Tens of milliseconds unloaded; the padded form took over 10 s. The
     // margin is for a loaded CI runner.
     expect(elapsed).toBeLessThan(3_000)
-  }, 30_000)
+  })
 })

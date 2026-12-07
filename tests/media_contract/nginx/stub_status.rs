@@ -49,11 +49,14 @@ use tokio::{
 };
 
 use super::{Container, MEDIA_PORT, UID, text};
-use crate::media_contract::{
-    HOSTS, HyperTransport, Transport,
-    fixtures::DIAKTOLL,
-    http::{Request, Response},
-    rules::storage_target,
+use crate::{
+    media_contract::{
+        HOSTS, HyperTransport, Transport,
+        fixtures::DIAKTOLL,
+        http::{Request, Response},
+        rules::storage_target,
+    },
+    support::time_limit,
 };
 
 /// The port of the loopback listener in `deploy/media/nginx.conf`, the one
@@ -236,12 +239,11 @@ async fn without_host(address: &str) -> Vec<String> {
             .map_err(|error| format!("read: {error}"))?;
         parse_reply(&printed)
     };
-    match tokio::time::timeout(RAW_TIMEOUT, exchange).await {
+    let timeout = time_limit(RAW_TIMEOUT);
+    match tokio::time::timeout(timeout, exchange).await {
         Ok(Ok(response)) => public_answer_problems(&request, &response),
         Ok(Err(error)) => vec![format!("{request}: {error}")],
-        Err(_) => vec![format!(
-            "{request}: no complete answer within {RAW_TIMEOUT:?}"
-        )],
+        Err(_) => vec![format!("{request}: no complete answer within {timeout:?}")],
     }
 }
 

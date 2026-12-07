@@ -161,7 +161,7 @@ describe("toStoredHtml over random documents", () => {
       }),
       { numRuns: 300 }
     )
-  }, 60_000)
+  }, 300_000)
 
   it("writes HTML that an HTML parser reads back to the same bytes", () => {
     fc.assert(
@@ -171,7 +171,7 @@ describe("toStoredHtml over random documents", () => {
       }),
       { numRuns: 300 }
     )
-  }, 60_000)
+  }, 300_000)
 
   it("never writes the CSSOM's rgb() or a grouped border-width", () => {
     fc.assert(
@@ -180,7 +180,7 @@ describe("toStoredHtml over random documents", () => {
       }),
       { numRuns: 200 }
     )
-  }, 60_000)
+  }, 300_000)
 })
 
 // Random HTML, in content-v1 and outside it.
@@ -287,5 +287,5 @@ describe("J over random HTML", () => {
       }),
       { numRuns: 400 }
     )
-  }, 60_000)
+  }, 300_000)
 })

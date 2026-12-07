@@ -95,7 +95,7 @@ function renderProbe(
 /**
  * Waits for what follows the sign-out: ra-core's navigation, which it
  * defers with a `setTimeout`, or the notification. On a loaded machine that
- * takes longer than Testing Library's default of one second.
+ * takes more than a second.
  *
  * @param check - the assertion to retry until it passes.
  * @returns what `waitFor` returns.

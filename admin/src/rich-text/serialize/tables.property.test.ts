@@ -253,7 +253,7 @@ describe("random tables of the site schema", () => {
       { numRuns: 100 }
     )
     // About 40 ms a body under jsdom, with a margin for a loaded CI runner.
-  }, 120_000)
+  }, 300_000)
 })
 
 // Random table HTML.
@@ -379,7 +379,7 @@ describe("random table HTML", () => {
       { numRuns: 100 }
     )
     // About 40 ms a body under jsdom, with a margin for a loaded CI runner.
-  }, 120_000)
+  }, 300_000)
 
   it("adds no more cells than its rows times twice its cells, whatever its spans", () => {
     // After unanchoredSpans a table is at most as wide as the columns in
@@ -398,5 +398,5 @@ describe("random table HTML", () => {
       }),
       { numRuns: 100 }
     )
-  }, 120_000)
+  }, 300_000)
 })

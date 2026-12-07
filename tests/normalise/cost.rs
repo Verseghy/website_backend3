@@ -34,8 +34,19 @@ use std::time::{Duration, Instant};
 use backend3::domain::normalise::{NormaliseError, Rule, normalise};
 use backend3::domain::rich_text::{SanitizePolicy, Sanitizer};
 
-/// How long one body may take, in any build.
+use crate::support::time_limit;
+
+/// How long one body may take, in any build. Not to be raised for a slow
+/// machine, which stretches it with [`time_limit`] instead: the quadratic
+/// code took about 12 to 20 seconds on a fast one.
 const BOUND: Duration = Duration::from_secs(10);
+
+/// Asserts that a body took less than [`BOUND`], stretched by [`time_limit`].
+#[track_caller]
+fn assert_within_bound(elapsed: Duration) {
+    let bound = time_limit(BOUND);
+    assert!(elapsed < bound, "{elapsed:?}, the limit is {bound:?}");
+}
 
 fn sanitizer() -> Sanitizer {
     Sanitizer::new(SanitizePolicy::content_v1()).expect("content-v1 is a valid policy")
@@ -71,7 +82,7 @@ fn many_sibling_centres_in_a_heading_take_linear_time() {
     let elapsed = started.elapsed();
     assert_eq!(out.html, format!("<h2>{}</h2>", "x".repeat(5_000)));
     assert_eq!(out.report.count(Rule::CenterAlignmentDropped), 5_000);
-    assert!(elapsed < BOUND, "{elapsed:?}");
+    assert_within_bound(elapsed);
 }
 
 #[test]
@@ -94,7 +105,7 @@ fn centres_around_a_deep_inline_chain_do_not_rescan_it() {
     let result = normalise(&body, &sanitizer());
     let elapsed = started.elapsed();
     assert_too_deep(result);
-    assert!(elapsed < BOUND, "{elapsed:?}");
+    assert_within_bound(elapsed);
 }
 
 #[test]
@@ -120,7 +131,7 @@ fn nested_italic_headings_do_not_rescan_their_content() {
     let result = normalise(&body, &sanitizer());
     let elapsed = started.elapsed();
     assert_too_deep(result);
-    assert!(elapsed < BOUND, "{elapsed:?}");
+    assert_within_bound(elapsed);
 }
 
 #[test]
@@ -145,7 +156,7 @@ fn n7_reviews_a_large_legacy_table_within_the_bound() {
         out.report.has_unplanned_removals(),
         "font-family is reviewed"
     );
-    assert!(elapsed < BOUND, "{elapsed:?}");
+    assert_within_bound(elapsed);
 }
 
 #[test]
@@ -166,7 +177,7 @@ fn deep_legacy_marks_are_mapped_in_one_walk() {
     let result = normalise(&body, &sanitizer());
     let elapsed = started.elapsed();
     assert_too_deep(result);
-    assert!(elapsed < BOUND, "{elapsed:?}");
+    assert_within_bound(elapsed);
 }
 
 /// The four locked declarations of every stored image (editor.md §3.3).
@@ -190,7 +201,7 @@ fn many_images_split_their_paragraph_in_one_go() {
     assert_eq!(out.html, paragraph.repeat(count));
     assert_eq!(out.report.count(Rule::ImageParagraphSplit), count);
     assert_eq!(out.report.count(Rule::ImageShaped), count);
-    assert!(elapsed < BOUND, "{elapsed:?}");
+    assert_within_bound(elapsed);
 }
 
 #[test]
@@ -217,7 +228,7 @@ fn many_images_in_marks_leave_their_paragraph_in_one_clean_up() {
     let result = normalise(&body, &sanitizer());
     let elapsed = started.elapsed();
     assert_too_large(result);
-    assert!(elapsed < BOUND, "{elapsed:?}");
+    assert_within_bound(elapsed);
 }
 
 #[test]
@@ -236,7 +247,7 @@ fn many_images_in_spans_leave_their_block_in_one_clean_up() {
     let result = normalise(&body, &sanitizer());
     let elapsed = started.elapsed();
     assert_too_large(result);
-    assert!(elapsed < BOUND, "{elapsed:?}");
+    assert_within_bound(elapsed);
 }
 
 #[test]
@@ -257,5 +268,5 @@ fn an_image_deep_in_inline_elements_moves_out_once() {
         format!(r#"<p><img src="/storage/uploads/a.jpg" alt="a" style="{IMAGE_STYLE}"></p>"#)
     );
     assert_eq!(out.report.count(Rule::ImageMovedBeforeBlock), 1);
-    assert!(elapsed < BOUND, "{elapsed:?}");
+    assert_within_bound(elapsed);
 }

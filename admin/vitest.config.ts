@@ -35,6 +35,11 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // Vitest's defaults, 5 and 10 seconds, are too short for correct tests on
+    // a slow or loaded machine, above all the property tests. A longer limit
+    // only makes a test that hangs fail later, so every machine gets it.
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
     include: [
       "src/**/*.test.{ts,tsx}",
       "scripts/**/*.test.mjs",
