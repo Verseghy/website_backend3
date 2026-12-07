@@ -43,34 +43,43 @@
 //!    naming the first ([`target::refuse_non_empty`]);
 //! 3. reads the source in one locked session: the schema fingerprint,
 //!    every table's `AUTO_INCREMENT` and the latest timestamp, which
-//!    `snapshot_at` must not precede ([`session`]);
-//! 4. concludes the defect check, last: a run that collected a defect
-//!    problem fails here, naming every one (`DefectsPart::conclude`). Only
-//!    a dry run can collect one, because `apply` stops at the first
-//!    (ADR 0047, data-migration.md §4.2, §11.1).
+//!    `snapshot_at` must not precede, and every row of the tables that the
+//!    steps import ([`session`]);
+//! 4. runs the table steps in the insert order of data-migration.md §4.3, so
+//!    far the labels ([`labels`]). A step decodes its rows ([`row`]: a value
+//!    that breaks a global rule of §5.3 stops the run), builds the target
+//!    rows with pure functions and hands them to the shared [`writer`], which
+//!    writes them with their revisions and activity entry, sets the sequence
+//!    and runs the checks V1 to V3;
+//! 5. concludes the run, last: a run that collected a defect problem or a row
+//!    that a rule of the target refuses fails here, naming every one
+//!    (`ReportParts::conclude`). Only a dry run can collect one, because
+//!    `apply` stops at the first (ADR 0047, data-migration.md §4.2, §11.1).
 //!
-//! The table steps follow, each with the defect rules of its tables, which
-//! a `DefectDetector` built from the run's mode and the validated
-//! resolution file runs (`domain::import_mysql::defects`); the first of
-//! them passes the loaded file to [`run`]. Until they arrive the run
-//! imports nothing, and the report says so section by section. Every step
-//! reads the legacy tables through [`source::select_rows`] on the session's
-//! connection, the source query layer, which reads only the tables of the
-//! source allow-list (`domain::import_mysql::source_tables`; the newsletter
-//! is never read, NWS-01). `tests/architecture.rs` fails when a file of
-//! this module other than `source.rs` and `session.rs` builds or sends a
-//! statement to the source or opens a connection to it.
+//! The other table steps follow, each with the defect rules of its tables,
+//! which a `DefectDetector` built from the run's mode and the validated
+//! resolution file runs (`domain::import_mysql::defects`). Until they arrive
+//! their tables stay empty. Every read of a legacy table goes through
+//! [`source::select_rows`] on the session's connection, the source query
+//! layer, which reads only the tables of the source allow-list
+//! (`domain::import_mysql::source_tables`; the newsletter is never read,
+//! NWS-01). `tests/architecture.rs` fails when a file of this module other
+//! than `source.rs` and `session.rs` builds or sends a statement to the
+//! source or opens a connection to it.
 //!
 //! The whole module, and the MySQL driver, exist only with the default Cargo
 //! feature `import-mysql` (data-migration.md §3.3).
 
 pub mod expected_schema;
+pub mod labels;
 mod paths;
 pub mod report;
 pub mod resolutions;
+pub mod row;
 pub mod session;
 pub mod source;
 pub mod target;
+pub mod writer;
 
 use loco_rs::{
     Error, Result,
@@ -80,6 +89,7 @@ use loco_rs::{
 use sea_orm::DatabaseConnection;
 use sqlx::MySqlPool;
 
+use self::{resolutions::LoadedResolutions, writer::TableWriter};
 use crate::{
     app,
     domain::import_mysql::{
@@ -129,9 +139,8 @@ impl Task for ImportMysql {
         // Validated before the lock and before the source is read
         // (data-migration.md §4.3), so a broken list fails the nightly at
         // once, even while another run holds the lock. The defect detectors
-        // of the steps will take their entries from it, and the activity
-        // entries its digest; until then the run only refuses an invalid
-        // file and logs what the list holds.
+        // of the steps take their entries from it, and the activity entries
+        // its digest.
         let loaded = resolutions::load(&options.resolutions)?;
 
         with_task_lock(&ctx.db, &self.task().name, || async {
@@ -150,7 +159,7 @@ impl Task for ImportMysql {
             );
             let source_db = source::pool(source_options);
             let mut parts = ReportParts::default();
-            let result = run(&source_db, &ctx.db, &options, &mut parts).await;
+            let result = run(&source_db, &ctx.db, &options, &loaded, &mut parts).await;
             source_db.close().await;
             // The end is read after the source is closed, so the run time
             // covers the whole run; `finish` writes the report, also for a
@@ -170,18 +179,21 @@ impl Task for ImportMysql {
 ///   (data-migration.md §3.3).
 /// - `target_db`: backend3's own database, the application pool.
 /// - `options`: the run's validated arguments.
+/// - `resolutions`: the resolution file that [`ImportMysql::run`] validated
+///   before the task lock, with its digest, which every activity entry of
+///   the import records.
 /// - `parts`: the report's parts, which each step fills as it ends, so the
 ///   report of a run that fails later still shows them.
 ///
 /// Everything runs in one transaction on the target ([`target`]): the
-/// checks of the code tables, the refusal of a target that holds data, and
-/// the source session ([`session::read`]), and, last, the conclusion of the
-/// defect check, which fails a dry run that collected a defect problem
+/// checks of the code tables, the refusal of a target that holds data, the
+/// source session ([`session::read`]), the table steps, and, last, the
+/// conclusion of the run, which fails a dry run that collected a problem
 /// (ADR 0047). `apply` commits it, `dry-run` rolls it back, and a failed
-/// run always rolls back. The table steps come in the slices that follow
-/// (ADR 0025 class d), run their defect rules through a `DefectDetector`
-/// built from the resolution file that [`ImportMysql::run`] has validated
-/// before the task lock, and each adds its part of the report.
+/// run always rolls back. The other table steps come in the slices that
+/// follow (ADR 0025 class d), run their defect rules through a
+/// `DefectDetector` built from `resolutions`, and each adds its part of the
+/// report.
 ///
 /// # Errors
 ///
@@ -189,24 +201,36 @@ impl Task for ImportMysql {
 /// `roles` table or a permission CHECK that differs from the code, a
 /// target table that holds a row, a source whose schema differs from the
 /// expected DDL, a `snapshot_at` earlier than the latest timestamp in the
-/// source, and the defect problems a dry run collected
-/// (`DefectProblems`); and any failed exchange with either database.
+/// source, a legacy value that breaks a global rule (§5.3), a row that a
+/// rule of the target refuses (`apply`), a failed check of §10, and the
+/// problems a dry run collected (`RunProblems`); and any failed exchange
+/// with either database.
 pub async fn run(
     source_db: &MySqlPool,
     target_db: &DatabaseConnection,
     options: &ImportOptions,
+    resolutions: &LoadedResolutions,
     parts: &mut ReportParts,
 ) -> Result<()> {
     target::in_import_transaction(target_db, options.mode, async |txn| {
         target::check_code_tables(txn).await?;
         target::refuse_non_empty(txn).await?;
-        parts.source = Some(session::read(source_db, options).await?);
+        let read = session::read(source_db, options).await?;
+        // Reported before the rows are decoded, so that a run which a
+        // legacy value stops still shows the source it read.
+        parts.source = Some(read.facts.clone());
+        let writer = TableWriter {
+            txn,
+            mode: options.mode,
+            snapshot_at: options.snapshot_at,
+            resolutions: resolutions.digest,
+            source: &read.facts,
+        };
+        // In the insert order of data-migration.md §4.3.
+        labels::import(&writer, &labels::decode(&read.labels)?, &mut parts.tables).await?;
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected; `apply` stopped at the first.
-        parts
-            .defects
-            .conclude()
-            .map_err(|problems| Error::Message(problems.to_string()))
+        parts.conclude().map_err(Error::msg)
     })
     .await
 }

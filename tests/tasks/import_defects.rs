@@ -31,7 +31,7 @@ use backend3::{
     },
     tasks::import_mysql::{
         report::{self, REPORT_FILE_MODE},
-        resolutions::load,
+        resolutions::{LoadedResolutions, load},
         run,
     },
 };
@@ -172,9 +172,14 @@ fn signed_file(directory: &ScratchDir) -> ResolutionFile {
 /// The resolution file `text`, written to `directory` and read by the
 /// task's loader.
 fn file_from(directory: &ScratchDir, text: &str) -> ResolutionFile {
+    loaded_from(directory, text).file
+}
+
+/// [`file_from`], with the digest that a run records.
+fn loaded_from(directory: &ScratchDir, text: &str) -> LoadedResolutions {
     let path = directory.path().join("resolutions.toml");
     fs::write(&path, text).expect("the synthetic resolution file");
-    load(&path).expect("a valid synthetic file").file
+    load(&path).expect("a valid synthetic file")
 }
 
 /// The options of a run in `mode` whose report goes into `report`.
@@ -381,15 +386,15 @@ async fn the_tasks_run_fails_a_dry_run_that_collected_a_problem_at_its_end() {
     let source = &pool;
     with_app(|_router, ctx| async move {
         let scratch = ScratchDir::new("import-defects-task-dry-run");
-        let file = file_from(&scratch, "version = 1\n");
+        let loaded = loaded_from(&scratch, "version = 1\n");
         let options = options(Mode::DryRun, scratch.path().join("report"));
         let mut parts = ReportParts::default();
         // Post 12 alone, which the empty list does not cover.
-        DefectDetector::new(Mode::DryRun, &file)
+        DefectDetector::new(Mode::DryRun, &loaded.file)
             .run(&EarlyDates, &rows()[..1], &mut parts.defects)
             .expect("a dry run goes on");
 
-        let error = run(source, &ctx.db, &options, &mut parts)
+        let error = run(source, &ctx.db, &options, &loaded, &mut parts)
             .await
             .expect_err("the dry run fails at its end")
             .to_string();
@@ -423,13 +428,13 @@ async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
     let source = &pool;
     with_app(|_router, ctx| async move {
         let scratch = ScratchDir::new("import-defects-task-apply");
-        let file = file_from(
+        let loaded = loaded_from(
             &scratch,
             "version = 1\n[[post_date_shift]]\npost_id = 12\nexpect_date = 2019-05-02\n",
         );
         let options = options(Mode::Apply, scratch.path().join("report"));
         let mut parts = ReportParts::default();
-        let decisions = DefectDetector::new(Mode::Apply, &file)
+        let decisions = DefectDetector::new(Mode::Apply, &loaded.file)
             .run(&EarlyDates, &rows()[..1], &mut parts.defects)
             .expect("post 12 is signed");
         assert_eq!(
@@ -437,7 +442,7 @@ async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
             Some(&Decision::Entry(day("2019-05-03")))
         );
 
-        run(source, &ctx.db, &options, &mut parts)
+        run(source, &ctx.db, &options, &loaded, &mut parts)
             .await
             .expect("nothing to refuse");
         assert!(parts.defects.is_complete());

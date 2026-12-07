@@ -11,8 +11,7 @@
 //! `src/domain/import_mysql/` (the fingerprint comparison, the refusal of
 //! an early `snapshot_at` and its message); here the session runs them on
 //! the real server. The source holds no rows, so its latest timestamp is
-//! none; the synthetic legacy rows of the steps that follow give it some
-//! (data-migration.md §12).
+//! none.
 
 use std::collections::BTreeSet;
 
@@ -244,7 +243,8 @@ async fn reading_the_empty_source_finds_no_timestamp() {
     let source = compose_source().await;
     let facts = read(&source, &options("1970-01-01T00:00:00Z"))
         .await
-        .expect("the session");
+        .expect("the session")
+        .facts;
     assert_eq!(facts.latest_timestamp(), None);
     assert_eq!(facts.auto_increments().len(), SOURCE_TABLES.len());
 

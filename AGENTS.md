@@ -143,6 +143,12 @@ loaded at every start with the legacy schema of
 `tests/fixtures/legacy/schema.sql` and no rows, on `127.0.0.1:3306`. Its
 account `loco`/`loco` (throwaway values, not secrets) has exactly the
 cut-over source account's grants, `SELECT` and `LOCK TABLES` on `verseghy`.
+A test that needs legacy rows makes a database of its own in that server
+with `with_legacy_rows` (`tests/tasks/legacy_rows.rs`), through the second
+account `loco_rows` (no password), which may write only
+databases named `verseghy_test_...`. A container made before that account
+existed refuses those tests; `podman-compose --profile import up -d mysql`
+makes it again from the changed `compose.yaml`.
 The import_mysql tests read it, so the test suite needs it running; a test
 that cannot reach it fails and says how to start it. Its URL is
 `mysql://loco:loco@127.0.0.1:3306/verseghy`; set it as
@@ -177,6 +183,16 @@ defect's entries work is fixed per defect (`DefectId::entry_policy`, ADR
 entry pins the index image that editors set in the source, and an N7
 entry whose unchanged body no longer has an unplanned removal is listed
 as no longer needed, not a problem (research: DECISIONS R38 (D161)).
+The steps write their tables through one writer
+(`src/tasks/import_mysql/writer.rs`), so far `labels` from `posts_labels`:
+bulk inserts with every value explicit, an `import` revision per row, one
+`import` activity entry per table, also for an empty one, the identity
+sequence above every id MySQL issued, and the checks V1 to V3 of
+data-migration.md §10. A row that a constraint or a kept field rule refuses,
+a NULL for a `NOT NULL` target column included, stops `apply` with its table,
+id and rule; a dry run leaves it out, lists it and fails at its end. A legacy
+value that cannot be read (§5.3: invalid UTF-8, U+0000, a `tinyint(1)` other
+than 0 or 1, a row id out of range) stops both.
 Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
 (in Hungarian; ids, live-site paths and proposed resolutions only;
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report

@@ -108,7 +108,7 @@ use super::{
 
 /// How many problems the text of [`DefectProblems`] shows; the rest are
 /// counted. The 181 D1 rows alone would otherwise fill a log line.
-const SHOWN_PROBLEMS: usize = 50;
+pub(super) const SHOWN_PROBLEMS: usize = 50;
 
 /// The longest page slug the legacy `pages.slug` column holds
 /// (`varchar(191)`, data-migration.md §6.10).
