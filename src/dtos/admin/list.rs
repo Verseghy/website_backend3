@@ -33,6 +33,20 @@ pub struct ListResponse<T> {
     pub total: u64,
 }
 
+impl<T> ListResponse<T> {
+    /// The answer of a fixed list, whose few rows the code defines (the roles,
+    /// the permissions): every row on one page.
+    ///
+    /// - `data`: the rows of the whole list, in its order.
+    #[must_use]
+    pub fn whole(data: Vec<T>) -> Self {
+        Self {
+            total: data.len() as u64,
+            data,
+        }
+    }
+}
+
 /// The admin error envelope for a list request that the contract refused.
 ///
 /// - `error`: the refusal, the first failing check of the request.
@@ -90,6 +104,17 @@ mod tests {
         assert_eq!(
             serde_json::to_value(past_the_end).expect("serializes"),
             json!({"data": [], "total": 3})
+        );
+    }
+
+    #[test]
+    fn a_whole_list_counts_its_own_rows() {
+        assert_eq!(
+            ListResponse::whole(vec!["a", "b"]),
+            ListResponse {
+                data: vec!["a", "b"],
+                total: 2,
+            }
         );
     }
 

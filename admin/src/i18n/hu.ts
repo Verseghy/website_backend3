@@ -48,8 +48,12 @@
  * from the envelope's `params` (ADR 0021 §4). It is declared
  * `satisfies Record<ErrorCode, string>` against the ts-rs binding, so a code
  * the server adds without a Hungarian message fails `npm run typecheck`.
+ * `enums.role` and `enums.permission` are held to their bindings the same
+ * way.
  */
 import type { ErrorCode } from "../bindings/ErrorCode"
+import type { Permission } from "../bindings/Permission"
+import type { Role } from "../bindings/Role"
 
 export const hu = {
   ra: {
@@ -363,6 +367,56 @@ export const hu = {
         color: "Szín",
       },
     },
+    roles: {
+      name: "Szerepkör |||| Szerepkörök",
+      fields: {
+        name: "Szerepkör",
+        permissions: "Jogosultságok",
+        user_count: "Felhasználók",
+      },
+    },
+    permissions: {
+      name: "Jogosultság |||| Jogosultságok",
+      fields: {
+        // The permission's identifier, shown as `enums.permission.<id>`.
+        id: "Jogosultság",
+        roles: "Szerepkörök",
+        // The accounts that hold it as an extra grant („Egyéni
+        // jogosultságok”, ADR 0007 §3), not through a role.
+        extra_user_count: "Felhasználók egyéni jogosultsággal",
+      },
+    },
+  },
+  // Display names of values the server sends as English identifiers
+  // (ADR 0021 §2, §6).
+  enums: {
+    // ADR 0021 §6 settles the roles' names here. A writer is „író”, not
+    // „szerző”, which is a post's by-line.
+    role: {
+      writer: "Író",
+      secretary: "Titkár",
+      supervisor: "Főszerkesztő",
+      admin: "Adminisztrátor",
+    } satisfies Record<Role, string>,
+    // ADR 0007 §1's labels.
+    permission: {
+      "edit posts": "Bejegyzések szerkesztése",
+      "publish posts": "Bejegyzések közzététele",
+      "edit labels": "Címkék szerkesztése",
+      "edit authors": "Szerzők szerkesztése",
+      "edit events": "Események szerkesztése",
+      "edit canteens": "Menza szerkesztése",
+      "edit colleagues": "Munkatársak szerkesztése",
+      "edit users": "Felhasználók kezelése",
+      "edit pages": "Oldalak szerkesztése",
+      "edit menu": "Információk menü szerkesztése",
+      "manage media": "Médiatár kezelése",
+      "view logs": "Tevékenységnapló megtekintése",
+      "edit notices": "Értesítések szerkesztése",
+      "edit banners": "Partnerbannerek szerkesztése",
+      "edit site settings": "Oldalbeállítások szerkesztése",
+      "edit diaktoll": "Diáktoll-számok szerkesztése",
+    } satisfies Record<Permission, string>,
   },
   dashboard: {
     welcome: "Üdv a Verseghy-adminban!",

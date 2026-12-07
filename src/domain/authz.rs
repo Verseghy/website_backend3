@@ -151,6 +151,18 @@ impl Permission {
         }
     }
 
+    /// The roles whose row of [`ROLE_PERMISSIONS`] grants this permission, in
+    /// id order: the „Jogosultságok” list shows them (parity RBAC-04).
+    ///
+    /// Never empty, because `admin` grants every permission (ADR 0007 §2).
+    #[must_use]
+    pub fn granting_roles(self) -> Vec<Role> {
+        Role::ALL
+            .into_iter()
+            .filter(|role| role.permissions().contains(&self))
+            .collect()
+    }
+
     /// The permission whose identifier is exactly `name`, or `None`.
     ///
     /// - `name`: a stored or submitted permission identifier.
@@ -701,6 +713,9 @@ pub struct ResourceAccess {
 ///   `create` and `edit`, the label writes, ask for `edit labels` as their
 ///   routes do. The trash and the history add their actions with their
 ///   routes.
+/// - `roles` and `permissions`: `list` only, for `edit users`. Both lists are
+///   read-only, because roles and permissions are defined in this module
+///   (ADR 0007 §3), and neither has a record page.
 ///
 /// The tests of this module hold every row to the shape of ADR 0007 §4:
 /// unique resource names, each
@@ -715,27 +730,43 @@ pub struct ResourceAccess {
 /// only an action that a row offers, and a row may offer an action only to
 /// accounts that every route serving it lets in, so the sidebar never
 /// shows an entry that answers `403`.
-pub const RESOURCE_ACCESS: &[ResourceAccess] = &[ResourceAccess {
-    resource: "labels",
-    rules: &[
-        ActionRule::new(
+pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
+    ResourceAccess {
+        resource: "labels",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "roles",
+        rules: &[ActionRule::new(
             AccessAction::List,
-            &[Requirement::Permission(Permission::EditLabels)],
-        ),
-        ActionRule::new(
-            AccessAction::Show,
-            &[Requirement::Permission(Permission::EditLabels)],
-        ),
-        ActionRule::new(
-            AccessAction::Create,
-            &[Requirement::Permission(Permission::EditLabels)],
-        ),
-        ActionRule::new(
-            AccessAction::Edit,
-            &[Requirement::Permission(Permission::EditLabels)],
-        ),
-    ],
-}];
+            &[Requirement::Permission(Permission::EditUsers)],
+        )],
+    },
+    ResourceAccess {
+        resource: "permissions",
+        rules: &[ActionRule::new(
+            AccessAction::List,
+            &[Requirement::Permission(Permission::EditUsers)],
+        )],
+    },
+];
 
 /// An account's access map: for each resource, the actions the account may
 /// take, in [`AccessAction`] order (ADR 0007 §7).
@@ -920,6 +951,19 @@ mod tests {
                     "{role} / {permission}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_granting_roles_are_the_ticked_columns_of_the_role_matrix() {
+        for (permission, granted) in MATRIX {
+            let expected: Vec<Role> = Role::ALL
+                .into_iter()
+                .zip(granted)
+                .filter_map(|(role, granted)| granted.then_some(role))
+                .collect();
+            assert_eq!(permission.granting_roles(), expected, "{permission}");
+            assert!(expected.contains(&Role::Admin), "{permission}");
         }
     }
 
@@ -1136,6 +1180,34 @@ mod tests {
             AccountGrants::default(),
         ] {
             assert!(labels(&grants).is_empty(), "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_roles_and_permissions_lists_are_offered_to_edit_users_only() {
+        // ADR 0007 §4: both lists ask for `edit users`, and neither has a
+        // write, not even for the admin role.
+        let everything_else: Vec<Permission> = Permission::ALL
+            .into_iter()
+            .filter(|permission| *permission != Permission::EditUsers)
+            .collect();
+        for (grants, expected) in [
+            (account(&[Role::Admin], &[]), true),
+            (account(&[], &[Permission::EditUsers]), true),
+            (account(&[], &everything_else), false),
+            (account(&[Role::Supervisor, Role::Secretary], &[]), false),
+            (AccountGrants::default(), false),
+        ] {
+            let map = access_map(RESOURCE_ACCESS, &grants);
+            for resource in ["roles", "permissions"] {
+                assert_eq!(
+                    map.get(resource),
+                    expected
+                        .then(|| BTreeSet::from([AccessAction::List]))
+                        .as_ref(),
+                    "{resource}: {grants:?}"
+                );
+            }
         }
     }
 

@@ -138,7 +138,11 @@ describe("hu.ts", () => {
 
   it("never uses „menü” alone, which clashes with the canteen's dishes (ADR 0021 §6)", () => {
     const clashes = hungarianKeys.filter((key) =>
-      /(^|[^\p{L}])menü([^\p{L}]|$)/iu.test(lookupMessage(hu, key) ?? "")
+      /(^|[^\p{L}])menü([^\p{L}]|$)/iu.test(
+        // „Információk menü” is the glossary's own term for the navigation
+        // menu, so it is not the word alone.
+        (lookupMessage(hu, key) ?? "").replaceAll("Információk menü", "")
+      )
     )
     expect(clashes).toEqual([])
   })

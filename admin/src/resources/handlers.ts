@@ -15,6 +15,11 @@
 import type { ResourceHandlers } from "@/data-provider/data-provider"
 
 import { LABELS_RESOURCE, createLabelHandlers } from "./labels/label-handlers"
+import {
+  PERMISSIONS_RESOURCE,
+  createPermissionHandlers,
+} from "./permissions/permission-handlers"
+import { ROLES_RESOURCE, createRoleHandlers } from "./roles/role-handlers"
 
 /**
  * Builds the handlers of every resource.
@@ -26,5 +31,7 @@ export function createResourceHandlers(): Readonly<
 > {
   return {
     [LABELS_RESOURCE]: createLabelHandlers(),
+    [ROLES_RESOURCE]: createRoleHandlers(),
+    [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
   }
 }

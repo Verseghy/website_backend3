@@ -29,7 +29,10 @@ ADR 0005 (bindings) before changing anything here.
   `createListHandlers` of `src/data-provider/list-handlers.ts` over the
   shared admin list contract (`getList`, `getOne`, `getMany`), which
   follow both rules, with a reader of one row of its binding; recipe 11
-  of the project skill (the list contract) has the steps.
+  of the project skill (the list contract) has the steps. A fixed list,
+  whose few rows the server's code defines (the roles, the permissions),
+  is `createFixedListHandlers`: `getList` only, sent without a query, and
+  a screen with `pagination={false}` and `disableSort` on every column.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.

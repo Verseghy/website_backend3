@@ -14,8 +14,8 @@
  * them gains or loses a value, the regenerated binding makes its record
  * incomplete or adds an unknown key, and `npm run typecheck` fails here
  * until the record follows. The identifiers stay in English exactly as the
- * server sends them (ADR 0021 §6); their Hungarian labels belong to the
- * screens that show them.
+ * server sends them (ADR 0021 §6); their Hungarian labels are `enums.role`
+ * and `enums.permission` of `hu.ts`.
  *
  * The admin UI only hides what an account may not use; the server decides
  * every access itself (ADR 0007 §7).
@@ -70,6 +70,26 @@ export const KNOWN_ACCESS_ACTIONS: Readonly<Record<AccessAction, true>> = {
 }
 
 /**
+ * Whether `value` is a role this build knows.
+ *
+ * @param value - any value, such as a member of a JSON answer.
+ * @returns `true` for one of {@link KNOWN_ROLES}'s keys.
+ */
+export function isRole(value: unknown): value is Role {
+  return typeof value === "string" && Object.hasOwn(KNOWN_ROLES, value)
+}
+
+/**
+ * Whether `value` is a permission this build knows.
+ *
+ * @param value - any value, such as a member of a JSON answer.
+ * @returns `true` for one of {@link KNOWN_PERMISSIONS}'s keys.
+ */
+export function isPermission(value: unknown): value is Permission {
+  return typeof value === "string" && Object.hasOwn(KNOWN_PERMISSIONS, value)
+}
+
+/**
  * Whether `value` is the name of an access action this build knows.
  *
  * @param value - any value, such as the `action` that ra-core passes to
@@ -114,7 +134,8 @@ function readKnownList<T extends string>(
 }
 
 /**
- * Reads the `roles` member of a `/auth/me` answer.
+ * Reads a list of roles: the `roles` member of a `/auth/me` answer, or of a
+ * row of the permissions list.
  *
  * @param value - the member's parsed JSON value.
  * @returns the roles, or `undefined` when the value is not a list of known
@@ -125,12 +146,13 @@ export function readRoles(value: unknown): Role[] | undefined {
 }
 
 /**
- * Reads the `permissions` member of a `/auth/me` answer.
+ * Reads a list of permissions: the `permissions` member of a `/auth/me`
+ * answer, or of a row of the roles list.
  *
  * @param value - the member's parsed JSON value.
  * @returns the permissions, or `undefined` when the value is not a list of
- *   known permissions, each once. The server sends the account's effective
- *   permissions, each once, in the order of ADR 0007 §1.
+ *   known permissions, each once. The server sends them in the order of
+ *   ADR 0007 §1.
  */
 export function readPermissions(value: unknown): Permission[] | undefined {
   return readKnownList(value, KNOWN_PERMISSIONS)
