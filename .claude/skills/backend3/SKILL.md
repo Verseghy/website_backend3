@@ -675,10 +675,14 @@ is its specification; each slice adds the step for its own tables.
    detector fills the Defects part and the sheet (`parts.defects`); a
    defect that needs another column on the sheet (D6's menus) adds it in
    `src/domain/import_mysql/signoff.rs`, whose property test checks every
-   line against the allowed fields. Nothing but legacy ids, calendar days,
-   instants, SHA-256 digests, index image paths, the words of `Word` and
-   live-site paths may go there, and the D6 detector's two menus (dish
-   names, never a person's name; ADR 0047 §3). A step that fills a Markdown section
+   line against the allowed fields. All text on the sheet is Hungarian
+   (data-migration.md section 8.2; research: DECISIONS R38 (D163)), in ADR
+   0021 section 6's terms: a new heading, phrase or defect title, and a new
+   `Word`'s wording in `signoff::word_text`; `report.md` and `summary.json`
+   stay English. Nothing but legacy ids, calendar days, instants, SHA-256
+   digests, index image paths, the words of `Word` and live-site paths may
+   go on the sheet, and the D6 detector's two menus (dish names, never a
+   person's name; ADR 0047 §3). A step that fills a Markdown section
    replaces its "No import step of this build reports here yet." line. Add
    new `summary.json` fields without changing `REPORT_FORMAT`; rename or
    remove one only with a `REPORT_FORMAT` bump.

@@ -40,7 +40,7 @@
 //! find ([`super::defects`]). The task also writes the editors' sign-off
 //! sheet, [`SIGNOFF_FILE`], from the same part ([`RunSummary::to_signoff`],
 //! [`super::signoff`]): the only extract of the report that leaves staging,
-//! which holds ids, paths and proposed resolutions only.
+//! which holds ids, paths and proposed resolutions only, in Hungarian.
 //!
 //! The report is private: it holds draft content and account counts, and
 //! the Markdown starts by saying so (data-migration.md §11.3).
@@ -1118,14 +1118,14 @@ mod tests {
         // the source, not the stale entry.
         let sheet = run.to_signoff();
         assert!(
-            sheet.contains("snapshot of 2026-10-23T17:01:02Z"),
+            sheet.contains("adatbázisának 2026-10-23T17:01:02Z időpontú pillanatképében"),
             "{sheet}"
         );
         for row in [
             "| 14 | /posts/14 | 2020-03-03 |\n",
-            "| 70 | /posts/70 | fixed in the source as signed |\n",
-            "| 40 | /posts/40 | imported unchanged |\n",
-            "| 5 | - | published |\n",
+            "| 70 | /posts/70 | a jelenlegi adatbázisban már javítva, a jóváhagyott módon |\n",
+            "| 40 | /posts/40 | változatlanul átvéve |\n",
+            "| 5 | - | közzétéve |\n",
         ] {
             assert!(sheet.contains(row), "{row} in {sheet}");
         }

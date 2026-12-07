@@ -19,10 +19,23 @@
 //! instance and asks nothing of the editors: like a stale entry, it is the
 //! maintainer's to remove, and only the report lists it (research:
 //! DECISIONS R38 (D161)).
-//! Nothing else: no person's name, no content, no error text and no path of
-//! the machine. Every cell comes from the types of [`super::defects`],
-//! which cannot hold free text, or is a fixed phrase of this module, and the
-//! tests check every line of every sheet a run can write against that list.
+//!
+//! The sheet is in Hungarian, because the editors who sign it are its only
+//! readers outside staging: the maintainer chose "Hungarian sheet" on
+//! 2026-11-15 (research: DECISIONS R38 (D163)). That covers every heading,
+//! phrase and defect title ([`super::defects::DefectId::title`]), in the
+//! terms of ADR 0021 §6, and the sheet's own wording for the fixed words and
+//! for NULL ([`word_text`], [`NO_VALUE`]). Ids, paths, dates, digests and
+//! the snapshot instant are written as in `report.md`, which stays in
+//! English with `summary.json` and the resolution file, so a row of the
+//! sheet is matched with its record there by the defect and the row ids. A
+//! slice that adds text to the sheet writes it in Hungarian.
+//!
+//! Nothing else is on the sheet: no person's name, no content, no error
+//! text and no path of the machine. Every cell comes from the types of
+//! [`super::defects`], which cannot hold free text, or is a fixed phrase of
+//! this module, and the tests check every line of every sheet a run can
+//! write against that list.
 //! A detector slice that needs another column adds it here, with its test.
 //! The one column with content that data-migration.md §8.1 and §8.2 plan is
 //! D6's two menus side by side: the dish names of the two rows on a date,
@@ -35,59 +48,74 @@ use std::fmt::Write as _;
 use chrono::{DateTime, Utc};
 
 use super::{
-    defects::{DefectOutcome, DefectRecord, DefectsPart, id_list},
+    defects::{DefectOutcome, DefectRecord, DefectsPart, Value, Word, id_list},
     options::format_instant,
     report::escape_cell,
 };
 
 /// The sheet's first line.
-pub const TITLE: &str = "# Defect sign-off sheet";
+pub const TITLE: &str = "# Adathibák jóváhagyó lapja";
 
-/// The heading row of every defect's table, and its separator.
+/// The heading row of every defect's table (the row ids, what to open on the
+/// live site, the proposed resolution), and its separator.
 pub const TABLE_HEAD: &str =
-    "| Rows | Open on the live site | Proposed resolution |\n|---|---|---|\n";
+    "| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás |\n|---|---|---|\n";
 
 /// What a cell shows when the instance has nothing for it: no row ids, or
 /// no page to open on the live site.
 pub const NOTHING: &str = "-";
 
+/// The proposed resolution NULL (D5: the draft gets no date), which the
+/// report and the resolution file write `none`.
+pub const NO_VALUE: &str = "nincs";
+
 /// The proposed resolution of a defect that is imported unchanged (D4, D7).
-pub const IMPORTED_UNCHANGED: &str = "imported unchanged";
+pub const IMPORTED_UNCHANGED: &str = "változatlanul átvéve";
 
 /// The proposed resolution of an instance that no valid entry resolves and
 /// whose defect has no default.
-pub const EDITORS_DECIDE: &str = "no default: the editors decide";
+pub const EDITORS_DECIDE: &str = "nincs alapértelmezett megoldás: a szerkesztők döntenek";
 
 /// The proposed resolution of a row that the editors fixed in the source
 /// as its entry pins (D3): the import keeps the source value.
-pub const FIXED_IN_SOURCE: &str = "fixed in the source as signed";
+pub const FIXED_IN_SOURCE: &str = "a jelenlegi adatbázisban már javítva, a jóváhagyott módon";
 
 /// What a defect's section says when its detector found no instance.
-pub const NO_INSTANCE: &str = "No instance found.";
+pub const NO_INSTANCE: &str = "Az import nem talált ilyen esetet.";
 
 /// The line for a run that reached its end after one or more detectors.
-pub const COMPLETE: &str = "The run checked every defect that this build detects.";
+pub const COMPLETE: &str =
+    "Az import minden olyan adathibát ellenőrzött, amelyet a jelenlegi verziója felismer.";
 
 /// The line for a run that stopped after one or more detectors.
-pub const INCOMPLETE: &str = "The run stopped before it had checked every defect, so the sheet \
-                              may miss instances; the run report says why.";
+pub const INCOMPLETE: &str = "Az import leállt, mielőtt minden adathibát ellenőrzött volna, ezért \
+                              a lapról hiányozhatnak esetek; a leállás okát a futás jelentése \
+                              írja le.";
 
 /// The line for a run that reached its end in a build without detectors.
-pub const NO_DETECTOR: &str = "This build detects no defect yet, so the sheet lists no instance.";
+pub const NO_DETECTOR: &str = "Az import jelenlegi verziója még egyetlen adathibát sem ismer fel, \
+                               ezért a lapon nincs eset.";
 
 /// The line for a run that stopped before its first detector.
-pub const STOPPED_FIRST: &str = "The run stopped before it checked any defect, so the sheet lists \
-                                 no instance; the run report says why.";
+pub const STOPPED_FIRST: &str = "Az import leállt, mielőtt akár egyetlen adathibát is ellenőrzött \
+                                 volna, ezért a lapon nincs eset; a leállás okát a futás \
+                                 jelentése írja le.";
 
-/// The introduction before the snapshot instant.
-const INTRO_START: &str = "The defect instances that the import found in the source snapshot of ";
+/// The introduction before the snapshot instant. No Hungarian suffix may
+/// follow the instant, since the right one depends on how it is read aloud,
+/// so [`INTRO_END`] goes on with a word of its own.
+const INTRO_START: &str = "Ez a lap azokat az adathibákat sorolja fel, amelyeket az import a \
+                           honlap jelenlegi adatbázisának ";
 
-/// The introduction after the snapshot instant.
-const INTRO_END: &str = ", with the legacy row ids, the pages to open on the live site and the \
-                         resolution that the import proposes (data-migration.md §8.1, §8.2). The \
-                         sheet holds no names and no content. The editors confirm each instance \
-                         or say what to change; the maintainer records who signed and when in \
-                         the private runbook only.";
+/// The introduction after the snapshot instant: what the sheet lists and
+/// does not hold, and what the editors and the maintainer do with it.
+const INTRO_END: &str = " időpontú pillanatképében talált. Minden esetnél szerepelnek az érintett \
+                         sorok azonosítói, az élő honlapon megnyitandó oldalak és az import által \
+                         javasolt megoldás (data-migration.md §8.1, §8.2). A lapon nincsenek \
+                         személynevek, és nincs rajta tartalom. A szerkesztők minden esetet \
+                         jóváhagynak, vagy megírják, min kell változtatni. Azt, hogy ki és mikor \
+                         hagyta jóvá a lapot, a honlap üzemeltetője csak a nem nyilvános \
+                         üzemeltetési leírásban rögzíti.";
 
 /// Writes the sign-off sheet of a run.
 ///
@@ -178,14 +206,47 @@ fn paths_cell(record: &DefectRecord) -> String {
 }
 
 /// The resolution the import proposes for an instance (the entry's
-/// resolution or the defect's default, [`DefectRecord::proposed`]), or a
-/// fixed phrase when it keeps the source value.
+/// resolution or the defect's default, [`DefectRecord::proposed`]) as the
+/// sheet words it ([`value_text`]), or a fixed phrase when it keeps the
+/// source value.
 fn proposed_cell(record: &DefectRecord) -> String {
     match (&record.proposed, record.outcome) {
         (_, DefectOutcome::Unchanged) => IMPORTED_UNCHANGED.to_owned(),
         (_, DefectOutcome::FixedInSource) => FIXED_IN_SOURCE.to_owned(),
-        (Some(proposed), _) => proposed.to_string(),
+        (Some(proposed), _) => value_text(proposed),
         (None, _) => EDITORS_DECIDE.to_owned(),
+    }
+}
+
+/// A value as the sheet shows it: NULL and the fixed words in Hungarian,
+/// everything else as the report shows it. The match names every kind of
+/// value, so a new kind has to say how the editors read it.
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::Null => NO_VALUE.to_owned(),
+        Value::Choice(word) => word_text(*word).to_owned(),
+        Value::Id(_)
+        | Value::Ids(_)
+        | Value::Date(_)
+        | Value::Instant(_)
+        | Value::Sha256(_)
+        | Value::IndexImage(_) => value.to_string(),
+    }
+}
+
+/// A fixed word as the sheet shows it, in Hungarian; the report shows
+/// [`Word::as_str`].
+///
+/// - `word`: the word of a proposed resolution.
+#[must_use]
+pub const fn word_text(word: Word) -> &'static str {
+    match word {
+        // The by-line that the post gets (data-migration.md §8.1, D2).
+        Word::Generic => "Szerkesztőség",
+        // ADR 0021 §6's terms for a page's two states.
+        Word::Published => "közzétéve",
+        Word::Hidden => "rejtett",
+        Word::Accepted => "elfogadva",
     }
 }
 
@@ -199,8 +260,8 @@ mod tests {
     use super::*;
     use crate::domain::import_mysql::{
         defects::{
-            DefectDetector, DefectId, DefectRule, Instance, PageSlug, Proposal, PublicPath,
-            Subject, Value, Word,
+            DefectDetector, DefectId, DefectRule, IndexImage, Instance, PageSlug, Proposal,
+            PublicPath, Subject,
             testing::{N7Body, UnplannedRemovals, any_part},
         },
         options::Mode,
@@ -308,15 +369,18 @@ mod tests {
         let sheet = render(snapshot(), &part);
         assert_eq!(
             sheet,
-            "# Defect sign-off sheet\n\nThe defect instances that the import found in the source \
-             snapshot of 2026-10-23T17:01:02Z, with the legacy row ids, the pages to open on the \
-             live site and the resolution that the import proposes (data-migration.md §8.1, \
-             §8.2). The sheet holds no names and no content. The editors confirm each instance \
-             or say what to change; the maintainer records who signed and when in the private \
-             runbook only.\n\nThe run checked every defect that this build detects.\n\n## D2: \
-             Published posts without an author\n\n| Rows | Open on the live site | Proposed \
-             resolution |\n|---|---|---|\n| 55 | /posts/55, /information/felveteli | 7 |\n| 61 \
-             | /posts/61 | generic |\n"
+            "# Adathibák jóváhagyó lapja\n\nEz a lap azokat az adathibákat sorolja fel, amelyeket \
+             az import a honlap jelenlegi adatbázisának 2026-10-23T17:01:02Z időpontú \
+             pillanatképében talált. Minden esetnél szerepelnek az érintett sorok azonosítói, az \
+             élő honlapon megnyitandó oldalak és az import által javasolt megoldás \
+             (data-migration.md §8.1, §8.2). A lapon nincsenek személynevek, és nincs rajta \
+             tartalom. A szerkesztők minden esetet jóváhagynak, vagy megírják, min kell \
+             változtatni. Azt, hogy ki és mikor hagyta jóvá a lapot, a honlap üzemeltetője csak a \
+             nem nyilvános üzemeltetési leírásban rögzíti.\n\nAz import minden olyan adathibát \
+             ellenőrzött, amelyet a jelenlegi verziója felismer.\n\n## D2: Közzétett bejegyzések \
+             szerző nélkül\n\n| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás \
+             |\n|---|---|---|\n| 55 | /posts/55, /information/felveteli | 7 |\n| 61 | /posts/61 | \
+             Szerkesztőség |\n"
         );
         for row in rows() {
             assert!(!sheet.contains(row.title), "{sheet}");
@@ -340,7 +404,7 @@ mod tests {
         let sheet = render(snapshot(), &part);
         assert!(
             sheet.ends_with(&format!(
-                "\n\n{INCOMPLETE}\n\n## D2: Published posts without an author\n\n{NO_INSTANCE}\n"
+                "\n\n{INCOMPLETE}\n\n## D2: Közzétett bejegyzések szerző nélkül\n\n{NO_INSTANCE}\n"
             )),
             "{sheet}"
         );
@@ -407,7 +471,7 @@ mod tests {
                     .find(|(id, _)| *id == post.get())
                     .map(|(_, image)| {
                         image
-                            .and_then(crate::domain::import_mysql::defects::IndexImage::new)
+                            .and_then(IndexImage::new)
                             .map_or(Value::Null, Value::IndexImage)
                     })
             }
@@ -432,7 +496,7 @@ mod tests {
         let sheet = render(snapshot(), &part);
         assert!(
             sheet.ends_with(&format!(
-                "## D3: Published posts without an index image\n\n{TABLE_HEAD}| 70 | /posts/70 | \
+                "## D3: Közzétett bejegyzések indexkép nélkül\n\n{TABLE_HEAD}| 70 | /posts/70 | \
                  {FIXED_IN_SOURCE} |\n"
             )),
             "{sheet}"
@@ -480,12 +544,80 @@ mod tests {
         let sheet = render(snapshot(), &part);
         assert!(
             sheet.ends_with(&format!(
-                "## N7: Unplanned sanitiser removals in a body\n\n{TABLE_HEAD}| 92 | /posts/92 | \
-                 accepted |\n"
+                "## N7: Nem tervezett törlések a törzsszöveg \
+                 HTML-tisztításakor\n\n{TABLE_HEAD}| 92 | /posts/92 | elfogadva |\n"
             )),
             "{sheet}"
         );
         assert!(!sheet.contains("| 91 |"), "{sheet}");
+    }
+
+    #[test]
+    fn null_and_the_fixed_words_are_hungarian_and_every_other_value_is_as_in_the_report() {
+        // Research: DECISIONS R38 (D163). A new word needs its Hungarian
+        // text here too.
+        assert_eq!(
+            Word::ALL.map(word_text),
+            ["Szerkesztőség", "közzétéve", "rejtett", "elfogadva"]
+        );
+        for word in Word::ALL {
+            assert_eq!(value_text(&Value::Choice(word)), word_text(word));
+        }
+        assert_eq!(value_text(&Value::Null), "nincs");
+        let day = NaiveDate::from_ymd_opt(2019, 5, 2).expect("a date");
+        let image = IndexImage::new("index/0123456789abcdef0123456789abcdef.jpg").expect("a path");
+        for value in [
+            Value::Id(id(7)),
+            Value::Ids(vec![id(393), id(398)]),
+            Value::Date(day),
+            Value::Instant(snapshot()),
+            Value::Sha256([0xab; 32]),
+            Value::IndexImage(image),
+        ] {
+            assert_eq!(value_text(&value), value.to_string());
+        }
+    }
+
+    #[test]
+    fn every_defect_title_and_status_phrase_is_hungarian() {
+        // Research: DECISIONS R38 (D163). The other tests compare these with
+        // the constants themselves, so only literals keep them Hungarian.
+        assert_eq!(
+            DefectId::ALL.map(DefectId::title),
+            [
+                "Bejegyzések egy nappal korábbi dátummal",
+                "Közzétett bejegyzések szerző nélkül",
+                "Közzétett bejegyzések indexkép nélkül",
+                "Bejegyzések törzsszöveg nélkül",
+                "Piszkozatok helykitöltő dátummal (1970-01-01)",
+                "Többször szereplő menzanapok",
+                "A 2-3 ételes szabálytól eltérő menzanapok",
+                "Többször szereplő címkenevek",
+                "Menüpontok sorrendi hely nélkül",
+                "Oldalak, amelyekre sehonnan nem mutat hivatkozás",
+                "Nem tervezett törlések a törzsszöveg HTML-tisztításakor",
+            ]
+        );
+        assert_eq!(
+            EDITORS_DECIDE,
+            "nincs alapértelmezett megoldás: a szerkesztők döntenek"
+        );
+        assert_eq!(NO_INSTANCE, "Az import nem talált ilyen esetet.");
+        assert_eq!(
+            INCOMPLETE,
+            "Az import leállt, mielőtt minden adathibát ellenőrzött volna, ezért a lapról \
+             hiányozhatnak esetek; a leállás okát a futás jelentése írja le."
+        );
+        assert_eq!(
+            NO_DETECTOR,
+            "Az import jelenlegi verziója még egyetlen adathibát sem ismer fel, ezért a lapon \
+             nincs eset."
+        );
+        assert_eq!(
+            STOPPED_FIRST,
+            "Az import leállt, mielőtt akár egyetlen adathibát is ellenőrzött volna, ezért a \
+             lapon nincs eset; a leállás okát a futás jelentése írja le."
+        );
     }
 
     /// Whether `cell` is a list of legacy ids, `12` or `12, 13`.
@@ -507,14 +639,14 @@ mod tests {
         })
     }
 
-    /// Whether `cell`, unescaped, is a value as [`Value`] shows it.
+    /// Whether `cell`, unescaped, is a value as [`value_text`] shows it.
     fn is_shown_value(cell: &str) -> bool {
         let text = cell.replace("\\[", "[").replace("\\]", "]");
         let hex = text.len() == 64
             && text
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-        text == "none"
+        text == NO_VALUE
             || is_id_list(&text) && !text.contains(',')
             || text
                 .strip_prefix('[')
@@ -524,7 +656,7 @@ mod tests {
             || (text.ends_with('Z') && DateTime::parse_from_rfc3339(&text).is_ok())
             || hex
             || is_index_image_path(&text)
-            || Word::ALL.iter().any(|word| word.as_str() == text)
+            || Word::ALL.iter().any(|word| word_text(*word) == text)
     }
 
     /// Whether `line` of a sheet is one of the lines the sheet may hold.
@@ -537,7 +669,7 @@ mod tests {
             NO_DETECTOR,
             STOPPED_FIRST,
             NO_INSTANCE,
-            "| Rows | Open on the live site | Proposed resolution |",
+            "| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás |",
             "|---|---|---|",
         ];
         if fixed.contains(&line) {
@@ -572,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn the_line_check_refuses_content() {
+    fn the_line_check_refuses_content_and_the_reports_english_words() {
         for line in [
             "| 55 | /posts/55 | Synthetic title |",
             "| Próba Szerző | /posts/55 | 7 |",
@@ -581,6 +713,9 @@ mod tests {
             "| 55 | /posts/55 | 7 | extra |",
             "Some other sentence.",
             "## D2: Something else",
+            "| 55 | /posts/55 | generic |",
+            "| 5 | - | published |",
+            "| 65 | /posts/65 | none |",
         ] {
             assert!(!allowed(line), "{line}");
         }
@@ -607,7 +742,7 @@ mod tests {
                 .count();
             let rows = sheet
                 .lines()
-                .filter(|line| line.starts_with("| ") && !line.starts_with("| Rows |"))
+                .filter(|line| line.starts_with("| ") && !TABLE_HEAD.starts_with(line))
                 .count();
             prop_assert_eq!(rows, instances);
             prop_assert_eq!(
