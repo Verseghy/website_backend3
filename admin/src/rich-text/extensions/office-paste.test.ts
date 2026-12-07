@@ -5,14 +5,14 @@
  */
 import { Editor, Extension } from "@tiptap/core"
 import type { AnyExtension } from "@tiptap/core"
+import { Fragment, Slice } from "@tiptap/pm/model"
 import { Plugin, PluginKey } from "@tiptap/pm/state"
 import { afterAll, describe, expect, it, vi } from "vitest"
 
 import { loadDocument } from "../load-document"
 import type { PasteFilter } from "../paste/normalize-pasted-html"
-import type { PasteReport } from "../paste/paste-context"
+import type { MovedMedia, PasteReport } from "../paste/paste-context"
 import type { PasteOutcome } from "../paste/paste-filter"
-import { escapeText } from "../paste/paste-filter"
 import type { RichTextPolicy } from "../policy"
 import { CONTENT_V1_POLICY } from "../policy"
 import { toStoredHtml } from "../serialize/to-stored-html"
@@ -20,10 +20,11 @@ import { siteExtensions } from "../site-extensions"
 import type { EditorNotice, NotifyEditor } from "./editor-notice"
 import {
   createOfficePaste,
-  isEmbedCodePlace,
+  fileRules,
   OFFICE_PASTE_EXTENSION,
   outcomeNotices,
   PASTE_NOTICES,
+  sliceContent,
 } from "./office-paste"
 import { YOUTUBE_NOTICES, YOUTUBE_STYLE } from "./youtube-embed"
 import { clipboardPasteEvent } from "@/test/paste-fixtures"
@@ -309,6 +310,17 @@ describe("the plain-text route for embed code (ADR 0043 D128)", () => {
   const PADLET_CODE =
     '<iframe src="https://padlet.com/embed/invented0key"></iframe>'
 
+  /** The start of the first cell's text. */
+  const cellText = () => {
+    let cell = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (cell < 0 && node.type.name === "tableCell") {
+        cell = pos + 2
+      }
+    })
+    return cell
+  }
+
   /** Loads `body` and puts the cursor in its first textblock. */
   const cursorInFirstTextblock = (body: string) => {
     loadDocument(editor, body)
@@ -322,40 +334,41 @@ describe("the plain-text route for embed code (ADR 0043 D128)", () => {
     return textblock
   }
 
-  it.each<[string, string, string, EditorNotice]>([
-    ["YouTube's", "a heading", "<h2>%</h2>", YOUTUBE_NOTICES.notTopLevel],
+  it.each<[string, string, string, MovedMedia]>([
+    ["YouTube's", "a heading", "<h2>%</h2>", { media: "youtube", from: "h2" }],
     [
       "YouTube's",
       "a list item",
       "<ul><li>%</li></ul>",
-      YOUTUBE_NOTICES.notTopLevel,
+      { media: "youtube", from: "li" },
     ],
     [
       "YouTube's",
       "a quote",
       "<blockquote>%</blockquote>",
-      YOUTUBE_NOTICES.notTopLevel,
+      { media: "youtube", from: "blockquote" },
     ],
-    ["YouTube's", "a table cell", CELLS, YOUTUBE_NOTICES.notTopLevel],
-    ["Padlet's", "a table cell", CELLS, PASTE_NOTICES.padletNotTopLevel],
+    ["YouTube's", "a table cell", CELLS, { media: "youtube", from: "td" }],
+    ["Padlet's", "a table cell", CELLS, { media: "padlet", from: "td" }],
     [
       "Padlet's",
       "a list item",
       "<ul><li>%</li></ul>",
-      PASTE_NOTICES.padletNotTopLevel,
+      { media: "padlet", from: "li" },
     ],
   ])(
-    "keeps %s embed code pasted in %s as text and says why, so the block is not cut in two",
-    (provider, _place, body, notice) => {
+    "places %s embed code pasted in %s after the block, which is not cut in two (§5.3, D167)",
+    (provider, _place, body, moved) => {
       const code =
         provider === "YouTube's"
           ? youtubeFixture("youtube-embed-dialog-default")
           : PADLET_CODE
-      notices.length = 0
-      cursorInFirstTextblock(body.replace("%", ""))
+      const embed = paste({ "text/plain": code })
+      cursorInFirstTextblock(`${body.replace("%", "a")}<p>utána</p>`)
       editor.view.dom.dispatchEvent(clipboardPasteEvent({ "text/plain": code }))
-      expect(save()).toBe(body.replace("%", escapeText(code)))
-      expect(notices).toEqual([notice])
+      expect(save()).toBe(`${body.replace("%", "a")}${embed}<p>utána</p>`)
+      expect(notices).toEqual([])
+      expect(editor.storage.officePaste.report?.moved.media).toEqual([moved])
     }
   )
 
@@ -371,105 +384,39 @@ describe("the plain-text route for embed code (ADR 0043 D128)", () => {
     expect(notices).toEqual([YOUTUBE_NOTICES.videoId])
   })
 
-  it("keeps the code as text over a selection that ends in a table, which the paste replaces", () => {
+  it("places the embed after the table in which a replaced selection ends", () => {
     notices.length = 0
-    loadDocument(editor, `<p>előtte</p>${CELLS.replace("%", "a")}`)
-    let cell = -1
-    editor.state.doc.descendants((node, pos) => {
-      if (cell < 0 && node.type.name === "tableCell") {
-        cell = pos + 2
-      }
-    })
-    editor.commands.setTextSelection({ from: 3, to: cell + 1 })
+    loadDocument(editor, `<p>előtte</p>${CELLS.replace("%", "ac")}`)
+    const select = () =>
+      editor.commands.setTextSelection({ from: 3, to: cellText() + 1 })
+    select()
+    editor.commands.deleteSelection()
+    const without = save()
+    expect(without.match(/<table/g)).toHaveLength(1)
+    loadDocument(editor, `<p>előtte</p>${CELLS.replace("%", "ac")}`)
+    select()
     const code = youtubeFixture("youtube-embed-dialog-default")
     editor.view.dom.dispatchEvent(clipboardPasteEvent({ "text/plain": code }))
-    const stored = save()
-    expect(stored).not.toContain("data-youtube-video")
-    expect(stored.match(/<table/g)).toHaveLength(1)
-    expect(notices).toEqual([YOUTUBE_NOTICES.notTopLevel])
-  })
-
-  // A drop has no clipboard event that jsdom can place (posAtCoords needs
-  // layout), so the hook is called as prosemirror-view's handleDrop calls
-  // it: with the drop point as the context, the selection elsewhere.
-  describe("a drop of embed code", () => {
-    const dropText = (text: string, at: number) =>
-      editor.view.someProp("clipboardTextParser", (parse) =>
-        parse(text, editor.state.doc.resolve(at), false, editor.view)
-      )
-    const code = youtubeFixture("youtube-embed-dialog-default")
-
-    it("into a table cell keeps the code as text, wherever the selection is", () => {
-      notices.length = 0
-      loadDocument(editor, `<p>előtte</p>${CELLS.replace("%", "a")}`)
-      editor.commands.setTextSelection(1)
-      let cell = -1
-      editor.state.doc.descendants((node, pos) => {
-        if (cell < 0 && node.type.name === "tableCell") {
-          cell = pos + 2
-        }
-      })
-      expect(dropText(code, cell)).toBeFalsy()
-      expect(notices).toEqual([YOUTUBE_NOTICES.notTopLevel])
-    })
-
-    it("into a top-level paragraph is an embed, though the selection is in a cell", () => {
-      notices.length = 0
-      loadDocument(editor, `<p>előtte</p>${CELLS.replace("%", "a")}`)
-      let cell = -1
-      editor.state.doc.descendants((node, pos) => {
-        if (cell < 0 && node.type.name === "tableCell") {
-          cell = pos + 2
-        }
-      })
-      editor.commands.setTextSelection(cell)
-      const slice = dropText(code, 3)
-      expect(slice?.content.firstChild?.type.name).toBe("youtubeEmbed")
-      expect(notices).toEqual([])
-    })
-  })
-})
-
-describe("isEmbedCodePlace", () => {
-  const { editor } = pasteEditor()
-  afterAll(() => editor.destroy())
-  /** The first position inside the list item's paragraph of the document. */
-  const inList = 7
-
-  it.each<[string, number, [number, number], boolean]>([
-    ["a paste in a top-level paragraph", 2, [2, 2], true],
-    ["a paste over a range of top-level paragraphs", 2, [2, 13], true],
-    ["a paste in a list item", inList, [inList, inList], false],
-    ["a paste over a range that ends in a list item", 2, [2, inList], false],
-    [
-      "a drop in a top-level paragraph, the selection in a list",
-      2,
-      [inList, inList],
-      true,
-    ],
-    ["a drop in a list item, the selection elsewhere", inList, [2, 2], false],
-  ])("reads %s", (_name, context, [from, to], expected) => {
-    loadDocument(editor, "<p>ab</p><ul><li><p>c</p></li></ul><p>de</p>")
-    expect(editor.state.doc.resolve(inList).parent.textContent).toBe("c")
-    editor.commands.setTextSelection({ from, to })
-    expect(
-      isEmbedCodePlace(
-        editor.state.doc.resolve(context),
-        editor.state.selection
-      )
-    ).toBe(expected)
+    expect(save()).toBe(`${without}${youtube(VIDEO)}`)
+    expect(notices).toEqual([])
+    // The end in the cell is why it moved; the start could hold the embed.
+    expect(editor.storage.officePaste.report?.moved.media).toEqual([
+      { media: "youtube", from: "td" },
+    ])
   })
 })
 
 describe("outcomeNotices", () => {
   /** A filtered outcome whose report drops what is given. */
   const filtered = (
-    dropped: Partial<PasteReport["dropped"]>
+    dropped: Partial<PasteReport["dropped"]>,
+    removed = 0
   ): PasteOutcome => ({
     kind: "filtered",
     html: "",
     source: "generic",
     report: {
+      pictures: { removed, kept: 0 },
       moved: { media: [] },
       dropped: {
         hiddenRows: 0,
@@ -500,6 +447,63 @@ describe("outcomeNotices", () => {
         error: new Error("x"),
       })
     ).toEqual([PASTE_NOTICES.fallback])
+  })
+
+  it("shows the picture notice once, before the others (§5.3)", () => {
+    expect(outcomeNotices(filtered({}, 3))).toEqual([PASTE_NOTICES.pictures])
+    expect(outcomeNotices(filtered({ embedParams: ["loop"] }, 1))).toEqual([
+      PASTE_NOTICES.pictures,
+      YOUTUBE_NOTICES.optionsDropped,
+    ])
+  })
+
+  it("decides the file rules of §5.3", () => {
+    const html = { types: ["text/html", "Files"], fileCount: 1 }
+    const text = { types: ["text/plain", "Files"], fileCount: 1 }
+    const silent = { consumed: false, notice: false }
+    expect(fileRules(null, null, "content")).toEqual(silent)
+    // Code that pastes an empty slice itself is not stopped.
+    expect(fileRules(null, null, "nothing")).toEqual(silent)
+    // Excel's picture of the range, and the same paste with Shift held.
+    expect(fileRules(html, filtered({}), "content")).toEqual(silent)
+    expect(fileRules(html, null, "content")).toEqual(silent)
+    expect(fileRules(text, null, "content")).toEqual({
+      consumed: false,
+      notice: true,
+    })
+    const nothing = { consumed: true, notice: true }
+    expect(
+      fileRules({ types: ["Files"], fileCount: 2 }, null, "nothing")
+    ).toEqual(nothing)
+    expect(fileRules(html, filtered({}), "nothing")).toEqual(nothing)
+    // Only removed pictures: `outcomeNotices` has their notice.
+    expect(fileRules(null, filtered({}, 1), "nothing")).toEqual({
+      consumed: true,
+      notice: false,
+    })
+    expect(fileRules(null, filtered({}, 1), "content")).toEqual(silent)
+    // The empty list or table that held only removed pictures goes too, but
+    // not an Excel range of empty cells.
+    expect(fileRules(null, filtered({}, 1), "blank").consumed).toBe(true)
+    expect(fileRules(html, filtered({}), "blank")).toEqual(silent)
+  })
+
+  it("tells nothing, blank structure and content apart in a slice", () => {
+    const { editor, paste } = pasteEditor()
+    const { schema } = editor
+    const read = (html: string) => {
+      paste({ "text/html": html })
+      return sliceContent(new Slice(editor.state.doc.content, 0, 0))
+    }
+    expect(sliceContent(Slice.empty)).toBe("nothing")
+    const paragraph = Fragment.from(schema.nodes.paragraph.create())
+    expect(sliceContent(new Slice(paragraph, 1, 1))).toBe("nothing")
+    expect(read("<ul><li></li><li>&nbsp;<br> </li></ul>")).toBe("blank")
+    expect(read("<table><tr><td></td></tr></table>")).toBe("blank")
+    expect(read("<ul><li></li><li>a</li></ul>")).toBe("content")
+    expect(read("<p></p><hr>")).toBe("content")
+    expect(read(`<iframe src="${VIDEO}"></iframe>`)).toBe("content")
+    editor.destroy()
   })
 
   it("shows the dropped options first, then each refusal once", () => {

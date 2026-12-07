@@ -17,9 +17,8 @@
  *   fallback is never taken;
  * - the filter's output passes P-paste (only content-v1, no `<style>`);
  * - the stored result `x` satisfies `J(x) == x`, holds no CSSOM spelling,
- *   and every image in it has an address the server keeps. Which pictures a
- *   paste may keep at all (none from outside sources, §5.3) is asserted by
- *   the picture rules' own tests;
+ *   and no picture from an outside source (§5.3): only the editor's own
+ *   clipboard brings images, each at an address the server keeps;
  * - the fixtures' stored results are golden files of `tests/fixtures/e1/`
  *   (`paste-*.html`, `src/test/golden-e1.ts`), so the server checks P2 and P3
  *   on them too.
@@ -115,7 +114,14 @@ function degradesSafely(html: string): void {
   expect(notices).not.toContain(PASTE_NOTICES.fallback)
   expect(J(stored)).toBe(stored)
   expect(markupProblems(stored)).toEqual([])
-  for (const [, src] of stored.matchAll(/<img src="([^"]*)"/g)) {
+  // Parsed, because a pasted `<xmp>` holds its markup as text.
+  const images = [
+    ...parser.parseFromString(stored, "text/html").querySelectorAll("img"),
+  ].map((image) => image.getAttribute("src") ?? "")
+  if (outcome.source !== "internal") {
+    expect(images).toEqual([])
+  }
+  for (const src of images) {
     expect(imageSrc(src, policy.urls)).toBe(src)
   }
 }

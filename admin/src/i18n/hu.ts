@@ -463,9 +463,12 @@ export const hu = {
         "Videót csak önálló bekezdésbe lehet beágyazni, listába, táblázatba, idézetbe vagy címsorba nem, ezért a YouTube-cím szövegként maradt.",
       insert: "Beillesztés",
     },
-    // The paste filter (editor.md §5.5): shown once when the filter could
-    // not process a paste and only its text was pasted.
+    // The paste filter: `fallback` (editor.md §5.5) is shown once when the
+    // filter could not process a paste and only its text was pasted,
+    // `pictures` (§5.3) once per paste that left pictures or files out.
     paste: {
+      pictures:
+        "A más programból vagy weboldalról beillesztett képek kimaradtak. Képet a Kép gombbal tölthetsz fel, vagy választhatsz a médiatárból.",
       fallback:
         "A beillesztett tartalom formázását nem sikerült feldolgozni, ezért csak a szövege került be.",
     },
@@ -476,10 +479,6 @@ export const hu = {
       input_label: "Padlet-cím",
       not_padlet:
         "Ez nem Padlet beágyazási cím. A címnek így kell kezdődnie: https://padlet.com/embed/",
-      // The paste extension's plain-text route (editor.md §5.1): Padlet's
-      // embed code pasted where media cannot go stays text.
-      not_top_level:
-        "Padletet csak önálló bekezdésbe lehet beágyazni, listába, táblázatba, idézetbe vagy címsorba nem, ezért a beágyazási kód szövegként maradt.",
       insert: "Beillesztés",
     },
   },

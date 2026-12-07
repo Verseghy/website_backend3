@@ -155,14 +155,16 @@ export function renderHtml(schema: Schema, doc: ProseMirrorNode): HTMLElement {
  * which prosemirror-view would otherwise construct.
  *
  * @param data - the clipboard formats, by MIME type.
+ * @param files - the clipboard's files.
  */
 export function pasteEvent(
-  data: Readonly<Record<string, string>>
+  data: Readonly<Record<string, string>>,
+  files: readonly File[] = []
 ): ClipboardEvent {
   return Object.assign(new Event("paste"), {
     clipboardData: {
-      types: Object.keys(data),
-      files: [],
+      types: [...Object.keys(data), ...(files.length > 0 ? ["Files"] : [])],
+      files,
       getData: (format: string) => data[format] ?? "",
     },
   }) as unknown as ClipboardEvent
