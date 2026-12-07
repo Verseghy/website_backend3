@@ -1086,7 +1086,7 @@ These captures are needed before the paste filter and the §3.3 table are frozen
 - **Not captured for v1:** macOS Office and Safari, Word and Excel for the web, Google Docs and Sheets, LibreOffice. A later version that targets one of them starts with its own captures (§15.1).
 - **Also:** the Padlet embed snippet, and YouTube's embed code and links: three copies pasted into the recorder in Chrome, Edge and Firefox (Share > Embed > Copy, Share > Copy and the player menu's "Copy embed code"), with the re-takes of §16 item 2. They need no Office.
 
-### 13.3 L1: unit tests (Vitest 5.0.5, jsdom 30.1.3)
+### 13.3 L1: unit tests (Vitest 5.1.2, jsdom 30.1.3)
 
 - The pure steps that do not use CSSOM: source detection, Word lists from raw text, declaration normalisation and `canonicalStyle`.
 - Table-driven cases, plus fast-check properties: `canonicalStyle(canonicalStyle(x)) == canonicalStyle(x)`, and the output stays inside the policy.
@@ -1108,7 +1108,7 @@ These captures are needed before the paste filter and the §3.3 table are frozen
 - **A guard test** fails if `toStoredHtml` output ever contains `rgb(` or `border-width:`, or if prosemirror-model's `style` output branch changes.
 - **The importer's fixtures.** The admin suite loads the importer's fixture outputs and asserts byte equality, including a body with an image without `alt` ([data-migration.md](data-migration.md) §12). CI also runs `J` over every importer fixture output in Playwright Chromium.
 
-### 13.5 L3: paste tests in real browsers (Vitest 5 browser mode, `@vitest/browser-playwright` 5.0.5, Playwright 1.64.1)
+### 13.5 L3: paste tests in real browsers (Vitest 5 browser mode, `@vitest/browser-playwright` 5.1.2, Playwright 1.65.1)
 
 **Fidelity fixtures** run in Chromium and Firefox, the engines of v1's paste targets (Edge is Chromium-based). For every fixture:
 
