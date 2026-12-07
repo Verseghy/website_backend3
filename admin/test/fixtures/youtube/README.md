@@ -69,7 +69,7 @@ the Apache License 2.0 (`Apache-2.0`; the licence text is
 | `youtube-documented-embed-loop.txt` | `playlist=<id>&loop=1`, as the developer documentation describes the `loop` parameter |
 | `youtube-documented-embed-start-end.txt` | `start` and `end` together |
 | `youtube-documented-embed-deprecated-params.txt` | parameters that the documentation marks deprecated or ignored (`rel=0`, `showinfo`, `modestbranding`, `autohide`, `theme`, `controls=2`) |
-| `youtube-watch-url-mix.txt` | the shape of a Mix link (`list=RD…`, `start_radio`, `rv`) |
+| `youtube-watch-url-mix.txt` | the shape of a Mix link (`list=RD…`, `start_radio`, `rv`), which embeds only its video (D164, ADR 0049) |
 | `youtube-watch-url-time.txt` | a watch address typed by hand with `t=90s`, which YouTube honours but no YouTube control was seen writing |
 
 The three `youtube-help-*` files are written by this project after the

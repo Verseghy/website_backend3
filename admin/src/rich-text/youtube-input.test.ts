@@ -128,8 +128,8 @@ const EXPECTED: Readonly<Record<string, ReturnType<typeof video>>> = {
   "youtube-share-link-video-start": video("dQw4w9WgXcQ", { start: "90" }),
   "youtube-share-link-video": video("dQw4w9WgXcQ"),
   "youtube-shorts-url": video("B5T4ZCfxp1Y"),
-  // A Mix list is kept as given, as editor.md §3.6 keeps every list.
-  "youtube-watch-url-mix": video("71ya_JC_IbM", { list: "RD71ya_JC_IbM" }),
+  // A link loses its Mix list, and the notice says so (D164, ADR 0049).
+  "youtube-watch-url-mix": video("71ya_JC_IbM", { dropped: ["list"] }),
   "youtube-watch-url-playlist": video("71ya_JC_IbM", {
     list: "PLMOZDTW7ZvXM",
   }),
@@ -295,6 +295,7 @@ describe("the research fixtures", () => {
         "youtube-embed-dialog-controls-off",
         "youtube-embed-dialog-playlist-all-options",
         "youtube-help-autoplay",
+        "youtube-watch-url-mix",
       ].sort()
     )
   })
@@ -410,15 +411,98 @@ describe("readYoutubeUrl", () => {
     expect(read(text)).toEqual({ kind: "none" })
   })
 
+  describe("a Mix list (D164, ADR 0049)", () => {
+    const MIX = "RDdQw4w9WgXcQ"
+
+    it.each([
+      [`https://youtu.be/dQw4w9WgXcQ?list=${MIX}`, "dQw4w9WgXcQ"],
+      [
+        `https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=${MIX}`,
+        "dQw4w9WgXcQ",
+      ],
+      [`http://youtube.com/watch?list=${MIX}&v=dQw4w9WgXcQ`, "dQw4w9WgXcQ"],
+      [`https://m.youtube.com/watch?v=dQw4w9WgXcQ&list=${MIX}`, "dQw4w9WgXcQ"],
+      [
+        `https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=${MIX}`,
+        "dQw4w9WgXcQ",
+      ],
+      [`https://www.youtube.com/shorts/B5T4ZCfxp1Y?list=${MIX}`, "B5T4ZCfxp1Y"],
+    ])("leaves only the video of %s, and is reported", (text, videoId) => {
+      expect(read(text)).toEqual(video(videoId, { dropped: ["list"] }))
+    })
+
+    it("leaves the link's start time", () => {
+      expect(read(`https://youtu.be/dQw4w9WgXcQ?list=${MIX}&t=90`)).toEqual(
+        video("dQw4w9WgXcQ", { start: "90", dropped: ["list"] })
+      )
+    })
+
+    it.each([
+      `https://www.youtube.com/playlist?list=${MIX}`,
+      `https://youtube.com/playlist?list=${MIX}&si=x`,
+      `https://music.youtube.com/playlist?list=${MIX}`,
+      `https://www.youtube.com/watch?v=videoseries&list=${MIX}`,
+    ])("leaves nothing of %s, which is refused as a list", (text) => {
+      expect(read(text)).toEqual({ kind: "refused", reason: "list_type" })
+    })
+
+    it("does not hide a wrong video id", () => {
+      expect(read(`https://youtu.be/abc?list=${MIX}`)).toEqual({
+        kind: "refused",
+        reason: "video_id",
+      })
+    })
+
+    it.each(["PLRD1", "rdQw4w9WgXcQ", "R", "OLAK5uy_RD"])(
+      "is only one that starts with RD: %s is kept",
+      (list) => {
+        expect(
+          read(`https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=${list}`)
+        ).toEqual(video("dQw4w9WgXcQ", { list }))
+        expect(read(`https://www.youtube.com/playlist?list=${list}`)).toEqual(
+          video("videoseries", { list })
+        )
+      }
+    )
+
+    it.each([
+      [`dQw4w9WgXcQ?list=${MIX}`, "dQw4w9WgXcQ"],
+      [`videoseries?list=${MIX}`, "videoseries"],
+      [`?listType=playlist&list=${MIX}`, "videoseries"],
+    ])("stays in the embed address /embed/%s, on every route", (path, id) => {
+      for (const host of RULES.embedHosts) {
+        const src = `https://${host}/embed/${path}`
+        const kept = video(id, { list: MIX })
+        expect(read(src)).toEqual(kept)
+        expect(summary(readYoutubeEmbedSrc(src, RULES))).toEqual(kept)
+        expect(
+          summary(
+            readYoutubeInput(
+              `<iframe src="${src.replaceAll("&", "&amp;")}"></iframe>`,
+              RULES,
+              parser
+            )
+          )
+        ).toEqual(kept)
+      }
+    })
+  })
+
   it("drops tracking parameters without a notice and lists playback ones", () => {
     expect(
       parts("https://youtu.be/dQw4w9WgXcQ?si=x&pp=y&feature=z&rel=0").dropped
     ).toEqual([])
     expect(
       parts(
-        "https://www.youtube.com/embed/dQw4w9WgXcQ?playlist=a&loop=0&autoplay=1&end=5&controls=0"
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&playlist=a&loop=0&autoplay=1&end=5&controls=0"
       ).dropped
     ).toEqual([...DROPPED_OPTIONS])
+    // An embed address keeps its list, so everything but the list is listed.
+    expect(
+      parts(
+        "https://www.youtube.com/embed/dQw4w9WgXcQ?list=RDdQw4w9WgXcQ&playlist=a&loop=0&autoplay=1&end=5&controls=0"
+      ).dropped
+    ).toEqual(DROPPED_OPTIONS.filter((option) => option !== "list"))
     expect(
       parts("https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=0&controls=1")
         .dropped
@@ -605,6 +689,32 @@ describe("properties", () => {
             const src = youtubeEmbedSrc({ videoId: id, start, list: null })
             expect(embedSrc(src, CONTENT_V1_POLICY.urls)).toBe(src)
           }
+        }
+      )
+    )
+  })
+
+  it("keeps every list of an embed address, and every list but a Mix's of a link", () => {
+    fc.assert(
+      fc.property(
+        elevenCharacterId.filter((id) => id !== RULES.listOnlyId),
+        fc.oneof(
+          fc.stringMatching(/^[A-Za-z0-9_-]{1,40}$/),
+          fc.stringMatching(/^RD[A-Za-z0-9_-]{0,40}$/)
+        ),
+        (id, list) => {
+          // The stored address is a fixed point, a Mix list included.
+          const stored = youtubeEmbedSrc({ videoId: id, start: null, list })
+          expect(summary(readYoutubeEmbedSrc(stored, RULES))).toEqual(
+            video(id, { list })
+          )
+          expect(
+            summary(
+              readYoutubeUrl(`https://youtu.be/${id}?list=${list}`, RULES)
+            )
+          ).toEqual(
+            video(id, list.startsWith("RD") ? { dropped: ["list"] } : { list })
+          )
         }
       )
     )

@@ -1,5 +1,6 @@
 /**
- * The YouTube insert dialog (editor.md §4.3 row 9, §4.5; ADR 0043 §2, §4).
+ * The YouTube insert dialog (editor.md §4.3 row 9, §4.5; ADR 0043 §2, §4;
+ * ADR 0049).
  *
  * Staff paste a link or YouTube's own embed code into one field; the
  * dialog reads it with the YoutubeEmbed node's reader (`youtube-input.ts`),
@@ -8,12 +9,12 @@
  * - every link YouTube's Share panel and player menu write becomes a
  *   player, `http` and the bare host included, with a `t` as the start
  *   (D130, D131, D136); embed code is taken too (D128);
- * - a link with no valid video or list id, or a user-uploads or search
- *   list, is refused with its message, and the insert button stays off
- *   (D129, D132);
+ * - a link with no valid video or list id, a user-uploads or search list,
+ *   or a link to a whole Mix, is refused with its message, and the insert
+ *   button stays off (D129, D132, D164);
  * - when the input sets player options that are not stored (`controls=0`,
- *   `end`, `autoplay=1`, `loop`, `playlist`), the one notice of D134 shows
- *   under the field.
+ *   `end`, `autoplay=1`, `loop`, `playlist`), or a link's Mix list is
+ *   dropped (D164), the one notice of D134 shows under the field.
  *
  * The title field starts as „Videó” (D135). Embed code that carries a real
  * title fills it, until staff edit the field; on insert the title rule
