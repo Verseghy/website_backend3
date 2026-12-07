@@ -59,6 +59,7 @@ pub mod media;
 pub mod origin;
 pub mod routes;
 pub mod session;
+pub mod users;
 
 /// The largest JSON request body an admin endpoint reads: 4 MiB (4,194,304
 /// bytes), the per-route limit of ADR 0023 §5. The largest stored body is

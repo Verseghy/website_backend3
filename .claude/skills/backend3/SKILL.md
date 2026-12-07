@@ -1328,7 +1328,10 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    one `SortKey` per field a column header may sort, named as the DTO
    serialises the field (ra-core sorts on record fields), with
    `SortKey::text` for a text column (sorted `COLLATE hu_icu`, ADR 0020 §4)
-   and `SortKey::plain` for an id, a number or an instant. It must have a key
+   and `SortKey::plain` for an id, a number or an instant.
+   `SortKey::null_smallest` is for a nullable instant where NULL means "not
+   yet", such as an account's last sign-in: NULL sorts before every value,
+   not after it as in PostgreSQL's own order. It must have a key
    on `id`, which ra-core sorts on when a screen sets none. Give the
    resource's default order (`default_sort`, `default_direction`), and its
    `filters`: `FilterKey::ids("id", "id")` for ra-core's `getMany`, another
@@ -1367,7 +1370,12 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `LIKE`, an `ILIKE` or a sea-orm `contains` of a resource's own. A spec's
    columns are the entity's own, so a search over a joined table (the
    posts' author name) extends `models::list_page::filter` in the slice that
-   needs it. Another kind of filter (the trash filter of ADR 0011 §8) is a
+   needs it. The other kinds, each given once (`domain::users::LIST` has them
+   all): `FilterKey::role` and `FilterKey::extra_permission`, the rows whose
+   column is the id of an account that holds a role or an extra grant;
+   `FilterKey::is_null`, which takes only `true`; and
+   `FilterKey::before_day`, an instant before a day's start in Budapest.
+   Another kind of filter (the trash filter of ADR 0011 §8) is a
    `FilterKind` variant with its checks and tests there, a `FilterValue`
    variant, and its SQL in `models::list_page::filter`.
 3. **The model** (`src/models/<resource>.rs`): `Model::find_live()`, the
@@ -1390,7 +1398,11 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `Result<Path<String>, PathRejection>` and reads the id with
    `domain::v1_params::id` (digits, 1 to 2^53 − 1): an id that cannot name a
    row, a missing row and a trashed row all answer `404 not_found`, never
-   axum's plain-text `400`.
+   axum's plain-text `400`. The accounts are the one exception: a trashed
+   account still shows its name, marked (ADR 0006 §7), so
+   `GET /api/admin/users/{id}` also answers an account in the trash, with its
+   `deleted_at` (`users::Model::find_not_anonymised_by_id`), and only an
+   anonymised one is a `404`. The list leaves out both.
 5. **The routes** (recipe 10): both with the resource's read requirement
    (`AnyPermission` when ADR 0007 §4 adds a picker), marked
    `.serving("<resource>", &[AccessAction::List])` and
@@ -1403,7 +1415,8 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    list the account may not see is never `[]`), the picker's permission,
    paging, header sorts, the `id` filter, a search on each searched column,
    each `422` with its `field`, the record's `404`s, and that trashed rows
-   never show (`tests/requests/admin_labels.rs`). `tests/models/search.rs`
+   never show, but for an account's record, step 4
+   (`tests/requests/admin_labels.rs`). `tests/models/search.rs`
    covers the match itself (accents, wildcards, the cap) for every resource.
    A resource whose default order is by a name or title also runs ADR 0020's
    ten-word order test.
@@ -1432,9 +1445,14 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `DataTable.Col` per field with its `resources.<name>.fields.<field>`
    label in `hu.ts`. A list's search box is the kit's `SearchInput` in the
    list's `filters`, with `SEARCH_PARAM` of `list-contract.ts` as its
-   `source` and `alwaysOn` (`LABEL_LIST_FILTERS`). Until the resource
-   has a show or edit page and a bulk action, the table takes
-   `rowClick={false}` and `bulkActionButtons={false}`. Register it with
+   `source` and `alwaysOn` (`LABEL_LIST_FILTERS`). The other filters follow
+   it without `alwaysOn`, so the filter button adds them
+   (`USER_LIST_FILTERS`): the kit's `SelectInput` for a choice, backend3's
+   `resources/DateInput.tsx` with its `filter` prop for a day, and for an
+   `is_null` filter a badge with `defaultValue`, never a switch, whose "off"
+   the server refuses.
+   Until the resource has a show or edit page and a bulk action, the table
+   takes `rowClick={false}` and `bulkActionButtons={false}`. Register it with
    `<Resource>` in `src/App.tsx` (`LabelList` is the first), with its
    `resources.<name>.name` (`"<one> |||| <other>"`) in `hu.ts`, which
    `resources/resource-coverage.test.tsx` checks for every `<Resource>`
@@ -1656,4 +1674,7 @@ anonymised instead of purged.
    request id; then test each `409` and that it writes nothing. Users, who
    have no purge, implement only `TrashEntity` and call
    `assert_delete_and_restore` and `assert_delete_and_restore_routes`, the
-   first part of each helper.
+   first part of each helper. The latter takes the status that the record
+   route answers for a trashed record: `200` for the users, whose record
+   route still answers a trashed account (recipe 11 step 4), and `404` for
+   every other resource, which `assert_trash_routes` passes itself.

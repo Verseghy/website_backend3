@@ -9,6 +9,7 @@ mod admin_labels_write;
 mod admin_origin;
 mod admin_routes;
 mod admin_ui;
+mod admin_users;
 mod auth_activity;
 mod auth_legacy_password;
 mod auth_login;

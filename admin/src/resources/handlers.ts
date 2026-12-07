@@ -24,6 +24,7 @@ import {
   createPermissionHandlers,
 } from "./permissions/permission-handlers"
 import { ROLES_RESOURCE, createRoleHandlers } from "./roles/role-handlers"
+import { USERS_RESOURCE, createUserHandlers } from "./users/user-handlers"
 
 /**
  * Builds the handlers of every resource.
@@ -38,5 +39,6 @@ export function createResourceHandlers(): Readonly<
     [AUTHORS_RESOURCE]: createAuthorHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
+    [USERS_RESOURCE]: createUserHandlers(),
   }
 }

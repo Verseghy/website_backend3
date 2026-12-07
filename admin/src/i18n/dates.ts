@@ -1,0 +1,95 @@
+/**
+ * Days and instants in the Hungarian forms of ADR 0021 §5: a day is
+ * `2026. 10. 24.`, a date and time `2026. 10. 24. 14:05` in Europe/Budapest
+ * (ADR 0010). The API only ever sees ISO 8601.
+ */
+
+/** A day as the API writes it: `YYYY-MM-DD`. */
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/**
+ * A day as an editor types it: year, month and day in this order, separated
+ * by a dot, a hyphen or a slash, with or without spaces and the last dot.
+ */
+const TYPED_DAY =
+  /^\s*(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\s*\.?\s*$/
+
+/** ADR 0021 §5's date and time. */
+const DATE_TIME = new Intl.DateTimeFormat("hu-HU", {
+  timeZone: "Europe/Budapest",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+})
+
+/**
+ * Whether the calendar has the day.
+ *
+ * @param year - the year; the server takes 1 to 9999.
+ * @param month - the month, from 1.
+ * @param day - the day of the month, from 1.
+ * @returns `false` for a day such as 30 February.
+ */
+function isCalendarDay(year: number, month: number, day: number): boolean {
+  const date = new Date(0)
+  // Not `Date.UTC`, which reads the years 0 to 99 as 1900 to 1999.
+  date.setUTCFullYear(year, month - 1, day)
+  return (
+    year >= 1 && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  )
+}
+
+/**
+ * Reads a day that an editor typed, in the Hungarian or the ISO form.
+ *
+ * @param text - the text, such as `2026. 10. 24.`, `2026.10.24` or
+ *   `2026-10-24`.
+ * @returns the day as `YYYY-MM-DD`, or `undefined` when the text names no day
+ *   of the calendar.
+ */
+export function parseDay(text: string): string | undefined {
+  const [, year, month, day] = TYPED_DAY.exec(text) ?? []
+  if (
+    year === undefined ||
+    !isCalendarDay(Number(year), Number(month), Number(day))
+  ) {
+    return undefined
+  }
+  return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`
+}
+
+/**
+ * Writes a day in the Hungarian form.
+ *
+ * @param day - the day as `YYYY-MM-DD`.
+ * @returns the day such as `2026. 10. 24.`; any other text unchanged, so that
+ *   an input never hides what its form holds.
+ */
+export function formatDay(day: string): string {
+  return day.replace(ISO_DAY, "$1. $2. $3.")
+}
+
+/**
+ * Writes an instant as a date and time in Europe/Budapest.
+ *
+ * @param instant - an RFC 3339 instant, as the API sends it.
+ * @returns the time such as `2026. 10. 24. 14:05`, on the 24-hour clock.
+ * @throws {RangeError} when the text is no instant; check it with
+ *   {@link isInstant} where an answer is read.
+ */
+export function formatInstant(instant: string): string {
+  return DATE_TIME.format(new Date(instant))
+}
+
+/**
+ * Whether a value is an instant that {@link formatInstant} can write.
+ *
+ * @param value - any value, such as a member of a JSON answer.
+ * @returns `true` for a text that names an instant.
+ */
+export function isInstant(value: unknown): value is string {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value))
+}

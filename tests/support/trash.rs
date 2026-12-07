@@ -26,7 +26,11 @@
 //!
 //! **Over HTTP** ([`assert_trash_routes`]): who may call the three routes,
 //! what they answer, that a trashed record is gone from the list and the
-//! record route, and that the entries carry the request's id.
+//! record route, and that the entries carry the request's id. The accounts'
+//! record route is the one exception: it still answers a trashed account
+//! (ADR 0006 §7; recipe 11 step 4), so [`assert_delete_and_restore_routes`]
+//! takes the status that the record route answers for a trashed record,
+//! `404` for every other resource and `200` for the users.
 //!
 //! **Without a purge**: users are anonymised instead, and their row stays
 //! (ADR 0011 §6). They implement only [`TrashEntity`] and run the first part
@@ -497,7 +501,10 @@ pub async fn assert_trash_routes<S: RevisionSnapshot>(
     editor: &User,
     id: i64,
 ) {
-    assert_delete_and_restore_routes::<S>(server, ctx, resource, editor, id).await;
+    // A record with a purge is always gone from its record route (recipe 11
+    // step 4).
+    let trashed_record = StatusCode::NOT_FOUND;
+    assert_delete_and_restore_routes::<S>(server, ctx, resource, editor, id, trashed_record).await;
 
     let calls = Calls { server, ctx };
     let record = format!("{resource}/{id}");
@@ -570,12 +577,16 @@ pub async fn assert_trash_routes<S: RevisionSnapshot>(
 /// record is live again at the end.
 ///
 /// - `server`, `ctx`, `resource`, `editor`, `id`: as [`assert_trash_routes`].
+/// - `trashed_record`: what `GET` of the record answers `editor` while it is
+///   in the trash: `404` for every resource but the users, whose record
+///   route still answers a trashed account with `200` (ADR 0006 §7).
 pub async fn assert_delete_and_restore_routes<S: RevisionSnapshot>(
     server: &TestServer,
     ctx: &AppContext,
     resource: &str,
     editor: &User,
     id: i64,
+    trashed_record: StatusCode,
 ) {
     let calls = Calls { server, ctx };
     let record = format!("{resource}/{id}");
@@ -605,7 +616,8 @@ pub async fn assert_delete_and_restore_routes<S: RevisionSnapshot>(
     let steps = [(Method::DELETE, ""), (Method::POST, "/restore")];
     calls.no_such_record(resource, &steps, editor).await;
 
-    // Into the trash: gone from the list and the record route.
+    // Into the trash: gone from the list, and from the record route unless
+    // the resource still shows a trashed record.
     assert!(listed().await, "{record} is listed while it is live");
     let deleted = calls
         .expect(Method::DELETE, &record, Some(editor), StatusCode::OK)
@@ -615,7 +627,7 @@ pub async fn assert_delete_and_restore_routes<S: RevisionSnapshot>(
     assert!(!listed().await, "{record} is not listed from the trash");
     calls
         .refused(&[
-            (Method::GET, &record, Some(editor), not_found),
+            (Method::GET, &record, Some(editor), trashed_record),
             (Method::DELETE, &record, Some(editor), not_found),
         ])
         .await;
@@ -655,7 +667,7 @@ impl Calls<'_> {
     }
 
     /// Requests that must each answer their status and write no activity
-    /// entry.
+    /// entry: refusals, and the read of a trashed record.
     async fn refused(&self, cases: &[(Method, &str, Option<&User>, StatusCode)]) {
         let before = entry_count(self.ctx).await;
         for (method, path, user, status) in cases {
@@ -664,7 +676,7 @@ impl Calls<'_> {
         assert_eq!(
             entry_count(self.ctx).await,
             before,
-            "a refusal writes no entry"
+            "a refusal or a read writes no entry"
         );
     }
 

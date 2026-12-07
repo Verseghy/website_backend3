@@ -275,7 +275,7 @@ async fn a_query_parameter_is_refused_and_named() {
 }
 
 #[tokio::test]
-async fn the_access_map_offers_both_lists_to_edit_users() {
+async fn the_access_map_offers_the_lists_and_the_users_to_edit_users() {
     with_server(|server, ctx| async move {
         let editor = user_editor(&ctx).await;
         let me = get(&server, &ctx, "/api/admin/auth/me", Some(&editor))
@@ -283,7 +283,7 @@ async fn the_access_map_offers_both_lists_to_edit_users() {
             .json::<Value>();
         assert_eq!(
             me["access"],
-            json!({"permissions": ["list"], "roles": ["list"]})
+            json!({"permissions": ["list"], "roles": ["list"], "users": ["list", "show"]})
         );
     })
     .await;

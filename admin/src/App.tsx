@@ -38,7 +38,8 @@
  * `src/resources/<resource>/`; their data-provider handlers come from
  * `src/resources/handlers.ts`. So far the lists of the labels („Címkék”),
  * the authors („Szerzők”), the roles („Szerepkörök”) and the permissions
- * („Jogosultságok”).
+ * („Jogosultságok”), and the list and the record page of the accounts
+ * („Felhasználók”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -69,6 +70,9 @@ import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handler
 import { PermissionList } from "@/resources/permissions/PermissionList"
 import { ROLES_RESOURCE } from "@/resources/roles/role-handlers"
 import { RoleList } from "@/resources/roles/RoleList"
+import { USERS_RESOURCE } from "@/resources/users/user-handlers"
+import { UserList } from "@/resources/users/UserList"
+import { UserShow } from "@/resources/users/UserShow"
 import { ADMIN_BASENAME } from "@/router"
 
 /** Props of {@link AdminApp}. */
@@ -200,6 +204,12 @@ export function AdminApp({
       />
       <Resource name={ROLES_RESOURCE} list={RoleList} />
       <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />
+      <Resource
+        name={USERS_RESOURCE}
+        list={UserList}
+        show={UserShow}
+        recordRepresentation="name"
+      />
       <CustomRoutes>
         <Route
           path={ABOUT_PATH}

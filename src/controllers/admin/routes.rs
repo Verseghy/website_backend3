@@ -127,6 +127,7 @@ use super::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
+    users,
 };
 use crate::{
     domain::{
@@ -198,6 +199,11 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("roles", &[AccessAction::List]),
         AdminRoute::get("/permissions", authz::READ, authz::permissions)
             .serving("permissions", &[AccessAction::List]),
+        // The accounts (RBAC-02, NEW-10): the list and the record, for
+        // `edit users` (ADR 0007 §4).
+        AdminRoute::get("/users", users::READ, users::list).serving("users", &[AccessAction::List]),
+        AdminRoute::get("/users/{id}", users::READ, users::show)
+            .serving("users", &[AccessAction::Show]),
     ]
 }
 

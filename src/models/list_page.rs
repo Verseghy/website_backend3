@@ -25,6 +25,9 @@
 //!   around the typed column. The collation name is a constant of the
 //!   domain module (`Collation::sql_name`) and the column comes from the
 //!   spec, never from the request.
+//! - **A filter by role or extra grant is a subquery.** `<id> IN (SELECT
+//!   user_id FROM user_roles ...)` lets a row match once however many roles
+//!   its account holds; a join would repeat rows and change the total.
 //! - **Columns by name.** The spec names its columns as text, so they are
 //!   resolved through the entity's `Column::from_str`. A name the entity
 //!   does not have is a defect in the spec, answered as an error (a `500`),
@@ -35,11 +38,12 @@ use std::str::FromStr;
 use loco_rs::prelude::*;
 use sea_orm::{
     AccessMode, Condition, DatabaseConnection, IntoSimpleExpr, IsolationLevel, Order,
-    PaginatorTrait, QueryOrder, QuerySelect, Select, TransactionTrait, sea_query::Expr,
+    PaginatorTrait, QueryOrder, QuerySelect, QueryTrait, Select, TransactionTrait,
+    sea_query::{Expr, NullOrdering},
 };
 
-use super::search;
-use crate::domain::list_query::{Direction, FilterValue, ListQuery, OrderTerm};
+use super::{search, user_permissions, user_roles};
+use crate::domain::list_query::{Collation, Direction, FilterValue, ListQuery, OrderTerm};
 
 /// One page of a list: its rows, and how many rows the whole list has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,11 +79,9 @@ where
     E::Model: Sync,
 {
     let filtered = filter(select, query)?;
-    let mut ordered = filtered.clone();
-    for term in query.order() {
-        ordered = ordered.order_by(order_expr::<E>(&term)?, order(term.direction));
-    }
-    let window = ordered.offset(query.offset()).limit(query.limit());
+    let window = sort(filtered.clone(), query)?
+        .offset(query.offset())
+        .limit(query.limit());
 
     let txn = db
         .begin_with_config(
@@ -109,11 +111,55 @@ fn filter<E: EntityTrait>(select: Select<E>, query: &ListQuery) -> ModelResult<S
             any_column = any_column.add(match &filter.value {
                 FilterValue::Ids(ids) => column.is_in(ids.iter().copied()),
                 FilterValue::Search(term) => search::contains(column.into_simple_expr(), term),
+                FilterValue::Role(role) => column.in_subquery(
+                    user_roles::Entity::find()
+                        .select_only()
+                        .column(user_roles::Column::UserId)
+                        .filter(user_roles::Column::RoleId.eq(role.id()))
+                        .into_query(),
+                ),
+                FilterValue::ExtraPermission(permission) => column.in_subquery(
+                    user_permissions::Entity::find()
+                        .select_only()
+                        .column(user_permissions::Column::UserId)
+                        .filter(user_permissions::Column::Permission.eq(permission.name()))
+                        .into_query(),
+                ),
+                FilterValue::IsNull => column.is_null(),
+                FilterValue::Before(start) => column.lt(*start),
             });
         }
         select = select.filter(any_column);
     }
     Ok(select)
+}
+
+/// `select` in the order of `query`, its `ORDER BY` terms one after the other.
+///
+/// - `select`: the filtered select, without an order of its own.
+/// - `query`: the checked request.
+fn sort<E: EntityTrait>(select: Select<E>, query: &ListQuery) -> ModelResult<Select<E>> {
+    let mut select = select;
+    for term in query.order() {
+        let (expr, direction) = (order_expr::<E>(&term)?, order(term.direction));
+        select = match nulls(&term) {
+            Some(nulls) => select.order_by_with_nulls(expr, direction, nulls),
+            None => select.order_by(expr, direction),
+        };
+    }
+    Ok(select)
+}
+
+/// Where the NULLs of a term go, or `None` to leave it to PostgreSQL, which
+/// sorts NULL after every value.
+///
+/// - `term`: the term, from [`ListQuery::order`].
+const fn nulls(term: &OrderTerm) -> Option<NullOrdering> {
+    match (term.collation, term.direction) {
+        (Collation::NullSmallest, Direction::Asc) => Some(NullOrdering::First),
+        (Collation::NullSmallest, Direction::Desc) => Some(NullOrdering::Last),
+        (Collation::Default | Collation::Hungarian, _) => None,
+    }
 }
 
 /// The expression one `ORDER BY` term sorts on: the column, table-qualified,
@@ -161,15 +207,33 @@ fn column<E: EntityTrait>(name: &str) -> ModelResult<E::Column> {
 
 #[cfg(test)]
 mod tests {
-    use sea_orm::{DbBackend, QueryTrait};
+    use sea_orm::DbBackend;
 
     use super::*;
     use crate::{
         domain::{
             labels::LIST,
-            list_query::{FilterKey, ListSpec, TIE_BREAK, parse},
+            list_query::{FilterKey, ListSpec, SortKey, TIE_BREAK, parse},
         },
         models::_entities::labels,
+    };
+
+    /// A list over the labels' table with a sort and a filter of each kind
+    /// that the labels' own list does not have. `deleted_at` stands in for a
+    /// nullable instant.
+    const OTHER_KINDS: ListSpec = ListSpec {
+        sort_keys: &[
+            SortKey::plain("id", "id"),
+            SortKey::null_smallest("at", "deleted_at"),
+        ],
+        default_sort: "id",
+        filters: &[
+            FilterKey::role("role", "id"),
+            FilterKey::extra_permission("permission", "id"),
+            FilterKey::is_null("never", "deleted_at"),
+            FilterKey::before_day("before", "deleted_at"),
+        ],
+        ..LIST
     };
 
     /// The SQL of the window that the query `raw` asks of the labels' list, as
@@ -181,14 +245,9 @@ mod tests {
     /// [`sql`] for another list over the labels' table, declared by `spec`.
     fn sql_of(spec: &ListSpec, raw: &str) -> String {
         let query = parse(spec, Some(raw)).expect("a valid query");
-        let mut select = filter(labels::Entity::find(), &query).expect("filters");
-        for term in query.order() {
-            select = select.order_by(
-                order_expr::<labels::Entity>(&term).expect("a column"),
-                order(term.direction),
-            );
-        }
-        select
+        let filtered = filter(labels::Entity::find(), &query).expect("filters");
+        sort(filtered, &query)
+            .expect("sort columns")
             .offset(query.offset())
             .limit(query.limit())
             .build(DbBackend::Postgres)
@@ -256,6 +315,47 @@ mod tests {
             assert!(predicate.starts_with(&start), "{sql}");
         }
         assert_eq!(sql.matches(" LIKE ").count(), 2, "{sql}");
+    }
+
+    #[test]
+    fn a_nullable_sort_keeps_the_rows_without_a_value_at_the_oldest_end() {
+        for (order, nulls) in [("ASC", "FIRST"), ("DESC", "LAST")] {
+            let sql = sql_of(&OTHER_KINDS, &format!("sort=at&order={order}"));
+            assert!(
+                sql.contains(&format!(
+                    r#"ORDER BY "labels"."deleted_at" {order} NULLS {nulls}, "labels"."id" DESC"#
+                )),
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_role_or_an_extra_grant_is_looked_up_in_a_subquery() {
+        for (raw, condition) in [
+            (
+                "role=supervisor",
+                r#"WHERE "labels"."id" IN (SELECT "user_roles"."user_id" FROM "user_roles" WHERE "user_roles"."role_id" = 3)"#,
+            ),
+            (
+                "permission=edit+posts",
+                r#"WHERE "labels"."id" IN (SELECT "user_permissions"."user_id" FROM "user_permissions" WHERE "user_permissions"."permission" = 'edit posts')"#,
+            ),
+        ] {
+            let sql = sql_of(&OTHER_KINDS, raw);
+            assert!(sql.contains(condition), "{sql}");
+        }
+    }
+
+    #[test]
+    fn no_value_and_before_a_day_are_plain_comparisons() {
+        let sql = sql_of(&OTHER_KINDS, "never=true&before=2026-07-15");
+        assert!(
+            sql.contains(
+                r#"WHERE "labels"."deleted_at" IS NULL AND "labels"."deleted_at" < '2026-07-14 22:00:00"#
+            ),
+            "{sql}"
+        );
     }
 
     #[test]

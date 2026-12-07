@@ -6,12 +6,22 @@
  * §3): no create button, no selection, and a row opens nothing. The list is
  * fixed and answered whole, so it has no pagination and no sortable header
  * (`createFixedListHandlers`).
+ *
+ * The number of accounts links to the „Felhasználók” list filtered by the
+ * role, which shows those accounts. Both lists ask for `edit users`, so the
+ * link never leads to a refused page.
  */
+import { LinkBase, useCreatePath } from "ra-core"
+
 import type { RoleResponse } from "@/bindings/RoleResponse"
 import { DataTable } from "@/components/admin"
 import { useT } from "@/i18n/keys"
 import { PermissionBadges } from "@/resources/authz-badges"
 import { ResourceList } from "@/resources/ResourceList"
+import {
+  USERS_RESOURCE,
+  usersWithRoleSearch,
+} from "@/resources/users/user-handlers"
 
 /**
  * The list screen of the `roles` resource.
@@ -20,6 +30,8 @@ import { ResourceList } from "@/resources/ResourceList"
  */
 export function RoleList() {
   const t = useT()
+  const createPath = useCreatePath()
+  const usersPath = createPath({ resource: USERS_RESOURCE, type: "list" })
   return (
     <ResourceList<RoleResponse> pagination={false}>
       <DataTable<RoleResponse> rowClick={false} bulkActionButtons={false}>
@@ -35,10 +47,19 @@ export function RoleList() {
             <PermissionBadges permissions={permissions} />
           )}
         />
-        <DataTable.NumberCol<RoleResponse>
+        <DataTable.Col<RoleResponse>
           source="user_count"
           disableSort
-          locales="hu-HU"
+          headerClassName="text-right"
+          cellClassName="text-right"
+          render={({ name, user_count }) => (
+            <LinkBase
+              to={`${usersPath}${usersWithRoleSearch(name)}`}
+              className="underline underline-offset-4"
+            >
+              {user_count.toLocaleString("hu-HU")}
+            </LinkBase>
+          )}
         />
       </DataTable>
     </ResourceList>

@@ -64,8 +64,23 @@ test("the roles list shows the four roles, their permissions and user counts", a
       role.user_count.toLocaleString("hu-HU")
     )
   }
-  // The seed account is one of the admins.
+  // The seed account is one of the admins, and the count leads to them.
   expect(roles[3]?.user_count).toBeGreaterThanOrEqual(1)
+  const users = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/admin/users"
+  )
+  await rows.nth(3).getByRole("link").click()
+  const answer = await users
+  expect(new URL(answer.url()).searchParams.get("role")).toBe("admin")
+  expect(((await answer.json()) as { total: number }).total).toBe(
+    roles[3]?.user_count
+  )
+  await expect(
+    page.getByRole("heading", { name: "Felhasználók", exact: true })
+  ).toBeVisible()
+  await expect(
+    page.getByRole("combobox", { name: "Szerepkör", exact: true })
+  ).toContainText("Adminisztrátor")
 })
 
 test("the permissions list shows the sixteen permissions and their roles", async ({
