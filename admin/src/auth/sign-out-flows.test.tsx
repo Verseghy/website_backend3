@@ -509,7 +509,7 @@ describe("leaving the session-expiry dialog is one exit", () => {
     await expectOneExit(admin, watch)
   })
 
-  it("after a save met the ended session, and the save is not reported as done", async () => {
+  it("after a save met the ended session, and the save is neither sent again nor reported as done", async () => {
     const admin = mountAdmin("/admin/probe")
     await typeTitle()
     admin.api.signedIn = false

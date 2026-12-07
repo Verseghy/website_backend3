@@ -11,8 +11,14 @@
  * The save meets a `401`; the dialog opens over the form, which stays
  * mounted with the typed value; after the sign-in the same save is sent
  * again and stores that value, and nobody is signed out.
+ *
+ * Leaving the dialog with „Kilépés” instead is tested through the whole
+ * admin, in `src/auth/sign-out-flows.test.tsx`, and so is any other
+ * sign-out. This screen has no sign-in page to give way to: it would stay
+ * mounted, check the session again and sign out again without end, and how
+ * often within a test would depend on the machine's speed.
  */
-import { act, screen, waitFor, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   CoreAdminContext,
@@ -25,7 +31,7 @@ import { render } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { refusalError } from "@/api/error-envelope"
-import { createAuthProvider, SIGN_OUT_PARAMS } from "@/auth/auth-provider"
+import { createAuthProvider } from "@/auth/auth-provider"
 import {
   SessionExpiryDialog,
   type SessionExpiryOptions,
@@ -305,38 +311,5 @@ describe("an edit form whose session ends before the save", () => {
       expect.objectContaining({ status: 401 })
     )
     expect(missingKeys()).toEqual([])
-  })
-
-  it("signs out with the server's word when the user leaves the dialog, and sends the save no more", async () => {
-    const api = new FakeApi()
-    const { logout } = mountEditScreen(api)
-    const user = userEvent.setup()
-
-    const input = await screen.findByDisplayValue("Régi cím")
-    await user.clear(input)
-    await user.type(input, TYPED)
-    api.signedIn = false
-    await user.click(screen.getByRole("button", { name: "Mentés" }))
-
-    const dialog = await screen.findByRole("dialog", {
-      name: "Lejárt a munkamenet",
-    })
-    await user.click(within(dialog).getByRole("button", { name: "Kilépés" }))
-
-    // „Kilépés” asked the server: its 401 says that no session is left (the
-    // session had ended). Then the dialog closes.
-    await waitFor(() => expect(dialog).not.toBeInTheDocument())
-    expect(api.calls("POST", "/api/admin/auth/logout")).toBe(1)
-    // Time for whatever the released save could still set off. ra-core
-    // would log a rejected call with console.error, which fails the test.
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 100)))
-    // The save was sent once, and is neither stored nor reported as done.
-    expect(api.calls("PUT", "/api/admin/probes/1")).toBe(1)
-    expect(api.saved).toEqual([])
-    expect(screen.queryByTestId("notification")).not.toBeInTheDocument()
-    // Its 401 did not make ra-core sign out again. (This screen has no
-    // sign-in page to give way to; src/auth/sign-out-flows.test.tsx counts
-    // the requests and navigations of the whole admin.)
-    expect(logout).toHaveBeenCalledExactlyOnceWith(SIGN_OUT_PARAMS)
   })
 })
