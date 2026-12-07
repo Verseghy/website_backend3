@@ -34,17 +34,19 @@
  * - `site-image.ts`, `youtube-embed.ts`, `padlet-embed.ts`: the image and
  *   the two embeds, the `media` group, top level only (rows 8-10).
  * - `office-paste.ts`: the paste filter on every HTML paste and drop, its
- *   plain-text fallback, and the plain-text route for YouTube's embed code
- *   (row 11, §5). It adds no node or mark.
- *
- * File drops and image uploads join this list as their own modules
- * (editor.md §4.3 rows 12-13).
+ *   plain-text fallback, the picture rules of §5.3 and the plain-text route
+ *   for YouTube's embed code (row 11, §5). It adds no node or mark.
+ * - `image-uploads.ts`: the files dropped from disk, handed to the upload
+ *   path, a stub until the image upload is built (rows 12-13). It adds no
+ *   node or mark either.
  */
 import type { AnyExtension } from "@tiptap/core"
 import { StarterKit } from "@tiptap/starter-kit"
 
 import type { NotifyEditor } from "./extensions/editor-notice"
 import { IGNORE_NOTICES } from "./extensions/editor-notice"
+import type { UploadFiles } from "./extensions/image-uploads"
+import { createImageUploads } from "./extensions/image-uploads"
 import { createOfficePaste } from "./extensions/office-paste"
 import { createPadletEmbed } from "./extensions/padlet-embed"
 import { SiteDocument } from "./extensions/site-document"
@@ -78,10 +80,16 @@ export interface SiteExtensionsOptions {
   /**
    * Shows a notice of the editor to the staff member, by its `editor.*` key:
    * the YouTube paste rule's dropped options and refused links (ADR 0043
-   * §4), and the paste filter's fallback (editor.md §5.5). Default: notices
-   * are not shown, as in a headless editor.
+   * §4), the paste filter's fallback (editor.md §5.5), the pictures a paste
+   * left out (§5.3) and a file that cannot be uploaded. Default: notices are
+   * not shown, as in a headless editor.
    */
   readonly notify?: NotifyEditor
+  /**
+   * The image button's upload path, which files dropped from disk take too
+   * (editor.md §5.4). Default: every file is refused with a notice.
+   */
+  readonly uploadFiles?: UploadFiles
   /**
    * The parser of pasted HTML and of embed code (editor.md §5.1). Default: a
    * `DOMParser` made at the first paste.
@@ -138,6 +146,7 @@ export function siteExtensions(options: SiteExtensionsOptions): AnyExtension[] {
     createSiteImage(policy),
     createYoutubeEmbed(policy, notify),
     createPadletEmbed(policy),
+    createImageUploads({ notify, uploadFiles: options.uploadFiles }),
     createOfficePaste({ policy, notify, parser: options.parser }),
   ]
 }

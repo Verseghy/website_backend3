@@ -56,6 +56,7 @@ describe("filterPastedHtml", () => {
       html: "<p><strong>a</strong></p>",
       source: "generic",
       report: {
+        pictures: { removed: 0, kept: 0 },
         moved: { media: [] },
         dropped: {
           hiddenRows: 0,

@@ -83,6 +83,7 @@ describe("normalizePastedHtml (editor.md §5.2)", () => {
       html: `${TABLE}<tr><td style="background-color: #cccccc; text-align: center; white-space: normal">a</td></tr>${END}`,
       source: "generic",
       report: {
+        pictures: { removed: 0, kept: 0 },
         moved: { media: [] },
         dropped: {
           hiddenRows: 0,
