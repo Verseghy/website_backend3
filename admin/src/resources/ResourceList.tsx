@@ -22,7 +22,9 @@
  *
  * Each resource still passes its own `sort`, the server's default order of
  * that resource (its `ListSpec`), because ra-core sorts on `id` when a list
- * names none. The server adds the `id` tie-break to every order (SHR-03).
+ * names none. The server adds the `id` tie-break to every order (SHR-03). A
+ * fixed list (`createFixedListHandlers`) has one order and one page, so it
+ * passes no `sort` and `pagination={false}`.
  */
 import { useFilterContext, useResourceDefinition, type RaRecord } from "ra-core"
 

@@ -2,8 +2,8 @@
 //! shared admin list contract (parity SHR-02, SHR-03, SHR-04; ADR 0005,
 //! ADR 0020 §3 and §4).
 //!
-//! Why this module exists: every admin resource is listed the same way.
-//! ra-core's list screens, its pickers and its `getMany` call all ask one
+//! Why this module exists: every stored admin resource is listed the same
+//! way. ra-core's list screens, its pickers and its `getMany` call all ask one
 //! `GET /api/admin/<resource>` endpoint for a page of rows and the total, and
 //! the answer is one shape (`dtos::admin::list::ListResponse`). This module
 //! reads the endpoint's query string into a checked [`ListQuery`]; the model
@@ -12,6 +12,10 @@
 //! sorted and filtered in a [`ListSpec`], an allow-list: a client can never
 //! name a column the spec does not list, so no request text reaches the SQL
 //! as an identifier.
+//!
+//! A fixed list, whose few rows the code defines (the roles, the
+//! permissions), is answered whole in the same shape and takes no parameter:
+//! its endpoint checks the query with [`refuse_parameters`].
 //!
 //! The parameters, read by the `application/x-www-form-urlencoded` rules
 //! that browsers write (the same decoder as the public API's,
@@ -677,6 +681,25 @@ pub fn parse(spec: &ListSpec, raw: Option<&str>) -> Result<ListQuery, ListQueryE
     })
 }
 
+/// Checks the query string of a fixed list: one whose few rows the code
+/// defines, answered whole, such as the four roles. It takes no parameter.
+///
+/// - `raw`: the query string as the request carried it, as for [`parse`].
+///
+/// A parameter is refused rather than ignored, as [`parse`] refuses one it
+/// does not know: a caller that pages or filters would otherwise take the
+/// whole list for the rows it asked for.
+///
+/// # Errors
+///
+/// [`ListQueryError::UnknownFilter`] with the first parameter of the query.
+pub fn refuse_parameters(raw: Option<&str>) -> Result<(), ListQueryError> {
+    match raw.and_then(|raw| form_urlencoded::parse(raw.as_bytes()).next()) {
+        Some((name, _)) => Err(ListQueryError::UnknownFilter(name.into_owned())),
+        None => Ok(()),
+    }
+}
+
 /// The checked value of a filter that the request names, or `None` when its
 /// value sets no filter.
 ///
@@ -954,6 +977,28 @@ mod tests {
         ] {
             assert_eq!(
                 probe(raw),
+                Err(ListQueryError::UnknownFilter(name.to_owned())),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fixed_list_takes_no_parameter() {
+        // A bare `?`, or separators alone, names no parameter.
+        for raw in [None, Some(""), Some("&"), Some("&&")] {
+            assert_eq!(refuse_parameters(raw), Ok(()), "{raw:?}");
+        }
+        for (raw, name) in [
+            ("page=1", "page"),
+            ("perPage=25&page=1", "perPage"),
+            ("q=", "q"),
+            ("&id=3", "id"),
+            ("szerep%C3%B6r=1", "szerepör"),
+            ("=1", ""),
+        ] {
+            assert_eq!(
+                refuse_parameters(Some(raw)),
                 Err(ListQueryError::UnknownFilter(name.to_owned())),
                 "{raw}"
             );
@@ -1717,6 +1762,14 @@ mod tests {
                     sent
                 );
             }
+        }
+
+        #[test]
+        fn a_fixed_list_refuses_everything_but_bare_separators(raw in "&{0,3}|\\PC{0,24}") {
+            prop_assert_eq!(
+                refuse_parameters(Some(&raw)).is_ok(),
+                raw.chars().all(|character| character == '&')
+            );
         }
 
         #[test]

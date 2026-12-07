@@ -1,6 +1,7 @@
 //! Request tests through Loco's test server, so every response passes the
 //! whole middleware stack exactly as in production.
 
+mod admin_authz;
 mod admin_labels;
 mod admin_labels_write;
 mod admin_origin;

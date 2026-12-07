@@ -8,10 +8,12 @@
  *
  * Shape: the provider is a dispatch table. Each vertical slice registers
  * `ResourceHandlers` for its resource, typed against the ts-rs bindings in
- * `src/bindings/`, in `src/resources/handlers.ts`. Every resource reads
- * through the shared admin list contract, so its `getList`, `getOne` and
- * `getMany` come from `createListHandlers` (`./list-handlers.ts`), and a
- * slice writes only the reader of one row of its binding. Until a slice
+ * `src/bindings/`, in `src/resources/handlers.ts`. Every stored
+ * resource reads through the shared admin list contract, so its `getList`,
+ * `getOne` and `getMany` come from `createListHandlers`
+ * (`./list-handlers.ts`), and a slice writes only the reader of one row of
+ * its binding; a list that the server's code defines, such as the roles',
+ * has only the `getList` of `createFixedListHandlers`. Until a slice
  * registers a method, calling it rejects with
  * {@link DataProviderNotImplementedError}, whose message is a key of `hu.ts`,
  * so ra-core's error notification shows Hungarian text.

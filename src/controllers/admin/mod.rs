@@ -51,6 +51,7 @@ use crate::{
 };
 
 pub mod auth;
+pub mod authz;
 pub mod client_context;
 pub mod labels;
 pub mod media;

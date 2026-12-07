@@ -10,11 +10,10 @@
  * `authProvider.canAccess` answers from the access map without asking the
  * server, so the sidebar's questions add no request: the test counts the
  * admin API requests of a page load. The server's access table
- * (`RESOURCE_ACCESS` in `src/domain/authz.rs`) has the labels row, so the
- * seed account's map is `{labels: ["list", "show", "create", "edit"]}` and
- * the check of the map's lists runs on it. The sidebar links every resource
- * the admin registers whose row offers `list`: so far the labels
- * („Címkék”). The
+ * (`RESOURCE_ACCESS` in `src/domain/authz.rs`) has the rows of the labels,
+ * the roles and the permissions, so the check of the map's lists runs on
+ * them. The sidebar links every resource the admin registers whose row
+ * offers `list`: so far „Címkék”, „Szerepkörök” and „Jogosultságok”. The
  * redirect to the access-denied page needs a resource and an account that
  * may not list it, which the seed does not create, so the test opens the
  * pages directly; `src/auth/AccessPages.test.tsx` drives the redirects
@@ -93,11 +92,17 @@ test.describe("the access map", () => {
       const resource = (href ?? "").replace(/^\/admin\//, "").split("/")[0]
       expect(access[resource] ?? [], `sidebar link ${href}`).toContain("list")
     }
-    // The labels' row offers `list`, and the admin registers their list.
-    expect(access.labels ?? []).toContain("list")
-    await expect(
-      sidebar.getByRole("link", { name: "Címkék", exact: true })
-    ).toHaveAttribute("href", "/admin/labels")
+    // Each of these rows offers `list`, and the admin registers its list.
+    for (const [resource, name] of [
+      ["labels", "Címkék"],
+      ["roles", "Szerepkörök"],
+      ["permissions", "Jogosultságok"],
+    ]) {
+      expect(access[resource] ?? [], resource).toContain("list")
+      await expect(
+        sidebar.getByRole("link", { name, exact: true })
+      ).toHaveAttribute("href", `/admin/${resource}`)
+    }
 
     // The page load asked /auth/me and nothing else: the sidebar's access
     // questions were answered from it.

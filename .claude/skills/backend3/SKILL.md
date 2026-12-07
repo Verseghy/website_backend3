@@ -1310,7 +1310,7 @@ outside the table; its documentation lists what a text check cannot see.
 
 ## 11. Add an admin list endpoint and its screen (the list contract)
 
-Every admin resource is listed through one contract, which the labels
+Every stored admin resource is listed through one contract, which the labels
 settled first (parity SHR-02 to SHR-04; ADR 0005, ADR 0020 §3, §4):
 ra-core's list screens, its pickers and its `getMany` all call
 `GET /api/admin/<resource>` with the same query parameters and get the same
@@ -1439,6 +1439,17 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    Hungarian alphabet against the server (`e2e/labels.spec.ts`); the rows
    it lists come from the seed (`SEED_LABELS` in `src/domain/seed.rs`,
    mirrored in `admin/e2e/seed-labels.ts`, which `tests/seed/mod.rs` checks).
+
+**Fixed lists.** A list whose few rows the code defines, so far the roles and
+the permissions (`src/controllers/admin/authz.rs`, parity RBAC-03, RBAC-04),
+does not follow the contract: it has no table to sort or filter. Its handler
+answers the whole list in the code's order with `ListResponse::whole`, after
+`list_query::refuse_parameters`, which answers any query parameter with
+`422 unknown_filter`. It has no spec, no `LIST_SPECS` entry and no record
+route, and its access row offers `list` only. In the admin its handler is
+`createFixedListHandlers`, and its screen a `ResourceList` with
+`pagination={false}` and `disableSort` on every column
+(`resources/roles/RoleList.tsx`).
 
 ---
 

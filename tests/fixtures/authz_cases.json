@@ -366,6 +366,73 @@
       "record": { "id": 7 },
       "access": ["list", "show", "create", "edit"],
       "expected": false
+    },
+    {
+      "name": "edit users alone may list the roles",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "roles",
+      "action": "list",
+      "record": null,
+      "access": ["list"],
+      "expected": true
+    },
+    {
+      "name": "a secretary may not list the roles",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "roles",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a role is defined in code, so even the admin role may not edit one",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "roles",
+      "action": "edit",
+      "record": { "id": 1 },
+      "access": ["list"],
+      "expected": false
+    },
+    {
+      "name": "edit users alone may list the permissions",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "permissions",
+      "action": "list",
+      "record": null,
+      "access": ["list"],
+      "expected": true
+    },
+    {
+      "name": "view logs does not list the permissions",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "permissions",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
     }
   ]
 }

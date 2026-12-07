@@ -122,7 +122,7 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, auth, error_response, labels, origin,
+    JSON_BODY_LIMIT, auth, authz, error_response, labels, origin,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -175,6 +175,12 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("labels", &[AccessAction::Create]),
         AdminRoute::put("/labels/{id}", labels::WRITE, labels::update)
             .serving("labels", &[AccessAction::Edit]),
+        // The read-only roles and permissions lists (RBAC-03, RBAC-04):
+        // `edit users` (ADR 0007 §4).
+        AdminRoute::get("/roles", authz::READ, authz::roles)
+            .serving("roles", &[AccessAction::List]),
+        AdminRoute::get("/permissions", authz::READ, authz::permissions)
+            .serving("permissions", &[AccessAction::List]),
     ]
 }
 
@@ -685,6 +691,22 @@ mod tests {
                 Method::PUT,
                 "/api/admin/labels/{id}".to_owned(),
                 Requirement::Permission(crate::domain::authz::Permission::EditLabels),
+                &[SessionScope::Admin][..],
+                RequestBody::Json,
+            ),
+            // ADR 0007 §4: the roles and permissions lists ask for
+            // `edit users`.
+            (
+                Method::GET,
+                "/api/admin/roles".to_owned(),
+                Requirement::Permission(crate::domain::authz::Permission::EditUsers),
+                &[SessionScope::Admin][..],
+                RequestBody::Json,
+            ),
+            (
+                Method::GET,
+                "/api/admin/permissions".to_owned(),
+                Requirement::Permission(crate::domain::authz::Permission::EditUsers),
                 &[SessionScope::Admin][..],
                 RequestBody::Json,
             ),
