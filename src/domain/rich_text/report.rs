@@ -48,7 +48,7 @@ use super::attrs::{self, Decision};
 use super::policy::{
     ElementRule, LINK_REL, REMOVED_WITH_CONTENT, SanitizePolicy, ValueRule, element_rule,
 };
-use super::url_rules;
+use super::{url_rules, walks};
 
 /// Why something was removed or rewritten.
 ///
@@ -259,14 +259,16 @@ pub const AMMONIA_FOREIGN_TAGS: &[&str] = &[
 /// - `input`: the HTML to parse.
 #[must_use]
 pub fn parse_like_ammonia(input: &str) -> Html {
-    parse_fragment(
-        IntegrationPointSink::new(true),
-        ParseOpts::default(),
-        QualName::new(None, ns!(html), local_name!("div")),
-        Vec::new(),
-        false,
+    walks::parsed(
+        parse_fragment(
+            IntegrationPointSink::new(true),
+            ParseOpts::default(),
+            QualName::new(None, ns!(html), local_name!("div")),
+            Vec::new(),
+            false,
+        )
+        .one(input),
     )
-    .one(input)
 }
 
 /// scraper's tree sink, which can also answer the one question of the tree
@@ -475,7 +477,7 @@ pub fn explain(policy: &SanitizePolicy, input: &str) -> RemovalReport {
     let mut report = RemovalReport::default();
     // An explicit stack, like ammonia's own walk, so a deeply nested input
     // cannot overflow the call stack.
-    let mut stack: Vec<_> = html.root_element().children().collect();
+    let mut stack: Vec<_> = walks::children_of(*html.root_element()).collect();
     while let Some(node) = stack.pop() {
         match node.value() {
             Node::Comment(_) => report.record(RemovalRule::CommentRemoved, "#comment", None),
@@ -494,7 +496,7 @@ pub fn explain(policy: &SanitizePolicy, input: &str) -> RemovalReport {
                     Some(rule) => explain_attributes(policy, rule, element.attrs(), &mut report),
                     None => report.record(RemovalRule::ElementUnwrapped, name, None),
                 }
-                stack.extend(node.children());
+                stack.extend(walks::children_of(node));
             }
             _ => {}
         }

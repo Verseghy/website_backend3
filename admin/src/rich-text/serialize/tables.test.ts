@@ -131,22 +131,19 @@ describe("the table inputs", () => {
 })
 
 describe("a span far wider than its table", () => {
-  it("loads quickly and stores no larger than the table it is", () => {
+  it("stores no larger than the table it is", () => {
     // Before unanchoredSpans, each short row under a colspan="1000" was
-    // padded to a thousand cells: 30 rows took about 2 s and 270 KB, and
-    // about 250 rows of a few KB passed the server's 2 MiB input limit.
-    const rows = 250
+    // padded to a thousand cells, which cost both time and size: 30 rows
+    // stored 270 KB instead of 710 bytes, and about 250 rows of a few KB
+    // passed the server's 2 MiB input limit. The stored cells show the
+    // padding on any machine, so no clock is read.
+    const rows = 30
     const input = `<table><tr><td colspan="1000">a</td></tr>${"<tr><td>x</td></tr>".repeat(rows)}</table>`
-    const start = performance.now()
     const once = J(input)
-    const elapsed = performance.now() - start
     expect(once).toBe(
       table(`<tr><td>a</td></tr>${"<tr><td>x</td></tr>".repeat(rows)}`)
     )
     expect(once.length).toBeLessThan(input.length + 200)
     expect(J(once)).toBe(once)
-    // Tens of milliseconds unloaded; the padded form took over 10 s. The
-    // margin is for a loaded CI runner.
-    expect(elapsed).toBeLessThan(3_000)
   })
 })

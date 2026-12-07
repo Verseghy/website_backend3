@@ -1,20 +1,23 @@
 //! The wall-clock limits of the tests, stretched for a slow machine.
 //!
-//! Some tests fail when something takes too long: the cost tests, whose
-//! limit tells linear code from quadratic code, and the waits that keep a
-//! hang from stalling the run. Such a limit fits CI's runners and a
-//! developer's laptop; on a much slower machine, correct code can exceed it.
+//! Some tests fail when something takes too long: the cost tests of the
+//! import's resolution file (`tests/domain/import_resolutions.rs`), one of
+//! which tells linear code from quadratic code by its limit, and the waits
+//! that keep a hang from stalling the run. Such a limit fits CI's runners
+//! and a developer's laptop; on a much slower machine, correct code can
+//! exceed it.
 //! Raising it in the code would let the quadratic code that a cost test
 //! looks for pass on a fast machine, so the value in the code stays, and the
 //! slow machine sets [`FACTOR_VARIABLE`] for its own runs (`AGENTS.md`,
 //! "Before you call it done").
 //!
-//! Use the smallest factor with which the tests pass. One well above the
-//! machine's real slowdown lets quadratic code pass there: on a machine
-//! about 2.5 times slower than CI's, a factor of 4 did.
+//! Use the smallest factor with which the tests pass: one well above the
+//! machine's real slowdown lets quadratic code pass there too.
 //!
-//! A new limit that only speed can exceed goes through [`time_limit`]. These
-//! do not:
+//! A new cost test counts its work instead, if it can, as those of the
+//! normaliser and the sanitiser do (`src/domain/normalise/cost.rs`): a count
+//! needs no limit in seconds. A new limit that only speed can exceed goes
+//! through [`time_limit`]. These do not:
 //!
 //! - a time with a meaning of its own: one compared with a timeout of
 //!   backend3 (`QUEUE_QUERY_TIMEOUT` in `tests/requests/metrics.rs`), or a
@@ -29,9 +32,8 @@ use std::{ffi::OsStr, time::Duration};
 /// [`MAX_FACTOR`], 1 when it is not set.
 const FACTOR_VARIABLE: &str = "TEST_TIME_LIMIT_FACTOR";
 
-/// The largest factor. It already gives a cost test 100 seconds, in which
-/// most quadratic code finishes even on a slow machine, so a larger value is
-/// taken for a typing mistake.
+/// The largest factor. It already turns a wait of 30 seconds into one of five
+/// minutes, so a larger value is taken for a typing mistake.
 const MAX_FACTOR: f64 = 10.0;
 
 /// `limit`, multiplied by the factor of [`FACTOR_VARIABLE`].

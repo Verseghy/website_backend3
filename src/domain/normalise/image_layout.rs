@@ -222,8 +222,8 @@
 //! left beside the others, is not scanned again once per image, which
 //! would grow with the square of the number of images. The step takes time
 //! in proportion to the body's size plus its images times their depth
-//! (`tests/normalise/cost.rs`). Like everything under `src/domain/`, it is
-//! pure (ADR 0008).
+//! (`cost.rs`). Like everything under `src/domain/`, it is pure (ADR
+//! 0008).
 
 use std::collections::{HashMap, HashSet};
 
@@ -410,7 +410,7 @@ pub(super) fn is_placeable(node: NodeRef<'_, Node>, policy: &SanitizePolicy) -> 
             .as_element()
             .and_then(|image| image.attr("src"))
             .is_some_and(|src| keeps_src(src, policy))
-        && node.ancestors().all(|ancestor| match ancestor.value() {
+        && dom::ancestors(node).all(|ancestor| match ancestor.value() {
             // A foreign element has no HTML name, so `svg`, `math` and an
             // HTML element inside their `foreignObject` all fail here.
             Node::Element(_) => {
@@ -450,8 +450,7 @@ fn place(
 ) {
     let root = dom::content(html);
     let node = dom::node(html, image);
-    let parent = node
-        .parent()
+    let parent = dom::parent(node)
         .expect("an image of the body has a parent")
         .id();
     if parent == root {
@@ -459,9 +458,8 @@ fn place(
         report.record(Rule::ImageWrapped);
         return;
     }
-    let top = node
-        .ancestors()
-        .find(|ancestor| ancestor.parent().is_some_and(|above| above.id() == root))
+    let top = dom::ancestors(node)
+        .find(|ancestor| dom::parent(*ancestor).is_some_and(|above| above.id() == root))
         .expect("an image below the top level lies inside a top-level node")
         .id();
     if parent == top && dom::html_name(dom::node(html, top)) == Some("p") {
@@ -496,7 +494,7 @@ fn split_paragraph(
     // as it would be had the mark gone at once.
     let mut images = Vec::new();
     let mut segments = vec![Vec::new()];
-    for child in dom::node(html, paragraph).children() {
+    for child in dom::children_of(dom::node(html, paragraph)) {
         if is_placeable(child, policy) {
             images.push(child.id());
             segments.push(Vec::new());
@@ -557,12 +555,12 @@ fn split_paragraph(
             dom::new_element(local_name!("p"), &[])
         };
         anchor = insert_after(html, anchor, own);
-        append(html, anchor, &[image]);
+        dom::append(html, anchor, &[image]);
         report.record(rule);
         let after = &segments[index + 1];
         if shown[index + 1] {
             anchor = insert_after(html, anchor, element.clone());
-            append(html, anchor, after);
+            dom::append(html, anchor, after);
         } else {
             for &id in after {
                 detach(html, id);
@@ -625,18 +623,17 @@ fn move_before(
     report: &mut NormaliseReport,
 ) {
     let mut linked = false;
-    for ancestor in dom::node(html, image).ancestors() {
+    for ancestor in dom::ancestors(dom::node(html, image)) {
         linked |= is_link(ancestor);
         left.insert(ancestor.id());
         if ancestor.id() == top {
             break;
         }
     }
-    html.tree
-        .get_mut(top)
-        .expect("an id of this tree")
+    let paragraph = dom::node_mut(html, top)
         .insert_before(Node::Element(dom::new_element(local_name!("p"), &[])))
-        .append_id(image);
+        .id();
+    dom::append(html, paragraph, &[image]);
     report.record(Rule::ImageMovedBeforeBlock);
     if linked {
         report.record(Rule::ImageLinkDropped);
@@ -691,8 +688,7 @@ fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
     }
     // Pre-order puts every node before its descendants, so the reverse
     // order meets each node after everything below it.
-    let order: Vec<NodeId> = dom::node(html, dom::content(html))
-        .descendants()
+    let order: Vec<NodeId> = dom::descendants(*html.root_element())
         .map(|node| node.id())
         .collect();
     let mut showing: HashMap<NodeId, bool> = HashMap::with_capacity(order.len());
@@ -712,8 +708,7 @@ fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
                     } else {
                         // A child that went is no longer a child, and every
                         // child left was asked before its parent.
-                        let content = node
-                            .children()
+                        let content = dom::children_of(node)
                             .any(|child| showing.get(&child.id()).copied().unwrap_or(false));
                         if removable && !content {
                             if opens_list_item(node) {
@@ -754,15 +749,13 @@ fn remove_emptied(html: &mut Html, left: &HashSet<NodeId>) {
 /// - `paragraph`: an element that shows nothing.
 fn opens_list_item(paragraph: NodeRef<'_, Node>) -> bool {
     if dom::html_name(paragraph) != Some("p")
-        || paragraph
-            .parent()
-            .is_none_or(|item| dom::html_name(item) != Some("li"))
-        || paragraph.prev_siblings().any(shows)
+        || dom::parent(paragraph).is_none_or(|item| dom::html_name(item) != Some("li"))
+        || dom::prev_siblings(paragraph).any(shows)
     {
         return false;
     }
     let mut lists = 0_usize;
-    for sibling in paragraph.next_siblings() {
+    for sibling in dom::next_siblings(paragraph) {
         if matches!(dom::html_name(sibling), Some("ul" | "ol")) {
             lists += 1;
         } else if shows(sibling) {
@@ -779,14 +772,13 @@ fn opens_list_item(paragraph: NodeRef<'_, Node>) -> bool {
 ///
 /// - `node`: a node of a parsed body.
 fn shows(node: NodeRef<'_, Node>) -> bool {
-    node.descendants()
-        .any(|descendant| match descendant.value() {
-            Node::Text(text) => !dom::is_white_space(text),
-            Node::Element(_) => {
-                dom::html_name(descendant).is_none_or(|name| !INLINE_WRAPPERS.contains(&name))
-            }
-            _ => false,
-        })
+    dom::descendants(node).any(|descendant| match descendant.value() {
+        Node::Text(text) => !dom::is_white_space(text),
+        Node::Element(_) => {
+            dom::html_name(descendant).is_none_or(|name| !INLINE_WRAPPERS.contains(&name))
+        }
+        _ => false,
+    })
 }
 
 /// The edge of a run of nodes that [`trim`] works on.
@@ -860,8 +852,7 @@ fn trim(html: &mut Html, run: &[NodeId], side: Side) {
     // the edge is not scanned again for each element around it.
     let mut kept: HashSet<NodeId> = HashSet::new();
     for id in entered.into_iter().rev() {
-        let visible = dom::node(html, id)
-            .children()
+        let visible = dom::children_of(dom::node(html, id))
             .any(|child| kept.contains(&child.id()) || shows(child));
         if visible {
             kept.insert(id);
@@ -1290,9 +1281,7 @@ fn put(element: &mut Element, name: &str, value: Option<&str>) -> bool {
 /// - `html`: a parsed body.
 /// - `id`, `parent`: two nodes of it.
 fn is_child_of(html: &Html, id: NodeId, parent: NodeId) -> bool {
-    dom::node(html, id)
-        .parent()
-        .is_some_and(|above| above.id() == parent)
+    dom::parent(dom::node(html, id)).is_some_and(|above| above.id() == parent)
 }
 
 /// Inserts `element`, without children, right after the node `anchor`, and
@@ -1302,23 +1291,9 @@ fn is_child_of(html: &Html, id: NodeId, parent: NodeId) -> bool {
 /// - `anchor`: a node that has a parent.
 /// - `element`: the new element.
 fn insert_after(html: &mut Html, anchor: NodeId, element: Element) -> NodeId {
-    html.tree
-        .get_mut(anchor)
-        .expect("an id of this tree")
+    dom::node_mut(html, anchor)
         .insert_after(Node::Element(element))
         .id()
-}
-
-/// Moves the nodes `children`, in their order, to the end of `parent`.
-///
-/// - `html`: a parsed body.
-/// - `parent`: the new parent.
-/// - `children`: nodes of the tree, none of them `parent` or above it.
-fn append(html: &mut Html, parent: NodeId, children: &[NodeId]) {
-    let mut node = html.tree.get_mut(parent).expect("an id of this tree");
-    for &child in children {
-        node.append_id(child);
-    }
 }
 
 /// Removes the node `id` from the tree, with everything below it.
@@ -1326,7 +1301,7 @@ fn append(html: &mut Html, parent: NodeId, children: &[NodeId]) {
 /// - `html`: a parsed body.
 /// - `id`: a node of it.
 fn detach(html: &mut Html, id: NodeId) {
-    html.tree.get_mut(id).expect("an id of this tree").detach();
+    dom::node_mut(html, id).detach();
 }
 
 /// Replaces the content of the text node `id` with `text`.
@@ -1335,7 +1310,7 @@ fn detach(html: &mut Html, id: NodeId) {
 /// - `id`: a text node of it.
 /// - `text`: the new content.
 fn set_text(html: &mut Html, id: NodeId, text: StrTendril) {
-    if let Node::Text(node) = html.tree.get_mut(id).expect("an id of this tree").value() {
+    if let Node::Text(node) = dom::node_mut(html, id).value() {
         node.text = text;
     }
 }
@@ -2561,50 +2536,6 @@ mod tests {
             normalise(&raw, &SANITIZER),
             Err(NormaliseError::NotNormalisable { .. })
         ));
-    }
-
-    #[test]
-    fn many_images_in_marks_and_spans_leave_one_clean_up() {
-        // The bodies of `tests/normalise/cost.rs` that time the clean-up:
-        // N7 refuses them as too large once N5b has shaped their images,
-        // so what N5b makes of them is checked here, on the rules alone.
-        let image = format!(r#"<img src="{SRC}" alt="a">"#);
-        let paragraph = without_size("a");
-        let count = 20_000;
-        let (out, report) = n5b(&format!(
-            "<p>{}</p>",
-            format!(" <strong>{image}</strong>").repeat(count)
-        ));
-        assert_eq!(out, paragraph.repeat(count));
-        assert_eq!(
-            hits(&report),
-            [
-                (Rule::ImageMovedBeforeBlock, count),
-                (Rule::ImageShaped, count)
-            ]
-        );
-        assert!(out.len() > SanitizePolicy::content_v1().max_input_bytes);
-        let count = 16_000;
-        let (out, report) = n5b(&format!(
-            "<div>{}szöveg</div>",
-            format!("<span></span><span>{image}</span>").repeat(count)
-        ));
-        assert_eq!(
-            out,
-            format!(
-                "{}<div>{}szöveg</div>",
-                paragraph.repeat(count),
-                "<span></span>".repeat(count)
-            )
-        );
-        assert_eq!(
-            hits(&report),
-            [
-                (Rule::ImageMovedBeforeBlock, count),
-                (Rule::ImageShaped, count)
-            ]
-        );
-        assert!(out.len() > SanitizePolicy::content_v1().max_input_bytes);
     }
 
     /// Legacy image markup and the places it stands in.

@@ -135,7 +135,7 @@
 //! where it was, and a heading's new `em` holds a block exactly when the
 //! heading does. So no subtree is walked twice, and the step is linear in
 //! the body's size, nested italic headings included
-//! (`tests/normalise/cost.rs`). Like everything under `src/domain/`, the
+//! (`cost.rs`). Like everything under `src/domain/`, the
 //! step is pure (ADR 0008).
 
 use cssparser::{Delimiter, ParseError, Parser, Token};
@@ -269,7 +269,7 @@ fn plan(html: &Html) -> Plan {
     let mut open: Vec<(bool, Option<usize>)> = Vec::new();
     // How many of the open nodes are italic headings.
     let mut italic_depth = 0_usize;
-    for edge in dom::node(html, dom::content(html)).traverse() {
+    for edge in dom::traverse(*html.root_element()) {
         match edge {
             Edge::Open(node) => {
                 let heading = plan.find(node);

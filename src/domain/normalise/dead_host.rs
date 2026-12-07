@@ -70,9 +70,7 @@ pub(super) fn rewritten(value: &str) -> Option<&str> {
 /// - `html`: a parsed body.
 /// - `report`: the report of the current run.
 pub(super) fn rewrite_links(html: &mut Html, report: &mut NormaliseReport) {
-    let elements: Vec<_> = html
-        .root_element()
-        .descendants()
+    let elements: Vec<_> = dom::descendants(*html.root_element())
         .filter(|node| node.value().is_element())
         .map(|node| node.id())
         .collect();
@@ -104,7 +102,7 @@ pub(super) fn rewrite_links(html: &mut Html, report: &mut NormaliseReport) {
 pub(super) fn occurrences(html: &Html) -> Vec<DeadHostOccurrence> {
     let root = dom::content(html);
     let mut found = Vec::new();
-    for node in html.root_element().descendants() {
+    for node in dom::descendants(*html.root_element()) {
         match node.value() {
             Node::Element(element) => {
                 for (name, value) in &element.attrs {
@@ -125,7 +123,7 @@ pub(super) fn occurrences(html: &Html) -> Vec<DeadHostOccurrence> {
             }
             Node::Text(text) => {
                 if let Some((count, excerpt)) = find(text) {
-                    let parent = node.parent().expect("text below the root has a parent");
+                    let parent = dom::parent(node).expect("text below the root has a parent");
                     found.push(DeadHostOccurrence {
                         place: Place::Text {
                             element: (parent.id() != root)
