@@ -329,7 +329,8 @@ async fn the_sign_in_rules_come_from_the_settings() {
         assert_eq!(
             SignInRules::new(&settings),
             SignInRules {
-                force_change_short_legacy_password: true
+                force_change_short_legacy_password: true,
+                throttle: settings.login_throttle.account,
             }
         );
     })
@@ -375,6 +376,7 @@ async fn the_sign_ins_read_the_short_legacy_password_rule_from_the_shared_store(
 
         ctx.shared_store.insert(SignInRules {
             force_change_short_legacy_password: false,
+            ..sign_in_rules(&ctx).expect("stored")
         });
         for (path, email, user) in cases {
             let accepted = sign_in(&server, path, email, short_password).await;

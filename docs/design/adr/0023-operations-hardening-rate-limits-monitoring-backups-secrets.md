@@ -102,6 +102,11 @@ Throttling covers every step that checks a secret ([ADR 0006](0006-admin-authent
 
 The backoff schedule and the window arithmetic are pure functions in `src/domain/`, with unit tests and proptests ([ADR 0008](0008-code-layout-a-pure-src-domain-beside-loco-models.md)).
 
+Two answers of the maintainer, both of 2026-11-15, say how the "Unknown accounts" row holds for timing; neither changes it:
+
+- Every failed sign-in, for a known or an unknown address, commits one transaction with the same number of statements before its `401`. It holds the throttle counter and, for a live account, the `login_failed` entry of [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §5. For an address without a live account the same insert is rolled back to a savepoint and leaves no entry (research: DECISIONS R32 (D150)).
+- Every failed sign-in costs one bcrypt and one Argon2id check: it verifies a dummy hash of each kind that no stored hash was verified for. Refusals of accounts that may not sign in are included (research: DECISIONS R39 (D171)).
+
 ### 4. Capped public list sizes
 
 [public-api.md](../public-api.md) defines these limits. This ADR makes them a hardening requirement.

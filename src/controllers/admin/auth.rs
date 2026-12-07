@@ -7,9 +7,19 @@
 //! set the `__Host-admin_session` cookie with a full `admin` session token
 //! ([`crate::domain::session_cookie`]). The token is never in the body
 //! (ADR 0006 §3). Every credential failure answers the same
-//! `401 invalid_credentials` envelope, sets no cookie and costs one password
-//! verification ([`users::Model::authenticate`]): a wrong password, an
-//! unknown address, an account that may not sign in.
+//! `401 invalid_credentials` envelope, sets no cookie and costs the same
+//! password verifications ([`users::Model::authenticate`]): a wrong password,
+//! an unknown address, an account that may not sign in.
+//!
+//! The sign-in throttle comes before any of it (ADR 0023 §3,
+//! [`login_throttle`]). After 5 consecutive failures an address is locked,
+//! for 1 minute at first, and every attempt that names it answers
+//! `429 too_many_attempts` with `Retry-After`, before the account is looked
+//! up or a hash is verified. An address without an account is counted and
+//! locked exactly like one with an account, and both sign-ins share one
+//! counter per address. A completed sign-in removes it. An attempt that was
+//! being verified while others locked its address answers the `429` too,
+//! whether its password was right or wrong.
 //!
 //! A script signs in at `/auth/token` with the same `{email, password}` and
 //! gets `200 {token, expires_at}`: a full `admin` session token for its
@@ -21,13 +31,13 @@
 //! script signs in again (ADR 0006 §3; the explicit refresh answers it `204`
 //! without a cookie, research: DECISIONS R35 (D154)). Its refusals are the
 //! browser sign-in's, byte for byte: the one `401` for every credential
-//! failure, the `422` and the `413`. Requests with the Bearer token are
-//! exempt from the `Origin` check of cookie writes, as long as they carry no
-//! credential cookie (ADR 0044 §2 and its reading 1, research: DECISIONS R35
-//! (D151)), so a script needs no `Origin` header. An account
-//! that has two-factor on or must change its password is refused like a wrong
-//! password until the token's TOTP code and the `password_change_required`
-//! answer of ADR 0006 §3 exist (research: DECISIONS R15 (D74)).
+//! failure, the `429`, the `422` and the `413`. Requests with the Bearer token
+//! are exempt from the `Origin` check of cookie writes, as long as they carry
+//! no credential cookie (ADR 0044 §2 and its reading 1, research: DECISIONS
+//! R35 (D151)), so a script needs no `Origin` header. An account that has
+//! two-factor on or must change its password is refused like a wrong password
+//! until the token's TOTP code and the `password_change_required` answer of
+//! ADR 0006 §3 exist (research: DECISIONS R15 (D74)).
 //!
 //! Both sign-ins check the password the same way. A legacy bcrypt hash
 //! (`$2y$`, `$2a$`, `$2b$`), which the importer copies unchanged, is
@@ -79,27 +89,29 @@
 //! or writing a revision (ADR 0011 §4):
 //!
 //! - a sign-in that issues the full `admin` session, the browser's or a
-//!   script's, sets `last_login_at`, stores the rehash of a legacy password
-//!   and writes `login`, on one transaction with nothing else in it
-//!   ([`users::ActiveModel::record_sign_in`]); if a write fails, all roll
-//!   back and the answer is a `500` without the cookie or the token. A
-//!   script's sign-in is a sign-in like the browser's: it shows in
+//!   script's, removes the throttle counter, sets `last_login_at`, stores the
+//!   rehash of a legacy password and writes `login`, on one transaction with
+//!   nothing else in it ([`users::ActiveModel::record_sign_in`]); if a write
+//!   fails, all roll back and the answer is a `500` without the cookie or the
+//!   token. A script's sign-in is a sign-in like the browser's: it shows in
 //!   `last_login_at`, by which stale accounts are found (ADR 0006 §7). An
 //!   account that was deactivated, trashed or had its sessions ended while
 //!   its password was being verified gets no session and no rehash: the
 //!   sign-in fails like any other;
-//! - a failed sign-in of an account that the sign-in finds writes
-//!   `login_failed` ([`users::record_failed_sign_in`]) on a connection of its
-//!   own, never on a transaction of the request, so that no rollback of the
-//!   request's work can take it back; a failed sign-in that names no such
-//!   account, and a body that is refused before any lookup, write nothing
-//!   (research: DECISIONS R9 (D09)). The answer stays the one `401`, also
-//!   when the entry cannot be written: a `500` there, and the `401` of an
-//!   unknown address beside it, would tell whoever can make the database
-//!   refuse writes (a read-only database, a full disk) which addresses
-//!   belong to an account (ADR 0006 §4, "Same answer for every failure";
-//!   ADR 0023 §3). The lost entry is logged as an error instead, with the
-//!   account's id and the request id, never the typed address;
+//! - every failed sign-in commits one transaction of its own before its
+//!   `401`: the throttle counter and, for an account that the sign-in finds,
+//!   `login_failed` ([`users::record_failed_sign_in`]). A failed sign-in that
+//!   names no such account does the same work and leaves no entry (research:
+//!   DECISIONS R9 (D09), R32 (D150)), and a body that is refused before any
+//!   lookup counts and writes nothing. The answer stays the one `401` when
+//!   only the entry cannot be written; the lost entry is logged as an error
+//!   instead, with the account's id and the request id, never the typed
+//!   address. When the failure cannot be counted (a read-only database, a
+//!   full disk), every sign-in answers the same `500`, with a right or a
+//!   wrong password and for a known or an unknown address, so nobody can
+//!   guess passwords or look for accounts while nothing is counted
+//!   (ADR 0006 §4, "Same answer for every failure"; ADR 0023 §3);
+//! - an attempt that the throttle refuses writes nothing;
 //! - a logout writes `logout` on the transaction of its revocation
 //!   ([`users::ActiveModel::log_out`]), so a failed entry keeps every session
 //!   and the cookie.
@@ -138,6 +150,7 @@ use super::{
     session::{
         AdminOrPasswordChange, AdminSession, renewed_session_cookie, session_limits, session_times,
     },
+    too_many_attempts_response,
 };
 use crate::{
     app::clock,
@@ -145,6 +158,7 @@ use crate::{
         authz::RESOURCE_ACCESS,
         session::explicit_renewal,
         session_cookie::{cleared_session_cookie, session_cookie},
+        throttle::{AccountThrottle, Locked, ThrottleKey},
     },
     dtos::admin::{
         auth::{LoginRequest, LoginResponse, LoginStep, MeResponse, TokenRequest, TokenResponse},
@@ -152,23 +166,26 @@ use crate::{
     },
     models::{
         activity_log::RequestContext,
-        users::{self, SignInOutcome},
+        login_throttle,
+        users::{self, AcceptedSignIn, SignInOutcome},
     },
     settings::Settings,
 };
 
 /// What the password sign-ins take from the settings: the legacy password
-/// rule of ADR 0006 §6, §8.
+/// rule of ADR 0006 §6, §8 and the sign-in throttle of ADR 0023 §3.
 ///
 /// `App::after_context` builds it once from the validated settings and puts
 /// it into the shared store; the sign-ins read it with [`sign_in_rules`] and
-/// pass the value to [`users::Model::authenticate`] (ADR 0008 rules 2 and
-/// 3).
+/// pass the values down (ADR 0008 rules 2 and 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignInRules {
     /// `settings.admin_auth.force_change_short_legacy_password`: a legacy
     /// password shorter than 12 characters opens no full session.
     pub force_change_short_legacy_password: bool,
+    /// `settings.login_throttle.account`: when failed attempts lock an
+    /// address, and for how long.
+    pub throttle: AccountThrottle,
 }
 
 impl SignInRules {
@@ -181,6 +198,7 @@ impl SignInRules {
             force_change_short_legacy_password: settings
                 .admin_auth
                 .force_change_short_legacy_password,
+            throttle: settings.login_throttle.account,
         }
     }
 }
@@ -213,9 +231,10 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 ///
 /// A body that is not a JSON `{email, password}` answers `422 invalid_body`,
 /// and one above the request body limit `413 body_too_large`, before any
-/// lookup (the module documentation says why). A credential failure answers
-/// `401 invalid_credentials`, after the `login_failed` entry of a known
-/// account ([`refuse_known_account`]). A success sets `last_login_at`,
+/// lookup (the module documentation says why). A locked address answers
+/// `429 too_many_attempts`. A credential failure answers
+/// `401 invalid_credentials`, once it is counted ([`refuse_sign_in`]). A
+/// success sets `last_login_at`,
 /// replaces a legacy password hash and writes the `login` entry before it
 /// answers `{"step": "done"}` with the session cookie
 /// ([`sign_in_with_password`]).
@@ -226,9 +245,10 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 /// (a refused `login` entry included), when the account lookup fails, when
 /// the context has no app clock, no sign-in rules or no `auth.jwt` section,
 /// when the rehash of a legacy password cannot be made, or when the token
-/// or its cookie cannot be built (a secret that is not base64). A failed
-/// sign-in never answers `500` for its own entry: it answers the one `401`
-/// (the module documentation says why).
+/// or its cookie cannot be built (a secret that is not base64). Also when
+/// the throttle counter cannot be read or written; a failed sign-in whose
+/// activity entry alone is refused still answers the one `401` (the module
+/// documentation says why).
 #[debug_handler]
 pub async fn login(
     State(ctx): State<AppContext>,
@@ -325,16 +345,17 @@ pub async fn token(
 ///   `auth.jwt` configuration it was signed with: the session cookie of the
 ///   browser, or the token in the body for a script.
 ///
-/// A credential failure answers the one `401 invalid_credentials`, after the
-/// `login_failed` entry of a known account ([`refuse_known_account`]). The
-/// token and the answer are built before anything is written, so that a
-/// sign-in is recorded only when its answer can be sent. Then
-/// `last_login_at`, the rehash of a legacy password and the `login` entry
-/// are written on one transaction ([`users::ActiveModel::record_sign_in`]):
-/// a failed write drops it, which rolls every write back, and the `500`
-/// carries neither the cookie nor the token. An account that changed
-/// between the password check and the write gets the failure's `401` and
-/// its `login_failed` entry, and no rehash.
+/// A locked address answers `429 too_many_attempts` before anything is
+/// looked up or hashed ([`login_throttle::throttle_check`]). A credential
+/// failure answers the one `401 invalid_credentials`, once it is counted
+/// ([`refuse_sign_in`]). The token and the answer are built before anything
+/// is written, so that a sign-in is recorded only when its answer can be
+/// sent. Then the sign-in is recorded on one transaction
+/// ([`complete_sign_in`]): a failed write rolls all of it back, and the `500`
+/// carries neither the cookie nor the token. An account that changed between
+/// the password check and the write gets the failure's `401` and its
+/// `login_failed` entry, and no rehash; an address that other attempts locked
+/// in the meantime gets the `429`.
 ///
 /// # Errors
 ///
@@ -350,49 +371,103 @@ where
     F: FnOnce(&str, &JwtConfig) -> Result<Response>,
 {
     let rules = sign_in_rules(ctx)?;
-    let outcome = users::Model::authenticate(
-        &ctx.db,
-        email,
-        password,
-        rules.force_change_short_legacy_password,
-    )
+    // One reading of the app clock for the whole attempt (recipe 7 step 1 of
+    // the project skill): the throttle's "now" and the token's `auth_time`.
+    let now = clock(ctx)?.now();
+    let key = ThrottleKey::email(email);
+    let checked = login_throttle::throttle_check(&ctx.db, rules.throttle, now, &key, || {
+        users::Model::authenticate(
+            &ctx.db,
+            email,
+            password,
+            rules.force_change_short_legacy_password,
+        )
+    })
     .await?;
-    let sign_in = match outcome {
-        SignInOutcome::Accepted(sign_in) => *sign_in,
-        SignInOutcome::Refused { account_id } => {
-            return Ok(refuse_known_account(&ctx.db, account_id, client).await);
+    let sign_in = match checked {
+        Err(locked) => return Ok(too_many_attempts_response(locked, now)),
+        Ok(SignInOutcome::Accepted(sign_in)) => *sign_in,
+        Ok(SignInOutcome::Refused { account_id }) => {
+            return refuse_sign_in(&ctx.db, rules.throttle, now, &key, Some(account_id), client)
+                .await;
         }
-        SignInOutcome::UnknownAccount => return Ok(error_response(ErrorCode::InvalidCredentials)),
+        Ok(SignInOutcome::UnknownAccount) => {
+            return refuse_sign_in(&ctx.db, rules.throttle, now, &key, None, client).await;
+        }
     };
     let account_id = sign_in.user.id;
-    // `auth_time` is the app clock's "now" (ADR 0010 point 7). Loco's `exp`
-    // still reads the system time (recipe 7 step 4 of the project skill); in
-    // production the app clock is the system clock, so the two agree.
-    let now = clock(ctx)?.now();
+    // An accepted legacy password has cost a bcrypt check and an Argon2id
+    // hash already; any other only its Argon2id check.
+    let ran_bcrypt = sign_in.rehashed_password.is_some();
+    // Loco's `exp` still reads the system time (recipe 7 step 4 of the
+    // project skill); in production the app clock is the system clock, so
+    // the two agree.
     let jwt = ctx.config.get_jwt_config()?;
     let token = sign_in
         .user
         .generate_session_token(&jwt.secret, jwt.expiration, now)?;
     let response = answer(&token, jwt)?;
-    // Every token that a password sign-in issues is a full `admin` one, the
-    // only kind that sets `last_login_at` (ADR 0006 §4); the active model
-    // carries the rehash of a legacy password, if any.
-    let txn = ctx.db.begin().await?;
-    let recorded = sign_in
-        .into_active_model()
-        .record_sign_in(&txn, client.clone())
-        .await?;
-    if recorded.is_none() {
-        // The account was deactivated, trashed or had its sessions ended
-        // (a new password included) between the password check and this
-        // write, so the token above is already void: the sign-in failed,
-        // and is answered and recorded as a failure. Nothing was written on
-        // `txn`, the rehash included.
-        txn.rollback().await?;
-        return Ok(refuse_known_account(&ctx.db, account_id, client).await);
+    let completed =
+        complete_sign_in(&ctx.db, rules.throttle, now, &key, sign_in, client.clone()).await;
+    if matches!(completed, Ok(Ok(true))) {
+        return Ok(response);
     }
-    txn.commit().await?;
-    Ok(response)
+    // The sign-in failed after all, so it costs what every other failure
+    // costs, a failed write included: a faster answer would tell that the
+    // password was right.
+    if !ran_bcrypt {
+        users::verify_dummy_legacy_password(password);
+    }
+    match completed? {
+        Err(locked) => Ok(too_many_attempts_response(locked, now)),
+        Ok(_) => refuse_sign_in(&ctx.db, rules.throttle, now, &key, Some(account_id), client).await,
+    }
+}
+
+/// Records the accepted `sign_in` on one transaction: removes its throttle
+/// counter, sets `last_login_at`, stores the rehash of a legacy password and
+/// writes the `login` entry ([`users::ActiveModel::record_sign_in`]).
+///
+/// - `db`: the application's pool (`ctx.db`).
+/// - `throttle`: the rules of the sign-in throttle.
+/// - `now`: the instant of the attempt.
+/// - `key`: the throttle key of the typed address.
+/// - `sign_in`: the sign-in that the password check accepted. Every token
+///   that a password sign-in issues is a full `admin` one, the only kind that
+///   sets `last_login_at` (ADR 0006 §4) and resets the throttle.
+/// - `client`: the request id and the client address of the attempt.
+///
+/// Returns `true` once everything is committed. Returns [`Locked`] when other
+/// attempts locked the address while the password was being verified, and
+/// `false` when the account was deactivated, trashed or had its sessions
+/// ended (a new password included) in that time, so that the session token
+/// is already void. Nothing is written then, the rehash included.
+///
+/// # Errors
+///
+/// An internal error when a write fails; every write is rolled back.
+async fn complete_sign_in(
+    db: &DatabaseConnection,
+    throttle: AccountThrottle,
+    now: DateTime<Utc>,
+    key: &ThrottleKey,
+    sign_in: AcceptedSignIn,
+    client: RequestContext,
+) -> Result<Result<bool, Locked>> {
+    let txn = db.begin().await?;
+    if let Err(locked) = login_throttle::reset(&txn, throttle, now, key).await? {
+        txn.rollback().await?;
+        return Ok(Err(locked));
+    }
+    let account = sign_in.into_active_model();
+    let recorded = account.record_sign_in(&txn, client).await?.is_some();
+    if recorded {
+        txn.commit().await?;
+    } else {
+        // The counter stays too: the sign-in is about to count as a failure.
+        txn.rollback().await?;
+    }
+    Ok(Ok(recorded))
 }
 
 /// When `token` expires: its `exp` claim, read back from the token.
@@ -426,36 +501,38 @@ fn token_expiry(secret: &str, token: &str) -> Result<DateTime<Utc>> {
     })
 }
 
-/// Answers a failed sign-in of the known account `account_id`: writes its
-/// `login_failed` entry and returns the one `401 invalid_credentials`.
+/// Answers a failed sign-in: counts it, with the `login_failed` entry of a
+/// known account, and returns the one `401 invalid_credentials`.
 ///
-/// - `db`: the application's pool (`ctx.db`). The entry commits on a
-///   connection of its own, outside any transaction of the request
-///   (ADR 0011 §5), which [`users::record_failed_sign_in`] enforces by its
-///   type.
-/// - `account_id`: the account that the sign-in found.
+/// - `db`: the application's pool (`ctx.db`). The failure commits on a
+///   transaction of its own, outside any transaction of the request, which
+///   [`users::record_failed_sign_in`] enforces by its type.
+/// - `throttle`: the rules of the sign-in throttle.
+/// - `now`: the instant of the attempt.
+/// - `key`: the throttle key of the typed address.
+/// - `account_id`: the account that the sign-in found, or `None`.
 /// - `client`: the request id and the client address of the attempt.
 ///
-/// The answer does not depend on the entry: when the insert fails, the
-/// failure is logged as an error, with the account's id, the request id
-/// and the database's error but never the typed address, and the answer is
-/// the same `401` that an unknown address gets (the module documentation
-/// says why).
-async fn refuse_known_account(
+/// An attempt whose address other attempts locked while it was being
+/// verified answers `429 too_many_attempts` instead, and is not counted.
+///
+/// # Errors
+///
+/// An internal error when the failure cannot be counted, for a known and an
+/// unknown address alike (the module documentation says why).
+async fn refuse_sign_in(
     db: &DatabaseConnection,
-    account_id: i64,
+    throttle: AccountThrottle,
+    now: DateTime<Utc>,
+    key: &ThrottleKey,
+    account_id: Option<i64>,
     client: RequestContext,
-) -> Response {
-    let request_id = client.request_id.clone();
-    if let Err(error) = users::record_failed_sign_in(db, account_id, client).await {
-        tracing::error!(
-            account_id,
-            request_id = request_id.as_deref(),
-            error = %error,
-            "the login_failed entry of a failed sign-in could not be written"
-        );
-    }
-    error_response(ErrorCode::InvalidCredentials)
+) -> Result<Response> {
+    let recorded = users::record_failed_sign_in(db, throttle, now, key, account_id, client).await?;
+    Ok(match recorded {
+        Ok(()) => error_response(ErrorCode::InvalidCredentials),
+        Err(locked) => too_many_attempts_response(locked, now),
+    })
 }
 
 /// `GET /api/admin/auth/me`: the account of the request's admin session, the

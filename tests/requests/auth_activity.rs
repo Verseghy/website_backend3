@@ -32,12 +32,15 @@ use axum::http::{
 };
 use axum_test::{TestResponse, TestServer};
 use backend3::{
+    app::clock,
+    controllers::admin::auth::sign_in_rules,
     domain::{
         activity::{Action, Actor},
         session_cookie::SESSION_COOKIE_NAME,
+        throttle::ThrottleKey,
     },
     models::{
-        activity_log,
+        activity_log, login_throttle, login_throttle_accounts,
         users::{self, ActiveModel, Model},
     },
 };
@@ -437,9 +440,22 @@ async fn an_account_deactivated_during_its_sign_in_gets_no_session() {
     // the `UPDATE` then finds an inactive account at a newer token version
     // and matches nothing. The sign-in fails like any other: the one `401`,
     // no cookie, no `last_login_at`, no `login`, and a `login_failed` entry.
+    // It also counts after the two failures before it: the removal of their
+    // counter rolls back with the sign-in (ADR 0023 §3).
     with_server(|server, ctx| async move {
         let user = account(&ctx, "kozben@example.test", |_| {}).await;
         let unknown = login(&server, "nincs@example.test", PASSWORD).await;
+        let throttle = sign_in_rules(&ctx).expect("rules").throttle;
+        let now = clock(&ctx).expect("the app clock").now();
+        let key = ThrottleKey::email("kozben@example.test");
+        let earlier = ctx.db.begin().await.expect("begin");
+        for _ in 0..2 {
+            login_throttle::record_failure(&earlier, throttle, now, &key)
+                .await
+                .expect("write")
+                .expect("not locked");
+        }
+        earlier.commit().await.expect("commit");
 
         // A pool of its own: the app's two connections serve the sign-in
         // and the poll below.
@@ -487,6 +503,15 @@ async fn an_account_deactivated_during_its_sign_in_gets_no_session() {
             panic!("one entry expected");
         };
         assert_entry(failed, Action::LoginFailed, Actor::System, &user, &response);
+        let mut counts: Vec<i32> = login_throttle_accounts::Entity::find()
+            .all(&ctx.db)
+            .await
+            .expect("read the counters")
+            .into_iter()
+            .map(|counter| counter.failures)
+            .collect();
+        counts.sort_unstable();
+        assert_eq!(counts, [1, 3], "the unknown address's and the account's");
     })
     .await;
 }

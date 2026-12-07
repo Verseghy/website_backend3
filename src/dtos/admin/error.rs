@@ -20,8 +20,10 @@
 //! ADR 0021 §4's 403 row). `origin_mismatch` answers a write that carries
 //! the session cookie but not the admin's own origin in its `Origin` header
 //! (ADR 0006 §3, as amended by ADR 0044), also from the route table's guard,
-//! before the session is opened. The seven codes of a refused rich-text body
-//! (editor.md §7.6) came with the validator that finds them,
+//! before the session is opened. `too_many_attempts` answers a sign-in whose
+//! address is locked after too many failures (ADR 0023 §3, ADR 0021 §4's 429
+//! row), with a `Retry-After` header. The seven codes of a refused rich-text
+//! body (editor.md §7.6) came with the validator that finds them,
 //! `domain::rich_text::validate_content`, before the post and page writes
 //! that answer them: each finding is a [`super::content::ContentError`],
 //! `{code, index, detail}`, and the codes needed their Hungarian messages
@@ -122,6 +124,11 @@ pub enum ErrorCode {
     /// amended by ADR 0044). Nothing was done and the session stays valid, so
     /// the user is not signed out.
     OriginMismatch,
+    /// `429`: too many attempts failed for this account, so it is locked for
+    /// a while, and the password was not checked. An address without an
+    /// account is locked the same way. The `Retry-After` header says how many
+    /// seconds to wait.
+    TooManyAttempts,
     /// `422`: the upload is not a JPEG, PNG, GIF or WebP image. Its file
     /// name has another extension or none, or its content is not an image
     /// at all (an SVG or HTML file renamed to `.png`, for example). `field`
@@ -199,6 +206,8 @@ impl ErrorCode {
             // origin with 403 as well (ADR 0044): the session is valid or
             // not looked at, so it is no 401, which would sign the admin out.
             Self::Forbidden | Self::OriginMismatch => 403,
+            // ADR 0021 §4's 429 row.
+            Self::TooManyAttempts => 429,
             // ADR 0021 §4 has no row for it; 413 with the JSON envelope
             // follows ADR 0015 §6, whose upload limit answers it (D74).
             Self::BodyTooLarge => 413,
@@ -280,6 +289,9 @@ impl ErrorCode {
             Self::OriginMismatch => {
                 "The request does not come from the admin's origin; a write with the session \
                  cookie must carry it in the Origin header"
+            }
+            Self::TooManyAttempts => {
+                "Too many failed attempts; try again after the seconds in the Retry-After header"
             }
             Self::ImageNotAllowed => "Only JPEG, PNG, GIF and WebP images are accepted",
             Self::ImageTypeMismatch => "The file content does not match its extension",
@@ -411,6 +423,7 @@ mod tests {
             (ErrorCode::Unauthorized, 401, "unauthorized"),
             (ErrorCode::Forbidden, 403, "forbidden"),
             (ErrorCode::OriginMismatch, 403, "origin_mismatch"),
+            (ErrorCode::TooManyAttempts, 429, "too_many_attempts"),
             (ErrorCode::ImageNotAllowed, 422, "image_not_allowed"),
             (ErrorCode::ImageTypeMismatch, 422, "image_type_mismatch"),
             (ErrorCode::ImageCorrupt, 422, "image_corrupt"),
@@ -496,7 +509,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

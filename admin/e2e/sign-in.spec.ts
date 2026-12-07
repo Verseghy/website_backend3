@@ -2,7 +2,8 @@
  * The Hungarian sign-in screen in a real browser against backend3 (ADR 0006
  * §1, §4): the seed account signs in and reaches the dashboard, a protected
  * route sends a visitor without a session to the sign-in screen and back,
- * and a wrong password shows the one generic message. The session cookie is
+ * a wrong password shows the one generic message, and after five failures
+ * the address has to wait (ADR 0023 §3). The session cookie is
  * checked as the browser stores it, and the account the admin reads holds
  * the seed's `admin` role with every permission (ADR 0007 §2, §7). Every
  * test also passes the CSP and console guard of `fixtures.ts`; the
@@ -182,13 +183,57 @@ test.describe("the sign-in screen", () => {
     test("answers an unknown address with the same message", async ({
       page,
     }) => {
+      // A new address on every run: its failures stay counted for a day in
+      // a database that is used again, and the fifth would lock it.
+      const email = `senki-${crypto.randomUUID()}@example.org`
       await page.goto("/admin/login")
-      await page.getByLabel("E-mail-cím").fill("senki@example.org")
+      await page.getByLabel("E-mail-cím").fill(email)
       await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
       await page.getByRole("button", { name: "Bejelentkezés" }).click()
 
       await expect(page.getByRole("alert")).toHaveText(
         "Hibás e-mail-cím vagy jelszó."
+      )
+    })
+  })
+
+  test.describe("after five failed attempts", () => {
+    // Two answers, so in Playwright's `[value, options]` form
+    // (session-expiry.spec.ts says why).
+    test.use({
+      expectedHttpErrors: [
+        [
+          { status: 401, path: "/api/admin/auth/login" },
+          { status: 429, path: "/api/admin/auth/login" },
+        ],
+        { scope: "test" },
+      ],
+    })
+
+    test("asks the user to wait before the next attempt", async ({ page }) => {
+      // An address of this run's own, without an account: it is locked like
+      // a known one, and no other test signs in with it.
+      const email = `zarolt-${crypto.randomUUID()}@example.org`
+      await page.goto("/admin/login")
+      await page.getByLabel("E-mail-cím").fill(email)
+      await page.getByLabel("Jelszó").fill("egy rossz jelszó")
+      const attempt = async () => {
+        const answer = page.waitForResponse("**/api/admin/auth/login")
+        await page.getByRole("button", { name: "Bejelentkezés" }).click()
+        return answer
+      }
+
+      for (let failure = 1; failure <= 5; failure += 1) {
+        expect((await attempt()).status(), `failure ${failure}`).toBe(401)
+        await expect(page.getByRole("alert")).toHaveText(
+          "Hibás e-mail-cím vagy jelszó."
+        )
+      }
+      const locked = await attempt()
+      expect(locked.status()).toBe(429)
+      expect(Number(locked.headers()["retry-after"])).toBeGreaterThan(0)
+      await expect(page.getByRole("alert")).toHaveText(
+        "Túl sok sikertelen próbálkozás. Próbáld újra később!"
       )
     })
   })

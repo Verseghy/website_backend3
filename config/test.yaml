@@ -142,6 +142,19 @@ settings:
     # request tests send it with every cookie-authenticated write
     # (tests/support ADMIN_ORIGIN); e2e and development use the same value.
     origin: "http://localhost:5150"
+  # The sign-in throttle (ADR 0023 §3), checked before any password is
+  # verified. `account`: after `max_failures` consecutive failures an e-mail
+  # address is locked for `lock_secs`, whether it has an account or not; each
+  # failure after a lock doubles the next one, up to `max_lock_secs`; a
+  # sign-in, or `decay_secs` without a failure, clears them. No key has a
+  # default in the code; boot refuses a 0, a `max_lock_secs` below
+  # `lock_secs` and a `decay_secs` below `max_lock_secs`, naming the key.
+  login_throttle:
+    account:
+      max_failures: 5
+      lock_secs: 60
+      max_lock_secs: 900
+      decay_secs: 86400
   # How uploaded images are optimised (ADR 0015 §7, ADR 0033).
   # `pixel_budget`: the largest pixel count decoded for one image, 50
   # megapixels (ADR 0015 §7). `png`: the oxipng preset by image size

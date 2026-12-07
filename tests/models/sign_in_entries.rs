@@ -4,8 +4,9 @@
 //! PostgreSQL's clock, never backwards, and writes `login` on the same
 //! transaction, but only while the account is still the live, active one
 //! at the token version that the sign-in checked; `record_failed_sign_in`
-//! writes `login_failed` on a connection of its own, so a rollback
-//! elsewhere leaves it; `log_out` revokes and writes `logout` on one
+//! counts the failure and writes `login_failed` on one transaction of its
+//! own, so a rollback elsewhere leaves both, and leaves no entry for an
+//! address without an account; `log_out` revokes and writes `logout` on one
 //! transaction. None of them writes a revision or touches `updated_at`, and
 //! a refused entry rolls its change back.
 //!
@@ -15,9 +16,14 @@
 use std::{net::IpAddr, time::Duration};
 
 use backend3::{
-    domain::activity::{Action, Actor, EntryError},
+    controllers::admin::auth::sign_in_rules,
+    domain::{
+        activity::{Action, Actor, EntryError},
+        throttle::ThrottleKey,
+    },
     models::{
         activity_log::{self, RequestContext},
+        login_throttle_accounts,
         users::{self, AcceptedSignIn, ActiveModel, Model, RecordSignInError, SignInOutcome},
     },
 };
@@ -550,29 +556,50 @@ async fn last_login_at_never_moves_back() {
     .await;
 }
 
+/// The failures counted so far, one number per address.
+async fn failure_counts(db: &DatabaseConnection) -> Vec<i32> {
+    login_throttle_accounts::Entity::find()
+        .order_by_asc(login_throttle_accounts::Column::Failures)
+        .all(db)
+        .await
+        .expect("read the counters")
+        .into_iter()
+        .map(|counter| counter.failures)
+        .collect()
+}
+
 #[tokio::test]
-async fn record_failed_sign_in_writes_login_failed_on_its_own_connection() {
-    // ADR 0011 §5: a failed sign-in changes no data and is written on its
-    // own, so the rollback of a transaction that the request had open (the
-    // throttle's writes, later) cannot take it back. The function takes the
-    // pool, never a transaction (its doc test shows that a transaction does
-    // not compile).
+async fn record_failed_sign_in_counts_and_writes_login_failed_on_its_own_transaction() {
+    // ADR 0011 §5: a failed sign-in is written on its own, so the rollback of
+    // a transaction that the request had open cannot take it back. The
+    // function takes the pool, never a transaction (its doc test shows that a
+    // transaction does not compile).
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
+        let throttle = sign_in_rules(&ctx).expect("rules").throttle;
+        let now = instant().to_utc();
         let user = account(db, "sikertelen@example.test", |_| {}).await;
+        let known = ThrottleKey::email("sikertelen@example.test");
+        let unknown = ThrottleKey::email("nincs@example.test");
 
         let request_work = db.begin().await.expect("begin");
         let noted = value::<_, i64>(&request_work, "SELECT count(*) FROM users").await;
         assert_eq!(noted, 1);
-        let entry = users::record_failed_sign_in(db, user.id, request_from("192.0.2.30"))
-            .await
-            .expect("record the failure");
+        let request = request_from("192.0.2.30");
+        for (key, account_id) in [(&known, Some(user.id)), (&unknown, None)] {
+            let recorded =
+                users::record_failed_sign_in(db, throttle, now, key, account_id, request.clone())
+                    .await
+                    .expect("record the failure");
+            assert_eq!(recorded, Ok(()));
+        }
         request_work.rollback().await.expect("roll back");
 
+        // Both are counted; only the known account has an entry.
+        assert_eq!(failure_counts(db).await, [1, 1]);
         let [stored_entry] = &entries(db).await[..] else {
             panic!("one entry expected");
         };
-        assert_eq!(stored_entry, &entry);
         // The caller has not signed in: the system writes it, about the
         // account (ADR 0011 §6 finds these by their record).
         assert_account_entry(
@@ -586,6 +613,35 @@ async fn record_failed_sign_in_writes_login_failed_on_its_own_connection() {
         // The account itself is untouched, `last_login_at` included.
         assert_eq!(stored(db, &user).await, user);
         assert_eq!(revision_count(db).await, 0);
+
+        // A refused entry (a request id that is too long) is lost, but the
+        // failure still counts.
+        let refused = RequestContext {
+            request_id: Some("x".repeat(256)),
+            ip: None,
+        };
+        for _ in 0..4 {
+            let recorded = users::record_failed_sign_in(
+                db,
+                throttle,
+                now,
+                &known,
+                Some(user.id),
+                refused.clone(),
+            )
+            .await;
+            assert_eq!(recorded.expect("count the failure"), Ok(()));
+        }
+        assert_eq!(failure_counts(db).await, [1, 5]);
+        assert_eq!(entries(db).await.len(), 1);
+
+        // Those five locked the address: an attempt that was still being
+        // verified is neither counted nor recorded.
+        let recorded =
+            users::record_failed_sign_in(db, throttle, now, &known, Some(user.id), request).await;
+        assert!(recorded.expect("query").is_err());
+        assert_eq!(failure_counts(db).await, [1, 5]);
+        assert_eq!(entries(db).await.len(), 1);
     })
     .await;
 }

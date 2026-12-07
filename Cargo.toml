@@ -447,6 +447,16 @@ missing_docs = "warn"
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 
+# The password hashes are slow on purpose, and many times slower without
+# optimisation. Every failed sign-in verifies an Argon2id and a bcrypt hash
+# (src/models/users.rs), so the debug build that the tests and the E2E server
+# run compiles the hashing crates optimised. The release build is not changed.
+[profile.dev.package]
+argon2 = { opt-level = 3 }
+blake2 = { opt-level = 3 }
+bcrypt = { opt-level = 3 }
+blowfish = { opt-level = 3 }
+
 # backend3's dependencies. The requirements, shared features and reasons are
 # in [workspace.dependencies] above; a new dependency goes there first.
 [dependencies]

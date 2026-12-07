@@ -22,6 +22,7 @@ mod m20261031_223930_activity_log;
 mod m20261101_012003_revisions;
 mod m20261101_015728_roles_and_grants;
 mod m20261115_090000_labels;
+mod m20261207_090000_login_throttle_accounts;
 // Generated `mod` lines go above the first line naming `pub struct Migrator`,
 // which is this one, so the doc comment below stays attached to the struct
 // (the `missing_docs` lint requires that).
@@ -40,6 +41,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261101_012003_revisions::Migration),
             Box::new(m20261101_015728_roles_and_grants::Migration),
             Box::new(m20261115_090000_labels::Migration),
+            Box::new(m20261207_090000_login_throttle_accounts::Migration),
             // inject-above (do not remove this comment)
         ]
     }

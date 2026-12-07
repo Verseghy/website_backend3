@@ -43,6 +43,11 @@
 //! what to change, before any upload is optimised with it. So is the pixel
 //! budget beside it.
 //!
+//! The sign-in throttle (`settings.login_throttle`, ADR 0023 §3) is checked
+//! here in full, through [`AccountThrottle::new`]: every number is at least
+//! 1, the longest lock is not shorter than the first one, and the failures
+//! are not forgotten before their lock ends.
+//!
 //! The legacy import's source (`settings.import.source_database_url`,
 //! data-migration.md §4.1) is the opposite case: only the `import_mysql`
 //! task uses it, so the boot checks only that it is a string and keeps it
@@ -64,7 +69,11 @@
 //! upload, not here, so production starts before its volume is mounted and
 //! tasks, which never upload, do not need it.
 
-use std::{net::IpAddr, num::NonZeroU64, path::PathBuf};
+use std::{
+    net::IpAddr,
+    num::{NonZeroU16, NonZeroU32, NonZeroU64},
+    path::PathBuf,
+};
 
 use loco_rs::{
     config::{Auth, JWTLocation, JWTLocationConfig},
@@ -84,6 +93,7 @@ use crate::domain::{
         ExpirationError, JwtSecret, LocationsError, TokenLocation, check_expiration,
         check_locations,
     },
+    throttle::AccountThrottle,
     totp_secret::TotpEncryptionKey,
 };
 
@@ -100,6 +110,8 @@ pub struct Settings {
     pub metrics: MetricsSettings,
     /// Admin sign-in and the admin session (ADR 0006 §3, §6, §8).
     pub admin_auth: AdminAuthSettings,
+    /// When failed sign-in attempts lock an account (ADR 0023 §3).
+    pub login_throttle: LoginThrottleSettings,
     /// How uploaded images are optimised (ADR 0015 §7, ADR 0033).
     pub image_optimisation: ImageOptimisationSettings,
     /// The legacy import (data-migration.md §3.3, §4.1).
@@ -225,6 +237,61 @@ pub struct AdminAuthSettings {
     /// of their own server (`http://localhost:5150`).
     #[serde(deserialize_with = "admin_origin")]
     pub origin: AdminOrigin,
+}
+
+/// The sign-in throttle (ADR 0023 §3).
+///
+/// No value has a default in the code: every committed configuration writes
+/// out the ADR's values, so a missing or misspelt key stops the boot instead
+/// of leaving the sign-in with limits nobody chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginThrottleSettings {
+    /// The per-account part: `max_failures` consecutive failures (5) lock an
+    /// address for `lock_secs` (60); each failure after a lock doubles the
+    /// next one, up to `max_lock_secs` (900); the failures are forgotten
+    /// `decay_secs` (86,400) after the last one.
+    #[serde(deserialize_with = "account_throttle")]
+    pub account: AccountThrottle,
+}
+
+/// The full key of [`LoginThrottleSettings::account`], for error messages.
+pub const LOGIN_THROTTLE_ACCOUNT_KEY: &str = "settings.login_throttle.account";
+
+/// The keys of `settings.login_throttle.account`, as written in the YAML.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccountThrottleFields {
+    /// The consecutive failures that lock an address.
+    max_failures: NonZeroU16,
+    /// How long the first lock lasts, in seconds.
+    lock_secs: NonZeroU32,
+    /// The longest lock, in seconds.
+    max_lock_secs: NonZeroU32,
+    /// How long after the last failure the failures are forgotten, in
+    /// seconds.
+    decay_secs: NonZeroU32,
+}
+
+/// Reads `settings.login_throttle.account` and checks it with
+/// [`AccountThrottle::new`]. The error goes back through serde, so
+/// [`Settings::from_section`] reports it at the full path: of the one key
+/// whose value is 0 or no whole number, or of `account` for two durations
+/// that contradict each other, with a message that starts with the key to
+/// change.
+///
+/// - `deserializer`: the deserializer at that key.
+fn account_throttle<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<AccountThrottle, D::Error> {
+    let fields = AccountThrottleFields::deserialize(deserializer)?;
+    AccountThrottle::new(
+        fields.max_failures,
+        fields.lock_secs,
+        fields.max_lock_secs,
+        fields.decay_secs,
+    )
+    .map_err(D::Error::custom)
 }
 
 /// The full key of [`AdminAuthSettings::session_absolute_max_secs`], for
@@ -540,6 +607,7 @@ pub enum SettingsError {
          {ADMIN_UI_DIST_DIR_KEY}, {METRICS_BINDING_KEY}, {METRICS_PORT_KEY}, \
          {TOTP_ENCRYPTION_KEY_KEY}, {SESSION_ABSOLUTE_MAX_SECS_KEY}, {RESET_LINK_TTL_SECS_KEY}, \
          {TEMP_PASSWORD_TTL_SECS_KEY}, {FORCE_CHANGE_SHORT_LEGACY_PASSWORD_KEY}, \
+         {LOGIN_THROTTLE_ACCOUNT_KEY}, \
          {IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY}, \
          {IMAGE_OPTIMISATION_PNG_KEY}, {IMPORT_SOURCE_DATABASE_URL_KEY} and {MEDIA_KEY} \
          (root, tmp_dir, trash_dir, min_free_bytes, public_base_url, serve_storage); see \
@@ -638,10 +706,11 @@ impl Settings {
     /// (a metrics binding that is not an IP address and a metrics port above
     /// 65535 included), an empty `dist_dir`, metrics port 0, a TOTP
     /// encryption key that is not base64 of at least 64 bytes, an absolute
-    /// session limit below 7,200 s, a credential lifetime of 0 s, a PNG
-    /// effort that [`PngEffort::new`] refuses, a pixel budget of 0, a public
-    /// media base URL that [`BaseUrl::parse`] refuses, or media directories
-    /// that [`check_media_dirs`] refuses.
+    /// session limit below 7,200 s, a credential lifetime of 0 s, a sign-in
+    /// throttle that [`AccountThrottle::new`] refuses, a PNG effort that
+    /// [`PngEffort::new`] refuses, a pixel budget of 0, a public media base
+    /// URL that [`BaseUrl::parse`] refuses, or media directories that
+    /// [`check_media_dirs`] refuses.
     pub fn from_section(section: Option<&serde_json::Value>) -> Result<Self, SettingsError> {
         let section = section.ok_or(SettingsError::Missing)?;
         let settings: Self =
@@ -795,6 +864,88 @@ mod tests {
         })
     }
 
+    /// The `login_throttle` value of the committed configurations.
+    fn login_throttle() -> Value {
+        json!({
+            "account": {
+                "max_failures": 5,
+                "lock_secs": 60,
+                "max_lock_secs": 900,
+                "decay_secs": 86_400,
+            },
+        })
+    }
+
+    /// A complete section whose `login_throttle.account.<key>` is `value`, or
+    /// has no `<key>` when `value` is `None`.
+    fn with_account_throttle(key: &str, value: Option<Value>) -> Value {
+        let mut section = section("x", &metrics());
+        let account = section["login_throttle"]["account"]
+            .as_object_mut()
+            .expect("an object");
+        match value {
+            Some(value) => account.insert(key.to_owned(), value),
+            None => account.remove(key),
+        };
+        section
+    }
+
+    #[test]
+    fn bad_throttle_values_name_their_key() {
+        let account = |key: &str| format!("{LOGIN_THROTTLE_ACCOUNT_KEY}.{key}");
+        let zero = "invalid value: integer `0`, expected a nonzero";
+        for (key, value, path, expected) in [
+            ("max_failures", json!(0), account("max_failures"), zero),
+            ("lock_secs", json!(0), account("lock_secs"), zero),
+            ("max_lock_secs", json!(0), account("max_lock_secs"), zero),
+            ("decay_secs", json!(0), account("decay_secs"), zero),
+            (
+                "lock_secs",
+                json!(-60),
+                account("lock_secs"),
+                "invalid value: integer `-60`",
+            ),
+            (
+                "decay_secs",
+                json!("24h"),
+                account("decay_secs"),
+                "invalid type: string",
+            ),
+            ("extra", json!(1), account("extra"), "unknown field `extra`"),
+            // Two durations that contradict each other.
+            (
+                "max_lock_secs",
+                json!(59),
+                LOGIN_THROTTLE_ACCOUNT_KEY.to_owned(),
+                "max_lock_secs is 59, less than lock_secs (60);",
+            ),
+            (
+                "decay_secs",
+                json!(899),
+                LOGIN_THROTTLE_ACCOUNT_KEY.to_owned(),
+                "decay_secs is 899, less than max_lock_secs (900);",
+            ),
+        ] {
+            let found = invalid(&with_account_throttle(key, Some(value.clone())));
+            assert_eq!(found.0, path, "{key} = {value}: {}", found.1);
+            assert!(
+                found.1.starts_with(expected),
+                "{key} = {value}: {}",
+                found.1
+            );
+        }
+        // No default: a missing key stops the boot and names it.
+        for key in ["max_failures", "lock_secs", "max_lock_secs", "decay_secs"] {
+            assert_eq!(
+                invalid(&with_account_throttle(key, None)),
+                (
+                    LOGIN_THROTTLE_ACCOUNT_KEY.to_owned(),
+                    format!("missing field `{key}`")
+                )
+            );
+        }
+    }
+
     /// The `image_optimisation` value of the committed configuration files.
     fn image_optimisation() -> Value {
         json!({ "pixel_budget": 50_000_000, "png": png() })
@@ -819,6 +970,7 @@ mod tests {
             "admin_ui": { "dist_dir": "x" },
             "metrics": metrics(),
             "admin_auth": admin_auth(),
+            "login_throttle": login_throttle(),
             "image_optimisation": image_optimisation(),
             "media": media,
             "import": import(),
@@ -848,6 +1000,7 @@ mod tests {
             "admin_ui": { "dist_dir": "x" },
             "metrics": metrics(),
             "admin_auth": admin_auth(),
+            "login_throttle": login_throttle(),
             "image_optimisation": image_optimisation(),
             "import": { "source_database_url": source },
             "media": media(),
@@ -868,6 +1021,7 @@ mod tests {
             "admin_ui": { "dist_dir": dist_dir },
             "metrics": metrics,
             "admin_auth": admin_auth(),
+            "login_throttle": login_throttle(),
             "image_optimisation": { "pixel_budget": 50_000_000, "png": png },
             "import": import(),
             "media": media(),
@@ -880,6 +1034,7 @@ mod tests {
             "admin_ui": admin_ui,
             "metrics": metrics(),
             "admin_auth": admin_auth(),
+            "login_throttle": login_throttle(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
@@ -892,6 +1047,7 @@ mod tests {
             "admin_ui": { "dist_dir": "x" },
             "metrics": metrics(),
             "admin_auth": admin_auth_with_key(key),
+            "login_throttle": login_throttle(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
@@ -973,6 +1129,15 @@ mod tests {
                     force_change_short_legacy_password: true,
                     origin: AdminOrigin::parse(ORIGIN).expect("valid"),
                 },
+                login_throttle: LoginThrottleSettings {
+                    account: AccountThrottle::new(
+                        NonZeroU16::new(5).expect("positive"),
+                        NonZeroU32::new(60).expect("positive"),
+                        NonZeroU32::new(900).expect("positive"),
+                        NonZeroU32::new(86_400).expect("positive"),
+                    )
+                    .expect("in order"),
+                },
                 image_optimisation: ImageOptimisationSettings {
                     pixel_budget: PixelBudget::DEFAULT,
                     png: PngEffort::DEFAULT,
@@ -1005,6 +1170,7 @@ mod tests {
             "admin_ui": { "dist_dir": "x" },
             "metrics": metrics(),
             "admin_auth": admin_auth,
+            "login_throttle": login_throttle(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
@@ -1180,6 +1346,7 @@ mod tests {
                 "admin_ui": { "dist_dir": "x" },
                 "metrics": metrics(),
                 "admin_auth": admin_auth(),
+                "login_throttle": login_throttle(),
                 "image_optimisation": image_optimisation(),
                 "import": {},
                 "media": media(),
@@ -1192,6 +1359,7 @@ mod tests {
                 "admin_ui": { "dist_dir": "x" },
                 "metrics": metrics(),
                 "admin_auth": admin_auth(),
+                "login_throttle": login_throttle(),
                 "image_optimisation": image_optimisation(),
                 "import": { "source_database_url": "", "source_url": "" },
                 "media": media(),
@@ -1225,6 +1393,7 @@ mod tests {
             RESET_LINK_TTL_SECS_KEY,
             TEMP_PASSWORD_TTL_SECS_KEY,
             FORCE_CHANGE_SHORT_LEGACY_PASSWORD_KEY,
+            LOGIN_THROTTLE_ACCOUNT_KEY,
             IMAGE_OPTIMISATION_PNG_KEY,
             IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY,
             IMPORT_SOURCE_DATABASE_URL_KEY,
@@ -1241,6 +1410,7 @@ mod tests {
             "admin_ui": { "dist_dir": "x" },
             "metrics": metrics(),
             "admin_auth": admin_auth(),
+            "login_throttle": login_throttle(),
             "image_optimisation": image_optimisation(),
             "import": import(),
         });
@@ -1356,6 +1526,7 @@ mod tests {
                 "admin_ui": { "dist_dir": "x" },
                 "metrics": metrics(),
                 "admin_auth": admin_auth(),
+                "login_throttle": login_throttle(),
                 "image_optimisation": { "pixel_budget": value, "png": png() },
                 "media": media(),
                 "import": import(),
@@ -1370,6 +1541,7 @@ mod tests {
             "admin_ui": { "dist_dir": "x" },
             "metrics": metrics(),
             "admin_auth": admin_auth(),
+            "login_throttle": login_throttle(),
             "image_optimisation": { "png": png() },
             "media": media(),
             "import": import(),
@@ -1400,6 +1572,7 @@ mod tests {
                     "admin_ui": { "dist_dir": "x" },
                     "metrics": metrics(),
                     "admin_auth": admin_auth(),
+                    "login_throttle": login_throttle(),
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
@@ -1412,6 +1585,7 @@ mod tests {
                 json!({
                     "admin_ui": { "dist_dir": "x" },
                     "admin_auth": admin_auth(),
+                    "login_throttle": login_throttle(),
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
@@ -1452,6 +1626,7 @@ mod tests {
                     "admin_ui": { "dist_dir": "x" },
                     "metrics": metrics(),
                     "admin_auth": {},
+                    "login_throttle": login_throttle(),
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
@@ -1542,6 +1717,7 @@ mod tests {
                     "admin_ui": { "dist_dir": "x" },
                     "metrics": metrics(),
                     "admin_auth": admin_auth(),
+                    "login_throttle": login_throttle(),
                     "import": import(),
                     "media": media(),
                 }),
@@ -1905,6 +2081,7 @@ mod tests {
             "admin_ui": { "dist_dir": "x" },
             "metrics": metrics(),
             "admin_auth": admin_auth(),
+            "login_throttle": login_throttle(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),

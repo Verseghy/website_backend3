@@ -18,7 +18,8 @@ use backend3::{
     app::App,
     domain::{
         authz::{AccountGrants, Role},
-        password_hash::DUMMY_PASSWORD_HASH,
+        email_address::MAX_CHARS,
+        password_hash::{DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH},
         seed::SeedAccount,
         session::AccountState,
         totp::TotpSecret,
@@ -133,8 +134,8 @@ fn a_hash_verifies_its_own_password_only() {
             );
         }
     }
-    // Verified as Argon2id, so it fails without the dummy's work; nothing
-    // stores one (the doc of verify_stored_password).
+    // Verified as Argon2id, so it fails without the Argon2 work; nothing
+    // stores one (the doc of check_stored_password).
     for malformed in ["$argon2id$", "$argon2id$not-a-phc-string"] {
         assert!(!users::verify_stored_password(Some(malformed), PASSWORD));
     }
@@ -147,6 +148,11 @@ fn every_failure_without_an_argon2id_hash_costs_one_real_verification() {
     // DUMMY_PASSWORD_HASH with `hash_password`.
     let real = users::hash_password(PASSWORD).expect("hash");
     assert_eq!(phc_head(DUMMY_PASSWORD_HASH), phc_head(&real));
+    // The bcrypt crate reads the other dummy, so it costs bcrypt's work.
+    assert!(matches!(
+        bcrypt::verify(PASSWORD, DUMMY_BCRYPT_HASH),
+        Ok(false)
+    ));
 
     // What a wrong password costs for a real account: the faster of two
     // runs, because load on the machine only ever slows a run down.
@@ -277,6 +283,21 @@ async fn find_live_by_email_ignores_case_and_finds_inactive_accounts() {
         ] {
             assert_not_found(&Model::find_live_by_email(&ctx.db, typed).await, typed);
         }
+
+        // The longest address an account can have, in both cases, and a
+        // stored one that is a character longer, which no lookup asks for.
+        let longest = format!("{:a>1$}", "@example.test", MAX_CHARS);
+        let long = insert(&ctx.db, &longest, |_| {}).await;
+        for typed in [longest.to_uppercase(), longest.clone()] {
+            let found = Model::find_live_by_email(&ctx.db, &typed).await;
+            assert_eq!(found.map(|found| found.id).ok(), Some(long.id));
+        }
+        let too_long = format!("a{longest}");
+        insert(&ctx.db, &too_long, |_| {}).await;
+        assert_not_found(
+            &Model::find_live_by_email(&ctx.db, &too_long).await,
+            "too long",
+        );
     })
     .await;
 }
@@ -519,71 +540,94 @@ async fn truncate_never_empties_the_accounts() {
     .await;
 }
 
+/// The fastest run so far of each of `paths`, after one more round of them
+/// all; load on the machine only ever slows a run down.
+async fn fastest_runs(
+    db: &DatabaseConnection,
+    paths: &[(&'static str, &'static str)],
+    so_far: &[Duration],
+) -> Vec<Duration> {
+    let mut fastest = Vec::new();
+    for (index, (email, password)) in paths.iter().enumerate() {
+        let start = Instant::now();
+        let outcome = Model::authenticate(db, email, password, true).await;
+        let run = start.elapsed();
+        assert_eq!(outcome.expect("query").accepted(), None, "{email:?}");
+        fastest.push(so_far.get(index).map_or(run, |earlier| run.min(*earlier)));
+    }
+    fastest
+}
+
 #[tokio::test]
-async fn every_failed_sign_in_costs_what_a_wrong_password_costs() {
+async fn no_failed_sign_in_costs_much_more_than_another() {
+    // Research: DECISIONS R39 (D171): every failure verifies one bcrypt and
+    // one Argon2id hash, refusals of a right password included. A path that
+    // skipped either would be faster than the others by at least the cheaper
+    // of the two, so the slowest path may cost at most half of that more
+    // than the fastest.
     with_app(|_router, ctx| async move {
         /// How an account below differs from a live, active one.
         type Change = fn(&mut ActiveModel);
-        let hashed = users::hash_password(PASSWORD).expect("hash");
-        let accounts: [(&str, Change); 4] = [
-            ("ido@example.test", |_| {}),
-            // The accounts that may not sign in: their state is checked only
-            // after their password, so they cost a verification too.
-            ("inaktiv@example.test", |new| {
+        let argon2id = users::hash_password(PASSWORD).expect("hash");
+        // The shape of every imported hash ($2y$, cost 10), made here.
+        let legacy = bcrypt::hash_with_result(PASSWORD, 10)
+            .expect("bcrypt hash")
+            .format_for_version(bcrypt::Version::TwoY);
+        let accounts: [(&str, Option<&str>, Change); 5] = [
+            ("uj@example.test", Some(&argon2id), |_| {}),
+            // PASSWORD has twelve characters, so only `active` refuses it.
+            ("regi@example.test", Some(&legacy), |_| {}),
+            ("fuggo@example.test", None, |_| {}),
+            ("inaktiv@example.test", Some(&argon2id), |new| {
                 new.active = ActiveValue::Set(false);
             }),
-            ("ketlepcsos@example.test", |new| {
-                new.totp_enabled_at = ActiveValue::Set(Some(instant()));
-            }),
-            ("csere@example.test", |new| {
-                new.must_change_password = ActiveValue::Set(true);
+            ("inaktiv-regi@example.test", Some(&legacy), |new| {
+                new.active = ActiveValue::Set(false);
             }),
         ];
-        for (email, change) in accounts {
+        for (email, hash, change) in accounts {
             insert(&ctx.db, email, |new| {
-                new.password_hash = ActiveValue::Set(Some(hashed.clone()));
+                new.password_hash = ActiveValue::Set(hash.map(str::to_owned));
                 change(new);
             })
             .await;
         }
-        // An imported account that never signed in: its legacy hash ($2y$,
-        // cost 10, of the invented PASSWORD) costs its bcrypt work.
-        let legacy = bcrypt::hash_with_result(PASSWORD, 10)
-            .expect("bcrypt hash")
-            .format_for_version(bcrypt::Version::TwoY);
-        insert(&ctx.db, "regi@example.test", |new| {
-            new.password_hash = ActiveValue::Set(Some(legacy));
-        })
-        .await;
-        let cost = |email: &'static str| {
-            let db = ctx.db.clone();
-            async move {
+        let paths = [
+            ("uj@example.test", "wrong password"),
+            ("regi@example.test", "wrong password"),
+            ("fuggo@example.test", PASSWORD),
+            ("inaktiv@example.test", PASSWORD),
+            ("inaktiv-regi@example.test", PASSWORD),
+            ("nincs@example.test", PASSWORD),
+            ("uj\0@example.test", PASSWORD),
+        ];
+
+        let mut fastest = Vec::new();
+        let mut cheaper_check = Duration::MAX;
+        // A busy machine can slow every run of one path in the first rounds,
+        // which can hide a skipped check as well as look like one. So no
+        // result counts before the fifth; a path that skips a check stays
+        // apart in all the later ones.
+        for round in 1..=30 {
+            fastest = fastest_runs(&ctx.db, &paths, &fastest).await;
+            for dummy in [
+                users::verify_dummy_password,
+                users::verify_dummy_legacy_password,
+            ] {
                 let start = Instant::now();
-                let outcome = Model::authenticate(&db, email, "wrong password", true).await;
-                assert_eq!(outcome.expect("query").accepted(), None);
-                start.elapsed()
+                dummy(PASSWORD);
+                cheaper_check = cheaper_check.min(start.elapsed());
             }
-        };
-        // The faster of two runs each, as in the hashing test above: load
-        // only slows a run down, and a skipped verification is three orders
-        // of magnitude faster.
-        let wrong = cost("ido@example.test")
-            .await
-            .min(cost("ido@example.test").await);
-        for email in [
-            "nincs@example.test",
-            "ido\0@example.test",
-            "inaktiv@example.test",
-            "ketlepcsos@example.test",
-            "csere@example.test",
-            "regi@example.test",
-        ] {
-            let failed = cost(email).await.min(cost(email).await);
-            assert!(
-                failed >= wrong / 10,
-                "{email:?}: {failed:?}, wrong password {wrong:?}"
-            );
+            let spread = fastest
+                .iter()
+                .max()
+                .expect("paths")
+                .abs_diff(*fastest.iter().min().expect("paths"));
+            if round >= 5 && spread < cheaper_check / 2 {
+                return;
+            }
         }
+        panic!("the failures differ by more than half of {cheaper_check:?}: {fastest:?}");
     })
     .await;
 }

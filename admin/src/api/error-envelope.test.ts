@@ -90,7 +90,7 @@ describe("isKnownErrorCode", () => {
     expect(isKnownErrorCode(code)).toBe(true)
   })
 
-  it.each(["too_many_attempts", "post.published_locked", "toString", ""])(
+  it.each(["no_such_code", "post.published_locked", "toString", ""])(
     "does not know %j",
     (code) => {
       expect(isKnownErrorCode(code)).toBe(false)
@@ -116,10 +116,10 @@ describe("envelopeMessage", () => {
     expect(
       envelopeMessage({
         ...ENVELOPE,
-        error: "too_many_attempts",
-        description: "Too many attempts; try again later.",
+        error: "no_such_code",
+        description: "The server's English text.",
       })
-    ).toEqual({ kind: "text", text: "Too many attempts; try again later." })
+    ).toEqual({ kind: "text", text: "The server's English text." })
   })
 
   it("uses a hu.ts key for every known code and the description otherwise", () => {

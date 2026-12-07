@@ -2,6 +2,7 @@
 
 pub use super::activity_log::Entity as ActivityLog;
 pub use super::labels::Entity as Labels;
+pub use super::login_throttle_accounts::Entity as LoginThrottleAccounts;
 pub use super::revisions::Entity as Revisions;
 pub use super::roles::Entity as Roles;
 pub use super::user_permissions::Entity as UserPermissions;

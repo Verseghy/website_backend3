@@ -15,9 +15,9 @@
 //! - **The same transaction as the change** (ADR 0011 §5): an entry for a
 //!   data change is recorded on the transaction that makes the change, so a
 //!   failed insert of the entry rolls the change back, and a rolled-back
-//!   change leaves no entry. A failed sign-in changes no data and is recorded
-//!   on a connection of its own. [`record`] takes any connection for that
-//!   reason.
+//!   change leaves no entry. A failed sign-in changes no data but its
+//!   own throttle counter, and its entry commits with that counter, on a
+//!   transaction of its own (`super::users::record_failed_sign_in`).
 //! - **The instant comes from PostgreSQL's clock** (research: DECISIONS R15,
 //!   D90): [`record`] leaves `occurred_at` to its `CURRENT_TIMESTAMP`
 //!   default, the start of the transaction, which is also the instant that
@@ -212,7 +212,7 @@ pub struct RequestContext {
 ///
 /// - `db`: the transaction of the change the entry records, so that both
 ///   commit or roll back together (ADR 0011 §5). Only an entry that records
-///   no data change, such as a failed sign-in, is written on a connection of
+///   no data change, such as a failed sign-in, is written on a transaction of
 ///   its own.
 /// - `actor`: who did it; [`Actor::User`] needs the id of an existing
 ///   account.
