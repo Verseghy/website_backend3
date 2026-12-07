@@ -602,16 +602,18 @@ is its specification; each slice adds the step for its own tables.
    cover every rule of sections 5-7 for the table, each defect including a
    precondition mismatch, and each exemption flag of section 4.3; proptests cover
    round trips and idempotence.
-3. **The step** in `src/tasks/import_mysql/` (code that only the task uses,
-   ADR 0008 rule 5), called from `run(&source_db, &target_db, &ImportOptions,
-   &mut ReportParts)` in `src/tasks/import_mysql/mod.rs`, inside the one
+3. **The step** in `src/tasks/import_mysql/<table>.rs` (code that only the
+   task uses, ADR 0008 rule 5; `labels.rs` is the model), called from
+   `run(&source_db, &target_db, &ImportOptions, &LoadedResolutions, &mut
+   ReportParts)` in `src/tasks/import_mysql/mod.rs`, inside the one
    target transaction that `run` opens (`target::in_import_transaction`,
    whose `dry-run` rolls back and `apply` commits), after the checks of the
-   code tables and of the empty target. It reads the source rows inside the
-   locked source session (`src/tasks/import_mysql/session.rs`): it extends
-   `session::read` to read them on `SourceSession::connection` before the
-   session closes, so every row is read under the one `LOCK TABLES` (only
-   the task reads `ctx` and the source setting
+   code tables and of the empty target. The source rows are read inside the
+   locked source session
+   (`src/tasks/import_mysql/session.rs`): the step adds a field to
+   `SourceRead`, which `session::read` fills on `SourceSession::connection`
+   before the session closes, so every row is read under the one `LOCK
+   TABLES` (only the task reads `ctx` and the source setting
    `settings.import.source_database_url`, which production and development
    fill from `IMPORT_SOURCE_DATABASE_URL`; data-migration.md section 4.1),
    and only with `tasks::import_mysql::source::select_rows`, the source
@@ -634,41 +636,58 @@ is its specification; each slice adds the step for its own tables.
    `IMPORT_TARGET_TABLES` (`src/domain/import_mysql/target.rs`) does not
    list joins it, so the guard refuses a target in which it holds a row
    (section 4.2), and the insert order of section 4.3 names it in the same
-   place (`tests/domain/import_target_tables.rs` compares the two). The
-   step's first test with synthetic rows also covers the refusals that the
-   empty compose source could not: the non-empty refusal for the step's
-   own entity table, and, when its legacy table has write-instant columns,
-   a `snapshot_at` earlier than its rows refused through the whole task.
-   The step inserts in the foreign-key order of
-   section 4.3 with explicit values (no model save hooks), and writes the
-   `import` (and `import_original`) revisions of the entity's revision
-   snapshot type (recipe 2 step 6) with `models::revisions::append` and
-   `Actor::Import`, or with a bulk insert that keeps the same rules
-   (`domain::revision::snapshot_object`, `check_revision`, numbers from 1
-   per record), and the per-table activity entry (ADR 0011 section 4), whose
-   details carry the resolution file's SHA-256 from the task's
-   `resolutions::load` (`LoadedResolutions::digest`, the digest of the bytes
-   it validated; data-migration.md section 5.4), never a second read of the
-   path.
+   place (`tests/domain/import_target_tables.rs` compares the two).
+
+   The step decodes the rows after the session with a `LegacyRow`
+   (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`, `text`,
+   `optional_text` and `boolean` apply the global rules of section 5.3
+   (`domain::import_mysql::values`) and stop the run, naming table, row and
+   column; a new kind of value gets its rule and its method there. Read a
+   legacy column that admits NULL with an `optional_` method, whatever its
+   target column is, and another row's id never with `id`: a NULL for a
+   `NOT NULL` target column and a reference to no row refuse only their row,
+   which a dry run collects (ADR 0047 section 2).
+
+   The step builds its target rows with the pure transforms and hands them
+   to the shared writer (`src/tasks/import_mysql/writer.rs`) as an
+   `EntityTable`, in the foreign-key order of section 4.3 and, within a
+   table whose rows refer to each other, parents first. Every legacy row is
+   accounted for: `add` (the active model with every column set, `None`
+   included, and the entity's revision snapshot, recipe 2 step 6), `refuse`
+   (a field rule of `src/domain/` that the import keeps, or a NULL for a
+   `NOT NULL` target column, `TargetRule::not_null`) or `drop_row` (a
+   resolution drops it). A save-time rule that section 4.3 exempts is a
+   variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and each
+   row it applies to goes into `exempted`; the ids that each resolution
+   changed go into `resolved`. `TableWriter::write` does the rest, so no
+   step repeats it: the bulk inserts without save hooks, the `import`
+   revisions, the one `import` activity entry with the resolution file's
+   digest (`LoadedResolutions::digest`, never a second read of the path;
+   section 5.4), the sequence of section 5.1, the checks V1 to V3 and the
+   table's part of the report. A body that the normaliser changed also needs
+   its `import_original` revision first, and a join table has neither an id
+   nor revisions: the first step that needs one of them extends the writer.
 4. **Refusals** (section 4.2): in `apply`, an uncovered defect instance
    (where the defect needs an entry), a precondition mismatch (a changed
    row, or an entry for a row that the rule no longer finds, except a D3
-   entry whose post has the pinned value) or a constraint violation stops
-   the import with a message that names the defect id, the row id and the
-   rule. A dry run
-   collects each of them and goes on (ADR 0047): the detector does it for
-   the defects, and a failing batch is retried row by row inside
-   savepoints, so each refused row is reported and left out. `run` ends by
-   concluding the defect check, which fails a dry run that collected a
-   problem, so it still exits non-zero. A legacy calendar day
+   entry whose post has the pinned value) or a row that a constraint or a
+   kept field rule refuses stops the import with a message that names the
+   defect id or the table, the row id and the rule. A dry run collects each
+   of them and goes on (ADR 0047): the detector does it for the defects, and
+   the writer for the rows, by retrying a failing batch row by row inside
+   savepoints, so each refused row is reported and left out. `run` ends with
+   `ReportParts::conclude`, which fails a dry run that collected a problem,
+   so it still exits non-zero. A refusal never shows a value of the row: it
+   may be an account. A legacy calendar day
    converts through `budapest::date_to_stored_midnight`, never
    `date_to_midnight`, and its `NoMidnight` or `AfterTzTable` (a day after
    `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`) stops the import and reports the
    row (ADR 0010 point 6, ADR 0041 §2).
-5. **Verification and report**: add the table to the row counts and digests
-   of section 10 and to the run report of section 11.3: the step's data joins
-   `ReportParts` in `src/domain/import_mysql/report.rs`, as the source
-   session's `source` does, and the step fills it through the `parts` that
+5. **Verification and report**: the writer runs V1 to V3 and reports the
+   table; add the table to the digests and the other checks of section 10
+   that touch it, and the step's further data to the run report of section
+   11.3: it joins `ReportParts` in `src/domain/import_mysql/report.rs`, as
+   the source session's `source` does, and the step fills it through the `parts` that
    `run` receives as soon as the step ends, so the report of a run that
    fails later still shows it; `RunSummary` renders `summary.json`,
    `report.md` and the editors' sign-off sheet `signoff.md` from it. The
@@ -686,9 +705,16 @@ is its specification; each slice adds the step for its own tables.
    replaces its "No import step of this build reports here yet." line. Add
    new `summary.json` fields without changing `REPORT_FORMAT`; rename or
    remove one only with a `REPORT_FORMAT` bump.
-6. **Fixtures**: extend the synthetic legacy fixture (section 12) with every
-   production shape of the table that `public-api.md` section 17.2 and the
-   ADR 0019 section 2 table list, written by hand in the legacy format, and
+6. **Fixtures**: test the step through the whole task on synthetic rows
+   (`tests/tasks/import_labels.rs` is the model): `with_legacy_rows`
+   (`tests/tasks/legacy_rows.rs`) makes a MySQL database of the test's own
+   with the legacy schema and the test's SQL, so the compose source stays
+   empty and tests with different rows run in parallel. The tests assert the
+   imported rows, the second run refused by the step's own table, the
+   collected and the stopping refusals, and, when the legacy table has
+   write-instant columns, a `snapshot_at` earlier than its rows refused. The
+   rows cover every production shape of the table that `public-api.md`
+   section 17.2 and the ADR 0019 section 2 table list, written by hand in the legacy format, and
    assert the result through the public API's request helpers.
 7. **Safety**: the source must be a local throwaway MySQL in `test`,
    `development` and `e2e`. The guard hook blocks a non-local
@@ -700,8 +726,8 @@ is its specification; each slice adds the step for its own tables.
    refused. Never point a run at the production database; the operator
    runs the production import in the cut-over window.
 8. **Run it**: start the source, `podman-compose --profile import up -d
-   mysql` (the legacy schema of `tests/fixtures/legacy/schema.sql`; a step
-   that needs rows adds its synthetic fixture), then
+   mysql` (the legacy schema of `tests/fixtures/legacy/schema.sql`, without
+   rows), then
    `IMPORT_SOURCE_DATABASE_URL=mysql://loco:loco@127.0.0.1:3306/verseghy
    cargo loco task import_mysql mode:dry-run snapshot_at:<RFC 3339, UTC>
    resolutions:data/import/resolutions.toml storage_root:<dir> report:<empty

@@ -5,6 +5,8 @@ mod import_feature;
 #[cfg(feature = "import-mysql")]
 mod import_defects;
 #[cfg(feature = "import-mysql")]
+mod import_labels;
+#[cfg(feature = "import-mysql")]
 mod import_mysql;
 #[cfg(feature = "import-mysql")]
 mod import_mysql_session;
@@ -12,4 +14,10 @@ mod import_mysql_session;
 pub(crate) mod import_mysql_source;
 #[cfg(feature = "import-mysql")]
 mod import_mysql_target;
+#[cfg(feature = "import-mysql")]
+mod import_row;
+#[cfg(feature = "import-mysql")]
+mod import_writer;
+#[cfg(feature = "import-mysql")]
+mod legacy_rows;
 pub mod rich_text_manifest;

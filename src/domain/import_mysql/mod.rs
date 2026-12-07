@@ -44,9 +44,18 @@
 //!   file accepts it; a dry run collects every refusal, `apply` stops at the
 //!   first (data-migration.md §7.1 N7, §8.2; ADR 0047). Its verdicts are
 //!   N7's entry policy in [`defects`] (research: DECISIONS R38 (D161));
+//! - [`values`]: the global rules for legacy values (§5.3): valid UTF-8, a
+//!   `tinyint(1)` of 0 or 1, an id in the legacy range, each refusal naming
+//!   table, row and column;
+//! - [`tables`]: what the shared table writer decides and checks: the rows
+//!   that a rule of the target refuses, the exemptions from save-time rules,
+//!   the next id of a sequence, the activity entry's details and the checks
+//!   V1 to V3 (§4.2, §4.3, §5.1, §5.4, §10);
+//! - [`labels`]: the labels step's row (§6.2);
 //! - [`report`]: the run report's `summary.json` and its Markdown skeleton
 //!   (data-migration.md §11.3), from the instants the task read from the app
-//!   clock, with the source session's and the defect detectors' parts;
+//!   clock, with the source session's, the defect detectors' and the table
+//!   steps' parts, and the end of a run that collected problems;
 //! - [`signoff`]: the editors' sign-off sheet, `signoff.md`, an extract of
 //!   the Defects part with ids, public paths and proposed resolutions only
 //!   (data-migration.md §8.2);
@@ -61,6 +70,7 @@
 
 pub mod defects;
 pub mod fingerprint;
+pub mod labels;
 pub mod n7_review;
 pub mod not_migrated;
 pub mod options;
@@ -71,4 +81,6 @@ pub mod source;
 pub mod source_guard;
 pub mod source_session;
 pub mod source_tables;
+pub mod tables;
 pub mod target;
+pub mod values;

@@ -1,0 +1,476 @@
+//! Writes the target tables of the import (docs/design/data-migration.md
+//! §4.2, §4.3, §5.1, §5.4, §10). Every table step builds its rows with pure
+//! functions and hands them over as an [`EntityTable`]; [`TableWriter::write`]
+//! does the rest, in the import's one transaction and always in this order:
+//!
+//! 1. the rows, in bulk inserts that carry every value explicitly. A bulk
+//!    insert runs no model save hook, so no hook can replace a preserved
+//!    timestamp, and a column the step left unset is refused: the database's
+//!    default (`CURRENT_TIMESTAMP`, say) would otherwise fill it in;
+//! 2. an `import` revision per row, with the entity's revision snapshot type
+//!    (`models::revisions::append_imported`);
+//! 3. the table's one `import` activity entry;
+//! 4. the identity sequence, above every id that MySQL issued;
+//! 5. the checks V1, V2 and V3, on what is read back from the table.
+//!
+//! **A row that a rule of the target refuses** (a constraint, or a rule that
+//! the step checked) stops `apply`, and a dry run leaves it out and goes
+//! on (ADR 0047 §2). PostgreSQL says which constraint refused a bulk insert,
+//! but not which of its rows, and it aborts the transaction. So every batch
+//! runs in a savepoint, and a batch that fails is written again row by row,
+//! each in a savepoint of its own, which finds every refused row and its
+//! rule. A step whose rows refer to each other hands them over parents first.
+//!
+//! **The sequence is restarted, not set with `setval`**: `setval` is not
+//! undone by a rollback, so a dry run or a refused import would leave the
+//! target's next id moved. `ALTER SEQUENCE ... RESTART` is transactional.
+//!
+//! The decisions and messages are pure (`domain::import_mysql::tables`). The
+//! raw SQL is here because it serves only the import (ADR 0008 rule 5).
+
+use std::{collections::BTreeSet, num::NonZeroU32};
+
+use chrono::{DateTime, Utc};
+use loco_rs::{Error, Result};
+use sea_orm::{
+    ActiveModelTrait, ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, EntityTrait,
+    IdenStatic, Iterable, RuntimeErr, SqlxPostgresError, Statement, TransactionTrait,
+};
+
+use crate::{
+    domain::{
+        activity::{Action, Actor},
+        import_mysql::{
+            options::Mode,
+            resolutions::FileDigest,
+            source_session::SourceFacts,
+            source_tables::SourceTable,
+            tables::{
+                ExemptedRow, ImportEntry, ResolvedIds, RowRefusal, TableReport, TableState,
+                TargetRule, import_entry_details, next_id, verify_table,
+            },
+            values::RowKey,
+        },
+        revision::RevisionSnapshot,
+    },
+    models::{
+        activity_log::{self, EntityRef, Entry},
+        revisions,
+    },
+};
+
+/// How many rows one `INSERT` writes. PostgreSQL takes at most 65,535 bound
+/// values in a statement, so a table may have up to 131 columns.
+pub const BATCH_ROWS: usize = 500;
+
+/// One row for an entity table: the active model and the state its `import`
+/// revision records.
+#[derive(Debug, Clone)]
+pub struct EntityRow<A, S> {
+    /// The legacy id, which the row keeps.
+    pub id: NonZeroU32,
+    /// The row, with every column set.
+    pub row: A,
+    /// The row's revision snapshot.
+    pub snapshot: S,
+}
+
+/// What a table step hands the writer: what became of every row of its
+/// legacy table.
+///
+/// Every legacy row is added ([`Self::add`]), refused ([`Self::refuse`]) or
+/// dropped by a resolution ([`Self::drop_row`]). The writer's checks compare
+/// the target with all of them, so a row that a step counted but did not
+/// write fails V1 and V2.
+#[derive(Debug, Clone)]
+pub struct EntityTable<A, S> {
+    source: SourceTable,
+    source_ids: BTreeSet<i64>,
+    rows: Vec<EntityRow<A, S>>,
+    refused: Vec<(NonZeroU32, TargetRule)>,
+    dropped: BTreeSet<i64>,
+    /// The added rows that are exempted from a save-time rule
+    /// (data-migration.md §4.3). The report lists those that are written.
+    pub exempted: Vec<ExemptedRow>,
+    /// The ids that each resolution changed, for the activity entry.
+    pub resolved: ResolvedIds,
+}
+
+impl<A, S> EntityTable<A, S> {
+    /// A table without rows.
+    ///
+    /// - `source`: the legacy table, whose `AUTO_INCREMENT` the target's
+    ///   sequence continues.
+    #[must_use]
+    pub const fn new(source: SourceTable) -> Self {
+        Self {
+            source,
+            source_ids: BTreeSet::new(),
+            rows: Vec::new(),
+            refused: Vec::new(),
+            dropped: BTreeSet::new(),
+            exempted: Vec::new(),
+            resolved: ResolvedIds::new(),
+        }
+    }
+
+    /// Adds a row to write.
+    ///
+    /// - `row`: the row; rows are written in the order they are added.
+    pub fn add(&mut self, row: EntityRow<A, S>) {
+        self.source_ids.insert(row.id.get().into());
+        self.rows.push(row);
+    }
+
+    /// Records that a rule of the target refuses a legacy row before the
+    /// database sees it: a field rule of `src/domain/`, or a NULL for a
+    /// `NOT NULL` column ([`TargetRule::not_null`]).
+    ///
+    /// - `id`: the legacy row.
+    /// - `rule`: the rule it breaks.
+    pub fn refuse(&mut self, id: NonZeroU32, rule: TargetRule) {
+        self.source_ids.insert(id.get().into());
+        self.refused.push((id, rule));
+    }
+
+    /// Records that a resolution drops a legacy row (D6, D8), which is
+    /// therefore not written.
+    ///
+    /// - `id`: the legacy row.
+    pub fn drop_row(&mut self, id: NonZeroU32) {
+        self.source_ids.insert(id.get().into());
+        self.dropped.insert(id.get().into());
+    }
+}
+
+/// Writes tables in the import's transaction.
+#[derive(Clone, Copy)]
+pub struct TableWriter<'a> {
+    /// The import's transaction.
+    pub txn: &'a DatabaseTransaction,
+    /// The run's mode: `apply` stops at the first refused row, a dry run
+    /// collects them.
+    pub mode: Mode,
+    /// The run's `snapshot_at`.
+    pub snapshot_at: DateTime<Utc>,
+    /// The SHA-256 of the resolution file that the run validated.
+    pub resolutions: FileDigest,
+    /// What the source session established: the `AUTO_INCREMENT` values.
+    pub source: &'a SourceFacts,
+}
+
+impl TableWriter<'_> {
+    /// Writes `table` into the target table of its revision snapshot type
+    /// and checks it, as the module documentation says.
+    ///
+    /// - `table`: what became of every legacy row.
+    /// - `reports`: the run's table reports, which gain this table's, also
+    ///   when it fails.
+    ///
+    /// # Errors
+    ///
+    /// In `apply`, the first row that a rule of the target refuses, naming
+    /// the table, the row and the rule. In both modes: a column that the step
+    /// left unset, a legacy table without an `AUTO_INCREMENT`, a failed check
+    /// (V1, V2, V3), and any other failed statement.
+    pub async fn write<A, S>(
+        &self,
+        table: EntityTable<A, S>,
+        reports: &mut Vec<TableReport>,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Clone + Send + Sync,
+        S: RevisionSnapshot + Send + Sync,
+    {
+        let mut report = TableReport::new(S::ENTITY_TYPE, table.source, table.source_ids.len());
+        let result = self.write_table(table, &mut report).await;
+        reports.push(report);
+        result
+    }
+
+    /// [`Self::write`], filling `report` as it goes.
+    async fn write_table<A, S>(
+        &self,
+        table: EntityTable<A, S>,
+        report: &mut TableReport,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Clone + Send + Sync,
+        S: RevisionSnapshot + Send + Sync,
+    {
+        let EntityTable {
+            source,
+            source_ids,
+            rows,
+            refused,
+            dropped,
+            mut exempted,
+            resolved,
+        } = table;
+        let target = S::ENTITY_TYPE;
+        report.dropped.clone_from(&dropped);
+        let mut left_out = BTreeSet::new();
+        for (id, rule) in refused {
+            let id = id.get().into();
+            self.refuse_row(target, id, rule, report)?;
+            left_out.insert(id);
+        }
+
+        for batch in rows.chunks(BATCH_ROWS) {
+            for id in self.insert_batch(target, batch, report).await? {
+                left_out.insert(id);
+            }
+        }
+        let written: Vec<(i64, &S)> = rows
+            .iter()
+            .map(|row| (i64::from(row.id.get()), &row.snapshot))
+            .filter(|(id, _)| !left_out.contains(id))
+            .collect();
+        report.rows = written.len();
+        // Only now, because the database may have refused an exempted row.
+        let refused_keys: BTreeSet<&RowKey> = report.refused.iter().map(|row| &row.key).collect();
+        exempted.retain(|row| !refused_keys.contains(&row.key));
+        report.exempted = exempted;
+        for batch in written.chunks(BATCH_ROWS) {
+            revisions::append_imported(self.txn, batch).await?;
+        }
+
+        let details = import_entry_details(&ImportEntry {
+            source,
+            source_rows: source_ids.len(),
+            rows: written.len(),
+            snapshot_at: self.snapshot_at,
+            resolutions: self.resolutions,
+            resolved: &resolved,
+        });
+        activity_log::record(
+            self.txn,
+            Actor::Import,
+            Entry {
+                entity: Some(EntityRef::table(target)),
+                details: Some(details),
+                ..Entry::new(Action::Import)
+            },
+        )
+        .await?;
+
+        let auto_increment = self.source.auto_increment_of(source).ok_or_else(|| {
+            Error::Message(format!(
+                "refusing to import: the source reports no AUTO_INCREMENT for `{}`, so the ids \
+                 that MySQL issued cannot be kept from being issued again (data-migration.md §5.1)",
+                source.name()
+            ))
+        })?;
+        let next = next_id(source_ids.last().copied(), auto_increment).ok_or_else(|| {
+            Error::Message(format!(
+                "refusing to import: the next id of `{target}` after the ids and the \
+                 AUTO_INCREMENT ({auto_increment}) of `{}` does not fit a bigint \
+                 (data-migration.md §5.1)",
+                source.name()
+            ))
+        })?;
+        let sequence = restart_sequence(self.txn, target, next).await?;
+        let read_back = next_of(self.txn, &sequence).await?;
+        report.next_id = Some(read_back);
+
+        let checked = verify_table(&TableState {
+            table: target,
+            source_ids: &source_ids,
+            dropped: &dropped,
+            refused: &left_out,
+            auto_increment,
+            target_ids: &target_ids(self.txn, target).await?,
+            next_id: read_back,
+        });
+        match checked {
+            Ok(checks) => {
+                report.checks = checks;
+                Ok(())
+            }
+            Err(failure) => {
+                report.checks = failure.checks;
+                Err(Error::msg(failure))
+            }
+        }
+    }
+
+    /// Records the refusal of row `id` of `table` by `rule` in `report`, and
+    /// stops an `apply` run there.
+    fn refuse_row(
+        &self,
+        table: &'static str,
+        id: i64,
+        rule: TargetRule,
+        report: &mut TableReport,
+    ) -> Result<()> {
+        let refusal = RowRefusal {
+            table,
+            key: RowKey::id(id),
+            rule,
+        };
+        let stop = match self.mode {
+            Mode::Apply => Err(Error::Message(refusal.stop_message())),
+            Mode::DryRun => Ok(()),
+        };
+        report.refused.push(refusal);
+        stop
+    }
+
+    /// Inserts `batch` into `table`, row by row when the batch as a whole
+    /// fails, and returns the ids of the rows that a dry run left out.
+    async fn insert_batch<A, S>(
+        &self,
+        table: &'static str,
+        batch: &[EntityRow<A, S>],
+        report: &mut TableReport,
+    ) -> Result<Vec<i64>>
+    where
+        A: ActiveModelTrait + Clone + Send + Sync,
+        S: Send + Sync,
+    {
+        for row in batch {
+            check_every_column_is_set(table, row.id, &row.row)?;
+        }
+        let rows: Vec<A> = batch.iter().map(|row| row.row.clone()).collect();
+        if insert_in_savepoint(self.txn, rows).await?.is_none() {
+            return Ok(Vec::new());
+        }
+        // Some row of the batch is refused: find every one.
+        let mut left_out = Vec::new();
+        for row in batch {
+            let Some(error) = insert_in_savepoint(self.txn, vec![row.row.clone()]).await? else {
+                continue;
+            };
+            let id = i64::from(row.id.get());
+            let Some(rule) = refusing_rule(&error) else {
+                // Not a rule of the target: the statement itself failed, so
+                // no mode goes on.
+                return Err(Error::Message(format!(
+                    "writing `{table}` id {id} failed: {error}"
+                )));
+            };
+            self.refuse_row(table, id, rule, report)?;
+            left_out.push(id);
+        }
+        Ok(left_out)
+    }
+}
+
+/// Refuses a row with a column that the step did not set, which the
+/// database's default would fill in (data-migration.md §4.3).
+fn check_every_column_is_set<A: ActiveModelTrait>(
+    table: &'static str,
+    id: NonZeroU32,
+    row: &A,
+) -> Result<()> {
+    match <A::Entity as EntityTrait>::Column::iter().find(|column| row.is_not_set(*column)) {
+        None => Ok(()),
+        Some(column) => Err(Error::Message(format!(
+            "the import step of `{table}` leaves the column `{}` of id {id} unset: set every \
+             column explicitly, NULL included (data-migration.md §4.3)",
+            column.as_str()
+        ))),
+    }
+}
+
+/// Inserts `rows` in a savepoint of `txn`. A failed insert is rolled back to
+/// the savepoint, which leaves `txn` usable, and its error is returned as
+/// `Some`.
+///
+/// # Errors
+///
+/// The savepoint cannot be made, released or rolled back to: the connection
+/// is gone.
+async fn insert_in_savepoint<A>(txn: &DatabaseTransaction, rows: Vec<A>) -> Result<Option<DbErr>>
+where
+    A: ActiveModelTrait + Send + Sync,
+{
+    // A transaction begun on a transaction is a savepoint.
+    let savepoint = txn.begin().await?;
+    match A::Entity::insert_many(rows)
+        .exec_without_returning(&savepoint)
+        .await
+    {
+        Ok(_) => {
+            savepoint.commit().await?;
+            Ok(None)
+        }
+        Err(error) => {
+            if let Err(rollback) = savepoint.rollback().await {
+                // The insert's error is the one to fix.
+                tracing::error!(%rollback, "the failed insert's savepoint could not be rolled back");
+                return Err(error.into());
+            }
+            Ok(Some(error))
+        }
+    }
+}
+
+/// The rule of the target behind `error`, or `None` when it is no constraint
+/// refusal. Only names are taken from it: PostgreSQL's detail line quotes the
+/// refused row.
+fn refusing_rule(error: &DbErr) -> Option<TargetRule> {
+    let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return None;
+    };
+    let error = error
+        .as_database_error()?
+        .try_downcast_ref::<SqlxPostgresError>()?;
+    TargetRule::from_sqlstate(error.code(), error.constraint(), error.column())
+}
+
+/// Makes the identity sequence of `table`'s `id` give `next` next, and
+/// returns the sequence's name, quoted where it needs it. Undone when `txn`
+/// rolls back.
+async fn restart_sequence(
+    txn: &DatabaseTransaction,
+    table: &'static str,
+    next: i64,
+) -> Result<String> {
+    let sequence: Option<String> = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT pg_get_serial_sequence($1, 'id')",
+            [table.into()],
+        ))
+        .await?
+        .ok_or_else(|| Error::string("pg_get_serial_sequence returned no row"))?
+        .try_get_by_index(0)?;
+    let sequence = sequence.ok_or_else(|| {
+        Error::Message(format!(
+            "refusing to import: `{table}`.`id` has no identity sequence to set \
+             (data-migration.md §5.1)"
+        ))
+    })?;
+    // DDL takes no bound values; the name is the server's own, quoted, and
+    // the value a number.
+    txn.execute_unprepared(&format!("ALTER SEQUENCE {sequence} RESTART WITH {next}"))
+        .await?;
+    Ok(sequence)
+}
+
+/// The value that `sequence` gives next, read without taking it.
+async fn next_of(txn: &DatabaseTransaction, sequence: &str) -> Result<i64> {
+    Ok(txn
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            format!("SELECT last_value + CASE WHEN is_called THEN 1 ELSE 0 END FROM {sequence}"),
+        ))
+        .await?
+        .ok_or_else(|| Error::string("the read of an identity sequence returned no row"))?
+        .try_get_by_index(0)?)
+}
+
+/// The ids of every row of `table`, in order.
+async fn target_ids(txn: &DatabaseTransaction, table: &'static str) -> Result<Vec<i64>> {
+    txn.query_all_raw(Statement::from_string(
+        DbBackend::Postgres,
+        format!("SELECT id FROM \"{table}\" ORDER BY id"),
+    ))
+    .await?
+    .iter()
+    .map(|row| Ok(row.try_get_by_index(0)?))
+    .collect()
+}

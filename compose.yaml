@@ -87,7 +87,8 @@ services:
 
   # The legacy import's source (data-migration.md §3.3, §12): a throwaway
   # MySQL with the legacy schema and no rows, which the import_mysql tests
-  # read and which local import runs use. It is under the profile `import`,
+  # read and which local import runs use (a test with rows makes a database
+  # of its own, below). It is under the profile `import`,
   # so a plain `up -d` leaves it out; the CI Test job and the local gate
   # start it (AGENTS.md, "Before you call it done").
   #
@@ -107,6 +108,15 @@ services:
   #   (MYSQL_ROOT_HOST), with a random password that the image prints to its
   #   log at the start; nothing needs it, and the CI step that shows this
   #   log on a failure drops that line.
+  # - `verseghy` stays empty. A test that needs legacy rows makes a database
+  #   of its own, `verseghy_test_<random>`, loads the same schema and its own
+  #   synthetic rows into it, and runs the import on it
+  #   (tests/tasks/legacy_rows.rs), so tests run in parallel and new rows
+  #   never need a new container. The account for that is `loco_rows`. It has
+  #   no password, so no further credential is committed (CLAUDE.md,
+  #   public-safety rule 1), and the port is open on loopback only. It may
+  #   create, fill and drop databases of that name and cannot read
+  #   `verseghy`, so `loco` keeps exactly the cut-over account's grants.
   # - The URL is mysql://loco:loco@127.0.0.1:3306/verseghy: the port is
   #   published on loopback only, so the import's source guard accepts it
   #   in test and development, where it refuses the container-network name
@@ -131,6 +141,8 @@ services:
         printf '%s\n' \
           "CREATE USER 'loco'@'%' IDENTIFIED BY 'loco';" \
           "GRANT SELECT, LOCK TABLES ON verseghy.* TO 'loco'@'%';" \
+          "CREATE USER 'loco_rows'@'%';" \
+          'GRANT SELECT, LOCK TABLES, CREATE, DROP, ALTER, INSERT ON `verseghy\_test\_%`.* TO "loco_rows"@"%";' \
           > /docker-entrypoint-initdb.d/20-import-account.sql
         exec docker-entrypoint.sh mysqld
     volumes:
