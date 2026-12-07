@@ -1,6 +1,6 @@
 //! The development, test and E2E seed: the one invented account and the
-//! invented labels that `cargo loco db seed` creates, and the environments in
-//! which seeding may run at all.
+//! invented labels and authors that `cargo loco db seed` creates, and the
+//! environments in which seeding may run at all.
 //!
 //! Why it exists: the E2E suite signs in through the admin's sign-in screen,
 //! and a developer who runs `cargo loco start` beside the Vite dev server
@@ -15,7 +15,8 @@
 //! skill: an E2E fixture comes from the seed, through the models). Each of
 //! them also passes the rules of a label save
 //! ([`super::labels::LabelInput::check`]), so the admin can edit a seeded
-//! label like any other.
+//! label like any other. The invented authors of [`SEED_AUTHORS`] come the
+//! same way, for the author list's tests (parity AUT-01).
 //!
 //! The account is invented. Its name and address belong to no person
 //! (`example.org` is reserved for examples, RFC 2606), and its password,
@@ -150,6 +151,61 @@ pub const SEED_LABELS: &[SeedLabel] = &[
     label("Próbacímke 19", "#FDD835"),
     label("Próbacímke 20", "#8E24AA"),
 ];
+
+/// An author that the seed creates (`authors`, parity AUT-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedAuthor {
+    /// The author's name, `authors.name`.
+    pub name: &'static str,
+    /// The short description, `authors.description`; `None` for none.
+    pub description: Option<&'static str>,
+    /// The stored image value, `authors.image`: a file name in
+    /// `authors_images/`; `None` for none. The seed writes no file.
+    pub image: Option<&'static str>,
+}
+
+/// One entry of [`SEED_AUTHORS`], written as a call so that rustfmt keeps
+/// each author on one line.
+///
+/// - `name`: the author's name.
+/// - `description`: its short description, if any.
+/// - `image`: its stored image value, if any.
+const fn author(
+    name: &'static str,
+    description: Option<&'static str>,
+    image: Option<&'static str>,
+) -> SeedAuthor {
+    SeedAuthor {
+        name,
+        description,
+        image,
+    }
+}
+
+/// The invented authors of the development, test and E2E seed, in the order
+/// the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite sorts and searches the author list over them
+/// (`admin/e2e/authors.spec.ts`; `admin/e2e/seed-authors.ts` holds the same
+/// values, and `tests/seed/mod.rs` checks that the two agree). Their names
+/// are in neither the Hungarian nor the byte order, two share a description,
+/// so a sort by it has a tie that only the id breaks (SHR-03), and one has
+/// an image. The E2E test writes that image's file itself; anywhere else the
+/// list shows it as a missing image.
+///
+/// Every name is an invented club's and belongs to no person.
+pub const SEED_AUTHORS: &[SeedAuthor] = &[
+    author("Zsák szakkör", None, None),
+    author("Csiga szakkör", Some("Kitalált diákok"), None),
+    author("Ábra szakkör", None, Some(SEED_AUTHOR_IMAGE)),
+    author("Cukor szakkör", Some("Kitalált diákok"), None),
+    author("Őz szakkör", Some("Kitalált öregdiákok"), None),
+    author("Olló szakkör", None, None),
+];
+
+/// The stored image value of the one seed author with an image, in the shape
+/// an upload stores (`media_rules::is_entity_image_name`).
+const SEED_AUTHOR_IMAGE: &str = "0123456789abcdef0123456789abcdef.png";
 
 /// Why `Hooks::seed` refused to run. The `Display` text is the message the
 /// operator or developer sees.
@@ -362,6 +418,33 @@ mod tests {
         ] {
             assert!(SEED_LABELS.iter().any(|label| label.name == word), "{word}");
         }
+    }
+
+    #[test]
+    fn the_seed_authors_fit_the_author_lists_tests() {
+        let mut names = std::collections::BTreeSet::new();
+        let mut descriptions = std::collections::BTreeMap::<&str, usize>::new();
+        for author in SEED_AUTHORS {
+            assert_eq!(author.name.trim(), author.name, "{author:?}");
+            assert!(names.insert(author.name), "{author:?}");
+            if let Some(description) = author.description {
+                *descriptions.entry(description).or_default() += 1;
+            }
+        }
+        // A sort by description has a tie, and more than one value to order.
+        assert!(descriptions.len() > 1, "{descriptions:?}");
+        assert!(
+            descriptions.values().any(|&count| count > 1),
+            "{descriptions:?}"
+        );
+        let images: Vec<&str> = SEED_AUTHORS
+            .iter()
+            .filter_map(|author| author.image)
+            .collect();
+        assert_eq!(images, [SEED_AUTHOR_IMAGE]);
+        assert!(crate::domain::media_rules::is_entity_image_name(
+            SEED_AUTHOR_IMAGE
+        ));
     }
 
     proptest! {

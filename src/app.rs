@@ -132,7 +132,7 @@ use crate::{
         seed,
     },
     models::{
-        labels, login_throttle_accounts,
+        authors, labels, login_throttle_accounts,
         users::{self, SeedOutcome},
     },
     settings::{
@@ -622,14 +622,16 @@ impl Hooks for App {
     /// four rows that only its migration writes, which nothing would put
     /// back (ADR 0007 §3).
     ///
-    /// The entity tables so far: `labels`. Their rows reference `users`
-    /// (the audit columns), which this leaves alone, and nothing references
-    /// them yet; a table that later references one (`post_labels`) is
-    /// emptied before it, by the slice that adds it. The sign-in throttle's
+    /// The entity tables so far: `labels` and `authors`. Their rows
+    /// reference `users` (the audit columns), which this leaves alone, and
+    /// nothing references them yet; a table that later references one
+    /// (`post_labels`, `posts`) is emptied before it, by the slice that adds
+    /// it. The sign-in throttle's
     /// `login_throttle_accounts` goes too: it references nothing, and
     /// without its rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
         truncate_table(&ctx.db, labels::Entity).await?;
+        truncate_table(&ctx.db, authors::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         Ok(())
     }
@@ -637,9 +639,11 @@ impl Hooks for App {
     /// Seeds a local database: `cargo loco db seed` (and `backend3-cli db
     /// seed`, which the E2E job runs) creates the invented account of
     /// [`seed::SEED_ACCOUNT`], with its `admin` role, unless an account
-    /// already has its address ([`users::Model::seed_account`]), and the
+    /// already has its address ([`users::Model::seed_account`]), the
     /// invented labels of [`seed::SEED_LABELS`] that no live label names yet
-    /// ([`labels::Model::seed_labels`]), which the E2E suite lists.
+    /// ([`labels::Model::seed_labels`]), and the invented authors of
+    /// [`seed::SEED_AUTHORS`] that no live author names yet
+    /// ([`authors::Model::seed_authors`]), which the E2E suite lists.
     ///
     /// - `ctx`: the application context; the hook takes the environment and
     ///   the database from it.
@@ -671,6 +675,12 @@ impl Hooks for App {
             created,
             listed = seed::SEED_LABELS.len(),
             "created the seed labels that no live label named yet"
+        );
+        let created = authors::Model::seed_authors(&ctx.db, seed::SEED_AUTHORS).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_AUTHORS.len(),
+            "created the seed authors that no live author named yet"
         );
         Ok(())
     }

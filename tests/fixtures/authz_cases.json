@@ -433,6 +433,56 @@
       "record": null,
       "access": [],
       "expected": false
+    },
+    {
+      "name": "a writer may list authors",
+      "permissions": ["edit posts", "edit labels", "edit authors", "manage media"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit authors alone shows an author",
+      "permissions": ["edit authors"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone reads authors only through the post form's picker, so no author screen is offered",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a secretary may not list authors",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the author edit is not offered before its route exists",
+      "permissions": ["edit posts", "edit labels", "edit authors", "manage media"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": false
     }
   ]
 }

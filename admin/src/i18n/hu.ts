@@ -367,6 +367,16 @@ export const hu = {
         color: "Szín",
       },
     },
+    authors: {
+      name: "Szerző |||| Szerzők",
+      fields: {
+        name: "Név",
+        description: "Rövid leírás",
+        image: "Kép",
+      },
+      // The thumbnail's alternative text; `name` is the author's name.
+      image_alt: "%{name} képe",
+    },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
       fields: {

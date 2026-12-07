@@ -122,7 +122,7 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, auth, authz, error_response, labels, origin,
+    JSON_BODY_LIMIT, auth, authors, authz, error_response, labels, origin,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -175,6 +175,14 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("labels", &[AccessAction::Create]),
         AdminRoute::put("/labels/{id}", labels::WRITE, labels::update)
             .serving("labels", &[AccessAction::Edit]),
+        // Authors (AUT-01): the list and the record, which `edit authors`
+        // reads and `edit posts` reads for the post form's author picker
+        // (ADR 0007 §4), with an access row for `edit authors` only, as for
+        // the labels.
+        AdminRoute::get("/authors", authors::READ, authors::list)
+            .serving("authors", &[AccessAction::List]),
+        AdminRoute::get("/authors/{id}", authors::READ, authors::show)
+            .serving("authors", &[AccessAction::Show]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -721,6 +729,29 @@ mod tests {
                 "{method} {path}"
             );
         }
+    }
+
+    #[test]
+    fn authors_are_only_read_with_edit_authors_or_edit_posts() {
+        // ADR 0007 §4: `edit posts` for the post form's author picker. The
+        // writes come with their own slices.
+        use crate::domain::authz::Permission;
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/authors"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let read = Requirement::AnyPermission(&[Permission::EditAuthors, Permission::EditPosts]);
+        assert_eq!(
+            declared,
+            [
+                (Method::GET, "/api/admin/authors".to_owned(), read),
+                (Method::GET, "/api/admin/authors/{id}".to_owned(), read),
+            ]
+        );
     }
 
     #[test]

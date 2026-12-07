@@ -37,7 +37,8 @@
  * The resources are registered here, each with its screens from
  * `src/resources/<resource>/`; their data-provider handlers come from
  * `src/resources/handlers.ts`. So far the lists of the labels („Címkék”),
- * the roles („Szerepkörök”) and the permissions („Jogosultságok”).
+ * the authors („Szerzők”), the roles („Szerepkörök”) and the permissions
+ * („Jogosultságok”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -60,6 +61,8 @@ import { Admin } from "@/components/admin"
 import { Dashboard } from "@/dashboard/Dashboard"
 import { ABOUT_PATH } from "@/layout/AppFooter"
 import { createAppLayout } from "@/layout/AppLayout"
+import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
+import { AuthorList } from "@/resources/authors/AuthorList"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { LabelList } from "@/resources/labels/LabelList"
 import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handlers"
@@ -188,6 +191,11 @@ export function AdminApp({
       <Resource
         name={LABELS_RESOURCE}
         list={LabelList}
+        recordRepresentation="name"
+      />
+      <Resource
+        name={AUTHORS_RESOURCE}
+        list={AuthorList}
         recordRepresentation="name"
       />
       <Resource name={ROLES_RESOURCE} list={RoleList} />

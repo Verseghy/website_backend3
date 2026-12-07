@@ -8,6 +8,8 @@
 //! model module without an entity (rule 5).
 //!
 //! - [`activity_log`]: the append-only activity log (ADR 0011 §5).
+//! - [`authors`]: the post authors (parity AUT-01), with the live-row finders
+//!   every read of them goes through (ADR 0011 §3).
 //! - [`job_queue`]: Loco's job queue table, read for `/metrics`; a model
 //!   module without an entity.
 //! - [`labels`]: the post labels (parity LBL-01, LBL-02), with the live-row
@@ -57,6 +59,7 @@
 )]
 pub mod _entities;
 pub mod activity_log;
+pub mod authors;
 pub mod job_queue;
 pub mod labels;
 pub mod list_page;

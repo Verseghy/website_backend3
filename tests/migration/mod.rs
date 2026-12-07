@@ -1,6 +1,7 @@
 //! Migration tests against the PostgreSQL major that production runs.
 
 mod activity_log;
+mod authors;
 mod authz;
 mod labels;
 mod revisions;
