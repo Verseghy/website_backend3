@@ -13,6 +13,7 @@ pub mod error;
 pub mod labels;
 pub mod list;
 pub mod media;
+pub mod pages;
 pub mod posts;
 pub mod users;
 pub mod write;

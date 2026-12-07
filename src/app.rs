@@ -134,7 +134,7 @@ use crate::{
         seed,
     },
     models::{
-        authors, labels, login_throttle_accounts, post_labels, posts,
+        authors, labels, login_throttle_accounts, pages, post_labels, posts,
         users::{self, SeedOutcome},
     },
     settings::{
@@ -627,9 +627,9 @@ impl Hooks for App {
     /// four rows that only its migration writes, which nothing would put
     /// back (ADR 0007 §3).
     ///
-    /// The entity tables so far: `post_labels`, `posts`, `labels` and
-    /// `authors`, each before the tables it references. The last three also
-    /// reference `users` (the audit columns), which this leaves alone. The
+    /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`
+    /// and `pages`, each before the tables it references. All but the first
+    /// also reference `users` (the audit columns), which this leaves alone. The
     /// sign-in throttle's `login_throttle_accounts` goes too: it references
     /// nothing, and without its rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
@@ -637,6 +637,7 @@ impl Hooks for App {
         truncate_table(&ctx.db, posts::Entity).await?;
         truncate_table(&ctx.db, labels::Entity).await?;
         truncate_table(&ctx.db, authors::Entity).await?;
+        truncate_table(&ctx.db, pages::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         Ok(())
     }
@@ -649,7 +650,8 @@ impl Hooks for App {
     /// ([`labels::Model::seed_labels`]), and in the same way the invented
     /// authors of [`seed::SEED_AUTHORS`] ([`authors::Model::seed_authors`])
     /// and then the posts of [`seed::SEED_POSTS`], which name those authors
-    /// ([`posts::Model::seed_posts`]); the E2E suite lists them all.
+    /// ([`posts::Model::seed_posts`]), and the pages of [`seed::SEED_PAGES`]
+    /// ([`pages::Model::seed_pages`]); the E2E suite lists them all.
     ///
     /// - `ctx`: the application context; the hook takes the environment and
     ///   the database from it.
@@ -693,6 +695,12 @@ impl Hooks for App {
             created,
             listed = seed::SEED_POSTS.len(),
             "created the seed posts that no live post named yet"
+        );
+        let created = pages::Model::seed_pages(&ctx.db, seed::SEED_PAGES).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_PAGES.len(),
+            "created the seed pages that no live page named yet"
         );
         Ok(())
     }

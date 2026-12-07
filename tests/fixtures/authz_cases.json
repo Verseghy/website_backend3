@@ -685,6 +685,46 @@
       "record": { "id": 7 },
       "access": ["list", "show"],
       "expected": false
+    },
+    {
+      "name": "edit pages alone lists pages",
+      "permissions": ["edit pages"],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit pages alone shows a page",
+      "permissions": ["edit pages"],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit menu reads pages only for its picker, not their list screen",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the page edit is not offered before its route exists",
+      "permissions": ["edit pages"],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": false
     }
   ]
 }

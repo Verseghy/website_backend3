@@ -122,7 +122,8 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, auth, authors, authz, error_response, labels, media_library, origin, posts,
+    JSON_BODY_LIMIT, auth, authors, authz, error_response, labels, media_library, origin, pages,
+    posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -198,6 +199,11 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::get("/posts", posts::READ, posts::list).serving("posts", &[AccessAction::List]),
         AdminRoute::get("/posts/{id}", posts::READ, posts::show)
             .serving("posts", &[AccessAction::Show]),
+        // Pages (PAGE-01): the list and the record. `edit pages` reads, and so
+        // does `edit menu` for the menu form's page picker (ADR 0007 §4).
+        AdminRoute::get("/pages", pages::READ, pages::list).serving("pages", &[AccessAction::List]),
+        AdminRoute::get("/pages/{id}", pages::READ, pages::show)
+            .serving("pages", &[AccessAction::Show]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -834,6 +840,29 @@ mod tests {
             [
                 (Method::GET, "/api/admin/posts".to_owned(), read),
                 (Method::GET, "/api/admin/posts/{id}".to_owned(), read),
+            ]
+        );
+    }
+
+    #[test]
+    fn pages_are_only_read_with_edit_pages_or_edit_menu() {
+        // ADR 0007 §4: `edit menu` for the menu form's page picker. The
+        // writes come with their own slices.
+        use crate::domain::authz::Permission;
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/pages"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let read = Requirement::AnyPermission(&[Permission::EditPages, Permission::EditMenu]);
+        assert_eq!(
+            declared,
+            [
+                (Method::GET, "/api/admin/pages".to_owned(), read),
+                (Method::GET, "/api/admin/pages/{id}".to_owned(), read),
             ]
         );
     }

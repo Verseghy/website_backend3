@@ -1,6 +1,6 @@
 //! The development, test and E2E seed: the one invented account and the
-//! invented labels, authors and posts that `cargo loco db seed` creates, and
-//! the environments in which seeding may run at all.
+//! invented labels, authors, posts and pages that `cargo loco db seed`
+//! creates, and the environments in which seeding may run at all.
 //!
 //! Why it exists: the E2E suite signs in through the admin's sign-in screen,
 //! and a developer who runs `cargo loco start` beside the Vite dev server
@@ -17,7 +17,8 @@
 //! ([`super::labels::LabelInput::check`]), so the admin can edit a seeded
 //! label like any other. The invented authors of [`SEED_AUTHORS`] come the
 //! same way, for the author list's tests (parity AUT-01), and so do the
-//! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03).
+//! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03) and pages of
+//! [`SEED_PAGES`] (PAGE-01).
 //!
 //! The account is invented. Its name and address belong to no person
 //! (`example.org` is reserved for examples, RFC 2606), and its password,
@@ -304,6 +305,54 @@ pub const SEED_POSTS: &[SeedPost] = &[
     post("Készülő próbahír", None, Some((2026, 11, 15)), false, false),
 ];
 
+/// A page that the seed creates (`pages`, parity PAGE-01). Its slug is the
+/// one that its title gives (`super::slug`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedPage {
+    /// The title, `pages.title`.
+    pub title: &'static str,
+    /// The internal note, `pages.internal_note`; `None` for none.
+    pub internal_note: Option<&'static str>,
+    /// `pages.published`; `false` for a hidden page.
+    pub published: bool,
+}
+
+/// One entry of [`SEED_PAGES`], written as a call so that rustfmt keeps each
+/// page on one line.
+///
+/// - `title`: the title.
+/// - `internal_note`: the internal note, if any.
+/// - `published`: whether it is published.
+const fn page(
+    title: &'static str,
+    internal_note: Option<&'static str>,
+    published: bool,
+) -> SeedPage {
+    SeedPage {
+        title,
+        internal_note,
+        published,
+    }
+}
+
+/// The invented pages of the development, test and E2E seed, in the order
+/// the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite lists, sorts, searches and filters the page list over them
+/// (`admin/e2e/pages.spec.ts`; `admin/e2e/seed-pages.ts` holds the same
+/// values with each page's slug, and `tests/seed/mod.rs` checks that the two
+/// agree). Their titles are in no order, two of them give the same slug, so
+/// that the second page gets a number (ADR 0018 §2.3), and one page has an
+/// internal note with a word that no title holds.
+///
+/// Every title and note is invented.
+pub const SEED_PAGES: &[SeedPage] = &[
+    page("Őszi próbaoldal", None, true),
+    page("Csengős próbaoldal", Some("Kitalált jegyzet"), true),
+    page("Őszi próbaoldal?", None, false),
+    page("Cukros próbaoldal", None, true),
+];
+
 /// Why `Hooks::seed` refused to run. The `Display` text is the message the
 /// operator or developer sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -564,6 +613,21 @@ mod tests {
         let dates: std::collections::BTreeSet<_> =
             SEED_POSTS.iter().map(|post| post.date).collect();
         assert!(dates.len() < SEED_POSTS.len() && dates.contains(&None));
+    }
+
+    #[test]
+    fn the_seed_pages_are_storable_and_fit_the_page_lists_tests() {
+        let mut titles = std::collections::BTreeSet::new();
+        let mut slugs = std::collections::BTreeSet::new();
+        for page in SEED_PAGES {
+            assert_eq!(page.title.trim(), page.title, "{page:?}");
+            assert!(titles.insert(page.title), "{page:?}");
+            slugs.insert(crate::domain::slug::generate(page.title, &[].into()));
+        }
+        // Two titles give one slug, and both states are there.
+        assert_eq!(slugs.len(), titles.len() - 1);
+        assert!(SEED_PAGES.iter().any(|page| page.published));
+        assert!(SEED_PAGES.iter().any(|page| !page.published));
     }
 
     proptest! {

@@ -12,6 +12,7 @@ mod login_throttle;
 mod media;
 mod media_library;
 mod owned_files;
+mod pages;
 mod posts;
 mod revisions;
 mod roles;
