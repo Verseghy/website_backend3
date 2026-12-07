@@ -171,7 +171,8 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    (`media_rules::stored_value`, data-migration.md §6), never `stored.path`,
    the path below the root: the public URL is
    `{public_base_url}/{disk}/{stored value}` (public-api.md §2.3), and the
-   admin's is `/storage/` followed by `stored.path` (ADR 0015 §3). The
+   admin's is `/storage/` followed by `stored.path` (ADR 0015 §3), which
+   `storage_rules::entity_image_url` builds from the column's value. The
    slice that adds the column joins the file-owner registry with one line,
    `FileOwner { entity: "<table>", column: "<column>", folder: <the
    EntityImageFolder> }` in `FILE_OWNERS` (`src/domain/owned_files.rs`):
@@ -262,7 +263,7 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     models (`AGENTS.md`, "The seed account"), which refuses every environment
     but development, test and e2e; the values the E2E suite expects are
     mirrored in a file of `admin/e2e/` that `tests/seed/mod.rs` holds to the
-    seed's constants (`seed-account.ts`, `seed-labels.ts`), and a
+    seed's constants (`seed-account.ts`, `seed-labels.ts`, `seed-authors.ts`), and a
     test that writes such rows must leave the seeded ones as the other
     tests, which run in parallel, expect them. Tests that a generator writes use
     `boot_test` and `serial_test`, which backend3 does not depend on: rewrite

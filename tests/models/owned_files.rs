@@ -4,7 +4,7 @@
 //!
 //! The references are checked on the test-only `owned_file_probes` entity
 //! (`tests/support/owned_file_probes.rs`), whose three columns are
-//! registered as an upload slice registers its own. The worker's tests
+//! registered as a slice registers its own. The worker's tests
 //! (`tests/workers/delete_owned_files.rs`) run the same removal through the
 //! queue.
 
@@ -315,7 +315,7 @@ async fn a_registry_that_breaks_its_rules_or_misses_the_folder_queries_nothing()
 
 #[tokio::test]
 async fn every_registered_owner_names_a_column_of_the_migrated_schema() {
-    // The registry is written by hand, one line per upload slice; this
+    // The registry is written by hand, one line per owned column; this
     // runs the reference query of each registered column against the
     // schema the migrations build, so a misspelt table or column fails here
     // rather than in a purge's job.

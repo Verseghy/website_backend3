@@ -10,11 +10,13 @@
 //!
 //! The seed also creates the invented labels of `SEED_LABELS` once, which the
 //! E2E suite lists, and leaves a live label with one of their names alone.
+//! The invented authors of `SEED_AUTHORS` come the same way.
 //!
 //! The E2E suite types the account into the sign-in screen and checks the
-//! label list against the seed's labels, so its files
-//! `admin/e2e/seed-account.ts` and `admin/e2e/seed-labels.ts` must hold the
-//! same values; the two `the_e2e_suite_holds_*` tests check that.
+//! label and author lists against the seed's rows, so its files
+//! `admin/e2e/seed-account.ts`, `admin/e2e/seed-labels.ts` and
+//! `admin/e2e/seed-authors.ts` must hold the same values; the
+//! `the_e2e_suite_holds_*` tests check that.
 
 use std::path::Path;
 
@@ -24,11 +26,11 @@ use backend3::{
     domain::{
         authz::{AccessAction, AccountGrants, Permission, RESOURCE_ACCESS, Role},
         password_hash::{self, PasswordHashKind},
-        seed::{SEED_ACCOUNT, SEED_LABELS},
+        seed::{SEED_ACCOUNT, SEED_AUTHORS, SEED_LABELS},
         session_cookie::SESSION_COOKIE_NAME,
     },
     models::{
-        labels,
+        authors, labels,
         users::{self, Entity, Model},
     },
 };
@@ -81,6 +83,14 @@ async fn live_labels(ctx: &AppContext) -> Vec<(i64, String, String)> {
         .collect();
     rows.sort();
     rows
+}
+
+/// How many authors the database holds, live or trashed.
+async fn author_count(ctx: &AppContext) -> u64 {
+    authors::Entity::find()
+        .count(&ctx.db)
+        .await
+        .expect("count authors")
 }
 
 /// The seeded account, found as sign-in finds it.
@@ -224,6 +234,37 @@ async fn the_seed_leaves_a_live_label_of_the_same_name_alone() {
 }
 
 #[tokio::test]
+async fn the_seed_creates_the_invented_authors_in_order_and_only_once() {
+    with_app(|_router, ctx| async move {
+        for run in ["first seed", "second seed"] {
+            seed(&ctx).await.expect(run);
+            let mut rows = authors::Entity::find().all(&ctx.db).await.expect(run);
+            rows.sort_by_key(|author| author.id);
+            assert_eq!(
+                rows.iter()
+                    .map(|author| (
+                        author.name.as_str(),
+                        author.description.as_deref(),
+                        author.image.as_deref()
+                    ))
+                    .collect::<Vec<_>>(),
+                SEED_AUTHORS
+                    .iter()
+                    .map(|author| (author.name, author.description, author.image))
+                    .collect::<Vec<_>>(),
+                "{run}"
+            );
+            assert!(
+                rows.iter()
+                    .all(|author| author.created_by.is_none() && author.deleted_at.is_none()),
+                "{run}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_seed_runs_in_development_test_and_e2e() {
     with_app(|_router, ctx| async move {
         for environment in [
@@ -238,6 +279,7 @@ async fn the_seed_runs_in_development_test_and_e2e() {
         }
         assert_eq!(account_count(&ctx).await, 1);
         assert_eq!(label_count(&ctx).await, SEED_LABELS.len() as u64);
+        assert_eq!(author_count(&ctx).await, SEED_AUTHORS.len() as u64);
     })
     .await;
 }
@@ -270,6 +312,7 @@ async fn the_seed_refuses_every_other_environment_before_writing() {
             assert!(error.contains("cut-over import"), "{name}: {error}");
             assert_eq!(account_count(&ctx).await, 0, "{name} wrote an account");
             assert_eq!(label_count(&ctx).await, 0, "{name} wrote a label");
+            assert_eq!(author_count(&ctx).await, 0, "{name} wrote an author");
         }
     })
     .await;
@@ -367,6 +410,38 @@ fn the_e2e_suite_holds_the_seed_labels() {
         lines,
         expected,
         "{} must list the labels of SEED_LABELS in src/domain/seed.rs, one line each, in \
+         the same order",
+        path.display()
+    );
+}
+
+/// `admin/e2e/seed-authors.ts` holds the authors the E2E suite expects the
+/// author list to show, as `seed-labels.ts` holds the labels.
+#[test]
+fn the_e2e_suite_holds_the_seed_authors() {
+    let path = repository_root().join("admin/e2e/seed-authors.ts");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let lines: Vec<&str> = source
+        .lines()
+        .filter(|line| line.starts_with("  ["))
+        .collect();
+    let expected: Vec<String> = SEED_AUTHORS
+        .iter()
+        .map(|author| {
+            // `null` or a quoted string, as JSON and TypeScript both write it.
+            format!(
+                "  [{:?}, {}, {}],",
+                author.name,
+                json!(author.description),
+                json!(author.image)
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        expected,
+        "{} must list the authors of SEED_AUTHORS in src/domain/seed.rs, one line each, in \
          the same order",
         path.display()
     );

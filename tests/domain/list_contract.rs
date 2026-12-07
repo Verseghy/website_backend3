@@ -12,7 +12,7 @@
 //! what the screens build on them.
 
 use backend3::domain::{
-    labels,
+    authors, labels,
     list_query::{
         DEFAULT_PER_PAGE, FilterKey, ListSpec, MAX_FILTER_IDS, ORDER_PARAM, PAGE_PARAM, PAGE_SIZES,
         PER_PAGE_PARAM, SEARCH_PARAM, SORT_PARAM,
@@ -32,7 +32,10 @@ const ID_FILTER_PARAM: &str = "id";
 /// the list has no search box. A slice that adds a resource's list adds its
 /// entry here. The fixed lists (the roles, the permissions) take no query, so
 /// they have no spec and no entry.
-const LIST_SPECS: &[(&str, &ListSpec, &[&str])] = &[("labels", &labels::LIST, &["name"])];
+const LIST_SPECS: &[(&str, &ListSpec, &[&str])] = &[
+    ("labels", &labels::LIST, &["name"]),
+    ("authors", &authors::LIST, &["name", "description"]),
+];
 
 #[test]
 fn the_admin_mirrors_the_list_contract() {

@@ -1,6 +1,6 @@
 //! `owned_file_probes`: a test-only entity that owns files in three
 //! shapes, so the owned-files model and the `DeleteOwnedFiles` worker are
-//! proven before the first upload slice registers a real column (ADR 0011
+//! proven on every shape, whichever real columns are registered (ADR 0011
 //! §6, ADR 0016 §3).
 //!
 //! [`create_table`] creates its table in the test's own database: a text
@@ -39,7 +39,7 @@ const CREATE_TABLE: &str = "CREATE TABLE owned_file_probes (
     deleted_at timestamptz
 )";
 
-/// The probe's three owned columns, as an upload slice registers its own.
+/// The probe's three owned columns, as a slice registers its own.
 pub static OWNERS: [FileOwner; 3] = [
     FileOwner {
         entity: TABLE,
