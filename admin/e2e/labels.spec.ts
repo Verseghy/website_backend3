@@ -11,10 +11,13 @@
  * the screen shows. It needs the seed account and the seed's labels
  * (`seed-labels.ts`): `LOCO_ENV=e2e cargo loco db seed` after the server has
  * migrated `backend3_e2e` (the E2E CI job does both). No test here writes a
- * label, so the tests share the seeded list in parallel.
+ * label, but other files' tests do, in parallel (`written-labels.ts`): so a
+ * check compares only what such a label cannot change, and reads the total
+ * of each answer anew.
  */
 import type { Locator, Page } from "@playwright/test"
 
+import { truncateText } from "../src/resources/truncate-text.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { HUNGARIAN_ORDER, SEED_LABELS } from "./seed-labels.ts"
 
@@ -81,6 +84,16 @@ function nameCells(page: Page): Locator {
  */
 function names(labels: readonly Label[]): string[] {
   return labels.map((label) => label.name)
+}
+
+/**
+ * The name cells that show `labels`: a long name is cut (SHR-05).
+ *
+ * @param labels - the rows of an answer.
+ * @returns each cell's text, in order.
+ */
+function cells(labels: readonly Label[]): string[] {
+  return names(labels).map(truncateText)
 }
 
 /**
@@ -184,7 +197,7 @@ test.describe("the „Címkék” list", () => {
       "the seed's labels: run `LOCO_ENV=e2e cargo loco db seed` first"
     ).toBeGreaterThanOrEqual(SEED_LABELS.length)
     expect(first.data).toHaveLength(25)
-    await expect(nameCells(page)).toHaveText(names(first.data))
+    await expect(nameCells(page)).toHaveText(cells(first.data))
     await expect(page.getByText(`1–25 / ${first.total}`)).toBeVisible()
     // Each row shows its colour as a swatch and as text.
     const firstRow = page.locator("table tbody tr").first()
@@ -205,8 +218,8 @@ test.describe("the „Címkék” list", () => {
       () => page.getByRole("option", { name: "10", exact: true }).click()
     )
     expect(ids(ten.data)).toEqual(ids(first.data.slice(0, 10)))
-    await expect(nameCells(page)).toHaveText(names(ten.data))
-    await expect(page.getByText(`1–10 / ${first.total}`)).toBeVisible()
+    await expect(nameCells(page)).toHaveText(cells(ten.data))
+    await expect(page.getByText(`1–10 / ${ten.total}`)).toBeVisible()
 
     // The next page goes on where the first stopped.
     const second = await listAnswer(
@@ -218,8 +231,8 @@ test.describe("the „Címkék” list", () => {
         page.getByRole("button", { name: "Ugrás a következő oldalra" }).click()
     )
     expect(ids(second.data)).toEqual(ids(first.data.slice(10, 20)))
-    await expect(nameCells(page)).toHaveText(names(second.data))
-    await expect(page.getByText(`11–20 / ${first.total}`)).toBeVisible()
+    await expect(nameCells(page)).toHaveText(cells(second.data))
+    await expect(page.getByText(`11–20 / ${second.total}`)).toBeVisible()
   })
 
   test("sorts by a column header, with the id as the tie-break (SHR-03)", async ({
@@ -232,6 +245,10 @@ test.describe("the „Címkék” list", () => {
       () => page.goto("/admin/labels?perPage=100")
     )
     // The whole list is on this one page, so every tie is in view.
+    expect(
+      all.total,
+      "more labels than one page holds: start backend3_e2e over (written-labels.ts)"
+    ).toBeLessThanOrEqual(100)
     expect(all.data).toHaveLength(all.total)
 
     const ascending = await listAnswer(
@@ -243,7 +260,7 @@ test.describe("the „Címkék” list", () => {
       checkOrder(ascending.data, "color", "ASC"),
       "the seed shares each colour among six labels"
     ).toBeGreaterThan(0)
-    await expect(nameCells(page)).toHaveText(names(ascending.data))
+    await expect(nameCells(page)).toHaveText(cells(ascending.data))
 
     // A second click turns the order round; ties still go to the higher id.
     const descending = await listAnswer(
@@ -252,7 +269,7 @@ test.describe("the „Címkék” list", () => {
       () => page.getByRole("button", { name: "Szín", exact: true }).click()
     )
     expect(checkOrder(descending.data, "color", "DESC")).toBeGreaterThan(0)
-    await expect(nameCells(page)).toHaveText(names(descending.data))
+    await expect(nameCells(page)).toHaveText(cells(descending.data))
   })
 
   test("lists the names in the Hungarian alphabet (ADR 0020 §4)", async ({
@@ -266,7 +283,7 @@ test.describe("the „Címkék” list", () => {
     )
     expect(tenWords(ascending.data)).toEqual([...HUNGARIAN_ORDER])
     checkOrder(ascending.data, "name", "ASC")
-    await expect(nameCells(page)).toHaveText(names(ascending.data))
+    await expect(nameCells(page)).toHaveText(cells(ascending.data))
 
     const descending = await listAnswer(
       page,
@@ -275,6 +292,6 @@ test.describe("the „Címkék” list", () => {
     )
     expect(tenWords(descending.data)).toEqual([...HUNGARIAN_ORDER].reverse())
     checkOrder(descending.data, "name", "DESC")
-    await expect(nameCells(page)).toHaveText(names(descending.data))
+    await expect(nameCells(page)).toHaveText(cells(descending.data))
   })
 })

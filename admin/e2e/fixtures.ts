@@ -33,8 +33,12 @@ interface CspViolation {
 export interface ExpectedHttpError {
   /** The status, for example 401. */
   readonly status: number
-  /** The request's path, for example `/api/admin/auth/me`. */
-  readonly path: string
+  /**
+   * The request's path, for example `/api/admin/auth/me`, or an expression
+   * that matches it, for the path of a record whose id the test learns only
+   * when it runs.
+   */
+  readonly path: string | RegExp
 }
 
 declare global {
@@ -69,7 +73,11 @@ export function isExpectedHttpError(
   const status = Number(match[1])
   const path = new URL(url).pathname
   return expected.some(
-    (answer) => answer.status === status && answer.path === path
+    (answer) =>
+      answer.status === status &&
+      (typeof answer.path === "string"
+        ? answer.path === path
+        : answer.path.test(path))
   )
 }
 

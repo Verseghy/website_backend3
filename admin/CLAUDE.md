@@ -40,6 +40,26 @@ ADR 0005 (bindings) before changing anything here.
   10, 25, 50 or 100, no "all": parity SHR-02).
   `src/resources/ResourceList.test.tsx` fails on a screen under
   `src/resources/` that imports the kit's `List`.
+  A text column shows its value through `TruncatedTextField`
+  (`<DataTable.Col source="name" field={TruncatedTextField} />`), which
+  cuts it to 40 characters; the edit page shows it whole (parity SHR-05).
+- **Forms.** A resource's create and edit pages are `ResourceCreate` and
+  `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
+  `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`:
+  ra-core's default for an edit reports success and leaves the form before
+  the server has answered. `ResourceEdit` shows no „Törlés” unless the
+  screen passes its own `actions`: the kit's button reports success the same
+  way. What the editor typed stays when the record is read again.
+  `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
+  szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
+  access gates. A colour is a `ColorInput`. Every field the server requires
+  has `required()`, which shows the marker (SHR-07); the other rules are the
+  server's, whose refusal appears at its input in Hungarian through
+  `createWriteHandlers` of `src/data-provider/write-handlers.ts`, or as a
+  notification when the form has no input for it. Recipe 12 of the project
+  skill (the write contract) has the steps;
+  `src/resources/resource-forms-usage.test.ts` fails on a screen that
+  imports the kit's `Create` or `Edit`.
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice
   to set it to `false` does not apply (the copied files use `import type`, and
   `npm run typecheck` passes with it on).
@@ -97,9 +117,11 @@ ADR 0005 (bindings) before changing anything here.
   `LOCAL_CHANGES.md`. In backend3's own code, a new key goes in its resource,
   editor, screen, enum or error namespace; `app.*` is only the shell that no
   screen owns (title, footer, about page, update prompt, data-provider
-  notice); ADR 0030 §3 has the details. A new top-level namespace needs an
-  amending ADR and an entry in `NAMESPACES` of `src/i18n/key-usage.test.ts`,
-  which a test there checks (ADR 0030 §4).
+  notice); ADR 0030 §3 has the details. The controls that every resource
+  form shares are under `app.form`, as ADR 0048 (Proposed) asks the
+  maintainer to allow. A new top-level namespace needs an amending ADR and
+  an entry in `NAMESPACES` of `src/i18n/key-usage.test.ts`, which a test
+  there checks (ADR 0030 §4).
 - **Authentication (ADR 0006).** The auth provider in
   `src/auth/auth-provider.ts` is the only code that talks to
   `/api/admin/auth`. The session is an `HttpOnly` cookie, so the admin never
@@ -358,7 +380,11 @@ console error, and the guard ignores only the listed ones. A list of two or
 more answers goes in Playwright's `[value, options]` form,
 `test.use({ expectedHttpErrors: [[...], { scope: "test" }] })`: Playwright
 takes any array whose second item is an object for that form, and would read
-only the first answer (`e2e/session-expiry.spec.ts`). A test that signs
+only the first answer (`e2e/session-expiry.spec.ts`). The path may be a
+regular expression, for a record whose id the test learns only when it runs.
+A test that writes a label names it with `writtenLabelName` of
+`e2e/written-labels.ts`, so that the label list's tests, which run beside
+it, still hold. A test that signs
 out ends every session of the seed account, which the other tests share in
 parallel, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
 that file in its own `sign-out` project, after every other admin test has passed,

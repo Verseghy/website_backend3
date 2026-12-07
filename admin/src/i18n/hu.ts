@@ -34,7 +34,8 @@
  * keys of `ra-language-english` plus the three kit-only keys; `kit.*` holds the
  * other strings of the copied kit and shadcn/ui files, which upstream
  * hard-codes in English (ADR 0021 §3); `app.*` holds backend3's application
- * shell (title, footer, about page, update prompt, data-provider notice);
+ * shell (title, footer, about page, update prompt, data-provider notice) and,
+ * as ADR 0048 (Proposed) asks, the controls that every resource form shares;
  * `dashboard.*` holds the dashboard; `auth.*` holds the sign-in screens and the
  * sign-out of ADR 0006; `recorder.*` holds the development-only clipboard
  * recorder (editor.md §13.1). ADR 0030 §3 says which namespace a new key
@@ -311,6 +312,15 @@ export const hu = {
       // No placeholders: ra-core shows a data-provider error by translating its
       // `message` with only `_` as an option (useListController `onError`).
       not_available: "Ez a funkció még nem érhető el.",
+    },
+    // The controls that the resource forms share (SHR-06, LBL-02): the save
+    // toolbar and the colour picker. ADR 0030 §3 has no row for them; ADR
+    // 0048 (Proposed) asks the maintainer to allow them here.
+    form: {
+      save_and_back: "Mentés és vissza",
+      save_and_edit: "Mentés és szerkesztés",
+      save_and_new: "Mentés és új",
+      pick_color: "Szín kiválasztása",
     },
   },
   // Strings of the copied shadcn-admin-kit and shadcn/ui files that ra-core

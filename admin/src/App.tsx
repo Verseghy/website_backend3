@@ -32,7 +32,8 @@
  *
  * The resources are registered here, each with its screens from
  * `src/resources/<resource>/`; their data-provider handlers come from
- * `src/resources/handlers.ts`. So far the labels' list („Címkék”).
+ * `src/resources/handlers.ts`. So far the labels („Címkék”): their list
+ * and their create and edit forms.
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -55,6 +56,7 @@ import { Dashboard } from "@/dashboard/Dashboard"
 import { ABOUT_PATH } from "@/layout/AppFooter"
 import { createAppLayout } from "@/layout/AppLayout"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
+import { LabelCreate, LabelEdit } from "@/resources/labels/LabelForm"
 import { LabelList } from "@/resources/labels/LabelList"
 import { ADMIN_BASENAME } from "@/router"
 
@@ -173,6 +175,8 @@ export function AdminApp({
       <Resource
         name={LABELS_RESOURCE}
         list={LabelList}
+        create={LabelCreate}
+        edit={LabelEdit}
         recordRepresentation="name"
       />
       <CustomRoutes>

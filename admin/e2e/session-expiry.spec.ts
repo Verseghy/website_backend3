@@ -11,10 +11,9 @@
  * `/api/admin/auth/me` opens the dialog over the unchanged page instead of
  * the sign-in page, the real `/api/admin/auth/login` signs the seed account
  * in again, and the check that waited is sent again and passes. The page's
- * element stays the same throughout, so a form on it would keep what was
- * typed. The save of a typed value through the data provider is covered by
- * `src/data-provider/expired-session-edit.test.tsx` until an admin screen
- * with a form exists; the first such screen (the label forms) adds it here.
+ * element stays the same throughout. A save that meets the ended session
+ * waits the same way: the label form keeps what was typed, and the save is
+ * sent again after the sign-in and stores it.
  *
  * „Kilépés” posts `/auth/logout`, but only after this context's cookie is
  * gone: the request carries no session, the server answers `401` and ends
@@ -23,10 +22,13 @@
  * `e2e/sign-out.spec.ts`. It needs the seed account: `LOCO_ENV=e2e cargo
  * loco db seed` after the server has migrated `backend3_e2e`.
  */
+import { randomBytes } from "node:crypto"
+
 import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { writtenLabelName } from "./written-labels.ts"
 
 /** The cookie that carries the admin session (ADR 0006 §1). */
 const SESSION_COOKIE = "__Host-admin_session"
@@ -34,10 +36,10 @@ const SESSION_COOKIE = "__Host-admin_session"
 // The `401` answers that an ended session gets, and that Chromium logs: the
 // session check and the identity on the way back to the tab, the activity
 // tracker's refresh on a click before the new sign-in, a wrong password,
-// and „Kilépés”'s sign-out without a session. A list of more than one
-// answer goes in Playwright's `[value, options]` form: Playwright reads any
-// array whose second item is an object as that form, and would take the
-// first answer for the list.
+// „Kilépés”'s sign-out without a session, and the save of a label. A list
+// of more than one answer goes in Playwright's `[value, options]` form:
+// Playwright reads any array whose second item is an object as that form,
+// and would take the first answer for the list.
 test.use({
   expectedHttpErrors: [
     [
@@ -45,6 +47,7 @@ test.use({
       { status: 401, path: "/api/admin/auth/refresh" },
       { status: 401, path: "/api/admin/auth/login" },
       { status: 401, path: "/api/admin/auth/logout" },
+      { status: 401, path: /^\/api\/admin\/labels\/\d+$/ },
     ],
     { scope: "test" },
   ],
@@ -83,7 +86,73 @@ async function endSessionAndReturn(page: Page): Promise<void> {
   })
 }
 
+/**
+ * The id of this file's own label, created on the first run and edited by
+ * every later one, so that a local database gains one label in all.
+ *
+ * @param page - the test's page, signed in.
+ * @returns the label's id.
+ */
+async function ownLabel(page: Page): Promise<number> {
+  const name = writtenLabelName("munkamenet-próba")
+  // The written labels sort last, so they lead the descending list.
+  const list = await page.request.get(
+    "/api/admin/labels?perPage=100&sort=name&order=DESC"
+  )
+  const { data } = (await list.json()) as {
+    data: { id: number; name: string }[]
+  }
+  const existing = data.find((label) => label.name === name)
+  if (existing !== undefined) {
+    return existing.id
+  }
+  const created = await page.request.post("/api/admin/labels", {
+    data: { name, color: "#1E88E5" },
+    // A write with the session cookie needs the admin's origin (ADR 0044).
+    headers: { Origin: new URL(page.url()).origin },
+  })
+  expect(created.status()).toBe(201)
+  return ((await created.json()) as { id: number }).id
+}
+
 test.describe("the in-place sign-in when the session ends", () => {
+  test("keeps a typed value in the label form and stores it after the sign-in", async ({
+    page,
+  }) => {
+    await signIn(page)
+    const id = await ownLabel(page)
+    const labelPath = `/api/admin/labels/${id}`
+    await page.goto(`/admin/labels/${id}`)
+    const color = page.locator('input[name="color"]')
+    // A colour that the last run did not store.
+    const typed = `#${randomBytes(3).toString("hex")}`
+    await color.fill(typed)
+
+    await page.context().clearCookies({ name: SESSION_COOKIE })
+    await page
+      .getByRole("button", { name: "Mentés és szerkesztés", exact: true })
+      .click()
+    const dialog = page.getByRole("dialog", { name: "Lejárt a munkamenet" })
+    await expect(dialog).toBeVisible()
+    await expect(color).toHaveValue(typed)
+
+    const saved = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === labelPath &&
+        response.request().method() === "PUT" &&
+        response.status() === 200
+    )
+    await dialog.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+    await dialog.getByRole("button", { name: "Bejelentkezés" }).click()
+    await saved
+    await expect(dialog).toBeHidden()
+    await expect(color).toHaveValue(typed)
+    expect(new URL(page.url()).pathname).toBe(`/admin/labels/${id}`)
+    expect(await (await page.request.get(labelPath)).json()).toMatchObject({
+      color: typed,
+    })
+  })
+
   test("asks for the password over the unchanged page and goes on after the sign-in", async ({
     page,
   }) => {
