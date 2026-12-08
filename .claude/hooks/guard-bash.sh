@@ -123,13 +123,9 @@
 #   and spellings these readings miss (a cat here-string inside a group,
 #   a heredoc in a group that does not close on the line after its body).
 #   ADR 0035's and ADR 0036's "Negative and risks" list these paths.
-#   Not in those lists, and not read either: the command string of `env -S`
-#   (--split-string), for every check; and for check 2 a percent-encoded
-#   parameter name in a URI (`?host%61ddr=`), and a variable that is set
-#   without a NAME=value word (`read`, `printf -v`, `NAME+=`). An assignment
-#   that the shell gives only to an earlier command hides the environment's
-#   value from check 2 in the later ones too (see scoped_segments). Layer 3
-#   still checks the target of the cargo commands in all of these.
+#   Not in those lists, and not read either: for check 2, a variable that is
+#   set without a NAME=value word (`read`, `printf -v`, `NAME+=`). Layer 3
+#   still checks the target of the cargo commands there.
 #
 # Contract with Claude Code (verified against the "Hooks reference" of the
 # Claude Code docs, 2026-10-25)
@@ -232,7 +228,23 @@
 #         the listed cargo loco and cargo test, because they start the same
 #         programs (see db_commands).
 #     The last three points are the maintainer's answer to D69 of
-#     2026-10-25, which ADR 0028 section 4 records too.
+#     2026-10-25, which ADR 0028 section 4 records too. The answer to D175 of
+#     2026-12-08 (research: DECISIONS R41) is the acceptance for three more:
+#       - the command that `env -S` (--split-string) makes of its string is
+#         read like any other command, for every check (see env_segments);
+#       - check 2 decodes percent-encoded parameter names in a database URI
+#         (`?host%61ddr=`, see uri_targets);
+#       - in check 2, a variable set only for one command (`PGHOSTADDR=
+#         true; psql`) does not count for the commands after it.
+#     That last point is how the answer reads; it is built to err towards
+#     blocking (see lasting_assignments and scoped_segments). Only a value
+#     set for a single command, or inside the script of a `sh -c`, stops
+#     counting. One that the shell keeps (`export`, a bare assignment)
+#     replaces the environment's. Wherever the hook cannot tell, every
+#     possible value is checked. That includes a value set in a subshell, a
+#     pipeline or the background, and a NAME=value argument (`echo
+#     PGHOST=x`): as before, a remote one counts for the later commands, but
+#     a local one no longer hides the environment's.
 #   - It reads DATABASE_URL, PGHOST, PGHOSTADDR, PGSERVICE, MYSQL_HOST and
 #     IMPORT_SOURCE_DATABASE_URL from its own environment (the one Claude Code
 #     passes to hooks) for the "environment" target source of check 2. That is
@@ -328,6 +340,17 @@ def digits_value($base):
 # decoded_text) only need to be right for the ASCII letters the checks match.
 def codepoint_text:
   if (. >= 0 and . < 55296) or (. > 57343 and . <= 1114111) then [.] | implode else "\ufffd" end;
+
+# A text with its percent escapes decoded once (`%61` is a), as libpq and sqlx
+# decode a parameter name of a connection URI (see uri_targets, D175). A `%`
+# without two hexadecimal digits stays, and a byte above 0x7F becomes the code
+# point of that number, which is enough for the ASCII names matched.
+def percent_decoded:
+  split("%") as $p
+  | ($p[0] // "")
+    + ([$p[1:][]
+        | if test("^[0-9A-Fa-f]{2}") then (.[:2] | digits_value(16) | codepoint_text) + .[2:] else "%" + . end]
+       | join(""));
 
 # The positional words of an argument list: options are skipped, and so is the
 # word after an option that takes a separate value.
@@ -631,6 +654,39 @@ def synthetic_text($kind):
   select(length == 4 and .[0] == synthetic_marker and .[1] == $kind)
   | {verb: .[2], text: (.[3] | try @base64d catch "")};
 
+# The first word of a segment that tells scoped_segments where a variable is
+# set (D175); no check reads such a segment. The lexer writes them between the
+# segments, in the order in which the shell runs them, and strip_heredocs
+# writes one before and one after a heredoc body that a shell reads. With NUL
+# and the word oc for the reasons given at synthetic_marker. The words after
+# the marker are:
+#   - open lexer: a subshell group, an unquoted $(...), `...` or <(...), or a
+#     compound command (`{ ...; }`, if, case, a loop) starts, which sees the
+#     variables of the shell around it;
+#   - open command NAME=value ...: a script that the last command runs starts
+#     (`sh -c '...'`, a here-string), which also sees the assignments of that
+#     command; or, without any, a double-quoted $(...) or `...`;
+#   - reads: the next segment reads a heredoc;
+#   - open heredoc: the body of that heredoc starts;
+#   - close lexer|command|heredoc [keep|maybe]: the innermost open scope of
+#     that kind ends. What was set in it holds after it (keep), may hold
+#     (maybe), or is gone;
+#   - set NAME=value ...: the command before set these for the commands after
+#     it as well; or maybe NAME=value ...: it may have (see
+#     lasting_assignments);
+#   - list: a list of commands (`a && b`) ended; or back: it ended with `&`,
+#     so it ran in the background, in a subshell.
+def scope_marker: "\u0000oc-guard-scope";
+
+# The index of the last element of a list for which f is true, or null. It
+# looks from the end, where the innermost open scope stands.
+def last_index(f): first(range(length - 1; -1; -1) as $i | select(.[$i] | f) | $i) // null;
+
+# The word that strip_heredocs leaves on the receiving line in place of the
+# operator of a heredoc that a shell reads, so that the lexer knows which
+# command reads the body (see the marker `reads` above).
+def heredoc_marker: "\u0000oc-guard-heredoc";
+
 # How xargs or GNU parallel among the words before a command passes its input
 # on to that command: null when neither runs it, or when xargs reads its
 # arguments from a file (-a, --arg-file), because the command then gets the
@@ -741,7 +797,7 @@ def cargo_subcommand:
 # not end it.
 def token_re:
   "(#[^\\n]*)"
-  + "|((?:[0-9]+|&)?[<>]+&?[0-9-]*)"
+  + "|((?:[0-9]+|&)?(?:>\\||[<>]+&?[0-9-]*))"
   + "|(&&|\\|\\||;;|\\|&|[;&|()`\\n])"
   + "|((?:\\$'(?:\\\\[\\s\\S]|[^'\\\\])*'|'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]|[^\\s'\"\\\\;&|()<>`#])"
   + "(?:\\$'(?:\\\\[\\s\\S]|[^'\\\\])*'|'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\\\\[\\s\\S]|[^\\s'\"\\\\;&|()<>`])*)";
@@ -875,6 +931,84 @@ def sq_quote: "'" + gsub("'"; "'\\''") + "'";
 def quoted_separators_blanked:
   gsub("(?<s>'[^']*'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\")"; .s | gsub("[;&|()]"; "_"));
 
+# ------------------------------------------------------------------ env -S
+#
+# `env -S STRING` (--split-string) splits STRING into words, puts them in its
+# own place among env's arguments and reads those again, so `env -S 'oc
+# delete' pvc data` runs `oc delete pvc data`. Since D175 the hook reads the
+# command that env then runs like any other (see env_segments in lex). The
+# rules are those of GNU env (coreutils 9, src/env.c, build_argv and
+# parse_split_string).
+
+# Whether a text may hold an `env -S`: the fast path (see may_matter) must not
+# skip it, because env's own escapes can hide a trigger word from its test
+# (`oc\_delete`, `oc\c`). The text is read with its quotes and backslashes
+# dropped, as the shell drops them from `e\nv "-S"`.
+def may_hold_env_split:
+  split("\"") | join("") | split("'") | join("") | split("\\") | join("")
+  | contains("env") and test("-[iv0]*S|--s");
+
+# The readings of a heredoc's receiving line that may hold an `env -S`, for
+# the receiver tests (see heredoc_replacement), as unquoted_texts gives them:
+# without the option before a joined string (`env -S'bash -s' <<'EOF'`,
+# `--split-string='bash -s'`) and with env's `\_` and `\c` as blanks.
+def env_split_texts:
+  select(may_hold_env_split)
+  | gsub("\\\\[_c]"; " ") | unquoted_texts
+  | gsub("(?<b>\\s)(?:-[iv0]*S|--s[a-z-]*=)"; .b + " ");
+
+# The words into which env splits a -S string. Blanks outside quotes and `\_`
+# end a word, a `#` that starts a word and `\c` end the string, '...' keeps
+# every backslash but those of `\\` and `\'`, and elsewhere a backslash
+# escapes as in C. A ${NAME}, which env expands, stays as text, so the checks
+# see an expansion (see holds_expansion). env refuses an open quote and an
+# unknown escape, which are read as text here.
+def env_split_words:
+  def escaped: {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\u000b", "_": " "}[.] // .;
+  reduce scan("[ \\t\\n\\x0b\\f\\r]+|'(?:\\\\[\\\\']|[^'])*+'|\"(?:\\\\[\\s\\S]|[^\"\\\\])*+\"|\\\\[\\s\\S]|[^ \\t\\n\\x0b\\f\\r'\"\\\\#]+|[\\s\\S]") as $t
+    ({out: [], word: null, end: false};
+     if .end then .
+     elif $t == "\\c" or ($t == "#" and .word == null) then .end = true
+     elif $t == "\\_" or ($t | test("^[ \\t\\n\\x0b\\f\\r]")) then
+       (if .word == null then . else .out += [.word] | .word = null end)
+     else
+       .word = (.word // "")
+         + ($t | if length > 1 and startswith("'") then .[1:-1] | gsub("\\\\(?<c>[\\\\'])"; .c)
+                 elif length > 1 and startswith("\"") then
+                   [.[1:-1] | scan("\\\\[\\s\\S]|[^\\\\]+") | if startswith("\\") then .[1:] | escaped else . end] | join("")
+                 elif length > 1 and startswith("\\") then .[1:] | escaped
+                 else . end)
+     end)
+  | .out + (if .word == null then [] else [.word] end);
+
+# The first `env -S` among the words of a segment, as {place, before, string,
+# rest}: the words before env, those before the option (env and its earlier
+# options included), its string and the words after it; or null. env reads
+# its options only up to the first other word, so in `env git log -S 'oc
+# delete pvc'` the -S is git's. The string is joined to the option or the
+# next word, the short option may follow others (`-iS`), and getopt accepts
+# every beginning of the long one that no other option shares (`--s`). Every
+# `env` word counts, wherever it stands, as every `oc` word does.
+def env_split_string:
+  . as $s
+  # The same, for an env whose options go on at index $j.
+  | def from_option($j):
+      ($s[$j] // "") as $w
+      | if ($w | test("^-[^-]|^--.") | not) then empty
+        else
+          (first($w | capture("^-[iv0]*S(?<v>[\\s\\S]*)$", "^(?<n>--s[a-z-]*)(?:=(?<v>[\\s\\S]*))?$")
+                 | select((.n // "") as $n | "--split-string" | startswith($n))) // null) as $o
+          | if $o == null then
+              # -u, -C and -a (BSD: -P, -L and -U) take the next word as their
+              # value when nothing is joined to them.
+              from_option($j + (if $w | test("^-[iv0]*[uCaPLU]$|^--[uca][a-z0-9-]*$") then 2 else 1 end))
+            elif $o.v == null or ($o.v == "" and $o.n == null) then
+              {before: $s[:$j], string: ($s[$j + 1] // ""), rest: $s[$j + 2:]}
+            else {before: $s[:$j], string: $o.v, rest: $s[$j + 1:]} end
+        end;
+  first(range(0; $s | length) as $i | select($s[$i] == "env" or ($s[$i] | endswith("/env")))
+        | {place: $s[:$i]} + from_option($i + 1)) // null;
+
 # ------------------------------------------------------------------ heredocs
 #
 # A heredoc is found on its receiving line, the line that holds the `<<`
@@ -969,7 +1103,8 @@ def heredoc_operator_is_sure($st):
 # by a `<`, which no delimiter starts with, and the look-behind keeps its
 # last two from counting. Neither is a `<<` whose delimiter is not a plain
 # word (`<<\EOF`, `<<"$X"`): its body is then read as commands, which errs
-# towards blocking.
+# towards blocking, with the variables set for a shell that reads it (see
+# is_single_command).
 def heredoc_operators:
   match("(?<!<)<<-?[ \\t]*(?<q>['\"]?)(?<d>[A-Za-z0-9_.-]+)\\k<q>"; "g")
   | {offset, length, q: .captures[0].string, d: .captures[1].string};
@@ -1014,27 +1149,34 @@ def is_heredoc_delimiter($d):
 # {line, readings, joined}: the receiving line without its operators (with
 # here-strings in their place for xargs or parallel), the reading lines,
 # each after a line break, and whether $next is part of the receiving text.
+# A body that a shell reads stands between two scope markers, and a marker
+# word takes its operator's place, so that the variables set for the command
+# that reads it count in it (D175; see scope_marker and heredoc_marker).
 #   $taken - the heredocs, as heredoc_operators gives them, with .body;
-#   $next  - the line after the last body, or null at the end of the text.
-def heredoc_replacement($taken; $next):
+#   $next  - the line after the last body, or null at the end of the text;
+#   script - the filter that reads the heredocs inside such a body.
+def heredoc_replacement($taken; $next; script):
   . as $l
   | (reduce ($taken | reverse[]) as $op ($l; .[:$op.offset] + " " + .[$op.offset + $op.length:])) as $line
   | (($next != null) and (($line | test("\\|&?[ \\t]*$")) or ($next | test("^[ \\t]*[)}]")))) as $joined
   | ($line + (if $joined then " " + $next else "" end)) as $recv
   # Each reading of the line counts (see unquoted_texts).
-  | [$recv | unquoted_texts, (select(test("['\"]")) | quoted_separators_blanked | unquoted_texts)] as $plain
+  | [$recv | unquoted_texts, (select(test("['\"]")) | quoted_separators_blanked | unquoted_texts), env_split_texts] as $plain
   | (first($plain[] | select(test(in_cluster_receiver_re)) | capture(in_cluster_receiver_re).verb) // null) as $verb
   | any($plain[]; test(pod_stdin_receiver_re)) as $pod
   | (first($plain[] | select(test(manifest_receiver_re)) | capture(manifest_receiver_re).verb) // null) as $manifest
   | any($plain[]; test(runner_receiver_re)) as $runner
   | any($plain[]; test(shell_receiver_re) or test(var_receiver_re)) as $shell
   | {joined: $joined,
-     line: (if $runner then
-              reduce ($taken | reverse[]) as $op ($l; .[:$op.offset] + " <<< " + ($op.body | sq_quote) + " " + .[$op.offset + $op.length:])
-            else $line end),
+     line: (($shell and $verb == null) as $script
+            | reduce ($taken | reverse[]) as $op ($l;
+                .[:$op.offset]
+                + (if $script then " " + heredoc_marker else "" end)
+                + (if $runner then " <<< " + ($op.body | sq_quote) else "" end)
+                + " " + .[$op.offset + $op.length:])),
      readings: ([$taken[] | .body as $body
         | (if $verb != null then "oc \($verb) stdin -- sh -c \($body | sq_quote)"
-           elif $shell then $body
+           elif $shell then "\(scope_marker) open heredoc\n\($body | script)\n\(scope_marker) close heredoc"
            elif .q == "" then [$body | scan("\\$\\([\\s\\S]*?\\)|`[^`]*`")] | join("\n")
            else "" end),
           (if $pod then $body | synthetic_segment("pod-stdin"; "run") | join(" ") else empty end),
@@ -1074,7 +1216,7 @@ def strip_heredocs($aware):
         | if ($h.taken | length) == 0 then .out += [$l]
           else
             $lines[$h.c] as $next
-            | ($l | heredoc_replacement($h.taken; $next)) as $r
+            | ($l | heredoc_replacement($h.taken; $next; if contains("<<") then strip_heredocs($aware) else . end)) as $r
             # When the next line goes on with the pipeline, it comes right
             # after the receiving line, and the readings after both, so that
             # a reading does not stand between them as a stage of its own
@@ -1177,7 +1319,7 @@ def watched_var_re: "DATABASE_URL|PGHOST|PGSERVICE|MYSQL_HOST";
 # test. lex skips the chunks for which this is false, because no check can
 # block a segment without such a word.
 def may_matter:
-  test("\\$['\"]")
+  test("\\$['\"]") or may_hold_env_split
   or (split("\"") | join("") | split("'") | join("")
       | split("\\n") | join(" ") | split("\\t") | join(" ") | split("\\") | join("")
       | test(trigger_re + "|" + watched_var_re));
@@ -1277,10 +1419,71 @@ def substitution_use($sh):
     elif ($p == "$" or $p == "`") and ($before | is_command_place) then "command"
     else null end;
 
+# The variables check 2 reads, as assignment words.
+def watched_assignment_re:
+  "^(?<name>DATABASE_URL|PGHOST|PGHOSTADDR|PGSERVICE|MYSQL_HOST|IMPORT_SOURCE_DATABASE_URL)=(?<value>[\\s\\S]*)$";
+
+# The words of a list that are such assignments.
+def watched: map(select(test(watched_assignment_re)));
+
+# Whether a command, given as its words, is surely nothing but that one
+# command, so that a variable set for it reaches no other command that the
+# hook reads. It is not when a word holds an expansion (`"$@"` in a function
+# may be any command), or names a shell or a program that starts one, which
+# may run text that the hook reads elsewhere (`{ PGHOST=x bash; } <<'EOF'`,
+# `PGHOST=x bash <<\EOF`), or a builtin that can keep the variable (`PGHOST=x
+# :` in sh, `PGHOST=x export PGHOST` in bash). Every word counts, not only the
+# first, which errs towards blocking.
+def is_single_command:
+  all(.[]; (test("[$`]") or is_shell_word
+            or (basename | IN("eval", "watch", "source", ".", "exec", "sudo", "doas", "xargs", "parallel",
+                              ":", "break", "continue", "declare", "exit", "export", "local", "readonly", "return",
+                              "set", "shift", "times", "trap", "typeset", "unset"))) | not);
+
+# What the words of a segment, without its scripts and the targets of its
+# redirections, set for the commands after it (D175), as {command, set,
+# maybe}: the command word (null when there is none), the watched assignments
+# that the shell keeps, and those that it may keep.
+#   - A segment of assignments alone keeps them, and so do the arguments of
+#     export and the other declaration builtins.
+#   - An assignment before another command, or among env's own arguments, is
+#     only for that command and counts in neither list, when it surely is a
+#     single command (see is_single_command).
+#   - Every other NAME=value word is a maybe: the shell may well use it later
+#     (`set -- PGHOST=x`, `for e in PGHOST=x`, `export $(echo PGHOST=x)`, an
+#     argument of a function that exports it, a line written to a file).
+# Keywords may stand before all of it (`then export X=1`), and so may `time`,
+# `command` and `builtin` with their options (`time -p export X=1`).
+#   $array - whether the words stand in an array (`E=(env PGHOST=x)`), which
+#            holds words for later commands, so that each is a maybe.
+def lasting_assignments($array):
+  (if .[0] == "function" then .[2:] else . end)
+  | (first(range(0; length) as $k
+       | select(.[$k] | IN("{", "!", "if", "then", "elif", "else", "while", "until", "do", "time", "command", "builtin", "-p", "--") | not)
+       | $k) // length) as $k
+  | .[$k:]
+  | (first(range(0; length) as $n | select(.[$n] | test("^[A-Za-z_][A-Za-z0-9_]*(?:\\[[^\\]]*\\])?\\+?=") | not) | $n) // length) as $n
+  | (.[:$n] | watched) as $before
+  | .[$n:] as $run
+  | ($run[1:] | watched) as $args
+  | {command: $run[0], set: [], maybe: ($before + $args)}
+  | if .maybe == [] or $array then .
+    elif .command == null then .set = $before | .maybe = []
+    elif .command | IN("export", "declare", "typeset", "readonly", "local") then .set = $args | .maybe = $before
+    else
+      # The command that env runs, after its options and assignments.
+      (if .command | basename == "env"
+       then first(range(1; $run | length) as $k | select($run[$k] | startswith("-") or is_assignment | not) | $k) // 0
+       else 0 end) as $k
+      | if $run[$k:] | is_single_command then .maybe = ($run[$k:] | watched) else . end
+    end;
+
 # Splits shell text into an array of segments; each segment is an array of
-# words. Nested command strings are appended as further segments, after the
-# segments of the text they came from. A word is split again as a command
-# line when a shell would run it:
+# words. The segments stand in the order in which the shell runs them, with
+# markers between them that say where a variable is set (see scope_marker,
+# D175): a nested command string comes right after the segment that runs it,
+# and a substitution before the segment that uses its output. A word is split
+# again as a command line when a shell would run it:
 #   - the command string of -c (or --command), also after more options such
 #     as `--` or `-o pipefail` (`sh -c -- '...'`), and for a shell also in a
 #     combined option (`sh -ce '...'`);
@@ -1319,6 +1522,8 @@ def substitution_use($sh):
 #     A word there that is one double-quoted $(...) or `...` takes that
 #     output as one word, since the quotes keep the shell from splitting it
 #     (`"$(echo oc)" delete ...`, see quoted_command_text);
+#   - (D175) the command that `env -S` makes of its string (see
+#     env_segments);
 #   - and, in any other word, every $(...) or `...` inside double quotes.
 # A long text is cut into chunks first (see `chunks`), and chunks that cannot
 # matter (see may_matter) are not lexed, unless $all asks for every chunk.
@@ -1349,6 +1554,117 @@ def lex($depth; $all):
   # <<EOF ... EOF'` reads the manifest, and a script for oc exec inside `ssh
   # host '...'` runs in the cluster.
   def script_segments: gsub("\\\\\\n"; "") | heredoc_texts | lex($depth + 1; false)[];
+  # The segments of the command that an `env -S` runs (D175): the command is
+  # written out with the words of the string in the option's place and lexed
+  # again, so that every rule reads it as if it had been typed that way, a
+  # further `env -S` or a `sh -c` in the string included. The text that the
+  # segment reads on stdin is piped into it. A string with a $(...) or `...`
+  # is also read as shell text, as a -c string is, because the shell fills it
+  # in before env splits it (`env -S "$(echo oc) delete ns web"`); when such a
+  # substitution is the whole string, the lexer may have put its output after
+  # it as a word of its own (see quoted_command_text), so the rest is read
+  # with and without that word.
+  #   $split - what env_split_string returned, never null;
+  #   $stdin - the words that an echo or printf pipes into it, and its
+  #            here-strings.
+  def env_segments($split; $stdin):
+    def command_text: map(sq_quote) | join(" ");
+    (if ($stdin | length) == 0 then "" else (["printf"] + $stdin | command_text) + " | " end) as $feed
+    | $split.string as $string
+    | ($split.before + ($string | env_split_words) + $split.rest | command_text),
+      (select($string | test("\\$\\(|`"))
+       | ($split.rest, (select($string | test("^(?:\\$\\(|`)[\\s\\S]*[)`]$")) | $split.rest[1:]))
+       | ($split.before | command_text) + " " + $string + " " + command_text)
+    | $feed + .
+    | lex($depth + 1; false)[];
+  # The lexer's state for a new segment, next to .cur and .pipe (see lex_chunk).
+  def fresh_segment:
+    {copt: false, cskip: false, hs: false, hstr: [], sh: false, rw: false, nested: [], subs: [], targets: [], scripts: [], heredoc: false,
+     kw: true, ended: []};
+  # Segments that run in a scope of their own (see scope_marker), or nothing
+  # when there are none.
+  #   $vars  - the assignments that only the scope sees;
+  #   $close - "keep" or "maybe" in a list when what it sets can outlast it.
+  def in_scope($vars; $close):
+    if length == 0 then []
+    else [[scope_marker, "open", "command"] + $vars] + . + [[scope_marker, "close", "command"] + $close] end;
+  # Opens a construct with variables of its own (see `open lexer` at
+  # scope_marker): .open holds those that are open, innermost last. They are
+  # kept apart from .stack, which the other checks read, because a `)` that
+  # ends a case pattern closes nothing.
+  #   $end - the word or character that ends it.
+  def enter($end): .open += [{$end, piped}] | .out += [[scope_marker, "open", "lexer"]];
+  # Closes the innermost $(...), `...` or ( ... ), with whatever is still open
+  # in it. What was set in it counts as a maybe after it, although the
+  # subshell has ended: D175 is about variables set for one command, the
+  # output of a $(...) may hand them on, and a parenthesis that the lexer
+  # misreads (`${x//)/}`) must not lose a remote value.
+  #   $end - ")" or "`".
+  def leave($end):
+    (.open | last_index(.end == $end)) as $i
+    | if $i == null or ($end == ")" and .open[-1].end == "esac") then .
+      else .out += [.open[$i:][] | [scope_marker, "close", "lexer", "maybe"]] | .open |= .[:$i] | .dirty = true end;
+  # Follows the keywords of compound commands. What such a command sets stays
+  # set after it, unless it stands in a pipeline (see emit_segment).
+  #   $word - the word as written, where a keyword may stand.
+  def compound_word($word):
+    ({"{": "}", "if": "fi", "case": "esac", "for": "done", "select": "done", "while": "done", "until": "done"}[$word]) as $end
+    | if $end != null then enter($end)
+      elif $word | IN("}", "fi", "esac", "done") then
+        (.open | last_index(.end == $word)) as $i
+        | if $i == null then . else .ended += .open[$i:] | .open |= .[:$i] end
+      else .kw = ($word | IN("then", "elif", "else", "do", "!", "time")) end;
+  # Marks the end of a list of commands (`a && b`) for scoped_segments, when
+  # something was set since the last one.
+  #   $sep - the separator that follows.
+  def mark_list($sep):
+    if (.dirty | not) or ($sep | IN("&&", "||", "|", "|&")) then .
+    else .out += [[scope_marker, if $sep == "&" then "back" else "list" end]] | .dirty = false end;
+  # Adds the current segment to .segs and, with everything that it runs, to
+  # .out (D175; scope_marker describes the markers).
+  #   $sep - the separator that ends it.
+  def emit_segment($sep):
+    # The current segment's words without those at the indices $drop.
+    def words_without($drop):
+      if ($drop | length) == 0 then .cur else [.cur | to_entries[] | select(.key | IN($drop[]) | not) | .value] end;
+    # Each part of a pipeline runs in a subshell, but zsh runs the last one in
+    # the shell itself.
+    ($sep == "|" or $sep == "|&") as $writes
+    | (.piped or $writes) as $in_pipe
+    | (if $depth >= 6 then null else words_without(.targets) | env_split_string end) as $split
+    # With env surely in the program's place, only its split command counts.
+    | ($split != null and ($split.place | is_bare_command_place)) as $splits
+    | (if $splits then $split.before + ($split.string | env_split_words) + $split.rest else .cur end) as $words
+    # A script is no assignment, also when it starts with one (`sh -c 'X=1 a'`).
+    | words_without(.targets + .scripts) as $args
+    | ($args | watched) as $own
+    | (.open[-1].array == true) as $array
+    | ($args | lasting_assignments($array)) as $last
+    # A here-string is a maybe (`read -r e <<< PGHOST=x; env $e psql`). A
+    # target can be gone: `> $(echo "")` leaves no word.
+    | (.targets - .scripts) as $targets
+    | [.cur[$targets[]] | values] as $redirected
+    | (if $splits then {} else $last | .maybe += ($redirected | watched) end) as $last
+    | (if $in_pipe then {maybe: (($last.maybe // []) + ($last.set // []))} else $last end) as $lasting
+    # The shell expands a command's words before it makes the assignments in
+    # front of it, but it makes bare assignments one after the other.
+    | ($last.command == null and ($splits | not)) as $bare
+    | [.subs[] | in_scope(if $bare then $own else [] end; [])[]] as $subs
+    # eval and source run their script in the shell itself. In `X=1 eval
+    # 'X=2'`, bash sets the X that eval alone sees.
+    | (if $last.command | IN("eval", "source", ".") | not then [] elif $in_pipe or $own != [] then ["maybe"] else ["keep"] end) as $close
+    | [("maybe", "set") as $k | $lasting[$k] // [] | select(length > 0) | [scope_marker, $k] + .] as $marks
+    | .segs += [$words]
+    | .dirty = (.dirty or $marks != [] or .ended != [] or $close != [])
+    | .out += (if $bare then [] else $subs end)
+        + (if .heredoc then [[scope_marker, "reads"]] else [] end)
+        + [$words]
+        + (.nested | in_scope($own; $close))
+        + (if $split == null then [] else [env_segments($split; (.pipe // []) + .hstr)] end)
+        + (if $bare then $subs else [] end)
+        + $marks
+        + [.ended | reverse[] | [scope_marker, "close", "lexer", if $writes or .piped then "maybe" else "keep" end]]
+    | mark_list($sep);
   # Ends the current segment at separator $sep and resets the per-segment
   # state. When the segment reads text on stdin, from an echo or printf
   # earlier in its pipeline or from its here-strings, that text is handled as
@@ -1406,12 +1722,18 @@ def lex($depth; $all):
         # The words an echo or printf pipes on (see printed_words), without
         # an echo's options and the assignments before it, or the
         # here-strings of a cat (see cat_here_strings).
-        | .pipe = (if $piped then (printed_words(.cur) // cat_here_strings(.cur; .hstr) // .pipe) else null end)
-        | .segs += [.cur] | .cur = []
+        | emit_segment($sep)
+        | .pipe = (if $piped then (printed_words($cur) // cat_here_strings($cur; .hstr) // .pipe) else null end)
+        | .piped = $piped
+        | .cur = []
       # A line break right after a separator does not end the pipeline:
       # `echo psql |` and `oc exec -i pod -- sh` on the next line are one.
-      else (if $piped or $sep == "\n" then . else .pipe = null end) end
-    | .copt = false | .cskip = false | .hs = false | .hstr = [] | .sh = false | .rw = false;
+      else
+        (if $piped or $sep == "\n" then . else .pipe = null end) | .piped = ($piped or (.piped and $sep == "\n"))
+        # `a && (b) &`
+        | (if $sep == "&" then mark_list($sep) else . end)
+      end
+    | . + fresh_segment;
   # Opens an unquoted substitution: $(...), `...` or a process substitution
   # <(...) or >(...). The current segment and its state are kept aside on
   # .stack, and the text inside starts segments of its own, as a shell runs
@@ -1419,9 +1741,9 @@ def lex($depth; $all):
   # .segs, for close_sub.
   #   $kind - "sub" for $(...) and <(...), "tick" for `...`.
   def open_sub($kind):
-    .stack += [{kind: $kind, segn: (.segs | length), cur, copt, cskip, hs, hstr, sh, rw, pipe}]
-    | .cur = [] | .copt = false | .cskip = false | .hs = false | .hstr = [] | .sh = false | .rw = false
-    | .pipe = null;
+    .stack += [{kind: $kind, segn: (.segs | length), cur, pipe, piped} + with_entries(select(.key | in(fresh_segment)))]
+    | .cur = [] | .pipe = null | .piped = false
+    | . + fresh_segment;
   # Closes the innermost substitution: its last segment ends, and the segment
   # around it goes on with the words after it. So in
   # `oc port-forward $(oc get pod -o name) 5432` the port is still a word of
@@ -1435,6 +1757,7 @@ def lex($depth; $all):
     finish_segment(")")
     | .stack[-1] as $o
     | .stack |= .[:-1]
+    | . + ($o | del(.kind, .segn, .stdin))
     | (if $depth >= 6 then null else $o.cur | substitution_use($o.sh) end) as $use
     | (if $use == null then null else .segs[$o.segn:] | printed_text end) as $text
     # (ADR 0036) A process substitution that an oc apply, oc create or oc
@@ -1456,7 +1779,6 @@ def lex($depth; $all):
     # leaves the words once substitution_use has seen it: `xargs oc <
     # <(echo delete ns web)` runs `oc delete ns web`.
     | (if $depth >= 6 or $o.stdin != true then null else .segs[$o.segn:] | printed_text end) as $stdin_text
-    | . + ($o | del(.kind, .segn, .stdin))
     | (if $o.stdin == true and .cur[-1] == "/dev/fd/63" then .cur |= .[:-1] else . end)
     | (if $stdin_text == null then . else .hstr += [$stdin_text] end)
     | if $text == null then .
@@ -1483,6 +1805,19 @@ def lex($depth; $all):
   # Lexes one chunk. $pipe is the piped echo or printf text that the chunk
   # before passes on, when the two were cut apart inside one pipeline; the
   # result carries the same for the next chunk.
+  #   .segs, .out: the segments so far, and the same with the nested ones and
+  #   the scope markers, which is the result (see emit_segment);
+  #   .nested, .subs: what the current segment runs: the segments of its
+  #   scripts, and those of each double-quoted $(...) or `...` in its words;
+  #   .heredoc: whether it reads a heredoc (see heredoc_marker);
+  #   .targets, .scripts: the indices in .cur of the targets of its
+  #   redirections (.rt: the token just read is a redirection that still needs
+  #   one) and of the words that a shell runs as a script;
+  #   .piped: whether it reads from a pipe;
+  #   .open: the open constructs with variables of their own (see enter), and
+  #   .ended: those that a keyword of the current segment ended;
+  #   .kw: whether a keyword may stand next (see compound_word);
+  #   .dirty: whether something was set since the last mark_list;
   #   .hstr: the here-strings of the current segment, for finish_segment;
   #   .sh, .rw: whether an earlier word of the current segment is a shell, or
   #   one of reparse_words. They are flags, set as each word is read, so that
@@ -1494,6 +1829,10 @@ def lex($depth; $all):
   #   .lt, .psin (ADR 0036): whether the token just read is a bare `<`, and
   #   whether it followed another one, so that the process substitution of
   #   `< <(...)` is read as the command's stdin (see close_sub);
+  #   .pst, .eq (D175): whether the bare < or > followed another redirection,
+  #   so that its process substitution is that one's target (`> >(tee log)`),
+  #   and whether the token just read is a word that ends in `=`, so that a
+  #   `(` right after it starts an array;
   #   .gpipe, .braces (ADR 0036): the text that the echo and printf commands
   #   of a subshell group `( ... )` or brace group `{ ...; }` print, set
   #   when the group has just closed, so that a `|` right after it (also
@@ -1507,29 +1846,40 @@ def lex($depth; $all):
   #   segments, as before.
   def lex_chunk($pipe):
     reduce scan(token_re) as $t
-      ({segs: [], cur: [], nested: [], pipe: $pipe, copt: false, cskip: false, hs: false, hstr: [],
-        sh: false, rw: false, dl: false, ps: false, lt: false, psin: false, rd: false, gpipe: null, braces: [], stack: []};
-       .dl as $dl | .ps as $ps | .lt as $lt | .psin as $psin | .rd as $rd | .gpipe as $gpipe
-       | .dl = false | .ps = false | .lt = false | .psin = false | .rd = false | .gpipe = null
+      ({segs: [], out: [], cur: [], pipe: $pipe, piped: false,
+        dl: false, ps: false, lt: false, psin: false, rd: false, rt: false, pst: false, eq: false, gpipe: null, braces: [], stack: [],
+        open: [], dirty: false} + fresh_segment;
+       .dl as $dl | .ps as $ps | .lt as $lt | .psin as $psin | .rd as $rd | .rt as $rt | .pst as $pst | .eq as $eq | .gpipe as $gpipe
+       | .dl = false | .ps = false | .lt = false | .psin = false | .rd = false | .rt = false | .pst = false | .eq = false | .gpipe = null
        | ((.stack | last // {}) | .kind) as $open
        | if $t[2] == "(" then
-           if $dl then open_sub("sub")
-           elif $ps then .cur += ["/dev/fd/63"] | open_sub("sub") | (if $psin then .stack[-1].stdin = true else . end)
-           else finish_segment("(") | .stack += [{kind: "group", segn: (.segs | length)}] end
+           if $dl then enter(")") | open_sub("sub")
+           elif $ps then
+             # The /dev/fd/63 of `< <(...)` leaves the words (see close_sub).
+             (if $pst and ($psin | not) then .targets += [.cur | length] else . end)
+             | .cur += ["/dev/fd/63"] | enter(")") | open_sub("sub") | (if $psin then .stack[-1].stdin = true else . end)
+           else
+             finish_segment("(") | .stack += [{kind: "group", segn: (.segs | length)}]
+             | enter(")") | (if $eq then .open[-1].array = true else . end)
+           end
          elif $t[2] == ")" then
-           if $open == "sub" then close_sub
-           elif $open == "group" then
-             finish_segment(")") | .stack[-1].segn as $sn | .stack |= .[:-1] | .gpipe = (.segs[$sn:] | printed_text)
-           else finish_segment(")") end
+           (if $open == "sub" then close_sub
+            elif $open == "group" then
+              finish_segment(")") | .stack[-1].segn as $sn | .stack |= .[:-1] | .gpipe = (.segs[$sn:] | printed_text)
+            else finish_segment(")") end)
+           | leave(")")
          elif $t[2] == "`" then
-           if $open == "tick" then close_sub else .cur += ["`"] | open_sub("tick") end
+           if $open == "tick" then close_sub | leave("`") else .cur += ["`"] | enter("`") | open_sub("tick") end
          elif $t[2] != null then
            finish_segment($t[2]) | (if $gpipe != null and ($t[2] == "|" or $t[2] == "|&") then .pipe = [$gpipe] else . end)
          elif $t[1] != null then
            .hs = ($t[1] | test("<<<$")) | .ps = ($t[1] | test("^[<>]$"))
            | .psin = ($lt and $t[1] == "<") | .lt = ($t[1] == "<") | .rd = true | .gpipe = $gpipe
+           | .rt = ($t[1] | test("[<>][&|]?$|<<-$")) | .pst = ($rt and .ps)
+         elif $t[3] == heredoc_marker then .heredoc = true
          elif $t[3] != null then (
-         [$t[3] | scan(part_re)] as $parts
+         (if .kw then compound_word($t[3]) else . end)
+         | [$t[3] | scan(part_re)] as $parts
          | ($parts | map(.[0] // (.[1] | values | dq_unescape) // .[2] // .[3] // (.[4] | values | ansi_c_text))
             | join("")) as $text
          # (ADR 0036) A `{` in the command name's place opens a brace group
@@ -1577,24 +1927,28 @@ def lex($depth; $all):
          | ($c.cmd or (.hs and $in_shell) or .rw) as $reparse
          | (if .hs then .hstr += [$text] else . end)
          | .copt = $c.copt | .cskip = $c.cskip | .hs = false
+         | (if $rt then .targets += [.cur | length] else . end)
+         | (if $reparse then .scripts += [.cur | length] else . end)
          | .cur += $words
          | .sh = ($in_shell or any($words[]; is_shell_word))
          | .rw = (.rw or any($words[]; basename | IN(reparse_words[])))
          | if $depth >= 6 then .
            elif $reparse then .nested += [$text | select(test("\\S")) | script_segments]
-           else .nested += [
+           else .subs += [
              $parts[] | .[1] | values | dq_unescape
              | scan("\\$\\(([\\s\\S]*)\\)|`([^`]*)`") | (.[0] // .[1])
              | select(test("\\S"))
-             | script_segments
+             | [script_segments]
            ]
            end)
-           | .dl = ($t[3] | endswith("$"))
+           | .dl = ($t[3] | endswith("$")) | .eq = ($t[3] | endswith("="))
          else . end)
     | close_all
     | (if (.cur | length) == 0 then .pipe else null end) as $carry
     | finish_segment("")
-    | {segs: (.segs + .nested), pipe: $carry};
+    # The chunk may only be a part of a longer group, so what was set in it
+    # stays set.
+    | {segs: (.out + [.open[] | [scope_marker, "close", "lexer", "keep"]]), pipe: $carry};
   reduce (gsub("\\\\\\n"; "") | chunks) as $chunk ({segs: [], pipe: null};
     # A chunk that reads piped text from the one before is lexed even without
     # a trigger word of its own (`... psql' |` then ` bash`).
@@ -2280,7 +2634,8 @@ def host_list_targets($from): split(",")[] | {from: $from, host: ., local: local
 
 # Targets of a connection URI: every host of its authority part, every
 # ?host= / &hostaddr= query value, and a ?service= value, which cannot be
-# checked. A value that is not a URI cannot be checked
+# checked. libpq and sqlx decode the names of the parameters, so the hook does
+# too (`?host%61ddr=`, D175). A value that is not a URI cannot be checked
 # and counts as not local; an empty value means "unset" and yields nothing.
 #   $from - where the value came from, for the message.
 def uri_targets($from):
@@ -2289,18 +2644,21 @@ def uri_targets($from):
   | if $m == null then
       (if $v == "" then empty else {from: $from, host: $v, local: false} end)
     else
-      ( ( ($m.auth | sub("^.*@"; "") | split(",") | if length == 0 then [""] else . end | .[]),
-          ($m.rest | scan("[?&]host(?:addr)?=([^&#]*)") | .[0]) )
-        | {from: $from, host: ., local: local_host} ),
-      # A service name points at a pg_service.conf entry, which cannot be read.
-      ($m.rest | scan("[?&]service=([^&#]*)") | .[0] | {from: $from, host: "service \(.)", local: false})
+      # The look-ahead leaves the value to the next match, so that a `?` in it
+      # still starts a parameter.
+      [$m.rest | scan("[?&]([^=&#?]*)=(?=([^&#]*))") | {name: (.[0] | percent_decoded), value: .[1]}] as $params
+      | ( ( ($m.auth | sub("^.*@"; "") | split(",") | if length == 0 then [""] else . end | .[]),
+            ($params[] | select(.name | IN("host", "hostaddr")) | .value) )
+          | {from: $from, host: ., local: local_host} ),
+        # A service name points at a pg_service.conf entry, which cannot be read.
+        ($params[] | select(.name == "service") | {from: $from, host: "service \(.value)", local: false})
     end;
 
 # The variables check 2 reads, as they reach one command: from assignments in
-# the command text ("inline": `VAR=value cmd`, `export VAR=...`, `env VAR=...`,
-# earlier in the same command or in an earlier segment, the latest one
-# winning) or else from the hook's own environment. $vars holds the inline
-# values of one segment (see `verdict`).
+# the command text ("inline": `VAR=value cmd` and `env VAR=... cmd` for that
+# command, `export VAR=...` and a bare `VAR=value` also for the later ones, the
+# latest one winning) or else from the hook's own environment. $vars holds the
+# inline values of one segment (see scoped_segments).
 
 # The targets of one variable's value.
 #   $name - the variable; $from - where the value came from, for the message.
@@ -2708,36 +3066,110 @@ def check_import_source($vars):
 # ------------------------------------------------------------------ verdict
 
 # Pairs every segment with the inline values of the watched variables in
-# scope for it: assignments anywhere in that segment or in an earlier one
-# (nested command strings come after the text they came from), the latest per
-# name. A fixed number of names per segment keeps the work linear in the
-# number of segments, however many assignments the command holds.
-# This does not follow the shell's scoping: a prefix of an earlier command
-# (`PGHOSTADDR=127.0.0.1 true; psql`) or an argument (`echo PGHOST=x; psql`)
-# counts for the later segments too, although they keep the environment's
-# value.
+# scope for it, as a list of {seg, vars}, following the shell (D175): an
+# assignment anywhere in a segment counts for that segment and for the scripts
+# it runs, and for later segments as lasting_assignments and scope_marker say.
+# So in `PGHOSTADDR=127.0.0.1 true; psql`, psql gets the environment's value.
+# The latest value per name wins. Where the hook cannot tell which values
+# apply, a segment is paired with each possible set of them, and every one is
+# checked: in `(export PGHOSTADDR=127.0.0.1); psql` the environment's value
+# counts, and in `(export PGHOSTADDR=192.0.2.1); psql` the one in the text. The
+# input is the array of all segments, with the markers, which are left out of
+# the result. A fixed number of names per set and of sets (see possible_sets)
+# keeps the work linear in the number of segments.
+#   .envs    - the possible sets of inline values in the current shell;
+#   .new     - the possible sets of what was set in the current scope;
+#   .list    - both, at the start of the current list of commands;
+#   .stack   - the open scopes, innermost last, with the state around them;
+#   .readers - the segments from the one that reads a heredoc to the end of
+#              its line, while .reading. The body runs with the variables of
+#              the shells among them, or of all when none is a shell the hook
+#              knows (`cat <<'EOF' | PGHOST=... bash`).
 def scoped_segments:
-  reduce .[] as $s ({vars: {}, out: []};
-    .vars += ([$s[] | capture("^(?<name>DATABASE_URL|PGHOST|PGHOSTADDR|PGSERVICE|MYSQL_HOST|IMPORT_SOURCE_DATABASE_URL)=(?<value>[\\s\\S]*)$")]
-              | map({(.name): .value}) | add // {})
-    | .out += [{seg: $s, vars: .vars}])
+  def assigned: [.[] | capture(watched_assignment_re) | {(.name): .value}] | add // {};
+  # A set with every value that names only local hosts written the same way,
+  # since the checks do not tell those apart.
+  def local_values_merged:
+    with_entries(.key as $n
+      | if [.value | var_value_targets($n; "")] | length > 0 and all(.[]; .local and .host != "")
+        then .value = (if $n | endswith("_URL") then "postgres://localhost" else "localhost" end) else . end);
+  # The distinct sets among those given. No real command has more than a few
+  # once its local values are merged, but every `PGHOST=... :` can double
+  # their number, so above 16 one set stands for all, with values that no
+  # check takes for local.
+  def possible_sets:
+    unique
+    | if length <= 16 then .
+      else map(local_values_merged) | unique
+        | if length <= 16 then . else [add | map_values("$(one of several values)")] end
+      end;
+  # Puts the current state aside and opens a scope in which $envs apply.
+  #   $how - how it ends when its `close` does not say ("keep", "maybe" or
+  #          null, see `close` at scope_marker).
+  def open_scope($kind; $how; $envs):
+    # A line can hold a second heredoc, whose body needs the readers again.
+    .stack += [{$kind, $how, envs, new, list} + (if $kind == "heredoc" then {readers} else {} end)]
+    | .envs = $envs | .new = [{}] | .list = {envs, new};
+  # Ends the innermost scope.
+  def close_innermost($how):
+    .stack[-1] as $o
+    | ($how // $o.how) as $how
+    | (if $how == "keep" then .new elif $how == "maybe" then .new + [{}] else [{}] end) as $sets
+    | .stack |= .[:-1]
+    | . + ($o | del(.kind, .how))
+    | if $sets == [{}] then . else (.envs, .new) |= ([.[] + $sets[]] | possible_sets) end;
+  # Ends the innermost scope of a kind. A scope still open in it was misread
+  # (a lone parenthesis in a heredoc's body), so what it set is a maybe.
+  def close_scope($kind; $how):
+    (.stack | last_index(.kind == $kind)) as $i
+    | if $i == null then .
+      else until((.stack | length) == $i + 1; close_innermost("maybe")) | close_innermost($how) end;
+  reduce .[] as $s ({envs: [{}], new: [{}], list: {envs: [{}], new: [{}]}, stack: [], readers: [], reading: false, out: []};
+    if $s[0] != scope_marker then
+      ($s | assigned) as $own
+      | (.envs | if $own == {} then . else map(. + $own) | possible_sets end) as $envs
+      | .out += [$envs[] | {seg: $s, vars: .}]
+      | if .reading then
+          .readers += [{$envs, depth: (.stack | length), keep: any($s[]; IN("source", ".", "eval")),
+                        shell: any($s[]; is_shell_word or IN("source", ".", "eval") or startswith("$"))}]
+        else . end
+    elif $s[1] == "set" then ($s[2:] | assigned) as $own | (.envs, .new) |= (map(. + $own) | possible_sets)
+    elif $s[1] == "maybe" then ($s[2:] | assigned) as $own | (.envs, .new) |= (. + map(. + $own) | possible_sets)
+    elif $s[1] == "list" then .list = {envs, new}
+    elif $s[1] == "back" then
+      .envs = (.envs + .list.envs | possible_sets) | .new = (.new + .list.new | possible_sets) | .list = {envs, new}
+    elif $s[1] == "reads" then (if .reading then . else .readers = [] | .reading = true end)
+    elif $s[1] == "close" then close_scope($s[2]; $s[3])
+    elif $s[2] == "heredoc" then
+      (.readers | map(select(.shell)) | if length == 0 then null else . end) as $shells
+      | ($shells // .readers) as $r
+      | .reading = false
+      # `source /dev/stdin <<'EOF'` runs the body in the shell itself. But
+      # strip_heredocs puts a line that starts with `)` before the body, so
+      # the subshell around it may have ended here.
+      | (.stack | length) as $depth
+      | open_scope("heredoc"; if any($r[]; .keep and .depth == $depth) then "keep" else "maybe" end;
+                   if ($r | length) == 0 then .envs else [$r[].envs[]] | possible_sets end)
+    else ($s[3:] | assigned) as $own | open_scope($s[2]; null; .envs | map(. + $own) | possible_sets) end)
   | .out;
 
 def verdict:
-  (.tool_input.command // "" | tostring) as $cmd
+  # No shell gets a NUL in a command, and the hook's own markers start with
+  # one, so it is read as a line break.
+  (.tool_input.command // "" | tostring | split("\u0000") | join("\n")) as $cmd
   | if (.tool_name // "Bash") != "Bash" then "allow"
     elif ($cmd | may_matter | not) then "allow"
     else
       # lex cuts a long command into chunks and skips those that cannot
       # matter, which keeps long commands cheap.
-      [$cmd | gsub("\\\\\\n"; "") | heredoc_texts | lex(0)[]] as $segs
-      | (first(($segs | scoped_segments[] | .vars as $vars | .seg
+      ([$cmd | gsub("\\\\\\n"; "") | heredoc_texts | lex(0)] | map(scoped_segments) | add) as $segs
+      | (first(($segs[] | .vars as $vars | .seg
                 | (check_kubectl, check_force_delete, check_oc_delete, check_oc_delete_raw, check_argocd_blocked, check_oc_patch,
                    check_argocd_patch_resource, check_argocd_app_patch, check_deletion_approval,
                    check_manifest_deletion_approval, check_db_wipe, check_sea_orm_wipe,
                    check_in_cluster, check_run_overrides, check_pod_stdin_redis_client, check_manifest_redis_client, check_port_forward,
                    check_db_target($vars), check_import_source($vars))),
-               ($segs | check_generated_delete)) // null) as $why
+               ($segs | map(.seg) | check_generated_delete)) // null) as $why
       | if $why == null then "allow" else "block\n\($why)" end
     end;
 
