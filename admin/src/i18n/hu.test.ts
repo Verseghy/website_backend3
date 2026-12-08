@@ -72,6 +72,8 @@ const WRITE_REFUSAL_PARAMS = {
   "media.invalid_name": [],
   "media.name_too_long": ["max"],
   "media.name_taken": ["name"],
+  "media.type_not_allowed": [],
+  "media.file_exists": ["name"],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {
@@ -229,6 +231,7 @@ describe("hu.ts", () => {
       forbidden: [],
       origin_mismatch: [],
       too_many_attempts: [],
+      server_busy: [],
       ...UPLOAD_REFUSAL_PARAMS,
       // The list contract's refusals name their parameter in `field` and
       // send no params (src/dtos/admin/list.rs).

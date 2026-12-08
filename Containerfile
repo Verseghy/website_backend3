@@ -224,6 +224,17 @@ COPY --from=admin --chown=0:0 /opt/app-root/src/admin/dist/ /app/admin/dist/
 # `podman run` from falling back to Loco's `development` environment.
 ENV LOCO_ENV=production
 
+# Give every freed block of 1 MiB or more back to the system at once
+# (mallopt(3), M_MMAP_THRESHOLD). By default glibc raises this threshold to
+# the largest block it has freed, up to 32 MiB, and keeps smaller ones, for
+# nearly every thread apart. A password is hashed on whichever blocking thread
+# is free, so each of those threads would come to keep the 19 MiB that
+# Argon2id fills. With this line, hashing needs 19 MiB for each of its permits
+# (settings.password_hashing) and keeps none of it. The new pages cost each
+# hash some milliseconds (14 on a slow virtual machine). tests/image_data/
+# checks the line.
+ENV MALLOC_MMAP_THRESHOLD_=1048576
+
 # Replace the inherited Red Hat labels that describe the base image, and add
 # the OCI ones ghcr.io uses to link the package to its repository.
 LABEL name="website_backend3" \

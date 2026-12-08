@@ -15,8 +15,9 @@
 //! - whether a range answer may stand under the request's `If-Range`
 //!   ([`range_answer_stands`]), which `ServeDir` ignores.
 //!
-//! [`entity_image_url`] is the other direction: the address below `/storage`
-//! that the admin API sends for a stored entity image (ADR 0015 §3).
+//! [`entity_image_url`] and [`library_file_url`] are the other direction: the
+//! address below `/storage` that the admin API sends for a stored entity
+//! image or a file of the media library (ADR 0015 §3).
 //!
 //! The router itself only does the file-system work and sets what these
 //! functions return. The media contract suite in `tests/media_contract/`
@@ -42,7 +43,10 @@
 use chrono::NaiveDateTime;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
-use crate::domain::media_rules::{EntityImageFolder, PathRuleError, relative_segments};
+use crate::domain::{
+    media_paths::UploadsPath,
+    media_rules::{EntityImageFolder, PathRuleError, relative_segments},
+};
 
 /// The path prefix of the served tree, on all three hosts (ADR 0015 §2).
 pub const STORAGE_PREFIX: &str = "/storage";
@@ -167,6 +171,23 @@ pub fn entity_image_url(
         url.extend(utf8_percent_encode(segment, SEGMENT));
     }
     Ok(url)
+}
+
+/// The root-relative address of a file of the media library,
+/// `/storage/uploads/...`, which the admin loads from its own host and an
+/// editor's content links to (ADR 0015 §3 and §5). Like
+/// [`entity_image_url`], never built from `media.public_base_url`.
+///
+/// - `path`: the file's path, whose segments are percent-encoded with
+///   [`SEGMENT`].
+#[must_use]
+pub fn library_file_url(path: &UploadsPath) -> String {
+    let mut url = STORAGE_PREFIX.to_owned();
+    for segment in path.segments() {
+        url.push('/');
+        url.extend(utf8_percent_encode(segment, SEGMENT));
+    }
+    url
 }
 
 /// A request path below `/storage`, percent-decoded, that may be looked up
@@ -515,6 +536,24 @@ mod tests {
         );
         // A raw UTF-8 path, as a test client may send it, reads the same.
         assert_eq!(path("/uploads/kép.gif").relative(), "uploads/kép.gif");
+    }
+
+    #[test]
+    fn a_library_file_url_is_root_relative_with_encoded_segments() {
+        for (path, url) in [
+            (
+                "uploads/Órarend (1).pdf",
+                "/storage/uploads/%C3%93rarend%20%281%29.pdf",
+            ),
+            // NFD stays NFD: the URL names the file as the volume has it.
+            (
+                "uploads/a/ke\u{301}p.jpg",
+                "/storage/uploads/a/ke%CC%81p.jpg",
+            ),
+        ] {
+            let path = UploadsPath::parse(path).expect(path);
+            assert_eq!(library_file_url(&path), url);
+        }
     }
 
     #[test]
@@ -964,6 +1003,19 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn a_library_file_url_leads_back_to_its_path(
+            segments in proptest::collection::vec(segment(), 0..4),
+        ) {
+            let path = segments.iter().try_fold(UploadsPath::root(), |folder, name| folder.child(name));
+            // A segment may hide a separator, which the library refuses.
+            if let Ok(path) = path {
+                let url = library_file_url(&path);
+                let below = url.strip_prefix(STORAGE_PREFIX).expect("root-relative");
+                prop_assert_eq!(parse_request_path(below).expect("served").relative(), path.as_str());
+            }
+        }
+
         #[test]
         fn an_entity_image_url_leads_back_to_the_stored_value(
             segments in proptest::collection::vec(segment(), 1..3),

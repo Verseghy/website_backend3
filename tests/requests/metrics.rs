@@ -189,6 +189,17 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              method, matched route template and status code.\n\
              # TYPE http_server_request_duration_seconds histogram\n\
              # UNIT http_server_request_duration_seconds seconds\n\
+             # HELP media_uploads Upload requests, by outcome: stored, refused, conflict (the \
+             name exists), no_space, failed or abandoned (the client closed the connection).\n\
+             # TYPE media_uploads counter\n\
+             # HELP media_upload_bytes Bytes of the stored uploads, by stage: received from the \
+             client or stored on the volume after the image optimisation.\n\
+             # TYPE media_upload_bytes counter\n\
+             # UNIT media_upload_bytes bytes\n\
+             # HELP media_image_optimisation_seconds Time the optimiser took for an uploaded \
+             image, without the wait for its turn.\n\
+             # TYPE media_image_optimisation_seconds histogram\n\
+             # UNIT media_image_optimisation_seconds seconds\n\
              # HELP db_client_connections Connections of the application's database pool, by \
              state: used (checked out) or idle.\n\
              # TYPE db_client_connections gauge\n\
@@ -212,6 +223,11 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              http_server_request_duration_seconds_sum{method,route,status}\n\
              loco_queue_jobs{state}\n\
              loco_queue_oldest_queued_job_age_seconds{}\n\
+             media_image_optimisation_seconds_bucket{le}\n\
+             media_image_optimisation_seconds_count{}\n\
+             media_image_optimisation_seconds_sum{}\n\
+             media_upload_bytes_total{stage}\n\
+             media_uploads_total{outcome}\n\
              process_cpu_seconds_total{}\n\
              process_resident_memory_bytes{}"
         );
@@ -437,7 +453,14 @@ async fn every_app_context_has_its_own_registry() {
     })
     .await;
     with_app(|_router, ctx| async move {
-        assert_eq!(scrape(&ctx), "# EOF\n", "a second app starts at zero");
+        let body = scrape(&ctx);
+        assert!(!body.contains("http_server"), "starts empty:\n{body}");
+        // The upload series are there from the start, at zero.
+        assert_eq!(
+            sample(&body, r#"media_uploads_total{outcome="stored"}"#),
+            Some(0.0),
+            "{body}"
+        );
     })
     .await;
 }

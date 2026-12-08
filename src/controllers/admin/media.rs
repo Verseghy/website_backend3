@@ -26,8 +26,12 @@
 //! transaction: the value in the shape of the legacy rows (`<32 hex>.<ext>`,
 //! or `index/<32 hex>.<ext>` for a post's index image), not the path below
 //! the root. The admin's URL of the image is `/storage/` and `stored.path`
-//! (ADR 0015 §3). The first endpoint is the author image; this module has
-//! no route of its own.
+//! (ADR 0015 §3). This module has no route of its own.
+//!
+//! The first endpoint is the media library's (`super::media_library::upload`).
+//! Its files are no entity's, so it takes the same steps through
+//! `crate::models::media_library::upload`. Every endpoint records its requests
+//! in the upload metrics, [`MediaUploads::metrics`].
 //!
 //! The request is one multipart part named `file` ([`FILE_PART`]), with the
 //! client's file name, which gives the extension. A request that is not
@@ -37,16 +41,18 @@
 
 use axum::{
     Json,
+    body::Bytes,
     extract::{
         Multipart,
-        multipart::{MultipartError, MultipartRejection},
+        multipart::{Field, MultipartError, MultipartRejection},
     },
     http::StatusCode,
 };
-use futures_util::StreamExt as _;
+use futures_util::{Stream, StreamExt as _};
 use loco_rs::prelude::*;
 
 use crate::{
+    controllers::metrics::uploads::UploadMetrics,
     domain::{
         image_optimise::{ImageError, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS},
         media_rules::MediaRuleError,
@@ -81,18 +87,22 @@ pub struct MediaUploads {
     pub images: ImageOptimisationSettings,
     /// The process's optimiser permit.
     pub gate: UploadGate,
+    /// The upload metrics.
+    pub metrics: UploadMetrics,
 }
 
 impl MediaUploads {
     /// The handles for `settings`, with a new optimiser permit.
     ///
     /// - `settings`: the validated settings of the process.
+    /// - `metrics`: the upload metrics, registered on the process's registry.
     #[must_use]
-    pub fn new(settings: &Settings) -> Self {
+    pub fn new(settings: &Settings, metrics: UploadMetrics) -> Self {
         Self {
             media: settings.media.clone(),
             images: settings.image_optimisation,
             gate: UploadGate::new(),
+            metrics,
         }
     }
 }
@@ -128,32 +138,79 @@ pub fn media_uploads(ctx: &AppContext) -> Result<MediaUploads> {
 /// The errors of `receive_image`, and [`UploadError::InvalidBody`] when the
 /// request is not multipart, its first part is not named [`FILE_PART`], or
 /// another part follows it; [`UploadError::BodyTooLarge`] when the body
-/// passes the request body limit, wherever that happens. The staged upload
-/// is removed after every error.
+/// passes the request body limit and [`UploadError::Disconnected`] when the
+/// connection closes, wherever that happens. The staged upload is removed
+/// after every error.
 pub async fn receive_image_part(
     multipart: Result<Multipart, MultipartRejection>,
     media: &MediaSettings,
     images: &ImageOptimisationSettings,
 ) -> Result<ReceivedImage, UploadError> {
-    let mut multipart =
-        multipart.map_err(|rejection| UploadError::InvalidBody(rejection.body_text()))?;
+    let mut multipart = opened(multipart)?;
+    let field = file_field(&mut multipart).await?;
+    let file_name = field.file_name().map(str::to_owned);
+    let received = media::receive_image(media, images, file_name.as_deref(), chunks(field)).await?;
+    // Dropping `received` on an error removes its staging file.
+    end_of_parts(multipart).await?;
+    Ok(received)
+}
+
+/// The multipart reader of an upload request.
+///
+/// - `multipart`: the request's multipart extractor, or why axum refused it.
+///
+/// # Errors
+///
+/// [`UploadError::InvalidBody`] when the request is not multipart.
+pub(super) fn opened(
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<Multipart, UploadError> {
+    multipart.map_err(|rejection| UploadError::InvalidBody(rejection.body_text()))
+}
+
+/// The file part of an upload request, its first part.
+///
+/// - `multipart`: the request's reader.
+///
+/// # Errors
+///
+/// [`UploadError::InvalidBody`] when there is no part, or the first one is
+/// not named [`FILE_PART`]; [`UploadError::BodyTooLarge`] and
+/// [`UploadError::Disconnected`].
+pub(super) async fn file_field(multipart: &mut Multipart) -> Result<Field<'_>, UploadError> {
     let field = multipart
         .next_field()
         .await
         .map_err(|error| multipart_error(&error))?
         .ok_or_else(|| UploadError::InvalidBody("the request has no part".to_owned()))?;
-    if field.name() != Some(FILE_PART) {
-        return Err(UploadError::InvalidBody(format!(
+    if field.name() == Some(FILE_PART) {
+        Ok(field)
+    } else {
+        Err(UploadError::InvalidBody(format!(
             "the first part must be the file part `{FILE_PART}`"
-        )));
+        )))
     }
-    let file_name = field.file_name().map(str::to_owned);
-    let chunks = field.map(|chunk| chunk.map_err(|error| body_error(&error)));
-    let received = media::receive_image(media, images, file_name.as_deref(), chunks).await?;
-    // One file per request: a second part refuses the whole request, and
-    // dropping `received` removes its staging file.
+}
+
+/// The bytes of a file part, as the upload models take them.
+///
+/// - `field`: the part.
+pub(super) fn chunks(field: Field<'_>) -> impl Stream<Item = Result<Bytes, BodyError>> {
+    field.map(|chunk| chunk.map_err(|error| body_error(&error)))
+}
+
+/// Checks that nothing follows the file part: one file per request, and a
+/// second part refuses all of it.
+///
+/// - `multipart`: the request's reader, after the file part was read.
+///
+/// # Errors
+///
+/// [`UploadError::InvalidBody`] when another part follows, and
+/// [`UploadError::BodyTooLarge`] and [`UploadError::Disconnected`].
+pub(super) async fn end_of_parts(mut multipart: Multipart) -> Result<(), UploadError> {
     match multipart.next_field().await {
-        Ok(None) => Ok(received),
+        Ok(None) => Ok(()),
         Ok(Some(_)) => Err(UploadError::InvalidBody(
             "the request has more than one part".to_owned(),
         )),
@@ -161,17 +218,19 @@ pub async fn receive_image_part(
     }
 }
 
-/// The [`BodyError`] of a multipart error: axum gives the body-limit
-/// refusal, and only that one, the status 413 (axum 0.8
-/// `status_code_from_multer_error`), so the status is the test, as in
-/// `json_rejection_response`.
+/// The [`BodyError`] of a multipart error. The status that axum gives it is
+/// the test, as in `json_rejection_response` (axum 0.8
+/// `status_code_from_multer_error`): 413 is the body-limit refusal and
+/// nothing else, 500 a body stream that failed, which is how a handler sees
+/// a connection that closes while the body arrives, and every malformed body
+/// is 400.
 ///
 /// - `error`: what the multipart reader reported.
 fn body_error(error: &MultipartError) -> BodyError {
-    if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        BodyError::TooLarge
-    } else {
-        BodyError::Unreadable(error.body_text())
+    match error.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => BodyError::TooLarge,
+        StatusCode::INTERNAL_SERVER_ERROR => BodyError::Disconnected(error.body_text()),
+        _ => BodyError::Unreadable(error.body_text()),
     }
 }
 
@@ -226,6 +285,7 @@ pub fn upload_error_response(error: &UploadError) -> Result<Response> {
 /// | Error | Code | `params` |
 /// |---|---|---|
 /// | extension not allowed, content no image | `image_not_allowed` | |
+/// | a file that the media library does not accept | `media.type_not_allowed` | |
 /// | content of another format | `image_type_mismatch` | `extension`, `format` |
 /// | header or data that does not decode, cut short | `image_corrupt` | `format` |
 /// | above the pixel budget | `image_too_many_pixels` | `width`, `height`, `max_megapixels` |
@@ -234,6 +294,7 @@ pub fn upload_error_response(error: &UploadError) -> Result<Response> {
 /// | free space below the reserve | `insufficient_storage` | |
 /// | body above the request body limit | `body_too_large` | |
 /// | not one readable file part | `invalid_body` | |
+/// | connection closed while the body arrived | `invalid_body`, which nobody receives | |
 ///
 /// The image refusals carry [`FILE_PART`] as their `field` and the English
 /// reason as their `description`. An `invalid_body` carries
@@ -260,7 +321,7 @@ pub fn upload_error_envelope(error: &UploadError) -> Option<ErrorEnvelope> {
             Some(ErrorEnvelope::new(ErrorCode::InsufficientStorage))
         }
         UploadError::BodyTooLarge => Some(ErrorEnvelope::new(ErrorCode::BodyTooLarge)),
-        UploadError::InvalidBody(reason) => {
+        UploadError::InvalidBody(reason) | UploadError::Disconnected(reason) => {
             let mut envelope = ErrorEnvelope::new(ErrorCode::InvalidBody);
             envelope.description = format!("{INVALID_UPLOAD_BODY}: {reason}");
             Some(envelope)
@@ -282,6 +343,7 @@ fn refusal_code(refusal: UploadRefusal) -> (ErrorCode, Vec<(&'static str, ErrorP
             error: ImageError::UnrecognisedFormat,
             ..
         } => (ErrorCode::ImageNotAllowed, Vec::new()),
+        UploadRefusal::Type(_) => (ErrorCode::MediaTypeNotAllowed, Vec::new()),
         UploadRefusal::Rule(MediaRuleError::TypeMismatch { extension, found })
         | UploadRefusal::Image {
             extension,
@@ -366,6 +428,7 @@ mod tests {
         image_optimise::{
             DecodeDefect, Dimensions, HeaderDefect, ImageFormat, MAX_JPEG_SCANS, PixelBudget,
         },
+        library_types::LibraryTypeError,
         media_rules::ImageExtension,
     };
 
@@ -405,6 +468,15 @@ mod tests {
                 "params": {}
             }))
         );
+    }
+
+    #[test]
+    fn a_type_the_library_refuses_has_its_code() {
+        let error = LibraryTypeError::ExtensionNotAllowed;
+        let json = envelope_json(&refused(UploadRefusal::Type(error))).expect("an envelope");
+        assert_eq!(json["error"], "media.type_not_allowed");
+        assert_eq!(json["field"], "file");
+        assert_eq!(json["description"], error.to_string());
     }
 
     #[test]
@@ -595,6 +667,7 @@ mod tests {
             ),
             (UploadError::BodyTooLarge, 413),
             (UploadError::InvalidBody("x".to_owned()), 422),
+            (UploadError::Disconnected("x".to_owned()), 422),
         ] {
             let expected = serde_json::to_vec(&upload_error_envelope(&error).expect("an envelope"))
                 .expect("JSON");

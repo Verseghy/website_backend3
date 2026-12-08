@@ -482,18 +482,15 @@ async fn no_partial_file_is_left_after_an_error() {
     // The body breaks off, or passes the request body limit, half way.
     for error in [
         BodyError::Unreadable("incomplete multipart stream".to_owned()),
+        BodyError::Disconnected("connection reset".to_owned()),
         BodyError::TooLarge,
     ] {
-        let too_large = error == BodyError::TooLarge;
+        let expected = UploadError::from(error.clone()).to_string();
         let body = chunks(&camera[..camera.len() / 2], 100).chain(stream::iter([Err(error)]));
         let refused = receive_image(volume.settings(), &images(), Some("camera.jpg"), body)
             .await
             .expect_err("refused");
-        if too_large {
-            assert!(matches!(refused, UploadError::BodyTooLarge), "{refused}");
-        } else {
-            assert!(matches!(refused, UploadError::InvalidBody(_)), "{refused}");
-        }
+        assert_eq!(refused.to_string(), expected);
         assert_nothing_left(&volume, "a broken body");
     }
 

@@ -25,12 +25,20 @@
 //! The Containerfile check is a function, [`check_runtime_copies_data`],
 //! with tests of its own on changed copies of the file, so it is known to
 //! fail when the line goes.
+//!
+//! One more check reads the Containerfile for the same reason: the runtime
+//! stage sets the allocator threshold ([`check_mmap_threshold`]) that the
+//! memory bound of password hashing rests on
+//! (`backend3::domain::hashing_limits`).
 
 use std::{collections::BTreeSet, fs};
 
-use backend3::domain::import_mysql::{
-    options::DEFAULT_RESOLUTIONS,
-    resolutions::{self, MAX_FILE_BYTES, Section},
+use backend3::domain::{
+    hashing_limits::ARGON2ID_MEMORY_KIB,
+    import_mysql::{
+        options::DEFAULT_RESOLUTIONS,
+        resolutions::{self, MAX_FILE_BYTES, Section},
+    },
 };
 
 use crate::support::repository_root;
@@ -184,6 +192,60 @@ fn the_check_fails_when_the_runtime_stage_stops_copying_data() {
     // A runtime stage that is not the last one is not the image.
     let later = format!("{containerfile}\nFROM scratch AS extra\n");
     assert!(check_runtime_copies_data(&later).is_err());
+}
+
+/// Checks that the last stage of `containerfile`, the image, sets
+/// `MALLOC_MMAP_THRESHOLD_` to at most the size of an Argon2id block, so that
+/// glibc gives the block back to the system when a hash is done.
+///
+/// - `containerfile`: the text of a Containerfile.
+///
+/// Returns what is wrong.
+fn check_mmap_threshold(containerfile: &str) -> Result<(), String> {
+    let stages = stages(containerfile);
+    let set = stages
+        .last()
+        .into_iter()
+        .flat_map(|(_, image)| image)
+        .filter_map(|instruction| instruction.strip_prefix("ENV "))
+        .flat_map(|variables| variables.split(' '))
+        .filter_map(|variable| variable.strip_prefix("MALLOC_MMAP_THRESHOLD_="))
+        .next_back();
+    let largest = ARGON2ID_MEMORY_KIB * 1024;
+    match set.map(str::parse::<usize>) {
+        Some(Ok(bytes)) if (1..=largest).contains(&bytes) => Ok(()),
+        _ => Err(format!(
+            "the image sets MALLOC_MMAP_THRESHOLD_ to {set:?}; password hashing keeps to its \
+             memory bound only with a number of bytes from 1 to {largest} \
+             (src/domain/hashing_limits.rs)"
+        )),
+    }
+}
+
+#[test]
+fn the_image_gives_the_memory_of_a_password_hash_back() {
+    let containerfile = read("Containerfile");
+    check_mmap_threshold(&containerfile).unwrap_or_else(|problem| panic!("{problem}"));
+
+    let line = "ENV MALLOC_MMAP_THRESHOLD_=1048576\n";
+    assert!(containerfile.contains(line), "no {line:?}");
+    for (changed, passes) in [
+        ("", false),
+        // Above Argon2id's 19 MiB, and no number of bytes.
+        ("ENV MALLOC_MMAP_THRESHOLD_=19922945\n", false),
+        ("ENV MALLOC_MMAP_THRESHOLD_=0\n", false),
+        ("ENV MALLOC_MMAP_THRESHOLD_=1M\n", false),
+        // Another stage is not the image.
+        (
+            "ENV MALLOC_MMAP_THRESHOLD_=1048576\nFROM scratch AS extra\n",
+            false,
+        ),
+        ("ENV MALLOC_MMAP_THRESHOLD_=19922944\n", true),
+        ("ENV A=b \\\n    MALLOC_MMAP_THRESHOLD_=1048576\n", true),
+    ] {
+        let checked = check_mmap_threshold(&containerfile.replace(line, changed));
+        assert_eq!(checked.is_ok(), passes, "{changed:?}: {checked:?}");
+    }
 }
 
 /// Whether the glob `pattern` matches all of `name`, one path segment, as

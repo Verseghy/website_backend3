@@ -153,7 +153,7 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    (research: DECISIONS R15 (D74)). The route table puts every route that is
    not an upload route under `DefaultBodyLimit::max(JSON_BODY_LIMIT)`, so
    its body may be at most 4 MiB (ADR 0023 §5).
-   An upload handler (an entity image field, later the media library) is
+   An upload handler (the media library's, or an entity image field's) is
    marked `.upload()` in the table, so it keeps the 128 MiB of
    `server.middlewares.limit_payload` (ADR 0015 §6). It takes
    `Result<Multipart, MultipartRejection>` last, reads the one `file` part
@@ -164,7 +164,9 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    `upload_error_response`, which maps each refusal to its Hungarian
    `ErrorCode` and its status (ADR 0021 §4): an upload that would leave less
    than `media.min_free_bytes` free is `507 insufficient_storage` (research:
-   DECISIONS R24 (D121)). The model writes no row and no activity entry:
+   DECISIONS R24 (D121)). It counts each request in the upload metrics:
+   `media_uploads(&ctx)?.metrics.start()` first, then `stored` or `end` on
+   that record (`AGENTS.md`, "Metrics"). The model writes no row and no activity entry:
    the handler stores `stored.stored_value` on its entity in its own
    transaction. That is the legacy rows' shape, the bare `<32 hex>.<ext>`
    or `index/<32 hex>.<ext>` for a post's index image
@@ -1158,7 +1160,18 @@ outside the table; its documentation lists what a text check cannot see.
 1. **Write the handler** in `src/controllers/admin/<name>.rs` (recipe 1
    step 7). It takes `AdminSession` when it needs the account, and never
    checks a permission itself: the table's guard has done that before the
-   handler runs.
+   handler runs. A handler that checks or sets a password (or a recovery
+   code, ADR 0006 section 6) takes the permits with
+   `controllers::admin::password_hashing(&ctx)` and passes them to its model,
+   which hashes inside `PasswordHashing::run`
+   (`src/models/password_hashing.rs`): one `run` for everything the answer
+   hashes, dummy hashes included, with no database connection or transaction
+   held across it, and after the throttle check
+   (`login_throttle::throttle_check`). `Busy` is answered with
+   `server_busy_response` and counts as no failure.
+   `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
+   and on a new blocking helper in `src/models/users.rs` that hashes until its
+   `HASHING_FUNCTIONS` names it.
 2. **Add the entry** to `table()`:
    `AdminRoute::get(path, requirement, handler)` (or `post`, `put`,
    `patch`, `delete`), with the path below `/api/admin` (`/labels/{id}`)
@@ -1492,7 +1505,12 @@ route, and its access row offers `list` only. In the admin its handler is
 The media library (`src/controllers/admin/media_library.rs`) is answered whole
 too, one folder at a time: its one parameter, `path`, is read with
 `list_query::only_parameter`, and its data-provider handler sorts the rows
-(`resources/media/media-handlers.ts`).
+(`resources/media/media-handlers.ts`). Its upload, `POST /media/files`, reads
+the folder and the conflict choice from the query and the file from the body;
+code that stores another file in `uploads/` calls
+`models::media_library::upload::{receive_file, store_file}`, with
+`OnConflict::KeepBoth` where nobody can be asked, and never writes there
+itself.
 
 **Links to the public website.** An absolute link that an editor copies or
 sends is built by a function of `src/domain/public_urls.rs` on

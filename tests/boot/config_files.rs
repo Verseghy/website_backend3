@@ -712,3 +712,20 @@ fn every_config_writes_out_the_sign_in_throttle_of_adr_0023() {
         assert!(source.contains(expected), "{file}");
     }
 }
+
+#[test]
+fn every_config_hashes_passwords_under_the_same_limits() {
+    // Production can set the number of permits without a new image; its
+    // default is the local files' value.
+    let permits = r#"<%= get_env(name="PASSWORD_HASHING_PERMITS", default="auto") %>"#;
+    for (file, permits) in [
+        ("config/development.yaml", "auto"),
+        ("config/test.yaml", "auto"),
+        ("config/e2e.yaml", "auto"),
+        ("config/production.yaml", permits),
+    ] {
+        let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
+        let expected = format!("\n  password_hashing:\n    permits: {permits}\n    wait_secs: 5\n");
+        assert!(source.contains(&expected), "{file}");
+    }
+}

@@ -542,6 +542,45 @@ export const hu = {
       // The browser refused the clipboard: the URL is there to copy by hand.
       failed: "A másolás nem sikerült. Másold ki innen: %{url}",
     },
+    upload: {
+      open: "Feltöltés",
+      // The file input's name for a screen reader.
+      input: "Feltöltendő fájlok",
+      hint: "Fájlokat a Feltöltés gombbal tölthetsz fel, vagy húzd őket ide az oldalra.",
+      drop: "Engedd el a fájlokat, és feltöltjük őket ebbe a mappába.",
+      title: "Fájlok feltöltése",
+      // `path` is the folder that gets the files.
+      description: "A fájlok ide kerülnek: %{path}",
+      // A refused or skipped file is done too.
+      progress: "Kész: %{done} / %{total}",
+      // ADR 0015 §6 names the two choices.
+      exists: "Ebben a mappában már van „%{name}” nevű fájl.",
+      exists_hint:
+        "Csere esetén az új fájl lép a régi helyére, ugyanazon az URL-en, és a régi végleg törlődik. Ha mindkettőt megtartod, az új fájl nevébe sorszám kerül.",
+      replace: "Csere",
+      keep_both: "Mindkettő megtartása",
+      skip: "Kihagyás",
+      cancel: "Megszakítás",
+      // Where each file is.
+      state: {
+        waiting: "Várakozik",
+        sending: "Feltöltés folyamatban…",
+        asking: "Már van ilyen nevű fájl",
+        stored: "Feltöltve",
+        stored_as: "Feltöltve „%{name}” néven",
+        skipped: "Kihagyva",
+      },
+      // `max` is a size with its unit („128 MB”).
+      too_large: "A fájl túl nagy: legfeljebb %{max} lehet.",
+      done: "%{smart_count} fájl feltöltve.",
+    },
+    // The dialog that picks a file, for the editor and the forms.
+    picker: {
+      title: "Választás a médiatárból",
+      folder: "Mappa: %{path}",
+      up: "Vissza a szülőmappába",
+      empty: "Ebben a mappában nincs választható fájl.",
+    },
   },
   dashboard: {
     welcome: "Üdv a Verseghy-adminban!",
@@ -709,6 +748,11 @@ export const hu = {
     // locked (ADR 0023 §3). A right password is refused too until the lock
     // ends, so the message asks the user to wait, not to type it again.
     too_many_attempts: "Túl sok sikertelen próbálkozás. Próbáld újra később!",
+    // The server is checking as many passwords as it can, and did not get to
+    // this one. Nothing is wrong with what was typed, and a few seconds
+    // later it works again.
+    server_busy:
+      "A szerver most túl van terhelve. Próbáld újra néhány másodperc múlva!",
     // Upload refusals (ADR 0015 §6 and §7, ADR 0033 §4): each says what
     // makes the file acceptable.
     image_not_allowed: "Csak JPEG, PNG, GIF vagy WebP kép tölthető fel.",
@@ -776,6 +820,12 @@ export const hu = {
       "A név túl hosszú: legfeljebb %{max} bájt lehet, és egy ékezetes betű legalább két bájt.",
     "media.name_taken":
       "Ebben a mappában már van „%{name}” nevű elem. Válassz másik nevet!",
+    // ADR 0015 §6 gives the first sentence. Also for a file whose content is
+    // not what its extension says.
+    "media.type_not_allowed":
+      "A fájltípus nem engedélyezett. JPEG, PNG, GIF és WebP képet, valamint PDF-, Word-, Excel- és PowerPoint-fájlt tölthetsz fel, a tartalmához illő kiterjesztéssel.",
+    // The upload dialog asks instead of showing this one.
+    "media.file_exists": "Ebben a mappában már van „%{name}” nevű fájl.",
   } satisfies Record<ErrorCode, string>,
 } as const satisfies MessageTree
 

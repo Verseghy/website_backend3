@@ -255,8 +255,9 @@ function validateOptions<Row extends AnyRow>(
  * @param target - the path below the API base path, with any query, for
  *   example `/labels?page=2`.
  * @param signal - ra-core's abort signal of the query, if it passed one.
- * @param payload - the value a `POST` sends as its JSON body; without one
- *   the request is a `GET`.
+ * @param payload - what a `POST` sends: a `FormData` as it is, with the
+ *   content type the browser writes for it, and any other value as a JSON
+ *   body; without one the request is a `GET`.
  * @returns the answer's status and parsed body.
  * @throws {Error} with `ra.notification.http_error` on a network failure.
  * @throws {HttpError} from `refusalError` for a refused answer, a `401`
@@ -275,14 +276,20 @@ export async function requestJson(
     response = await context.request(target, {
       ...(payload === undefined
         ? { method: "GET", headers: { Accept: "application/json" } }
-        : {
-            method: "POST",
-            headers: {
-              Accept: "application/json",
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(payload),
-          }),
+        : payload instanceof FormData
+          ? {
+              method: "POST",
+              headers: { Accept: "application/json" },
+              body: payload,
+            }
+          : {
+              method: "POST",
+              headers: {
+                Accept: "application/json",
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(payload),
+            }),
       ...(signal === undefined ? {} : { signal }),
     })
   } catch (error) {

@@ -1,10 +1,12 @@
 //! Wire types of the media library, „Médiatár” (ADR 0015 §5; parity FILE-01).
 //!
 //! `GET /api/admin/media?path=` answers a `ListResponse<MediaEntryResponse>`
-//! (`super::list`) and `POST /api/admin/media/folders` reads a
-//! [`MediaFolderRequest`] and answers the new folder. The two envelope
-//! functions are the refusals that the path and name rules of
-//! `crate::domain::media_paths` and the volume decide.
+//! (`super::list`), `POST /api/admin/media/folders` reads a
+//! [`MediaFolderRequest`] and answers the new folder, and
+//! `POST /api/admin/media/files` reads a [`MediaUploadQuery`] beside its file
+//! and answers the stored one. The envelope functions are the refusals that
+//! the path and name rules of `crate::domain::media_paths` and the volume
+//! decide.
 
 use std::collections::BTreeMap;
 
@@ -17,11 +19,12 @@ use super::{
     write::deserialize_object,
 };
 use crate::domain::{
-    media_paths::{FileKind, FolderNameError, UploadsPathError},
+    library_types::LibraryTypeError,
+    media_paths::{FileKind, FolderNameError, OnConflict, UploadsPathError},
     media_rules::MAX_SEGMENT_BYTES,
 };
 
-/// The query parameter that names the folder to list.
+/// The query parameter that names the folder to list or to upload to.
 pub const PATH_PARAMETER: &str = "path";
 
 /// The request member that names the folder which gets the new one.
@@ -81,6 +84,9 @@ pub struct MediaEntryResponse {
     pub size: Option<u64>,
     /// When it was last modified.
     pub modified_at: DateTime<Utc>,
+    /// The file's root-relative address, `/storage/uploads/...`, which the
+    /// admin loads and content links to; `null` for a folder.
+    pub src: Option<String>,
     /// The file's address on the public website, to copy, never to load;
     /// `null` for a folder.
     pub public_url: Option<String>,
@@ -121,6 +127,41 @@ impl<'de> Deserialize<'de> for MediaFolderRequest {
     }
 }
 
+/// What an upload does with a file that already has its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub enum MediaConflict {
+    /// „Csere”: the upload takes its place, and the URL stays.
+    Replace,
+    /// „Mindkettő megtartása”: the upload gets a name with ` (1)`.
+    KeepBoth,
+}
+
+/// The query of `POST /api/admin/media/files`. Any other parameter, and a
+/// repeated one, is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaUploadQuery {
+    /// The path of the folder that gets the file.
+    pub path: String,
+    /// What to do when the folder already has the name; without it the
+    /// answer is then `409 media.file_exists`.
+    pub conflict: Option<MediaConflict>,
+}
+
+impl MediaUploadQuery {
+    /// The domain's form of `conflict`.
+    #[must_use]
+    pub const fn on_conflict(&self) -> OnConflict {
+        match self.conflict {
+            None => OnConflict::Refuse,
+            Some(MediaConflict::Replace) => OnConflict::Replace,
+            Some(MediaConflict::KeepBoth) => OnConflict::KeepBoth,
+        }
+    }
+}
+
 /// The `422 media.invalid_path` of a path that is not one of the media
 /// library.
 ///
@@ -136,12 +177,15 @@ pub fn invalid_path_envelope(field: &str, error: UploadsPathError) -> ErrorEnvel
     }
 }
 
-/// The `422` of a name that no new folder can have: `field_required`,
-/// `media.invalid_name`, or `media.name_too_long` with `max` in `params`.
+/// The `422` of a name that no new folder or file can have:
+/// `field_required`, `media.invalid_name`, or `media.name_too_long` with `max`
+/// in `params`.
 ///
+/// - `field`: where the name came from: [`NAME_FIELD`], or the file part of
+///   an upload.
 /// - `error`: the rule the name breaks.
 #[must_use]
-pub fn folder_name_envelope(error: FolderNameError) -> ErrorEnvelope {
+pub fn new_name_envelope(field: &str, error: FolderNameError) -> ErrorEnvelope {
     let mut params = BTreeMap::new();
     let code = match error {
         FolderNameError::Empty => ErrorCode::FieldRequired,
@@ -158,23 +202,37 @@ pub fn folder_name_envelope(error: FolderNameError) -> ErrorEnvelope {
     };
     ErrorEnvelope {
         description: error.to_string(),
-        field: Some(NAME_FIELD.to_owned()),
+        field: Some(field.to_owned()),
         params,
         ..ErrorEnvelope::new(code)
     }
 }
 
-/// The `409 media.name_taken` of a new folder whose parent already has an
-/// entry of that name.
+/// The `409` of a name that the folder already has.
 ///
-/// - `name`: the name, trimmed and normalised, which the Hungarian message
-///   shows.
+/// - `code`: [`ErrorCode::MediaNameTaken`], or [`ErrorCode::MediaFileExists`]
+///   when the upload may replace the file.
+/// - `field`: as for [`new_name_envelope`].
+/// - `name`: the name, which the Hungarian message shows.
 #[must_use]
-pub fn name_taken_envelope(name: &str) -> ErrorEnvelope {
+pub fn name_conflict_envelope(code: ErrorCode, field: &str, name: &str) -> ErrorEnvelope {
     ErrorEnvelope {
-        field: Some(NAME_FIELD.to_owned()),
+        field: Some(field.to_owned()),
         params: BTreeMap::from([("name".to_owned(), ErrorParam::Text(name.to_owned()))]),
-        ..ErrorEnvelope::new(ErrorCode::MediaNameTaken)
+        ..ErrorEnvelope::new(code)
+    }
+}
+
+/// The `422 media.type_not_allowed` of an upload.
+///
+/// - `field`: the file part of the upload.
+/// - `error`: the rule the file breaks, for the English description.
+#[must_use]
+pub fn type_not_allowed_envelope(field: &str, error: LibraryTypeError) -> ErrorEnvelope {
+    ErrorEnvelope {
+        description: error.to_string(),
+        field: Some(field.to_owned()),
+        ..ErrorEnvelope::new(ErrorCode::MediaTypeNotAllowed)
     }
 }
 
@@ -193,6 +251,7 @@ mod tests {
             kind: FileKind::Pdf.into(),
             size: Some(12),
             modified_at: DateTime::from_timestamp(1_796_630_400, 0).expect("in range"),
+            src: Some("/storage/uploads/a.pdf".to_owned()),
             public_url: Some("https://example.org/storage/uploads/a.pdf".to_owned()),
         };
         assert_eq!(
@@ -203,6 +262,7 @@ mod tests {
                 "kind": "pdf",
                 "size": 12,
                 "modified_at": "2026-12-07T08:00:00Z",
+                "src": "/storage/uploads/a.pdf",
                 "public_url": "https://example.org/storage/uploads/a.pdf"
             })
         );
@@ -249,6 +309,35 @@ mod tests {
     }
 
     #[test]
+    fn an_upload_query_names_its_folder_and_maybe_a_choice() {
+        for (value, on_conflict) in [
+            (json!({"path": "uploads"}), OnConflict::Refuse),
+            (
+                json!({"path": "uploads", "conflict": "replace"}),
+                OnConflict::Replace,
+            ),
+            (
+                json!({"path": "uploads", "conflict": "keep_both"}),
+                OnConflict::KeepBoth,
+            ),
+        ] {
+            let query: MediaUploadQuery = serde_json::from_value(value).expect("valid");
+            assert_eq!(query.path, "uploads");
+            assert_eq!(query.on_conflict(), on_conflict);
+        }
+        for value in [
+            json!({}),
+            json!({"path": "uploads", "conflict": "overwrite"}),
+            json!({"path": "uploads", "name": "a.pdf"}),
+        ] {
+            assert!(
+                serde_json::from_value::<MediaUploadQuery>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
     fn each_refusal_names_its_field_and_params() {
         let path = UploadsPathError::Rule(PathRuleError::DotSegment);
         for (envelope, status, code, field, params) in [
@@ -260,32 +349,46 @@ mod tests {
                 json!({}),
             ),
             (
-                folder_name_envelope(FolderNameError::Empty),
+                new_name_envelope(NAME_FIELD, FolderNameError::Empty),
                 422,
                 "field_required",
                 "name",
                 json!({}),
             ),
             (
-                folder_name_envelope(FolderNameError::Invalid),
+                new_name_envelope(NAME_FIELD, FolderNameError::Invalid),
                 422,
                 "media.invalid_name",
                 "name",
                 json!({}),
             ),
             (
-                folder_name_envelope(FolderNameError::TooLong),
+                new_name_envelope(NAME_FIELD, FolderNameError::TooLong),
                 422,
                 "media.name_too_long",
                 "name",
                 json!({"max": 255}),
             ),
             (
-                name_taken_envelope("képek"),
+                name_conflict_envelope(ErrorCode::MediaNameTaken, NAME_FIELD, "képek"),
                 409,
                 "media.name_taken",
                 "name",
                 json!({"name": "képek"}),
+            ),
+            (
+                name_conflict_envelope(ErrorCode::MediaFileExists, "file", "a.pdf"),
+                409,
+                "media.file_exists",
+                "file",
+                json!({"name": "a.pdf"}),
+            ),
+            (
+                type_not_allowed_envelope("file", LibraryTypeError::ExtensionNotAllowed),
+                422,
+                "media.type_not_allowed",
+                "file",
+                json!({}),
             ),
         ] {
             assert_eq!(envelope.error.status(), status, "{code}");

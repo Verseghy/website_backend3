@@ -134,6 +134,12 @@ settings:
       lock_secs: 60
       max_lock_secs: 900
       decay_secs: 86400
+  # How many passwords are hashed at once, off the request threads
+  # (src/models/password_hashing.rs); config/production.yaml explains the
+  # values.
+  password_hashing:
+    permits: auto
+    wait_secs: 5
   # How uploaded images are optimised (ADR 0015 §7, ADR 0033).
   # `pixel_budget`: the largest pixel count decoded for one image, 50
   # megapixels (ADR 0015 §7). `png`: the oxipng preset by image size

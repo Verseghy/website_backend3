@@ -48,6 +48,10 @@
 //! 1, the longest lock is not shorter than the first one, and the failures
 //! are not forgotten before their lock ends.
 //!
+//! The limits of password hashing (`settings.password_hashing`) are checked
+//! here through [`HashPermits`] and [`HashWait`]. How many permits `auto`
+//! gives is only known in the process, which counts its CPUs.
+//!
 //! The legacy import's source (`settings.import.source_database_url`,
 //! data-migration.md §4.1) is the opposite case: only the `import_mysql`
 //! task uses it, so the boot checks only that it is a string and keeps it
@@ -88,6 +92,7 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 use crate::domain::{
     base_url::BaseUrl,
     configured_key::KeyError,
+    hashing_limits::{HashPermits, HashWait, MAX_PERMITS},
     image_optimise::{PixelBudget, PngEffort},
     import_mysql::source::{SOURCE_DATABASE_URL_ENV, SOURCE_DATABASE_URL_KEY, SourceDatabaseUrl},
     media_rules::{MediaDirsError, check_media_dirs},
@@ -116,6 +121,9 @@ pub struct Settings {
     pub admin_auth: AdminAuthSettings,
     /// When failed sign-in attempts lock an account (ADR 0023 §3).
     pub login_throttle: LoginThrottleSettings,
+    /// How many passwords are hashed at once
+    /// (`crate::models::password_hashing`).
+    pub password_hashing: PasswordHashingSettings,
     /// How uploaded images are optimised (ADR 0015 §7, ADR 0033).
     pub image_optimisation: ImageOptimisationSettings,
     /// The legacy import (data-migration.md §3.3, §4.1).
@@ -329,6 +337,64 @@ fn account_throttle<'de, D: Deserializer<'de>>(
         fields.decay_secs,
     )
     .map_err(D::Error::custom)
+}
+
+/// The limits of password hashing (`crate::models::password_hashing`).
+///
+/// No value has a default in the code, as for the sign-in throttle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordHashingSettings {
+    /// How many passwords are hashed at once: `auto` in every committed
+    /// configuration, one fewer than the CPUs the process may use and at
+    /// least 1, or a number from 1 to 16. Each needs up to 19 MiB
+    /// ([`crate::domain::hashing_limits`]). Production reads
+    /// `PASSWORD_HASHING_PERMITS`, with `auto` as the default.
+    #[serde(deserialize_with = "hash_permits")]
+    pub permits: HashPermits,
+    /// How many seconds a request waits for its turn before it is answered
+    /// `503 server_busy`: 5 in every committed configuration, from 1 to 20.
+    #[serde(deserialize_with = "hash_wait")]
+    pub wait_secs: HashWait,
+}
+
+/// The full key of [`Settings::password_hashing`], for error messages.
+pub const PASSWORD_HASHING_KEY: &str = "settings.password_hashing";
+
+/// The environment variable that `config/production.yaml` reads
+/// [`PasswordHashingSettings::permits`] from, named in error messages.
+pub const PASSWORD_HASHING_PERMITS_ENV: &str = "PASSWORD_HASHING_PERMITS";
+
+/// Reads [`PasswordHashingSettings::permits`]: the text `auto`, or a number
+/// that [`HashPermits::fixed`] takes. The error goes back through serde, so
+/// [`Settings::from_section`] reports it at the key's full path.
+///
+/// - `deserializer`: the deserializer at that key.
+fn hash_permits<'de, D: Deserializer<'de>>(deserializer: D) -> Result<HashPermits, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value == "auto" {
+        return Ok(HashPermits::AUTO);
+    }
+    let fixed = match value.as_u64() {
+        Some(permits) => HashPermits::fixed(permits).map_err(|error| error.to_string()),
+        None => Err(format!(
+            "is {value}, neither `auto` nor a whole number from 1 to {MAX_PERMITS}"
+        )),
+    };
+    fixed.map_err(|problem| {
+        D::Error::custom(format!(
+            "the number of permits ({PASSWORD_HASHING_PERMITS_ENV} in production) {problem}"
+        ))
+    })
+}
+
+/// Reads [`PasswordHashingSettings::wait_secs`] and checks it with
+/// [`HashWait::new`]. The error goes back through serde, so
+/// [`Settings::from_section`] reports it at the key's full path.
+///
+/// - `deserializer`: the deserializer at that key.
+fn hash_wait<'de, D: Deserializer<'de>>(deserializer: D) -> Result<HashWait, D::Error> {
+    HashWait::new(u64::deserialize(deserializer)?).map_err(D::Error::custom)
 }
 
 /// The full key of [`AdminAuthSettings::session_absolute_max_secs`], for
@@ -644,7 +710,7 @@ pub enum SettingsError {
          {ADMIN_UI_DIST_DIR_KEY}, {METRICS_BINDING_KEY}, {METRICS_PORT_KEY}, \
          {TOTP_ENCRYPTION_KEY_KEY}, {SESSION_ABSOLUTE_MAX_SECS_KEY}, {RESET_LINK_TTL_SECS_KEY}, \
          {TEMP_PASSWORD_TTL_SECS_KEY}, {FORCE_CHANGE_SHORT_LEGACY_PASSWORD_KEY}, \
-         {LOGIN_THROTTLE_ACCOUNT_KEY}, \
+         {LOGIN_THROTTLE_ACCOUNT_KEY}, {PASSWORD_HASHING_KEY} (permits, wait_secs), \
          {IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY}, \
          {IMAGE_OPTIMISATION_PNG_KEY}, {IMPORT_SOURCE_DATABASE_URL_KEY}, {MEDIA_KEY} \
          (root, tmp_dir, trash_dir, min_free_bytes, public_base_url, serve_storage) and \
@@ -744,7 +810,8 @@ impl Settings {
     /// 65535 included), an empty `dist_dir`, metrics port 0, a TOTP
     /// encryption key that is not base64 of at least 64 bytes, an absolute
     /// session limit below 7,200 s, a credential lifetime of 0 s, a sign-in
-    /// throttle that [`AccountThrottle::new`] refuses, a PNG effort that
+    /// throttle that [`AccountThrottle::new`] refuses, hashing limits that
+    /// [`HashPermits::fixed`] or [`HashWait::new`] refuses, a PNG effort that
     /// [`PngEffort::new`] refuses, a pixel budget of 0, a public media base
     /// URL or a public site address that [`BaseUrl::parse`] refuses, or media
     /// directories that [`check_media_dirs`] refuses.
@@ -913,6 +980,11 @@ mod tests {
         })
     }
 
+    /// The `password_hashing` value of the committed configurations.
+    fn password_hashing() -> Value {
+        json!({ "permits": "auto", "wait_secs": 5 })
+    }
+
     /// A complete section whose `login_throttle.account.<key>` is `value`, or
     /// has no `<key>` when `value` is `None`.
     fn with_account_throttle(key: &str, value: Option<Value>) -> Value {
@@ -983,6 +1055,95 @@ mod tests {
         }
     }
 
+    /// A complete section whose `password_hashing` value is `limits`.
+    fn with_password_hashing(limits: Value) -> Value {
+        let mut section = section("x", &metrics());
+        section["password_hashing"] = limits;
+        section
+    }
+
+    #[test]
+    fn the_hashing_limits_are_auto_or_a_number() {
+        for (permits, expected) in [
+            (json!("auto"), HashPermits::AUTO),
+            (json!(1), HashPermits::fixed(1).expect("in range")),
+            (json!(16), HashPermits::fixed(16).expect("in range")),
+        ] {
+            let section = with_password_hashing(json!({ "permits": permits, "wait_secs": 20 }));
+            let settings = Settings::from_section(Some(&section)).expect("valid");
+            assert_eq!(
+                settings.password_hashing,
+                PasswordHashingSettings {
+                    permits: expected,
+                    wait_secs: HashWait::new(20).expect("in range"),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn bad_hashing_limits_name_their_key_and_what_to_set() {
+        let key = |key: &str| format!("{PASSWORD_HASHING_KEY}.{key}");
+        let permits = "the number of permits (PASSWORD_HASHING_PERMITS in production) is ";
+        for (value, problem) in [
+            (json!(0), "0; set `auto`"),
+            (json!(17), "17; set `auto`"),
+            (
+                json!(-1),
+                "-1, neither `auto` nor a whole number from 1 to 16",
+            ),
+            (json!(1.5), "1.5, neither"),
+            (json!("2"), "\"2\", neither"),
+            (json!("AUTO"), "\"AUTO\", neither"),
+            // An empty variable.
+            (json!(null), "null, neither"),
+        ] {
+            let found = invalid(&with_password_hashing(
+                json!({ "permits": value, "wait_secs": 5 }),
+            ));
+            assert_eq!(found.0, key("permits"), "{value}: {}", found.1);
+            assert!(
+                found.1.starts_with(&format!("{permits}{problem}")),
+                "{value}: {}",
+                found.1
+            );
+        }
+        for (value, problem) in [
+            (json!(0), "is 0; set a whole number of seconds from 1 to 20"),
+            (json!(21), "is 21; set a whole number of seconds"),
+            (json!(-5), "invalid value: integer `-5`"),
+            (json!("5s"), "invalid type: string"),
+        ] {
+            let found = invalid(&with_password_hashing(
+                json!({ "permits": "auto", "wait_secs": value }),
+            ));
+            assert_eq!(found.0, key("wait_secs"), "{value}: {}", found.1);
+            assert!(found.1.starts_with(problem), "{value}: {}", found.1);
+        }
+        // No default, and no other key.
+        for (limits, path, problem) in [
+            (
+                json!({ "wait_secs": 5 }),
+                PASSWORD_HASHING_KEY.to_owned(),
+                "missing field `permits`",
+            ),
+            (
+                json!({ "permits": "auto" }),
+                PASSWORD_HASHING_KEY.to_owned(),
+                "missing field `wait_secs`",
+            ),
+            (
+                json!({ "permits": "auto", "wait_secs": 5, "threads": 2 }),
+                key("threads"),
+                "unknown field `threads`",
+            ),
+        ] {
+            let found = invalid(&with_password_hashing(limits));
+            assert_eq!(found.0, path, "{}", found.1);
+            assert!(found.1.starts_with(problem), "{}", found.1);
+        }
+    }
+
     /// The `public_site_url` of the committed test configuration.
     const SITE_URL: &str = "http://localhost";
 
@@ -1011,6 +1172,7 @@ mod tests {
             "metrics": metrics(),
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
+            "password_hashing": password_hashing(),
             "image_optimisation": image_optimisation(),
             "media": media,
             "public_site_url": SITE_URL,
@@ -1042,6 +1204,7 @@ mod tests {
             "metrics": metrics(),
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
+            "password_hashing": password_hashing(),
             "image_optimisation": image_optimisation(),
             "import": { "source_database_url": source },
             "media": media(),
@@ -1064,6 +1227,7 @@ mod tests {
             "metrics": metrics,
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
+            "password_hashing": password_hashing(),
             "image_optimisation": { "pixel_budget": 50_000_000, "png": png },
             "import": import(),
             "media": media(),
@@ -1078,6 +1242,7 @@ mod tests {
             "metrics": metrics(),
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
+            "password_hashing": password_hashing(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
@@ -1092,6 +1257,7 @@ mod tests {
             "metrics": metrics(),
             "admin_auth": admin_auth_with_key(key),
             "login_throttle": login_throttle(),
+            "password_hashing": password_hashing(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
@@ -1174,6 +1340,10 @@ mod tests {
                     force_change_short_legacy_password: true,
                     origin: AdminOrigin::parse(ORIGIN).expect("valid"),
                 },
+                password_hashing: PasswordHashingSettings {
+                    permits: HashPermits::AUTO,
+                    wait_secs: HashWait::new(5).expect("in range"),
+                },
                 login_throttle: LoginThrottleSettings {
                     account: AccountThrottle::new(
                         NonZeroU16::new(5).expect("positive"),
@@ -1217,6 +1387,7 @@ mod tests {
             "metrics": metrics(),
             "admin_auth": admin_auth,
             "login_throttle": login_throttle(),
+            "password_hashing": password_hashing(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
@@ -1394,6 +1565,7 @@ mod tests {
                 "metrics": metrics(),
                 "admin_auth": admin_auth(),
                 "login_throttle": login_throttle(),
+                "password_hashing": password_hashing(),
                 "image_optimisation": image_optimisation(),
                 "import": {},
                 "media": media(),
@@ -1408,6 +1580,7 @@ mod tests {
                 "metrics": metrics(),
                 "admin_auth": admin_auth(),
                 "login_throttle": login_throttle(),
+                "password_hashing": password_hashing(),
                 "image_optimisation": image_optimisation(),
                 "import": { "source_database_url": "", "source_url": "" },
                 "media": media(),
@@ -1460,6 +1633,7 @@ mod tests {
             "metrics": metrics(),
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
+            "password_hashing": password_hashing(),
             "image_optimisation": image_optimisation(),
             "import": import(),
         });
@@ -1616,6 +1790,7 @@ mod tests {
                 "metrics": metrics(),
                 "admin_auth": admin_auth(),
                 "login_throttle": login_throttle(),
+                "password_hashing": password_hashing(),
                 "image_optimisation": { "pixel_budget": value, "png": png() },
                 "media": media(),
                 "public_site_url": SITE_URL,
@@ -1632,6 +1807,7 @@ mod tests {
             "metrics": metrics(),
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
+            "password_hashing": password_hashing(),
             "image_optimisation": { "png": png() },
             "media": media(),
             "public_site_url": SITE_URL,
@@ -1664,6 +1840,7 @@ mod tests {
                     "metrics": metrics(),
                     "admin_auth": admin_auth(),
                     "login_throttle": login_throttle(),
+                    "password_hashing": password_hashing(),
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
@@ -1678,6 +1855,7 @@ mod tests {
                     "admin_ui": { "dist_dir": "x" },
                     "admin_auth": admin_auth(),
                     "login_throttle": login_throttle(),
+                    "password_hashing": password_hashing(),
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
@@ -1721,6 +1899,7 @@ mod tests {
                     "metrics": metrics(),
                     "admin_auth": {},
                     "login_throttle": login_throttle(),
+                    "password_hashing": password_hashing(),
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
@@ -1813,6 +1992,7 @@ mod tests {
                     "metrics": metrics(),
                     "admin_auth": admin_auth(),
                     "login_throttle": login_throttle(),
+                    "password_hashing": password_hashing(),
                     "import": import(),
                     "media": media(),
                     "public_site_url": SITE_URL,
@@ -2178,6 +2358,7 @@ mod tests {
             "metrics": metrics(),
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
+            "password_hashing": password_hashing(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),

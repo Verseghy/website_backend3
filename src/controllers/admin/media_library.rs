@@ -1,67 +1,102 @@
 //! The media library, „Médiatár” (ADR 0015 §5; parity FILE-01): one folder of
-//! `uploads/`, `GET /api/admin/media?path=`, and a new folder,
-//! `POST /api/admin/media/folders`. (`super::media` is what the upload
-//! endpoints share, and no part of the library.)
+//! `uploads/`, `GET /api/admin/media?path=`, a new folder,
+//! `POST /api/admin/media/folders`, and an uploaded file,
+//! `POST /api/admin/media/files?path=&conflict=`. (`super::media` is what every
+//! upload endpoint shares, the entity images' too.)
 //!
 //! The list takes one parameter, `path`, the folder's path below
 //! `media.root`, `uploads` by default. A folder is answered whole, as a
 //! `ListResponse` whose `total` is its length: its entries come from the file
-//! system in one read, so there is nothing to page. Each file carries its
-//! address on the public website, which the screen copies and never loads
-//! (§3): `{public_site_url}/storage/uploads/…`, never `media.public_base_url`.
+//! system in one read, so there is nothing to page. Each file carries two
+//! addresses (§3): `src`, the root-relative `/storage/uploads/…` that the
+//! admin loads and content links to, and `public_url`, the same on the public
+//! website, which the screen copies and never loads:
+//! `{public_site_url}/storage/uploads/…`, never `media.public_base_url`.
+//!
+//! An upload is one multipart part named `file`, under its human name, with
+//! the folder and the choice of a name conflict in the query
+//! ([`MediaUploadQuery`]). It answers `201` with the stored file, or `200`
+//! when it replaced one. A name that the folder already has is decided after
+//! the body has arrived: a browser that is still sending may lose an answer
+//! that comes earlier, and this one has to reach the editor, who picks
+//! „Csere” or „Mindkettő megtartása” and sends the file again.
 //!
 //! The refusals, in order:
 //!
 //! 1. the list: an unknown or repeated parameter is the list contract's `422`
 //!    (`crate::dtos::admin::list`); the new folder: a body that is not a
-//!    [`MediaFolderRequest`] is `422 invalid_body`;
+//!    [`MediaFolderRequest`] is `422 invalid_body`; the upload: so is a query
+//!    that is not a [`MediaUploadQuery`] or a body that is not one file part;
 //! 2. a path that is not `uploads` or plainly below it is
 //!    `422 media.invalid_path` (`crate::domain::media_paths`), before the
 //!    file system is touched;
-//! 3. a folder name that cannot be stored is a `422` on `name`;
+//! 3. a name that cannot be stored is a `422` on `name`, or on `file` for an
+//!    upload, whose type, content, image and size are refused next
+//!    (`media.type_not_allowed` and the answers of `super::media`);
 //! 4. a folder that does not exist, is a file, or is or lies behind a
 //!    symbolic link is `404 not_found`;
-//! 5. a name that the folder already has is `409 media.name_taken`.
+//! 5. a name that the folder already has is `409 media.name_taken`, and for
+//!    an upload without a choice `409 media.file_exists` when the entry is a
+//!    file, which it may replace.
 //!
 //! A missing media root, or an `uploads` that is a file or a symbolic link,
 //! is a `500` whose log line names `settings.media.root`.
 //!
-//! Both ask for `manage media` ([`MANAGE`]); the route table checks it before
-//! a handler runs.
+//! All three ask for `manage media` ([`MANAGE`]); the route table checks it
+//! before a handler runs.
 //!
-//! A new folder writes no activity entry yet, because two ADRs disagree.
+//! An upload writes a `media_upload` activity entry. A new folder writes none
+//! yet: two ADRs disagree, and the maintainer decided for an entry (research:
+//! DECISIONS R41 (D190)), which needs a migration and comes in its own slice.
 //! ADR 0015 §5 lists "Create folder" among the operations and asks for an
 //! entry for every one ("Audit"). ADR 0011 limits the media library's entries
 //! to "every upload, rename, move, delete, restore and purge" (§1, the media
 //! library row), and its actions (§5), which the database checks, have none
-//! for a new folder. Until that is decided, the handler logs the account and
-//! the path.
+//! for a new folder. Until then, the handler logs the account and the path.
 
 use axum::{
-    Json,
-    extract::{RawQuery, rejection::JsonRejection},
+    Extension, Json,
+    extract::{
+        Multipart, Query, RawQuery,
+        multipart::MultipartRejection,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::StatusCode,
 };
-use loco_rs::prelude::*;
+use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 
-use super::{envelope_response, error_response, json_rejection_response, session::AdminSession};
+use super::{
+    envelope_response, error_response, json_rejection_response,
+    media::{self, FILE_PART, MediaUploads, media_uploads, upload_error_response},
+    session::AdminSession,
+};
 use crate::{
+    controllers::metrics::uploads::UploadOutcome,
     domain::{
+        activity::Actor,
         authz::{Permission, Requirement},
         base_url::BaseUrl,
         list_query,
-        media_paths::{FileKind, FolderName, UploadsPath},
+        media_paths::{FileKind, FileName, FileNameError, FolderName, UploadsPath, form_file_name},
         public_urls::media_url,
+        storage_rules::library_file_url,
     },
     dtos::admin::{
-        error::ErrorCode,
+        error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
         media::{
-            MediaEntryResponse, MediaFolderRequest, MediaKind, PARENT_FIELD, PATH_PARAMETER,
-            folder_name_envelope, invalid_path_envelope, name_taken_envelope,
+            MediaEntryResponse, MediaFolderRequest, MediaKind, MediaUploadQuery, NAME_FIELD,
+            PARENT_FIELD, PATH_PARAMETER, invalid_path_envelope, name_conflict_envelope,
+            new_name_envelope, type_not_allowed_envelope,
         },
     },
-    models::media_library::{self, Entry, LibraryError},
+    models::{
+        media::UploadError,
+        media_library::{
+            self, Entry, LibraryError,
+            upload::{StoreError, StoredFile, Target, Uploader, receive_file, store_file},
+        },
+    },
     settings::{MediaSettings, Settings},
 };
 
@@ -106,6 +141,7 @@ impl MediaLibrary {
             },
             size: entry.size,
             modified_at: entry.modified_at,
+            src: is_file.then(|| library_file_url(&entry.path)),
             public_url: is_file.then(|| media_url(&self.public_site_url, &entry.path)),
         }
     }
@@ -195,7 +231,7 @@ pub async fn create_folder(
     };
     let name = match FolderName::parse(&request.name) {
         Ok(name) => name,
-        Err(error) => return Ok(envelope_response(folder_name_envelope(error))),
+        Err(error) => return Ok(envelope_response(new_name_envelope(NAME_FIELD, error))),
     };
     let library = library(&ctx)?;
     match media_library::create_folder(&library.media, &parent, &name).await {
@@ -206,7 +242,181 @@ pub async fn create_folder(
                 .json(library.response(&entry))
         }
         Err(LibraryError::NotFound) => Ok(error_response(ErrorCode::NotFound)),
-        Err(LibraryError::NameTaken) => Ok(envelope_response(name_taken_envelope(name.as_str()))),
+        Err(LibraryError::NameTaken) => Ok(envelope_response(name_conflict_envelope(
+            ErrorCode::MediaNameTaken,
+            NAME_FIELD,
+            name.as_str(),
+        ))),
         Err(error) => Err(Error::Message(error.to_string())),
     }
+}
+
+/// Why an upload was not stored, as the handler answers it.
+enum UploadFailure {
+    /// The request or the file name is refused with this envelope.
+    Envelope(ErrorEnvelope),
+    /// The body could not be received.
+    Upload(UploadError),
+    /// The received file could not be stored under its name.
+    Store(StoreError, FileName),
+}
+
+impl From<UploadError> for UploadFailure {
+    fn from(error: UploadError) -> Self {
+        Self::Upload(error)
+    }
+}
+
+impl UploadFailure {
+    /// How the upload metrics count it.
+    fn outcome(&self) -> UploadOutcome {
+        match self {
+            Self::Envelope(_) | Self::Store(StoreError::Library(LibraryError::NotFound), _) => {
+                UploadOutcome::Refused
+            }
+            Self::Upload(error) | Self::Store(StoreError::Upload(error), _) => error.into(),
+            Self::Store(
+                StoreError::FileExists(_) | StoreError::Library(LibraryError::NameTaken),
+                _,
+            ) => UploadOutcome::Conflict,
+            Self::Store(StoreError::Library(_) | StoreError::Entry(_), _) => UploadOutcome::Failed,
+        }
+    }
+
+    /// The answer.
+    ///
+    /// # Errors
+    ///
+    /// An internal error (`500`) for a failure inside backend3 or on the
+    /// volume.
+    fn response(self) -> Result<Response> {
+        let conflict = |code, name: &str| {
+            Ok(envelope_response(name_conflict_envelope(
+                code, FILE_PART, name,
+            )))
+        };
+        match self {
+            Self::Envelope(envelope) => Ok(envelope_response(envelope)),
+            Self::Upload(error) | Self::Store(StoreError::Upload(error), _) => {
+                upload_error_response(&error)
+            }
+            Self::Store(StoreError::FileExists(name), _) => {
+                conflict(ErrorCode::MediaFileExists, &name)
+            }
+            Self::Store(StoreError::Library(LibraryError::NameTaken), name) => {
+                conflict(ErrorCode::MediaNameTaken, name.as_str())
+            }
+            Self::Store(StoreError::Library(LibraryError::NotFound), _) => {
+                Ok(error_response(ErrorCode::NotFound))
+            }
+            Self::Store(error, _) => Err(Error::Message(error.to_string())),
+        }
+    }
+}
+
+/// `POST /api/admin/media/files?path=&conflict=`: stores the uploaded file in
+/// the folder `path` and answers `201` with it, or `200` when it replaced a
+/// file (the module documentation has the refusals).
+///
+/// - `ctx`: the application context; the handler takes the database, the
+///   [`MediaLibrary`] and the [`MediaUploads`] from it.
+/// - `session`: the checked admin session, for the activity entry.
+/// - `request_id`: Loco's request id, for the activity entry.
+/// - `query`: the [`MediaUploadQuery`], or why axum could not read it.
+/// - `multipart`: the request's multipart reader, or why axum refused it.
+///
+/// # Errors
+///
+/// An internal error (`500`), as for [`list`], or when the activity entry
+/// cannot be written.
+#[debug_handler]
+pub async fn upload(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    query: std::result::Result<Query<MediaUploadQuery>, QueryRejection>,
+    multipart: std::result::Result<Multipart, MultipartRejection>,
+) -> Result<Response> {
+    let library = library(&ctx)?;
+    let uploads = media_uploads(&ctx)?;
+    let uploader = Uploader {
+        actor: Actor::User(session.user.id),
+        request_id: request_id.map(|Extension(id)| id.get().to_owned()),
+    };
+    let record = uploads.metrics.start();
+    match store_upload(&ctx.db, &uploads, uploader, query, multipart).await {
+        Ok(stored) => {
+            record.stored(
+                stored.received_bytes,
+                stored.stored_bytes,
+                stored.image.map(|image| image.optimise_time),
+            );
+            let status = if stored.replaced {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            format::render()
+                .status(status)
+                .json(library.response(&stored.entry))
+        }
+        Err(failure) => {
+            record.end(failure.outcome());
+            failure.response()
+        }
+    }
+}
+
+/// The work of [`upload`]: checks the request, receives its file and stores
+/// it.
+///
+/// - `db`: the database, for the activity entry.
+/// - `uploads`: the upload handles.
+/// - `uploader`: who uploads.
+/// - `query`, `multipart`: as [`upload`] got them.
+async fn store_upload(
+    db: &DatabaseConnection,
+    uploads: &MediaUploads,
+    uploader: Uploader,
+    query: std::result::Result<Query<MediaUploadQuery>, QueryRejection>,
+    multipart: std::result::Result<Multipart, MultipartRejection>,
+) -> std::result::Result<StoredFile, UploadFailure> {
+    let Query(query) = query.map_err(|rejection| {
+        UploadFailure::Envelope(ErrorEnvelope {
+            description: format!(
+                "The query of an upload is path and an optional conflict: {}",
+                rejection.body_text()
+            ),
+            ..ErrorEnvelope::new(ErrorCode::InvalidBody)
+        })
+    })?;
+    let folder = UploadsPath::parse(&query.path)
+        .map_err(|error| UploadFailure::Envelope(invalid_path_envelope(PATH_PARAMETER, error)))?;
+
+    let mut multipart = media::opened(multipart)?;
+    let field = media::file_field(&mut multipart).await?;
+    let sent_name = form_file_name(field.file_name().unwrap_or_default());
+    let name = FileName::parse(&sent_name).map_err(|error| {
+        UploadFailure::Envelope(match error {
+            FileNameError::Name(error) => new_name_envelope(FILE_PART, error),
+            FileNameError::Type(error) => type_not_allowed_envelope(FILE_PART, error),
+        })
+    })?;
+    let MediaUploads {
+        media,
+        images,
+        gate,
+        ..
+    } = uploads;
+    let received = receive_file(media, images, &name, media::chunks(field)).await?;
+    media::end_of_parts(multipart).await?;
+
+    let target = Target {
+        folder,
+        name: name.clone(),
+        on_conflict: query.on_conflict(),
+    };
+    store_file(db, uploader, received, target, media, images, gate)
+        .await
+        .map_err(|error| UploadFailure::Store(error, name))
 }
