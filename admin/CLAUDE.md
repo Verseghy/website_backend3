@@ -191,6 +191,14 @@ ADR 0005 (bindings) before changing anything here.
   nothing to end. A sign-out that the server did not confirm (`204`, or
   `401` for a session that had ended already) keeps the user signed in and
   says so; it never looks done while the cookie still holds a session.
+  „Jelszó módosítása” in the same menu opens `src/auth/ChangePasswordPage.tsx`
+  (ADR 0006 §6), which sends the change with the auth provider's
+  `changePassword`. The answer's new cookie keeps this browser signed in and
+  every other session ends. Its length limits (`PASSWORD_LIMITS`) compile
+  only with the numbers of the generated `PasswordLimits`. A form that sets
+  a password is react-hook-form's own `useForm`, as there, never ra-core's
+  `Form` or a `ResourceForm`: those fill their inputs from the location
+  (`?source=`, `state.record`), and a link must not choose a password.
   The signed-in pages keep the session alive (ADR 0006 §1): the layout
   mounts `src/auth/SessionKeepAlive.tsx`, whose tracker
   (`src/auth/activity-refresh.ts`) calls the auth provider's
@@ -480,8 +488,8 @@ regular expression, for a record whose id the test learns only when it runs.
 A test that writes a label names it with `writtenLabelName` of
 `e2e/written-labels.ts`, so that the label list's tests, which run beside
 it, still hold. A test that signs
-out ends every session of the seed account, which the other tests share in
-parallel, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
+out or changes the password ends the seed account's sessions, which the other
+tests share in parallel, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
 that file in its own `sign-out` project, after every other admin test has passed,
 one test at a time. `e2e/storage.spec.ts` opens files under `/storage` in all
 three engines, so it needs

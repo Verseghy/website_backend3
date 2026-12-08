@@ -14,6 +14,9 @@ import { hangingFetch } from "@/test/hanging-fetch"
 import { REFRESH_INTERVAL_MS } from "./activity-refresh"
 import {
   AuthProviderConfigError,
+  CHANGE_PASSWORD_ENDPOINT,
+  ChangePasswordError,
+  changePasswordError,
   createAuthProvider,
   isSignOutRequest,
   parseLoginResponse,
@@ -1981,5 +1984,133 @@ describe("resumeSession", () => {
       provider.canAccess?.({ action: "list", resource: "probes" } as never)
     ).resolves.toBe(true)
     expect(meReads(fetch)).toBe(2)
+  })
+})
+
+describe("changePassword", () => {
+  const REQUEST = {
+    current_password: "régi jelszó",
+    new_password: "új jelszó 2027",
+  }
+  const WRONG = {
+    ...envelope("invalid_credentials"),
+    field: "current_password",
+  }
+
+  /**
+   * A provider whose retry queue has a dialog that counts how often it opens.
+   *
+   * @param answers - the answers to the requests, in order.
+   * @returns the provider, its `fetch` stub and queue, and the dialog.
+   */
+  function providerWithDialog(...answers: Response[]) {
+    const sessionExpiry = createSessionExpiry()
+    sessionExpiry.attach()
+    const opened = vi.fn()
+    sessionExpiry.subscribe(() => {
+      if (sessionExpiry.isWaiting()) {
+        opened()
+      }
+    })
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () => answers.shift() ?? json(404, {})
+    )
+    const provider = createAuthProvider({
+      apiBaseUrl: "/api/admin",
+      fetch,
+      sessionExpiry,
+    })
+    return { provider, fetch, sessionExpiry, opened }
+  }
+
+  it("posts both passwords and resolves on 204", async () => {
+    const { provider, fetch } = providerAnswering(
+      new Response(null, { status: 204 })
+    )
+    await expect(provider.changePassword(REQUEST)).resolves.toBeUndefined()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe(`/api/admin${CHANGE_PASSWORD_ENDPOINT}`)
+    expect(init).toMatchObject({ method: "POST", credentials: "same-origin" })
+    expect(JSON.parse(String(init?.body))).toEqual(REQUEST)
+  })
+
+  it("rejects a wrong current password at its field and opens no sign-in dialog", async () => {
+    const { provider, fetch, opened } = providerWithDialog(json(401, WRONG))
+    const error = await rejection(provider.changePassword(REQUEST))
+    expect(error).toBeInstanceOf(ChangePasswordError)
+    expect(error).toMatchObject({
+      field: "current_password",
+      message: "auth.change_password.current_wrong",
+    })
+    expect(opened).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits for the in-place sign-in when the session ended, then sends the change again", async () => {
+    const { provider, fetch, sessionExpiry, opened } = providerWithDialog(
+      json(401, envelope("unauthorized")),
+      new Response(null, { status: 204 })
+    )
+    const change = provider.changePassword(REQUEST)
+    await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+    sessionExpiry.resume()
+    await expect(change).resolves.toBeUndefined()
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it("never answers a page that a sign-out left", async () => {
+    const { provider, sessionExpiry, opened } = providerWithDialog(
+      json(401, envelope("unauthorized"))
+    )
+    const change = provider.changePassword(REQUEST)
+    await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+    sessionExpiry.leave()
+    expect(await staysPending(change)).toBe(true)
+  })
+
+  it("rejects without a field when the server's answer is not a confirmation", async () => {
+    for (const answer of [
+      new TypeError("Failed to fetch"),
+      json(500, { error: "internal_server_error", description: "d" }),
+      json(200, {}),
+    ]) {
+      const { provider } = providerAnswering(answer)
+      expect(await rejection(provider.changePassword(REQUEST))).toMatchObject({
+        field: null,
+        message: "auth.change_password.failed",
+      })
+    }
+  })
+})
+
+describe("changePasswordError", () => {
+  it("puts the password rule's refusal, with its limit, at the new password", () => {
+    expect(
+      changePasswordError({
+        ...envelope("password.too_short", { min: 12 }),
+        field: "new_password",
+      })
+    ).toMatchObject({
+      field: "new_password",
+      display: {
+        kind: "key",
+        key: "errors.password.too_short",
+        values: { min: 12 },
+      },
+    })
+  })
+
+  it("keeps every other refusal off the inputs", () => {
+    for (const code of ["too_many_attempts", "server_busy", "unauthorized"]) {
+      expect(changePasswordError(envelope(code))).toMatchObject({
+        field: null,
+        message: `errors.${code}`,
+      })
+    }
+    // A field without an input here would show its message nowhere.
+    expect(
+      changePasswordError({ ...envelope("invalid_body"), field: "email" }).field
+    ).toBeNull()
   })
 })

@@ -56,10 +56,11 @@ const UPLOAD_REFUSAL_PARAMS = {
 /**
  * The `params` of each refusal of a create, an update or a restore (the
  * write contract and the trash convention), as src/dtos/admin/error.rs
- * documents them and src/dtos/admin/write.rs and src/dtos/admin/labels.rs
- * send them; the Rust tests of those modules,
- * tests/requests/admin_labels_write.rs and
- * tests/requests/admin_labels_trash.rs pin the same names.
+ * documents them and src/dtos/admin/write.rs, src/dtos/admin/labels.rs and,
+ * for the password rule, src/dtos/admin/auth.rs send them; the Rust tests of
+ * those modules, tests/requests/admin_labels_write.rs,
+ * tests/requests/admin_labels_trash.rs and
+ * tests/requests/auth_change_password.rs pin the same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
@@ -74,6 +75,8 @@ const WRITE_REFUSAL_PARAMS = {
   "media.name_taken": ["name"],
   "media.type_not_allowed": [],
   "media.file_exists": ["name"],
+  "password.too_short": ["min"],
+  "password.too_long": ["max"],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {

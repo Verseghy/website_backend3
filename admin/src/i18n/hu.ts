@@ -716,6 +716,28 @@ export const hu = {
         "Ha kilépsz, a bejelentkezési oldalra jutsz, és a nem mentett módosítások elvesznek.",
       leave: "Kilépés",
     },
+    // The own password change, from the user menu (ADR 0006 §6).
+    change_password: {
+      title: "Jelszó módosítása",
+      intro:
+        "A módosítás után a többi eszközön és böngészőben újra be kell jelentkezned, már az új jelszóval.",
+      current: "Jelenlegi jelszó",
+      new: "Új jelszó",
+      new_hint:
+        "%{min}–%{max} karakter; szóköz és ékezetes betű is lehet benne.",
+      repeat: "Új jelszó még egyszer",
+      mismatch: "A két új jelszó nem egyezik.",
+      submit: "Jelszó módosítása",
+      // The `401 invalid_credentials` at the current password. The session
+      // holds, so `errors.invalid_credentials`, about a sign-in, is wrong
+      // here.
+      current_wrong: "A jelenlegi jelszó hibás.",
+      changed: "A jelszavad megváltozott.",
+      // No answer, or one without a readable envelope: the server may have
+      // changed the password all the same.
+      failed:
+        "Nem tudjuk, sikerült-e a módosítás. Próbáld újra! Ha a jelenlegi jelszavadat már nem fogadjuk el, az új jelszó érvényes.",
+    },
   },
   // The development-only clipboard recorder (editor.md §13.1). Its route is
   // left out of the default build (src/recorder/recorder-flag.ts); these
@@ -927,6 +949,11 @@ export const hu = {
       "A fájltípus nem engedélyezett. JPEG, PNG, GIF és WebP képet, valamint PDF-, Word-, Excel- és PowerPoint-fájlt tölthetsz fel, a tartalmához illő kiterjesztéssel.",
     // The upload dialog asks instead of showing this one.
     "media.file_exists": "Ebben a mappában már van „%{name}” nevű fájl.",
+    // The password rule (ADR 0006 §6).
+    "password.too_short":
+      "A jelszó túl rövid: legalább %{min} karakter legyen.",
+    "password.too_long":
+      "A jelszó túl hosszú: legfeljebb %{max} karakter lehet.",
   } satisfies Record<ErrorCode, string>,
 } as const satisfies MessageTree
 

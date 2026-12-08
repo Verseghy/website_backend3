@@ -163,6 +163,13 @@ pub fn table() -> Vec<AdminRoute> {
         // The explicit sliding refresh (ADR 0006 §1): a full session only,
         // so a `password_change` session cannot extend itself (§4).
         AdminRoute::post("/auth/refresh", Requirement::AnyActiveUser, auth::refresh),
+        // The own password change (ADR 0006 §6): a full session only, until
+        // the forced change opens it to a `password_change` session too (§4).
+        AdminRoute::post(
+            "/auth/change-password",
+            Requirement::AnyActiveUser,
+            auth::change_password,
+        ),
         // Labels (LBL-01): the list and the record, which `edit labels`
         // reads and `edit posts` reads for the post form's label picker
         // (ADR 0007 §4). The access map offers the screens to `edit labels`
@@ -694,6 +701,12 @@ mod tests {
             })
             .collect();
         let own_account: &[SessionScope] = &[SessionScope::Admin, SessionScope::PasswordChange];
+        let full = &[SessionScope::Admin][..];
+        let own_post = |path: &str, scopes| {
+            let requirement = Requirement::AnyActiveUser;
+            let path = path.to_owned();
+            (Method::POST, path, requirement, scopes, RequestBody::Json)
+        };
         // The routes of the auth slices; later slices add theirs beside them
         // (`tests/requests/admin_routes.rs` checks the whole table).
         for expected in [
@@ -711,20 +724,9 @@ mod tests {
                 own_account,
                 RequestBody::Json,
             ),
-            (
-                Method::POST,
-                "/api/admin/auth/logout".to_owned(),
-                Requirement::AnyActiveUser,
-                own_account,
-                RequestBody::Json,
-            ),
-            (
-                Method::POST,
-                "/api/admin/auth/refresh".to_owned(),
-                Requirement::AnyActiveUser,
-                &[SessionScope::Admin][..],
-                RequestBody::Json,
-            ),
+            own_post("/api/admin/auth/logout", own_account),
+            own_post("/api/admin/auth/refresh", full),
+            own_post("/api/admin/auth/change-password", full),
             // ADR 0007 §4: labels are read with `edit labels`, or with
             // `edit posts` for the post form's picker.
             (

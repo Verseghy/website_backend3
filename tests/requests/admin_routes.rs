@@ -73,8 +73,9 @@ const PUBLIC_ROUTES: [(&str, &str); 2] = [
 ];
 
 /// The routes allowed to accept a `password_change` session: those of
-/// ADR 0006 §4 that exist so far. `POST /auth/change-password` joins with
-/// its slice; no other route ever does.
+/// ADR 0006 §4 that a `password_change` session can use so far.
+/// `POST /auth/change-password` joins with the forced password change; no
+/// other route ever does.
 const PASSWORD_CHANGE_ROUTES: [(&str, &str); 2] = [
     ("GET", "/api/admin/auth/me"),
     ("POST", "/api/admin/auth/logout"),

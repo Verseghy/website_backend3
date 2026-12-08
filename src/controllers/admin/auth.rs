@@ -1,7 +1,8 @@
 //! The browser sign-in, `POST /api/admin/auth/login` (ADR 0006 §4), the
 //! scripts' sign-in, `POST /api/admin/auth/token` (ADR 0006 §3), the
 //! signed-in account, `GET /api/admin/auth/me` (ADR 0007 §7), and logout,
-//! `POST /api/admin/auth/logout` (ADR 0006 §2).
+//! `POST /api/admin/auth/logout` (ADR 0006 §2). Below them, the explicit
+//! refresh and the own password change.
 //!
 //! A correct e-mail address and password answer `200 {"step": "done"}` and
 //! set the `__Host-admin_session` cookie with a full `admin` session token
@@ -152,6 +153,26 @@
 //! refresh, which every other admin route gets from the route table's
 //! guard, is the same renewal; its arithmetic for both is
 //! [`crate::domain::session`]. A request body, if any, is not read.
+//!
+//! The own password change, `POST /api/admin/auth/change-password`
+//! (ADR 0006 §6), takes `{current_password, new_password}`. A new password
+//! outside the rule ([`check_new_password`]) answers `422` before anything is
+//! counted or hashed. The current password goes through the sign-in throttle
+//! (ADR 0023 §3), on the counter of the account's own e-mail address and on
+//! the client address, so a stolen session gives no second place to guess
+//! the password at: a wrong one counts as a failed sign-in, with the
+//! `login_failed` and `account_locked` entries, and a right one resets the
+//! counter. It answers `401 invalid_credentials` with the `field`
+//! `current_password`, never `unauthorized`, because the session holds.
+//!
+//! A success stores the Argon2id hash, ends every session of the account and
+//! writes `password_changed` on one transaction
+//! ([`users::Model::change_password`]), and answers `204 No Content` with a
+//! new session cookie, so only the browser that changed the password stays
+//! signed in (ADR 0006 §2). The cookie is the explicit refresh's: it keeps
+//! the `auth_time`, so the absolute limit still counts from the sign-in. A
+//! Bearer token, which is never refreshed (ADR 0006 §3), ends with the
+//! change, and the script signs in again.
 
 use axum::{
     Json,
@@ -163,7 +184,8 @@ use loco_rs::{auth::jwt::JWT, config::JWT as JwtConfig, prelude::*};
 
 use super::{
     client_context::ClientContext,
-    error_response, json_rejection_response, password_hashing, server_busy_response,
+    envelope_response, error_response, json_rejection_response, password_hashing,
+    server_busy_response,
     session::{
         AdminOrPasswordChange, AdminSession, renewed_session_cookie, session_limits, session_times,
     },
@@ -173,12 +195,16 @@ use crate::{
     app::clock,
     domain::{
         authz::RESOURCE_ACCESS,
+        password_rule::check_new_password,
         session::explicit_renewal,
         session_cookie::{cleared_session_cookie, session_cookie},
         throttle::{Locked, ThrottleKey},
     },
     dtos::admin::{
-        auth::{LoginRequest, LoginResponse, LoginStep, MeResponse, TokenRequest, TokenResponse},
+        auth::{
+            ChangePasswordRequest, LoginRequest, LoginResponse, LoginStep, MeResponse,
+            TokenRequest, TokenResponse, password_rule_envelope, wrong_current_password_envelope,
+        },
         error::ErrorCode,
     },
     models::{
@@ -680,4 +706,118 @@ pub async fn refresh(State(ctx): State<AppContext>, session: AdminSession) -> Re
     };
     let cookie = renewed_session_cookie(&session.user, times, renewed, &ctx)?;
     answer.header(SET_COOKIE, cookie).empty()
+}
+
+/// `POST /api/admin/auth/change-password`: gives the signed-in account a new
+/// password (ADR 0006 §6).
+///
+/// - `ctx`: the application context; the handler takes the database, the app
+///   clock, the sign-in rules, the hashing permits, the session limits and
+///   the `auth.jwt` configuration from it.
+/// - `session`: the checked admin session; a full `admin` one only. Without
+///   one the route table's guard has already answered `401 unauthorized`.
+/// - `client`: the request id and the client address, for the throttle and
+///   the activity entries.
+/// - `body`: the JSON body, or why it could not be read.
+///
+/// The refusals, in this order; none of them changes the password:
+///
+/// - `422 invalid_body` or `413 body_too_large` for a body that is not a JSON
+///   `{current_password, new_password}`;
+/// - `422 password.too_short` or `password.too_long`, on `new_password`;
+/// - `429 too_many_attempts` while the account's e-mail address or the client
+///   address is locked, also when others locked it while the password was
+///   being checked;
+/// - `503 server_busy` when no hashing permit became free in time;
+/// - `401 invalid_credentials` on `current_password` for a wrong one, once it
+///   is counted;
+/// - `401 unauthorized` when the session ended while the passwords were being
+///   hashed ([`users::Model::change_password`]).
+///
+/// The answer is `204 No Content` with the new session cookie. Where there is
+/// none to give (a Bearer token, or the absolute limit), it clears the
+/// cookie, as logout does: the old token is void.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, a refused
+/// `password_changed` entry or a failure that cannot be counted included,
+/// when the hashing fails, when the account has no e-mail address (the
+/// session check rules it out), when the context lacks one of the parts
+/// above, or when the token or its cookie cannot be built. The old password
+/// and every session hold then.
+#[debug_handler]
+pub async fn change_password(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    ClientContext(client): ClientContext,
+    body: Result<Json<ChangePasswordRequest>, JsonRejection>,
+) -> Result<Response> {
+    let ChangePasswordRequest {
+        current_password,
+        new_password,
+    } = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    if let Err(error) = check_new_password(&new_password) {
+        return Ok(envelope_response(password_rule_envelope(
+            error,
+            "new_password",
+        )));
+    }
+    let throttle = sign_in_rules(&ctx)?.throttle;
+    let hashing = password_hashing(&ctx)?;
+    let now = clock(&ctx)?.now();
+    let user = &session.user;
+    let email = user.email.as_deref().ok_or_else(|| {
+        Error::string(
+            "the signed-in account has no e-mail address, which only an anonymised account may \
+             lack, and the session check refuses those (ADR 0006 §7)",
+        )
+    })?;
+    // The sign-in's key, so both count on one counter.
+    let key = ThrottleKey::email(email);
+    let verify = || user.check_password_change(&hashing, current_password, new_password);
+    let checked =
+        login_throttle::throttle_check(&ctx.db, throttle, now, &key, client.ip, verify).await?;
+    let password_hash = match checked {
+        Err(locked) => return Ok(too_many_attempts_response(locked, now)),
+        Ok(Err(busy)) => return Ok(server_busy_response(busy)),
+        Ok(Ok(Some(password_hash))) => password_hash,
+        Ok(Ok(None)) => {
+            let account_id = Some(user.id);
+            let recorded =
+                users::record_failed_sign_in(&ctx.db, throttle, now, &key, account_id, client)
+                    .await?;
+            return Ok(match recorded {
+                Ok(()) => envelope_response(wrong_current_password_envelope()),
+                Err(locked) => too_many_attempts_response(locked, now),
+            });
+        }
+    };
+
+    // The throttle's rows before the account's, as in a sign-in, so that the
+    // two cannot deadlock.
+    let txn = ctx.db.begin().await?;
+    if let Err(locked) = login_throttle::reset(&txn, throttle, now, &key, client.ip).await? {
+        txn.rollback().await?;
+        return Ok(too_many_attempts_response(locked, now));
+    }
+    let Some(changed) = user.change_password(&txn, password_hash, client).await? else {
+        txn.rollback().await?;
+        return Ok(error_response(ErrorCode::Unauthorized));
+    };
+    // Built before the commit: a cookie that cannot be built changes nothing.
+    let times = session_times(&session.claims)?;
+    let limit = session_limits(&ctx)?.absolute;
+    let cookie = match explicit_renewal(session.carrier, now, times, limit) {
+        Some(renewed) => renewed_session_cookie(&changed, times, renewed, &ctx)?,
+        None => cleared_session_cookie(),
+    };
+    txn.commit().await?;
+    format::render()
+        .status(StatusCode::NO_CONTENT)
+        .header(SET_COOKIE, cookie)
+        .empty()
 }
