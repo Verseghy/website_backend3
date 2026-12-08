@@ -117,6 +117,8 @@
  *   {@link SignInParams.onSignedIn}, where the page empties ra-core's
  *   caches, before ra-core opens a page. A refused sign-in changes nothing.
  *   `resumeSession` does none of this: the same account goes on.
+ *   `hadSession` tells that page whether a session was open before, which
+ *   decides where the sign-in starts (`SignInPage.tsx`).
  * - The kept answer belongs to one session: a sign-in, a sign-out and a
  *   `401` that `checkAuth` or `checkError` rejects with drop it, so the next
  *   account never sees the previous one's access. A `401` that waits for the
@@ -498,6 +500,16 @@ export interface BackendAuthProvider extends AuthProvider {
    */
   sessionAccount(): SessionAccount | undefined
   /**
+   * Whether a session was open at any time since the page was loaded, of
+   * whichever account, and also when it has ended since. An accepted sign-in
+   * alone does not count: when the `/auth/me` after it fails, ra-core shows
+   * the sign-in page again, and the link's page, which nobody has seen yet,
+   * is still the one to open.
+   *
+   * @returns `true` from the first kept `/auth/me` answer on.
+   */
+  hadSession(): boolean
+  /**
    * Signs {@link BackendAuthProvider.sessionAccount} in again with
    * `password` (`POST /auth/login`), then asks `/auth/me` who holds the new
    * session. It never waits for the dialog: the dialog is what calls it.
@@ -779,7 +791,7 @@ function timeoutOption(
  *   access-change callback; see {@link AuthProviderOptions}.
  * @returns an ra-core `AuthProvider` with `login`, `logout`, `checkAuth`,
  *   `checkError`, `getIdentity` and `canAccess`, and backend3's
- *   `refreshSession`, `sessionAccount`, `resumeSession` and
+ *   `refreshSession`, `sessionAccount`, `hadSession`, `resumeSession` and
  *   `changePassword`. It has no
  *   `getPermissions`: the access map of `/auth/me` answers every access
  *   question, and the admin API decides every request itself (ADR 0007).
@@ -858,6 +870,13 @@ export function createAuthProvider(
    */
   let signedOutHere = false
 
+  /**
+   * What `hadSession` answers. Nothing clears it: a link opened after a
+   * sign-out is a new page load, with a new provider, so whatever page
+   * ra-core still remembers in this one is an old account's.
+   */
+  let hadSession = false
+
   /** Drops the kept answer: the session it belonged to is over. */
   const forget = () => {
     generation += 1
@@ -896,6 +915,7 @@ export function createAuthProvider(
     current = me
     account = { pid: me.pid, name: me.name, email: me.email }
     signedOutHere = false
+    hadSession = true
     if (before !== undefined && !sameAccess(before, me)) {
       onAccessChange?.()
     }
@@ -1232,6 +1252,8 @@ export function createAuthProvider(
     },
 
     sessionAccount: () => account,
+
+    hadSession: () => hadSession,
 
     async resumeSession(password: string): Promise<ResumeOutcome> {
       if (typeof password !== "string") {

@@ -62,11 +62,10 @@ ADR 0005 (bindings) before changing anything here.
   `alwaysOn` (parity SHR-04); the server does the matching, so a screen
   never filters or folds accents itself. The kit's `FilterForm` renders
   `src/resources/ListFilterForm.tsx` around ra-core's `FilterLiveForm`, which
-  on its own can send a removed filter again, or lead back to a list that was
-  just left; never use `FilterLiveForm` directly. One case remains: an edit
-  whose half-second wait ends in the milliseconds between a change of the
-  address (the filter menu, a saved query, the Back button, an opened row) and
-  the next render is still sent over the old filters.
+  on its own can send a removed filter again, lead back to a list that was
+  just left, or undo a sort clicked just before it sends and be undone by one
+  clicked just after; never use `FilterLiveForm` directly. Its module
+  documentation says what remains.
   A text column shows its value through `TruncatedTextField`
   (`<DataTable.Col source="name" field={TruncatedTextField} />`), which
   cuts it to 40 characters; the edit page shows it whole (parity SHR-05).
@@ -212,10 +211,12 @@ ADR 0005 (bindings) before changing anything here.
   (ADR 0006 §6), which sends the change with the auth provider's
   `changePassword`. The answer's new cookie keeps this browser signed in and
   every other session ends. Its length limits (`PASSWORD_LIMITS`) compile
-  only with the numbers of the generated `PasswordLimits`. A form that sets
-  a password is react-hook-form's own `useForm`, as there, never ra-core's
-  `Form` or a `ResourceForm`: those fill their inputs from the location
-  (`?source=`, `state.record`), and a link must not choose a password.
+  only with the numbers of the generated `PasswordLimits`. A form with
+  a password input is never ra-core's `Form` or a `ResourceForm`: those
+  fill their inputs from the location (`?source=`, `state.record`), and a
+  link must not choose a password. Use react-hook-form's own `useForm`, as
+  there and on the sign-in page, or plain React state, as in the
+  session-expiry dialog.
   The signed-in pages keep the session alive (ADR 0006 §1): the layout
   mounts `src/auth/SessionKeepAlive.tsx`, whose tracker
   (`src/auth/activity-refresh.ts`) calls the auth provider's
@@ -293,16 +294,17 @@ ADR 0005 (bindings) before changing anything here.
   account cached behind it (ADR 0006 §2). `src/auth/sign-out-flows.test.tsx`
   counts these for every such way out; a slice that adds one (the forced
   password change, say) adds its test there. Five rules keep it so:
-  - The navigation to the sign-in page, and only that one, is rendered
-    before ra-core clears its caches: the router provider of
-    `src/auth/sign-in-navigation.ts` gives it react-router's `flushSync`.
-    As the React transition that react-router makes of every navigation, it
-    came after the clear, and the old page signed out again and again. It
-    works only while `AdminApp` builds the provider in the data route's own
-    element, the route of `src/router.tsx` has no loader, middleware or lazy
-    part, and the sign-in page is not lazy. Never put
-    `useTransitions={false}` on `<RouterProvider>` instead: it blanks the
-    content area while a lazy page loads.
+  - The navigation to the sign-in page is rendered before ra-core clears its
+    caches: the router provider of `src/auth/sign-in-navigation.ts` gives it
+    react-router's `flushSync`. As the React transition that react-router
+    makes of every navigation, it came after the clear, and the old page
+    signed out again and again. It works only while `AdminApp` builds the
+    provider in the data route's own element, the route of `src/router.tsx`
+    has no loader, middleware or lazy part, and the sign-in page is not lazy.
+    Never put `useTransitions={false}` on `<RouterProvider>` instead: it
+    blanks the content area while a lazy page loads. Only `ListFilterForm`
+    (List screens, above) uses `flushSync` as well, for an address of the
+    list that is on screen.
   - A page that was left gets no more answers: a data-provider call or a
     session check that began before a sign-out, or before a sign-in on the
     sign-in page (below), never settles after it (`answerUnlessLeft` of
@@ -343,9 +345,30 @@ ADR 0005 (bindings) before changing anything here.
   ra-core's store and query cache are emptied, and the open notices close. A
   slice that keeps an account's data anywhere else (a module variable, its own
   localStorage key) empties that in the same place. The in-place sign-in of
-  the session-expiry dialog, for the same account, empties nothing. The
-  sign-in page does not send a visitor with a live session away: that would
-  ask `/auth/me` on every visit to it, and log its `401`.
+  the session-expiry dialog, for the same account, empties nothing and keeps
+  its page.
+
+  Once a session was open, the next sign-in on that page starts at the
+  dashboard, also after Back ("Start at the dashboard here too", the
+  maintainer's answer of 2026-12-08; research: DECISIONS R43 (D193)). A
+  link opened while signed out leads to its page, also after a reload of
+  the sign-in page. ra-core keeps the asked page in the state of the sign-in
+  page's history entry, which outlives a reload, so `SignInPage.tsx` takes it
+  out of the entry: when a sign-in succeeds, and whenever the page is shown
+  after `authProvider.hadSession()` became true in this page load. An
+  accepted sign-in whose first `/auth/me` fails is no open session yet: the
+  next one still opens the link's page.
+
+  `hadSession()` knows only its own page load, which leaves two limits. A
+  reload of any other page after the session ended counts as a link opened
+  while signed out. And a sign-in page at which nobody signed in, left for
+  another link in the same tab, still leads to its own page when somebody
+  signs in at that link and then goes back to it. Do not close them by
+  noting in `sessionStorage` that a session was open: a link opened in the
+  same tab after a sign-out would lose its page.
+
+  The sign-in page does not send a visitor with a live session away: that
+  would ask `/auth/me` on every visit to it, and log its `401`.
 - **Access (ADR 0007 §7).** `authProvider.canAccess` answers from the
   access map of the last `/auth/me` answer, which the provider keeps, and
   never asks the server per question: `decideAccess` in

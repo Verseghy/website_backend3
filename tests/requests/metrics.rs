@@ -175,7 +175,9 @@ fn shape(exposition: &str) -> String {
 /// `db_client_connections`, `loco_queue_jobs`,
 /// `loco_queue_oldest_queued_job_age_seconds`, `process_cpu_seconds_total`
 /// and `process_resident_memory_bytes`. That answer does not cover a family
-/// a later slice adds.
+/// a later slice adds. The `backend3_` prefix of the sign-in families is the
+/// answer of 2026-12-08 (research: DECISIONS R43 (D195)), and a new family
+/// that only backend3 has takes it too (`AGENTS.md`, "Metrics").
 #[tokio::test]
 async fn the_exposed_metric_families_match_the_snapshot() {
     with_server(|request, ctx| async move {
@@ -200,15 +202,16 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              image, without the wait for its turn.\n\
              # TYPE media_image_optimisation_seconds histogram\n\
              # UNIT media_image_optimisation_seconds seconds\n\
-             # HELP login_failures Failed password checks that the sign-in throttle counted, \
-             with or without an account.\n\
-             # TYPE login_failures counter\n\
-             # HELP login_locks Locks that failed password checks started, by target: account \
-             (an e-mail address, with or without an account) or address (a client address, or an \
-             IPv6 /64 network).\n\
-             # TYPE login_locks counter\n\
-             # HELP login_throttled Attempts that the sign-in throttle refused with 429.\n\
-             # TYPE login_throttled counter\n\
+             # HELP backend3_login_failures Failed password checks that the sign-in throttle \
+             counted, with or without an account.\n\
+             # TYPE backend3_login_failures counter\n\
+             # HELP backend3_login_locks Locks that failed password checks started, by target: \
+             account (an e-mail address, with or without an account) or address (a client \
+             address, or an IPv6 /64 network).\n\
+             # TYPE backend3_login_locks counter\n\
+             # HELP backend3_login_throttled Attempts that the sign-in throttle refused with \
+             429.\n\
+             # TYPE backend3_login_throttled counter\n\
              # HELP db_client_connections Connections of the application's database pool, by \
              state: used (checked out) or idle.\n\
              # TYPE db_client_connections gauge\n\
@@ -226,15 +229,15 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              # TYPE process_resident_memory_bytes gauge\n\
              # UNIT process_resident_memory_bytes bytes\n\
              # EOF\n\
+             backend3_login_failures_total{}\n\
+             backend3_login_locks_total{target}\n\
+             backend3_login_throttled_total{}\n\
              db_client_connections{state}\n\
              http_server_request_duration_seconds_bucket{le,method,route,status}\n\
              http_server_request_duration_seconds_count{method,route,status}\n\
              http_server_request_duration_seconds_sum{method,route,status}\n\
              loco_queue_jobs{state}\n\
              loco_queue_oldest_queued_job_age_seconds{}\n\
-             login_failures_total{}\n\
-             login_locks_total{target}\n\
-             login_throttled_total{}\n\
              media_image_optimisation_seconds_bucket{le}\n\
              media_image_optimisation_seconds_count{}\n\
              media_image_optimisation_seconds_sum{}\n\
