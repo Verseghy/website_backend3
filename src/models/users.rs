@@ -560,8 +560,9 @@ const NO_ACCOUNT_ID: i64 = 0;
 /// # Errors
 ///
 /// [`ModelError::DbErr`] when the failure cannot be counted, for a known and
-/// an unknown address alike. The caller answers `500`, never the `401`: an
-/// attempt that is not counted must not learn that its password was wrong.
+/// an unknown address alike. The caller answers `500`, or `503 server_busy`
+/// when the pool gave no connection in time, and never the `401`: an attempt
+/// that is not counted must not learn that its password was wrong.
 /// `entity_id` has no foreign key (one column serves every table), so
 /// nothing checks that the id names an account: pass only the id that
 /// [`Model::authenticate`] found.
@@ -1012,6 +1013,27 @@ impl Model {
             .ok_or(ModelError::EntityNotFound)
     }
 
+    /// The account that a password sign-in is for, for
+    /// [`Model::authenticate`]: [`Model::find_live_by_email`], with `None` when
+    /// it finds nothing, which is no error of a sign-in.
+    ///
+    /// - `db`: the connection or transaction to query.
+    /// - `email`: the address as the user typed it.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when the query fails.
+    pub async fn find_for_sign_in<C>(db: &C, email: &str) -> ModelResult<Option<Self>>
+    where
+        C: ConnectionTrait,
+    {
+        match Self::find_live_by_email(db, email).await {
+            Ok(account) => Ok(Some(account)),
+            Err(ModelError::EntityNotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Finds the account whose public id is `pid`, whatever its state.
     ///
     /// - `db`: the connection or transaction to query.
@@ -1060,13 +1082,10 @@ impl Model {
     /// its [`SignInOutcome`]: the account that may start a full `admin`
     /// session, or why the sign-in failed (ADR 0006 §3, §4).
     ///
-    /// - `db`: the application's connection pool. Never a transaction, which
-    ///   would stay open while the password waits and is hashed; the type
-    ///   takes a pool only. The lookup's connection is back in the pool by
-    ///   then.
+    /// - `account`: the live account with the typed address, or `None`, from
+    ///   [`Model::find_for_sign_in`]. The lookup is a step of its own, so that
+    ///   no connection is in use while the password waits and is hashed.
     /// - `hashing`: the process's hashing permits.
-    /// - `email`: the address as the user typed it, matched without regard
-    ///   to case ([`Model::find_live_by_email`]).
     /// - `password`: the password as typed. A `String` is moved to the
     ///   hashing thread, not copied.
     /// - `force_change_short_legacy_password`:
@@ -1114,32 +1133,26 @@ impl Model {
     /// the sign-in (ADR 0006 §4: verified once, "then immediately" replaced).
     ///
     /// It writes nothing: the caller records the outcome
-    /// ([`ActiveModel::record_sign_in`], [`record_failed_sign_in`]). Call it
-    /// through [`login_throttle::throttle_check`], so that a locked address
-    /// is refused before this hashes anything (ADR 0023 §3).
+    /// ([`ActiveModel::record_sign_in`], [`record_failed_sign_in`]). Pass it
+    /// the account that [`login_throttle::throttle_check`] let the caller look
+    /// up, so that a locked address is refused before this hashes anything
+    /// (ADR 0023 §3).
     ///
     /// # Errors
     ///
-    /// [`ModelError::DbErr`] when the query fails, and [`ModelError::Any`]
-    /// when the hashing panics or the rehash of a legacy password cannot be
-    /// made, which with the hasher's default parameters only happens if the
-    /// system random number generator fails. A failed sign-in is an `Ok`
-    /// outcome, never an error.
+    /// [`ModelError::Any`] when the hashing panics or the rehash of a legacy
+    /// password cannot be made, which with the hasher's default parameters
+    /// only happens if the system random number generator fails. A failed
+    /// sign-in is an `Ok` outcome, never an error.
     pub async fn authenticate(
-        db: &DatabaseConnection,
+        account: Option<Self>,
         hashing: &PasswordHashing,
-        email: &str,
         password: impl Into<String>,
         force_change_short_legacy_password: bool,
     ) -> ModelResult<SignInOutcome> {
-        let user = match Self::find_live_by_email(db, email).await {
-            Ok(user) => Some(user),
-            Err(ModelError::EntityNotFound) => None,
-            Err(error) => return Err(error),
-        };
         let password = password.into();
         let checked = hashing
-            .run(move || check_sign_in(user, &password, force_change_short_legacy_password))
+            .run(move || check_sign_in(account, &password, force_change_short_legacy_password))
             .await?;
         checked.unwrap_or_else(|busy| Ok(SignInOutcome::Busy(busy)))
     }

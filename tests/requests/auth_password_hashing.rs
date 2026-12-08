@@ -51,19 +51,19 @@ use crate::support::{
     test_server, with_app, with_server, with_server_at,
 };
 
-const LOGIN: &str = "/api/admin/auth/login";
+pub(super) const LOGIN: &str = "/api/admin/auth/login";
 const TOKEN: &str = "/api/admin/auth/token";
 /// The password of [`KNOWN`].
-const PASSWORD: &str = "helyes jelszó 2026";
-const WRONG: &str = "rossz jelszó";
+pub(super) const PASSWORD: &str = "helyes jelszó 2026";
+pub(super) const WRONG: &str = "rossz jelszó";
 /// An address with an account, and one without.
-const KNOWN: &str = "szerkeszto@example.test";
-const UNKNOWN: &str = "nincs@example.test";
+pub(super) const KNOWN: &str = "szerkeszto@example.test";
+pub(super) const UNKNOWN: &str = "nincs@example.test";
 /// Ends a test that would hang; no passing test waits this long.
-const HANG: Duration = Duration::from_secs(120);
+pub(super) const HANG: Duration = Duration::from_secs(120);
 
 /// Inserts the live, active account [`KNOWN`].
-async fn account(ctx: &AppContext) -> Model {
+pub(super) async fn account(ctx: &AppContext) -> Model {
     ActiveModel {
         email: ActiveValue::Set(Some(KNOWN.to_owned())),
         name: ActiveValue::Set("Próba Szerkesztő".to_owned()),
@@ -75,7 +75,12 @@ async fn account(ctx: &AppContext) -> Model {
     .expect("insert the account")
 }
 
-async fn sign_in(server: &TestServer, path: &str, email: &str, password: &str) -> TestResponse {
+pub(super) async fn sign_in(
+    server: &TestServer,
+    path: &str,
+    email: &str,
+    password: &str,
+) -> TestResponse {
     server
         .post(path)
         .json(&json!({ "email": email, "password": password }))
@@ -84,7 +89,7 @@ async fn sign_in(server: &TestServer, path: &str, email: &str, password: &str) -
 
 /// Gives the app of `ctx` one hashing permit, for which a sign-in waits
 /// `wait`, and returns it.
-fn one_permit(ctx: &AppContext, wait: Duration) -> PasswordHashing {
+pub(super) fn one_permit(ctx: &AppContext, wait: Duration) -> PasswordHashing {
     let hashing = PasswordHashing::new(NonZeroUsize::MIN, wait);
     ctx.shared_store.insert(hashing.clone());
     hashing
@@ -93,7 +98,7 @@ fn one_permit(ctx: &AppContext, wait: Duration) -> PasswordHashing {
 /// A stub for a hash that takes until the test releases it: the work for
 /// [`PasswordHashing::run`], the signal that it has started, and the sender
 /// that ends it. The work returns whether the test released it.
-fn held_hash() -> (
+pub(super) fn held_hash() -> (
     impl FnOnce() -> bool + Send + 'static,
     oneshot::Receiver<()>,
     Sender<()>,
@@ -110,7 +115,7 @@ fn held_hash() -> (
 
 /// Everything a client can see of a response, except the two headers that
 /// differ on every response: the `x-request-id` and the `date`.
-fn observable(response: &TestResponse) -> (StatusCode, HeaderMap, Vec<u8>) {
+pub(super) fn observable(response: &TestResponse) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut headers = response.headers().clone();
     headers.remove("x-request-id");
     headers.remove("date");
@@ -122,7 +127,7 @@ fn observable(response: &TestResponse) -> (StatusCode, HeaderMap, Vec<u8>) {
 }
 
 /// The throttle counters and the activity entries, counted.
-async fn written(ctx: &AppContext) -> (u64, u64) {
+pub(super) async fn written(ctx: &AppContext) -> (u64, u64) {
     let counters = login_throttle_accounts::Entity::find().count(&ctx.db).await;
     let entries = activity_log::Entity::find().count(&ctx.db).await;
     (counters.expect("count"), entries.expect("count"))
@@ -130,11 +135,20 @@ async fn written(ctx: &AppContext) -> (u64, u64) {
 
 /// Polls until the session named `application` has run the sign-in's account
 /// lookup and is idle again; panics after about 30 seconds.
-async fn until_looked_up(db: &DatabaseConnection, application: &str) {
+pub(super) async fn until_looked_up(db: &DatabaseConnection, application: &str) {
+    until_idle_after(db, application, "SELECT%FROM \"users\"%").await;
+}
+
+/// Polls until the session named `application` is idle and a statement like
+/// `query` was its last; panics after about 30 seconds.
+///
+/// - `db`: a pool for the poll whose sessions have another name.
+/// - `application`: the `application_name` of the session.
+/// - `query`: a `LIKE` pattern, without a single quote.
+pub(super) async fn until_idle_after(db: &DatabaseConnection, application: &str, query: &str) {
     let sql = format!(
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-         AND application_name = '{application}' AND state = 'idle' \
-         AND query LIKE 'SELECT%FROM \"users\"%'"
+         AND application_name = '{application}' AND state = 'idle' AND query LIKE '{query}'"
     );
     for _ in 0..3000 {
         let found: i64 = db
@@ -149,7 +163,7 @@ async fn until_looked_up(db: &DatabaseConnection, application: &str) {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("the sign-in never looked its account up");
+    panic!("the session {application} was never idle after {query}");
 }
 
 #[tokio::test]
@@ -240,12 +254,12 @@ async fn a_sign_in_whose_turn_does_not_come_is_busy_and_counts_nothing() {
     .await;
 }
 
-fn instant() -> DateTime<Utc> {
+pub(super) fn instant() -> DateTime<Utc> {
     "2026-12-07T08:00:00Z".parse().expect("RFC 3339")
 }
 
 /// Counts `count` failures of [`KNOWN`] on `db`, at [`instant`].
-async fn fail<C: TransactionTrait<Transaction = sea_orm::DatabaseTransaction>>(
+pub(super) async fn fail<C: TransactionTrait<Transaction = sea_orm::DatabaseTransaction>>(
     ctx: &AppContext,
     db: &C,
     count: u32,

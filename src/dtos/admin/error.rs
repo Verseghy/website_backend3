@@ -23,9 +23,11 @@
 //! before the session is opened. `too_many_attempts` answers a sign-in whose
 //! e-mail address is locked after too many failures, or whose client address
 //! has too many recent ones (ADR 0023 §3, ADR 0021 §4's 429 row), with a
-//! `Retry-After` header. `server_busy` answers a request that
-//! got no permit to hash its password in time
-//! (`models::password_hashing`), with a `Retry-After` header too. The seven
+//! `Retry-After` header. `server_busy` answers a sign-in, or another check
+//! of a password, that got no permit to hash it
+//! (`models::password_hashing`) or no database connection
+//! (`models::sign_in_connections`) in time, with a `Retry-After` header too.
+//! The seven
 //! codes of a refused rich-text
 //! body (editor.md §7.6) came with the validator that finds them,
 //! `domain::rich_text::validate_content`, before the post and page writes
@@ -160,9 +162,10 @@ pub enum ErrorCode {
     /// same answer, whatever account it names. The `Retry-After` header says
     /// how many seconds to wait.
     TooManyAttempts,
-    /// `503`: the server is checking as many passwords as it can, so this
-    /// one was not checked, and nothing was done or counted as a failure. The
-    /// `Retry-After` header says how many seconds to wait.
+    /// `503`: the server is checking as many passwords as it can, or has no
+    /// free database connection for another sign-in. Nothing was done or
+    /// counted as a failure, and the answer says nothing about the password.
+    /// The `Retry-After` header says how many seconds to wait.
     ServerBusy,
     /// `422`: the upload is not a JPEG, PNG, GIF or WebP image. Its file
     /// name has another extension or none, or its content is not an image
@@ -408,8 +411,8 @@ impl ErrorCode {
                 "Too many failed attempts; try again after the seconds in the Retry-After header"
             }
             Self::ServerBusy => {
-                "The server is busy and did not check the password; try again after the seconds \
-                 in the Retry-After header"
+                "The server is busy and did not complete the request; try again after the \
+                 seconds in the Retry-After header"
             }
             Self::ImageNotAllowed => "Only JPEG, PNG, GIF and WebP images are accepted",
             Self::ImageTypeMismatch => "The file content does not match its extension",

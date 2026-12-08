@@ -1,9 +1,9 @@
 //! The sign-in throttle (ADR 0023 §3), as a model module without an entity:
 //! every step that checks a secret goes through it.
 //!
-//! - [`throttle_check`] runs the check of a secret only while neither its key
-//!   nor its client address is locked, so a locked attempt costs one query
-//!   and no password hashing.
+//! - [`throttle_check`] lets an attempt go on only while neither its key nor
+//!   its client address is locked, so a locked attempt costs one query and no
+//!   password hashing.
 //! - [`record_failure`] counts a failed check on both, on the failure's
 //!   transaction.
 //! - [`reset`] forgets the failures of the key, on the transaction of the
@@ -42,6 +42,11 @@
 //! table, the key's first, so two of them never wait for each other. The
 //! purge locks many rows, but of one table per transaction, so it can wait
 //! for an attempt and never in a circle with one.
+//!
+//! **Connections.** Attempts of one key or one client address wait for each
+//! other's row locks, each with a connection of the pool. The handlers
+//! therefore call all of this inside `super::sign_in_connections`, which
+//! bounds how many do so at once.
 //!
 //! **The key is hashed by PostgreSQL.** A counter's key is the SHA-256 of
 //! the [`ThrottleKey`], folded with the same `lower()` as the account lookup
@@ -199,8 +204,7 @@ fn locked(
     account.max(rules.address.locked(failed_at, now))
 }
 
-/// Runs `verify`, the check of a secret, unless `key` or `address` is
-/// locked.
+/// Runs `next`, the attempt's next step, unless `key` or `address` is locked.
 ///
 /// - `db`: the connection to query.
 /// - `rules`: `settings.login_throttle`.
@@ -209,25 +213,28 @@ fn locked(
 /// - `key`: whose counter the attempt counts on.
 /// - `address`: the client address of the attempt, if one was resolved (the
 ///   module documentation says what happens without one).
-/// - `verify`: looks up and verifies the secret. It is called only when
-///   neither is locked, so no hash is verified for a locked attempt
-///   (ADR 0023 §3, "Order of checks").
+/// - `next`: looks up what the check of the secret needs, such as the
+///   account. It is called only when neither is locked. It verifies no
+///   password itself: that is slow, and this runs under one of the few places
+///   of `super::sign_in_connections`.
 ///
-/// Returns what `verify` returned, or the running lock, which the caller
-/// answers with `429 too_many_attempts`. The caller then records the
-/// outcome: [`record_failure`] or [`reset`].
+/// Returns what `next` returned, with which the caller verifies the secret,
+/// or the running lock. The caller answers a lock with
+/// `429 too_many_attempts` and verifies no hash (ADR 0023 §3, "Order of
+/// checks"). After the check it records the outcome: [`record_failure`] or
+/// [`reset`].
 ///
 /// # Errors
 ///
-/// [`ModelError`] when the query fails, before `verify` is called, and the
-/// error of `verify`.
+/// [`ModelError`] when the query fails, before `next` is called, and the
+/// error of `next`.
 pub async fn throttle_check<C, F, Fut, T>(
     db: &C,
     rules: LoginThrottleSettings,
     now: DateTime<Utc>,
     key: &ThrottleKey,
     address: Option<IpAddr>,
-    verify: F,
+    next: F,
 ) -> ModelResult<Result<T, Locked>>
 where
     C: ConnectionTrait,
@@ -247,7 +254,7 @@ where
     let failed_at: Option<Vec<DateTime<Utc>>> = row.try_get_by_index(2)?;
     match locked(rules, now, counter, &failed_at.unwrap_or_default()) {
         Some(locked) => Ok(Err(locked)),
-        None => Ok(Ok(verify().await?)),
+        None => Ok(Ok(next().await?)),
     }
 }
 

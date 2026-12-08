@@ -32,10 +32,21 @@ where
     Fut: Future<Output = ()>,
 {
     let mut options = ConnectOptions::new(uri.to_owned());
-    options
-        .max_connections(connections)
-        .min_connections(1)
-        .sqlx_logging(false);
+    options.max_connections(connections);
+    // Boxed, so that the callers' futures stay below clippy's `large_futures`.
+    Box::pin(with_pool(options, test)).await;
+}
+
+/// [`with_second_pool`] with other options of the pool than its size.
+///
+/// - `options`: the test's database and the options.
+/// - `test`: the test body; it gets the pool.
+pub async fn with_pool<F, Fut>(mut options: ConnectOptions, test: F)
+where
+    F: FnOnce(DatabaseConnection) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    options.min_connections(1).sqlx_logging(false);
     let pool = Database::connect(options)
         .await
         .expect("open a second pool");
@@ -71,13 +82,18 @@ async fn row_lock_waiters(db: &DatabaseConnection) -> i64 {
 /// - `db`: a connection to the test's database for the poll, outside the
 ///   pool whose sessions take part.
 pub async fn until_one_waits(db: &DatabaseConnection) {
+    until_waiting(db, 1).await;
+}
+
+/// [`until_one_waits`] for `sessions` sessions at once.
+pub async fn until_waiting(db: &DatabaseConnection, sessions: i64) {
     for _ in 0..500 {
-        if row_lock_waiters(db).await == 1 {
+        if row_lock_waiters(db).await == sessions {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("no session ever waited for the first transaction's lock");
+    panic!("{sessions} sessions never waited for the first transaction's lock at once");
 }
 
 /// Polls until one session of the test's database waits for a row lock,

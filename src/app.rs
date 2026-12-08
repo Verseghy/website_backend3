@@ -20,11 +20,13 @@
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
 //!   §8 and the sign-in throttle of ADR 0023 §3), which the two password
 //!   sign-ins read, the permits under which passwords are hashed
-//!   ([`PasswordHashing`]), and the admin origin (`settings.admin_auth.origin`),
-//!   which the admin route table's guard reads for the `Origin` check of
-//!   cookie-authenticated writes (ADR 0006 §3, ADR 0044). It checks the file-owner registry before
-//!   storing it and refuses to start on a name that is not a plain
-//!   identifier, because the worker writes the names into SQL. On a read-only
+//!   ([`PasswordHashing`]), the places under which the sign-ins use the
+//!   database pool ([`SignInConnections`]), and the admin origin
+//!   (`settings.admin_auth.origin`), which the admin route table's guard reads
+//!   for the `Origin` check of cookie-authenticated writes (ADR 0006 §3,
+//!   ADR 0044). It checks the file-owner registry before storing it and
+//!   refuses to start on a name that is not a plain identifier, because the
+//!   worker writes the names into SQL. On a read-only
 //!   database it also replaces the job queue with one whose set-up writes
 //!   nothing ([`read_only_queue`], ADR 0003).
 //! - `load_config` runs the database-target guard of ADR 0024 §4 (layer 3),
@@ -85,7 +87,10 @@
 //! the names the injected lines use are imported below even before anything
 //! uses them.
 
-use std::{future::IntoFuture, net::SocketAddr, num::NonZeroUsize, path::Path, sync::Arc, thread};
+use std::{
+    future::IntoFuture, net::SocketAddr, num::NonZeroUsize, path::Path, sync::Arc, thread,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use axum::{Router as AxumRouter, ServiceExt, extract::Request};
@@ -141,6 +146,7 @@ use crate::{
     },
     domain::{
         clock::Clock,
+        connection_share::sign_in_places,
         database_target::{self, Connection},
         seed,
     },
@@ -148,6 +154,7 @@ use crate::{
         authors, labels, login_throttle_accounts, login_throttle_addresses, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
+        sign_in_connections::SignInConnections,
         users::{self, SeedOutcome},
     },
     settings::{
@@ -459,8 +466,9 @@ impl Hooks for App {
     /// refresh reads ([`SessionLimits`]), the rule of a short legacy
     /// password and the throttle that the sign-ins read ([`SignInRules`]),
     /// the sign-in metrics that they record ([`LoginMetrics`]),
-    /// the hashing permits ([`PasswordHashing`]), one set per process, and
-    /// the admin origin of `settings.admin_auth.origin`
+    /// the hashing permits ([`PasswordHashing`]) and the sign-ins' share of
+    /// the database pool ([`SignInConnections`]), one set of each per process,
+    /// and the admin origin of `settings.admin_auth.origin`
     /// ([`set_admin_origin`]). On a read-only database it also replaces the
     /// job queue, whose set-up would end the start there
     /// ([`read_only_queue::install`]).
@@ -507,6 +515,14 @@ impl Hooks for App {
         ctx.shared_store.insert(PasswordHashing::new(
             settings.password_hashing.permits.count(available_cpus()),
             settings.password_hashing.wait_secs.duration(),
+        ));
+        // The sign-ins' share of the pool that Loco opened from this section.
+        // They wait for a place as long as the pool itself would wait for a
+        // connection.
+        let database = &ctx.config.database;
+        ctx.shared_store.insert(SignInConnections::new(
+            sign_in_places(database.max_connections),
+            Duration::from_millis(database.acquire_timeout.unwrap_or(database.connect_timeout)),
         ));
         // The admin origin, which the route table's guard compares with the
         // `Origin` of every cookie-authenticated write (ADR 0006 §3,

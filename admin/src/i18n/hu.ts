@@ -909,9 +909,9 @@ export const hu = {
     // the lock ends, so the message asks the user to wait, not to type it
     // again.
     too_many_attempts: "Túl sok sikertelen próbálkozás. Próbáld újra később!",
-    // The server is checking as many passwords as it can, and did not get to
-    // this one. Nothing is wrong with what was typed, and a few seconds
-    // later it works again.
+    // The server is checking as many passwords as it can, or its database is
+    // too slow for another sign-in. It says nothing about what was typed, and
+    // a few seconds later it works again.
     server_busy:
       "A szerver most túl van terhelve. Próbáld újra néhány másodperc múlva!",
     // Upload refusals (ADR 0015 §6 and §7, ADR 0033 §4): each says what

@@ -27,7 +27,7 @@ use sea_orm::{
     entity::prelude::DateTimeWithTimeZone,
 };
 
-use crate::support::{hashing, with_app};
+use crate::support::{authenticate, with_app};
 
 /// The invented password of the legacy accounts below: 18 characters.
 const PASSWORD: &str = "helyes jelszó 2026";
@@ -112,10 +112,7 @@ async fn accepted(
     password: &str,
     force_change_short: bool,
 ) -> AcceptedSignIn {
-    match Model::authenticate(db, &hashing(), email, password, force_change_short)
-        .await
-        .expect("query")
-    {
+    match authenticate(db, email, password, force_change_short).await {
         SignInOutcome::Accepted(sign_in) => *sign_in,
         other => panic!("{email}: not accepted: {other:?}"),
     }
@@ -286,9 +283,7 @@ async fn a_legacy_hash_stays_until_a_sign_in_succeeds() {
             ("inaktiv@example.test", PASSWORD, &inactive),
         ] {
             assert_eq!(
-                Model::authenticate(db, &hashing(), email, password, true)
-                    .await
-                    .expect("query"),
+                authenticate(db, email, password, true).await,
                 SignInOutcome::Refused {
                     account_id: refused.id
                 },
@@ -336,9 +331,7 @@ async fn a_short_legacy_password_opens_no_session_while_the_setting_is_on() {
         // bcrypt hash stays, so the rule still sees a legacy password next
         // time.
         assert_eq!(
-            Model::authenticate(db, &hashing(), "rovid@example.test", SHORT_PASSWORD, true)
-                .await
-                .expect("query"),
+            authenticate(db, "rovid@example.test", SHORT_PASSWORD, true).await,
             SignInOutcome::Refused {
                 account_id: user.id
             }

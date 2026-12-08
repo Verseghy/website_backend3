@@ -36,6 +36,17 @@
 //! is counted or recorded. An address with an account and one without
 //! wait in the same queue and get the same answer.
 //!
+//! The sign-ins also use only a part of the database pool at once
+//! ([`crate::models::sign_in_connections`]): for the lookup before the
+//! password check, and for the record of the outcome after it. A sign-in that
+//! gets no connection in time for either step answers the same
+//! `503 server_busy`, and nothing is counted or recorded (a reading of
+//! research: DECISIONS R41 (D183), which accepted the answer for the
+//! hashing). After the check, a right and a wrong password wait in the same
+//! queue for the one step that records either, so the answer does not tell
+//! them apart. A client that disconnects during a step does not stop it: its
+//! sign-in or its new password is still recorded, or its failure counted.
+//!
 //! A script signs in at `/auth/token` with the same `{email, password}` and
 //! gets `200 {token, expires_at}`: a full `admin` session token for its
 //! `Authorization: Bearer` header, which it never gets from the browser
@@ -124,10 +135,11 @@
 //!   only an entry cannot be written; the lost entry is logged as an error
 //!   instead, with the account's id and the request id, never the typed
 //!   address. When the failure cannot be counted (a read-only database, a
-//!   full disk), every sign-in answers the same `500`, with a right or a
-//!   wrong password and for a known or an unknown address, so nobody can
-//!   guess passwords or look for accounts while nothing is counted
-//!   (ADR 0006 §4, "Same answer for every failure"; ADR 0023 §3);
+//!   full disk), every sign-in answers the same `500`, or the `503` when no
+//!   database connection was free in time, with a right or a wrong password
+//!   and for a known or an unknown address, so nobody can guess passwords or
+//!   look for accounts while nothing is counted (ADR 0006 §4, "Same answer
+//!   for every failure"; ADR 0023 §3);
 //! - an attempt that the throttle refuses, or that finds the server busy,
 //!   writes nothing. The sign-in metrics count the refusals, and the failures
 //!   and locks of every address, with and without an account
@@ -192,7 +204,7 @@ use super::{
     session::{
         AdminOrPasswordChange, AdminSession, renewed_session_cookie, session_limits, session_times,
     },
-    too_many_attempts_response,
+    sign_in_connections, too_many_attempts_response,
 };
 use crate::{
     app::clock,
@@ -214,6 +226,7 @@ use crate::{
     models::{
         activity_log::RequestContext,
         login_throttle,
+        sign_in_connections::SignInConnections,
         users::{self, AcceptedSignIn, SignInOutcome},
     },
     settings::{LoginThrottleSettings, Settings},
@@ -280,8 +293,9 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 /// and one above the request body limit `413 body_too_large`, before any
 /// lookup (the module documentation says why). A locked e-mail or client
 /// address answers `429 too_many_attempts`, and a server that hashes as many
-/// passwords as it may `503 server_busy`. A credential failure answers
-/// `401 invalid_credentials`, once it is counted ([`refuse_sign_in`]). A
+/// passwords as it may, or has no database connection for the sign-in,
+/// `503 server_busy`. A credential failure answers
+/// `401 invalid_credentials`, once it is counted ([`Attempt::record`]). A
 /// success sets `last_login_at`, replaces a legacy password hash and writes
 /// the `login` entry before it answers `{"step": "done"}` with the session
 /// cookie ([`sign_in_with_password`]).
@@ -291,12 +305,13 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 /// An internal error (`500`) when the sign-in succeeds but its writes fail
 /// (a refused `login` entry included), when the account lookup fails, when
 /// the context has no app clock, no sign-in rules, no hashing permits, no
-/// sign-in metrics or no `auth.jwt` section, when the rehash of a legacy
-/// password cannot be made, when the hashing panics, or when the token or its
-/// cookie cannot be built (a secret that is not base64). Also when the
-/// throttle counter cannot be read or written; a failed sign-in whose activity
-/// entry alone is refused still answers the one `401` (the module
-/// documentation says why).
+/// sign-in connections, no sign-in metrics or no `auth.jwt` section, when the
+/// rehash of a legacy password cannot be made, when the hashing panics, or
+/// when the token or its cookie cannot be built (a secret that is not
+/// base64). Also when the throttle counter cannot be read or written; a failed
+/// sign-in whose activity entry alone is refused still answers the one `401`
+/// (the module documentation says why). A database that gives no connection
+/// in time is the `503`, not an error.
 #[debug_handler]
 pub async fn login(
     State(ctx): State<AppContext>,
@@ -395,16 +410,17 @@ pub async fn token(
 ///
 /// A locked e-mail or client address answers `429 too_many_attempts` before
 /// anything is looked up or hashed ([`login_throttle::throttle_check`]), and
-/// an attempt that gets no hashing permit in time `503 server_busy`. A
-/// credential failure answers the one `401 invalid_credentials`, once it is
-/// counted ([`refuse_sign_in`]). The token and the answer are built before
-/// anything is written, so that a sign-in is recorded only when its answer
-/// can be sent. Then the sign-in is recorded on one transaction
-/// ([`complete_sign_in`]): a failed write rolls all of it back, and the `500`
-/// carries neither the cookie nor the token. An account that changed between
-/// the password check and the write gets the failure's `401` and its
-/// `login_failed` entry, and no rehash; an attempt whose e-mail or client
-/// address others locked in the meantime gets the `429`.
+/// an attempt that gets no hashing permit or no database connection in time
+/// `503 server_busy`. A credential failure answers the one
+/// `401 invalid_credentials`, once it is counted ([`Attempt::record`]). The
+/// token and the answer are built before anything is written, so that a
+/// sign-in is recorded only when its answer could be built. Then the sign-in
+/// is recorded on one transaction ([`Attempt::complete`]): a failed write
+/// rolls all of it back, and the `500` carries neither the cookie nor the
+/// token. An account that changed between the password check and the write
+/// gets the failure's `401` and its `login_failed` entry, and no rehash; an
+/// attempt whose e-mail or client address others locked in the meantime gets
+/// the `429`.
 ///
 /// # Errors
 ///
@@ -419,111 +435,242 @@ async fn sign_in_with_password<F>(
 where
     F: FnOnce(&str, &JwtConfig) -> Result<Response>,
 {
-    let rules = sign_in_rules(ctx)?;
     let hashing = password_hashing(ctx)?;
-    let metrics = login_metrics(ctx)?;
-    // One reading of the app clock for the whole attempt (recipe 7 step 1 of
-    // the project skill): the throttle's "now" and the token's `auth_time`.
-    let now = clock(ctx)?.now();
-    let key = ThrottleKey::email(email);
-    let verify = || {
-        users::Model::authenticate(
-            &ctx.db,
-            &hashing,
-            email,
-            password,
-            rules.force_change_short_legacy_password,
-        )
-    };
-    let checked =
-        login_throttle::throttle_check(&ctx.db, rules.throttle, now, &key, client.ip, verify)
-            .await?;
-    let refuse = |account_id, client| {
-        refuse_sign_in(
-            &ctx.db,
-            &metrics,
-            rules.throttle,
-            now,
-            &key,
-            account_id,
-            client,
-        )
-    };
-    let sign_in = match checked {
-        Err(locked) => return Ok(too_many_attempts_response(&metrics, locked, now)),
-        Ok(SignInOutcome::Busy(busy)) => return Ok(server_busy_response(busy)),
-        Ok(SignInOutcome::Accepted(sign_in)) => *sign_in,
-        Ok(SignInOutcome::Refused { account_id }) => {
-            return refuse(Some(account_id), client).await;
+    let force_change_short = sign_in_rules(ctx)?.force_change_short_legacy_password;
+    let attempt = Attempt::new(ctx, email, client)?;
+    let now = attempt.now;
+    let lookup = {
+        let (attempt, email) = (attempt.clone(), email.to_owned());
+        async move {
+            let find = || users::Model::find_for_sign_in(&attempt.db, &email);
+            attempt.check(find).await
         }
-        Ok(SignInOutcome::UnknownAccount) => return refuse(None, client).await,
     };
-    let account_id = sign_in.user.id;
-    // Loco's `exp` still reads the system time (recipe 7 step 4 of the
-    // project skill); in production the app clock is the system clock, so
-    // the two agree.
-    let jwt = ctx.config.get_jwt_config()?;
-    let token = sign_in
-        .user
-        .generate_session_token(&jwt.secret, jwt.expiration, now)?;
-    let response = answer(&token, jwt)?;
+    let account = match attempt.step(lookup).await? {
+        Ok(account) => account,
+        Err(refusal) => return Ok(refusal),
+    };
+    let outcome =
+        users::Model::authenticate(account, &hashing, password, force_change_short).await?;
+    let (accepted, account_id) = match outcome {
+        SignInOutcome::Busy(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
+        SignInOutcome::Accepted(sign_in) => {
+            let account_id = sign_in.user.id;
+            (Some(*sign_in), Some(account_id))
+        }
+        SignInOutcome::Refused { account_id } => (None, Some(account_id)),
+        SignInOutcome::UnknownAccount => (None, None),
+    };
+    let success = match &accepted {
+        Some(sign_in) => {
+            // Loco's `exp` still reads the system time (recipe 7 step 4 of the
+            // project skill); in production the app clock is the system clock,
+            // so the two agree.
+            let jwt = ctx.config.get_jwt_config()?;
+            let token = sign_in
+                .user
+                .generate_session_token(&jwt.secret, jwt.expiration, now)?;
+            Some(answer(&token, jwt)?)
+        }
+        None => None,
+    };
     // A sign-in that fails here after all, a failed write included, has
     // hashed as much as every other failure (`users::Model::authenticate`), so
-    // its time does not tell that the password was right.
-    let completed =
-        complete_sign_in(&ctx.db, rules.throttle, now, &key, sign_in, client.clone()).await?;
-    match completed {
-        Ok(true) => Ok(response),
-        Err(locked) => Ok(too_many_attempts_response(&metrics, locked, now)),
-        Ok(false) => refuse(Some(account_id), client).await,
-    }
+    // its time does not tell that the password was right. Boxed, because the
+    // future is larger than clippy's `large_futures` allows.
+    let record = Box::pin(attempt.clone().record(accepted, account_id));
+    Ok(match (attempt.step(record).await?, success) {
+        (Ok(true), Some(success)) => success,
+        (Ok(_), _) => error_response(ErrorCode::InvalidCredentials),
+        (Err(refusal), _) => refusal,
+    })
 }
 
-/// Records the accepted `sign_in` on one transaction: removes its throttle
-/// counter, sets `last_login_at`, stores the rehash of a legacy password and
-/// writes the `login` entry ([`users::ActiveModel::record_sign_in`]).
+/// One attempt at a password behind the sign-in throttle, a sign-in or an own
+/// password change: what its steps in the database need.
 ///
-/// - `db`: the application's pool (`ctx.db`).
-/// - `throttle`: the rules of the sign-in throttle.
-/// - `now`: the instant of the attempt.
-/// - `key`: the throttle key of the typed address.
-/// - `sign_in`: the sign-in that the password check accepted. Every token
-///   that a password sign-in issues is a full `admin` one, the only kind that
-///   sets `last_login_at` (ADR 0006 §4) and resets the throttle.
-/// - `client`: the request id and the client address of the attempt.
-///
-/// Returns `true` once everything is committed. Returns [`Locked`] when other
-/// attempts locked the e-mail or the client address while the password was
-/// being verified, and `false` when the account was deactivated, trashed or
-/// had its sessions ended (a new password included) in that time, so that
-/// the session token is already void. Nothing is written then, the rehash
-/// included.
-///
-/// # Errors
-///
-/// An internal error when a write fails; every write is rolled back.
-async fn complete_sign_in(
-    db: &DatabaseConnection,
+/// A step owns a clone of it, because it outlives a request that is dropped
+/// ([`SignInConnections::step`]).
+// No `Debug`, as for the `ThrottleKey` in it.
+#[derive(Clone)]
+struct Attempt {
+    /// The application's pool (`ctx.db`).
+    db: DatabaseConnection,
+    /// The places under which the steps run.
+    connections: SignInConnections,
+    /// The sign-in metrics, which count the failure and its locks, or the
+    /// refusal.
+    metrics: LoginMetrics,
+    /// The rules of the sign-in throttle.
     throttle: LoginThrottleSettings,
+    /// The instant of the attempt: one reading of the app clock for all of it
+    /// (recipe 7 step 1 of the project skill), the throttle's "now" and the
+    /// `auth_time` of a sign-in's token.
     now: DateTime<Utc>,
-    key: &ThrottleKey,
-    sign_in: AcceptedSignIn,
+    /// The throttle key of the e-mail address.
+    key: ThrottleKey,
+    /// The request id and the client address, for the activity entries; the
+    /// throttle counts on the address too.
     client: RequestContext,
-) -> Result<Result<bool, Locked>> {
-    let txn = db.begin().await?;
-    if let Err(locked) = login_throttle::reset(&txn, throttle, now, key, client.ip).await? {
-        txn.rollback().await?;
-        return Ok(Err(locked));
+}
+
+impl Attempt {
+    /// An attempt that starts now.
+    ///
+    /// - `ctx`: the application context.
+    /// - `email`: the address as typed, or the signed-in account's.
+    /// - `client`: the request id and the client address of the attempt.
+    ///
+    /// # Errors
+    ///
+    /// An internal error when the context has no sign-in rules, no sign-in
+    /// connections, no sign-in metrics or no app clock.
+    fn new(ctx: &AppContext, email: &str, client: RequestContext) -> Result<Self> {
+        Ok(Self {
+            db: ctx.db.clone(),
+            connections: sign_in_connections(ctx)?,
+            metrics: login_metrics(ctx)?,
+            throttle: sign_in_rules(ctx)?.throttle,
+            now: clock(ctx)?.now(),
+            key: ThrottleKey::email(email),
+            client,
+        })
     }
-    let account = sign_in.into_active_model();
-    let recorded = account.record_sign_in(&txn, client).await?.is_some();
-    if recorded {
-        txn.commit().await?;
-    } else {
-        // The counter stays too: the sign-in is about to count as a failure.
-        txn.rollback().await?;
+
+    /// Runs `step` under one of the sign-ins' places
+    /// ([`SignInConnections::step`]), and returns its result or the answer that
+    /// refuses the attempt: `503 server_busy` when it got no database
+    /// connection in time, and `429 too_many_attempts` when the throttle
+    /// refuses it.
+    ///
+    /// - `step`: one step of this attempt, with a clone of it.
+    ///
+    /// # Errors
+    ///
+    /// The error of `step`.
+    async fn step<T, F>(&self, step: F) -> Result<Result<T, Response>>
+    where
+        F: Future<Output = ModelResult<Result<T, Locked>>> + Send + 'static,
+        T: Send + 'static,
+    {
+        Ok(match self.connections.step(step).await? {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(locked)) => Err(too_many_attempts_response(&self.metrics, locked, self.now)),
+            Err(refused) => Err(server_busy_response(refused.retry_after_secs)),
+        })
     }
-    Ok(Ok(recorded))
+
+    /// [`login_throttle::throttle_check`] for this attempt.
+    ///
+    /// - `next`: what to look up when nothing is locked.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError`] when a query fails.
+    async fn check<T, F, Fut>(&self, next: F) -> ModelResult<Result<T, Locked>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = ModelResult<T>>,
+    {
+        let ip = self.client.ip;
+        login_throttle::throttle_check(&self.db, self.throttle, self.now, &self.key, ip, next).await
+    }
+
+    /// Records the outcome of a sign-in: the accepted one, or the failure.
+    ///
+    /// - `accepted`: the sign-in that the password check accepted, if it did.
+    /// - `account_id`: the account that the sign-in found, if it found one.
+    ///
+    /// Returns whether the sign-in holds. An accepted one whose account
+    /// changed meanwhile ([`Attempt::complete`]) counts as a failure, in the
+    /// same step: waiting for a second place could take long enough to tell
+    /// that the password was right. Returns [`Locked`], with nothing counted,
+    /// when other attempts locked the e-mail or the client address while the
+    /// password was being verified.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError`] when a write fails or the failure cannot be counted, for
+    /// a known and an unknown address alike (the module documentation says
+    /// why).
+    async fn record(
+        self,
+        accepted: Option<AcceptedSignIn>,
+        account_id: Option<i64>,
+    ) -> ModelResult<Result<bool, Locked>> {
+        if let Some(sign_in) = accepted {
+            let completed = self.complete(sign_in).await?;
+            if completed != Ok(false) {
+                return Ok(completed);
+            }
+        }
+        Ok(self.record_failure(account_id).await?.map(|()| false))
+    }
+
+    /// Records the accepted `sign_in` on one transaction: removes its throttle
+    /// counter, sets `last_login_at`, stores the rehash of a legacy password
+    /// and writes the `login` entry ([`users::ActiveModel::record_sign_in`]).
+    ///
+    /// - `sign_in`: the sign-in that the password check accepted. Every token
+    ///   that a password sign-in issues is a full `admin` one, the only kind
+    ///   that sets `last_login_at` (ADR 0006 §4) and resets the throttle.
+    ///
+    /// Returns `true` once everything is committed. Returns [`Locked`] when
+    /// other attempts locked the e-mail or the client address while the
+    /// password was being verified, and `false` when the account was
+    /// deactivated, trashed or had its sessions ended (a new password
+    /// included) in that time, so that the session token is already void.
+    /// Nothing is written then, the rehash included.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError`] when a write fails; every write is rolled back.
+    async fn complete(&self, sign_in: AcceptedSignIn) -> ModelResult<Result<bool, Locked>> {
+        let txn = self.db.begin().await?;
+        let ip = self.client.ip;
+        let reset = login_throttle::reset(&txn, self.throttle, self.now, &self.key, ip).await?;
+        if let Err(locked) = reset {
+            txn.rollback().await?;
+            return Ok(Err(locked));
+        }
+        let account = sign_in.into_active_model();
+        let recorded = account.record_sign_in(&txn, self.client.clone()).await?;
+        let recorded = recorded.is_some();
+        if recorded {
+            txn.commit().await?;
+        } else {
+            // The counter stays too: the sign-in is about to count as a
+            // failure.
+            txn.rollback().await?;
+        }
+        Ok(Ok(recorded))
+    }
+
+    /// Counts this attempt as failed, with the activity entries of a known
+    /// account and in the metrics ([`users::record_failed_sign_in`]).
+    ///
+    /// - `account_id`: the account that the attempt found, or `None`.
+    ///
+    /// The failure commits on a transaction of its own, outside any
+    /// transaction of the request. An attempt whose e-mail or client address
+    /// others locked while it was being verified is [`Locked`], and is not
+    /// counted.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError`] when the failure cannot be counted.
+    async fn record_failure(self, account_id: Option<i64>) -> ModelResult<Result<(), Locked>> {
+        let recorded = users::record_failed_sign_in(
+            &self.db,
+            self.throttle,
+            self.now,
+            &self.key,
+            account_id,
+            self.client,
+        )
+        .await?;
+        Ok(recorded.map(|counted| self.metrics.failure(counted)))
+    }
 }
 
 /// When `token` expires: its `exp` claim, read back from the token.
@@ -554,46 +701,6 @@ fn token_expiry(secret: &str, token: &str) -> Result<DateTime<Utc>> {
         Error::string(&format!(
             "the signed token's exp {expires_at} is outside chrono's range"
         ))
-    })
-}
-
-/// Answers a failed sign-in: counts it, with the activity entries of a known
-/// account, and returns the one `401 invalid_credentials`.
-///
-/// - `db`: the application's pool (`ctx.db`). The failure commits on a
-///   transaction of its own, outside any transaction of the request, which
-///   [`users::record_failed_sign_in`] enforces by its type.
-/// - `metrics`: the sign-in metrics, which count the failure and its locks,
-///   or the refusal.
-/// - `throttle`: the rules of the sign-in throttle.
-/// - `now`: the instant of the attempt.
-/// - `key`: the throttle key of the typed address.
-/// - `account_id`: the account that the sign-in found, or `None`.
-/// - `client`: the request id and the client address of the attempt.
-///
-/// An attempt whose e-mail or client address others locked while it was being
-/// verified answers `429 too_many_attempts` instead, and is not counted.
-///
-/// # Errors
-///
-/// An internal error when the failure cannot be counted, for a known and an
-/// unknown address alike (the module documentation says why).
-async fn refuse_sign_in(
-    db: &DatabaseConnection,
-    metrics: &LoginMetrics,
-    throttle: LoginThrottleSettings,
-    now: DateTime<Utc>,
-    key: &ThrottleKey,
-    account_id: Option<i64>,
-    client: RequestContext,
-) -> Result<Response> {
-    let recorded = users::record_failed_sign_in(db, throttle, now, key, account_id, client).await?;
-    Ok(match recorded {
-        Ok(counted) => {
-            metrics.failure(counted);
-            error_response(ErrorCode::InvalidCredentials)
-        }
-        Err(locked) => too_many_attempts_response(metrics, locked, now),
     })
 }
 
@@ -746,7 +853,8 @@ pub async fn refresh(State(ctx): State<AppContext>, session: AdminSession) -> Re
 /// - `429 too_many_attempts` while the account's e-mail address or the client
 ///   address is locked, also when others locked it while the password was
 ///   being checked;
-/// - `503 server_busy` when no hashing permit became free in time;
+/// - `503 server_busy` when no hashing permit or no database connection for
+///   the change became free in time;
 /// - `401 invalid_credentials` on `current_password` for a wrong one, once it
 ///   is counted;
 /// - `401 unauthorized` when the session ended while the passwords were being
@@ -784,10 +892,7 @@ pub async fn change_password(
             "new_password",
         )));
     }
-    let throttle = sign_in_rules(&ctx)?.throttle;
     let hashing = password_hashing(&ctx)?;
-    let metrics = login_metrics(&ctx)?;
-    let now = clock(&ctx)?.now();
     let user = &session.user;
     let email = user.email.as_deref().ok_or_else(|| {
         Error::string(
@@ -795,51 +900,102 @@ pub async fn change_password(
              lack, and the session check refuses those (ADR 0006 §7)",
         )
     })?;
-    // The sign-in's key, so both count on one counter.
-    let key = ThrottleKey::email(email);
-    let verify = || user.check_password_change(&hashing, current_password, new_password);
-    let checked =
-        login_throttle::throttle_check(&ctx.db, throttle, now, &key, client.ip, verify).await?;
+    // On the sign-in's key, so both count on one counter.
+    let attempt = Attempt::new(&ctx, email, client)?;
+    // The session check has read the account, so there is nothing to look up.
+    let check = {
+        let attempt = attempt.clone();
+        async move { attempt.check(|| async { Ok(()) }).await }
+    };
+    if let Err(refusal) = attempt.step(check).await? {
+        return Ok(refusal);
+    }
+    let checked = user
+        .check_password_change(&hashing, current_password, new_password)
+        .await?;
     let password_hash = match checked {
-        Err(locked) => return Ok(too_many_attempts_response(&metrics, locked, now)),
-        Ok(Err(busy)) => return Ok(server_busy_response(busy)),
-        Ok(Ok(Some(password_hash))) => password_hash,
-        Ok(Ok(None)) => {
-            let account_id = Some(user.id);
-            let recorded =
-                users::record_failed_sign_in(&ctx.db, throttle, now, &key, account_id, client)
-                    .await?;
-            return Ok(match recorded {
-                Ok(counted) => {
-                    metrics.failure(counted);
-                    envelope_response(wrong_current_password_envelope())
-                }
-                Err(locked) => too_many_attempts_response(&metrics, locked, now),
+        Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
+        Ok(Some(password_hash)) => password_hash,
+        Ok(None) => {
+            let record = attempt.clone().record_failure(Some(user.id));
+            return Ok(match attempt.step(record).await? {
+                Ok(()) => envelope_response(wrong_current_password_envelope()),
+                Err(refusal) => refusal,
             });
         }
     };
-
-    // The throttle's rows before the account's, as in a sign-in, so that the
-    // two cannot deadlock.
-    let txn = ctx.db.begin().await?;
-    if let Err(locked) = login_throttle::reset(&txn, throttle, now, &key, client.ip).await? {
-        txn.rollback().await?;
-        return Ok(too_many_attempts_response(&metrics, locked, now));
-    }
-    let Some(changed) = user.change_password(&txn, password_hash, client).await? else {
-        txn.rollback().await?;
-        return Ok(error_response(ErrorCode::Unauthorized));
+    // Boxed, as the sign-in's record is.
+    let change = Box::pin(store_new_password(
+        ctx,
+        attempt.clone(),
+        session,
+        password_hash,
+    ));
+    let cookie = match attempt.step(change).await? {
+        Ok(Some(cookie)) => cookie,
+        Ok(None) => return Ok(error_response(ErrorCode::Unauthorized)),
+        Err(refusal) => return Ok(refusal),
     };
-    // Built before the commit: a cookie that cannot be built changes nothing.
-    let times = session_times(&session.claims)?;
-    let limit = session_limits(&ctx)?.absolute;
-    let cookie = match explicit_renewal(session.carrier, now, times, limit) {
-        Some(renewed) => renewed_session_cookie(&changed, times, renewed, &ctx)?,
-        None => cleared_session_cookie(),
-    };
-    txn.commit().await?;
     format::render()
         .status(StatusCode::NO_CONTENT)
         .header(SET_COOKIE, cookie)
         .empty()
+}
+
+/// The step of [`change_password`] that writes: resets the throttle and
+/// stores the new password on one transaction.
+///
+/// - `ctx`: the application context; the step takes the session limits and
+///   the `auth.jwt` configuration from it.
+/// - `attempt`: the attempt whose current password was right.
+/// - `session`: the session that changes its password.
+/// - `password_hash`: the new password's hash.
+///
+/// Returns the `Set-Cookie` value of the answer, once everything is committed:
+/// the renewed session, or the cleared cookie where there is none to give.
+/// Returns `None` when the session ended while the passwords were being
+/// hashed, and [`Locked`] when other attempts locked the e-mail or the client
+/// address in that time. Nothing is written then.
+///
+/// # Errors
+///
+/// [`ModelError`] when a write fails or the cookie cannot be built; every
+/// write is rolled back.
+async fn store_new_password(
+    ctx: AppContext,
+    attempt: Attempt,
+    session: AdminSession,
+    password_hash: String,
+) -> ModelResult<Result<Option<String>, Locked>> {
+    let Attempt {
+        db,
+        throttle,
+        now,
+        key,
+        client,
+        ..
+    } = attempt;
+    // The throttle's rows before the account's, as in a sign-in, so that the
+    // two cannot deadlock.
+    let txn = db.begin().await?;
+    if let Err(locked) = login_throttle::reset(&txn, throttle, now, &key, client.ip).await? {
+        txn.rollback().await?;
+        return Ok(Err(locked));
+    }
+    let changed = session.user.change_password(&txn, password_hash, client);
+    let Some(changed) = changed.await? else {
+        txn.rollback().await?;
+        return Ok(Ok(None));
+    };
+    // Built before the commit: a cookie that cannot be built changes nothing.
+    let times = session_times(&session.claims).map_err(ModelError::wrap)?;
+    let limit = session_limits(&ctx).map_err(ModelError::wrap)?.absolute;
+    let cookie = match explicit_renewal(session.carrier, now, times, limit) {
+        Some(renewed) => {
+            renewed_session_cookie(&changed, times, renewed, &ctx).map_err(ModelError::wrap)?
+        }
+        None => cleared_session_cookie(),
+    };
+    txn.commit().await?;
+    Ok(Ok(Some(cookie)))
 }
