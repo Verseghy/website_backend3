@@ -42,10 +42,12 @@
 //! columns) are not content updates: they write no revision and leave
 //! `updated_at` and `updated_by` alone (ADR 0011 §4). That is why the
 //! `before_save` hook below does not stamp `updated_at` the way Loco's
-//! generated model does; the content write paths set it explicitly. The first
-//! of them is the own account's name and e-mail address
-//! ([`Model::edit_own_account`]), which writes the revision of the account
-//! ([`UserRevision`]) and the `update` entry.
+//! generated model does; the content write paths set it explicitly: the user
+//! editor's create and edit ([`Model::create`], [`ActiveModel::edit`]) and the
+//! own account's name and e-mail address ([`Model::edit_own_account`]). Each
+//! writes the revision of the account ([`UserRevision`]) and its entry, which
+//! has no label, in one transaction. Their history reads an account through
+//! [`Trashable`].
 //!
 //! Revocation is [`ActiveModel::revoke_sessions`]: it increments
 //! `token_version` in one `UPDATE`, which ends every session of the account
@@ -104,6 +106,7 @@ use super::{
     login_throttle,
     password_hashing::{Busy, PasswordHashing},
     revisions::{self, Save},
+    trash::Trashable,
     unique_index, user_roles,
 };
 use crate::domain::{
@@ -120,7 +123,7 @@ use crate::domain::{
     throttle::{CountedFailure, Locked, ThrottleKey},
     totp::TotpSecret,
     totp_secret::{self, DecryptError, TotpEncryptionKey},
-    users::{OwnAccountInput, UserRevision},
+    users::{OwnAccountInput, UserInput, UserRevision},
 };
 use crate::settings::LoginThrottleSettings;
 
@@ -1431,23 +1434,9 @@ impl Model {
             updated_by: ActiveValue::Set(Some(self.id)),
             ..Default::default()
         };
-        let user = Entity::update_many()
-            .set(changes)
-            .col_expr(Column::UpdatedAt, Expr::current_timestamp())
-            .filter(Column::Id.eq(self.id))
-            .exec_with_returning(txn)
-            .await
-            .map_err(|error| unique_index::conflict_or_error(error, EMAIL_INDEX))?
-            .into_iter()
-            .next()
-            .ok_or(ModelError::EntityNotFound)?;
-        let grants = user.grants(txn).await?;
-        let snapshot = user.revision_snapshot(&grants);
-        let save = Save {
-            request_id,
-            ..Save::new(user.id, Reason::Update, &snapshot)
-        };
-        revisions::record_save(txn, Actor::User(user.id), save).await?;
+        let user = update_live(txn, self.id, changes).await?;
+        let actor = Actor::User(user.id);
+        let grants = record_save(txn, actor, &user, Reason::Update, None, request_id).await?;
         Ok(Some((user, grants)))
     }
 
@@ -1786,4 +1775,231 @@ impl Model {
             })
             .collect()
     }
+}
+
+impl Trashable for Entity {
+    type Snapshot = UserRevision;
+
+    /// No label: an account is a person, and the log keeps only the id
+    /// (ADR 0011 §5).
+    ///
+    /// - `_record`: unused.
+    fn entry_label(_record: &Model) -> Option<String> {
+        None
+    }
+
+    fn label_expr() -> Option<Expr> {
+        None
+    }
+}
+
+/// Why [`ActiveModel::edit`] refused an account before it wrote anything. A
+/// programming error of the caller, never of the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EditUserError {
+    /// The active model has no `id`, so no row can be addressed.
+    #[error(
+        "edit needs the account's id: build the active model from a stored row \
+         (`into_active_model`)"
+    )]
+    NoId,
+}
+
+/// The writes of the user editor, „Felhasználók” (parity RBAC-02).
+impl Model {
+    /// The live account with `id`, locked until `txn` ends: what the user
+    /// editor saves.
+    ///
+    /// - `txn`: the save's transaction.
+    /// - `id`: the account's id.
+    ///
+    /// With the lock, the address that the save is checked against is the one
+    /// that it replaces. Without it, an editor's save of their own account could
+    /// put back the address that they are changing in „Fiókom”, without the
+    /// password (`crate::domain::users::changes_own_email`). It is the lock that
+    /// the `UPDATE` takes, so it does not hold up writes that name the account
+    /// as their actor.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no account has the id, or it is in
+    /// the trash or anonymised; [`ModelError::DbErr`] when the query fails.
+    pub async fn lock_live_by_id(txn: &DatabaseTransaction, id: i64) -> ModelResult<Self> {
+        Self::find_live()
+            .filter(Column::Id.eq(id))
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// Creates an account as `actor`: the row, then its revision 1 and its
+    /// `create` entry, in `txn` (ADR 0011 §7), and returns the stored row.
+    ///
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who creates it; its user id becomes `created_by` and
+    ///   `updated_by`, NULL for [`Actor::System`] (ADR 0011 §2).
+    /// - `input`: the checked name and e-mail address.
+    /// - `request_id`: Loco's request id, written on the revision and the
+    ///   entry; `None` outside a request.
+    ///
+    /// The account is pending (ADR 0006 §7): active, without a password, so
+    /// nobody can sign in to it until a credential is issued, and without a
+    /// role or a grant.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::EntityAlreadyExists`] when an account, one in the trash
+    ///   included, has the address ([`EMAIL_INDEX`]); `txn` is aborted then,
+    ///   and only a rollback is left to do;
+    /// - every error of [`revisions::record_save`];
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn create(
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &UserInput,
+        request_id: Option<String>,
+    ) -> ModelResult<Self> {
+        let user = ActiveModel {
+            created_by: ActiveValue::Set(actor.user_id()),
+            // Every other column stays unset: `before_save` gives the `pid`,
+            // and the database the rest, a NULL `password_hash` among them.
+            ..saved_columns(actor, input)
+        }
+        .insert(txn)
+        .await
+        .map_err(|error| unique_index::conflict_or_error(error, EMAIL_INDEX))?;
+        record_save(txn, actor, &user, Reason::Create, None, request_id).await?;
+        Ok(user)
+    }
+}
+
+impl ActiveModel {
+    /// Saves `input` over this live account as `actor`: the row, then its next
+    /// revision and the `update` entry (`revert` for a save that was loaded
+    /// from an earlier revision) with the names of the changed fields, in
+    /// `txn` (ADR 0011 §7), and returns the stored row with its roles and
+    /// grants.
+    ///
+    /// - `self`: the account, from [`Model::lock_live_by_id`]. Only its `id`
+    ///   is read, so a column set on `self` is never written (parity SHR-10).
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
+    ///   [`Actor::System`].
+    /// - `input`: the name and the e-mail address, checked against the locked
+    ///   row's. The caller has refused a change of the actor's own address
+    ///   (`crate::domain::users::changes_own_email`).
+    /// - `revert_of`: the number of the revision that the editor loaded into
+    ///   the form before this save, if any (ADR 0011 §4, "Revert").
+    /// - `request_id`: Loco's request id, written on the revision and the
+    ///   entry; `None` outside a request.
+    ///
+    /// The account's sessions hold, because ADR 0006 §2 ends them for neither
+    /// field, and its roles, grants and state stay as they are, also on a
+    /// revert.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditUserError::NoId`] when `self` has no
+    ///   `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live account has the id;
+    /// - [`ModelError::EntityAlreadyExists`] as for [`Model::create`], when
+    ///   another account has the address;
+    /// - every error of [`revisions::record_save`], among them a `revert_of`
+    ///   that names no revision of the account
+    ///   ([`revisions::unknown_revert_of`]);
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn edit(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &UserInput,
+        revert_of: Option<i32>,
+        request_id: Option<String>,
+    ) -> ModelResult<(Model, AccountGrants)> {
+        let (ActiveValue::Set(id) | ActiveValue::Unchanged(id)) = self.id else {
+            return Err(ModelError::wrap(EditUserError::NoId));
+        };
+        let user = update_live(txn, id, saved_columns(actor, input)).await?;
+        let reason = Reason::of_edit(revert_of);
+        let grants = record_save(txn, actor, &user, reason, revert_of, request_id).await?;
+        Ok((user, grants))
+    }
+}
+
+/// The columns that the user editor's create and edit both write; the others
+/// stay unset.
+///
+/// - `actor`: who saves the account.
+/// - `input`: the checked name and e-mail address.
+fn saved_columns(actor: Actor, input: &UserInput) -> ActiveModel {
+    ActiveModel {
+        name: ActiveValue::Set(input.name().to_owned()),
+        email: ActiveValue::Set(Some(input.email().to_owned())),
+        updated_by: ActiveValue::Set(actor.user_id()),
+        ..Default::default()
+    }
+}
+
+/// Writes `columns` and the save's instant on the live account `id`, and
+/// returns the stored row: the content update of an account.
+///
+/// - `txn`: the save's transaction.
+/// - `id`: the account's id.
+/// - `columns`: the columns to write; an unset one stays as it is.
+///
+/// # Errors
+///
+/// [`ModelError::EntityNotFound`] when no live account has the id,
+/// [`ModelError::EntityAlreadyExists`] when another account has the address
+/// ([`EMAIL_INDEX`]), and [`ModelError::DbErr`].
+async fn update_live(
+    txn: &DatabaseTransaction,
+    id: i64,
+    columns: ActiveModel,
+) -> ModelResult<Model> {
+    Entity::update_many()
+        .set(columns)
+        .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+        .filter(Column::Id.eq(id))
+        .filter(Column::DeletedAt.is_null())
+        .filter(Column::AnonymisedAt.is_null())
+        .exec_with_returning(txn)
+        .await
+        .map_err(|error| unique_index::conflict_or_error(error, EMAIL_INDEX))?
+        .into_iter()
+        .next()
+        .ok_or(ModelError::EntityNotFound)
+}
+
+/// Writes the revision of a save of `user` and its activity entry, without a
+/// label (ADR 0011 §4, §5), and returns the account's roles and grants, which
+/// the revision holds too: the second half of every content write here.
+///
+/// - `txn`: the save's transaction, which wrote `user`.
+/// - `actor`: who saved it.
+/// - `user`: the stored row after the write.
+/// - `reason`: [`Reason::Create`], [`Reason::Update`], or an edit's
+///   [`Reason::of_edit`].
+/// - `revert_of`: the revision that a revert was loaded from.
+/// - `request_id`: Loco's request id, if any.
+async fn record_save(
+    txn: &DatabaseTransaction,
+    actor: Actor,
+    user: &Model,
+    reason: Reason,
+    revert_of: Option<i32>,
+    request_id: Option<String>,
+) -> ModelResult<AccountGrants> {
+    let grants = user.grants(txn).await?;
+    let snapshot = user.revision_snapshot(&grants);
+    let save = Save {
+        revert_of,
+        request_id,
+        ..Save::new(user.id, reason, &snapshot)
+    };
+    revisions::record_save(txn, actor, save).await?;
+    Ok(grants)
 }

@@ -1,9 +1,12 @@
-/** The reader of one account, and the address of a role's accounts. */
+/**
+ * The reader of one account, the request of a save, and the address of a
+ * role's accounts.
+ */
 import { describe, expect, it } from "vitest"
 
 import type { UserResponse } from "@/bindings/UserResponse"
 
-import { parseUser, usersWithRoleSearch } from "./user-handlers"
+import { parseUser, userRequest, usersWithRoleSearch } from "./user-handlers"
 
 /** An invented account, as the server sends it. */
 const USER: UserResponse = {
@@ -45,6 +48,19 @@ describe("parseUser", () => {
     ["no trash member", { ...USER, deleted_at: undefined }],
   ])("refuses %s", (_case, value) => {
     expect(parseUser(value)).toBeUndefined()
+  })
+})
+
+describe("userRequest", () => {
+  it("picks the two members, as typed, from the whole record (SHR-10)", () => {
+    const typed = { name: " Próba ", email: " uj@example.test" }
+    expect(userRequest({ ...USER, grants: [], ...typed })).toEqual(typed)
+  })
+
+  it("sends an emptied input as an empty text, which the server names", () => {
+    const empty = { name: "", email: "" }
+    expect(userRequest({ name: null, email: null })).toEqual(empty)
+    expect(userRequest({})).toEqual(empty)
   })
 })
 

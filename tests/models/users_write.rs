@@ -1,0 +1,357 @@
+//! The user editor's writes of the `users` model (parity RBAC-02, SHR-10;
+//! ADR 0006 §7, ADR 0011 §2-§7): `Model::create` and `ActiveModel::edit` pass
+//! every check of the safety-net helper (`tests/support/safety_net.rs`) for a
+//! user and for the system, with activity entries that have no label, because
+//! an account is a person; a new account is pending; an address that another
+//! account has, in the trash too, is `EntityAlreadyExists`, also when the
+//! other save is not committed yet; and an edit changes the name and the
+//! address only, of a live account only. Every account is invented.
+
+use backend3::{
+    domain::{
+        activity::Actor,
+        authz::{Permission, Role},
+        users::{UserInput, UserRevision},
+    },
+    models::users::{ActiveModel, EditUserError, Entity, Model},
+};
+use loco_rs::model::{ModelError, ModelResult};
+use sea_orm::{
+    ActiveValue, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    IntoActiveModel, PaginatorTrait, TransactionTrait,
+};
+
+use crate::support::{
+    admin_probe::account_with,
+    concurrent::{until_one_waits, with_second_pool},
+    safety_net::{SafetyNetEntity, assert_safety_net},
+    with_app,
+};
+
+/// The checked input of a new account's `name` and `email`; panics on a
+/// refusal.
+fn input(name: &str, email: &str) -> UserInput {
+    UserInput::check(name, email).unwrap_or_else(|error| panic!("{name} {email}: {error}"))
+}
+
+/// Creates and commits an account as the system, and returns the stored row.
+async fn create(db: &DatabaseConnection, email: &str) -> Model {
+    let txn = db.begin().await.expect("begin");
+    let user = Model::create(&txn, Actor::System, &input("Próba Anna", email), None)
+        .await
+        .unwrap_or_else(|error| panic!("create {email}: {error}"));
+    txn.commit().await.expect("commit");
+    user
+}
+
+/// Saves `next` over the account `id` as the system on a transaction of its
+/// own, committed only when the save succeeds.
+async fn edit(db: &DatabaseConnection, id: i64, next: &UserInput) -> ModelResult<Model> {
+    let txn = db.begin().await?;
+    let account = ActiveModel {
+        id: ActiveValue::Unchanged(id),
+        ..Default::default()
+    };
+    match account.edit(&txn, Actor::System, next, None, None).await {
+        Ok((user, _)) => {
+            txn.commit().await?;
+            Ok(user)
+        }
+        Err(error) => {
+            txn.rollback().await?;
+            Err(error)
+        }
+    }
+}
+
+/// The stored account `id`.
+async fn stored(db: &DatabaseConnection, id: i64) -> Model {
+    let user = Entity::find_by_id(id).one(db).await;
+    user.expect("read the account").expect("the account exists")
+}
+
+/// The number of accounts, revisions and activity entries.
+async fn totals(db: &DatabaseConnection) -> [u64; 3] {
+    use backend3::models::{activity_log, revisions};
+    [
+        Entity::find().count(db).await.expect("accounts"),
+        revisions::Entity::find()
+            .count(db)
+            .await
+            .expect("revisions"),
+        activity_log::Entity::find().count(db).await.expect("log"),
+    ]
+}
+
+/// The accounts under the safety-net helper: each update a longer name and
+/// address.
+struct UserSaves;
+
+impl SafetyNetEntity for UserSaves {
+    type Snapshot = UserRevision;
+
+    async fn create(&self, txn: &DatabaseTransaction, actor: Actor) -> ModelResult<i64> {
+        // A new address each time: the helper creates more than one account.
+        let email = format!("{}@example.test", Entity::find().count(txn).await?);
+        let request_id = Some("users-safety-net".to_owned());
+        Model::create(txn, actor, &input("Próba Anna", &email), request_id)
+            .await
+            .map(|user| user.id)
+    }
+
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
+        let current = Model::lock_live_by_id(txn, id).await?;
+        let email = current.email.as_deref().expect("a live account has one");
+        let next = input(&format!("{} +", current.name), &format!("a{email}"));
+        current
+            .into_active_model()
+            .edit(txn, actor, &next, revert_of, None)
+            .await
+            .map(|_| ())
+    }
+
+    fn changed_fields(&self) -> Vec<String> {
+        vec!["email".to_owned(), "name".to_owned()]
+    }
+
+    async fn snapshot(&self, db: &DatabaseConnection, id: i64) -> UserRevision {
+        let user = stored(db, id).await;
+        let grants = user.grants(db).await.expect("the grants");
+        user.revision_snapshot(&grants)
+    }
+
+    fn label(&self, _snapshot: &UserRevision) -> Option<String> {
+        // An account is a person: the log keeps only the id (ADR 0011 §5).
+        None
+    }
+}
+
+#[tokio::test]
+async fn the_account_writes_meet_every_safety_net_check_for_a_user_and_for_the_system() {
+    with_app(|_router, ctx| async move {
+        let editor = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
+        for actor in [Actor::User(editor.id), Actor::System] {
+            assert_safety_net(&ctx.db, &UserSaves, actor).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_new_account_is_pending_and_holds_nothing() {
+    // ADR 0006 §7: active, with no password until a credential is issued.
+    with_app(|_router, ctx| async move {
+        let user = create(&ctx.db, "Uj@example.test").await;
+        assert_eq!(user, stored(&ctx.db, user.id).await);
+        assert_eq!(
+            (user.name.as_str(), user.email.as_deref(), user.active),
+            ("Próba Anna", Some("Uj@example.test"), true)
+        );
+        assert_eq!(user.password_hash, None);
+        assert!(!user.must_change_password);
+        assert_eq!(user.temp_password_expires_at, None);
+        assert_eq!((user.last_login_at, user.token_version), (None, 0));
+        assert_eq!((user.deleted_at, user.anonymised_at), (None, None));
+        let grants = user.grants(&ctx.db).await.expect("the grants");
+        assert_eq!(grants, backend3::domain::authz::AccountGrants::default());
+        assert!(!user.verify_password(""));
+        let other = create(&ctx.db, "masik@example.test").await;
+        assert_ne!(user.pid, other.pid);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_edit_changes_the_name_and_the_address_and_nothing_else() {
+    with_app(|_router, ctx| async move {
+        let user = account_with(
+            &ctx,
+            "regi@example.test",
+            &[Role::Writer],
+            &[Permission::ViewLogs],
+            |row| {
+                row.password_hash = ActiveValue::Set(Some("invented-hash".to_owned()));
+                row.token_version = ActiveValue::Set(7);
+                row.active = ActiveValue::Set(false);
+            },
+        )
+        .await;
+        // Set on the active model, and never written (SHR-10).
+        let mut changed = user.clone().into_active_model();
+        changed.active = ActiveValue::Set(true);
+        changed.token_version = ActiveValue::Set(99);
+        changed.password_hash = ActiveValue::Set(None);
+        let next = input("Új Név", "uj@example.test");
+        let txn = ctx.db.begin().await.expect("begin");
+        let (saved, grants) = changed
+            .edit(&txn, Actor::System, &next, None, None)
+            .await
+            .expect("save");
+        txn.commit().await.expect("commit");
+        assert_eq!(
+            saved,
+            Model {
+                name: "Új Név".to_owned(),
+                email: Some("uj@example.test".to_owned()),
+                updated_at: saved.updated_at,
+                ..user.clone()
+            }
+        );
+        assert!(saved.updated_at > user.updated_at);
+        assert_eq!(saved, stored(&ctx.db, user.id).await);
+        assert_eq!(grants, user.grants(&ctx.db).await.expect("the grants"));
+        assert!(grants.roles.contains(&Role::Writer));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_address_is_taken_whatever_its_case_also_by_an_account_in_the_trash() {
+    // ADR 0011 §3: unique on lower(email) over every row.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        create(db, "Anna@example.test").await;
+        let trashed = create(db, "lomtar@example.test").await;
+        let own = create(db, "sajat@example.test").await;
+        db.execute_unprepared(&format!(
+            "UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE id = {}",
+            trashed.id
+        ))
+        .await
+        .expect("trash");
+        let before = totals(db).await;
+        for taken in [
+            "Anna@example.test",
+            "ANNA@EXAMPLE.TEST",
+            "Lomtar@example.test",
+        ] {
+            let next = input("Próba Béla", taken);
+            let txn = db.begin().await.expect("begin");
+            let created = Model::create(&txn, Actor::System, &next, None).await;
+            txn.rollback().await.expect("roll back");
+            for outcome in [created, edit(db, own.id, &next).await] {
+                assert!(
+                    matches!(outcome, Err(ModelError::EntityAlreadyExists)),
+                    "{taken}: {outcome:?}"
+                );
+            }
+        }
+        assert_eq!(totals(db).await, before, "a refused save writes nothing");
+        assert_eq!(stored(db, own.id).await, own);
+
+        // Its own address in another case is free.
+        let capitals = input("Próba Anna", "SAJAT@example.test");
+        let saved = edit(db, own.id, &capitals).await.expect("its own address");
+        assert_eq!(saved.email.as_deref(), Some("SAJAT@example.test"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_save_that_meets_an_uncommitted_address_waits_for_its_outcome() {
+    // The index decides, not a lookup before the write.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let own = create(db, "sajat@example.test").await.id;
+        // Two sessions for the two saves; the poll runs on the app's pool.
+        with_second_pool(ctx.config.database.uri.as_str(), 2, |pool| async move {
+            for (email, commits, second_edits) in [
+                ("a@example.test", true, false),
+                ("b@example.test", true, true),
+                ("c@example.test", false, false),
+                ("d@example.test", false, true),
+            ] {
+                let case = format!("{email} commits: {commits}, the second edits: {second_edits}");
+                let first = pool.begin().await.expect("begin the first save");
+                Model::create(&first, Actor::System, &input("Első", email), None)
+                    .await
+                    .unwrap_or_else(|error| panic!("{case}: the first save: {error}"));
+                let next = input("Második", &email.to_uppercase());
+                let second = async {
+                    if second_edits {
+                        return edit(&pool, own, &next).await;
+                    }
+                    let txn = pool.begin().await?;
+                    let created = Model::create(&txn, Actor::System, &next, None).await;
+                    if created.is_ok() {
+                        txn.commit().await?;
+                    } else {
+                        txn.rollback().await?;
+                    }
+                    created
+                };
+                let end_first = async {
+                    until_one_waits(db).await;
+                    if commits {
+                        first.commit().await.expect("commit the first save");
+                    } else {
+                        first.rollback().await.expect("roll the first save back");
+                    }
+                };
+                let (outcome, ()) = tokio::join!(second, end_first);
+                if commits {
+                    assert!(
+                        matches!(outcome, Err(ModelError::EntityAlreadyExists)),
+                        "{case}: {outcome:?}"
+                    );
+                } else {
+                    let saved = outcome.unwrap_or_else(|error| panic!("{case}: {error}"));
+                    assert_eq!(saved.email, Some(email.to_uppercase()), "{case}");
+                }
+            }
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_a_live_account_is_locked_and_saved() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let trashed = create(db, "lomtar@example.test").await.id;
+        let anonymised = create(db, "torolt@example.test").await.id;
+        for statement in [
+            "UPDATE users SET deleted_at = CURRENT_TIMESTAMP".to_owned(),
+            format!(
+                "UPDATE users SET anonymised_at = CURRENT_TIMESTAMP, email = NULL, \
+                 active = false WHERE id = {anonymised}"
+            ),
+        ] {
+            db.execute_unprepared(&statement).await.expect(&statement);
+        }
+        let before = totals(db).await;
+        let next = input("Új Név", "uj@example.test");
+        for id in [trashed, anonymised, 999_999] {
+            let txn = db.begin().await.expect("begin");
+            let locked = Model::lock_live_by_id(&txn, id).await;
+            txn.rollback().await.expect("roll back");
+            for outcome in [locked, edit(db, id, &next).await] {
+                assert!(
+                    matches!(outcome, Err(ModelError::EntityNotFound)),
+                    "{id}: {outcome:?}"
+                );
+            }
+        }
+        assert_eq!(totals(db).await, before, "a refused save writes nothing");
+
+        let txn = db.begin().await.expect("begin");
+        let unnamed = ActiveModel::default();
+        let outcome = unnamed.edit(&txn, Actor::System, &next, None, None).await;
+        let Err(ModelError::Any(error)) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(
+            error.downcast_ref::<EditUserError>(),
+            Some(&EditUserError::NoId)
+        );
+        txn.rollback().await.expect("roll back");
+    })
+    .await;
+}

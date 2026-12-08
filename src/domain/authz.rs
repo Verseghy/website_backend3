@@ -722,8 +722,9 @@ pub struct ResourceAccess {
 ///   authors`. The list and record routes also let in `edit posts` for the
 ///   post form's author picker, which is no screen, as for the labels (D153).
 ///   The trash adds its actions with its routes.
-/// - `users`: `list` and `show`, for `edit users`. The editor, the
-///   deactivation and the trash add their actions with their routes.
+/// - `users`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   users`. The deactivation and the trash add their actions with their
+///   routes.
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
 ///   the trash add their actions with their routes.
@@ -841,6 +842,18 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ),
             ActionRule::new(
                 AccessAction::Show,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
                 &[Requirement::Permission(Permission::EditUsers)],
             ),
         ],

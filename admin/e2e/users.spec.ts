@@ -176,6 +176,10 @@ test.describe("in an English browser", () => {
 
 test("the last sign-in sorts both ways", async ({ page }) => {
   await openUsers(page)
+  // The accounts that `user-forms.spec.ts` leaves behind never signed in, so a
+  // local database can have a page of them before the seed account.
+  await page.getByRole("textbox", { name: "Keresés" }).fill(SEED_ACCOUNT.email)
+  await expect(page.locator("table tbody tr")).toHaveCount(1)
   const header = page
     .locator("table thead")
     .getByRole("button", { name: "Utolsó belépés" })

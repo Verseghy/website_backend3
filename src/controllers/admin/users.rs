@@ -1,6 +1,7 @@
 //! The admin accounts, „Felhasználók”, of the admin API (parity RBAC-02,
-//! NEW-10): the list, `GET /api/admin/users`, and one account,
-//! `GET /api/admin/users/{id}`.
+//! NEW-10): the list, `GET /api/admin/users`, one account,
+//! `GET /api/admin/users/{id}`, and the user editor's two writes,
+//! `POST /api/admin/users` (create) and `PUT /api/admin/users/{id}` (edit).
 //!
 //! The list follows the shared admin list contract (recipe 11 of the project
 //! skill) with the accounts' allow-list, [`crate::domain::users::LIST`],
@@ -12,35 +13,95 @@
 //! say what became of it (ADR 0006 §7, "marked as inactive"). It is the one
 //! record route that does (recipe 11 step 4).
 //!
-//! Who may call them: an account with `edit users` ([`READ`], ADR 0007 §4).
+//! The writes save the name and the e-mail address, and follow the shared
+//! write contract (recipe 12 of the project skill). A new account is pending:
+//! it has no password, so nobody can sign in to it before a credential is
+//! issued (ADR 0006 §7), and no role. Two things are the accounts' own:
+//!
+//! - One's own address changes only in „Fiókom”, with the current password
+//!   (ADR 0006 §7), so an edit that changes the signed-in account's own is
+//!   `403 user.own_email` ([`changes_own_email`]). It is a rule of a field, not
+//!   of the record: the editor may change their own name, so `edit` stays
+//!   offered. No other guard holds for the two fields (ADR 0007 §6 has none).
+//! - That rule and the check of the address both read the stored one, so an
+//!   edit checks its fields after it has read and locked the account, and an
+//!   account that is missing or in the trash is `404` before any field is
+//!   refused.
+//!
+//! Who may call them: an account with `edit users` ([`READ`], [`WRITE`],
+//! [`HISTORY`]; ADR 0007 §4), and no other permission stands in for it (§5).
+//! An account's history (`super::history`) is the edit page's, so it answers
+//! `404` for an account in the trash, as every history does.
 //!
 //! The roles and extra grants of a page are read after the page itself, in
 //! two more statements. A role change that commits in between shows the new
 //! roles beside the old row, which the next load of the list corrects;
 //! nothing is authorised from this answer.
 
-use axum::extract::{RawQuery, rejection::PathRejection};
+use axum::{
+    Extension, Json,
+    extract::{
+        RawQuery,
+        rejection::{JsonRejection, PathRejection},
+    },
+    http::StatusCode,
+};
 use chrono::Utc;
-use loco_rs::prelude::*;
+use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
+use sea_orm::DatabaseTransaction;
 
-use super::{envelope_response, error_response};
+use super::{
+    envelope_response, error_response, json_rejection_response, refusal_envelope, request_id_of,
+    session::AdminSession,
+};
 use crate::{
     domain::{
+        activity::Actor,
         authz::{AccountGrants, Permission, Requirement},
         list_query,
-        users::LIST,
+        users::{LIST, UserInput, changes_own_email},
         v1_params,
     },
     dtos::admin::{
-        error::ErrorCode,
+        account::email_taken_envelope,
+        error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
-        users::UserResponse,
+        users::{UserRequest, UserResponse, own_email_envelope},
+        write::{UpdateRequest, field_error_envelope},
     },
     models::users,
 };
 
 /// What both reads ask of the account: `edit users` (ADR 0007 §4).
 pub const READ: Requirement = Requirement::Permission(Permission::EditUsers);
+
+/// What the user editor's writes ask of the account: `edit users`, which only
+/// the `admin` role and an extra grant give (ADR 0007 §2, §5).
+pub const WRITE: Requirement = Requirement::Permission(Permission::EditUsers);
+
+/// What an account's history asks of the account: `edit users`, as the list
+/// does (ADR 0007 §4, „Előzmények”). Its routes are the generic ones of
+/// `super::history`.
+pub const HISTORY: Requirement = Requirement::Permission(Permission::EditUsers);
+
+/// The e-mail address of an account that is not anonymised.
+///
+/// - `user`: the stored row, live or in the trash.
+///
+/// # Errors
+///
+/// An internal error (`500`) for a row without an address. Only an anonymised
+/// row has none (the CHECK `users_email_present`), and no route here reads
+/// those.
+fn stored_email(user: &users::Model) -> Result<&str> {
+    user.email.as_deref().ok_or_else(|| {
+        Error::Message(format!(
+            "the account {} has no e-mail address, so it is anonymised and must not be shown; \
+             read accounts with users::Model::find_live or find_not_anonymised_by_id",
+            user.id
+        ))
+    })
+}
 
 /// The wire form of an account: the allow-listed columns only (ADR 0005), so
 /// never a secret.
@@ -50,17 +111,9 @@ pub const READ: Requirement = Requirement::Permission(Permission::EditUsers);
 ///
 /// # Errors
 ///
-/// An internal error (`500`) for a row without an e-mail address. Only an
-/// anonymised row has none (the CHECK `users_email_present`), and neither
-/// route reads those.
+/// As [`stored_email`].
 fn user_response(user: users::Model, grants: AccountGrants) -> Result<UserResponse> {
-    let email = user.email.ok_or_else(|| {
-        Error::Message(format!(
-            "the account {} has no e-mail address, so it is anonymised and must not be shown; \
-             read accounts with users::Model::find_live or find_not_anonymised_by_id",
-            user.id
-        ))
-    })?;
+    let email = stored_email(&user)?.to_owned();
     Ok(UserResponse {
         id: user.id,
         name: user.name,
@@ -139,4 +192,173 @@ pub async fn show(
     };
     let grants = user.grants(&ctx.db).await?;
     format::json(user_response(user, grants)?)
+}
+
+/// `POST /api/admin/users`: creates a pending account, with its revision 1
+/// and its `create` entry, and answers `201 Created` with it.
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the new
+///   account's `created_by` and `updated_by`.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record.
+/// - `body`: the JSON body, or why axum could not read it.
+///
+/// The refusals, in order: `422 invalid_body` (or `413 body_too_large`), a
+/// `422` on the first refused field, and `409 user.email_taken`. A refused
+/// save writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// revision or activity entry, which rolls the whole save back.
+#[debug_handler]
+pub async fn create(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<UserRequest>, JsonRejection>,
+) -> Result<Response> {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let input = match UserInput::check(&request.name, &request.email) {
+        Ok(input) => input,
+        Err(error) => return Ok(envelope_response(field_error_envelope(&error))),
+    };
+    let actor = Actor::User(session.user.id);
+    let txn = ctx.db.begin().await?;
+    match users::Model::create(&txn, actor, &input, request_id_of(request_id)).await {
+        Ok(user) => {
+            txn.commit().await?;
+            // A new account holds no role and no grant.
+            let response = user_response(user, AccountGrants::default())?;
+            format::render().status(StatusCode::CREATED).json(response)
+        }
+        Err(ModelError::EntityAlreadyExists) => {
+            // The index's refusal aborted `txn`; nothing was written.
+            txn.rollback().await?;
+            Ok(envelope_response(email_taken_envelope(input.email())))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `PUT /api/admin/users/{id}`: saves the name and the e-mail address of a
+/// live account, with its next revision and an `update` entry that lists the
+/// changed fields, and answers `200` with the saved account. With `revert_of`
+/// in the body, the revision and the entry are a `revert` (ADR 0011 §4), which
+/// brings back the name and the address only: the other fields of an account's
+/// revision have routes of their own.
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   saved account's `updated_by`.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record.
+/// - `id`: the path's id, as text, or why axum could not read it.
+/// - `body`: the JSON body, or why axum could not read it.
+///
+/// The refusals, in order: `404 not_found` for an id that cannot name an
+/// account, `422 invalid_body` (or `413 body_too_large`), `404 not_found` for
+/// an account that is missing, in the trash or anonymised, `403
+/// user.own_email`, a `422` on the first refused field, `409 user.email_taken`
+/// and `422 invalid_revert_of`. A refused save writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// revision or activity entry, which rolls the whole save back.
+#[debug_handler]
+pub async fn update(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<Json<UpdateRequest<UserRequest>>, JsonRejection>,
+) -> Result<Response> {
+    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let txn = ctx.db.begin().await?;
+    match save_edit(
+        &txn,
+        session.user.id,
+        id,
+        request,
+        request_id_of(request_id),
+    )
+    .await?
+    {
+        Ok(saved) => {
+            txn.commit().await?;
+            format::json(saved)
+        }
+        Err(refusal) => {
+            txn.rollback().await?;
+            Ok(envelope_response(refusal))
+        }
+    }
+}
+
+/// Saves an edit on `txn`: what [`update`] does in its transaction.
+///
+/// - `txn`: the save's transaction; the caller commits it on a saved account,
+///   and rolls it back on a refusal.
+/// - `actor_id`: the signed-in account.
+/// - `id`: the account to save.
+/// - `request`: the body of the update.
+/// - `request_id`: Loco's request id, if any.
+///
+/// Returns the saved account, or the envelope of the refusal, in [`update`]'s
+/// order.
+///
+/// # Errors
+///
+/// As [`update`].
+async fn save_edit(
+    txn: &DatabaseTransaction,
+    actor_id: i64,
+    id: i64,
+    request: UpdateRequest<UserRequest>,
+    request_id: Option<String>,
+) -> Result<std::result::Result<UserResponse, ErrorEnvelope>> {
+    let UpdateRequest {
+        fields: UserRequest { name, email },
+        revert_of,
+    } = request;
+    let user = match users::Model::lock_live_by_id(txn, id).await {
+        Ok(user) => user,
+        Err(ModelError::EntityNotFound) => return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound))),
+        Err(error) => return Err(error.into()),
+    };
+    let stored = stored_email(&user)?;
+    // Before the field checks, so that the editor is sent to „Fiókom” instead
+    // of being asked to correct an address that cannot be saved here.
+    if changes_own_email(actor_id, user.id, stored, &email) {
+        return Ok(Err(own_email_envelope()));
+    }
+    let input = match UserInput::check_edit(stored, &name, &email) {
+        Ok(input) => input,
+        Err(error) => return Ok(Err(field_error_envelope(&error))),
+    };
+    let saved = user
+        .into_active_model()
+        .edit(txn, Actor::User(actor_id), &input, revert_of, request_id)
+        .await;
+    match saved {
+        Ok((user, grants)) => Ok(Ok(user_response(user, grants)?)),
+        Err(ModelError::EntityAlreadyExists) => Ok(Err(email_taken_envelope(input.email()))),
+        Err(error) => match refusal_envelope(&error) {
+            Some(envelope) => Ok(Err(envelope)),
+            None => Err(error.into()),
+        },
+    }
 }

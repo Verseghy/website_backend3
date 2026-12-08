@@ -315,11 +315,33 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("roles", &[AccessAction::List]),
         AdminRoute::get("/permissions", authz::READ, authz::permissions)
             .serving("permissions", &[AccessAction::List]),
-        // The accounts (RBAC-02, NEW-10): the list and the record, for
-        // `edit users` (ADR 0007 §4).
+        // The accounts (RBAC-02, NEW-10): the list, the record, the editor's
+        // writes and the history, all for `edit users` (ADR 0007 §4).
         AdminRoute::get("/users", users::READ, users::list).serving("users", &[AccessAction::List]),
         AdminRoute::get("/users/{id}", users::READ, users::show)
             .serving("users", &[AccessAction::Show]),
+        AdminRoute::post("/users", users::WRITE, users::create)
+            .serving("users", &[AccessAction::Create]),
+        AdminRoute::put("/users/{id}", users::WRITE, users::update)
+            .serving("users", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/users/{id}/revisions",
+            users::HISTORY,
+            history::revisions::<models::users::Entity>,
+        )
+        .serving("users", &[AccessAction::History]),
+        AdminRoute::get(
+            "/users/{id}/revisions/{no}",
+            users::HISTORY,
+            history::revision::<models::users::Entity>,
+        )
+        .serving("users", &[AccessAction::History]),
+        AdminRoute::get(
+            "/users/{id}/activity",
+            users::HISTORY,
+            history::activity::<models::users::Entity>,
+        )
+        .serving("users", &[AccessAction::History]),
         // The global trash (NEW-05; ADR 0011 §6): `view logs` sees it and
         // restores from it, where each record also asks for its resource's
         // own permission (`trash::TrashedType::restore_requires`); the
@@ -991,6 +1013,34 @@ mod tests {
             (Method::GET, "/{id}/activity", edit),
         ]
         .map(|(method, path, asks)| (method, format!("/api/admin/authors{path}"), asks));
+        assert_eq!(declared, expected);
+    }
+
+    #[test]
+    fn every_user_route_asks_for_edit_users() {
+        // ADR 0007 §4, §5. The roles and grants, the credentials, the
+        // deactivation and the trash come with their own slices.
+        use crate::domain::authz::Permission;
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/users"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                let edit = Requirement::Permission(Permission::EditUsers);
+                assert_eq!(route.requirement(), edit, "{}", route.path());
+                (route.method().clone(), route.path())
+            })
+            .collect();
+        let expected = [
+            (Method::GET, ""),
+            (Method::GET, "/{id}"),
+            (Method::POST, ""),
+            (Method::PUT, "/{id}"),
+            (Method::GET, "/{id}/revisions"),
+            (Method::GET, "/{id}/revisions/{no}"),
+            (Method::GET, "/{id}/activity"),
+        ]
+        .map(|(method, path)| (method, format!("/api/admin/users{path}")));
         assert_eq!(declared, expected);
     }
 

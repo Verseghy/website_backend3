@@ -283,7 +283,11 @@ async fn the_access_map_offers_the_lists_and_the_users_to_edit_users() {
             .json::<Value>();
         assert_eq!(
             me["access"],
-            json!({"permissions": ["list"], "roles": ["list"], "users": ["list", "show"]})
+            json!({
+                "permissions": ["list"],
+                "roles": ["list"],
+                "users": ["list", "show", "create", "edit", "history"],
+            })
         );
     })
     .await;

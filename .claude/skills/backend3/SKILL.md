@@ -1720,12 +1720,15 @@ updates, and both answer the saved record as the record route sends it.
    the domain check, answered with
    `envelope_response(field_error_envelope(&error))`; then one transaction,
    in which an update reads the live row (`find_live_by_id(&txn, id)`) and
-   edits it. `EntityNotFound` answers `404 not_found` and
-   `EntityAlreadyExists` the resource's `409` code
-   (`<resource>.<value>_taken`, with `field` and the value as sent, trimmed,
-   in `params`, as `dtos::admin::labels::name_taken_envelope`), and an error
-   that `controllers::admin::refusal_envelope` recognises its `422`: a field
-   that only the model could refuse (`revisions::refused_field`), or `422
+   edits it. An update whose check needs the stored row does it there instead,
+   after the read, which locks the row: `users.rs`, whose own-address rule
+   (`403 user.own_email`) and address check compare with the stored one.
+   `EntityNotFound` answers `404 not_found` and `EntityAlreadyExists` the
+   resource's `409` code (`<resource>.<value>_taken`, with `field` and the
+   value as sent, trimmed, in `params`, as
+   `dtos::admin::labels::name_taken_envelope`), and an error that
+   `controllers::admin::refusal_envelope` recognises its `422`: a field that
+   only the model could refuse (`revisions::refused_field`), or `422
    invalid_revert_of` (`revisions::unknown_revert_of`), each after
    `txn.rollback()`. A success commits and answers the record's DTO: `201
    Created` for a create, `200` for an update. Any other error is the `500` of
@@ -1974,13 +1977,13 @@ one revision. The handlers are generic over the entity
    ask for the requirement of the resource's `list` in `RESOURCE_ACCESS`,
    never for a picker's "or" (D153), and are marked
    `.serving("<resource>", &[AccessAction::History])`. Add the `history` rule
-   to the access row and its cases (recipe 10 step 6). Two entities do not
-   fit the handlers' check that a record exists outside the trash
-   (`models::trash::is_outside_trash`), and their slices settle the rule and
-   give the handlers and `assert_history_routes` what it needs. The site
-   settings have no trash, so no `Trashable` entity (ADR 0011 section 1). The
-   users' record route still answers a trashed account (recipe 11 step 4),
-   whose history would answer `404`.
+   to the access row and its cases (recipe 10 step 6). The history of a trashed
+   record answers `404`, a trashed account's too, although its record route
+   still answers it (recipe 11 step 4): only the edit page has the panel. The
+   site settings do not fit the handlers' check that a record exists outside
+   the trash (`models::trash::is_outside_trash`): they have no trash, so no
+   `Trashable` entity (ADR 0011 section 1). Their slice settles the rule and
+   gives the handlers and `assert_history_routes` what it needs.
 2. **A rich-text field** may not leave the server as stored: the panel shows
    only the server's sanitised display copy (ADR 0011 §4;
    `docs/design/editor.md` §12.3). Nothing makes that copy yet, so
@@ -1995,13 +1998,15 @@ one revision. The handlers are generic over the entity
    `ResourceEdit` already shows the panel to whoever is offered `history`.
    Give every field of the revision snapshot type its label,
    `resources.<resource>.fields.<field>` in `hu.ts`, also one that no form
-   shows: the panel and the activity log name the fields by it. A new
-   `Reason` or `Action` does not compile until `hu.ts` names it. The log of
-   all records, „Tevékenységnapló” (`admin/src/resources/activity/`), needs
-   nothing more from a resource that is registered under its `ENTITY_TYPE`
-   (recipe 10 step 6) with a `recordRepresentation`: it links an entry to the
-   resource's edit page, or its show page when there is none, and its type
-   filter offers the resource.
+   shows: the panel and the activity log name the fields by it. A field that
+   holds a list of English identifiers joins `IDENTIFIER_FIELDS` of
+   `HistoryPanel.tsx`, which names them in Hungarian. A new `Reason` or
+   `Action` does not compile until `hu.ts` names it. The log of all records,
+   „Tevékenységnapló” (`admin/src/resources/activity/`), needs nothing more
+   from a resource that is registered under its `ENTITY_TYPE` (recipe 10
+   step 6) with a `recordRepresentation`: it links an entry to the resource's
+   edit page, or its show page when there is none, and its type filter offers
+   the resource.
 4. **The revert**, „Visszaállítás erre a változatra” (ADR 0011 §4), comes
    with the panel and `createWriteHandlers`: the button sets each field of
    the revision in the edit form
