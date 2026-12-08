@@ -53,7 +53,8 @@
 #
 # Optional: LOG_LEVEL, DB_AUTO_MIGRATE (default false: boot runs no
 # migration, so backend3 also boots against a read-only database, ADR 0003),
-# DB_MAX_CONNECTIONS, DB_CONNECT_TIMEOUT, DB_IDLE_TIMEOUT,
+# DB_MAX_CONNECTIONS, DB_CONNECT_TIMEOUT, DB_IDLE_TIMEOUT (the last two in
+# milliseconds, for the main pool and the job queue's pool alike),
 # PNG_PRESET_THRESHOLD_PIXELS (below; set by the Deployment from the
 # measurement on the production node, ADR 0033 §5), PASSWORD_HASHING_PERMITS
 # (default auto: from the container's CPU limit, below), MEDIA_SERVE_STORAGE
@@ -125,6 +126,13 @@ queue:
   uri: <%= get_env(name="DATABASE_URL") %>
   max_connections: 2
   min_connections: 1
+  # The queue has a connection pool of its own, and both timeouts follow the
+  # main pool's (`database:` below), variable and default, so that one setting
+  # governs both pools. `connect_timeout` is how long the start, and later
+  # every use of the pool, waits for a connection (research: DECISIONS R41
+  # (D178)). Without the keys, loco-rs 1.2.0 takes 500 ms for each.
+  connect_timeout: <%= get_env(name="DB_CONNECT_TIMEOUT", default="5000") %>
+  idle_timeout: <%= get_env(name="DB_IDLE_TIMEOUT", default="600000") %>
   num_workers: 1
   poll_interval_sec: 5
   dangerously_flush: false

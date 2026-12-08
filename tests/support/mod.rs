@@ -255,6 +255,50 @@ pub fn run_cli(env: &[(&str, &str)], args: &[&str], timeout: Duration) -> CliRun
     }
 }
 
+/// The `application_name` of the connections that a `backend3-cli` child
+/// opens to a test's own database, so the test can wait for them to end.
+const CHILD_APPLICATION: &str = "backend3-cli-test";
+
+/// The URL of the test's own database for a [`run_cli`] child process, with
+/// its connections tagged for [`wait_for_children_to_disconnect`].
+///
+/// - `ctx`: the test's context ([`with_app`]).
+pub fn child_database_url(ctx: &AppContext) -> String {
+    let mut url = url::Url::parse(&ctx.config.database.uri).expect("the test database URL");
+    url.query_pairs_mut()
+        .append_pair("application_name", CHILD_APPLICATION);
+    url.into()
+}
+
+/// Waits until the server has ended every session of the child processes
+/// that connected with [`child_database_url`].
+///
+/// A child closes its sockets when it exits, and PostgreSQL ends their
+/// sessions a moment later, on its own time. [`with_app`] drops the test's
+/// database when the test ends, and PostgreSQL refuses that while another
+/// session still uses it, so the test waits here first.
+///
+/// - `ctx`: the test's context.
+pub async fn wait_for_children_to_disconnect(ctx: &AppContext) {
+    let sql = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+         AND application_name = '{CHILD_APPLICATION}'"
+    );
+    for _ in 0..500 {
+        let row = ctx
+            .db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql.clone()))
+            .await
+            .expect("count the child sessions")
+            .expect("one row");
+        if row.try_get_by_index::<i64>(0).expect("a count") == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the child processes' database sessions did not end within 10 s");
+}
+
 /// Reads `stream` to its end on a thread of its own, as text (lossily, so a
 /// stray byte cannot fail the test before its assertions run).
 fn read_to_end(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<String> {

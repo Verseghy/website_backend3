@@ -61,6 +61,10 @@ queue:
   uri: <%= get_env(name="DATABASE_URL", default="postgres://loco:loco@localhost:5432/backend3_development") %>
   max_connections: 2
   min_connections: 1
+  # As for the main pool below, variable and default (config/production.yaml
+  # says why).
+  connect_timeout: <%= get_env(name="DB_CONNECT_TIMEOUT", default="5000") %>
+  idle_timeout: <%= get_env(name="DB_IDLE_TIMEOUT", default="500") %>
   num_workers: 1
   poll_interval_sec: 5
   dangerously_flush: false

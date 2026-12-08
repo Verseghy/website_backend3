@@ -266,6 +266,9 @@ fn development_runs_the_production_queue_setup() {
             assert_eq!(queue.num_workers, 1);
             assert_eq!(queue.max_connections, 2);
             assert_eq!(queue.poll_interval_sec, 5);
+            // The main pool's timeouts (config/production.yaml says why).
+            assert_eq!(queue.connect_timeout, config.database.connect_timeout);
+            assert_eq!(queue.idle_timeout, config.database.idle_timeout);
             assert!(!queue.dangerously_flush);
             let reaper = queue.reaper.expect("reaper");
             assert_eq!(reaper.age_minutes, 30);
@@ -276,6 +279,92 @@ fn development_runs_the_production_queue_setup() {
     match config.cache {
         CacheConfig::InMem(cache) => assert_eq!(cache.max_capacity, 1000),
         other => panic!("cache must be InMem with 1000 entries, got {other:?}"),
+    }
+}
+
+/// The text of `key` in the top-level `section` of a configuration file, as
+/// written, before Loco renders its templates; `None` when the section or
+/// the key is missing. It reads the block style of the committed files: the
+/// section's own keys are indented by two spaces.
+///
+/// - `source`: the file's text.
+/// - `section`: the top-level key, for example `queue`.
+/// - `key`: a key right below it, for example `connect_timeout`.
+fn written_value<'a>(source: &'a str, section: &str, key: &str) -> Option<&'a str> {
+    let header = format!("{section}:");
+    let key = format!("  {key}:");
+    source
+        .lines()
+        .map(without_comment)
+        .skip_while(|line| line.trim_end() != header)
+        .skip(1)
+        .take_while(|line| line.is_empty() || line.starts_with(' '))
+        .find_map(|line| line.strip_prefix(key.as_str()))
+        .map(str::trim)
+}
+
+#[test]
+fn every_queue_waits_for_the_database_as_long_as_the_main_pool() {
+    // `connect_timeout` follows the main pool's variable and default
+    // (research: DECISIONS R41 (D178)). `idle_timeout` does the same, so that
+    // one set of variables governs both pools. The files are read as text,
+    // because config/production.yaml loads only with its variables set, and
+    // because equal values would not show that both come from one variable.
+    // tests/boot/queue_timeouts.rs starts the production configuration with a
+    // slow database.
+    let mut with_queue = Vec::new();
+    for file in committed_config_files() {
+        let name = file
+            .file_name()
+            .expect("a file name")
+            .to_string_lossy()
+            .into_owned();
+        let source =
+            std::fs::read_to_string(&file).unwrap_or_else(|error| panic!("{name}: {error}"));
+        if written_value(&source, "queue", "kind").is_none() {
+            continue;
+        }
+        for key in ["connect_timeout", "idle_timeout"] {
+            let main = written_value(&source, "database", key);
+            assert!(main.is_some(), "{name}: database.{key}");
+            assert_eq!(
+                written_value(&source, "queue", key),
+                main,
+                "{name}: queue.{key} must be written like database.{key}"
+            );
+        }
+        if name == "production.yaml" {
+            assert_eq!(
+                written_value(&source, "queue", "connect_timeout"),
+                Some(r#"<%= get_env(name="DB_CONNECT_TIMEOUT", default="5000") %>"#)
+            );
+            assert_eq!(
+                written_value(&source, "queue", "idle_timeout"),
+                Some(r#"<%= get_env(name="DB_IDLE_TIMEOUT", default="600000") %>"#)
+            );
+        }
+        with_queue.push(name);
+    }
+    assert_eq!(with_queue, ["development.yaml", "production.yaml"]);
+}
+
+#[test]
+fn a_written_value_is_read_from_its_own_section_only() {
+    let source = "queue:\n  kind: Postgres\n  # idle_timeout: 1\n  reaper:\n    age_minutes: 30\n\n\
+                  # a comment\ndatabase:\n  idle_timeout: 500 # ms\n";
+    for (section, key, value) in [
+        ("queue", "kind", Some("Postgres")),
+        ("queue", "idle_timeout", None),
+        ("queue", "age_minutes", None),
+        ("database", "idle_timeout", Some("500")),
+        ("database", "kind", None),
+        ("cache", "kind", None),
+    ] {
+        assert_eq!(
+            written_value(source, section, key),
+            value,
+            "{section}.{key}"
+        );
     }
 }
 
