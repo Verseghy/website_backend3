@@ -11,6 +11,7 @@ mod legacy_passwords;
 mod login_throttle;
 mod media;
 mod media_library;
+mod media_library_upload;
 mod owned_files;
 mod pages;
 mod posts;

@@ -25,7 +25,10 @@
 //!
 //! A name that is already on the volume is kept byte for byte, also when it
 //! is not in NFC, because its URL must stay as it is ("Existing paths").
-//! A new name goes through [`FolderName`], which normalises it to NFC.
+//! A new name goes through [`FolderName`] or [`FileName`], which normalise it
+//! to NFC. [`same_name`] compares the two kinds: an existing NFD name and a
+//! new NFC one look the same to an editor, so they are one name to the
+//! library.
 
 use core::fmt;
 
@@ -34,7 +37,8 @@ use unicode_normalization::UnicodeNormalization as _;
 
 use super::{
     input::trim,
-    media_rules::{ImageExtension, PathRuleError, relative_segments},
+    library_types::{DocumentExtension, LibraryExtension, LibraryTypeError},
+    media_rules::{MAX_SEGMENT_BYTES, PathRuleError, relative_segments},
 };
 
 /// The folder below `media.root` that the media library manages.
@@ -131,6 +135,14 @@ impl UploadsPath {
         Self(format!("{}/{name}", self.0))
     }
 
+    /// The path of a new file in this folder.
+    ///
+    /// - `name`: the checked name, which keeps the same segment rules.
+    #[must_use]
+    pub fn join_file(&self, name: &FileName) -> Self {
+        Self(format!("{}/{name}", self.0))
+    }
+
     /// The path, with `/` between its segments.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -155,7 +167,7 @@ impl fmt::Display for UploadsPath {
     }
 }
 
-/// Why a text cannot be the name of a new folder.
+/// Why a text cannot be the name of a new folder or file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum FolderNameError {
     /// Nothing is left once the name is trimmed.
@@ -168,6 +180,47 @@ pub enum FolderNameError {
     /// The name is longer than 255 bytes of UTF-8.
     #[error("the name is longer than 255 bytes")]
     TooLong,
+}
+
+/// `text` trimmed, in NFC and checked to be one plain path segment.
+///
+/// - `text`: the name of a new folder or file, as the editor gave it.
+fn new_name(text: &str) -> Result<String, FolderNameError> {
+    let name: String = trim(text).nfc().collect();
+    if name.is_empty() {
+        return Err(FolderNameError::Empty);
+    }
+    match plain_segments(&name) {
+        Ok(segments) if segments.len() == 1 => Ok(name),
+        Err(UploadsPathError::Rule(PathRuleError::SegmentTooLong)) => Err(FolderNameError::TooLong),
+        _ => Err(FolderNameError::Invalid),
+    }
+}
+
+/// The name of an uploaded file as it was on the editor's computer.
+///
+/// A browser writes a double quote in the file name of a form as `%22`, a
+/// carriage return as `%0D` and a line feed as `%0A`, and leaves `%` itself as
+/// it is (the HTML standard, "Multipart form data"). This undoes the three,
+/// and [`FileName::parse`] then refuses the line breaks. A name that really
+/// holds one of the three texts cannot be told apart.
+///
+/// - `sent`: the file name of the multipart part.
+#[must_use]
+pub fn form_file_name(sent: &str) -> String {
+    sent.replace("%22", "\"")
+        .replace("%0D", "\r")
+        .replace("%0A", "\n")
+}
+
+/// Whether a name on the volume and a new name are the same once both are
+/// in NFC. Case counts, as it does in a URL.
+///
+/// - `existing`: a name as the volume has it.
+/// - `new`: a name in NFC, as [`FolderName`] and [`FileName`] hold it.
+#[must_use]
+pub fn same_name(existing: &str, new: &str) -> bool {
+    existing.nfc().eq(new.chars())
 }
 
 /// The name of a new folder: trimmed, in NFC, and one plain path segment
@@ -184,17 +237,7 @@ impl FolderName {
     ///
     /// The [`FolderNameError`] that the normalised name breaks.
     pub fn parse(text: &str) -> Result<Self, FolderNameError> {
-        let name: String = trim(text).nfc().collect();
-        if name.is_empty() {
-            return Err(FolderNameError::Empty);
-        }
-        match plain_segments(&name) {
-            Ok(segments) if segments.len() == 1 => Ok(Self(name)),
-            Err(UploadsPathError::Rule(PathRuleError::SegmentTooLong)) => {
-                Err(FolderNameError::TooLong)
-            }
-            _ => Err(FolderNameError::Invalid),
-        }
+        new_name(text).map(Self)
     }
 
     /// The name.
@@ -208,6 +251,98 @@ impl fmt::Display for FolderName {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
     }
+}
+
+/// Why a text cannot be the name of an uploaded file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FileNameError {
+    /// The name breaks a rule of every new name.
+    #[error(transparent)]
+    Name(#[from] FolderNameError),
+    /// The extension is not on the media library's allow-list.
+    #[error(transparent)]
+    Type(#[from] LibraryTypeError),
+}
+
+/// The name of a file uploaded to the media library: trimmed, in NFC, one
+/// plain path segment, with an extension on the allow-list (ADR 0015 §6).
+/// The name keeps its case, extension included.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FileName {
+    /// The whole name.
+    name: String,
+    /// What its extension says the file is.
+    extension: LibraryExtension,
+}
+
+impl FileName {
+    /// Trims and normalises `text`, then checks it.
+    ///
+    /// - `text`: the file's name as the client sent it.
+    ///
+    /// # Errors
+    ///
+    /// The [`FileNameError`] that the normalised name breaks.
+    pub fn parse(text: &str) -> Result<Self, FileNameError> {
+        let name = new_name(text)?;
+        let extension =
+            LibraryExtension::from_file_name(&name).ok_or(LibraryTypeError::ExtensionNotAllowed)?;
+        Ok(Self { name, extension })
+    }
+
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.name
+    }
+
+    /// What the name's extension says the file is.
+    #[must_use]
+    pub const fn extension(&self) -> LibraryExtension {
+        self.extension
+    }
+
+    /// The name with ` (number)` before its extension, for „Mindkettő
+    /// megtartása”: `terv.pdf` becomes `terv (1).pdf`. A name that would grow
+    /// past 255 bytes loses characters before the suffix.
+    ///
+    /// - `number`: the number, 1 for the first copy.
+    #[must_use]
+    pub fn numbered(&self, number: u32) -> Self {
+        // Always found: the extension was read from behind this dot.
+        let dot = self.name.rfind('.').unwrap_or(self.name.len());
+        let (stem, extension) = self.name.split_at(dot);
+        let suffix = format!(" ({number}){extension}");
+        let mut end = stem
+            .len()
+            .min(MAX_SEGMENT_BYTES.saturating_sub(suffix.len()));
+        while !stem.is_char_boundary(end) {
+            end -= 1;
+        }
+        Self {
+            name: format!("{}{suffix}", &stem[..end]),
+            extension: self.extension,
+        }
+    }
+}
+
+impl fmt::Display for FileName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.name)
+    }
+}
+
+/// What an upload does when its folder already has the name (ADR 0015 §6,
+/// "Name conflicts").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OnConflict {
+    /// Store nothing, so that the editor can choose.
+    Refuse,
+    /// „Csere”: take the place of the file, whose name and URL stay.
+    Replace,
+    /// „Mindkettő megtartása”: take the first free name with ` (1)`, ` (2)`,
+    /// … before the extension ([`FileName::numbered`]).
+    KeepBoth,
 }
 
 /// What a file is, by its extension: the groups of the media library's
@@ -236,16 +371,16 @@ impl FileKind {
     ///   content is not looked at: the kind is a label in a list.
     #[must_use]
     pub fn from_name(name: &str) -> Self {
-        if ImageExtension::from_file_name(name).is_ok() {
-            return Self::Image;
-        }
-        let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-        match extension.unwrap_or_default().to_ascii_lowercase().as_str() {
-            "pdf" => Self::Pdf,
-            "doc" | "docx" => Self::Document,
-            "xls" | "xlsx" => Self::Spreadsheet,
-            "ppt" | "pptx" => Self::Presentation,
-            _ => Self::Other,
+        use DocumentExtension as Document;
+        match LibraryExtension::from_file_name(name) {
+            Some(LibraryExtension::Image(_)) => Self::Image,
+            Some(LibraryExtension::Document(document)) => match document {
+                Document::Pdf => Self::Pdf,
+                Document::Doc | Document::Docx => Self::Document,
+                Document::Xls | Document::Xlsx => Self::Spreadsheet,
+                Document::Ppt | Document::Pptx => Self::Presentation,
+            },
+            None => Self::Other,
         }
     }
 }
@@ -375,6 +510,92 @@ mod tests {
     }
 
     #[test]
+    fn a_file_name_is_normalised_and_keeps_its_case() {
+        let name = FileName::parse("  O\u{301}rarend 2026.PDF ").expect("valid");
+        assert_eq!(name.as_str(), "Órarend 2026.PDF");
+        assert_eq!(name.to_string(), "Órarend 2026.PDF");
+        assert_eq!(
+            name.extension(),
+            LibraryExtension::Document(DocumentExtension::Pdf)
+        );
+        assert_eq!(
+            UploadsPath::root().join_file(&name).as_str(),
+            "uploads/Órarend 2026.PDF"
+        );
+        let long = format!("{}.pdf", "a".repeat(252));
+        for (text, error) in [
+            (" ", FolderNameError::Empty),
+            (".pdf", FolderNameError::Invalid),
+            ("..", FolderNameError::Invalid),
+            ("a/b.pdf", FolderNameError::Invalid),
+            ("C:\\a.pdf", FolderNameError::Invalid),
+            ("a\0.pdf", FolderNameError::Invalid),
+            ("a%2Fb.pdf", FolderNameError::Invalid),
+            (long.as_str(), FolderNameError::TooLong),
+        ] {
+            assert_eq!(
+                FileName::parse(text),
+                Err(FileNameError::Name(error)),
+                "{text:?}"
+            );
+        }
+        for text in ["pdf", "a.svg", "a.pdf.exe", "a."] {
+            assert_eq!(
+                FileName::parse(text),
+                Err(FileNameError::Type(LibraryTypeError::ExtensionNotAllowed)),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_name_comes_back_from_its_form_encoding() {
+        for (sent, name) in [
+            ("terv.pdf", "terv.pdf"),
+            ("Terv %22végleges%22.pdf", "Terv \"végleges\".pdf"),
+            // The browser encodes nothing else.
+            ("100%25 %2F %0a.pdf", "100%25 %2F %0a.pdf"),
+        ] {
+            assert_eq!(form_file_name(sent), name);
+        }
+        for sent in ["a%0Ab.pdf", "a%0D%0Ab.pdf"] {
+            assert_eq!(
+                FileName::parse(&form_file_name(sent)),
+                Err(FileNameError::Name(FolderNameError::Invalid)),
+                "{sent}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_copy_gets_its_number_before_the_extension() {
+        for (text, number, numbered) in [
+            ("terv.pdf", 1, "terv (1).pdf"),
+            ("terv.v2.pdf", 12, "terv.v2 (12).pdf"),
+            ("terv (1).pdf", 1, "terv (1) (1).pdf"),
+        ] {
+            let name = FileName::parse(text).expect(text);
+            assert_eq!(name.numbered(number).as_str(), numbered);
+            assert_eq!(FileName::parse(numbered), Ok(name.numbered(number)));
+        }
+        // 251 bytes of two-byte letters and one more: the cut never splits one.
+        let long = FileName::parse(&format!("a{}.pdf", "é".repeat(125))).expect("255 bytes");
+        assert_eq!(long.as_str().len(), 255);
+        assert_eq!(
+            long.numbered(1).as_str(),
+            format!("a{} (1).pdf", "é".repeat(123))
+        );
+    }
+
+    #[test]
+    fn an_existing_name_is_compared_in_nfc() {
+        assert!(same_name("ke\u{301}p.jpg", "kép.jpg"));
+        assert!(same_name("kép.jpg", "kép.jpg"));
+        assert!(!same_name("Kép.jpg", "kép.jpg"));
+        assert!(!same_name("kep.jpg", "kép.jpg"));
+    }
+
+    #[test]
     fn the_extension_gives_the_kind() {
         for (name, kind) in [
             ("a.jpg", FileKind::Image),
@@ -444,6 +665,34 @@ mod tests {
                 prop_assert_eq!(UploadsPath::root().child(name.as_str()), Ok(path.clone()));
                 prop_assert_eq!(path.name(), name.as_str());
             }
+        }
+
+        #[test]
+        fn a_file_name_and_its_copies_are_children_that_parse_back(
+            stem in prop_oneof![hostile_path(), "\\PC{1,20}", "[é%2a]{100,130}"],
+            number in any::<u32>(),
+        ) {
+            if let Ok(name) = FileName::parse(&format!("{stem}.pdf")) {
+                let copy = name.numbered(number);
+                prop_assert!(!same_name(copy.as_str(), name.as_str()));
+                for name in [name, copy] {
+                    prop_assert_eq!(FileName::parse(name.as_str()), Ok(name.clone()));
+                    prop_assert!(same_name(&name.as_str().nfd().collect::<String>(), name.as_str()));
+                    prop_assert_eq!(
+                        UploadsPath::root().child(name.as_str()),
+                        Ok(UploadsPath::root().join_file(&name))
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_name_without_a_percent_sign_survives_the_form_encoding(name in "[^%]{0,20}") {
+            let sent = name
+                .replace('"', "%22")
+                .replace('\r', "%0D")
+                .replace('\n', "%0A");
+            prop_assert_eq!(form_file_name(&sent), name);
         }
 
         #[test]

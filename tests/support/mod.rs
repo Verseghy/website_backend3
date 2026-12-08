@@ -35,6 +35,7 @@ pub mod admin_probe;
 pub mod authz_matrix;
 pub mod concurrent;
 pub mod fixtures;
+pub mod office_files;
 pub mod openapi_schema;
 pub mod owned_file_probes;
 pub mod probe_notes;

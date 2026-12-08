@@ -34,7 +34,19 @@ function folder(id: string): MediaEntryResponse {
     kind: "folder",
     size: null,
     modified_at: "2026-10-24T12:05:00Z",
+    src: null,
     public_url: null,
+  }
+}
+
+/** An invented PDF at `id`. */
+function pdf(id: string): MediaEntryResponse {
+  return {
+    ...folder(id),
+    kind: "pdf",
+    size: 1536,
+    src: `/storage/${id}`,
+    public_url: `https://verseghy-gimnazium.net/storage/${id}`,
   }
 }
 
@@ -52,7 +64,8 @@ function refusal(error: string, params: object = {}) {
  * Mounts the admin at `entry` for an account with `actions` on the library.
  *
  * @returns the router, the server's folders by path, and the paths that were
- *   listed so far.
+ *   listed, the files that were sent and those whose request was aborted so
+ *   far.
  */
 function mountAdmin(
   entry: string,
@@ -72,19 +85,11 @@ function mountAdmin(
     ["uploads", [folder("uploads/docs"), folder("uploads/posts")]],
     ["uploads/docs", []],
     ["uploads/posts", [folder("uploads/posts/2026")]],
-    [
-      "uploads/posts/2026",
-      [
-        {
-          ...folder("uploads/posts/2026/Meghivo.pdf"),
-          kind: "pdf",
-          size: 1536,
-          public_url: FILE_URL,
-        },
-      ],
-    ],
+    ["uploads/posts/2026", [pdf("uploads/posts/2026/Meghivo.pdf")]],
   ])
   const listed: string[] = []
+  const uploaded: { path: string; name: string; conflict: string | null }[] = []
+  const aborted: string[] = []
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const url = new URL(String(input), "https://backend3.example")
     if (url.pathname === "/api/admin/auth/me") {
@@ -104,6 +109,30 @@ function mountAdmin(
       return json(201, created)
     }
     const path = url.searchParams.get("path") ?? ""
+    if (url.pathname === "/api/admin/media/files") {
+      const { name } = (init?.body as FormData).get("file") as File
+      const conflict = url.searchParams.get("conflict")
+      uploaded.push({ path, name, conflict })
+      if (name === "lassu.pdf") {
+        // Until the editor gives up.
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted.push(name)
+            reject(new DOMException("aborted", "AbortError"))
+          })
+        })
+      }
+      const files = folders.get(path) ?? []
+      const exists = files.some((entry) => entry.name === name)
+      if (exists && conflict === null) {
+        return json(409, refusal("media.file_exists", { name }))
+      }
+      const stored = pdf(
+        `${path}/${exists && conflict === "keep_both" ? name.replace(".", " (1).") : name}`
+      )
+      folders.set(path, [...files.filter(({ id }) => id !== stored.id), stored])
+      return json(exists && conflict === "replace" ? 200 : 201, stored)
+    }
     listed.push(path)
     const data = folders.get(path)
     return data === undefined
@@ -131,7 +160,28 @@ function mountAdmin(
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, folders, listed }
+  return { router, folders, listed, uploaded, aborted }
+}
+
+/** Chooses invented files called `names` in the „Feltöltés” dialog. */
+async function choose(...names: string[]) {
+  await screen.findByRole("button", { name: "Feltöltés" })
+  await userEvent.upload(
+    screen.getByLabelText(hu.media.upload.input),
+    names.map((name) => new File(["invented"], name)),
+    // A file dialog can be told to show every file.
+    { applyAccept: false }
+  )
+}
+
+/** Drags `data` over the page and drops it. */
+function drop(data: { types: string[]; files: File[] }) {
+  return ["dragover", "drop"].map((type) => {
+    const event = new Event(type, { bubbles: true, cancelable: true })
+    Object.assign(event, { dataTransfer: data })
+    act(() => void document.body.dispatchEvent(event))
+    return event.defaultPrevented
+  })
 }
 
 /** The folder tree. */
@@ -304,10 +354,124 @@ describe("the „Médiatár” screen", () => {
     })
   })
 
-  it("offers no new folder without the create action", async () => {
+  it("uploads the chosen files to the current folder and shows them", async () => {
+    const { uploaded } = mountAdmin("/admin/media?path=uploads/docs")
+    await choose("a.pdf", "b.pdf")
+    expect(await screen.findByText("2 fájl feltöltve.")).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(uploaded).toEqual([
+      { path: "uploads/docs", name: "a.pdf", conflict: null },
+      { path: "uploads/docs", name: "b.pdf", conflict: null },
+    ])
+    expect(await screen.findByRole("row", { name: /b\.pdf/ })).toBeVisible()
+  })
+
+  it("asks before it replaces a file or keeps both", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { uploaded } = mountAdmin("/admin/media?path=uploads/posts/2026")
+    await choose("Meghivo.pdf", "Meghivo.pdf", "Meghivo.pdf")
+    for (const choice of ["Csere", "Mindkettő megtartása", "Kihagyás"]) {
+      const dialog = await screen.findByRole("dialog")
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        "Ebben a mappában már van „Meghivo.pdf” nevű fájl."
+      )
+      // A stray key answers nothing.
+      await userEvent.keyboard("{Escape}")
+      expect(
+        within(dialog).getByRole("button", { name: "Mindkettő megtartása" })
+      ).toHaveFocus()
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: choice })
+      )
+    }
+    // A file was left out, so the dialog stays and says what happened.
+    const close = await screen.findByRole("button", { name: "Bezárás" })
+    expect(
+      within(screen.getByRole("dialog")).getAllByRole("listitem")
+    ).toMatchObject(
+      [
+        "Meghivo.pdfFeltöltve",
+        "Meghivo.pdfFeltöltve „Meghivo (1).pdf” néven",
+        "Meghivo.pdfKihagyva",
+      ].map((textContent) => ({ textContent }))
+    )
+    await userEvent.click(close)
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    expect(uploaded.map(({ conflict }) => conflict)).toEqual([
+      null,
+      "replace",
+      null,
+      "keep_both",
+      null,
+    ])
+    expect(
+      await screen.findByRole("row", { name: /Meghivo \(1\)\.pdf/ })
+    ).toBeVisible()
+  })
+
+  it("says why a file is refused and stores the others", async () => {
+    const { uploaded } = mountAdmin("/admin/media?path=uploads/docs")
+    await choose("rajz.svg", "a.pdf")
+    await screen.findByRole("button", { name: "Bezárás" })
+    const [refused, stored] = within(screen.getByRole("dialog")).getAllByRole(
+      "listitem"
+    )
+    expect(screen.getByText("Kész: 2 / 2")).toBeVisible()
+    expect(refused).toHaveTextContent(/A fájltípus nem engedélyezett\./)
+    expect(stored).toHaveTextContent("Feltöltve")
+    expect(uploaded.map(({ name }) => name)).toEqual(["a.pdf"])
+  })
+
+  it("stops when the editor gives up", async () => {
+    const { uploaded } = mountAdmin("/admin/media?path=uploads/docs")
+    await choose("a.pdf", "lassu.pdf", "b.pdf")
+    await waitFor(() => {
+      expect(uploaded).toHaveLength(2)
+    })
+    await userEvent.click(screen.getByRole("button", { name: "Megszakítás" }))
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+    // What was stored before is there.
+    expect(await screen.findByRole("row", { name: /a\.pdf/ })).toBeVisible()
+    expect(uploaded).toHaveLength(2)
+    expect(screen.queryByText(/fájl feltöltve/)).toBeNull()
+  })
+
+  it("stops when the editor leaves the screen", async () => {
+    const { router, uploaded, aborted } = mountAdmin("/admin/media")
+    await choose("lassu.pdf", "b.pdf")
+    await waitFor(() => {
+      expect(uploaded).toHaveLength(1)
+    })
+    await act(() => router.navigate("/admin"))
+    await waitFor(() => {
+      expect(aborted).toEqual(["lassu.pdf"])
+    })
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(uploaded).toHaveLength(1)
+  })
+
+  it("takes dropped files, and leaves dragged text to the browser", async () => {
+    const { uploaded } = mountAdmin("/admin/media?path=uploads/docs")
+    await screen.findByText(hu.media.upload.hint)
+    expect(drop({ types: ["text/plain"], files: [] })).toEqual([false, false])
+    const files = [new File(["invented"], "a.pdf")]
+    expect(drop({ types: ["Files"], files })).toEqual([true, true])
+    expect(await screen.findByText("1 fájl feltöltve.")).toBeInTheDocument()
+    expect(uploaded).toEqual([
+      { path: "uploads/docs", name: "a.pdf", conflict: null },
+    ])
+  })
+
+  it("offers no new folder and no upload without the create action", async () => {
     mountAdmin("/admin/media", ["list"])
     await within(await tree()).findByRole("link", { name: "posts" })
     expect(screen.queryByRole("button", { name: "Új mappa" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Feltöltés" })).toBeNull()
+    expect(screen.queryByText(hu.media.upload.hint)).toBeNull()
   })
 
   it("is closed to an account without access", async () => {

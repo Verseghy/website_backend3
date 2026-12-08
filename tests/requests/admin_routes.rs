@@ -451,12 +451,14 @@ async fn the_walk_over_the_table_refuses_each_scope_a_route_does_not_accept() {
 }
 
 #[test]
-fn every_route_of_the_table_reads_a_json_body_at_most() {
-    // No upload route exists yet; the first one (the author image) marks
-    // itself with `.upload()` and changes this test.
-    for route in table() {
-        assert_eq!(route.body(), RequestBody::Json, "{route:?}");
-    }
+fn only_the_upload_routes_read_more_than_a_json_body() {
+    // A slice that marks a route with `.upload()` adds it here.
+    let uploads: Vec<String> = table()
+        .iter()
+        .filter(|route| route.body() != RequestBody::Json)
+        .map(|route| format!("{} {}", route.method(), route.path()))
+        .collect();
+    assert_eq!(uploads, ["POST /api/admin/media/files"]);
 }
 
 // --- The guard, on a probe table ---

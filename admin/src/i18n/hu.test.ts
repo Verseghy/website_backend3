@@ -72,6 +72,8 @@ const WRITE_REFUSAL_PARAMS = {
   "media.invalid_name": [],
   "media.name_too_long": ["max"],
   "media.name_taken": ["name"],
+  "media.type_not_allowed": [],
+  "media.file_exists": ["name"],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {

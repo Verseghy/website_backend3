@@ -25,7 +25,9 @@
 //!   create the same folder at once get one folder and one refusal.
 //!
 //! The calls run on a blocking thread, like every file-system call of an
-//! upload.
+//! upload. [`upload`] adds a file.
+
+pub mod upload;
 
 use std::{
     io,
@@ -96,7 +98,9 @@ pub enum LibraryError {
     /// [`LibraryError::Storage`].
     #[error("there is no such folder in the media library")]
     NotFound,
-    /// The parent already has an entry with the new folder's name.
+    /// The folder already has an entry with the name: any entry for a new
+    /// folder, and for an upload one that it cannot replace, because it is no
+    /// file or has a name that the library cannot address.
     #[error("the folder already has an entry with this name")]
     NameTaken,
     /// A file-system call failed, or `uploads` is no folder; the message
@@ -239,6 +243,23 @@ impl Volume {
             })
     }
 
+    /// Opens `folder` to add an entry to it. `uploads/` itself is created
+    /// when it is missing.
+    ///
+    /// - `folder`: the folder's path.
+    fn open_to_add(&self, folder: &UploadsPath) -> Result<OwnedFd, LibraryError> {
+        let root = self.open_root()?;
+        let uploads = UploadsPath::root();
+        if *folder == uploads {
+            match self.create(&root, &uploads) {
+                // NameTaken: it exists, as it does on every volume in use.
+                Ok(_) | Err(LibraryError::NameTaken) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.open(root, folder)
+    }
+
     /// Creates a folder, and gives it its mode and its place on the disk.
     ///
     /// - `parent`: the open parent.
@@ -312,16 +333,7 @@ fn create_blocking(
     parent: &UploadsPath,
     name: &FolderName,
 ) -> Result<Entry, LibraryError> {
-    let root = volume.open_root()?;
-    let uploads = UploadsPath::root();
-    if *parent == uploads {
-        match volume.create(&root, &uploads) {
-            // NameTaken: it exists, as it does on every volume in use.
-            Ok(_) | Err(LibraryError::NameTaken) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let dir = volume.open(root, parent)?;
+    let dir = volume.open_to_add(parent)?;
     let path = parent.join(name);
     let created = volume.create(&dir, &path)?;
     let stat = at::fstat(&created).map_err(|errno| {

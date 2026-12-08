@@ -7,6 +7,7 @@ mod admin_labels;
 mod admin_labels_trash;
 mod admin_labels_write;
 mod admin_media;
+mod admin_media_upload;
 mod admin_origin;
 mod admin_pages;
 mod admin_posts;

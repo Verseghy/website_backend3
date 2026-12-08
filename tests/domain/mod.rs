@@ -14,4 +14,5 @@ mod import_not_migrated;
 mod import_resolutions;
 mod import_source_tables;
 mod import_target_tables;
+mod library_types;
 mod list_contract;

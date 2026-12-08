@@ -17,9 +17,11 @@
 //!
 //! [`runtime`] adds the families that are read at scrape time instead: the
 //! database pool, the job queue and the process. Each scrape refreshes them
-//! first ([`Metrics::scrape`]).
+//! first ([`Metrics::scrape`]). [`uploads`] has the upload families, which the
+//! upload endpoints record.
 
 pub mod runtime;
+pub mod uploads;
 
 use std::{
     fmt,

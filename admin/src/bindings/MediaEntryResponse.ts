@@ -27,6 +27,11 @@ size: number | null,
  */
 modified_at: string, 
 /**
+ * The file's root-relative address, `/storage/uploads/...`, which the
+ * admin loads and content links to; `null` for a folder.
+ */
+src: string | null, 
+/**
  * The file's address on the public website, to copy, never to load;
  * `null` for a folder.
  */

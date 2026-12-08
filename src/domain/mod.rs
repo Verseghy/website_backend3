@@ -40,6 +40,7 @@ pub mod image_optimise;
 pub mod import_mysql;
 pub mod input;
 pub mod labels;
+pub mod library_types;
 pub mod list_query;
 pub mod media_paths;
 pub mod media_rules;
