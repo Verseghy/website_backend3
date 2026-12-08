@@ -22,7 +22,7 @@ use backend3::{
         email_address::MAX_CHARS,
         password_hash::{DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH},
         seed::SeedAccount,
-        session::AccountState,
+        session::{AccountState, SessionScope},
         totp::TotpSecret,
         totp_secret::{self, DecryptError},
     },
@@ -69,7 +69,7 @@ fn timed(check: impl FnOnce() -> bool) -> (bool, Duration) {
     (result, start.elapsed())
 }
 
-/// A fixed instant for the timestamp columns.
+/// A fixed instant for the timestamp columns and the password checks.
 fn instant() -> DateTimeWithTimeZone {
     DateTimeWithTimeZone::parse_from_rfc3339("2026-10-25T08:00:00+00:00").expect("RFC 3339")
 }
@@ -408,7 +408,14 @@ async fn seed_account_creates_an_active_account_that_signs_in() {
         // A fresh Argon2id hash, with the hasher's default cost.
         let hash = created.password_hash.as_deref().expect("hash");
         assert_eq!(phc_head(hash), ["", "argon2id", "v=19", "m=19456,t=2,p=1"]);
-        let signed_in = authenticate(&ctx.db, "mag.proba@EXAMPLE.test", SEED.password, true).await;
+        let signed_in = authenticate(
+            &ctx.db,
+            "mag.proba@EXAMPLE.test",
+            SEED.password,
+            true,
+            instant(),
+        )
+        .await;
         assert_eq!(signed_in.accepted().map(|user| user.id), Some(created.id));
         // Its roles, and no extra grant.
         assert_eq!(
@@ -555,7 +562,7 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
         let legacy = bcrypt::hash_with_result(PASSWORD, 10)
             .expect("bcrypt hash")
             .format_for_version(bcrypt::Version::TwoY);
-        let accounts: [(&str, Option<&str>, Change); 5] = [
+        let accounts: [(&str, Option<&str>, Change); 7] = [
             ("uj@example.test", Some(&argon2id), |_| {}),
             // PASSWORD has twelve characters, so only `active` refuses it.
             ("regi@example.test", Some(&legacy), |_| {}),
@@ -565,6 +572,15 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
             }),
             ("inaktiv-regi@example.test", Some(&legacy), |new| {
                 new.active = ActiveValue::Set(false);
+            }),
+            // A temporary password that has just expired.
+            ("lejart@example.test", Some(&argon2id), |new| {
+                new.temp_password_expires_at = ActiveValue::Set(Some(instant()));
+            }),
+            // No failure, unless others lock the address or change the
+            // account meanwhile, which must not show either.
+            ("csere-regi@example.test", Some(&legacy), |new| {
+                new.must_change_password = ActiveValue::Set(true);
             }),
         ];
         for (email, hash, change) in accounts {
@@ -580,11 +596,13 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
             ("fuggo@example.test", PASSWORD),
             ("inaktiv@example.test", PASSWORD),
             ("inaktiv-regi@example.test", PASSWORD),
+            ("lejart@example.test", PASSWORD),
+            ("csere-regi@example.test", PASSWORD),
             ("nincs@example.test", PASSWORD),
             ("uj\0@example.test", PASSWORD),
         ];
         assert_same_hashing_cost(&paths, async |(email, password)| {
-            let outcome = authenticate(&ctx.db, email, password, true).await;
+            let outcome = authenticate(&ctx.db, email, password, true, instant()).await;
             assert_eq!(outcome.accepted(), None, "{email:?}");
         })
         .await;
@@ -647,7 +665,7 @@ async fn the_session_token_carries_the_adr_claims() {
         // Sub-second parts are dropped: `auth_time` is a NumericDate.
         let auth_time = DateTime::from_timestamp(1_790_000_000, 999_000_000).expect("in range");
         let token = user
-            .generate_session_token(&secret, 7200, auth_time)
+            .generate_session_token(SessionScope::Admin, &secret, 7200, auth_time)
             .expect("signed");
         let claims = JWT::new(&secret).validate(&token).expect("valid").claims;
         assert_eq!(claims.pid, user.pid.to_string());
@@ -656,7 +674,7 @@ async fn the_session_token_carries_the_adr_claims() {
             json!({ "tv": 3, "scope": "admin", "auth_time": 1_790_000_000 })
         );
         assert!(matches!(
-            user.generate_session_token("not base64!", 7200, auth_time),
+            user.generate_session_token(SessionScope::Admin, "not base64!", 7200, auth_time),
             Err(ModelError::Jwt(_))
         ));
     })

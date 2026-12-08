@@ -7,8 +7,10 @@
 //! no change of `updated_at` and no entry besides `login`; the next sign-in
 //! verifies the Argon2id hash. A failed or refused sign-in, and one whose
 //! account changed between the check and the write, leave the bcrypt hash
-//! in place, and so does a legacy password shorter than 12 characters while
-//! `force_change_short_legacy_password` is on.
+//! in place. A legacy password shorter than 12 characters goes on to the
+//! forced password change while `force_change_short_legacy_password` is on,
+//! and `require_password_change` stores its rehash with
+//! `must_change_password`.
 //!
 //! Every hash here is made at run time from an invented password (ADR 0006,
 //! follow-up work; ADR 0034 §2): none is a credential.
@@ -35,7 +37,8 @@ const PASSWORD: &str = "helyes jelszó 2026";
 /// minimum.
 const SHORT_PASSWORD: &str = "rovid jelsz";
 
-/// The `updated_at` every account starts with.
+/// The `updated_at` every account starts with, and the instant at which the
+/// passwords are checked.
 fn instant() -> DateTimeWithTimeZone {
     DateTimeWithTimeZone::parse_from_rfc3339("2026-10-25T08:00:00+00:00").expect("RFC 3339")
 }
@@ -112,7 +115,7 @@ async fn accepted(
     password: &str,
     force_change_short: bool,
 ) -> AcceptedSignIn {
-    match authenticate(db, email, password, force_change_short).await {
+    match authenticate(db, email, password, force_change_short, instant()).await {
         SignInOutcome::Accepted(sign_in) => *sign_in,
         other => panic!("{email}: not accepted: {other:?}"),
     }
@@ -283,7 +286,7 @@ async fn a_legacy_hash_stays_until_a_sign_in_succeeds() {
             ("inaktiv@example.test", PASSWORD, &inactive),
         ] {
             assert_eq!(
-                authenticate(db, email, password, true).await,
+                authenticate(db, email, password, true, instant()).await,
                 SignInOutcome::Refused {
                     account_id: refused.id
                 },
@@ -319,31 +322,54 @@ async fn a_legacy_hash_stays_until_a_sign_in_succeeds() {
 }
 
 #[tokio::test]
-async fn a_short_legacy_password_opens_no_session_while_the_setting_is_on() {
+async fn a_short_legacy_password_must_change_while_the_setting_is_on() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let legacy = legacy_hash(SHORT_PASSWORD, 4, Version::TwoY);
         let user = account(db, "rovid@example.test", &legacy, |_| {}).await;
 
-        // On, as in every committed configuration: until the password
-        // change session exists, the sign-in is refused like a wrong
-        // password (ADR 0006 §6; research: DECISIONS R15 (D74)), and the
-        // bcrypt hash stays, so the rule still sees a legacy password next
-        // time.
-        assert_eq!(
-            authenticate(db, "rovid@example.test", SHORT_PASSWORD, true).await,
-            SignInOutcome::Refused {
-                account_id: user.id
-            }
-        );
-        assert_eq!(
-            stored(db, &user).await.password_hash.as_deref(),
-            Some(legacy.as_str())
-        );
-
         // Off: it signs in and is rehashed like any legacy password.
         let sign_in = accepted(db, "rovid@example.test", SHORT_PASSWORD, false).await;
         assert!(sign_in.rehashed_password.is_some());
+
+        // On, as in every committed configuration (ADR 0006 §6).
+        let outcome = authenticate(db, "rovid@example.test", SHORT_PASSWORD, true, instant()).await;
+        let SignInOutcome::MustChangePassword(sign_in) = outcome else {
+            panic!("the password change expected: {outcome:?}");
+        };
+        let rehashed = sign_in.rehashed_password.clone().expect("a rehash");
+        let txn = db.begin().await.expect("begin");
+        let due = sign_in
+            .clone()
+            .into_active_model()
+            .require_password_change(&txn)
+            .await
+            .expect("write")
+            .expect("the account still matches");
+        txn.commit().await.expect("commit");
+        // The flag keeps the rule: the next sign-in sees no legacy hash.
+        let expected = Model {
+            password_hash: Some(rehashed),
+            must_change_password: true,
+            ..user.clone()
+        };
+        assert_eq!((&due, &stored(db, &user).await), (&expected, &expected));
+        let again = authenticate(db, "rovid@example.test", SHORT_PASSWORD, true, instant()).await;
+        assert!(
+            matches!(again, SignInOutcome::MustChangePassword(_)),
+            "{again:?}"
+        );
+        assert_eq!(actions(db).await, Vec::<String>::new());
+        assert_eq!(revision_count(db).await, 0);
+
+        // A session revoked since the check: nothing is written.
+        let revoked = due.into_active_model().revoke_sessions(db).await;
+        let revoked = revoked.expect("revoke");
+        let txn = db.begin().await.expect("begin");
+        let stale = sign_in.into_active_model().require_password_change(&txn);
+        assert_eq!(stale.await.expect("write"), None);
+        txn.commit().await.expect("commit");
+        assert_eq!(stored(db, &user).await, revoked);
 
         // Twelve characters are enough, with the setting on.
         let twelve = format!("{SHORT_PASSWORD}e");

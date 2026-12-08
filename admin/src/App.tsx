@@ -66,6 +66,7 @@ import {
   ChangePasswordPage,
 } from "@/auth/ChangePasswordPage"
 import type { SessionExpiry } from "@/auth/session-expiry"
+import { withForcedPasswordChange } from "@/auth/ForcedPasswordChange"
 import { useAdminRouterProvider } from "@/auth/sign-in-navigation"
 import { createSignInPage } from "@/auth/SignInPage"
 import { Admin } from "@/components/admin"
@@ -171,12 +172,25 @@ export function AdminApp({
   )
   const layout = useMemo(
     () =>
-      createAppLayout(
+      withForcedPasswordChange(
+        createAppLayout(
+          sourceCommit,
+          { target: activityTarget, now, refresh },
+          { expiry: sessionExpiry, account, resume }
+        ),
         sourceCommit,
-        { target: activityTarget, now, refresh },
-        { expiry: sessionExpiry, account, resume }
+        authProvider
       ),
-    [sourceCommit, activityTarget, now, refresh, sessionExpiry, account, resume]
+    [
+      sourceCommit,
+      activityTarget,
+      now,
+      refresh,
+      sessionExpiry,
+      account,
+      resume,
+      authProvider,
+    ]
   )
   // Called here, in the data route's element, not below <Admin>: only here
   // does react-router honour the `flushSync` of its sign-in navigation

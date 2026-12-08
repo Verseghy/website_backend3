@@ -35,7 +35,7 @@ use backend3::{
     },
 };
 use chrono::{DateTime, TimeDelta, Utc};
-use loco_rs::{app::AppContext, auth::jwt::JWT};
+use loco_rs::app::AppContext;
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait,
     QueryOrder, TransactionTrait,
@@ -64,7 +64,7 @@ pub(super) const ME: &str = "/api/admin/auth/me";
 pub(super) const EMAIL: &str = "szerkeszto@example.test";
 /// The password of the account, and the one it changes to.
 pub(super) const PASSWORD: &str = "helyes jelszó 2026";
-const NEW: &str = "új jelszó 2027";
+pub(super) const NEW: &str = "új jelszó 2027";
 pub(super) const WRONG: &str = "rossz jelszó";
 /// The client, as the router names it in `X-Forwarded-For`.
 pub(super) const CLIENT: &str = "203.0.113.9";
@@ -104,7 +104,7 @@ pub(super) async fn stored(ctx: &AppContext, user: &Model) -> Model {
 
 /// A full `admin` session token for `user`, signed in at [`instant`].
 pub(super) fn token(ctx: &AppContext, user: &Model) -> String {
-    user.generate_session_token(&jwt_secret(ctx), 7200, instant())
+    user.generate_session_token(SessionScope::Admin, &jwt_secret(ctx), 7200, instant())
         .expect("signed")
 }
 
@@ -120,7 +120,12 @@ async fn change_with(server: &TestServer, token: &str, body: &Value) -> TestResp
 }
 
 /// Asks for a change from `current` to `new` with `token` in the cookie.
-async fn change(server: &TestServer, token: &str, current: &str, new: &str) -> TestResponse {
+pub(super) async fn change(
+    server: &TestServer,
+    token: &str,
+    current: &str,
+    new: &str,
+) -> TestResponse {
     let body = json!({ "current_password": current, "new_password": new });
     change_with(server, token, &body).await
 }
@@ -242,7 +247,12 @@ async fn a_change_keeps_this_session_only_and_writes_its_entry() {
         earlier_failures(&ctx, 4).await;
         let browser = token(&ctx, &user);
         let elsewhere = user
-            .generate_session_token(&jwt_secret(&ctx), 7200, instant() - TimeDelta::hours(1))
+            .generate_session_token(
+                SessionScope::Admin,
+                &jwt_secret(&ctx),
+                7200,
+                instant() - TimeDelta::hours(1),
+            )
             .expect("signed");
         assert_eq!(me(&server, &elsewhere).await, StatusCode::OK);
 
@@ -513,22 +523,14 @@ async fn the_new_cookie_stays_within_the_absolute_limit() {
 }
 
 #[tokio::test]
-async fn only_a_full_session_changes_the_password() {
+async fn a_two_factor_token_changes_no_password() {
+    // A `password_change` session does (`auth_password_step.rs`).
     with_server_at(instant(), |server, ctx, _clock| async move {
         let user = account(&ctx).await;
-        let claims = json!({
-            "tv": user.token_version,
-            "scope": SessionScope::PasswordChange.claim(),
-            "auth_time": instant().timestamp(),
-        });
-        let restricted = JWT::new(&jwt_secret(&ctx))
-            .generate_token(
-                7200,
-                user.pid.to_string(),
-                claims.as_object().expect("an object").clone(),
-            )
+        let mfa = user
+            .generate_session_token(SessionScope::Mfa, &jwt_secret(&ctx), 7200, instant())
             .expect("signed");
-        for token in [restricted.as_str(), "nem.jwt.token"] {
+        for token in [mfa.as_str(), "nem.jwt.token"] {
             let refused = change(&server, token, PASSWORD, NEW).await;
             assert_refused(&refused, StatusCode::UNAUTHORIZED, "unauthorized", None);
         }

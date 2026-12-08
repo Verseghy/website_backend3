@@ -30,7 +30,9 @@
  *   sign-out (the dialog unmounts while requests wait), every waiting request
  *   resolves with its own `401`: a data-provider handler rejects it with
  *   `refusalError`, `checkError` signs out on it, and ra-core shows the
- *   sign-in page, as it did before this queue existed.
+ *   sign-in page, as it did before this queue existed. Only when the forced
+ *   password change has replaced the layout does `checkError` leave it
+ *   unanswered (`ForcedPasswordChange.tsx`).
  * - **A page that was left gets no more answers.** Every sign-out
  *   (`leave`), „Kilépés” in the dialog included, also ends the round, and so
  *   does a sign-in on the sign-in page, which the user can reach with the
@@ -300,7 +302,7 @@ export function createSessionExpiry(): SessionExpiry {
         attached = false
         dialogs -= 1
         // Nothing can ask for the password any more: whatever waits gets
-        // its 401, so ra-core signs out as it would without the dialog.
+        // its 401 ("Giving up hands the `401` back" above).
         if (dialogs === 0 && waiters.size > 0) {
           endRound("abandoned")
         }

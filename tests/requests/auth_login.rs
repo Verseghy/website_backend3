@@ -183,15 +183,17 @@ async fn every_failed_sign_in_gets_the_same_401() {
             new.password_hash = ActiveValue::Set(None);
         })
         .await;
-        // Until the two-factor step and the forced change exist, these never
-        // get a full session from the password alone, and get the same 401
-        // as a wrong password (research: DECISIONS R15 (D74)).
+        // Until the two-factor step exists, such an account gets no session
+        // from the password alone, but the same 401 as a wrong password
+        // (research: DECISIONS R15 (D74)), also when its password is due.
         account(&ctx, "ketlepcsos@example.test", |new| {
             new.totp_enabled_at = ActiveValue::Set(Some(instant().fixed_offset()));
+            new.must_change_password = ActiveValue::Set(true);
         })
         .await;
-        account(&ctx, "csere@example.test", |new| {
+        account(&ctx, "lejart@example.test", |new| {
             new.must_change_password = ActiveValue::Set(true);
+            new.temp_password_expires_at = ActiveValue::Set(Some(instant().fixed_offset()));
         })
         .await;
 
@@ -229,8 +231,8 @@ async fn every_failed_sign_in_gets_the_same_401() {
                 login(&server, "ketlepcsos@example.test", PASSWORD).await,
             ),
             (
-                "must change",
-                login(&server, "csere@example.test", PASSWORD).await,
+                "expired temporary password",
+                login(&server, "lejart@example.test", PASSWORD).await,
             ),
         ];
         let (_, first) = &responses[0];

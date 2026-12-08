@@ -7,9 +7,10 @@
 //!   lifetime, whose `expires_at` is its own `exp`. The sign-in is recorded
 //!   like the browser's (`last_login_at`, the `login` entry).
 //! - Every refusal is the browser sign-in's, byte for byte: the one `401`
-//!   for every credential failure, an account with two-factor on or a
-//!   forced password change included, so the endpoint never issues a
-//!   `password_change` or `mfa` token; the `422` and the `413`.
+//!   for every credential failure, an account with two-factor on included,
+//!   the `422` and the `413`. An account that must change its password gets
+//!   `403 password_change_required` (`auth_password_step.rs`). So the
+//!   endpoint never issues a `password_change` or `mfa` token.
 //! - A Bearer request is exempt from the `Origin` check only without a
 //!   credential cookie (ADR 0044 §2, reading 1 that the maintainer accepted
 //!   on 2026-11-15, research: DECISIONS R35 (D151)): a Bearer write without
@@ -243,16 +244,16 @@ async fn every_credential_failure_is_the_browser_sign_in_s_401_byte_for_byte() {
             new.password_hash = ActiveValue::Set(None);
         })
         .await;
-        // The token is never a `password_change` or `mfa` token (ADR 0006
-        // §3): until the token's TOTP code and the 403
-        // `password_change_required` exist, these get the one 401, as at the
+        // The token is never an `mfa` token (ADR 0006 §3): until the token's
+        // TOTP code exists, such an account gets the one 401, as at the
         // browser sign-in (research: DECISIONS R15 (D74)).
         account(&ctx, "ketlepcsos@example.test", |new| {
             new.totp_enabled_at = ActiveValue::Set(Some(start().fixed_offset()));
         })
         .await;
-        account(&ctx, "csere@example.test", |new| {
+        account(&ctx, "lejart@example.test", |new| {
             new.must_change_password = ActiveValue::Set(true);
+            new.temp_password_expires_at = ActiveValue::Set(Some(start().fixed_offset()));
         })
         .await;
 
@@ -268,7 +269,11 @@ async fn every_credential_failure_is_the_browser_sign_in_s_401_byte_for_byte() {
             ("trashed", "lomtar@example.test", PASSWORD),
             ("no password yet", "fuggo@example.test", PASSWORD),
             ("two-factor on", "ketlepcsos@example.test", PASSWORD),
-            ("must change", "csere@example.test", PASSWORD),
+            (
+                "expired temporary password",
+                "lejart@example.test",
+                PASSWORD,
+            ),
         ];
         let mut answers = Vec::new();
         for (case, email, password) in credentials {

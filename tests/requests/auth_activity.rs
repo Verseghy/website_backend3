@@ -39,6 +39,7 @@ use backend3::{
     controllers::admin::auth::sign_in_rules,
     domain::{
         activity::{Action, Actor},
+        session::SessionScope,
         session_cookie::SESSION_COOKIE_NAME,
         throttle::ThrottleKey,
     },
@@ -331,15 +332,15 @@ async fn a_failed_sign_in_of_a_known_account_writes_login_failed() {
             new.password_hash = ActiveValue::Set(None);
         })
         .await;
-        // Until the two-factor step and the forced change exist, the right
-        // password of these accounts fails too (research: DECISIONS R15
-        // (D74)), and the failure is recorded like any other.
+        // Until the two-factor step exists, the right password of such an
+        // account fails too (research: DECISIONS R15 (D74)), and the failure
+        // is recorded like any other.
         let two_factor = account(&ctx, "ketlepcsos@example.test", |new| {
             new.totp_enabled_at = ActiveValue::Set(Some(instant().fixed_offset()));
         })
         .await;
-        let must_change = account(&ctx, "csere@example.test", |new| {
-            new.must_change_password = ActiveValue::Set(true);
+        let expired = account(&ctx, "lejart@example.test", |new| {
+            new.temp_password_expires_at = ActiveValue::Set(Some(instant().fixed_offset()));
         })
         .await;
 
@@ -359,7 +360,12 @@ async fn a_failed_sign_in_of_a_known_account_writes_login_failed() {
                 PASSWORD,
                 &two_factor,
             ),
-            ("must change", "csere@example.test", PASSWORD, &must_change),
+            (
+                "expired temporary password",
+                "lejart@example.test",
+                PASSWORD,
+                &expired,
+            ),
         ] {
             let response = login(&server, email, password).await;
             assert_eq!(response.status_code(), StatusCode::UNAUTHORIZED, "{case}");
@@ -707,6 +713,7 @@ async fn a_refused_logout_writes_nothing() {
         let user = account(&ctx, "nem.lep.ki@example.test", |_| {}).await;
         let token = user
             .generate_session_token(
+                SessionScope::Admin,
                 &ctx.config.get_jwt_config().expect("auth.jwt").secret,
                 7200,
                 instant(),

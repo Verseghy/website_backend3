@@ -72,13 +72,12 @@ const PUBLIC_ROUTES: [(&str, &str); 2] = [
     ("POST", "/api/admin/auth/token"),
 ];
 
-/// The routes allowed to accept a `password_change` session: those of
-/// ADR 0006 §4 that a `password_change` session can use so far.
-/// `POST /auth/change-password` joins with the forced password change; no
+/// The routes allowed to accept a `password_change` session (ADR 0006 §4); no
 /// other route ever does.
-const PASSWORD_CHANGE_ROUTES: [(&str, &str); 2] = [
+const PASSWORD_CHANGE_ROUTES: [(&str, &str); 3] = [
     ("GET", "/api/admin/auth/me"),
     ("POST", "/api/admin/auth/logout"),
+    ("POST", "/api/admin/auth/change-password"),
 ];
 
 /// The routes of `routes` under `/api/admin`, as Loco's route table lists

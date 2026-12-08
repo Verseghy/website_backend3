@@ -13,9 +13,10 @@
 //! [`check_stored_password`] verifies it with the `bcrypt` crate, and a
 //! sign-in that it lets in stores an Argon2id hash of the same password in
 //! its place, on the sign-in's own `UPDATE` ([`AcceptedSignIn`],
-//! [`ActiveModel::record_sign_in`]). The pure decision of which verifier a
-//! stored value needs is [`crate::domain::password_hash`]; this module
-//! performs the verification.
+//! [`ActiveModel::record_sign_in`],
+//! [`ActiveModel::require_password_change`]). The pure decision of which
+//! verifier a stored value needs is [`crate::domain::password_hash`]; this
+//! module performs the verification.
 //!
 //! The functions that hash ([`hash_password`], [`check_stored_password`] and
 //! the others) block their thread for tens of milliseconds. Async code calls
@@ -56,9 +57,11 @@
 //! ([`Model::generate_session_token`]) live here too, with the activity
 //! entries that the sign-in and the logout write (ADR 0011 §5): a completed
 //! sign-in sets `last_login_at`, replaces a legacy bcrypt hash, and writes
-//! `login` ([`ActiveModel::record_sign_in`]); the rehash writes no entry of
-//! its own, because ADR 0011 §5 has no such action and the `login` entry
-//! already records the sign-in that made it. Every failed sign-in counts on
+//! `login` ([`ActiveModel::record_sign_in`]). One that goes on to the forced
+//! password change ([`ActiveModel::require_password_change`]) is complete
+//! only with the new password. The rehash writes no entry of its own, because
+//! ADR 0011 §5 has no such action and the `login` entry already records the
+//! sign-in that made it. Every failed sign-in counts on
 //! the sign-in throttle, and one of a known account writes `login_failed`
 //! with it, and `account_locked` when it locks the account
 //! ([`record_failed_sign_in`]); a logout writes `logout`
@@ -110,6 +113,7 @@ use crate::domain::{
     password_hash::{
         self, DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH, PasswordHashKind, legacy_password_must_change,
     },
+    password_step::{PasswordState, PasswordStep, password_step},
     revision::Reason,
     seed::SeedAccount,
     session::{AUTH_TIME_CLAIM, AccountState, SCOPE_CLAIM, SessionScope, TOKEN_VERSION_CLAIM},
@@ -348,7 +352,8 @@ pub enum RevokeSessionsError {
     TokenVersionSet,
 }
 
-/// Why [`ActiveModel::record_sign_in`] refused an account before it wrote
+/// Why [`ActiveModel::record_sign_in`] or
+/// [`ActiveModel::require_password_change`] refused an account before it wrote
 /// anything. Both are programming errors of the caller, never of the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RecordSignInError {
@@ -391,12 +396,14 @@ pub enum SignInOutcome {
     /// session. Boxed: a whole account row is some 300 bytes, and the other
     /// outcomes are an id or nothing (clippy's `large_enum_variant`).
     Accepted(Box<AcceptedSignIn>),
+    /// The password is right, but the account must set a new one before it
+    /// may start a full session ([`password_step`]): the browser gets a
+    /// `password_change` session, a script none (ADR 0006 §3, §4).
+    MustChangePassword(Box<AcceptedSignIn>),
     /// A live account has the address, but the sign-in failed: the password
-    /// is wrong, the account has none yet, it is inactive, or, until the
-    /// two-factor step and the forced password change of ADR 0006 §4 exist,
-    /// it has two-factor on, must change its password, or signed in with a
-    /// legacy password that ADR 0006 §6 sends to the password change
-    /// (research: DECISIONS R15 (D74); [`legacy_password_must_change`]).
+    /// is wrong, the account has none yet, it is inactive, its temporary
+    /// password has expired, or, until the two-factor step of ADR 0006 §4
+    /// exists, it has two-factor on (research: DECISIONS R15 (D74)).
     Refused {
         /// The account's id, for its activity entries
         /// ([`record_failed_sign_in`]).
@@ -415,18 +422,22 @@ pub enum SignInOutcome {
 }
 
 impl SignInOutcome {
-    /// The account that may start a session, if the sign-in succeeded.
+    /// The account that may start a full session, if the sign-in is
+    /// complete.
     #[must_use]
     pub fn accepted(self) -> Option<Model> {
         match self {
             Self::Accepted(sign_in) => Some(sign_in.user),
-            Self::Refused { .. } | Self::UnknownAccount | Self::Busy(_) => None,
+            Self::MustChangePassword(_)
+            | Self::Refused { .. }
+            | Self::UnknownAccount
+            | Self::Busy(_) => None,
         }
     }
 }
 
-/// A sign-in that [`Model::authenticate`] accepted: the account as the
-/// sign-in checked it, and the new hash that replaces a legacy one.
+/// A sign-in whose password [`Model::authenticate`] found right: the account
+/// as the sign-in checked it, and the new hash that replaces a legacy one.
 // `Debug` prints both hashes, as `Model`'s own does: for test assertions
 // only, never for logging.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -442,11 +453,12 @@ pub struct AcceptedSignIn {
 }
 
 impl IntoActiveModel<ActiveModel> for AcceptedSignIn {
-    /// The active model that [`ActiveModel::record_sign_in`] takes for this
-    /// sign-in: the checked account, every column unchanged but
-    /// `password_hash`, which holds the rehash of a legacy password.
+    /// The active model that [`ActiveModel::record_sign_in`] and
+    /// [`ActiveModel::require_password_change`] take for this sign-in: the
+    /// checked account, every column unchanged but `password_hash`, which
+    /// holds the rehash of a legacy password.
     ///
-    /// `record_sign_in` writes the rehash in its one `UPDATE`, which matches
+    /// Both write the rehash in their one `UPDATE`, which matches
     /// the row only while it still has the `token_version` that the sign-in
     /// checked. A password that an `edit users` holder replaced in the
     /// meantime ended every session, and so moved the version (ADR 0006 §2):
@@ -640,11 +652,12 @@ impl ActiveModel {
     /// - `request`: the request id and the client address of the sign-in.
     ///
     /// Call it only when the full `admin`-scope session is issued
-    /// (ADR 0006 §4, "`last_login_at`"), by the browser's sign-in or by a
-    /// script's (`/auth/token`, ADR 0006 §3): a session of another scope is
-    /// not a completed sign-in. Build the active model from the
-    /// [`AcceptedSignIn`] (`into_active_model`), whose `token_version` is the
-    /// `tv` of the token the sign-in issues.
+    /// (ADR 0006 §4, "`last_login_at`"), by the browser's sign-in, by a
+    /// script's (`/auth/token`, ADR 0006 §3) or by the forced password change:
+    /// a session of another scope is not a completed sign-in. Build the
+    /// active model from the [`AcceptedSignIn`] (`into_active_model`), or
+    /// from the account that [`Model::change_password`] returned, whose
+    /// `token_version` is the `tv` of the token that is issued.
     ///
     /// **The account must still be the one that was checked.** The `UPDATE`
     /// matches the row only while it is live (neither in the trash nor
@@ -698,9 +711,66 @@ impl ActiveModel {
     /// [`activity_log::record`] when the entry is refused; the caller then
     /// drops `txn`, which rolls `last_login_at` back.
     pub async fn record_sign_in(
-        mut self,
+        self,
         txn: &DatabaseTransaction,
         request: RequestContext,
+    ) -> ModelResult<Option<Model>> {
+        let Some(user) = self.store_sign_in(txn, Some(latest_login_at())).await? else {
+            return Ok(None);
+        };
+        activity_log::record(
+            txn,
+            Actor::User(user.id),
+            account_entry(Action::Login, user.id, request),
+        )
+        .await?;
+        Ok(Some(user))
+    }
+
+    /// Records on `txn` that this sign-in goes on to the forced password
+    /// change (ADR 0006 §4, §6): sets `must_change_password` and stores the
+    /// rehash of a legacy password, and returns the account as stored
+    /// afterwards, or `None`, with nothing written, when the account changed
+    /// since its password was checked, as [`ActiveModel::record_sign_in`]
+    /// does.
+    ///
+    /// - `txn`: the transaction of the sign-in's writes. The caller commits
+    ///   it.
+    ///
+    /// The flag goes with the rehash: once a short legacy password has an
+    /// Argon2id hash, nothing else tells the next sign-in that it is short.
+    /// [`Model::change_password`] clears it.
+    ///
+    /// The sign-in is not complete, so `last_login_at` stays and no entry is
+    /// written. An account event too: no revision, and `updated_at` and
+    /// `updated_by` stay (ADR 0011 §4).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ActiveModel::record_sign_in`], but for the entry's.
+    pub async fn require_password_change(
+        mut self,
+        txn: &DatabaseTransaction,
+    ) -> ModelResult<Option<Model>> {
+        self.must_change_password = ActiveValue::Set(true);
+        self.store_sign_in(txn, None).await
+    }
+
+    /// The one `UPDATE` of [`ActiveModel::record_sign_in`] and
+    /// [`ActiveModel::require_password_change`], which matches only the
+    /// account as the sign-in checked it.
+    ///
+    /// - `txn`: the transaction of the sign-in's writes.
+    /// - `last_login_at`: the column's new value, for a completed sign-in.
+    ///
+    /// # Errors
+    ///
+    /// A [`RecordSignInError`] before any query, and [`ModelError::DbErr`]
+    /// when the statement fails.
+    async fn store_sign_in(
+        mut self,
+        txn: &DatabaseTransaction,
+        last_login_at: Option<Expr>,
     ) -> ModelResult<Option<Model>> {
         let id = match self.id {
             ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
@@ -717,28 +787,19 @@ impl ActiveModel {
         // The id addresses the row; it is never part of the `SET` list. The
         // `token_version` is `Unchanged`, so it is not part of it either.
         self.id = ActiveValue::NotSet;
-        let Some(user) = Entity::update_many()
-            .set(self)
-            .col_expr(Column::LastLoginAt, latest_login_at())
+        let mut update = Entity::update_many().set(self);
+        if let Some(last_login_at) = last_login_at {
+            update = update.col_expr(Column::LastLoginAt, last_login_at);
+        }
+        let updated = update
             .filter(Column::Id.eq(id))
             .filter(Column::DeletedAt.is_null())
             .filter(Column::AnonymisedAt.is_null())
             .filter(Column::Active.eq(true))
             .filter(Column::TokenVersion.eq(token_version))
             .exec_with_returning(txn)
-            .await?
-            .into_iter()
-            .next()
-        else {
-            return Ok(None);
-        };
-        activity_log::record(
-            txn,
-            Actor::User(id),
-            account_entry(Action::Login, id, request),
-        )
-        .await?;
-        Ok(Some(user))
+            .await?;
+        Ok(updated.into_iter().next())
     }
 
     /// Logs the account out on `txn`: ends every session of the account
@@ -890,7 +951,8 @@ fn verify_both_dummies(password: &str) {
 ///
 /// - `user`: the live account with the typed address, or `None`.
 /// - `password`: the password as typed.
-/// - `force_change_short_legacy_password`: as `authenticate` takes it.
+/// - `force_change_short_legacy_password` and `now`: as `authenticate` takes
+///   them.
 ///
 /// Every path computes exactly one bcrypt and one Argon2id hash.
 ///
@@ -901,6 +963,7 @@ fn check_sign_in(
     user: Option<Model>,
     password: &str,
     force_change_short_legacy_password: bool,
+    now: DateTime<Utc>,
 ) -> ModelResult<SignInOutcome> {
     let Some(user) = user else {
         verify_both_dummies(password);
@@ -912,11 +975,17 @@ fn check_sign_in(
     let legacy = check == PasswordCheck::MatchesLegacy;
     let short_legacy =
         legacy && legacy_password_must_change(password, force_change_short_legacy_password);
-    let may_sign_in = user.active
-        && user.totp_enabled_at.is_none()
-        && !user.must_change_password
-        && !short_legacy;
-    let accepted = check.matched() && may_sign_in;
+    let state = PasswordState {
+        must_change: user.must_change_password,
+        temporary_until: user.temp_password_expires_at.map(|until| until.to_utc()),
+        short_legacy,
+    };
+    // `None`: the sign-in fails.
+    let step = if check.matched() && user.active && user.totp_enabled_at.is_none() {
+        password_step(state, now)
+    } else {
+        None
+    };
     // `Fails` has run both kinds; a match has run its own kind only.
     let rehashed_password = match check {
         PasswordCheck::Fails => None,
@@ -924,21 +993,24 @@ fn check_sign_in(
             verify_dummy_legacy_password(password);
             None
         }
-        PasswordCheck::MatchesLegacy if accepted => Some(hash_password(password)?),
+        PasswordCheck::MatchesLegacy if step.is_some() => Some(hash_password(password)?),
         PasswordCheck::MatchesLegacy => {
             verify_dummy_password(password);
             None
         }
     };
-    Ok(if accepted {
-        SignInOutcome::Accepted(Box::new(AcceptedSignIn {
-            user,
-            rehashed_password,
-        }))
-    } else {
-        SignInOutcome::Refused {
+    let Some(step) = step else {
+        return Ok(SignInOutcome::Refused {
             account_id: user.id,
-        }
+        });
+    };
+    let sign_in = Box::new(AcceptedSignIn {
+        user,
+        rehashed_password,
+    });
+    Ok(match step {
+        PasswordStep::Done => SignInOutcome::Accepted(sign_in),
+        PasswordStep::ChangePassword => SignInOutcome::MustChangePassword(sign_in),
     })
 }
 
@@ -1095,7 +1167,8 @@ impl Model {
 
     /// Checks a password sign-in, the browser's or a script's, and returns
     /// its [`SignInOutcome`]: the account that may start a full `admin`
-    /// session, or why the sign-in failed (ADR 0006 §3, §4).
+    /// session or must change its password first, or why the sign-in failed
+    /// (ADR 0006 §3, §4).
     ///
     /// - `account`: the live account with the typed address, or `None`, from
     ///   [`Model::find_for_sign_in`]. The lookup is a step of its own, so that
@@ -1106,6 +1179,8 @@ impl Model {
     /// - `force_change_short_legacy_password`:
     ///   `settings.admin_auth.force_change_short_legacy_password`
     ///   (ADR 0006 §6, §8), passed in by the caller (ADR 0008 rule 2).
+    /// - `now`: the app clock's instant of the sign-in, which decides whether
+    ///   a temporary password has expired.
     ///
     /// Every failure costs one bcrypt and one Argon2id verification ("Same
     /// answer for every failure"; research: DECISIONS R39 (D171)): an
@@ -1127,31 +1202,28 @@ impl Model {
     ///
     /// A sign-in of a live account fails
     /// ([`SignInOutcome::Refused`]) when the password is wrong, when the
-    /// account has none, when it is inactive, and, until the two-factor step
-    /// and the forced password change of ADR 0006 §4 exist, when it has
-    /// two-factor turned on, must change its password, or signed in with a
-    /// legacy password that [`legacy_password_must_change`] sends to the
-    /// password change (ADR 0006 §6: shorter than 12 characters while the
-    /// setting is on). Those accounts must never get a full `admin` session
-    /// from the password alone, and they get the same failure as a wrong
-    /// password until then (the maintainer's answer of 2026-10-25, research:
-    /// DECISIONS R15 (D74)). For the short legacy password this is a reading
-    /// of that answer, which the maintainer confirmed on 2026-11-15:
-    /// "Confirm the interim 401 as built (a reading of D74)" (research:
-    /// DECISIONS R39 (D170)). Such an account keeps its bcrypt hash, so the
-    /// rule still applies at its next sign-in.
+    /// account has none, when it is inactive, when its temporary password has
+    /// expired, and, until the two-factor step of ADR 0006 §4 exists, when it
+    /// has two-factor turned on. Such an account must never get a session
+    /// from the password alone, and it gets the same failure as a wrong
+    /// password until then, also when its password must change (the
+    /// maintainer's answer of 2026-10-25, research: DECISIONS R15 (D74)).
     ///
-    /// An accepted sign-in of an account that still has its legacy bcrypt
-    /// hash carries the Argon2id hash of the password
+    /// The right password of an account that must change it
+    /// ([`password_step`]) is [`SignInOutcome::MustChangePassword`].
+    ///
+    /// The right password of an account that still has its legacy bcrypt
+    /// hash comes with its Argon2id hash
     /// ([`AcceptedSignIn::rehashed_password`]), made here, where the
-    /// password is at hand; [`ActiveModel::record_sign_in`] stores it with
-    /// the sign-in (ADR 0006 §4: verified once, "then immediately" replaced).
+    /// password is at hand, and stored with the sign-in (ADR 0006 §4:
+    /// verified once, "then immediately" replaced).
     ///
     /// It writes nothing: the caller records the outcome
-    /// ([`ActiveModel::record_sign_in`], [`record_failed_sign_in`]). Pass it
-    /// the account that [`login_throttle::throttle_check`] let the caller look
-    /// up, so that a locked address is refused before this hashes anything
-    /// (ADR 0023 §3).
+    /// ([`ActiveModel::record_sign_in`],
+    /// [`ActiveModel::require_password_change`], [`record_failed_sign_in`]).
+    /// Pass it the account that [`login_throttle::throttle_check`] let the
+    /// caller look up, so that a locked address is refused before this hashes
+    /// anything (ADR 0023 §3).
     ///
     /// # Errors
     ///
@@ -1164,10 +1236,12 @@ impl Model {
         hashing: &PasswordHashing,
         password: impl Into<String>,
         force_change_short_legacy_password: bool,
+        now: DateTime<Utc>,
     ) -> ModelResult<SignInOutcome> {
         let password = password.into();
+        let force_change = force_change_short_legacy_password;
         let checked = hashing
-            .run(move || check_sign_in(account, &password, force_change_short_legacy_password))
+            .run(move || check_sign_in(account, &password, force_change, now))
             .await?;
         checked.unwrap_or_else(|busy| Ok(SignInOutcome::Busy(busy)))
     }
@@ -1217,7 +1291,9 @@ impl Model {
     /// account ([`ActiveModel::revoke_sessions`]) and writes the
     /// `password_changed` entry, and returns the account as stored
     /// afterwards, from which the caller issues the new session cookie
-    /// (ADR 0006 §2; ADR 0011 §5).
+    /// (ADR 0006 §2; ADR 0011 §5). The new password is the account's own, so
+    /// it is neither temporary nor to be changed any more: that clears
+    /// `must_change_password` and `temp_password_expires_at` (ADR 0006 §5).
     ///
     /// - `txn`: the transaction of the change, so that the password, the
     ///   revocation and the entry commit or roll back together. The caller
@@ -1254,6 +1330,8 @@ impl Model {
         };
         let mut account = stored.into_active_model();
         account.password_hash = ActiveValue::Set(Some(password_hash));
+        account.must_change_password = ActiveValue::Set(false);
+        account.temp_password_expires_at = ActiveValue::Set(None);
         let user = account.revoke_sessions(txn).await?;
         activity_log::record(
             txn,
@@ -1507,8 +1585,9 @@ impl Model {
         .map_err(ModelError::wrap)
     }
 
-    /// Signs a full admin session token for this account (ADR 0006 §1).
+    /// Signs a session token for this account (ADR 0006 §1).
     ///
+    /// - `scope`: what the token may do.
     /// - `secret`: the base64 JWT secret, `auth.jwt.secret`.
     /// - `expiration`: the token's lifetime in seconds, `auth.jwt.expiration`.
     /// - `auth_time`: when the password step succeeded: at sign-in the app
@@ -1521,7 +1600,7 @@ impl Model {
     /// The token is Loco's HS512 JWT: Loco's `pid` claim (this account's
     /// UUID) and `exp` (the current time plus `expiration`, which Loco
     /// computes), plus [`TOKEN_VERSION_CLAIM`] with `token_version`,
-    /// [`SCOPE_CLAIM`] with [`SessionScope::Admin`] and [`AUTH_TIME_CLAIM`]
+    /// [`SCOPE_CLAIM`] with `scope` and [`AUTH_TIME_CLAIM`]
     /// (the claim names of [`crate::domain::session`], which checks them).
     ///
     /// # Errors
@@ -1529,13 +1608,14 @@ impl Model {
     /// [`ModelError::Jwt`] when `secret` is not valid base64 or signing fails.
     pub fn generate_session_token(
         &self,
+        scope: SessionScope,
         secret: &str,
         expiration: u64,
         auth_time: DateTime<Utc>,
     ) -> ModelResult<String> {
         let mut claims = serde_json::Map::new();
         claims.insert(TOKEN_VERSION_CLAIM.to_owned(), self.token_version.into());
-        claims.insert(SCOPE_CLAIM.to_owned(), SessionScope::Admin.claim().into());
+        claims.insert(SCOPE_CLAIM.to_owned(), scope.claim().into());
         claims.insert(AUTH_TIME_CLAIM.to_owned(), auth_time.timestamp().into());
         Ok(JWT::new(secret).generate_token(expiration, self.pid.to_string(), claims)?)
     }

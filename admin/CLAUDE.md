@@ -253,6 +253,13 @@ ADR 0005 (bindings) before changing anything here.
   `changePassword`. The answer's new cookie keeps this browser signed in and
   every other session ends. Its length limits (`PASSWORD_LIMITS`) compile
   only with the numbers of the generated `PasswordLimits`.
+  An account that must change its password first (ADR 0006 §4) signs in with
+  the step `change_password`, to a session with the scope `password_change`
+  that can do nothing else. The guard of `src/auth/ForcedPasswordChange.tsx`,
+  around the layout, then shows the forced „Jelszó módosítása” at every
+  address, as long as the auth provider's `passwordChangeDue` says so, and
+  afterwards the page that was asked for. A page outside the layout
+  (`CustomRoutes noLayout`) would escape it.
   „Fiókom” opens `src/auth/AccountPage.tsx` (ADR 0006 §7), which saves the own
   name and e-mail address with the auth provider's `updateAccount` and links
   to the password change. A new address needs the current password. The
@@ -333,16 +340,16 @@ ADR 0005 (bindings) before changing anything here.
   `getIdentity` and `canAccess` never wait; a `401` that waits keeps the
   provider's access answer, so `canAccess` goes on answering the open
   page's questions, and a resumed session replaces it with the answer that
-  `resumeSession` read. `/auth/login` answers only the `done` step
-  so far: a `change_password` or `totp` step is a failed sign-in in the
-  dialog as on the sign-in screen, until the slices that add those steps
-  handle them in both.
+  `resumeSession` read. A `change_password` step in the dialog is a
+  `restart` (rule b). `/auth/login` does not answer the `totp` step yet: it
+  is a failed sign-in in the dialog as on the sign-in screen, until the slice
+  that adds it handles it in both.
 - **One sign-out.** A sign-out, the user's own or after a session that
   ended, is one navigation to the sign-in page, with no further `/auth/me`
   and no notification from the page being left, and nothing of the old
   account cached behind it (ADR 0006 §2). `src/auth/sign-out-flows.test.tsx`
-  counts these for every such way out; a slice that adds one (the forced
-  password change, say) adds its test there. Five rules keep it so:
+  counts these for every such way out, those of the forced password change
+  included; a slice that adds one adds its test there. Five rules keep it so:
   - The navigation to the sign-in page is rendered before ra-core clears its
     caches: the router provider of `src/auth/sign-in-navigation.ts` gives it
     react-router's `flushSync`. As the React transition that react-router
@@ -360,7 +367,8 @@ ADR 0005 (bindings) before changing anything here.
     `src/auth/session-expiry.ts`). Its `401` would sign out again, or sign
     out the next user, and its `200` would put the old account's record back
     into the cache. So nothing may wait for such a call to finish before a
-    sign-out can go on.
+    sign-out can go on. A `401` for a page that the forced password change
+    has replaced gets no answer either (`checkError`).
   - Only a `401` ends a session. A session check that fails in any other way
     (a `503` while backend3 restarts, no network) keeps the open page and its
     form. Only a visit whose first check fails so goes to the sign-in page,
@@ -590,7 +598,9 @@ out or changes the password ends the seed account's sessions, which the other
 tests share in parallel, and one that changes the account's address stops their
 sign-ins, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
 that file in its own `sign-out` project, after every other admin test has passed,
-one test at a time. `e2e/storage.spec.ts` opens files under `/storage` in all
+one test at a time. Its forced password change sets the account's
+`must_change_password` with `psql`, which must be on the PATH.
+`e2e/storage.spec.ts` opens files under `/storage` in all
 three engines, so it needs
 `npx playwright install --with-deps chromium firefox webkit`, and it does not
 use that guard: the scripts a sandboxed file tries to run are reported as

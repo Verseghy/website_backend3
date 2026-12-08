@@ -548,11 +548,12 @@ pub fn passive_renewal(
 /// - `times`: the token's `auth_time` and `exp`.
 /// - `limit`: the absolute limit.
 ///
-/// The route accepts only a full `admin` session, so the scope is not asked
-/// again. The renewal is [`renewal`]'s, whatever is left of the token: two
-/// hours after `now`, or the absolute end. It may end earlier than the
-/// token it replaces, when the absolute limit was lowered after the token
-/// was issued; the cookie then follows the new limit.
+/// The scope is not asked: the route accepts only a full `admin` session, and
+/// the own password change, which renews its session the same way, ends with
+/// one whatever it began with (§2). The renewal is [`renewal`]'s, whatever is
+/// left of the token: two hours after `now`, or the absolute end. It may end
+/// earlier than the token it replaces, when the absolute limit was lowered
+/// after the token was issued; the cookie then follows the new limit.
 #[must_use]
 pub fn explicit_renewal(
     carrier: TokenCarrier,

@@ -346,9 +346,10 @@ pub fn session_times(claims: &UserClaims) -> Result<SessionTimes> {
     }
 }
 
-/// The `Set-Cookie` value that renews a full `admin` session (ADR 0006 §1):
-/// a new token for `user`, with the session's `auth_time`, that expires as
-/// `renewed` says.
+/// The `Set-Cookie` value that renews a full `admin` session (ADR 0006 §1),
+/// or that turns a `password_change` session into one once the password was
+/// changed (§2): a new token for `user`, with the session's `auth_time`, that
+/// expires as `renewed` says.
 ///
 /// - `user`: the account, as read for this request; the new token carries
 ///   its current `token_version`, which the session check has just found
@@ -386,7 +387,9 @@ pub fn renewed_session_cookie(
         ))
     })?;
     let jwt = ctx.config.get_jwt_config()?;
-    let token = user.generate_session_token(&jwt.secret, renewed.lifetime_secs, auth_time)?;
+    let scope = SessionScope::Admin;
+    let token =
+        user.generate_session_token(scope, &jwt.secret, renewed.lifetime_secs, auth_time)?;
     session_cookie(&token, renewed.lifetime_secs).map_err(Error::wrap)
 }
 

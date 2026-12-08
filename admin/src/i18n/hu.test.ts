@@ -240,6 +240,7 @@ describe("hu.ts", () => {
       content_not_normalisable: ["passes"],
       unauthorized: [],
       forbidden: [],
+      password_change_required: [],
       origin_mismatch: [],
       too_many_attempts: [],
       server_busy: [],

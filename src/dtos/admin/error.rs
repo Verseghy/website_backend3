@@ -158,6 +158,10 @@ pub enum ErrorCode {
     /// valid, so the user is not signed out. A list the account may not see
     /// answers this, never an empty list.
     Forbidden,
+    /// `403`: the e-mail address and the password of a script are right, but
+    /// the account must set a new password first, in the browser (ADR 0006
+    /// §3). Only the scripts' sign-in answers it, and it gives no token.
+    PasswordChangeRequired,
     /// `403`: a write that carries the admin session cookie (or the
     /// two-factor step's cookie) did not come with the admin's own origin in
     /// its `Origin` header: it came from another site or a sibling host, or
@@ -335,7 +339,11 @@ impl ErrorCode {
             // (ADR 0007 §5). ADR 0006 §3 answers a write from a foreign
             // origin with 403 as well (ADR 0044): the session is valid or
             // not looked at, so it is no 401, which would sign the admin out.
-            Self::Forbidden | Self::OriginMismatch | Self::PostPublishedLocked => 403,
+            // ADR 0006 §3 gives `password_change_required` its 403.
+            Self::Forbidden
+            | Self::PasswordChangeRequired
+            | Self::OriginMismatch
+            | Self::PostPublishedLocked => 403,
             // ADR 0021 §4's 429 row.
             Self::TooManyAttempts => 429,
             // ADR 0021 §4 has no row for it. 503 Service Unavailable with
@@ -441,6 +449,9 @@ impl ErrorCode {
             // script with a Bearer token knows that signing in again does
             // not help.
             Self::Forbidden => "The signed-in account may not perform this operation",
+            Self::PasswordChangeRequired => {
+                "The account must set a new password first; sign in to the admin in a browser"
+            }
             Self::OriginMismatch => {
                 "The request does not come from the admin's origin; a write with the session \
                  cookie must carry it in the Origin header"
@@ -607,6 +618,11 @@ mod tests {
             ),
             (ErrorCode::Unauthorized, 401, "unauthorized"),
             (ErrorCode::Forbidden, 403, "forbidden"),
+            (
+                ErrorCode::PasswordChangeRequired,
+                403,
+                "password_change_required",
+            ),
             (ErrorCode::OriginMismatch, 403, "origin_mismatch"),
             (ErrorCode::TooManyAttempts, 429, "too_many_attempts"),
             (ErrorCode::ImageNotAllowed, 422, "image_not_allowed"),
@@ -720,7 +736,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "user.email_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "user.email_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

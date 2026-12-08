@@ -1324,8 +1324,11 @@ describe("signOutFailureMessage", () => {
 })
 
 describe("parseLoginResponse", () => {
-  it("reads the done step and keeps only the step", () => {
+  it("reads both steps and keeps only the step", () => {
     expect(parseLoginResponse({ step: "done" })).toEqual({ step: "done" })
+    expect(parseLoginResponse({ step: "change_password" })).toEqual({
+      step: "change_password",
+    })
     expect(parseLoginResponse({ step: "done", token: "x" })).toEqual({
       step: "done",
     })
@@ -1339,30 +1342,30 @@ describe("parseLoginResponse", () => {
     ["no step", {}],
     ["a numeric step", { step: 1 }],
     ["the totp step, which this build does not handle yet", { step: "totp" }],
-    ["the change_password step, not handled yet", { step: "change_password" }],
     ["a step only the prototype has", { step: "toString" }],
     ["a step in other letters", { step: "Done" }],
   ])("refuses %s", (_case, body) => {
     expect(parseLoginResponse(body)).toBeUndefined()
   })
 
-  it("accepts exactly the bodies whose step is done", () => {
+  it("accepts exactly the bodies whose step is a known one", () => {
+    const known = (step: unknown) =>
+      step === "done" || step === "change_password"
     fc.assert(
       fc.property(fc.jsonValue(), (body) => {
-        const isDone =
-          typeof body === "object" &&
-          body !== null &&
-          !Array.isArray(body) &&
-          (body as Record<string, unknown>).step === "done"
+        const step =
+          typeof body === "object" && body !== null && !Array.isArray(body)
+            ? (body as Record<string, unknown>).step
+            : undefined
         expect(parseLoginResponse(body)).toEqual(
-          isDone ? { step: "done" } : undefined
+          known(step) ? { step } : undefined
         )
       })
     )
     fc.assert(
       fc.property(fc.string(), (step) => {
         expect(parseLoginResponse({ step })).toEqual(
-          step === "done" ? { step } : undefined
+          known(step) ? { step } : undefined
         )
       })
     )
@@ -1859,25 +1862,35 @@ describe("resumeSession", () => {
     expect(provider.sessionAccount()?.name).toBe(renamed.name)
   })
 
-  it.each(["change_password", "totp"])(
-    "rejects a %s step with auth.sign_in.failed, as long as login knows only done",
-    async (step) => {
-      // ADR 0006 §4's two later steps: until their slices teach the
-      // provider about them, the in-place sign-in treats them as a failed
-      // sign-in and keeps the dialog open; it never asks /auth/me.
-      const { provider, fetch } = providerAnsweringInTurn(
-        json(200, ME),
-        json(200, { step })
-      )
-      await provider.checkAuth({})
-      const error = (await rejection(
-        provider.resumeSession("helyes jelszó")
-      )) as SignInError
-      expect(error).toBeInstanceOf(SignInError)
-      expect(error.message).toBe("auth.sign_in.failed")
-      expect(fetch).toHaveBeenCalledTimes(2)
-    }
-  )
+  it("rejects a totp step with auth.sign_in.failed, as long as login does not know it", async () => {
+    // ADR 0006 §4's later step: until its slice teaches the provider about
+    // it, the in-place sign-in treats it as a failed sign-in and keeps the
+    // dialog open; it never asks /auth/me.
+    const { provider, fetch } = providerAnsweringInTurn(
+      json(200, ME),
+      json(200, { step: "totp" })
+    )
+    await provider.checkAuth({})
+    const error = (await rejection(
+      provider.resumeSession("helyes jelszó")
+    )) as SignInError
+    expect(error).toBeInstanceOf(SignInError)
+    expect(error.message).toBe("auth.sign_in.failed")
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it("answers restart to a change_password step at once, and the open page stays as it is", async () => {
+    const { provider, fetch } = providerAnsweringInTurn(
+      json(200, ME),
+      json(200, { step: "change_password" })
+    )
+    await provider.checkAuth({})
+    await expect(provider.resumeSession("helyes jelszó")).resolves.toBe(
+      "restart"
+    )
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(provider.passwordChangeDue()).toBe(false)
+  })
 
   it("bounds both requests by one RESUME_TIMEOUT_MS signal", async () => {
     expect(RESUME_TIMEOUT_MS).toBe(30 * 1000)
@@ -2134,6 +2147,116 @@ describe("changePassword", () => {
   })
 })
 
+describe("passwordChangeDue", () => {
+  const DUE = { ...ME, scope: "password_change", permissions: [], access: {} }
+  const REQUEST = { current_password: "régi", new_password: "új jelszó 2027" }
+
+  it("follows the scope of the kept /auth/me answer and tells each change once", async () => {
+    const { provider } = providerAnsweringInTurn(
+      json(200, { step: "change_password" }),
+      json(200, DUE),
+      json(200, DUE),
+      json(200, ME)
+    )
+    const listener = vi.fn()
+    const unsubscribe = provider.subscribePasswordChangeDue(listener)
+    await provider.login({ email: ME.email, password: "régi" })
+    expect(provider.passwordChangeDue()).toBe(false)
+    await provider.checkAuth({})
+    await provider.checkAuth({})
+    expect(provider.passwordChangeDue()).toBe(true)
+    expect(listener).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    await provider.checkAuth({})
+    expect(provider.passwordChangeDue()).toBe(false)
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([{}, SIGN_OUT_PARAMS])(
+    "stays through logout(%j), so that the page being left does not change",
+    async (params) => {
+      const { provider } = providerAnsweringInTurn(
+        json(200, DUE),
+        new Response(null, { status: 204 })
+      )
+      await provider.checkAuth({})
+      await provider.logout(params)
+      expect(provider.passwordChangeDue()).toBe(true)
+    }
+  )
+
+  it("is over once the changed password's /auth/me has answered, whatever an older read says", async () => {
+    let answerOldRead: (answer: Response) => void = () => undefined
+    const oldRead = new Promise<Response>((resolve) => {
+      answerOldRead = resolve
+    })
+    const answers = [
+      json(200, DUE),
+      oldRead,
+      new Response(null, { status: 204 }),
+      json(200, ME),
+    ]
+    const onAccessChange = vi.fn()
+    const provider = createAuthProvider({
+      apiBaseUrl: "/api/admin",
+      fetch: vi.fn<typeof globalThis.fetch>(
+        async () => answers.shift() ?? json(500, {})
+      ),
+      sessionExpiry: createSessionExpiry(),
+      onAccessChange,
+    })
+    await provider.checkAuth({})
+    const identity = provider.getIdentity?.()
+    await provider.changePassword(REQUEST)
+    expect(provider.passwordChangeDue()).toBe(false)
+    expect(onAccessChange).toHaveBeenCalledTimes(1)
+    answerOldRead(json(200, DUE))
+    await identity
+    expect(provider.passwordChangeDue()).toBe(false)
+  })
+
+  it("is over after the change also when /auth/me then fails, and canAccess asks again", async () => {
+    const { provider } = providerAnsweringInTurn(
+      json(200, DUE),
+      new Response(null, { status: 204 }),
+      json(503, envelope("server_busy")),
+      json(200, { ...ME, access: { labels: ["list"] } })
+    )
+    await provider.checkAuth({})
+    await provider.changePassword(REQUEST)
+    expect(provider.passwordChangeDue()).toBe(false)
+    const question = { action: "list", resource: "labels" }
+    await expect(provider.canAccess?.(question)).resolves.toBe(true)
+  })
+
+  it("does not answer a 401 while a password change is due, until it is done", async () => {
+    const { provider } = providerAnsweringInTurn(
+      json(200, DUE),
+      new Response(null, { status: 204 }),
+      json(200, ME)
+    )
+    await provider.checkAuth({})
+    // It is a request of the page that the forced screen replaced.
+    const refusal = { status: 401, message: "errors.unauthorized" }
+    expect(await staysPending(provider.checkError(refusal))).toBe(true)
+    await expect(provider.checkError({ status: 500 })).resolves.toBeUndefined()
+    await provider.changePassword(REQUEST)
+    await expect(provider.checkError(refusal)).rejects.toBeInstanceOf(
+      SessionCheckError
+    )
+  })
+
+  it("stays after a refused change", async () => {
+    const { provider } = providerAnsweringInTurn(
+      json(200, DUE),
+      json(401, envelope("invalid_credentials"))
+    )
+    await provider.checkAuth({})
+    await rejection(provider.changePassword(REQUEST))
+    expect(provider.passwordChangeDue()).toBe(true)
+  })
+})
+
 describe("changePasswordError", () => {
   it("puts the password rule's refusal, with its limit, at the new password", () => {
     expect(
@@ -2156,6 +2279,7 @@ describe("changePasswordError", () => {
       expect(changePasswordError(envelope(code))).toMatchObject({
         field: null,
         message: `errors.${code}`,
+        sessionEnded: code === "unauthorized",
       })
     }
     // A field without an input here would show its message nowhere.

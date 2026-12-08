@@ -43,7 +43,8 @@ const PASSWORD: &str = "helyes jelszó 2026";
 /// The request id of the requests below, in the form Loco makes.
 const REQUEST_ID: &str = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 
-/// The `updated_at` every account starts with.
+/// The `updated_at` every account starts with, and the instant at which the
+/// passwords are checked.
 fn instant() -> DateTimeWithTimeZone {
     DateTimeWithTimeZone::parse_from_rfc3339("2026-10-25T08:00:00+00:00").expect("RFC 3339")
 }
@@ -173,6 +174,10 @@ async fn authenticate_tells_a_known_account_from_an_unknown_address() {
             new.must_change_password = ActiveValue::Set(true);
         })
         .await;
+        let expired = account(db, "lejart@example.test", |new| {
+            new.temp_password_expires_at = ActiveValue::Set(Some(instant()));
+        })
+        .await;
         account(db, "lomtar@example.test", |new| {
             new.deleted_at = ActiveValue::Set(Some(instant()));
         })
@@ -180,7 +185,7 @@ async fn authenticate_tells_a_known_account_from_an_unknown_address() {
 
         let outcome = |email: &'static str, password: &'static str| {
             let db = db.clone();
-            async move { authenticate(&db, email, password, true).await }
+            async move { authenticate(&db, email, password, true, instant()).await }
         };
         assert_eq!(
             outcome("ELO@example.test", PASSWORD).await,
@@ -199,7 +204,12 @@ async fn authenticate_tells_a_known_account_from_an_unknown_address() {
                 PASSWORD,
                 &two_factor,
             ),
-            ("must change", "csere@example.test", PASSWORD, &must_change),
+            (
+                "expired temporary password",
+                "lejart@example.test",
+                PASSWORD,
+                &expired,
+            ),
         ] {
             assert_eq!(
                 outcome(email, password).await,
@@ -220,7 +230,13 @@ async fn authenticate_tells_a_known_account_from_an_unknown_address() {
                 "{case}"
             );
         }
+        let due = SignInOutcome::MustChangePassword(Box::new(AcceptedSignIn {
+            user: must_change,
+            rehashed_password: None,
+        }));
+        assert_eq!(outcome("csere@example.test", PASSWORD).await, due);
         // Only `Accepted` hands out the account.
+        assert_eq!(due.accepted(), None);
         assert_eq!(
             SignInOutcome::Accepted(Box::new(AcceptedSignIn {
                 user: live.clone(),
@@ -354,9 +370,9 @@ async fn record_sign_in_writes_the_pending_changes_in_the_same_update() {
     // An account event that belongs to the sign-in that completes in this
     // request can ride in its `UPDATE`: the bcrypt-to-Argon2id rehash of
     // ADR 0006 §4 when the password step itself issues the full `admin`
-    // session. An account that goes on to the two-factor step or the
-    // forced password change gets no `admin` session at the password step,
-    // so its rehash is an `UPDATE` of its own there, not this one.
+    // session. An account that goes on to the forced password change gets
+    // no `admin` session at the password step: `require_password_change`
+    // stores its rehash (`legacy_passwords.rs`).
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let user = account(db, "athash@example.test", |_| {}).await;

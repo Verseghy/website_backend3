@@ -126,6 +126,9 @@ describe("ChangePasswordPage", () => {
       )
     ).toBeInTheDocument()
     expect(router.state.location.pathname).toBe("/admin/change-password")
+    for (const label of [CURRENT, NEW, REPEAT]) {
+      expect(screen.getByLabelText(label)).toBeRequired()
+    }
 
     await submit("régi jelszó", "új jelszó 2027")
     expect(
