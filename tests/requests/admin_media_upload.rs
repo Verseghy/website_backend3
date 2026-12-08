@@ -49,14 +49,14 @@ use crate::support::{
 };
 
 /// The route.
-const FILES: &str = "/api/admin/media/files";
+pub(super) const FILES: &str = "/api/admin/media/files";
 
 /// An invented PDF, by its first bytes.
 const PDF: &[u8] = b"%PDF-1.7\nan invented document";
 
 /// Points the app's library and uploads at a new volume with an empty
 /// `uploads/docs/`, and keeps `min_free_bytes` free on it.
-fn use_volume(ctx: &AppContext, min_free_bytes: u64) -> TempMedia {
+pub(super) fn use_volume(ctx: &AppContext, min_free_bytes: u64) -> TempMedia {
     let volume = TempMedia::new();
     fs::create_dir_all(volume.settings().root.join("uploads/docs")).expect("create the folder");
     let media = volume.settings_with_reserve(min_free_bytes);
@@ -83,7 +83,7 @@ async fn media_manager(ctx: &AppContext) -> User {
 }
 
 /// One multipart part with its leading boundary.
-fn part(name: &str, file_name: &str, content: &[u8]) -> Vec<u8> {
+pub(super) fn part(name: &str, file_name: &str, content: &[u8]) -> Vec<u8> {
     let head = format!(
         "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; \
          filename=\"{file_name}\"\r\nContent-Type: text/html\r\n\r\n"
@@ -92,20 +92,30 @@ fn part(name: &str, file_name: &str, content: &[u8]) -> Vec<u8> {
 }
 
 /// The session cookie of `user`.
-fn session_cookie(ctx: &AppContext, user: &User) -> String {
+pub(super) fn session_cookie(ctx: &AppContext, user: &User) -> String {
     let token = session_token(ctx, user, SessionScope::Admin);
     format!("{SESSION_COOKIE_NAME}={token}")
 }
 
 /// POSTs `parts` to [`FILES`] with `query`, as `user` or without a session.
 async fn send(
-    (server, ctx): (&TestServer, &AppContext),
+    app: (&TestServer, &AppContext),
     user: Option<&User>,
     query: &str,
     parts: &[Vec<u8>],
 ) -> TestResponse {
+    post_parts(app, user, &format!("{FILES}{query}"), parts).await
+}
+
+/// POSTs `parts` to `path`, as `user` or without a session.
+pub(super) async fn post_parts(
+    (server, ctx): (&TestServer, &AppContext),
+    user: Option<&User>,
+    path: &str,
+    parts: &[Vec<u8>],
+) -> TestResponse {
     let mut request = server
-        .method(Method::POST, &format!("{FILES}{query}"))
+        .method(Method::POST, path)
         .add_header(ORIGIN, ADMIN_ORIGIN);
     if let Some(user) = user {
         request = request.add_header(COOKIE, session_cookie(ctx, user));
@@ -120,7 +130,12 @@ async fn send(
 
 /// Asserts the refusal `code` with `status` and `field`, and returns its
 /// `params`.
-fn assert_refused(response: &TestResponse, status: u16, code: &str, field: &Value) -> Value {
+pub(super) fn assert_refused(
+    response: &TestResponse,
+    status: u16,
+    code: &str,
+    field: &Value,
+) -> Value {
     let body = response.json::<Value>();
     assert_eq!(response.status_code().as_u16(), status, "{body}");
     assert_eq!(body["error"], json!(code), "{body}");
@@ -129,7 +144,7 @@ fn assert_refused(response: &TestResponse, status: u16, code: &str, field: &Valu
 }
 
 /// The value of a series of the app's metrics.
-fn metric(ctx: &AppContext, series: &str) -> f64 {
+pub(super) fn metric(ctx: &AppContext, series: &str) -> f64 {
     let metrics = ctx.shared_store.get::<Metrics>().expect("registered");
     let text = metrics.render().expect("renders");
     text.lines()

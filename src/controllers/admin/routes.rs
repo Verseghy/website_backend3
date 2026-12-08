@@ -250,6 +250,10 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("authors", &[AccessAction::Create]),
         AdminRoute::put("/authors/{id}", authors::WRITE, authors::update)
             .serving("authors", &[AccessAction::Edit]),
+        // A new image for an author (AUT-03).
+        AdminRoute::post("/authors/{id}/image", authors::WRITE, authors::upload_image)
+            .upload()
+            .serving("authors", &[AccessAction::Edit]),
         AdminRoute::get(
             "/authors/{id}/revisions",
             authors::HISTORY,
@@ -981,6 +985,7 @@ mod tests {
             (Method::GET, "/{id}", read),
             (Method::POST, "", edit),
             (Method::PUT, "/{id}", edit),
+            (Method::POST, "/{id}/image", edit),
             (Method::GET, "/{id}/revisions", edit),
             (Method::GET, "/{id}/revisions/{no}", edit),
             (Method::GET, "/{id}/activity", edit),

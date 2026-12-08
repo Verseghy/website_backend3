@@ -7,6 +7,7 @@ import { createDataProvider } from "@/data-provider/data-provider"
 import {
   AUTHORS_PATH,
   AUTHORS_RESOURCE,
+  authorEditRequest,
   authorRequest,
   createAuthorHandlers,
   parseAuthor,
@@ -73,6 +74,19 @@ describe("authorRequest", () => {
   )
 })
 
+describe("authorEditRequest", () => {
+  it("adds the image's address, or null for none", () => {
+    const { id, ...fields } = AUTHOR
+    expect(authorEditRequest({ ...fields, id })).toEqual(fields)
+    for (const image of [null, undefined, 5]) {
+      expect(authorEditRequest({ ...AUTHOR, image })).toEqual({
+        ...fields,
+        image: null,
+      })
+    }
+  })
+})
+
 /**
  * The data provider with the authors' handlers, over one answer.
  *
@@ -105,7 +119,7 @@ describe("the authors' handlers", () => {
     )
   })
 
-  it("save an author with its two fields, without its image", async () => {
+  it("create an author without an image, and save one with it", async () => {
     const { fetch, provider } = providerAnswering(AUTHOR)
     const data = { ...AUTHOR, description: null }
     await expect(provider.create(AUTHORS_RESOURCE, { data })).resolves.toEqual({
@@ -114,12 +128,29 @@ describe("the authors' handlers", () => {
     await expect(
       provider.update(AUTHORS_RESOURCE, { id: 7, data, previousData: AUTHOR })
     ).resolves.toEqual({ data: AUTHOR })
-    const body = JSON.stringify({ name: AUTHOR.name, description: null })
+    const body = { name: AUTHOR.name, description: null }
     expect(
-      fetch.mock.calls.map(([url, init]) => [init?.method, url, init?.body])
+      fetch.mock.calls.map(([url, init]) => [
+        init?.method,
+        url,
+        JSON.parse(String(init?.body)),
+      ])
     ).toEqual([
       ["POST", `/api/admin${AUTHORS_PATH}`, body],
-      ["PUT", `/api/admin${AUTHORS_PATH}/7`, body],
+      ["PUT", `/api/admin${AUTHORS_PATH}/7`, { ...body, image: AUTHOR.image }],
+    ])
+  })
+
+  it("upload a newly chosen image for the author", async () => {
+    const { fetch, provider } = providerAnswering(AUTHOR)
+    const data = { ...AUTHOR, image: new File(["x"], "kep.png") }
+    await provider.update(AUTHORS_RESOURCE, {
+      id: 7,
+      data,
+      previousData: AUTHOR,
+    })
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      `/api/admin${AUTHORS_PATH}/7/image`,
     ])
   })
 })

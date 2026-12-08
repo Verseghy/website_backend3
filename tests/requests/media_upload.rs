@@ -1,12 +1,11 @@
 //! The admin upload path over HTTP, as every upload endpoint runs it
 //! (ADR 0015 §6 and §7, ADR 0021 §4, ADR 0023 §5).
 //!
-//! No entity image endpoint exists yet (the first is the author image; the
-//! media library's upload has its own tests, `admin_media_upload.rs`), so these
-//! tests mount a probe route that does exactly what `controllers::admin::
-//! media` tells an endpoint to do: read the one file part with
-//! `receive_image_part`, store it with `models::media::store_entity_image`,
-//! and answer any error with `upload_error_response`. In front of it is the
+//! The endpoints have their own tests (`admin_authors_image.rs`,
+//! `admin_media_upload.rs`). What every entity's image upload shares is tested
+//! here once, without an entity: a probe route stores the one file part with
+//! `controllers::admin::media::store_image_part` and answers any error with
+//! `upload_error_response`. In front of it is the
 //! request body limit that `config/test.yaml` gives the server, applied as
 //! Loco's `limit_payload` middleware applies it (`DefaultBodyLimit::max`,
 //! loco-rs 1.4.0 `src/controller/middleware/limit_payload.rs`), so the
@@ -14,7 +13,7 @@
 //! multipart reader. The JSON routes' own 4 MiB limit is tested through the
 //! real app on the sign-in (`auth_login.rs`).
 
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 use axum::{
     Json, Router,
@@ -25,20 +24,25 @@ use axum::{
     routing::post,
 };
 use backend3::{
-    controllers::admin::media::{
-        FILE_PART, INVALID_UPLOAD_BODY, media_uploads, receive_image_part, upload_error_response,
+    controllers::{
+        admin::media::{
+            FILE_PART, INVALID_UPLOAD_BODY, MediaUploads, media_uploads, store_image_part,
+            upload_error_response,
+        },
+        metrics::uploads::UploadMetrics,
     },
     domain::{
         image_optimise::{PixelBudget, PngEffort},
         media_rules::{EntityImageFolder, is_entity_image_name},
     },
-    models::media::{UploadGate, random_name_bytes, store_entity_image},
-    settings::{ImageOptimisationSettings, MediaSettings, Settings},
+    models::media::UploadGate,
+    settings::{ImageOptimisationSettings, Settings},
 };
 use futures_util::stream;
 use loco_rs::{
     controller::middleware::limit_payload::DefaultBodyLimitKind, environment::Environment,
 };
+use prometheus_client::registry::Registry;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -47,37 +51,12 @@ use crate::support::{TempMedia, image_fixture, with_app};
 /// The multipart boundary of every request below.
 pub(super) const BOUNDARY: &str = "backend3-test-boundary";
 
-/// What the probe route needs: the settings and the gate that an endpoint
-/// takes from `MediaUploads`.
-struct Probe {
-    media: MediaSettings,
-    images: ImageOptimisationSettings,
-    gate: UploadGate,
-}
-
 /// The probe endpoint: an author image upload without the author.
 async fn upload(
-    State(probe): State<Arc<Probe>>,
+    State(uploads): State<MediaUploads>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> loco_rs::Result<Response> {
-    let received = match receive_image_part(multipart, &probe.media, &probe.images).await {
-        Ok(received) => received,
-        Err(error) => return upload_error_response(&error),
-    };
-    let name = match random_name_bytes() {
-        Ok(name) => name,
-        Err(error) => return upload_error_response(&error),
-    };
-    match store_entity_image(
-        received,
-        EntityImageFolder::AuthorImages,
-        name,
-        &probe.media,
-        &probe.images,
-        &probe.gate,
-    )
-    .await
-    {
+    match store_image_part(multipart, EntityImageFolder::AuthorImages, &uploads).await {
         Ok(stored) => Ok(Json(json!({
             "storedValue": stored.stored_value,
             "path": stored.path,
@@ -106,18 +85,19 @@ pub(super) fn configured_body_limit() -> usize {
 
 /// The probe router on `volume`, behind the configured body limit.
 fn router(volume: &TempMedia) -> Router {
-    let probe = Probe {
+    let uploads = MediaUploads {
         media: volume.settings().clone(),
         images: ImageOptimisationSettings {
             pixel_budget: PixelBudget::DEFAULT,
             png: PngEffort::DEFAULT,
         },
         gate: UploadGate::new(),
+        metrics: UploadMetrics::register(&mut Registry::default()),
     };
     Router::new()
         .route("/upload", post(upload))
         .layer(axum::extract::DefaultBodyLimit::max(configured_body_limit()))
-        .with_state(Arc::new(probe))
+        .with_state(uploads)
 }
 
 /// One part of a multipart body, with its leading boundary.

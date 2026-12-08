@@ -43,6 +43,7 @@ use crate::domain::{
         RecordState, ShownActor, changed_fields, ordered_fields, reference_ids, revision_actor,
     },
     list_query::{Collation, Direction, ListQuery, OrderTerm},
+    owned_files::{FILE_OWNERS, column_addresses},
     revision::{Reason, RevisionSnapshot, comparable_snapshot},
 };
 
@@ -51,7 +52,8 @@ use crate::domain::{
 pub struct SnapshotField {
     /// The field's name, one of the snapshot type's `FIELDS`.
     pub name: &'static str,
-    /// Its value in the snapshot type's current shape.
+    /// Its value in the snapshot type's current shape, with an image as its
+    /// address.
     pub value: Value,
     /// The ids in `value` that name no row any more, ascending and each once;
     /// empty for a field that is not one of the type's `REFERENCES`.
@@ -304,6 +306,11 @@ pub async fn revisions_page(
 /// A field that holds ids of other rows says which of them were permanently
 /// deleted since. A row in the trash can come back, so its id stays.
 ///
+/// An image field ([`FILE_OWNERS`]) holds addresses below `/storage`, as the
+/// record's own route sends them and not as the snapshot stores them
+/// ([`column_addresses`]): the panel compares the two, and a revert sends the
+/// address back (`super::owned_files::kept_image`).
+///
 /// - `db`: the connection or transaction to read with.
 /// - `entity_id`: the record's id.
 /// - `revision_no`: the revision's number.
@@ -327,6 +334,13 @@ pub async fn snapshot_fields<S: RevisionSnapshot>(
         .map_err(ModelError::wrap)?;
     let mut fields = Vec::new();
     for (name, value) in ordered_fields::<S>(snapshot) {
+        let value = match FILE_OWNERS
+            .iter()
+            .find(|owner| owner.entity == S::ENTITY_TYPE && owner.column == name)
+        {
+            Some(owner) => column_addresses(owner.folder, &value),
+            None => value,
+        };
         let purged_ids = match S::REFERENCES.iter().find(|named| named.field == name) {
             Some(reference) => missing_ids(db, reference.table, reference_ids(&value)).await?,
             None => Vec::new(),

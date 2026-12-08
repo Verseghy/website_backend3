@@ -53,6 +53,13 @@ if (hasWindow) {
   Element.prototype.scrollIntoView = () => {}
 }
 
+// jsdom has no object URLs, which the image input shows a chosen file with.
+// A `node` file keeps Node's own.
+if (hasWindow) {
+  URL.createObjectURL = () => "blob:proba"
+  URL.revokeObjectURL = () => {}
+}
+
 let unexpected: unknown[][] = []
 
 beforeEach(() => {

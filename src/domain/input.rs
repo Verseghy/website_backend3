@@ -78,6 +78,9 @@ pub enum FieldRule {
     /// The text is no e-mail address that the sign-in screen takes
     /// ([`is_email`]).
     InvalidEmail,
+    /// The image is neither the record's own nor one of its revisions'. Only
+    /// the model can tell (`models::owned_files::kept_image`).
+    UnknownImage,
 }
 
 impl fmt::Display for FieldRule {
@@ -101,6 +104,8 @@ impl fmt::Display for FieldRule {
                  1984 without a Budapest midnight"
             ),
             Self::InvalidEmail => formatter.write_str("is not an e-mail address"),
+            Self::UnknownImage => formatter
+                .write_str("is not the address of an image that the record has or once had"),
         }
     }
 }
@@ -586,6 +591,10 @@ mod tests {
         assert_eq!(
             FieldError::new("color", FieldRule::InvalidColor).to_string(),
             "color is not a colour of the form #rrggbb"
+        );
+        assert_eq!(
+            FieldError::new("image", FieldRule::UnknownImage).to_string(),
+            "image is not the address of an image that the record has or once had"
         );
         assert_eq!(
             FieldError::new("name", FieldRule::InvalidCharacter).to_string(),

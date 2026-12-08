@@ -157,19 +157,21 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    An upload handler (the media library's, or an entity image field's) is
    marked `.upload()` in the table, so it keeps the 128 MiB of
    `server.middlewares.limit_payload` (ADR 0015 §6). It takes
-   `Result<Multipart, MultipartRejection>` last, reads the one `file` part
-   with `controllers::admin::media::receive_image_part` (the media and image
-   settings of `media_uploads(&ctx)`), stores it with
-   `models::media::store_entity_image` (folder, `random_name_bytes()`, and
-   the same settings and the gate), and answers every error with
-   `upload_error_response`, which maps each refusal to its Hungarian
-   `ErrorCode` and its status (ADR 0021 §4): an upload that would leave less
-   than `media.min_free_bytes` free is `507 insufficient_storage` (research:
-   DECISIONS R24 (D121)). It counts each request in the upload metrics:
-   `media_uploads(&ctx)?.metrics.start()` first, then `stored` or `end` on
-   that record (`AGENTS.md`, "Metrics"). The model writes no row and no activity entry:
-   the handler stores `stored.stored_value` on its entity in its own
-   transaction. That is the legacy rows' shape, the bare `<32 hex>.<ext>`
+   `Result<Multipart, MultipartRejection>` last. An entity's image upload
+   (`controllers::admin::authors::upload_image` is the first; recipe 12
+   step 9 has the rest of the field) reads and stores the one `file` part
+   with `controllers::admin::media::store_image_part` (the folder and
+   `media_uploads(&ctx)?`), and counts and answers what goes wrong with
+   `ImageFailure`. Its `upload_error_response` maps each refusal to its
+   Hungarian `ErrorCode` and its status (ADR 0021 §4): an upload that would
+   leave less than `media.min_free_bytes` free is `507 insufficient_storage`
+   (research: DECISIONS R24 (D121)). It counts each request in the upload
+   metrics: `media_uploads(&ctx)?.metrics.start()` first, then `stored` or
+   `end` on that record (`AGENTS.md`, "Metrics"). `store_image_part` writes
+   no row and no activity entry: the handler stores `stored.stored_value` on
+   its entity in its own transaction, begun only after the file is stored,
+   so a slow upload holds no connection. That is the legacy rows' shape, the
+   bare `<32 hex>.<ext>`
    or `index/<32 hex>.<ext>` for a post's index image
    (`media_rules::stored_value`, data-migration.md §6), never `stored.path`,
    the path below the root: the public URL is
@@ -189,8 +191,12 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    registered column against the migrated schema. A replace or a clear
    removes no file: the old file stays while a revision shows it, and goes
    with the record's purge (step 7 of recipe 2).
-   Request tests of an upload endpoint follow `tests/requests/media_upload.rs`
-   and give each test its own media volume (`tests/support::TempMedia`).
+   Request tests of an entity's image follow
+   `tests/requests/admin_authors_image.rs` and give each test its own media
+   volume (`tests/support::TempMedia`); what every upload shares is tested in
+   `tests/requests/media_upload.rs`. Add the routes that send the image to
+   `tests/requests/admin_media_urls.rs`, which holds every media address of
+   the admin API to `/storage/...` (ADR 0015 §3).
    A handler for a signed-in account takes
    `controllers::admin::session::AdminSession`, which hands it the session
    that the route table's guard opened for the request: the account, loaded
@@ -1643,23 +1649,25 @@ updates, and both answer the saved record as the record route sends it.
    codes of these shared rules are `snake_case` (`field_required`,
    `field_too_long` with `max`, `field_invalid_character`,
    `field_invalid_color`, `field_invalid_day` with `max_year`, for a day whose
-   midnight `input::stored_day` cannot store, `field_invalid_email`). A rule of
-   one resource only (`post.date_required`) is a dotted code of its own. Unit
-   tests and proptests, as recipe 1 step 4; the revision snapshot type (recipe 2
-   step 6) goes in the same module.
+   midnight `input::stored_day` cannot store, `field_invalid_email`,
+   `field_unknown_image`, step 9). A rule of one resource only
+   (`post.date_required`) is a dotted code of its own. Unit tests and proptests,
+   as recipe 1 step 4; the revision snapshot type (recipe 2 step 6) goes in the
+   same module.
 2. **The request DTO** in `src/dtos/admin/<resource>.rs`: a struct of the
    writable fields only, with `ts_rs::TS` and a hand-written `Deserialize`
    that reads a private derived struct with `#[serde(deny_unknown_fields)]`
    through `dtos::admin::write::deserialize_object`, which takes a JSON
    object and nothing else (recipe 1 step 6), as `LabelRequest` does. One DTO
-   serves the create and the update when both write the same fields. A body
-   with another member (the record's `id`, an audit column, a typo), a
+   serves the create and the update when both write the same fields; an image
+   is the exception (step 9). A body with another member (the record's `id`, an audit column, a typo), a
    repeated or mistyped member, a missing required one, or a body that is
    not an object is refused whole as `422 invalid_body` before any field is
    checked (SHR-10), so the admin's data provider sends the DTO's members
    only, never ra-core's whole `data` (step 8). An optional text is an
    `Option<String>`, and leaving it out counts as `null`, so an update that
-   leaves it out clears the column (`AuthorRequest`). Test that it
+   leaves it out clears the column (`AuthorEditRequest`'s `description`; its
+   image is the exception, step 9). Test that it
    reads exactly its members and refuses each of those, and that its member
    names are the domain's field constants. The DTO never declares
    `revert_of`: an update's body is a `dtos::admin::write::UpdateRequest` of
@@ -1771,6 +1779,25 @@ updates, and both answer the saved record as the record route sends it.
    create, an edit and a refusal at its input (`e2e/label-forms.spec.ts`);
    what such a test writes must not disturb the tests beside it, and is
    deleted at its end (`e2e/written-labels.ts`).
+9. **An image field** (`authors.image` is the first; parity AUT-03; ADR 0015
+   §6). A new file goes through a route of its own,
+   `POST /api/admin/<resource>/{id}/<field>` with the update's permission
+   (recipe 1 step 7), which saves it with a model method of its own
+   (`ActiveModel::set_image`) and answers the record. That route needs the
+   record's id, so an author is created without an image, and its update has a
+   DTO of its own (`AuthorEditRequest`). An image that the create requires, as
+   a post's index image (parity POS-H13), cannot come this way: its slice
+   designs the create. In the update's DTO the image is a required nullable
+   member (`deserialize_with = "Option::deserialize"`): a client that leaves
+   it out must not clear it. It is the address that the record route sends, or
+   `null` to clear. The model turns it into the stored value with
+   `models::owned_files::kept_image`, which takes only the row's own image or
+   one of the record's revisions', after it has read the row under the
+   update's own lock (`LockType::NoKeyUpdate`); the handler answers the
+   refusal that `owned_files::refused_field` recognises like any refused
+   field. In the admin the input is `resources/ImageInput.tsx`, and
+   `createWriteHandlers` gets `toUpdateRequest` and `imageField`: a save
+   uploads a newly chosen file first, then sends the rest.
 
 ---
 
@@ -1958,12 +1985,11 @@ one revision. The handlers are generic over the entity
    (`admin/src/resources/history/LoadedRevision.tsx`) and writes nothing, and
    the next save of the form is an update with `revert_of`. Each value
    goes, as the snapshot holds it, to the input whose `source` is the
-   snapshot field's name, so the two have one name and the same shape. The
-   first field with an input that is stored in another shape than the record
-   route sends (an instant that goes out as a Budapest wall time, or an
-   author's image, a file name that goes out as an address, once the author
-   form has its input) is converted on the server, in
-   `models::history::snapshot_fields`. A field that the
+   snapshot field's name, so the two have one name and the same shape. A
+   field that is stored in another shape than the record route sends is
+   converted on the server, in `models::history::snapshot_fields`. It already
+   turns the columns of `FILE_OWNERS` into addresses; the first instant that
+   goes out as a Budapest wall time joins it. A field that the
    answer leaves out, which is rich text (step 2), keeps what its input
    holds. An id that names no row any more is dropped, and the notice above
    the form names its field; that needs the type's `REFERENCES` (recipe 2

@@ -128,7 +128,13 @@ ADR 0005 (bindings) before changing anything here.
   the tabs of `src/resources/FormTabs.tsx`, whose closed panels stay mounted,
   so every save sends all of them, and a refused save opens the tab of the
   refused input. A help text is the `helperText` of an input, a
-  `resources.<resource>.help.*` key. Every field the server requires
+  `resources.<resource>.help.*` key. A record's own image is an
+  `ImageInput` (`src/resources/ImageInput.tsx`), never the kit's: it shows,
+  replaces and clears the image, and refuses a wrong type or size at once.
+  The form holds the chosen `File` until the save, when `createWriteHandlers`
+  (`imageField`) uploads it and then sends the rest. The upload needs the
+  record's id, so a new author takes an image after its first save; a field
+  that the create requires (POS-H13) needs another way. Every field the server requires
   has `required()`, which shows the marker (SHR-07); the other rules are the
   server's, whose refusal appears at its input in Hungarian through
   `createWriteHandlers` of `src/data-provider/write-handlers.ts`, or as a

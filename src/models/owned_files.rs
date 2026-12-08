@@ -3,7 +3,8 @@
 //! (ADR 0011 §6 "Files", ADR 0015 §3, ADR 0016 §3). A purge collects its
 //! record's files with [`files_of_record`] before it deletes the record, and
 //! the `DeleteOwnedFiles` worker (`src/workers/delete_owned_files.rs`) calls
-//! [`delete_unreferenced`] after the purge has committed.
+//! [`delete_unreferenced`] after the purge has committed. An update that
+//! keeps an image, or brings an earlier one back, goes through [`kept_image`].
 //!
 //! A model module without an entity (ADR 0008 rule 5): it reads the tables
 //! of every entity that owns files and the `revisions` table, and it removes
@@ -41,8 +42,9 @@
 //! two steps with no lock between them, and nothing needs one: no new
 //! reference to an existing file can appear in between. An upload always
 //! makes a new name (128 random bits, `media_rules::entity_image_name`), and
-//! the only write that stores an existing name again is a revert, whose
-//! revision refers to the name already, so the check has seen it.
+//! the only other write that stores a name is an update, which takes it from
+//! the record's own row or revisions ([`kept_image`]). Those refer to the
+//! name already, so the check has seen it.
 //!
 //! **What removal means.** Each folder below `media.root` is opened without
 //! following a symbolic link, as the upload model does (ADR 0015 §6), and
@@ -54,6 +56,7 @@
 
 use std::{io, os::fd::OwnedFd, path::PathBuf, sync::Arc};
 
+use loco_rs::model::{ModelError, ModelResult};
 use rustix::{
     fs::{self as at, AtFlags, Mode, OFlags},
     io::Errno,
@@ -63,6 +66,7 @@ use serde_json::Value;
 
 use crate::{
     domain::{
+        input::{FieldError, FieldRule},
         owned_files::{
             FileOwner, FileOwnerError, NoOwner, OwnedPath, check_file_owners, column_values,
             owners_of, require_owners, snapshot_owners,
@@ -71,6 +75,7 @@ use crate::{
             RevisionSnapshot, SnapshotObject, SnapshotTypeError, check_snapshot_type,
             comparable_snapshot,
         },
+        storage_rules::entity_image_url,
     },
     settings::MediaSettings,
 };
@@ -290,6 +295,70 @@ pub async fn files_of_record<S: RevisionSnapshot>(
         }
     }
     Ok(files)
+}
+
+/// The value that an update stores for a single-image column: what the
+/// record's form names by its address, or none.
+///
+/// - `S`: the entity's revision snapshot type, as [`files_of_record`] takes
+///   it.
+/// - `db`: the save's transaction.
+/// - `owner`: the column's line of the registry.
+/// - `entity_id`: the record's id.
+/// - `current`: the column's value in the record's row.
+/// - `address`: the address that the request sent, below `/storage`
+///   (`domain::storage_rules::entity_image_url`); `None` clears the column.
+///
+/// Only an image that the record has, or that one of its revisions shows, can
+/// be named. So no request can make a record own another record's file, or
+/// one that is being removed (the module documentation, "Why checking, then
+/// removing, is safe"). The revisions are read only when the address is not
+/// the current one, so an ordinary save does not read them.
+///
+/// # Errors
+///
+/// - [`ModelError::Any`] with the [`FieldError`] of the column and
+///   [`FieldRule::UnknownImage`] for any other address ([`refused_field`]);
+/// - [`ModelError::Any`] with the [`OwnedFilesError`] of [`files_of_record`].
+pub async fn kept_image<S: RevisionSnapshot>(
+    db: &impl ConnectionTrait,
+    owner: FileOwner,
+    entity_id: i64,
+    current: Option<&str>,
+    address: Option<&str>,
+) -> ModelResult<Option<String>> {
+    let Some(address) = address else {
+        return Ok(None);
+    };
+    let is_at_address = |value: &str| {
+        entity_image_url(owner.folder, value).is_ok_and(|of_value| of_value == address)
+    };
+    if let Some(current) = current.filter(|value| is_at_address(value)) {
+        return Ok(Some(current.to_owned()));
+    }
+    files_of_record::<S>(db, &[owner], entity_id)
+        .await
+        .map_err(ModelError::wrap)?
+        .iter()
+        .map(OwnedPath::stored_value)
+        .find(|value| is_at_address(value))
+        .map(|value| Some(value.to_owned()))
+        .ok_or_else(|| ModelError::wrap(FieldError::new(owner.column, FieldRule::UnknownImage)))
+}
+
+/// The field that a write method refused once it had read the record, which
+/// the write contract answers with a `422`
+/// (`dtos::admin::write::field_error_envelope`).
+///
+/// - `error`: the error of a write method that called [`kept_image`].
+///
+/// `None` for every other error.
+#[must_use]
+pub fn refused_field(error: &ModelError) -> Option<FieldError> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref().copied(),
+        _ => None,
+    }
 }
 
 /// The registered columns of record `entity_id`'s row as one JSON object,

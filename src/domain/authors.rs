@@ -1,4 +1,4 @@
-//! The pure rules of authors, „szerzők” (parity AUT-01, AUT-02; ADR 0009,
+//! The pure rules of authors, „szerzők” (parity AUT-01 to AUT-03; ADR 0009,
 //! ADR 0011 §4, ADR 0020).
 //!
 //! - The list contract of `GET /api/admin/authors` ([`LIST`]): the fields a
@@ -12,13 +12,17 @@
 //!   every create and update writes, and the legacy import for every author
 //!   it brings (ADR 0011 §4; `super::import_mysql::authors`).
 //!
-//! A save does not write the image yet: the upload comes with its own slice.
+//! The image has no rule here: the upload's are `super::media_rules`', and an
+//! update may only name an image that the author has or had
+//! (`models::owned_files::kept_image`).
 
 use serde::{Deserialize, Serialize};
 
 use super::{
     input::{self, FieldError},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
+    media_rules::EntityImageFolder,
+    owned_files::FileOwner,
     revision::RevisionSnapshot,
 };
 
@@ -30,6 +34,20 @@ pub const NAME_FIELD: &str = "name";
 /// and the column it is stored in.
 pub const DESCRIPTION_FIELD: &str = "description";
 
+/// The image field of an author update, as the request DTO spells it
+/// (`dtos::admin::authors::AuthorEditRequest`), and the column it is stored
+/// in.
+pub const IMAGE_FIELD: &str = "image";
+
+/// The authors' line of the file-owner registry
+/// (`super::owned_files::FILE_OWNERS`): the image is the bare name of a file
+/// in `authors_images/`.
+pub const IMAGE_OWNER: FileOwner = FileOwner {
+    entity: AuthorRevision::ENTITY_TYPE,
+    column: IMAGE_FIELD,
+    folder: EntityImageFolder::AuthorImages,
+};
+
 /// The most characters an author's name has, once trimmed: the limit of the
 /// old admin (parity AUT-02; ADR 0009, "Column types": the length limit lives
 /// in domain validation, not in the schema).
@@ -39,8 +57,8 @@ pub const NAME_MAX_CHARS: usize = 255;
 /// of the old admin (parity AUT-02).
 pub const DESCRIPTION_MAX_CHARS: usize = 1024;
 
-/// The fields of an author save, checked and trimmed: what a create or an
-/// update writes, and nothing else (parity SHR-10).
+/// The text fields of an author save, checked and trimmed. A create writes
+/// nothing else, and an update only the image besides (parity SHR-10).
 ///
 /// The only way to build one is [`AuthorInput::check`], so a value that
 /// reaches the model has passed every rule; its fields are private for that
@@ -98,11 +116,11 @@ impl AuthorInput {
 /// The revision snapshot of an author (ADR 0011 §4), version 1: the fields as
 /// stored after the save.
 ///
-/// The image is in it although no save writes one yet. The column is an owned
-/// file's (`super::owned_files::FILE_OWNERS`), and a purge finds the files of
-/// an author's earlier images only in its revisions (ADR 0011 §6). The first
-/// revision of an author that the legacy import brings holds the author's
-/// image, and the import looks for its file there (data-migration.md §10, V7).
+/// The image is an owned file's column (`super::owned_files::FILE_OWNERS`),
+/// and a purge finds the files of an author's earlier images only in its
+/// revisions (ADR 0011 §6). The first revision of an author that the legacy
+/// import brings holds the author's image, and the import looks for its file
+/// there (data-migration.md §10, V7).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AuthorRevision {
     /// The author's name.
@@ -117,7 +135,7 @@ pub struct AuthorRevision {
 impl RevisionSnapshot for AuthorRevision {
     const ENTITY_TYPE: &'static str = "authors";
     const SCHEMA_VERSION: i32 = 1;
-    const FIELDS: &'static [&'static str] = &[NAME_FIELD, DESCRIPTION_FIELD, "image"];
+    const FIELDS: &'static [&'static str] = &[NAME_FIELD, DESCRIPTION_FIELD, IMAGE_FIELD];
 }
 
 /// What the admin list of authors accepts (the shared list contract of

@@ -13,23 +13,37 @@ use crate::support::repository_root;
 /// The admin module with the copy.
 const MIRROR: &str = "admin/src/resources/media/upload-rules.ts";
 
-#[test]
-fn the_admin_offers_the_extensions_that_the_server_takes() {
+/// The extensions that the array `name` of [`MIRROR`] lists.
+fn offered(name: &str) -> Vec<String> {
     let path = repository_root().join(MIRROR);
     let source = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let list = source
-        .split_once("export const UPLOAD_EXTENSIONS = [")
+        .split_once(&format!("export const {name} = ["))
         .and_then(|(_, rest)| rest.split_once("] as const"))
-        .unwrap_or_else(|| panic!("{MIRROR} must declare UPLOAD_EXTENSIONS"))
+        .unwrap_or_else(|| panic!("{MIRROR} must declare {name}"))
         .0;
     // Every second piece is inside the quotes.
-    let offered: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
-    let taken: BTreeSet<&str> = ImageExtension::ALL
-        .map(ImageExtension::as_str)
+    list.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_admin_offers_the_extensions_that_the_server_takes() {
+    let images = ImageExtension::ALL.map(ImageExtension::as_str);
+    let library = images
         .into_iter()
-        .chain(DocumentExtension::ALL.map(DocumentExtension::as_str))
-        .collect();
-    assert_eq!(offered.len(), taken.len(), "{offered:?}");
-    assert_eq!(BTreeSet::from_iter(offered), taken);
+        .chain(DocumentExtension::ALL.map(DocumentExtension::as_str));
+    for (name, taken) in [
+        ("IMAGE_EXTENSIONS", BTreeSet::from(images)),
+        ("UPLOAD_EXTENSIONS", library.collect()),
+    ] {
+        let offered = offered(name);
+        assert_eq!(offered.len(), taken.len(), "{name}: {offered:?}");
+        let offered: BTreeSet<&str> = offered.iter().map(String::as_str).collect();
+        assert_eq!(offered, taken, "{name}");
+    }
 }
