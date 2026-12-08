@@ -14,6 +14,7 @@
  * guard fails on a missing one.
  */
 import { randomUUID } from "node:crypto"
+import { mkdir } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 
 import type { Page } from "@playwright/test"
@@ -74,6 +75,18 @@ function fixture(name: string): string {
     new URL(`../../tests/fixtures/images/${name}`, import.meta.url)
   )
 }
+
+/**
+ * The media root of `config/e2e.yaml`. An upload fails without it, and a fresh
+ * checkout, such as the CI job's, has none.
+ */
+const MEDIA_ROOT = fileURLToPath(
+  new URL("../../target/media/e2e/public/", import.meta.url)
+)
+
+test.beforeAll(async () => {
+  await mkdir(MEDIA_ROOT, { recursive: true })
+})
 
 /** The author that has an image, until its test has cleared it. */
 let withImage: { readonly id: number; readonly name: string } | undefined
