@@ -8,11 +8,14 @@
 //! model module without an entity (rule 5).
 //!
 //! - [`activity_log`]: the append-only activity log (ADR 0011 §5).
+//! - [`authors`]: the post authors (parity AUT-01), with the live-row finders
+//!   every read of them goes through (ADR 0011 §3).
 //! - [`job_queue`]: Loco's job queue table, read for `/metrics`; a model
 //!   module without an entity.
 //! - [`labels`]: the post labels (parity LBL-01, LBL-02), with the live-row
-//!   finders every read of them goes through (ADR 0011 §3), and the create
-//!   and edit that write a label under the safety net (ADR 0011 §7).
+//!   finders every read of them goes through (ADR 0011 §3), the create and
+//!   edit that write a label under the safety net (ADR 0011 §7), and their
+//!   trash.
 //! - [`list_page`]: one page of an admin list and its total, read in one
 //!   snapshot (the shared admin list contract); a model module without an
 //!   entity.
@@ -22,9 +25,16 @@
 //! - [`media`]: the uploads volume: an upload streamed to staging, optimised
 //!   and renamed into place (ADR 0015 §6, §7); a model module without an
 //!   entity.
+//! - [`media_library`]: the folders and files of `uploads/`, listed, and a new
+//!   folder (ADR 0015 §5); a model module without an entity.
 //! - [`owned_files`]: whether anything still refers to an owned file, and
 //!   the removal of those nothing refers to (ADR 0011 §6, ADR 0016 §3); a
 //!   model module without an entity.
+//! - [`pages`]: the information pages (ADR 0018 §2), with the live-row finders
+//!   every read of them goes through (ADR 0011 §3) and the slug of a new one.
+//! - [`post_labels`]: the labels on each post (parity POS-H11).
+//! - [`posts`]: the news posts (ADR 0018 §1), with the live-row finders every
+//!   read of them goes through (ADR 0011 §3).
 //! - [`revisions`]: the append-only revisions of every admin-editable
 //!   entity, and the save that writes a revision with its activity entry
 //!   (ADR 0011 §4, §7).
@@ -34,6 +44,8 @@
 //!   an entity.
 //! - [`task_lock`]: the advisory lock every task runs under (ADR 0016 §4); a
 //!   model module without an entity.
+//! - [`trash`]: the delete, restore and purge that every entity with a trash
+//!   shares (ADR 0011 §6); a model module without an entity.
 //! - [`unique_index`]: which unique index refused a write, the conflict
 //!   that an admin write answers `409` (the write contract); a model module
 //!   without an entity.
@@ -57,17 +69,23 @@
 )]
 pub mod _entities;
 pub mod activity_log;
+pub mod authors;
 pub mod job_queue;
 pub mod labels;
 pub mod list_page;
 pub mod login_throttle;
 pub mod login_throttle_accounts;
 pub mod media;
+pub mod media_library;
 pub mod owned_files;
+pub mod pages;
+pub mod post_labels;
+pub mod posts;
 pub mod revisions;
 pub mod roles;
 pub mod search;
 pub mod task_lock;
+pub mod trash;
 pub mod unique_index;
 pub mod user_permissions;
 pub mod user_roles;

@@ -140,9 +140,9 @@ const STAGED_UPLOAD_MODE: u32 = 0o600;
 /// write but backend3's.
 const STORED_FILE_MODE: u32 = 0o644;
 
-/// The mode of an entity folder that an upload creates below the root, for
-/// the same reason.
-const FOLDER_MODE: u32 = 0o755;
+/// The mode of a folder that an upload or the media library creates below
+/// the root, for the same reason.
+pub(super) const FOLDER_MODE: u32 = 0o755;
 
 /// The process's one permit to optimise an image (ADR 0015 §7: "A semaphore
 /// allows one optimisation at a time per backend3 process").
@@ -289,7 +289,7 @@ impl From<SpaceShortfall> for UploadError {
 }
 
 /// The full key of [`MediaSettings::root`], for messages.
-const ROOT_KEY: &str = "settings.media.root";
+pub(super) const ROOT_KEY: &str = "settings.media.root";
 /// The full key of [`MediaSettings::tmp_dir`], for messages.
 const TMP_DIR_KEY: &str = "settings.media.tmp_dir";
 
@@ -959,7 +959,7 @@ fn open_folder(
     })
 }
 
-/// Gives a folder that an upload has just created its mode, and flushes its
+/// Gives a folder that backend3 has just created its mode, and flushes its
 /// entry in the parent to the disk, so the folder survives a crash together
 /// with the file that is renamed into it (whose own entry the folder's
 /// `fsync` flushes).
@@ -970,13 +970,20 @@ fn open_folder(
 /// # Errors
 ///
 /// What failed and the operating system's error.
-fn settle_new_folder(parent: &OwnedFd, created: &OwnedFd) -> Result<(), (&'static str, Errno)> {
+pub(super) fn settle_new_folder(
+    parent: &OwnedFd,
+    created: &OwnedFd,
+) -> Result<(), (&'static str, Errno)> {
     // `mkdirat` applies the process's umask, as `openat` does to files.
-    at::fchmod(created, Mode::from_raw_mode(FOLDER_MODE))
-        .map_err(|errno| ("cannot set the mode of a new entity image folder", errno))?;
+    at::fchmod(created, Mode::from_raw_mode(FOLDER_MODE)).map_err(|errno| {
+        (
+            "cannot set the mode of a new folder below the media root",
+            errno,
+        )
+    })?;
     at::fsync(parent).map_err(|errno| {
         (
-            "a new entity image folder could not be flushed into its parent",
+            "a new folder below the media root could not be flushed into its parent",
             errno,
         )
     })

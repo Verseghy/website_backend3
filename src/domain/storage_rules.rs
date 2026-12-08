@@ -15,6 +15,9 @@
 //! - whether a range answer may stand under the request's `If-Range`
 //!   ([`range_answer_stands`]), which `ServeDir` ignores.
 //!
+//! [`entity_image_url`] is the other direction: the address below `/storage`
+//! that the admin API sends for a stored entity image (ADR 0015 §3).
+//!
 //! The router itself only does the file-system work and sets what these
 //! functions return. The media contract suite in `tests/media_contract/`
 //! keeps its own copy of the contract tables (`rules.rs` there) and checks
@@ -37,9 +40,22 @@
 //!   (the suite's reading for refused paths).
 
 use chrono::NaiveDateTime;
-use percent_encoding::percent_decode_str;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
-use crate::domain::media_rules::EntityImageFolder;
+use crate::domain::media_rules::{EntityImageFolder, PathRuleError, relative_segments};
+
+/// The path prefix of the served tree, on all three hosts (ADR 0015 §2).
+pub const STORAGE_PREFIX: &str = "/storage";
+
+/// The bytes that a path segment of a media URL percent-encodes: every byte
+/// but the RFC 3986 unreserved characters (public-api.md §2.3), so `/`
+/// inside a segment and every byte of a non-ASCII name are encoded, and
+/// decoding gives back exactly the segment.
+pub const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 /// The sandbox of ADR 0013 §7, on every response except a PDF's own.
 pub const SANDBOX_CSP: &str =
@@ -123,6 +139,35 @@ const HTTP_DATE_FORMATS: [&str; 3] = [
     "%A, %d-%b-%y %H:%M:%S GMT",
     "%a %b %e %H:%M:%S %Y",
 ];
+
+/// The root-relative address of a stored entity image,
+/// `/storage/<disk>/<stored value>`, which the admin API sends and the admin
+/// loads from its own host (ADR 0015 §3). It is never built from
+/// `media.public_base_url`, which only the public API uses.
+///
+/// - `folder`: the entity's image folder.
+/// - `stored_value`: the value of the entity's column
+///   (`media_rules::stored_value`), or a legacy one of the same shape.
+///
+/// Each segment is percent-encoded with [`SEGMENT`], as in the public API's
+/// media URLs; the names that uploads get need no encoding.
+///
+/// # Errors
+///
+/// The [`PathRuleError`] of a value that names no file below the folder's
+/// disk, such as an empty one or one with a `..` segment, which a browser
+/// would resolve to another address.
+pub fn entity_image_url(
+    folder: EntityImageFolder,
+    stored_value: &str,
+) -> Result<String, PathRuleError> {
+    let mut url = format!("{STORAGE_PREFIX}/{}", folder.disk());
+    for segment in relative_segments(stored_value)? {
+        url.push('/');
+        url.extend(utf8_percent_encode(segment, SEGMENT));
+    }
+    Ok(url)
+}
 
 /// A request path below `/storage`, percent-decoded, that may be looked up
 /// below the media root: its segments are plain names, none empty, none
@@ -470,6 +515,43 @@ mod tests {
         );
         // A raw UTF-8 path, as a test client may send it, reads the same.
         assert_eq!(path("/uploads/kép.gif").relative(), "uploads/kép.gif");
+    }
+
+    #[test]
+    fn an_entity_image_url_is_root_relative_with_encoded_segments() {
+        use EntityImageFolder as F;
+        for (folder, stored, url) in [
+            (
+                F::AuthorImages,
+                "0f1e.JPG",
+                "/storage/authors_images/0f1e.JPG",
+            ),
+            (
+                F::PostIndexImages,
+                "index/0f1e.png",
+                "/storage/posts_images/index/0f1e.png",
+            ),
+            (
+                F::ColleagueImages,
+                "kép (1)?.png",
+                "/storage/colleagues_images/k%C3%A9p%20%281%29%3F.png",
+            ),
+        ] {
+            assert_eq!(entity_image_url(folder, stored).as_deref(), Ok(url));
+        }
+        for (stored, error) in [
+            ("", PathRuleError::Empty),
+            ("/0f1e.png", PathRuleError::Absolute),
+            ("../uploads/a.png", PathRuleError::DotSegment),
+            ("index//a.png", PathRuleError::EmptySegment),
+            ("a\\b.png", PathRuleError::ForbiddenCharacter),
+        ] {
+            assert_eq!(
+                entity_image_url(F::AuthorImages, stored),
+                Err(error),
+                "{stored:?}"
+            );
+        }
     }
 
     #[test]
@@ -882,6 +964,19 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn an_entity_image_url_leads_back_to_the_stored_value(
+            segments in proptest::collection::vec(segment(), 1..3),
+        ) {
+            let stored = segments.join("/");
+            let url = entity_image_url(EntityImageFolder::AuthorImages, &stored).expect("a url");
+            let below = url.strip_prefix(STORAGE_PREFIX).expect("root-relative");
+            prop_assert_eq!(
+                parse_request_path(below).expect("served").relative(),
+                format!("authors_images/{stored}")
+            );
+        }
+
         #[test]
         fn encoded_segments_decode_back_to_the_stored_names(
             segments in proptest::collection::vec(segment(), 1..5),

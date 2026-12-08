@@ -17,9 +17,10 @@
  * - decode-uri-component 0.4 and later: the query-string 7 fork's
  *   `require()` gets a module namespace object, so every non-empty query
  *   throws a TypeError ("decodeComponent is not a function" in Node; the
- *   bundle names the minified variable instead). `vite build`, every other
- *   unit test and the E2E suite stay green, because no screen parses a query
- *   yet, so these tests are the only ones that fail.
+ *   bundle names the minified variable instead). `vite build` stays green.
+ *   The tests that sort, page, search or open a list by its URL fail too
+ *   (`src/resources/labels/LabelList.test.tsx`), but the unit tests of the
+ *   screens run only in Node, never in the bundle.
  * - query-string 8 and later: they export only a default, so ra-core's
  *   `import { parse, stringify } from "@marmelab/query-string"` fails to link
  *   (`MISSING_EXPORT` in `vite build`, a `SyntaxError` in Node and in every

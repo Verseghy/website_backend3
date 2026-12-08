@@ -15,15 +15,17 @@
  * - **No script runs.** An `.svg` and an `.html` file with an inline script
  *   and an event handler run neither, as served, nor with
  *   `Content-Disposition` removed on the way, where the sandbox policy is
- *   the only layer left. A control with both headers removed shows that the
- *   scripts do run without them, so the detector works.
+ *   the only layer left. As served every engine downloads both files, so
+ *   only that second visit shows them, and it must show them. A control with
+ *   both headers removed shows that the scripts do run without them, so the
+ *   detector works.
  * - **How each file opens, recorded per engine.** Whether the SVG, the HTML
  *   and a PDF are shown inline or downloaded, the PDF both as served (no
  *   sandbox) and with the sandbox policy added on the way. [`OUTCOMES`]
- *   holds what each engine did when this spec was written, and editor.md
- *   §16 item 4 records the same as the evidence for the PDF exemption. A
- *   browser update that changes an outcome fails here; the record is then
- *   measured again and updated.
+ *   holds what each engine did when the record was last measured, and
+ *   editor.md §16.1 records the same, for §16 item 4 as the evidence for the
+ *   PDF exemption. A browser update that changes an outcome fails here; the
+ *   record is then measured again and updated.
  *
  * These tests do not use the CSP and console guard of `fixtures.ts`: a
  * sandboxed document reports the scripts it blocks as console errors and
@@ -126,12 +128,11 @@ interface Outcomes {
 }
 
 /**
- * What each engine did when this spec was written (editor.md §16 item 4
- * records the same). Chromium and Firefox download the two `attachment`
- * files and show the PDF in their viewer, also under `sandbox`. Playwright's
- * WebKit for Linux shows SVG and HTML inline despite `attachment`, so there
- * the sandbox is the only layer, and it has no PDF viewer, so it downloads
- * every PDF: its PDF row says nothing about Safari.
+ * What each engine did on 2026-12-07 with Playwright 1.65.1 (editor.md §16.1
+ * records the same, with the browser versions). All three download the two
+ * `attachment` files. Chromium and Firefox show the PDF in their viewer, also
+ * under `sandbox`. Playwright's WebKit for Linux has no PDF viewer, so it
+ * downloads every PDF: its PDF row says nothing about Safari.
  */
 const OUTCOMES: Record<Engine, Outcomes> = {
   chromium: {
@@ -147,8 +148,8 @@ const OUTCOMES: Record<Engine, Outcomes> = {
     sandboxedPdf: "inline",
   },
   webkit: {
-    svg: "inline",
-    html: "inline",
+    svg: "download",
+    html: "download",
     pdf: "download",
     sandboxedPdf: "download",
   },
@@ -295,7 +296,7 @@ function engineOf(browserName: string): Engine {
 
 /** The message of a recorded outcome that no longer holds. */
 const RECORD =
-  "differs from editor.md §16 item 4 and OUTCOMES; measure again and update both"
+  "differs from editor.md §16.1 and OUTCOMES; measure again and update both"
 
 test.describe("files under /storage on the backend3 host", () => {
   for (const [name, bytes, type] of SCRIPTED) {
@@ -316,7 +317,9 @@ test.describe("files under /storage on the backend3 host", () => {
         )
 
         // Without the download header every engine shows the file, and the
-        // sandbox policy alone keeps every script from running.
+        // sandbox policy alone keeps every script from running. A download
+        // runs no script whatever the policy says, so this visit, not the one
+        // above, is the test of the sandbox.
         await rewriteHeaders(context, url, ["content-disposition"])
         const sandboxed = await visit(context, url, type)
         expect(sandboxed.opened).toBe("inline")

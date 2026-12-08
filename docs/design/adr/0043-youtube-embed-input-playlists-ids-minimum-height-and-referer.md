@@ -1,6 +1,6 @@
 # 0043. YouTube embed input, playlists, ids, minimum height and Referer
 
-- Status: Accepted (2026-11-01)
+- Status: Amended by [0049](0049-youtube-mix-lists-dropped-from-links.md) (2026-11-15)
 - Decision questions: none: records the maintainer's answers of 2026-11-01 to items D128-D138 of the third decision register (research: DECISIONS R28), which settle eleven rules for YouTube embeds that [ADR 0013](0013-rich-text-editor-and-html-sanitiser.md) and [editor.md](../editor.md) leave open or state differently from what YouTube writes. It amends four parts of ADR 0013: the YouTube canonical shape of §1, the `POLICY_VERSION` sentence of §1, the YoutubeEmbed row of §2 and follow-up 7.
 
 ## Context

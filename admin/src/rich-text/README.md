@@ -130,9 +130,10 @@ the top level only, each writing content-v1's one shape (§3.7).
 | `extensions/editor-notice.ts` | `NotifyEditor`, how an extension asks the editor input to show an `editor.*` notice                                                                 |
 | `dialogs/`                    | the YouTube and Padlet insert dialogs and the image's alt dialog                                                                                    |
 
-`siteExtensions({ policy, notify })` always holds the three nodes; `notify`
-shows the YouTube paste rule's notices (the dropped options of D134, a link
-it refuses, a link pasted where media cannot go) and defaults to none. The
+`siteExtensions({ policy, notify, uploadFiles })` always holds the three
+nodes; `notify` shows the editor's notices (the YouTube paste rule's, for the
+dropped options of D134, a link it refuses and a link pasted where media
+cannot go, and the paste filter's, below) and defaults to none. The
 nodes go only where `isMediaPlace` allows (between top-level blocks or in a
 top-level paragraph), so their insert commands refuse a list item, quote,
 table cell or heading and `editor.can()` disables the toolbar buttons there.
@@ -147,24 +148,27 @@ and drop (§4.3 row 11). The filter is pure apart from the `DOMParser` it is
 given, and never throws: `paste-filter.ts` falls back to the text alone,
 with the `editor.paste.fallback` notice, should it ever fail (§5.5).
 
-| Module                           | What it is                                                                                                                                                   |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `paste/normalize-pasted-html.ts` | `normalizePastedHtml(html, { policy, parser })`: the steps in order, the result `{ html, source, report }`                                                   |
-| `paste/paste-filter.ts`          | `filterPastedHtml`, the filter inside a `try`, and the plain-text fallback                                                                                   |
-| `paste/paste-source.ts`          | step 1: Word desktop, Excel desktop, the editor's own clipboard or generic                                                                                   |
-| `paste/inline-styles.ts`         | step 6: every `<style>` rule inlined by specificity and source order, then every `<style>` removed                                                           |
-| `paste/hidden-content.ts`        | step 7: hidden rows, columns and elements removed                                                                                                            |
-| `paste/paste-declarations.ts`    | step 8: the stored properties read from the CSSOM, the paste-time rounding, `white-space: normal`, the hints                                                 |
-| `paste/inline-marks.ts`          | the formatting elements to content-v1 marks, element by element (step 9 per run replaces it with the Word runs)                                              |
-| `paste/paste-structure.ts`       | step 10: what goes with its content, tables, attributes, containers, embed addresses                                                                         |
-| `paste/media-placement.ts`       | step 11a: every image and embed in a top-level paragraph of its own, with YouTube's title rule                                                               |
-| `paste/paste-context.ts`         | what the steps share, and the report                                                                                                                         |
-| `extensions/office-paste.ts`     | `OfficePaste`: `transformPastedHTML`, the notices in `handlePaste` and `handleDrop`, and the plain-text route for embed code (D128), only where media may go |
+| Module                            | What it is                                                                                                                                                              |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paste/normalize-pasted-html.ts`  | `normalizePastedHtml(html, { policy, parser })`: the steps in order, the result `{ html, source, report }`                                                              |
+| `paste/paste-filter.ts`           | `filterPastedHtml`, the filter inside a `try`, and the plain-text fallback                                                                                              |
+| `paste/paste-source.ts`           | step 1: Word desktop, Excel desktop, the editor's own clipboard or generic                                                                                              |
+| `paste/inline-styles.ts`          | step 6: every `<style>` rule inlined by specificity and source order, then every `<style>` removed                                                                      |
+| `paste/hidden-content.ts`         | step 7: hidden rows, columns and elements removed                                                                                                                       |
+| `paste/paste-declarations.ts`     | step 8: the stored properties read from the CSSOM, the paste-time rounding, `white-space: normal`, the hints                                                            |
+| `paste/inline-marks.ts`           | the formatting elements to content-v1 marks, element by element (step 9 per run replaces it with the Word runs)                                                         |
+| `paste/pictures.ts`               | step 11, run before step 10: every outside picture removed and counted, with what held only it; the editor's own images kept (§5.3)                                     |
+| `paste/paste-structure.ts`        | step 10: what goes with its content, tables, attributes, containers, embed addresses                                                                                    |
+| `paste/block-break.ts`            | steps 10 and 11: the text before and after a block that they remove stays apart                                                                                         |
+| `paste/media-placement.ts`        | step 11a: every image and embed in a top-level paragraph of its own, with YouTube's title rule                                                                          |
+| `paste/paste-context.ts`          | what the steps share, and the report                                                                                                                                    |
+| `extensions/office-paste.ts`      | `OfficePaste`: the clipboard stash, `transformPastedHTML`, the file rules and notices in `handlePaste` and `handleDrop`, and the plain-text route for embed code (D128) |
+| `extensions/media-after-block.ts` | media pasted or dropped into a cell, list item, quote or heading, placed after the top-level block (§5.3)                                                               |
+| `extensions/image-uploads.ts`     | `ImageUploads`: files dropped from disk, always consumed and handed to `uploadFiles`, a stub until the image upload is built (§5.4)                                     |
 
 The Word and Excel rules (lists, run marks relative to the base size,
-border weights, General alignment) and the picture rules of §5.3 join these
-modules in their own slices; until then, Word and Excel desktop HTML take
-the generic steps. editor.md §5.5, "As built for the generic path", says
+border weights, General alignment) join these modules in their own slices;
+until then, Word and Excel desktop HTML take the generic steps. editor.md §5.5, "As built for the generic path", says
 how the modules read the steps.
 
 Tests: each module has its own (`paste/*.test.ts`), with

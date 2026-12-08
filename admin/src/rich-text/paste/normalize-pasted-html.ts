@@ -6,8 +6,8 @@
  * It is the paste filter of ADR 0013 §3: pure apart from the `DOMParser`
  * its caller passes in (whose documents run no script and load no image),
  * synchronous, and built so that every source gives sanitised content-v1
- * (P-paste: only content-v1 tags, attributes and properties, and no
- * `<style>`). The steps, in order, as this module runs them:
+ * (P-paste: only content-v1 tags, attributes and properties, no `<style>`,
+ * and no picture from an outside source). The steps, in order, as this module runs them:
  *
  * | Step | Module | Runs for |
  * |---|---|---|
@@ -16,6 +16,7 @@
  * | 1 Detect the source | `paste-source.ts` | every source |
  * | 6 Inline every `<style>` rule, then remove every `<style>` | `inline-styles.ts` | all but the editor's own clipboard |
  * | 7 Remove hidden content | `hidden-content.ts` | all but the editor's own clipboard |
+ * | 11 Remove outside pictures | `pictures.ts` | every source; the editor's own clipboard keeps the images the server keeps |
  * | 10, 8, 9 Structure, declarations, inline marks | `paste-structure.ts`, `paste-declarations.ts`, `inline-marks.ts` | every source |
  * | 11a Media placement | `media-placement.ts` | every source |
  * | 12 Return the HTML, the source and the report | here | every source |
@@ -23,7 +24,8 @@
  * Step 1 reads the parsed document, so it follows the parse (§5.2 step 1
  * names attributes of the root element and of `<meta>`, which the parser
  * reads more reliably than a regular expression). Step 2 is a no-op on the
- * editor's own clipboard, which has no `</html>`.
+ * editor's own clipboard, which has no `</html>`. Step 11 comes before step
+ * 10, which would remove `svg`, `object` and VML without counting them.
  *
  * **What the first slice of the filter leaves out.** This is the generic
  * path (§5.5). The source detection already tells Word and Excel desktop
@@ -31,9 +33,9 @@
  * stash of Office-only CSS and Word's lists (steps 4 and 5), Word's `%`
  * widths, Excel's border weights, base-rule values and General alignment
  * (step 8), marks per text run relative to the source's base size (step 9;
- * `inline-marks.ts` maps marks element by element meanwhile), Word's
- * `mso-spacerun` (step 10) and the picture rules (step 11, §5.3). None of
- * them changes what this module returns for a generic source.
+ * `inline-marks.ts` maps marks element by element meanwhile) and Word's
+ * `mso-spacerun` (step 10). None of them changes what this module returns
+ * for a generic source.
  *
  * Never call it directly from a paste handler: `paste-filter.ts` wraps it
  * so that no clipboard content can break a paste (§5.5, "Last line of
@@ -50,6 +52,7 @@ import { emptyReportDraft, finishReport } from "./paste-context"
 import type { PasteSource } from "./paste-source"
 import { detectPasteSource } from "./paste-source"
 import { normalizeStructure } from "./paste-structure"
+import { removePictures } from "./pictures"
 
 /** What the paste filter is built from (editor.md §1.2 D6). */
 export interface PasteFilterOptions {
@@ -149,6 +152,7 @@ export function normalizePastedHtml(
     context.report.hiddenCells = hidden.cells
     context.report.hiddenOther = hidden.other
   }
+  removePictures(body, context)
   normalizeStructure(body, context)
   placeMedia(body, context)
   return { html: body.innerHTML, source, report: finishReport(context.report) }

@@ -12,6 +12,7 @@ describe("emptyReportDraft", () => {
   it("starts with nothing dropped or moved, and a new draft each time", () => {
     const draft = emptyReportDraft()
     expect(finishReport(draft)).toEqual({
+      pictures: { removed: 0, kept: 0 },
       moved: { media: [] },
       dropped: {
         hiddenRows: 0,
@@ -33,6 +34,8 @@ describe("emptyReportDraft", () => {
 describe("finishReport (editor.md §5.2 step 12)", () => {
   it("copies the counts and the moves, and orders the lists", () => {
     const draft = emptyReportDraft()
+    draft.picturesRemoved = 5
+    draft.picturesKept = 6
     draft.hiddenRows = 2
     draft.hiddenCells = 3
     draft.hiddenOther = 1
@@ -46,6 +49,7 @@ describe("finishReport (editor.md §5.2 step 12)", () => {
     draft.moved.push({ media: "youtube", from: "td" })
     const report = finishReport(draft)
     expect(report).toEqual({
+      pictures: { removed: 5, kept: 6 },
       moved: { media: [{ media: "youtube", from: "td" }] },
       dropped: {
         hiddenRows: 2,

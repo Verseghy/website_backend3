@@ -22,8 +22,8 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 use crate::{
     support::{
-        CLI_MEDIA_PUBLIC_BASE_URL, CliRun, ScratchDir, cli_jwt_secret, cli_totp_key,
-        repository_root, run_cli, with_app,
+        CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ScratchDir, cli_jwt_secret,
+        cli_totp_key, repository_root, run_cli, with_app,
     },
     tasks::import_mysql_source::compose_source,
 };
@@ -127,6 +127,7 @@ impl Run {
             ("DATABASE_URL", database_url),
             ("HOST", "http://localhost"),
             ("MEDIA_PUBLIC_BASE_URL", CLI_MEDIA_PUBLIC_BASE_URL),
+            ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL),
             ("JWT_SECRET", jwt_secret.as_str()),
             ("TOTP_ENCRYPTION_KEY", totp_key.as_str()),
             // The child really connects to the test database, unlike the

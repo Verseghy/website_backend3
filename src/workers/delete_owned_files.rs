@@ -39,7 +39,7 @@
 //!
 //! **The file-owner registry.** The job checks a file against the columns
 //! that `domain::owned_files::FILE_OWNERS` registers for its folder. Each
-//! upload slice adds its column there with one line; [`OwnedFiles`] carries
+//! slice that adds such a column adds its line there; [`OwnedFiles`] carries
 //! the registry in the shared store, so tests run the job with
 //! registrations of their own.
 //!
@@ -358,6 +358,6 @@ mod tests {
             Err(FileOwnerError::EntityNotSnakeCase { .. })
         ));
         let handles = OwnedFiles::with_owners(media, FILE_OWNERS).expect("the production registry");
-        assert!(std::ptr::eq(handles.owners, FILE_OWNERS));
+        assert_eq!(handles.owners, FILE_OWNERS);
     }
 }

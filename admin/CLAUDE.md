@@ -29,7 +29,13 @@ ADR 0005 (bindings) before changing anything here.
   `createListHandlers` of `src/data-provider/list-handlers.ts` over the
   shared admin list contract (`getList`, `getOne`, `getMany`), which
   follow both rules, with a reader of one row of its binding; recipe 11
-  of the project skill (the list contract) has the steps.
+  of the project skill (the list contract) has the steps. A fixed list,
+  whose few rows the server's code defines (the roles, the permissions),
+  is `createFixedListHandlers`: `getList` only, sent without a query, and
+  a screen with `pagination={false}` and `disableSort` on every column.
+  The media library reads one folder whole and posts a new one with handlers
+  of its own over `getPage` and `requestJson` of the same module
+  (`src/resources/media/media-handlers.ts`).
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -64,6 +70,17 @@ ADR 0005 (bindings) before changing anything here.
   skill (the write contract) has the steps;
   `src/resources/resource-forms-usage.test.ts` fails on a screen that
   imports the kit's `Create` or `Edit`.
+- **Dates.** A date input is `DateInput` of `src/resources/DateInput.tsx`,
+  never the kit's `DateInput` or `DateTimeInput`: those are the browser's own
+  inputs, which show a day in the browser's language, not as
+  `2026. 10. 24.` (ADR 0021 §5). `src/resources/DateInput.test.tsx` fails on
+  a screen under `src/resources/` that imports one. The form holds
+  `YYYY-MM-DD` or nothing, never a text that names no day. In a list's
+  `filters` it takes the `filter` prop, so that such a text does not hold
+  back the other filters. Its calendar popup is still the browser's: the
+  popup's language and its first weekday follow the browser, not §5's Monday.
+  A day or an instant that a screen shows goes through
+  `formatDay` or `formatInstant` of `src/i18n/dates.ts`.
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice
   to set it to `false` does not apply (the copied files use `import type`, and
   `npm run typecheck` passes with it on).
@@ -95,9 +112,10 @@ ADR 0005 (bindings) before changing anything here.
     ra-core report;
   - decode-uri-component 0.4 and later, which are ESM-only: the `require()`
     gets a namespace object and every non-empty query throws.
-    `npm run build`, the other unit tests and the E2E suite stay green (no
-    screen reads a query yet); only that test fails, in Node and in a
-    production bundle.
+    `npm run build` stays green. That test fails, in Node and in a
+    production bundle, and so do the tests that sort, page, search or open a
+    list by its URL, such as `LabelList.test.tsx`. The unit tests of the
+    screens do not see a Vite alias; that test's bundle does.
 
   The app's own query-string (10, for the kit's `filter-form.tsx`) is a
   separate package. Drop this note, and that test's override reasoning, when

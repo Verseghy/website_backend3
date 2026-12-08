@@ -213,7 +213,7 @@ mod tests {
         let searched = parse(&LIST, Some("q=hirek")).expect("the search box");
         assert_eq!(searched.filters.len(), 1);
         assert_eq!(searched.filters[0].key.kind.columns(), ["name"]);
-        // The trash filter comes with the trash (ADR 0011 §8).
+        // The trash filter comes with the trash screens (ADR 0011 §8).
         for param in ["name", "deleted", "trashed"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=x"))),

@@ -4,7 +4,7 @@
 //! §7.2, §7.5, ADR 0013 §5).
 //!
 //! [`Sanitizer::sanitize`] first bounds the work (input size, then nesting
-//! depth by a linear scan), then repeats one pass, ammonia followed by the
+//! depth by a scan of the tags), then repeats one pass, ammonia followed by the
 //! structural pass, until a pass returns its own input. That output `z` has
 //! `P(z) == z`, so sanitising it again returns it after one pass: this is
 //! what makes `S(S(x)) == S(x)` hold byte for byte. At most
@@ -70,13 +70,24 @@
 //! The appended and swapped attributes are put back into canonical order by
 //! the structural pass ([`super::structure`]), so the output is the same
 //! in every process (editor.md §13.6, P5).
+//!
+//! ammonia's document is not written with its own `to_string`, which uses
+//! html5ever's serializer, but with the sanitiser's ([`super::serialize`]),
+//! which writes the same bytes and searches each text once. It reaches
+//! ammonia's tree through `Document::to_dom_node`, which ammonia keeps
+//! outside its stability promise; the exact version pin covers that.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use ammonia::{Builder, UrlRelative};
+// `rcdom` and `Document::to_dom_node` exist only under `--cfg ammonia_unstable`,
+// which .cargo/config.toml sets. If this import does not resolve, the build
+// did not read that file, or a `RUSTFLAGS` variable replaced its flags.
+use ammonia::rcdom::SerializableHandle;
+use ammonia::{Builder, Document, UrlRelative};
+use html5ever::serialize::{Serialize as _, TraversalScope};
 
 use super::attrs;
 use super::depth::exceeds_depth;
@@ -84,6 +95,7 @@ use super::policy::{
     ELEMENTS, LINK_REL, PolicyError, REMOVED_WITH_CONTENT, SanitizePolicy, URL_SCHEMES, ValueRule,
 };
 use super::report::{RemovalReport, explain};
+use super::serialize::HtmlWriter;
 use super::structure::{Violation, restructure};
 use super::url_rules;
 
@@ -278,7 +290,7 @@ impl Sanitizer {
     /// One pass: ammonia, then the structural pass. Their removals are
     /// added to `report`.
     fn pass(&self, input: &str, report: &mut RemovalReport) -> Result<String, SanitizeError> {
-        let cleaned = self.builder.clean(input).to_string();
+        let cleaned = write_document(&self.builder.clean(input), input.len());
         // Checked before the structural pass parses it again.
         self.check_output(&cleaned)?;
         // Output equal to the input byte for byte means ammonia removed and
@@ -306,6 +318,20 @@ impl Sanitizer {
         }
         Ok(())
     }
+}
+
+/// The HTML of `document`: what its own `to_string` gives, but written by
+/// [`HtmlWriter`], whose cost does not depend on how many characters of a
+/// long text are escaped ([`super::serialize`]).
+///
+/// - `document`: what one ammonia run kept.
+/// - `capacity`: a guess at the output's length.
+fn write_document(document: &Document, capacity: usize) -> String {
+    let mut writer = HtmlWriter::with_capacity(capacity);
+    SerializableHandle::from(document.to_dom_node())
+        .serialize(&mut writer, TraversalScope::ChildrenOnly(None))
+        .expect("writing into a string cannot fail");
+    writer.into_html()
 }
 
 /// Applies `pass` until its output equals its input, at most `max_passes`
@@ -416,6 +442,7 @@ mod tests {
     use crate::domain::rich_text::report::{
         AMMONIA_FOREIGN_TAGS, RemovalRule, parse_like_ammonia, url_outcome,
     };
+    use crate::domain::rich_text::serialize::tests::arb_soup;
     use proptest::prelude::*;
     use scraper::Node;
     use std::fmt::Write as _;
@@ -1561,9 +1588,9 @@ mod tests {
     }
 
     /// Counts the elements of ammonia's output and collects its text. The
-    /// output is parsed again (ammonia exposes its tree only under
-    /// `--cfg ammonia_unstable`); the tags of [`Tree`] keep their places in
-    /// that parse, so it has ammonia's elements and text.
+    /// output is parsed again, as the structural pass reads it; the tags of
+    /// [`Tree`] keep their places in that parse, so it has ammonia's elements
+    /// and text.
     fn walk_output(output: &str) -> (usize, String) {
         let parsed = parse_like_ammonia(output);
         let (mut elements, mut text) = (0, String::new());
@@ -1581,6 +1608,13 @@ mod tests {
         #[test]
         fn sanitize_never_panics(input in any::<String>()) {
             let _ = sanitizer().sanitize(&input);
+        }
+
+        // `write_document` writes ammonia's tree byte for byte as ammonia does.
+        #[test]
+        fn ammonias_document_is_written_as_ammonia_writes_it(input in arb_soup()) {
+            let document = sanitizer().builder.clean(&input);
+            prop_assert_eq!(write_document(&document, 0), document.to_string());
         }
 
         // The code depends on the kind of refusal only, never on the numbers

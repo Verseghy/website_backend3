@@ -28,8 +28,8 @@
  *      editor's own clipboard keeps its links as written;
  *    - an `img` keeps a `src` the server keeps, written as the server
  *      stores it, and is removed otherwise. Which pictures a paste may keep
- *      at all is the picture rule of §5.3, which joins the filter in its own
- *      slice;
+ *      at all is decided before, by step 11 (`pictures.ts`, §5.3): only
+ *      images of the editor's own clipboard get here;
  *    - an `iframe` keeps a YouTube or Padlet embed address, written in the
  *      node's canonical form: YouTube on `www.youtube-nocookie.com`, `http`
  *      and `listType=playlist` mapped and every other parameter dropped
@@ -43,10 +43,12 @@
  *      how far the slice is open and which no parse rule reads, with its
  *      context's attributes left out (`keptSliceMarker`);
  *    - block containers outside content-v1 (`div`, `center`, `section`,
- *      `dl` and the rest of {@link BLOCK_CONTAINERS}) are unwrapped, and each
+ *      `dl` and the rest of `BLOCK_CONTAINERS`) are unwrapped, and each
  *      run of inline content in them becomes a paragraph, so `<div>a</div>
- *      <div>b</div>` stays two paragraphs. A `center` gives its paragraphs
- *      and headings `text-align: center` (§5.2 step 10);
+ *      <div>b</div>` stays two paragraphs. One that holds nothing goes, and
+ *      the text on its two sides stays apart (`block-break.ts`). A `center`
+ *      gives its paragraphs and headings `text-align: center` (§5.2 step
+ *      10);
  *    - every other element (`o:p`, `font` without marks, `abbr`, `code`,
  *      Word's smart tags, …) is unwrapped.
  *
@@ -66,6 +68,7 @@ import { elementOf } from "../policy"
 import { readStoredDeclarations } from "../style-decls"
 import { readYoutubeEmbedSrc, youtubeEmbedSrc } from "../youtube-input"
 import { readIntegerAttribute } from "../extensions/site-lists"
+import { BLOCK_CONTAINERS, isBlock, keepBlockBreak } from "./block-break"
 import type { DeclarationReader } from "./inline-marks"
 import {
   FORMATTING_TAGS,
@@ -94,36 +97,6 @@ export const RENAMED: Readonly<Record<string, string>> = {
   menu: "ul",
   dir: "ul",
 }
-
-/**
- * Block containers outside content-v1: unwrapped, each run of inline
- * content in them becoming a paragraph.
- */
-export const BLOCK_CONTAINERS: ReadonlySet<string> = new Set([
-  "div",
-  "center",
-  "section",
-  "article",
-  "aside",
-  "header",
-  "footer",
-  "main",
-  "nav",
-  "address",
-  "figure",
-  "figcaption",
-  "details",
-  "summary",
-  "dl",
-  "dt",
-  "dd",
-  "pre",
-  "fieldset",
-  "legend",
-  "form",
-  "hgroup",
-  "search",
-])
 
 /** The content-v1 blocks that end a run of inline content. */
 const BLOCKS: ReadonlySet<string> = new Set([
@@ -208,17 +181,32 @@ function cssomReader(element: Element): DeclarationReader {
 }
 
 /**
+ * Which elements pass 1 removes with their content: the server's two lists,
+ * what belongs in a `head`, and Word's `v:*`, `w:*` and `m:*`.
+ *
+ * @param policy - the content-v1 policy, for the server's removal lists.
+ * @returns whether an element of the given tag (its `localName`) goes.
+ */
+export function removedWithContent(
+  policy: RichTextPolicy
+): (tag: string) => boolean {
+  const removed = new Set<string>([
+    ...policy.removed_with_content,
+    ...policy.removed_by_namespace_check,
+    ...HEAD_ONLY,
+  ])
+  return (tag) =>
+    removed.has(tag) || OFFICE_PREFIXES.some((prefix) => tag.startsWith(prefix))
+}
+
+/**
  * Pass 1: removes comments and the elements removed with their content.
  *
  * @param root - the clipboard document's body.
  * @param policy - the content-v1 policy, for the server's removal lists.
  */
 export function removeWithContent(root: Element, policy: RichTextPolicy): void {
-  const removed = new Set<string>([
-    ...policy.removed_with_content,
-    ...policy.removed_by_namespace_check,
-    ...HEAD_ONLY,
-  ])
+  const isRemoved = removedWithContent(policy)
   const pending: Node[] = [...root.childNodes]
   while (pending.length > 0) {
     const node = pending.pop()!
@@ -233,11 +221,7 @@ export function removeWithContent(root: Element, policy: RichTextPolicy): void {
       continue
     }
     const element = node as Element
-    const tag = element.localName
-    if (
-      removed.has(tag) ||
-      OFFICE_PREFIXES.some((prefix) => tag.startsWith(prefix))
-    ) {
+    if (isRemoved(element.localName)) {
       element.remove()
     } else {
       pending.push(...element.childNodes)
@@ -538,7 +522,7 @@ function centre(element: Element, policy: RichTextPolicy): void {
 
 /**
  * Unwraps a block container, turning each run of inline content in it into
- * a paragraph.
+ * a paragraph. One that leaves nothing still parts the text around it.
  */
 function unwrapBlockContainer(
   element: Element,
@@ -576,6 +560,9 @@ function unwrapBlockContainer(
     }
   }
   flush()
+  if (!out.some((node) => isBlock(node) || hasContent(node))) {
+    keepBlockBreak(element)
+  }
   element.replaceWith(...out)
 }
 

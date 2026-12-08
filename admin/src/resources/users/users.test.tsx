@@ -1,0 +1,434 @@
+/**
+ * The „Felhasználók” list and an account's page (parity RBAC-02, NEW-10),
+ * mounted as `main.tsx` mounts the admin, over one `fetch` stub that plays
+ * `/api/admin/auth/me` and the two account endpoints.
+ *
+ * The stub answers the same accounts whatever the query: sorting and
+ * filtering are the server's (`tests/models/users_list.rs`). These tests check
+ * what the screens show and what they ask for. The test setup fails a test on
+ * a missing Hungarian key.
+ */
+import { QueryClient } from "@tanstack/react-query"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { RouterProvider, createMemoryRouter } from "react-router-dom"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { AdminApp } from "@/App"
+import { createAuthProvider } from "@/auth/auth-provider"
+import { createSessionExpiry } from "@/auth/session-expiry"
+import type { MeResponse } from "@/bindings/MeResponse"
+import type { UserResponse } from "@/bindings/UserResponse"
+import { createDataProvider } from "@/data-provider/data-provider"
+import { hu } from "@/i18n/hu"
+import { createI18nProvider } from "@/i18n/provider"
+import { createResourceHandlers } from "@/resources/handlers"
+import { adminRoutes } from "@/router"
+
+/** The field labels of the accounts. */
+const FIELDS = hu.resources.users.fields
+
+/** An invented account that may list and open the accounts. */
+const ME: MeResponse = {
+  pid: "5d1f0c33-8a64-4b7e-9d20-6c1e2f3a4b5c",
+  name: "Próba Kezelő",
+  email: "kezelo@example.test",
+  scope: "admin",
+  roles: [],
+  permissions: ["edit users"],
+  is_admin: false,
+  access: { users: ["list", "show"] },
+}
+
+/** The invented accounts: two live ones, and one in the trash. */
+const ANNA: UserResponse = {
+  id: 1,
+  name: "Próba Anna",
+  email: "anna@example.test",
+  roles: ["writer", "supervisor"],
+  extra_permissions: ["view logs"],
+  active: true,
+  last_login_at: "2026-10-24T12:05:00Z",
+  deleted_at: null,
+}
+const BELA: UserResponse = {
+  id: 2,
+  name: "Próba Béla",
+  email: "bela@example.test",
+  roles: [],
+  extra_permissions: [],
+  active: false,
+  last_login_at: null,
+  deleted_at: null,
+}
+const TRASHED: UserResponse = {
+  ...ANNA,
+  id: 3,
+  name: "Próba Csaba",
+  deleted_at: "2026-11-15T08:00:00Z",
+}
+
+/**
+ * A JSON answer.
+ *
+ * @param status - the HTTP status.
+ * @param body - the body.
+ * @returns a `Response`.
+ */
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  })
+}
+
+/**
+ * Mounts the admin at `entry`, signed in as {@link ME}.
+ *
+ * @param entry - the initial path.
+ * @returns the memory router, and a function that gives the filters of the
+ *   list requests sent so far, as query strings without paging and sort.
+ */
+function mountAdmin(entry: string) {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+    const { pathname } = new URL(String(input), "https://backend3.example")
+    switch (pathname) {
+      case "/api/admin/auth/me":
+        return json(200, ME)
+      case "/api/admin/users":
+        return json(200, { data: [ANNA, BELA], total: 2 })
+      case "/api/admin/users/1":
+        return json(200, ANNA)
+      case "/api/admin/users/3":
+        return json(200, TRASHED)
+      default:
+        throw new Error(`unexpected request: ${pathname}`)
+    }
+  })
+  // One retry queue for both providers and the app, as main.tsx has it.
+  const sessionExpiry = createSessionExpiry()
+  const router = createMemoryRouter(
+    adminRoutes(
+      <AdminApp
+        dataProvider={createDataProvider({
+          apiBaseUrl: "/api/admin",
+          resources: createResourceHandlers(),
+          fetch,
+          sessionExpiry,
+        })}
+        authProvider={createAuthProvider({
+          apiBaseUrl: "/api/admin",
+          fetch,
+          sessionExpiry,
+        })}
+        i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+        queryClient={new QueryClient()}
+        sourceCommit={undefined}
+        activityTarget={new EventTarget()}
+        now={() => 0}
+        sessionExpiry={sessionExpiry}
+      />
+    ),
+    { initialEntries: [entry] }
+  )
+  render(<RouterProvider router={router} />)
+  const listSearches = () =>
+    fetch.mock.calls
+      .map(([input]) => new URL(String(input), "https://backend3.example"))
+      .filter(({ pathname }) => pathname === "/api/admin/users")
+      .map(({ searchParams }) => searchParams)
+  return {
+    router,
+    listSorts: () =>
+      listSearches().map((search) =>
+        [search.get("sort"), search.get("order")].join(" ")
+      ),
+    listFilters: () =>
+      listSearches().map((search) => {
+        for (const name of ["page", "perPage", "sort", "order"]) {
+          search.delete(name)
+        }
+        return search.toString()
+      }),
+  }
+}
+
+/**
+ * Adds a filter from the filter button's menu.
+ *
+ * @param label - the filter's name in the menu.
+ */
+async function addFilter(label: string) {
+  await userEvent.click(
+    screen.getByRole("button", { name: hu.ra.action.add_filter })
+  )
+  await userEvent.click(
+    await screen.findByRole("menuitemcheckbox", { name: label })
+  )
+}
+
+/**
+ * Picks a choice of a filter's select.
+ *
+ * @param label - the select's label.
+ * @param choice - the choice's text.
+ */
+async function choose(label: string, choice: string) {
+  await userEvent.click(await screen.findByRole("combobox", { name: label }))
+  await userEvent.click(await screen.findByRole("option", { name: choice }))
+}
+
+/** Searches for „anna” in the list's search box. */
+const searchAnna = () =>
+  userEvent.type(
+    screen.getByRole("textbox", { name: hu.ra.action.search }),
+    "anna"
+  )
+
+/** Removes the one filter that the filter button added. */
+const removeFilter = async () =>
+  userEvent.click(
+    await screen.findByRole("button", { name: hu.ra.action.remove_filter })
+  )
+
+/** Waits until ra-core's filter form, which waits 500 ms, has sent all. */
+const filtersSettled = () =>
+  act(() => new Promise((resolve) => setTimeout(resolve, 800)))
+
+beforeEach(() => {
+  // ra-core keeps list parameters in localStorage, which the tests share.
+  localStorage.clear()
+})
+
+describe("the „Felhasználók” list", () => {
+  it("shows each account's roles, extra permissions, state and last sign-in", async () => {
+    const { listFilters, listSorts } = mountAdmin("/admin/users")
+    await screen.findByText("Próba Anna")
+    expect(
+      screen.getByRole("heading", { name: "Felhasználók" })
+    ).toBeInTheDocument()
+    const rows = within(screen.getByRole("table"))
+      .getAllByRole("row")
+      .map((row) =>
+        [...row.querySelectorAll("th, td")].map((cell) => {
+          const badges = within(cell as HTMLElement).queryAllByRole("listitem")
+          return badges.length > 0
+            ? badges.map((badge) => badge.textContent)
+            : cell.textContent
+        })
+      )
+    expect(rows).toEqual([
+      [
+        "Név",
+        "E-mail-cím",
+        "Szerepkörök",
+        "Egyéni jogosultságok",
+        "Aktív",
+        "Utolsó belépés",
+      ],
+      [
+        "Próba Anna",
+        "anna@example.test",
+        ["Író", "Főszerkesztő"],
+        [hu.enums.permission["view logs"]],
+        "Aktív",
+        "2026. 10. 24. 14:05",
+      ],
+      [
+        "Próba Béla",
+        "bela@example.test",
+        "",
+        "",
+        "Inaktív",
+        "Soha nem lépett be",
+      ],
+    ])
+    // Nothing to write with yet.
+    expect(screen.queryAllByRole("checkbox")).toEqual([])
+    expect(screen.queryByRole("link", { name: hu.ra.action.create })).toBeNull()
+    expect(new Set(listSorts())).toEqual(new Set(["name ASC"]))
+    expect(new Set(listFilters())).toEqual(new Set([""]))
+  })
+
+  it("sorts by the last sign-in, but not by the roles", async () => {
+    const { listSorts } = mountAdmin("/admin/users")
+    await screen.findByText("Próba Anna")
+    const header = within(screen.getByRole("table"))
+    await userEvent.click(
+      header.getByRole("button", { name: FIELDS.last_login_at })
+    )
+    await waitFor(() => {
+      expect(listSorts()).toContain("last_login_at ASC")
+    })
+    for (const name of [FIELDS.roles, FIELDS.extra_permissions]) {
+      expect(header.queryByRole("button", { name })).toBeNull()
+    }
+  })
+
+  it("searches, and filters by a role and an extra permission", async () => {
+    const { listFilters } = mountAdmin("/admin/users")
+    await screen.findByText("Próba Anna")
+    await searchAnna()
+    await waitFor(() => {
+      expect(listFilters()).toContain("q=anna")
+    })
+    await addFilter(FIELDS.role)
+    await choose(FIELDS.role, "Titkár")
+    await waitFor(() => {
+      expect(listFilters()).toContain("q=anna&role=secretary")
+    })
+    await addFilter(FIELDS.extra_permission)
+    await choose(FIELDS.extra_permission, hu.enums.permission["edit posts"])
+    await waitFor(() => {
+      expect(listFilters()).toContain(
+        "q=anna&role=secretary&extra_permission=edit+posts"
+      )
+    })
+  }, 20_000)
+
+  it("filters by „Soha nem lépett be”, until the filter is removed", async () => {
+    const { listFilters, router } = mountAdmin("/admin/users")
+    await screen.findByText("Próba Anna")
+    await addFilter(FIELDS.never_signed_in)
+    await waitFor(() => {
+      expect(listFilters()).toContain("never_signed_in=true")
+    })
+    await removeFilter()
+    await waitFor(() => {
+      const search = new URLSearchParams(router.state.location.search)
+      expect(search.get("filter")).toBe("{}")
+    })
+  })
+
+  it("filters by a last sign-in before a day, sent as ISO", async () => {
+    const { listFilters, router } = mountAdmin("/admin/users")
+    await screen.findByText("Próba Anna")
+    await addFilter(FIELDS.last_login_before)
+    const field = await screen.findByRole("textbox", {
+      name: FIELDS.last_login_before,
+    })
+    await userEvent.type(field, "2026. 9. 15.")
+    await waitFor(() => {
+      expect(listFilters()).toContain("last_login_before=2026-09-15")
+    })
+    // A text that names no day takes the filter away, and no request
+    // carries it.
+    await userEvent.type(field, "x")
+    await userEvent.tab()
+    expect(await screen.findByText(hu.errors.invalid_filter)).toBeVisible()
+    await filtersSettled()
+    expect(field).toHaveValue("2026. 9. 15.x")
+    expect(
+      new URLSearchParams(router.state.location.search).get("filter")
+    ).toBe("{}")
+    for (const filter of listFilters()) {
+      expect(filter).toMatch(/^(last_login_before=\d{4}-\d{2}-\d{2})?$/)
+    }
+  })
+
+  it.each([
+    ["left", "abc", true],
+    ["half typed", "2026. 1", false],
+    ["spoilt after a day was applied", "2026. 9. 15.|x", true],
+    ["spoilt and put right again", "2026. 9. 15.|x{Backspace}", true],
+  ])(
+    "sends nothing of the date filter once it is removed: %s",
+    async (_case, typed, leaves) => {
+      const { listFilters } = mountAdmin("/admin/users")
+      await screen.findByText("Próba Anna")
+      await addFilter(FIELDS.last_login_before)
+      const field = await screen.findByRole("textbox", {
+        name: FIELDS.last_login_before,
+      })
+      for (const part of typed.split("|")) {
+        await userEvent.type(field, part)
+        if (part !== typed) {
+          await filtersSettled()
+        }
+      }
+      if (leaves) {
+        await userEvent.tab()
+      }
+      await removeFilter()
+      await filtersSettled()
+      await searchAnna()
+      await filtersSettled()
+      expect(listFilters().at(-1)).toBe("q=anna")
+      for (const filter of listFilters()) {
+        expect(filter).toMatch(
+          /^(q=anna|last_login_before=\d{4}-\d{2}-\d{2})?$/
+        )
+      }
+    },
+    20_000
+  )
+
+  it("keeps searching while the date filter holds a text that names no day", async () => {
+    const { listFilters } = mountAdmin("/admin/users")
+    await screen.findByText("Próba Anna")
+    await addFilter(FIELDS.last_login_before)
+    const field = await screen.findByRole("textbox", {
+      name: FIELDS.last_login_before,
+    })
+    await userEvent.type(field, "2026. 1")
+    await searchAnna()
+    await filtersSettled()
+    expect(listFilters().at(-1)).toBe("q=anna")
+    expect(field).toHaveValue("2026. 1")
+    expect(screen.getByText(hu.errors.invalid_filter)).toBeVisible()
+    await removeFilter()
+    await filtersSettled()
+    expect(new Set(listFilters())).toEqual(new Set(["", "q=anna"]))
+  }, 20_000)
+
+  it("opens filtered by a role from an address, and shows that filter", async () => {
+    const filter = encodeURIComponent('{"role":"writer"}')
+    const { listFilters } = mountAdmin(`/admin/users?filter=${filter}`)
+    await screen.findByText("Próba Anna")
+    expect(
+      screen.getByRole("combobox", { name: FIELDS.role })
+    ).toHaveTextContent("Író")
+    expect(new Set(listFilters())).toEqual(new Set(["role=writer"]))
+  })
+})
+
+describe("an account's page", () => {
+  it("opens from the account's name", async () => {
+    const { router } = mountAdmin("/admin/users")
+    await userEvent.click(
+      await screen.findByRole("link", { name: "Próba Anna" })
+    )
+    expect(await screen.findByText(FIELDS.status)).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe("/admin/users/1/show")
+    expect(screen.getAllByText("Próba Anna").length).toBeGreaterThan(0)
+    for (const text of [
+      "anna@example.test",
+      "Író",
+      "Főszerkesztő",
+      hu.enums.permission["view logs"],
+      "Aktív",
+      "2026. 10. 24. 14:05",
+    ]) {
+      expect(screen.getByText(text)).toBeInTheDocument()
+    }
+    // The editor comes with its own slice.
+    expect(screen.queryByRole("link", { name: hu.ra.action.edit })).toBeNull()
+    // One step back is the list: the row's click did not open it again.
+    await act(() => router.navigate(-1))
+    expect(router.state.location.pathname).toBe("/admin/users")
+  })
+
+  it("opens from the row too", async () => {
+    const { router } = mountAdmin("/admin/users")
+    await userEvent.click(await screen.findByText("anna@example.test"))
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/users/1/show")
+    })
+  })
+
+  it("marks an account in the trash", async () => {
+    mountAdmin("/admin/users/3/show")
+    expect(await screen.findByText("Lomtárban")).toBeInTheDocument()
+    expect(screen.queryByText("Aktív")).toBeNull()
+  })
+})

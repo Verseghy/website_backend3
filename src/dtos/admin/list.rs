@@ -33,6 +33,20 @@ pub struct ListResponse<T> {
     pub total: u64,
 }
 
+impl<T> ListResponse<T> {
+    /// The answer of a fixed list, whose few rows the code defines (the roles,
+    /// the permissions): every row on one page.
+    ///
+    /// - `data`: the rows of the whole list, in its order.
+    #[must_use]
+    pub fn whole(data: Vec<T>) -> Self {
+        Self {
+            total: data.len() as u64,
+            data,
+        }
+    }
+}
+
 /// The admin error envelope for a list request that the contract refused.
 ///
 /// - `error`: the refusal, the first failing check of the request.
@@ -50,9 +64,16 @@ pub fn list_query_error_envelope(error: &ListQueryError) -> ErrorEnvelope {
         ListQueryError::Sort => ErrorCode::InvalidSort,
         ListQueryError::Order => ErrorCode::InvalidOrder,
         ListQueryError::UnknownFilter(_) => ErrorCode::UnknownFilter,
-        ListQueryError::Filter(_, FilterError::Ids | FilterError::Repeated) => {
-            ErrorCode::InvalidFilter
-        }
+        ListQueryError::Filter(
+            _,
+            FilterError::Ids
+            | FilterError::Repeated
+            | FilterError::Role
+            | FilterError::Permission
+            | FilterError::True
+            | FilterError::Day
+            | FilterError::Flag,
+        ) => ErrorCode::InvalidFilter,
         ListQueryError::Filter(_, FilterError::Term(SearchTermError::TooLong)) => {
             ErrorCode::SearchTermTooLong
         }
@@ -94,6 +115,17 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_list_counts_its_own_rows() {
+        assert_eq!(
+            ListResponse::whole(vec!["a", "b"]),
+            ListResponse {
+                data: vec!["a", "b"],
+                total: 2,
+            }
+        );
+    }
+
+    #[test]
     fn every_refusal_is_a_422_that_names_its_parameter() {
         for (error, code, field) in [
             (ListQueryError::Page, "invalid_page", "page"),
@@ -114,6 +146,31 @@ mod tests {
                 ListQueryError::Filter("q", FilterError::Repeated),
                 "invalid_filter",
                 "q",
+            ),
+            (
+                ListQueryError::Filter("role", FilterError::Role),
+                "invalid_filter",
+                "role",
+            ),
+            (
+                ListQueryError::Filter("extra_permission", FilterError::Permission),
+                "invalid_filter",
+                "extra_permission",
+            ),
+            (
+                ListQueryError::Filter("never_signed_in", FilterError::True),
+                "invalid_filter",
+                "never_signed_in",
+            ),
+            (
+                ListQueryError::Filter("last_login_before", FilterError::Day),
+                "invalid_filter",
+                "last_login_before",
+            ),
+            (
+                ListQueryError::Filter("published", FilterError::Flag),
+                "invalid_filter",
+                "published",
             ),
             (
                 ListQueryError::Filter("q", FilterError::Term(SearchTermError::TooLong)),

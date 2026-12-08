@@ -11,8 +11,9 @@
 //! (the WHATWG URL parser, the same one sqlx and reqwest use) would write
 //! itself, and says what to write instead.
 //!
-//! `media.public_base_url` is the first such base (ADR 0015 §3); the public
-//! site address of the media library and the sitemap will be the second.
+//! `media.public_base_url` is one such base (ADR 0015 §3), and
+//! `public_site_url`, the public website's address (`super::public_urls`),
+//! the other.
 //! Both are read once at boot and passed down as values (ADR 0008).
 
 use core::fmt;
@@ -25,16 +26,15 @@ use url::Url;
 pub struct BaseUrl(String);
 
 /// Why a configured text is not a [`BaseUrl`]. The messages say what to
-/// write instead; the caller adds the setting key.
+/// write instead; the caller adds the setting key and an example, because
+/// only it knows whether its URLs need a path such as `/storage`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BaseUrlError {
     /// The text is empty.
-    #[error("is empty; set an absolute URL such as https://example.org/storage")]
+    #[error("is empty; set an absolute URL")]
     Empty,
     /// The text is not an absolute URL (a relative path, a bare host name).
-    #[error(
-        "is not an absolute URL; write the scheme and host, such as https://example.org/storage"
-    )]
+    #[error("is not an absolute URL; write it with its scheme and host")]
     NotAbsolute,
     /// The scheme is not `http` or `https`.
     #[error("uses the scheme `{0}`; only http and https URLs can be served to browsers")]

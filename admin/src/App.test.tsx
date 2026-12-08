@@ -299,15 +299,8 @@ describe("AdminApp", () => {
   })
 
   it("renders the Hungarian not-found screen for an unknown record route", async () => {
-    mountAdmin("/admin/posts/12/show")
+    mountAdmin("/admin/nincs-ilyen/12/show")
     expect(await screen.findByText("Nem található")).toBeInTheDocument()
-  })
-
-  it("keeps a media-library deep link's query intact (ADR 0004 §3)", async () => {
-    const router = mountAdmin("/admin/media?path=uploads/posts")
-    await screen.findByRole("contentinfo")
-    expect(router.state.location.pathname).toBe("/admin/media")
-    expect(router.state.location.search).toBe("?path=uploads/posts")
   })
 
   it("renders a development route inside the layout when main.tsx passes one", async () => {
@@ -335,7 +328,7 @@ describe("AdminApp without a session", () => {
 
   it.each([
     "/admin/about",
-    "/admin/posts/12/show",
+    "/admin/nincs-ilyen/12/show",
     "/admin/media?path=uploads/posts",
   ])("renders no layout page at %s before the sign-in", async (entry) => {
     const router = mountAdmin(entry, undefined, new FakeAuthApi(false))

@@ -138,11 +138,14 @@
 //! depth limits (editor.md §7.2; research: DECISIONS R11). N7 applies those
 //! limits to the import too, after the rules of the first pass: a deeper or
 //! larger legacy body is refused ([`NormaliseError::SanitiseRefused`]).
-//! N7 adds a sanitiser run per pass and the N9 run at the end, each
-//! linear in the body after its limits (editor.md §7.2). `cost.rs` counts
-//! the nodes that the rules and the sanitiser visit and fails when one of
-//! these walks becomes quadratic. Like everything under `src/domain/`, the
-//! module is pure (ADR 0008).
+//! N7 adds a sanitiser run per pass and the N9 run at the end. In each, the
+//! sanitiser's own walks are linear in the body, and so is writing it,
+//! however many characters of a text are escaped (`domain::rich_text`'s
+//! `serialize.rs`, which N8 uses too); its parses cost what html5ever and
+//! ammonia take for a body within its limits (editor.md §7.2). `cost.rs`
+//! counts the nodes that the rules and the sanitiser visit and the bytes
+//! that the writing searches, and fails when one of them becomes quadratic.
+//! Like everything under `src/domain/`, the module is pure (ADR 0008).
 //!
 //! ```
 //! use backend3::domain::normalise::{Rule, normalise};

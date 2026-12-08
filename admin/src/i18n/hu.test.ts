@@ -54,11 +54,12 @@ const UPLOAD_REFUSAL_PARAMS = {
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 /**
- * The `params` of each refusal of a create or an update (the write
- * contract), as src/dtos/admin/error.rs documents them and
- * src/dtos/admin/write.rs and src/dtos/admin/labels.rs send them; the Rust
- * tests of those modules and tests/requests/admin_labels_write.rs pin the
- * same names.
+ * The `params` of each refusal of a create, an update or a restore (the
+ * write contract and the trash convention), as src/dtos/admin/error.rs
+ * documents them and src/dtos/admin/write.rs and src/dtos/admin/labels.rs
+ * send them; the Rust tests of those modules,
+ * tests/requests/admin_labels_write.rs and
+ * tests/requests/admin_labels_trash.rs pin the same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
@@ -66,6 +67,11 @@ const WRITE_REFUSAL_PARAMS = {
   field_invalid_character: [],
   field_invalid_color: [],
   "label.name_taken": ["name"],
+  "label.restore_name_taken": ["name"],
+  "media.invalid_path": [],
+  "media.invalid_name": [],
+  "media.name_too_long": ["max"],
+  "media.name_taken": ["name"],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {
@@ -138,7 +144,11 @@ describe("hu.ts", () => {
 
   it("never uses „menü” alone, which clashes with the canteen's dishes (ADR 0021 §6)", () => {
     const clashes = hungarianKeys.filter((key) =>
-      /(^|[^\p{L}])menü([^\p{L}]|$)/iu.test(lookupMessage(hu, key) ?? "")
+      /(^|[^\p{L}])menü([^\p{L}]|$)/iu.test(
+        // „Információk menü” is the glossary's own term for the navigation
+        // menu, so it is not the word alone.
+        (lookupMessage(hu, key) ?? "").replaceAll("Információk menü", "")
+      )
     )
     expect(clashes).toEqual([])
   })

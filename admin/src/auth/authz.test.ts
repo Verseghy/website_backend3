@@ -9,6 +9,8 @@ import { describe, expect, it } from "vitest"
 import {
   accessActionsOf,
   isAccessAction,
+  isPermission,
+  isRole,
   KNOWN_ACCESS_ACTIONS,
   KNOWN_PERMISSIONS,
   KNOWN_ROLES,
@@ -170,6 +172,23 @@ describe("the access actions", () => {
     fc.assert(
       fc.property(fc.string(), (name) => {
         expect(isAccessAction(name)).toBe(ADR_ACTIONS.includes(name))
+      })
+    )
+  })
+})
+
+describe("isRole and isPermission", () => {
+  it("accept exactly the known names", () => {
+    expect(Object.keys(KNOWN_ROLES).every(isRole)).toBe(true)
+    expect(ADR_PERMISSIONS.every(isPermission)).toBe(true)
+    for (const other of ["", "Admin", "edit newsletter", "toString", 1, null]) {
+      expect(isRole(other)).toBe(false)
+      expect(isPermission(other)).toBe(false)
+    }
+    fc.assert(
+      fc.property(fc.string(), (name) => {
+        expect(isRole(name)).toBe(Object.keys(KNOWN_ROLES).includes(name))
+        expect(isPermission(name)).toBe(ADR_PERMISSIONS.includes(name))
       })
     )
   })

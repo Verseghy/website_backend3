@@ -1,6 +1,6 @@
 //! The development, test and E2E seed: the one invented account and the
-//! invented labels that `cargo loco db seed` creates, and the environments in
-//! which seeding may run at all.
+//! invented labels, authors, posts and pages that `cargo loco db seed`
+//! creates, and the environments in which seeding may run at all.
 //!
 //! Why it exists: the E2E suite signs in through the admin's sign-in screen,
 //! and a developer who runs `cargo loco start` beside the Vite dev server
@@ -15,7 +15,10 @@
 //! skill: an E2E fixture comes from the seed, through the models). Each of
 //! them also passes the rules of a label save
 //! ([`super::labels::LabelInput::check`]), so the admin can edit a seeded
-//! label like any other.
+//! label like any other. The invented authors of [`SEED_AUTHORS`] come the
+//! same way, for the author list's tests (parity AUT-01), and so do the
+//! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03) and pages of
+//! [`SEED_PAGES`] (PAGE-01).
 //!
 //! The account is invented. Its name and address belong to no person
 //! (`example.org` is reserved for examples, RFC 2606), and its password,
@@ -39,6 +42,8 @@
 //! ([`super::cli_guard`]) refuses `db seed` in production before anything
 //! loads; [`check_environment`] is the second wall, which `Hooks::seed` runs
 //! on every call, whatever started it and whatever the environment is called.
+
+use chrono::NaiveDate;
 
 use super::{authz::Role, database_target::LOCAL_ONLY_ENVIRONMENTS};
 
@@ -149,6 +154,203 @@ pub const SEED_LABELS: &[SeedLabel] = &[
     label("Próbacímke 18", "#E53935"),
     label("Próbacímke 19", "#FDD835"),
     label("Próbacímke 20", "#8E24AA"),
+];
+
+/// An author that the seed creates (`authors`, parity AUT-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedAuthor {
+    /// The author's name, `authors.name`.
+    pub name: &'static str,
+    /// The short description, `authors.description`; `None` for none.
+    pub description: Option<&'static str>,
+    /// The stored image value, `authors.image`: a file name in
+    /// `authors_images/`; `None` for none. The seed writes no file.
+    pub image: Option<&'static str>,
+}
+
+/// One entry of [`SEED_AUTHORS`], written as a call so that rustfmt keeps
+/// each author on one line.
+///
+/// - `name`: the author's name.
+/// - `description`: its short description, if any.
+/// - `image`: its stored image value, if any.
+const fn author(
+    name: &'static str,
+    description: Option<&'static str>,
+    image: Option<&'static str>,
+) -> SeedAuthor {
+    SeedAuthor {
+        name,
+        description,
+        image,
+    }
+}
+
+/// The invented authors of the development, test and E2E seed, in the order
+/// the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite sorts and searches the author list over them
+/// (`admin/e2e/authors.spec.ts`; `admin/e2e/seed-authors.ts` holds the same
+/// values, and `tests/seed/mod.rs` checks that the two agree). Their names
+/// are in neither the Hungarian nor the byte order, two share a description,
+/// so a sort by it has a tie that only the id breaks (SHR-03), and one has
+/// an image. The E2E test writes that image's file itself; anywhere else the
+/// list shows it as a missing image.
+///
+/// Every name is an invented club's and belongs to no person.
+pub const SEED_AUTHORS: &[SeedAuthor] = &[
+    author("Zsák szakkör", None, None),
+    author("Csiga szakkör", Some("Kitalált diákok"), None),
+    author("Ábra szakkör", None, Some(SEED_AUTHOR_IMAGE)),
+    author("Cukor szakkör", Some("Kitalált diákok"), None),
+    author("Őz szakkör", Some("Kitalált öregdiákok"), None),
+    author("Olló szakkör", None, None),
+];
+
+/// The stored image value of the one seed author with an image, in the shape
+/// an upload stores (`media_rules::is_entity_image_name`).
+const SEED_AUTHOR_IMAGE: &str = "0123456789abcdef0123456789abcdef.png";
+
+/// A post that the seed creates (`posts`, parity POS-L01). A published one
+/// also gets the index image [`SEED_POST_IMAGE`], which a published post
+/// must have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedPost {
+    /// The title, `posts.title`.
+    pub title: &'static str,
+    /// The name of the author, one of [`SEED_AUTHORS`]; `None` for a draft
+    /// without one.
+    pub author: Option<&'static str>,
+    /// The calendar day, `posts.date`; `None` for a draft without one.
+    pub date: Option<NaiveDate>,
+    /// `posts.featured`.
+    pub featured: bool,
+    /// `posts.published`; `false` for a draft.
+    pub published: bool,
+}
+
+/// One entry of [`SEED_POSTS`], with its date as plain numbers.
+///
+/// - `title`: the title.
+/// - `author`: the author's name, if any.
+/// - `date`: the year, month and day, if any.
+/// - `featured`: whether it is featured.
+/// - `published`: whether it is published.
+const fn post(
+    title: &'static str,
+    author: Option<&'static str>,
+    date: Option<(i32, u32, u32)>,
+    featured: bool,
+    published: bool,
+) -> SeedPost {
+    SeedPost {
+        title,
+        author,
+        date: match date {
+            Some((year, month, day)) => NaiveDate::from_ymd_opt(year, month, day),
+            None => None,
+        },
+        featured,
+        published,
+    }
+}
+
+/// The colour of every seed post, `posts.color`.
+pub const SEED_POST_COLOR: &str = "#1E88E5";
+
+/// The stored index image of the published seed posts, in the shape an
+/// upload stores. The seed writes no file.
+pub const SEED_POST_IMAGE: &str = "index/fedcba9876543210fedcba9876543210.png";
+
+/// The invented posts of the development, test and E2E seed, in the order
+/// the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite lists, searches and filters the post list over them
+/// (`admin/e2e/posts.spec.ts`; `admin/e2e/seed-posts.ts` holds the same
+/// values, and `tests/seed/mod.rs` checks that the two agree). Their dates
+/// are in no order, two posts share one, so that only the id orders them
+/// (SHR-03), and one draft has none (POS-L03). The E2E test writes the file
+/// of their image itself; anywhere else the list shows a missing image.
+///
+/// Every title is invented.
+pub const SEED_POSTS: &[SeedPost] = &[
+    post(
+        "Keltezetlen próbahír",
+        Some("Olló szakkör"),
+        None,
+        false,
+        false,
+    ),
+    post(
+        "Őszi próbahír",
+        Some("Csiga szakkör"),
+        Some((2026, 10, 24)),
+        true,
+        true,
+    ),
+    post(
+        "Téli próbahír",
+        Some("Őz szakkör"),
+        Some((2026, 12, 1)),
+        false,
+        true,
+    ),
+    post(
+        "Esős próbahír",
+        Some("Csiga szakkör"),
+        Some((2026, 10, 24)),
+        false,
+        true,
+    ),
+    post("Készülő próbahír", None, Some((2026, 11, 15)), false, false),
+];
+
+/// A page that the seed creates (`pages`, parity PAGE-01). Its slug is the
+/// one that its title gives (`super::slug`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedPage {
+    /// The title, `pages.title`.
+    pub title: &'static str,
+    /// The internal note, `pages.internal_note`; `None` for none.
+    pub internal_note: Option<&'static str>,
+    /// `pages.published`; `false` for a hidden page.
+    pub published: bool,
+}
+
+/// One entry of [`SEED_PAGES`], written as a call so that rustfmt keeps each
+/// page on one line.
+///
+/// - `title`: the title.
+/// - `internal_note`: the internal note, if any.
+/// - `published`: whether it is published.
+const fn page(
+    title: &'static str,
+    internal_note: Option<&'static str>,
+    published: bool,
+) -> SeedPage {
+    SeedPage {
+        title,
+        internal_note,
+        published,
+    }
+}
+
+/// The invented pages of the development, test and E2E seed, in the order
+/// the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite lists, sorts, searches and filters the page list over them
+/// (`admin/e2e/pages.spec.ts`; `admin/e2e/seed-pages.ts` holds the same
+/// values with each page's slug, and `tests/seed/mod.rs` checks that the two
+/// agree). Their titles are in no order, two of them give the same slug, so
+/// that the second page gets a number (ADR 0018 §2.3), and one page has an
+/// internal note with a word that no title holds.
+///
+/// Every title and note is invented.
+pub const SEED_PAGES: &[SeedPage] = &[
+    page("Őszi próbaoldal", None, true),
+    page("Csengős próbaoldal", Some("Kitalált jegyzet"), true),
+    page("Őszi próbaoldal?", None, false),
+    page("Cukros próbaoldal", None, true),
 ];
 
 /// Why `Hooks::seed` refused to run. The `Display` text is the message the
@@ -362,6 +564,70 @@ mod tests {
         ] {
             assert!(SEED_LABELS.iter().any(|label| label.name == word), "{word}");
         }
+    }
+
+    #[test]
+    fn the_seed_authors_fit_the_author_lists_tests() {
+        let mut names = std::collections::BTreeSet::new();
+        let mut descriptions = std::collections::BTreeMap::<&str, usize>::new();
+        for author in SEED_AUTHORS {
+            assert_eq!(author.name.trim(), author.name, "{author:?}");
+            assert!(names.insert(author.name), "{author:?}");
+            if let Some(description) = author.description {
+                *descriptions.entry(description).or_default() += 1;
+            }
+        }
+        // A sort by description has a tie, and more than one value to order.
+        assert!(descriptions.len() > 1, "{descriptions:?}");
+        assert!(
+            descriptions.values().any(|&count| count > 1),
+            "{descriptions:?}"
+        );
+        let images: Vec<&str> = SEED_AUTHORS
+            .iter()
+            .filter_map(|author| author.image)
+            .collect();
+        assert_eq!(images, [SEED_AUTHOR_IMAGE]);
+        assert!(crate::domain::media_rules::is_entity_image_name(
+            SEED_AUTHOR_IMAGE
+        ));
+    }
+
+    #[test]
+    fn the_seed_posts_are_storable_and_fit_the_post_lists_tests() {
+        let mut titles = std::collections::BTreeSet::new();
+        for post in SEED_POSTS {
+            assert!(titles.insert(post.title), "{post:?}");
+            let known = |name| SEED_AUTHORS.iter().any(|author| author.name == name);
+            assert!(post.author.is_none_or(known), "{post:?}");
+            // The checks of the `posts` table on a published post.
+            assert!(
+                !post.published || (post.author.is_some() && post.date.is_some()),
+                "{post:?}"
+            );
+        }
+        assert!(is_upper_hex_colour(SEED_POST_COLOR));
+        let image = SEED_POST_IMAGE.strip_prefix("index/").expect("index/");
+        assert!(crate::domain::media_rules::is_entity_image_name(image));
+        // A shared date, and a draft without one.
+        let dates: std::collections::BTreeSet<_> =
+            SEED_POSTS.iter().map(|post| post.date).collect();
+        assert!(dates.len() < SEED_POSTS.len() && dates.contains(&None));
+    }
+
+    #[test]
+    fn the_seed_pages_are_storable_and_fit_the_page_lists_tests() {
+        let mut titles = std::collections::BTreeSet::new();
+        let mut slugs = std::collections::BTreeSet::new();
+        for page in SEED_PAGES {
+            assert_eq!(page.title.trim(), page.title, "{page:?}");
+            assert!(titles.insert(page.title), "{page:?}");
+            slugs.insert(crate::domain::slug::generate(page.title, &[].into()));
+        }
+        // Two titles give one slug, and both states are there.
+        assert_eq!(slugs.len(), titles.len() - 1);
+        assert!(SEED_PAGES.iter().any(|page| page.published));
+        assert!(SEED_PAGES.iter().any(|page| !page.published));
     }
 
     proptest! {

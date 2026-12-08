@@ -11,7 +11,9 @@
 //!   hand it down (ADR 0023 §9, ADR 0008 rule 3). It also stores the upload
 //!   handles ([`MediaUploads`]: the media settings and the process's one
 //!   image optimiser permit, ADR 0015 §7), which upload handlers take from
-//!   there, the handles of the `DeleteOwnedFiles` worker ([`OwnedFiles`]:
+//!   there, the media library's handle ([`MediaLibrary`]: the media settings
+//!   and the public site address, ADR 0015 §5), the handles of the
+//!   `DeleteOwnedFiles` worker ([`OwnedFiles`]:
 //!   the media settings and the file-owner registry, ADR 0011 §6), the
 //!   session limits ([`SessionLimits`]: the absolute limit of ADR 0006 §8),
 //!   which the sliding refresh of the admin session reads, the sign-in
@@ -118,8 +120,8 @@ use crate::{
     controllers::{
         self,
         admin::{
-            auth::SignInRules, media::MediaUploads, origin::set_admin_origin,
-            session::SessionLimits,
+            auth::SignInRules, media::MediaUploads, media_library::MediaLibrary,
+            origin::set_admin_origin, session::SessionLimits,
         },
         admin_ui::{self, DistRequirement},
         metrics::{self, HttpMetrics, Metrics, runtime::RuntimeMetrics},
@@ -132,7 +134,7 @@ use crate::{
         seed,
     },
     models::{
-        labels, login_throttle_accounts,
+        authors, labels, login_throttle_accounts, pages, post_labels, posts,
         users::{self, SeedOutcome},
     },
     settings::{
@@ -443,6 +445,9 @@ impl Hooks for App {
         // validated the settings, so this parse cannot fail on them.
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
         ctx.shared_store.insert(MediaUploads::new(&settings));
+        // The media library's volume and the public site address of its
+        // copied URLs (ADR 0015 §5).
+        ctx.shared_store.insert(MediaLibrary::new(&settings));
         // The handles of the DeleteOwnedFiles worker: the media settings and
         // the file-owner registry, refused here when a name in it is not a
         // plain identifier, because the worker writes the names into SQL.
@@ -622,14 +627,17 @@ impl Hooks for App {
     /// four rows that only its migration writes, which nothing would put
     /// back (ADR 0007 §3).
     ///
-    /// The entity tables so far: `labels`. Their rows reference `users`
-    /// (the audit columns), which this leaves alone, and nothing references
-    /// them yet; a table that later references one (`post_labels`) is
-    /// emptied before it, by the slice that adds it. The sign-in throttle's
-    /// `login_throttle_accounts` goes too: it references nothing, and
-    /// without its rows every lock is simply over.
+    /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`
+    /// and `pages`, each before the tables it references. All but the first
+    /// also reference `users` (the audit columns), which this leaves alone. The
+    /// sign-in throttle's `login_throttle_accounts` goes too: it references
+    /// nothing, and without its rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
+        truncate_table(&ctx.db, post_labels::Entity).await?;
+        truncate_table(&ctx.db, posts::Entity).await?;
         truncate_table(&ctx.db, labels::Entity).await?;
+        truncate_table(&ctx.db, authors::Entity).await?;
+        truncate_table(&ctx.db, pages::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         Ok(())
     }
@@ -637,9 +645,13 @@ impl Hooks for App {
     /// Seeds a local database: `cargo loco db seed` (and `backend3-cli db
     /// seed`, which the E2E job runs) creates the invented account of
     /// [`seed::SEED_ACCOUNT`], with its `admin` role, unless an account
-    /// already has its address ([`users::Model::seed_account`]), and the
+    /// already has its address ([`users::Model::seed_account`]), the
     /// invented labels of [`seed::SEED_LABELS`] that no live label names yet
-    /// ([`labels::Model::seed_labels`]), which the E2E suite lists.
+    /// ([`labels::Model::seed_labels`]), and in the same way the invented
+    /// authors of [`seed::SEED_AUTHORS`] ([`authors::Model::seed_authors`])
+    /// and then the posts of [`seed::SEED_POSTS`], which name those authors
+    /// ([`posts::Model::seed_posts`]), and the pages of [`seed::SEED_PAGES`]
+    /// ([`pages::Model::seed_pages`]); the E2E suite lists them all.
     ///
     /// - `ctx`: the application context; the hook takes the environment and
     ///   the database from it.
@@ -671,6 +683,24 @@ impl Hooks for App {
             created,
             listed = seed::SEED_LABELS.len(),
             "created the seed labels that no live label named yet"
+        );
+        let created = authors::Model::seed_authors(&ctx.db, seed::SEED_AUTHORS).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_AUTHORS.len(),
+            "created the seed authors that no live author named yet"
+        );
+        let created = posts::Model::seed_posts(&ctx.db, seed::SEED_POSTS).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_POSTS.len(),
+            "created the seed posts that no live post named yet"
+        );
+        let created = pages::Model::seed_pages(&ctx.db, seed::SEED_PAGES).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_PAGES.len(),
+            "created the seed pages that no live page named yet"
         );
         Ok(())
     }

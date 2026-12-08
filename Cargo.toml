@@ -176,6 +176,8 @@ mime_guess = { version = "2", default-features = false }
 # 4.2.5 fixes RUSTSEC-2026-0533 in a part of its namespace check that
 # content-v1 never reaches, and changed no output (editor.md §3.5); one of
 # those tests holds the fix itself and fails on a version without it.
+# The sanitiser reads its tree through `Document::to_dom_node`, which needs the
+# `--cfg ammonia_unstable` of .cargo/config.toml and may change in any release.
 ammonia = "=4.2.5"
 # The HTML parser of ammonia 4.2.5 ("^0.40"). The sanitiser parses its input
 # with this same copy and in the same fragment context as ammonia does, to
@@ -250,8 +252,11 @@ base64 = "0.23"
 bcrypt = "0.19.3"
 # Unicode normalisation, for the length of a password as ADR 0006 §6 counts
 # it: Unicode scalar values after NFC (src/domain/password_hash.rs). The
-# sign-in measures a legacy password with it. sqlx-postgres already builds it
-# through stringprep, so it adds no crate.
+# sign-in measures a legacy password with it. The media library normalises new
+# folder names with it (src/domain/media_paths.rs, ADR 0015 §6). A page's
+# slug drops the accents of its title with it (src/domain/slug.rs, ADR 0018
+# §2.3).
+# sqlx-postgres already builds it through stringprep, so it adds no crate.
 unicode-normalization = "0.1"
 # DTO-to-TypeScript bindings for the admin API (ADR 0005 §2): major 12 with
 # chrono-impl and serde-compat, as in Loco's own template.
@@ -354,6 +359,8 @@ gif = { version = "0.14.2", default-features = false, features = ["std"] }
 # link under media.root is ever followed; `renameat2` with
 # `RENAME_NOREPLACE`, so the atomic rename into place never overwrites a
 # file; and `statvfs`, for the free-space refusal below media.min_free_bytes.
+# The media library (src/models/media_library.rs) lists and creates folders
+# the same way.
 # The fallback /storage router (src/controllers/storage.rs) opens each segment
 # of a request path with `O_PATH | O_NOFOLLOW` and `fstat`s the last one, so it
 # serves only regular files and never through a link (ADR 0015 §1, research:
@@ -558,9 +565,10 @@ loco-rs = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["net", "sync", "io-util", "time"] }
 # `process` for `umask`: the upload model test that the stored file and the
 # new folders keep their modes in a process started with a strict umask
-# (tests/models/media.rs). A feature of the crate the application already
-# links, so it adds no crate.
-rustix = { workspace = true, features = ["process"] }
+# (tests/models/media.rs). `time` for the process's CPU clock, in which the
+# cost of a failed sign-in is measured (tests/models/users.rs). Features of the
+# crate the application already links, so they add no crate.
+rustix = { workspace = true, features = ["process", "time"] }
 proptest = { workspace = true }
 axum-test = { workspace = true }
 insta = { workspace = true }

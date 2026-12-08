@@ -46,22 +46,23 @@
 //!    `snapshot_at` must not precede, and every row of the tables that the
 //!    steps import ([`session`]);
 //! 4. runs the table steps in the insert order of data-migration.md §4.3, so
-//!    far the labels ([`labels`]). A step decodes its rows ([`row`]: a value
-//!    that breaks a global rule of §5.3 stops the run), builds the target
-//!    rows with pure functions and hands them to the shared [`writer`], which
-//!    writes them with their revisions and activity entry, sets the sequence
-//!    and runs the checks V1 to V3;
+//!    far the labels ([`labels`], with D8's merge of duplicate names). A step
+//!    decodes its rows ([`row`]: a value that breaks a global rule of §5.3
+//!    stops the run), builds the target rows with pure functions and hands
+//!    them to the shared [`writer`], which writes them with their revisions
+//!    and activity entry, sets the sequence and runs the checks V1 to V3;
 //! 5. concludes the run, last: a run that collected a defect problem or a row
 //!    that a rule of the target refuses fails here, naming every one
 //!    (`ReportParts::conclude`). Only a dry run can collect one, because
 //!    `apply` stops at the first (ADR 0047, data-migration.md §4.2, §11.1).
 //!
-//! The other table steps follow, each with the defect rules of its tables,
-//! which a `DefectDetector` built from the run's mode and the validated
-//! resolution file runs (`domain::import_mysql::defects`). Until they arrive
-//! their tables stay empty. Every read of a legacy table goes through
-//! [`source::select_rows`] on the session's connection, the source query
-//! layer, which reads only the tables of the source allow-list
+//! The other table steps follow. Each brings the defect rules of its tables,
+//! as the labels step brings D8, and runs them through the run's one
+//! `DefectDetector`, built from its mode and the validated resolution file
+//! (`domain::import_mysql::defects`). Until they arrive their tables stay
+//! empty. The rows of a legacy table are read with [`source::select_rows`] on
+//! the session's connection, the source query layer, which reads only the
+//! tables of the source allow-list
 //! (`domain::import_mysql::source_tables`; the newsletter is never read,
 //! NWS-01). `tests/architecture.rs` fails when a file of this module other
 //! than `source.rs` and `session.rs` builds or sends a statement to the
@@ -93,6 +94,7 @@ use self::{resolutions::LoadedResolutions, writer::TableWriter};
 use crate::{
     app,
     domain::import_mysql::{
+        defects::DefectDetector,
         options::{ImportOptions, format_instant},
         report::{ReportParts, TASK_NAME},
     },
@@ -191,9 +193,8 @@ impl Task for ImportMysql {
 /// conclusion of the run, which fails a dry run that collected a problem
 /// (ADR 0047). `apply` commits it, `dry-run` rolls it back, and a failed
 /// run always rolls back. The other table steps come in the slices that
-/// follow (ADR 0025 class d), run their defect rules through a
-/// `DefectDetector` built from `resolutions`, and each adds its part of the
-/// report.
+/// follow (ADR 0025 class d), run their defect rules through the same
+/// [`DefectDetector`], and each adds its part of the report.
 ///
 /// # Errors
 ///
@@ -201,10 +202,10 @@ impl Task for ImportMysql {
 /// `roles` table or a permission CHECK that differs from the code, a
 /// target table that holds a row, a source whose schema differs from the
 /// expected DDL, a `snapshot_at` earlier than the latest timestamp in the
-/// source, a legacy value that breaks a global rule (§5.3), a row that a
-/// rule of the target refuses (`apply`), a failed check of §10, and the
-/// problems a dry run collected (`RunProblems`); and any failed exchange
-/// with either database.
+/// source, a legacy value that breaks a global rule (§5.3), a defect problem
+/// or a row that a rule of the target refuses (`apply`), a failed check of
+/// §10, and the problems a dry run collected (`RunProblems`); and any failed
+/// exchange with either database.
 pub async fn run(
     source_db: &MySqlPool,
     target_db: &DatabaseConnection,
@@ -226,8 +227,10 @@ pub async fn run(
             resolutions: resolutions.digest,
             source: &read.facts,
         };
-        // In the insert order of data-migration.md §4.3.
-        labels::import(&writer, &labels::decode(&read.labels)?, &mut parts.tables).await?;
+        let detector = DefectDetector::new(options.mode, &resolutions.file);
+        // In the insert order of data-migration.md §4.3. The labels step
+        // returns D8's merge map, which the `post_labels` step will take.
+        labels::import(&writer, &detector, &labels::decode(&read)?, parts).await?;
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected; `apply` stopped at the first.
         parts.conclude().map_err(Error::msg)

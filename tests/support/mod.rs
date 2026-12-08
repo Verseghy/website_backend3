@@ -10,6 +10,9 @@
 //! - [`safety_net`]: the checks every admin-editable entity runs on its own
 //!   write methods (ADR 0011), and [`probe_notes`], the test-only entity
 //!   they are proven on.
+//! - [`trash`]: the checks every entity with a trash runs on its delete,
+//!   restore and purge, and on their routes (ADR 0011 §6), proven on the same
+//!   entity.
 //! - [`owned_file_probes`]: a test-only entity that owns files in every
 //!   column shape, with its file-owner registrations, for the owned-files
 //!   model and the `DeleteOwnedFiles` worker (ADR 0011 §6, ADR 0016 §3).
@@ -40,6 +43,7 @@ pub mod public_samples;
 pub mod safety_net;
 pub mod session_refresh;
 mod time_limit;
+pub mod trash;
 
 use std::{
     collections::BTreeSet,
@@ -778,6 +782,10 @@ pub fn assert_public_not_found(response: &TestResponse, context: &str) {
 /// shows, not a secret.
 pub const CLI_MEDIA_PUBLIC_BASE_URL: &str =
     "https://backend.microshift.verseghy-gimnazium.net/storage";
+
+/// `PUBLIC_SITE_URL` for the same child processes: the public website's
+/// address (ADR 0015 §5), not a secret either.
+pub const CLI_PUBLIC_SITE_URL: &str = "https://verseghy-gimnazium.net";
 
 /// A media volume of one test's own: a new directory below Cargo's
 /// per-target scratch directory (`target/tmp`, `CARGO_TARGET_TMPDIR`), which

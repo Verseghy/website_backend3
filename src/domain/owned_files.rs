@@ -12,8 +12,8 @@
 //! - **The file-owner registry.** [`FILE_OWNERS`] lists every column that
 //!   stores the value of an owned file, as a [`FileOwner`]: the entity's
 //!   table, the column, and the folder below `media.root` whose files it
-//!   names. Each upload slice joins it with one line, in the PR that adds the
-//!   column. The worker checks a file against every owner of its folder, so a
+//!   names. Each slice that adds such a column joins it with one line, in the
+//!   same PR. The worker checks a file against every owner of its folder, so a
 //!   column missing from the list would let its files go while rows still
 //!   name them; [`require_owners`] therefore refuses a path whose folder has
 //!   no owner at all, and the owners' tests in `tests/models/owned_files.rs`
@@ -68,18 +68,32 @@ pub struct FileOwner {
 }
 
 /// The file-owner registry: every column that stores the value of an owned
-/// file. Each upload slice adds the line of its column here, in the PR that
-/// adds the column, for example
-/// `FileOwner { entity: "authors", column: "image", folder: EntityImageFolder::AuthorImages }`.
-/// `App::after_context` refuses to start on a registry that breaks
+/// file. Each slice that adds such a column adds its line here in the same
+/// PR. `App::after_context` refuses to start on a registry that breaks
 /// [`check_file_owners`]. The column is a field of the same name in the
 /// entity's revision snapshot type, or the purge's
 /// `models::owned_files::files_of_record` refuses to run
 /// ([`snapshot_owners`]).
 ///
-/// It is empty until the first upload slice joins: until then no file has an
-/// owner, and the worker refuses every path ([`require_owners`]).
-pub const FILE_OWNERS: &[FileOwner] = &[];
+/// A folder without a line here has no owner yet, and the worker refuses its
+/// paths ([`require_owners`]).
+pub const FILE_OWNERS: &[FileOwner] = &[
+    FileOwner {
+        entity: "authors",
+        column: "image",
+        folder: EntityImageFolder::AuthorImages,
+    },
+    FileOwner {
+        entity: "posts",
+        column: "index_image",
+        folder: EntityImageFolder::PostIndexImages,
+    },
+    FileOwner {
+        entity: "posts",
+        column: "images",
+        folder: EntityImageFolder::PostImages,
+    },
+];
 
 /// A registry that breaks a rule of [`check_file_owners`]: a mistake of the
 /// code that defines it.
@@ -472,7 +486,7 @@ pub fn job_batches(paths: &[OwnedPath]) -> Vec<Vec<String>> {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "no file owner is registered for {}/, so nothing can tell whether {path} is still referenced; \
-     the upload slice that stores files there adds its column to FILE_OWNERS \
+     the slice that adds a column for its files adds that column to FILE_OWNERS \
      (src/domain/owned_files.rs)",
     .folder.path()
 )]
@@ -518,7 +532,8 @@ mod tests {
     /// An invented entity image name.
     const NAME: &str = "0123456789abcdef0123456789abcdef.jpg";
 
-    /// A registry of the four folders, as the upload slices will write it.
+    /// A registry of the four folders, as it stands once every owned column
+    /// exists.
     const OWNERS: &[FileOwner] = &[
         FileOwner {
             entity: "authors",
@@ -906,7 +921,7 @@ mod tests {
             }
         );
         assert!(error.to_string().contains("FILE_OWNERS"), "{error}");
-        // The empty production registry owns nothing yet.
+        // The production registry owns no colleague image yet.
         let colleague = OwnedPath::parse(&format!("colleagues_images/{NAME}")).expect("colleague");
         assert!(require_owners(FILE_OWNERS, &[colleague]).is_err());
     }

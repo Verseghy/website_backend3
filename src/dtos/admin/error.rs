@@ -48,6 +48,16 @@
 //! writes add the first resource rule, `label.name_taken`, the `409` of a
 //! name that a live label already has (ADR 0021 §4's 409 row).
 //!
+//! The trash (the first one, the labels') adds `label.restore_name_taken`,
+//! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
+//! It is a code of its own, because its message names the live label and
+//! cannot ask for another name at a field, as `label.name_taken` does.
+//!
+//! The media library adds the refusals of its paths and folder names (parity
+//! FILE-01, ADR 0015 §6): `media.invalid_path`, `media.invalid_name`,
+//! `media.name_too_long` and the `409` `media.name_taken`
+//! (`dtos::admin::media`).
+//!
 //! The upload model adds the image refusals of ADR 0015 §6 and §7 and the
 //! four CPU limits of ADR 0033 §4 (`image_*`), and the free-space refusal
 //! (`insufficient_storage`, 507 Insufficient Storage: the maintainer's
@@ -203,6 +213,27 @@ pub enum ErrorCode {
     /// `params`: `name`, the name as sent, trimmed.
     #[serde(rename = "label.name_taken")]
     LabelNameTaken,
+    /// `409`: a label cannot be restored from the trash, because a live
+    /// label has its name, compared without regard to case. `params`:
+    /// `name`, the live label's name.
+    #[serde(rename = "label.restore_name_taken")]
+    LabelRestoreNameTaken,
+    /// `422`: a path that is not one of the media library: outside
+    /// `uploads/`, or not a plain relative path. `field`: `path` or `parent`.
+    #[serde(rename = "media.invalid_path")]
+    MediaInvalidPath,
+    /// `422`: a folder name that holds a slash, a backslash or a control
+    /// character, or starts with a dot. `field`: `name`.
+    #[serde(rename = "media.invalid_name")]
+    MediaInvalidName,
+    /// `422`: a folder name that is too long for the volume. `field`: `name`;
+    /// `params`: `max`, the limit in bytes of UTF-8.
+    #[serde(rename = "media.name_too_long")]
+    MediaNameTooLong,
+    /// `409`: the folder already has an entry with the new folder's name.
+    /// `field`: `name`; `params`: `name`, the name as it would be stored.
+    #[serde(rename = "media.name_taken")]
+    MediaNameTaken,
 }
 
 impl ErrorCode {
@@ -261,10 +292,14 @@ impl ErrorCode {
             | Self::FieldRequired
             | Self::FieldTooLong
             | Self::FieldInvalidCharacter
-            | Self::FieldInvalidColor => 422,
+            | Self::FieldInvalidColor
+            | Self::MediaInvalidPath
+            | Self::MediaInvalidName
+            | Self::MediaNameTooLong => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
-            // labels decide, not the submitted value alone.
-            Self::LabelNameTaken => 409,
+            // labels, or the folder on the volume, decide, not the submitted
+            // value alone.
+            Self::LabelNameTaken | Self::LabelRestoreNameTaken | Self::MediaNameTaken => 409,
             // ADR 0021 §4 has no row for it, and ADR 0015 §6 asks only for
             // a clear message. 507 Insufficient Storage (RFC 4918 §11.5):
             // the server cannot store what the request needs, and nothing
@@ -337,6 +372,15 @@ impl ErrorCode {
                 "A label that is not in the trash already has this name, compared without regard \
                  to case"
             }
+            Self::LabelRestoreNameTaken => {
+                "The label cannot be restored: a live label has its name (compared without case)"
+            }
+            Self::MediaInvalidPath => "The path is not one of the media library",
+            Self::MediaInvalidName => {
+                "The name holds a slash, a backslash or a control character, or starts with a dot"
+            }
+            Self::MediaNameTooLong => "The name is longer than 255 bytes",
+            Self::MediaNameTaken => "The folder already has an entry with this name",
         }
     }
 }
@@ -469,6 +513,15 @@ mod tests {
             ),
             (ErrorCode::FieldInvalidColor, 422, "field_invalid_color"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
+            (
+                ErrorCode::LabelRestoreNameTaken,
+                409,
+                "label.restore_name_taken",
+            ),
+            (ErrorCode::MediaInvalidPath, 422, "media.invalid_path"),
+            (ErrorCode::MediaInvalidName, 422, "media.invalid_name"),
+            (ErrorCode::MediaNameTooLong, 422, "media.name_too_long"),
+            (ErrorCode::MediaNameTaken, 409, "media.name_taken"),
         ] {
             assert_eq!(code.status(), status, "{code:?}");
             assert_eq!(serde_json::to_value(code).expect("serializes"), json!(wire));
@@ -528,7 +581,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken" | "label.restore_name_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

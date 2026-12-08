@@ -203,6 +203,13 @@ function loneAlignment(node: StoredNode): string | null {
 /**
  * Tightens one container, or returns it as it is.
  *
+ * A paragraph that goes can leave another one in its place, so the result is
+ * tightened again until nothing is left to tighten: otherwise a second
+ * post-pass would change the tree. Only a paragraph directly inside a
+ * paragraph needs this. The schema renders none (a paragraph holds inline
+ * content, and a media node's `<p>` one `img` or `iframe`), so it changes no
+ * stored body.
+ *
  * @param node - the container, its children already tightened.
  * @param policy - the content-v1 policy, for the cell's merged style.
  */
@@ -215,7 +222,7 @@ function tighten(node: StoredElement, policy: RichTextPolicy): StoredElement {
     return node
   }
   if (rest.length === 0 && isBareParagraph(first)) {
-    return { ...node, children: first.children }
+    return tighten({ ...node, children: first.children }, policy)
   }
   // Before lists, only a paragraph with content is tightened: an empty one
   // would leave `<li><ul>`, and a reload makes no paragraph from nothing
@@ -229,7 +236,7 @@ function tighten(node: StoredElement, policy: RichTextPolicy): StoredElement {
     first.children.length > 0 &&
     rest.every((child) => child.kind === "element" && LISTS.has(child.tag))
   ) {
-    return { ...node, children: [...first.children, ...rest] }
+    return tighten({ ...node, children: [...first.children, ...rest] }, policy)
   }
   const alignment = rest.length === 0 ? loneAlignment(first) : null
   if (alignment !== null && CELLS.has(node.tag) && first.kind === "element") {
@@ -241,7 +248,10 @@ function tighten(node: StoredElement, policy: RichTextPolicy): StoredElement {
       node.tag,
       own === null ? alignment : `${own}; ${alignment}`
     )
-    return { ...withAttribute(node, "style", style), children: first.children }
+    return tighten(
+      { ...withAttribute(node, "style", style), children: first.children },
+      policy
+    )
   }
   return node
 }

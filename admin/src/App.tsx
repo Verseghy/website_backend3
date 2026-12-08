@@ -36,8 +36,12 @@
  *
  * The resources are registered here, each with its screens from
  * `src/resources/<resource>/`; their data-provider handlers come from
- * `src/resources/handlers.ts`. So far the labels („Címkék”): their list
- * and their create and edit forms.
+ * `src/resources/handlers.ts`. So far the list and the page of the posts
+ * („Bejegyzések”), the list and the create and edit forms of the labels
+ * („Címkék”), the lists of the authors („Szerzők”), the pages („Oldalak”),
+ * the roles („Szerepkörök”) and the permissions („Jogosultságok”), the list
+ * and the record page of the accounts („Felhasználók”), and the media
+ * library („Médiatár”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -60,9 +64,25 @@ import { Admin } from "@/components/admin"
 import { Dashboard } from "@/dashboard/Dashboard"
 import { ABOUT_PATH } from "@/layout/AppFooter"
 import { createAppLayout } from "@/layout/AppLayout"
+import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
+import { AuthorList } from "@/resources/authors/AuthorList"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { LabelCreate, LabelEdit } from "@/resources/labels/LabelForm"
 import { LabelList } from "@/resources/labels/LabelList"
+import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
+import { MediaLibrary } from "@/resources/media/MediaLibrary"
+import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handlers"
+import { PermissionList } from "@/resources/permissions/PermissionList"
+import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
+import { PageList } from "@/resources/pages/PageList"
+import { POSTS_RESOURCE } from "@/resources/posts/post-handlers"
+import { PostList } from "@/resources/posts/PostList"
+import { PostShow } from "@/resources/posts/PostShow"
+import { ROLES_RESOURCE } from "@/resources/roles/role-handlers"
+import { RoleList } from "@/resources/roles/RoleList"
+import { USERS_RESOURCE } from "@/resources/users/user-handlers"
+import { UserList } from "@/resources/users/UserList"
+import { UserShow } from "@/resources/users/UserShow"
 import { ADMIN_BASENAME } from "@/router"
 
 /** Props of {@link AdminApp}. */
@@ -183,12 +203,37 @@ export function AdminApp({
           provider. The sidebar lists one when canAccess lets the account
           list it. */}
       <Resource
+        name={POSTS_RESOURCE}
+        list={PostList}
+        show={PostShow}
+        recordRepresentation="title"
+      />
+      <Resource
         name={LABELS_RESOURCE}
         list={LabelList}
         create={LabelCreate}
         edit={LabelEdit}
         recordRepresentation="name"
       />
+      <Resource
+        name={AUTHORS_RESOURCE}
+        list={AuthorList}
+        recordRepresentation="name"
+      />
+      <Resource
+        name={PAGES_RESOURCE}
+        list={PageList}
+        recordRepresentation="title"
+      />
+      <Resource name={ROLES_RESOURCE} list={RoleList} />
+      <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />
+      <Resource
+        name={USERS_RESOURCE}
+        list={UserList}
+        show={UserShow}
+        recordRepresentation="name"
+      />
+      <Resource name={MEDIA_RESOURCE} list={MediaLibrary} />
       <CustomRoutes>
         <Route
           path={ABOUT_PATH}

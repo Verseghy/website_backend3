@@ -7,15 +7,17 @@
 //!   are pinned by a snapshot.
 //! - The runtime families (database pool, job queue, process) are read at
 //!   each scrape; the queue age grows while no worker runs, and a queue that
-//!   cannot be read leaves only its own families out. A locked queue table
-//!   or a full pool delays a scrape by at most its time limit and leaves the
-//!   pool's connections to the application.
+//!   cannot be read leaves only its own families out. Of the scrapes of a
+//!   locked queue table, one waits, on one connection, which comes back while
+//!   the table is still locked. A full pool delays a scrape by at most its
+//!   time limit.
 //! - `serve_until` serves both listeners from one task, and a shutdown still
 //!   runs `on_shutdown` before both stop.
 
 use std::{
     collections::BTreeSet,
     net::{Ipv4Addr, SocketAddr},
+    pin::pin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -26,12 +28,11 @@ use std::{
 use axum::http::{Method, StatusCode};
 use backend3::{
     app::{bind_metrics_listener, serve_until},
-    controllers::metrics::{
-        Metrics, OPENMETRICS_CONTENT_TYPE,
-        runtime::{QUEUE_QUERY_TIMEOUT, QUEUE_STATEMENT_TIMEOUT},
-    },
+    controllers::metrics::{Metrics, OPENMETRICS_CONTENT_TYPE, runtime::QUEUE_QUERY_TIMEOUT},
+    domain::runtime_metrics::pool_usage,
     settings::MetricsSettings,
 };
+use futures_util::future::poll_immediate;
 use loco_rs::app::AppContext;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -338,39 +339,54 @@ async fn scrapes_of_a_locked_queue_table_keep_the_pool_free() {
         create_queue_table(&ctx).await;
         let lock = QueueTableLock::take(&ctx).await;
 
-        // More scrapes at once than the pool has connections (2 in
-        // config/test.yaml). One reads the queue; the others find that read
-        // running and leave the queue out without waiting.
-        let (a, b, c) = tokio::join!(timed_scrape(&ctx), timed_scrape(&ctx), timed_scrape(&ctx));
-        let mut took = Vec::new();
-        for (body, elapsed) in [a, b, c] {
+        // Nothing here compares durations, which a busy machine stretches:
+        // it looks at who waits and which connections are in use.
+        //
+        // One scrape starts to read the queue: after its first poll it has
+        // one connection of the pool and is the one read that may run. It
+        // goes on at `reading.await` below, where it meets the lock.
+        let mut reading = pin!(scrape_now(&ctx));
+        assert!(poll_immediate(reading.as_mut()).await.is_none());
+        // With it, more scrapes than the pool has connections (2 in
+        // config/test.yaml). Each finds that read running and leaves the
+        // queue out. All its other sources are read without an `.await`, so
+        // it is done at its first poll; one that waited for the read, or
+        // started its own, would not be.
+        for _ in 0..3 {
+            let body = poll_immediate(pin!(scrape_now(&ctx)))
+                .await
+                .expect("a scrape waits for nothing while another reads the queue");
             assert!(!body.contains("loco_queue"), "{body}");
             assert!(
                 sample(&body, "process_cpu_seconds_total").is_some(),
                 "{body}"
             );
-            took.push(elapsed);
         }
-        took.sort();
-        assert!(took[1] < QUEUE_STATEMENT_TIMEOUT / 2, "{took:?}");
-        // PostgreSQL cancelled the read before the scrape would have given
-        // up on it, so the read's connection did not stay checked out.
-        assert!(
-            (QUEUE_STATEMENT_TIMEOUT..QUEUE_QUERY_TIMEOUT).contains(&took[2]),
-            "{took:?}"
-        );
-        let (body, elapsed) = timed_scrape(&ctx).await;
-        assert!(!body.contains("loco_queue"), "{body}");
-        assert!(elapsed < QUEUE_QUERY_TIMEOUT, "{elapsed:?}");
+        // So the application still gets the other connection.
+        ctx.db
+            .execute_unprepared("SELECT 1")
+            .await
+            .expect("a connection while a scrape has the other one");
 
-        // The application still gets a connection at once.
-        timeout(
-            Duration::from_secs(1),
-            ctx.db.execute_unprepared("SELECT 1"),
-        )
+        // The first scrape answers without the queue, and its connection
+        // comes back although the table is still locked: PostgreSQL has
+        // cancelled the read. Without QUEUE_STATEMENT_TIMEOUT the read would
+        // keep the connection until the lock goes. Which of the two limits
+        // ends the scrape does not matter, and on a busy machine it can be
+        // either. (If `SELECT 1` alone took longer than QUEUE_QUERY_TIMEOUT,
+        // the read would end before its query is sent, and this would pass
+        // without a cancelled read.)
+        let body = reading.await;
+        assert!(!body.contains("loco_queue"), "{body}");
+        let pool = ctx.db.get_postgres_connection_pool();
+        timeout(time_limit(Duration::from_secs(5)), async {
+            while pool_usage(pool.size(), pool.num_idle()).used > 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
         .await
-        .expect("a connection within 1 s")
-        .expect("SELECT 1");
+        .expect("the read's connection is back while the table is locked");
+
         lock.release().await;
         let body = scrape_now(&ctx).await;
         assert_eq!(

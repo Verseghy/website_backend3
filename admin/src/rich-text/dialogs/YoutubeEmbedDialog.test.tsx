@@ -118,6 +118,19 @@ describe("YoutubeEmbedDialog", () => {
     }
   )
 
+  it("inserts only the video of a Mix link, with the notice (D164)", async () => {
+    const { onInsert } = renderDialog()
+    paste(youtubeFixture("youtube-watch-url-mix"))
+    expect(screen.getByText(T.options_dropped)).toBeInTheDocument()
+    await userEvent.click(insert())
+    expect(onInsert).toHaveBeenCalledWith({
+      videoId: "71ya_JC_IbM",
+      start: null,
+      list: null,
+      title: "Videó",
+    })
+  })
+
   it("shows no notice for si alone", () => {
     renderDialog()
     paste(youtubeFixture("youtube-embed-dialog-default"))
@@ -129,16 +142,21 @@ describe("YoutubeEmbedDialog", () => {
     ["https://youtu.be/abc", T.video_id],
     ["https://www.youtube.com/embed?listType=user_uploads&list=x", T.list_type],
     ["https://www.youtube.com/embed?listType=search&list=x", T.list_type],
+    // A whole Mix names no video (D164, ADR 0049 §1).
+    ["https://www.youtube.com/playlist?list=RD71ya_JC_IbM", T.list_type],
     ['<iframe src="https://padlet.com/embed/KEY"></iframe>', T.not_youtube],
-  ])("refuses %s with its message (D129, D132)", async (text, message) => {
-    const { onInsert } = renderDialog()
-    paste(text)
-    expect(screen.getByText(message)).toBeInTheDocument()
-    expect(field()).toHaveAttribute("aria-invalid", "true")
-    expect(insert()).toBeDisabled()
-    fireEvent.submit(insert().closest("form")!)
-    expect(onInsert).not.toHaveBeenCalled()
-  })
+  ])(
+    "refuses %s with its message (D129, D132, D164)",
+    async (text, message) => {
+      const { onInsert } = renderDialog()
+      paste(text)
+      expect(screen.getByText(message)).toBeInTheDocument()
+      expect(field()).toHaveAttribute("aria-invalid", "true")
+      expect(insert()).toBeDisabled()
+      fireEvent.submit(insert().closest("form")!)
+      expect(onInsert).not.toHaveBeenCalled()
+    }
+  )
 
   it("starts over at every opening", async () => {
     function Harness() {

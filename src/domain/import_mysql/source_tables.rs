@@ -28,14 +28,14 @@
 //!   source: `tests/architecture.rs` fails when another file of the import
 //!   task names sqlx's statement or connection API, and when a file outside
 //!   the import task names sqlx at all;
-//! - the source session's statements (`LOCK TABLES`, the schema
-//!   fingerprint, the `AUTO_INCREMENT` and timestamp reads;
-//!   `super::source_session`) name their tables from [`SOURCE_TABLES`] or
-//!   check them against it, and a statement of another kind does the same
-//!   and joins the architecture test's list of statement files in the PR
-//!   that adds it, so that review checks this. Under `LOCK TABLES` the
-//!   session can read only the tables it locked, so the lock keeps the
-//!   other tables unread as well.
+//! - the source session's statements (`LOCK TABLES`, the schema fingerprint,
+//!   the `AUTO_INCREMENT` and timestamp reads, the groups of equal label
+//!   names; `super::source_session`) name their tables from
+//!   [`SOURCE_TABLES`] or check them against it, and a statement of another
+//!   kind does the same and joins the architecture test's list of statement
+//!   files in the PR that adds it, so that review checks this. Under `LOCK
+//!   TABLES` the session can read only the tables it locked, so the lock
+//!   keeps the other tables unread as well.
 //!
 //! The source account itself may read every legacy table (data-migration.md
 //! §3.3 grants `SELECT` on the whole database), so this list, not the

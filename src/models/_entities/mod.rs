@@ -3,8 +3,12 @@
 pub mod prelude;
 
 pub mod activity_log;
+pub mod authors;
 pub mod labels;
 pub mod login_throttle_accounts;
+pub mod pages;
+pub mod post_labels;
+pub mod posts;
 pub mod revisions;
 pub mod roles;
 pub mod user_permissions;

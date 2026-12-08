@@ -10,25 +10,34 @@
 //!
 //! The seed also creates the invented labels of `SEED_LABELS` once, which the
 //! E2E suite lists, and leaves a live label with one of their names alone.
+//! The invented authors of `SEED_AUTHORS`, posts of `SEED_POSTS` and pages of
+//! `SEED_PAGES` come the same way.
 //!
 //! The E2E suite types the account into the sign-in screen and checks the
-//! label list against the seed's labels, so its files
-//! `admin/e2e/seed-account.ts` and `admin/e2e/seed-labels.ts` must hold the
-//! same values; the two `the_e2e_suite_holds_*` tests check that.
+//! label, author, post and page lists against the seed's rows, so its files
+//! `admin/e2e/seed-account.ts`, `admin/e2e/seed-labels.ts`,
+//! `admin/e2e/seed-authors.ts`, `admin/e2e/seed-posts.ts` and
+//! `admin/e2e/seed-pages.ts` must hold the same values; the
+//! `the_e2e_suite_holds_*` tests check that.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use axum::http::{StatusCode, header::COOKIE};
 use backend3::{
     app::App,
     domain::{
         authz::{AccessAction, AccountGrants, Permission, RESOURCE_ACCESS, Role},
+        budapest, date_text,
         password_hash::{self, PasswordHashKind},
-        seed::{SEED_ACCOUNT, SEED_LABELS},
+        seed::{
+            SEED_ACCOUNT, SEED_AUTHORS, SEED_LABELS, SEED_PAGES, SEED_POST_COLOR, SEED_POST_IMAGE,
+            SEED_POSTS,
+        },
         session_cookie::SESSION_COOKIE_NAME,
+        slug,
     },
     models::{
-        labels,
+        authors, labels, pages, posts,
         users::{self, Entity, Model},
     },
 };
@@ -81,6 +90,49 @@ async fn live_labels(ctx: &AppContext) -> Vec<(i64, String, String)> {
         .collect();
     rows.sort();
     rows
+}
+
+/// How many authors the database holds, live or trashed.
+async fn author_count(ctx: &AppContext) -> u64 {
+    authors::Entity::find()
+        .count(&ctx.db)
+        .await
+        .expect("count authors")
+}
+
+/// How many posts the database holds, live or trashed.
+async fn post_count(ctx: &AppContext) -> u64 {
+    posts::Entity::find()
+        .count(&ctx.db)
+        .await
+        .expect("count posts")
+}
+
+/// How many pages the database holds, live or trashed.
+async fn page_count(ctx: &AppContext) -> u64 {
+    pages::Entity::find()
+        .count(&ctx.db)
+        .await
+        .expect("count pages")
+}
+
+/// `SEED_PAGES` as rows, `(title, slug, internal note, published)`: each with
+/// the slug that its title gives after the pages before it.
+fn seed_page_rows() -> Vec<(String, String, Option<String>, bool)> {
+    let mut taken = BTreeSet::new();
+    SEED_PAGES
+        .iter()
+        .map(|page| {
+            let slug = slug::generate(page.title, &taken);
+            taken.insert(slug.clone());
+            (
+                page.title.to_owned(),
+                slug,
+                page.internal_note.map(str::to_owned),
+                page.published,
+            )
+        })
+        .collect()
 }
 
 /// The seeded account, found as sign-in finds it.
@@ -224,6 +276,116 @@ async fn the_seed_leaves_a_live_label_of_the_same_name_alone() {
 }
 
 #[tokio::test]
+async fn the_seed_creates_the_invented_authors_in_order_and_only_once() {
+    with_app(|_router, ctx| async move {
+        for run in ["first seed", "second seed"] {
+            seed(&ctx).await.expect(run);
+            let mut rows = authors::Entity::find().all(&ctx.db).await.expect(run);
+            rows.sort_by_key(|author| author.id);
+            assert_eq!(
+                rows.iter()
+                    .map(|author| (
+                        author.name.as_str(),
+                        author.description.as_deref(),
+                        author.image.as_deref()
+                    ))
+                    .collect::<Vec<_>>(),
+                SEED_AUTHORS
+                    .iter()
+                    .map(|author| (author.name, author.description, author.image))
+                    .collect::<Vec<_>>(),
+                "{run}"
+            );
+            assert!(
+                rows.iter()
+                    .all(|author| author.created_by.is_none() && author.deleted_at.is_none()),
+                "{run}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_seed_creates_the_invented_posts_in_order_and_only_once() {
+    with_app(|_router, ctx| async move {
+        let mut tokens = Vec::new();
+        for run in ["first seed", "second seed"] {
+            seed(&ctx).await.expect(run);
+            let mut rows = posts::Entity::find()
+                .find_also_related(authors::Entity)
+                .all(&ctx.db)
+                .await
+                .expect(run);
+            rows.sort_by_key(|(post, _)| post.id);
+            assert_eq!(rows.len(), SEED_POSTS.len(), "{run}");
+            for ((post, author), seeded) in rows.iter().zip(SEED_POSTS) {
+                assert_eq!(post.title, seeded.title, "{run}");
+                assert_eq!(
+                    author.as_ref().map(|author| author.name.as_str()),
+                    seeded.author,
+                    "{run}: {}",
+                    post.title
+                );
+                let day = post
+                    .date
+                    .map(|date| budapest::midnight_to_date(date.to_utc()).expect("a midnight"));
+                assert_eq!(day, seeded.date, "{run}: {}", post.title);
+                assert_eq!(
+                    (post.featured, post.published),
+                    (seeded.featured, seeded.published)
+                );
+                assert_eq!(post.color, SEED_POST_COLOR);
+                assert_eq!(
+                    post.index_image.as_deref(),
+                    seeded.published.then_some(SEED_POST_IMAGE)
+                );
+                assert!(post.created_by.is_none() && post.deleted_at.is_none());
+                // ADR 0018 §1.5, POS-H09: 32 letters and digits, made when
+                // the seed runs.
+                assert_eq!(post.preview_token.len(), 32);
+                assert!(
+                    post.preview_token
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric())
+                );
+            }
+            tokens.push(
+                rows.into_iter()
+                    .map(|(post, _)| post.preview_token)
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(tokens[0], tokens[1], "the second seed changed a post");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_seed_creates_the_invented_pages_in_order_and_only_once() {
+    with_app(|_router, ctx| async move {
+        for run in ["first seed", "second seed"] {
+            seed(&ctx).await.expect(run);
+            let mut rows = pages::Entity::find().all(&ctx.db).await.expect(run);
+            rows.sort_by_key(|page| page.id);
+            assert!(
+                rows.iter()
+                    .all(|page| page.created_by.is_none() && page.deleted_at.is_none()),
+                "{run}"
+            );
+            assert_eq!(
+                rows.into_iter()
+                    .map(|page| (page.title, page.slug, page.internal_note, page.published))
+                    .collect::<Vec<_>>(),
+                seed_page_rows(),
+                "{run}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_seed_runs_in_development_test_and_e2e() {
     with_app(|_router, ctx| async move {
         for environment in [
@@ -238,6 +400,9 @@ async fn the_seed_runs_in_development_test_and_e2e() {
         }
         assert_eq!(account_count(&ctx).await, 1);
         assert_eq!(label_count(&ctx).await, SEED_LABELS.len() as u64);
+        assert_eq!(author_count(&ctx).await, SEED_AUTHORS.len() as u64);
+        assert_eq!(post_count(&ctx).await, SEED_POSTS.len() as u64);
+        assert_eq!(page_count(&ctx).await, SEED_PAGES.len() as u64);
     })
     .await;
 }
@@ -270,6 +435,9 @@ async fn the_seed_refuses_every_other_environment_before_writing() {
             assert!(error.contains("cut-over import"), "{name}: {error}");
             assert_eq!(account_count(&ctx).await, 0, "{name} wrote an account");
             assert_eq!(label_count(&ctx).await, 0, "{name} wrote a label");
+            assert_eq!(author_count(&ctx).await, 0, "{name} wrote an author");
+            assert_eq!(post_count(&ctx).await, 0, "{name} wrote a post");
+            assert_eq!(page_count(&ctx).await, 0, "{name} wrote a page");
         }
     })
     .await;
@@ -372,6 +540,38 @@ fn the_e2e_suite_holds_the_seed_labels() {
     );
 }
 
+/// `admin/e2e/seed-authors.ts` holds the authors the E2E suite expects the
+/// author list to show, as `seed-labels.ts` holds the labels.
+#[test]
+fn the_e2e_suite_holds_the_seed_authors() {
+    let path = repository_root().join("admin/e2e/seed-authors.ts");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let lines: Vec<&str> = source
+        .lines()
+        .filter(|line| line.starts_with("  ["))
+        .collect();
+    let expected: Vec<String> = SEED_AUTHORS
+        .iter()
+        .map(|author| {
+            // `null` or a quoted string, as JSON and TypeScript both write it.
+            format!(
+                "  [{:?}, {}, {}],",
+                author.name,
+                json!(author.description),
+                json!(author.image)
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        expected,
+        "{} must list the authors of SEED_AUTHORS in src/domain/seed.rs, one line each, in \
+         the same order",
+        path.display()
+    );
+}
+
 /// Every action of every row of the access table, as `/auth/me` sends it to
 /// an account with the `admin` role: read from the table itself, not
 /// through the access map, so the seed test checks the map independently.
@@ -386,4 +586,66 @@ fn every_action_of_every_resource() -> Value {
         })
         .collect::<Map<String, Value>>()
         .into()
+}
+
+/// `admin/e2e/seed-posts.ts` holds the posts and their image as the E2E suite
+/// expects the post list to show them.
+#[test]
+fn the_e2e_suite_holds_the_seed_posts() {
+    let path = repository_root().join("admin/e2e/seed-posts.ts");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let lines: Vec<&str> = source
+        .lines()
+        .filter(|line| line.starts_with("  [") || line.starts_with("export const SEED_POST_IMAGE"))
+        .collect();
+    let mut expected = vec![format!(
+        "export const SEED_POST_IMAGE = {SEED_POST_IMAGE:?}"
+    )];
+    expected.extend(SEED_POSTS.iter().map(|post| {
+        format!(
+            "  [{:?}, {}, {}, {}, {}],",
+            post.title,
+            json!(post.author),
+            json!(post.date.map(date_text::format_date)),
+            post.featured,
+            post.published
+        )
+    }));
+    assert_eq!(
+        lines,
+        expected,
+        "{} must hold SEED_POST_IMAGE and the posts of SEED_POSTS in src/domain/seed.rs, one \
+         line each, in the same order",
+        path.display()
+    );
+}
+
+/// `admin/e2e/seed-pages.ts` holds the pages, with their slugs, as the E2E
+/// suite expects the page list to show them.
+#[test]
+fn the_e2e_suite_holds_the_seed_pages() {
+    let path = repository_root().join("admin/e2e/seed-pages.ts");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let lines: Vec<&str> = source
+        .lines()
+        .filter(|line| line.starts_with("  ["))
+        .collect();
+    let expected: Vec<String> = seed_page_rows()
+        .into_iter()
+        .map(|(title, slug, internal_note, published)| {
+            format!(
+                "  [{title:?}, {slug:?}, {}, {published}],",
+                json!(internal_note)
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        expected,
+        "{} must hold the pages of SEED_PAGES in src/domain/seed.rs with their slugs, one line \
+         each, in the same order",
+        path.display()
+    );
 }

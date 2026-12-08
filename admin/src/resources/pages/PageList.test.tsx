@@ -1,0 +1,191 @@
+/**
+ * The „Oldalak” list (parity PAGE-01) mounted as `main.tsx` mounts the admin,
+ * over one `fetch` stub that plays `/api/admin/auth/me` and
+ * `/api/admin/pages`. The stub answers the same invented pages whatever the
+ * query: ordering, searching and filtering are the server's
+ * (`tests/requests/admin_pages.rs`, and `e2e/pages.spec.ts` against
+ * backend3). These tests check what the screen shows and what it asks for;
+ * the test setup fails a test on a missing Hungarian key.
+ */
+import { QueryClient } from "@tanstack/react-query"
+import { render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { RouterProvider, createMemoryRouter } from "react-router-dom"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { AdminApp } from "@/App"
+import { createAuthProvider } from "@/auth/auth-provider"
+import { createSessionExpiry } from "@/auth/session-expiry"
+import type { MeResponse } from "@/bindings/MeResponse"
+import type { PageResponse } from "@/bindings/PageResponse"
+import { createDataProvider } from "@/data-provider/data-provider"
+import { hu } from "@/i18n/hu"
+import { createI18nProvider } from "@/i18n/provider"
+import { createResourceHandlers } from "@/resources/handlers"
+import { adminRoutes } from "@/router"
+
+/** Two invented pages: a hidden and a published one. */
+const PAGES: readonly PageResponse[] = [
+  {
+    id: 2,
+    title: "<b>Őszi</b> terv",
+    slug: "b-oszi-b-terv",
+    published: false,
+    updated_at: "2026-12-01T08:00:00.250Z",
+  },
+  {
+    id: 1,
+    title: "Menza",
+    slug: "menza-1",
+    published: true,
+    updated_at: "2026-10-24T12:05:00Z",
+  },
+]
+
+/** An invented account that may list and read pages. */
+const ME: MeResponse = {
+  pid: "5d2f8b61-90c3-4e7a-b1d4-6c8e0f2a3b4c",
+  name: "Próba Szerkesztő",
+  email: "proba@example.test",
+  scope: "admin",
+  roles: [],
+  permissions: ["edit pages"],
+  is_admin: false,
+  access: { pages: ["list", "show"] },
+}
+
+/** The default first request: page 1 of 25, the newest first. */
+const FIRST_PAGE = "/api/admin/pages?page=1&perPage=25&sort=id&order=DESC"
+
+/**
+ * Mounts the admin at the page list, signed in as {@link ME}, and waits for
+ * its rows.
+ *
+ * @returns a function that gives the page requests sent so far (path and
+ *   query).
+ */
+async function mountPages() {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+    const { pathname } = new URL(String(input), "https://backend3.example")
+    switch (pathname) {
+      case "/api/admin/auth/me":
+        return Response.json(ME)
+      case "/api/admin/pages":
+        return Response.json({ data: PAGES, total: PAGES.length })
+      default:
+        throw new Error(`unexpected request: ${pathname}`)
+    }
+  })
+  // One retry queue for both providers and the app, as main.tsx has it.
+  const sessionExpiry = createSessionExpiry()
+  const router = createMemoryRouter(
+    adminRoutes(
+      <AdminApp
+        dataProvider={createDataProvider({
+          apiBaseUrl: "/api/admin",
+          resources: createResourceHandlers(),
+          fetch,
+          sessionExpiry,
+        })}
+        authProvider={createAuthProvider({
+          apiBaseUrl: "/api/admin",
+          fetch,
+          sessionExpiry,
+        })}
+        i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+        queryClient={new QueryClient()}
+        sourceCommit={undefined}
+        activityTarget={new EventTarget()}
+        now={() => 0}
+        sessionExpiry={sessionExpiry}
+      />
+    ),
+    { initialEntries: ["/admin/pages"] }
+  )
+  render(<RouterProvider router={router} />)
+  await screen.findByText("Menza")
+  return () =>
+    fetch.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url !== "/api/admin/auth/me")
+}
+
+const { fields } = hu.resources.pages
+
+beforeEach(() => {
+  // ra-core keeps the list parameters in localStorage, which every test of
+  // this file shares.
+  localStorage.clear()
+})
+
+describe("the „Oldalak” list", () => {
+  it("shows the title, the slug, the state and the last change, the newest first", async () => {
+    const requests = await mountPages()
+    expect(screen.getByRole("heading", { name: "Oldalak" })).toBeInTheDocument()
+    expect(new Set(requests())).toEqual(new Set([FIRST_PAGE]))
+    const rows = within(screen.getByRole("table")).getAllByRole("row")
+    expect(
+      rows.map((row) =>
+        [...row.querySelectorAll("th, td")].map((cell) => cell.textContent)
+      )
+    ).toEqual([
+      ["Cím", "URL-név", "Állapot", "Utolsó módosítás"],
+      // Markup in a title is shown as text; the times are Budapest's.
+      ["<b>Őszi</b> terv", "b-oszi-b-terv", "Rejtett", "2026. 12. 01. 09:00"],
+      ["Menza", "menza-1", "Közzétéve", "2026. 10. 24. 14:05"],
+    ])
+    // A long title or slug is cut by CSS (SHR-05); its tooltip has it whole.
+    for (const text of ["<b>Őszi</b> terv", "b-oszi-b-terv"]) {
+      expect(screen.getByTitle(text)).toHaveTextContent(text)
+    }
+  })
+
+  it("sorts by every column it shows (SHR-03)", async () => {
+    const requests = await mountPages()
+    const table = within(screen.getByRole("table"))
+    for (const [field, label] of Object.entries(fields)) {
+      await userEvent.click(table.getByRole("button", { name: label }))
+      await waitFor(() => {
+        expect(requests()).toContain(
+          `/api/admin/pages?page=1&perPage=25&sort=${field}&order=ASC`
+        )
+      })
+    }
+  })
+
+  it("searches, and filters by the state that the filter button adds", async () => {
+    const requests = await mountPages()
+    await userEvent.type(
+      screen.getByRole("textbox", { name: hu.ra.action.search }),
+      "ősz"
+    )
+    await waitFor(() => {
+      expect(requests().at(-1)).toBe(`${FIRST_PAGE}&q=%C5%91sz`)
+    })
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.ra.action.add_filter })
+    )
+    await userEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: fields.published })
+    )
+    for (const [choice, value] of [
+      ["Rejtett", "false"],
+      ["Közzétéve", "true"],
+    ]) {
+      await userEvent.click(
+        await screen.findByRole("combobox", { name: fields.published })
+      )
+      await userEvent.click(await screen.findByRole("option", { name: choice }))
+      await waitFor(() => {
+        const search = new URL(
+          requests().at(-1) ?? "",
+          "https://backend3.example"
+        ).searchParams
+        expect([search.get("q"), search.get("published")]).toEqual([
+          "ősz",
+          value,
+        ])
+      })
+    }
+  })
+})

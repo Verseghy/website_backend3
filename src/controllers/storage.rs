@@ -107,7 +107,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::any,
 };
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::utf8_percent_encode;
 use rustix::{
     fs::{self as at, FileType, Mode, OFlags},
     io::Errno,
@@ -125,29 +125,16 @@ use crate::{
     domain::storage_rules::{
         self, ALLOW_ORIGIN, ALLOWED_METHODS, ContentTypeRule, EXPOSE_HEADERS, MethodAnswer,
         NOSNIFF, PREFLIGHT_ALLOW_HEADERS, PREFLIGHT_MAX_AGE, RANGE_ERROR_BODY, RANGE_ERROR_TYPE,
-        StoragePath,
+        SEGMENT, STORAGE_PREFIX, StoragePath,
     },
     settings::MediaSettings,
 };
-
-/// The path prefix of the served tree, on all three hosts (ADR 0015 §2).
-pub const STORAGE_PREFIX: &str = "/storage";
 
 /// The route templates the router registers, which are also the `route`
 /// label of its requests in the HTTP metrics. `/storage/` never arrives
 /// through `App::serve`, which trims the slash first, but is registered so
 /// that the router answers it wherever it is served.
 pub const ROUTES: [&str; 3] = ["/storage", "/storage/", "/storage/{*path}"];
-
-/// Bytes that stay literal when [`serve_file`] hands the checked path to
-/// `ServeDir`: RFC 3986 unreserved characters. Every other byte, `/` inside a
-/// segment and every byte of a non-ASCII name included, is percent-encoded,
-/// so `ServeDir`'s decoding gives back exactly the checked segments.
-const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
 
 /// What the routes share: the served tree and the file service on it.
 #[derive(Clone)]
