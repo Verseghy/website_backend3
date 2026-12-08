@@ -1013,7 +1013,7 @@ impl Model {
     /// address was locked, a write failed), and must then have cost what
     /// every failure costs. It cannot make up for it then: that would wait
     /// for a second permit, and on a busy server the longer answer would tell
-    /// that the password was right.
+    /// that the password was right (research: DECISIONS R41 (D182)).
     ///
     /// All of it is one [`PasswordHashing::run`], which every address waits
     /// for alike. Without a permit in time the outcome is
