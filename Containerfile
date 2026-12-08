@@ -104,8 +104,11 @@ COPY --chown=1001:0 admin/ ./
 # VITE_CLIPBOARD_RECORDER=0 keeps the development-only clipboard recorder out
 # of every image: an explicit variable wins over any admin/.env* file that
 # the context carries (admin/src/recorder/production-bundle.test.ts).
+# The build also writes a Brotli and a gzip copy of each text file (ADR 0055).
+# The script fails the image if one is missing or differs from its file.
 RUN VITE_CLIPBOARD_RECORDER=0 VITE_SOURCE_COMMIT="$SOURCE_COMMIT" npm run build \
  && test -f dist/index.html \
+ && node scripts/check-precompressed.mjs dist \
  && chmod -R a+rX dist
 
 ########################################################################

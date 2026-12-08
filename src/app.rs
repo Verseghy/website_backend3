@@ -38,9 +38,9 @@
 //! - `before_routes` mounts the `/admin` router and the JSON `404` fallback.
 //!   In loco-rs 1.4.0 the router returned here receives Loco's routes and is
 //!   then wrapped by Loco's whole middleware stack, so `/admin` and the
-//!   fallback get the same request id, logging, compression and secure
-//!   headers as the API (`boot::setup_routes`). A router added in
-//!   `after_routes` would get none of them (ADR 0004 §3).
+//!   fallback get the same request id, logging and secure headers as the API
+//!   (`boot::setup_routes`). A router added in `after_routes` would get none
+//!   of them (ADR 0004 §3).
 //! - `routes` adds every `/api/v1` route through one builder,
 //!   `controllers::v1::routes`, which puts the CORS layer on those routes
 //!   only, so `/admin` and `/api/admin` never send CORS headers (ADR 0014),
@@ -52,7 +52,9 @@
 //!   under `/api/v1` carries the CORS header that the `etag` middleware drops
 //!   (public-api.md §9, ADR 0014), and [`RequestLog`] right outside its
 //!   `logger`, so that the log names the client address of every request
-//!   (ADR 0023 §2, §9).
+//!   (ADR 0023 §2, §9). [`Compression`] takes the place of Loco's
+//!   `compression`, and leaves the files of the admin build alone, which the
+//!   build has compressed (ADR 0055).
 //! - `after_routes` wraps Loco's router, middleware stack included, in the
 //!   layer that drops a client's `x-request-id` header, so that Loco makes
 //!   the id of every request itself
@@ -130,6 +132,7 @@ use crate::{
             origin::set_admin_origin, password_hashing, session::SessionLimits,
         },
         admin_ui::{self, DistRequirement},
+        compression::Compression,
         metrics::{
             self, HttpMetrics, Metrics, logins::LoginMetrics, runtime::RuntimeMetrics,
             uploads::UploadMetrics,
@@ -587,7 +590,8 @@ impl Hooks for App {
 
     /// Loco's default middleware stack, configured by `server.middlewares`,
     /// with [`NotModifiedCors`] inserted right after `etag`, [`RequestLog`]
-    /// right after `logger`, and `remote_ip` moved behind `request_id`.
+    /// right after `logger`, `remote_ip` moved behind `request_id`, and
+    /// [`Compression`] in the place of Loco's `compression`.
     ///
     /// Loco applies the stack in order and each entry wraps the router built
     /// so far, so the entry after `etag` is the layer just outside it and
@@ -606,6 +610,8 @@ impl Hooks for App {
         let mut stack = middleware::default_middleware_stack(ctx);
         stack.insert_after("etag", Box::new(NotModifiedCors));
         stack.insert_after("logger", Box::new(RequestLog));
+        let compression = Compression::new(&ctx.config.server.middlewares);
+        stack.replace("compression", Box::new(compression));
         if let Some(at) = stack.iter().position(|layer| layer.name() == "remote_ip") {
             let remote_ip = stack.remove(at);
             stack.insert_after("request_id", remote_ip);

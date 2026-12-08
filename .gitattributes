@@ -9,3 +9,9 @@
 # the web byte for byte, `\r\n` line ends included (their README); no
 # checkout converts them.
 /admin/test/fixtures/third_party/roosterjs/*.html -text
+
+# The compressed copies of the admin build's test fixture must decode to the
+# files beside them (tests/requests/admin_ui.rs), so git never reads them as
+# text.
+/tests/fixtures/admin-dist/**/*.br binary
+/tests/fixtures/admin-dist/**/*.gz binary
