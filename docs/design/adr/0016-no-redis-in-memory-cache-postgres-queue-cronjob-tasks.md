@@ -1,6 +1,6 @@
 # 0016. No Redis: in-memory cache, Postgres queue, CronJob tasks
 
-- Status: Accepted (2026-10-24)
+- Status: Amended by [0057](0057-sign-in-database-steps-that-outlive-a-disconnect.md) (2026-12-08)
 - Decision questions: Q18
 
 ## Context

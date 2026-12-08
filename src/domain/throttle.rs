@@ -461,6 +461,7 @@ fn later(instant: DateTime<Utc>, delta: TimeDelta) -> DateTime<Utc> {
 /// It holds what the caller typed, which may be anything, a password in the
 /// wrong field included: never log it.
 // No `Debug`, so that it cannot be logged by mistake.
+#[derive(Clone)]
 pub struct ThrottleKey(String);
 
 impl ThrottleKey {

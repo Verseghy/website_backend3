@@ -166,9 +166,14 @@ database:
   enable_logging: false
   connect_timeout: <%= get_env(name="DB_CONNECT_TIMEOUT", default="5000") %>
   # Pool sizes are starting values for a small edge node; revisit them once
-  # its real capacity is known (ADR 0016, follow-up work). Idle connections
-  # are kept for ten minutes, the sqlx default, instead of the template's
-  # 500 ms, so bursts do not reconnect on every request.
+  # its real capacity is known (ADR 0016, follow-up work). At most
+  # (max_connections - 1) / 2 sign-ins, rounded down and at least one, use the
+  # pool at once; one that does not get its turn, or then a connection, in
+  # time answers 503 (src/models/sign_in_connections.rs). connect_timeout
+  # limits the wait for the turn and again the wait for each connection, so
+  # each of a sign-in's two steps can wait up to three times as long. Idle
+  # connections are kept for ten minutes, the sqlx default, instead of the
+  # template's 500 ms, so bursts do not reconnect on every request.
   idle_timeout: <%= get_env(name="DB_IDLE_TIMEOUT", default="600000") %>
   min_connections: 1
   max_connections: <%= get_env(name="DB_MAX_CONNECTIONS", default="5") %>

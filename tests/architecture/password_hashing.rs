@@ -162,6 +162,13 @@ fn hashing_lint_flags_hashing_outside_a_run() {
             "async fn f() { hashing.run(g).await; hash_password(p) }",
             "hash_password",
         ),
+        // A sign-in's step in the database (`SignInConnections::step`) hashes
+        // nothing, which is why it is not called `run`.
+        (
+            handler,
+            "async fn f() { connections.step(async move { users::hash_password(p) }).await }",
+            "hash_password",
+        ),
         // A new helper that async code could call without this check seeing
         // it, because the list does not name it yet.
         (

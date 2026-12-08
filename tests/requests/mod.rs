@@ -18,6 +18,7 @@ mod admin_trash;
 mod admin_ui;
 mod admin_users;
 mod auth_activity;
+mod auth_busy_database;
 mod auth_change_password;
 mod auth_legacy_password;
 mod auth_login;

@@ -30,6 +30,8 @@
 //!   tests that run two saves at the same time.
 //! - [`hashing_cost`]: the check that several paths spend the same password
 //!   hashing, in CPU time.
+//! - [`slow_database`](slow_database::slow_database): a proxy that makes the
+//!   test's database slow to answer.
 //! - [`time_limit()`]: the wall-clock limits of the tests, which a slow
 //!   machine stretches with `TEST_TIME_LIMIT_FACTOR`.
 
@@ -47,6 +49,7 @@ pub mod public_rules;
 pub mod public_samples;
 pub mod safety_net;
 pub mod session_refresh;
+pub mod slow_database;
 mod time_limit;
 pub mod trash;
 
@@ -81,7 +84,10 @@ use backend3::{
         clock::Clock,
         task_lock_key::task_lock_key,
     },
-    models::password_hashing::PasswordHashing,
+    models::{
+        password_hashing::PasswordHashing,
+        users::{Model, SignInOutcome},
+    },
     settings::MediaSettings,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -461,6 +467,26 @@ pub fn test_server(router: axum::Router) -> TestServer {
 pub fn hashing() -> PasswordHashing {
     let permits = NonZeroUsize::MIN.saturating_add(1);
     PasswordHashing::new(permits, Duration::from_secs(120))
+}
+
+/// Looks `email` up and checks `password` for it, as the sign-ins do, with
+/// [`hashing`]'s permits.
+///
+/// - `db`: the test's database.
+/// - `email`: the address as typed.
+/// - `password`: the password as typed.
+/// - `force_change_short`: `force_change_short_legacy_password`, as
+///   `Model::authenticate` takes it.
+pub async fn authenticate(
+    db: &DatabaseConnection,
+    email: &str,
+    password: &str,
+    force_change_short: bool,
+) -> SignInOutcome {
+    let account = Model::find_for_sign_in(db, email).await.expect("query");
+    Model::authenticate(account, &hashing(), password, force_change_short)
+        .await
+        .expect("hash")
 }
 
 /// Takes the advisory lock of the task `task_name` on a transaction of its

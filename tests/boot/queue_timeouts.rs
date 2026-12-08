@@ -12,74 +12,23 @@
 //! pools. `config_files.rs` pins how every committed file writes the two
 //! timeouts.
 
-use std::{
-    io,
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
-    thread,
-    time::Duration,
-};
+use std::time::Duration;
 
 use backend3::models::job_queue::{JobsByStatus, jobs_by_status};
 
 use crate::support::{
     CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, child_database_url, cli_jwt_secret,
-    cli_totp_key, create_queue_table, enqueue_job, run_cli, wait_for_children_to_disconnect,
-    with_app,
+    cli_totp_key, create_queue_table, enqueue_job, run_cli,
+    slow_database::{Delays, slow_database},
+    wait_for_children_to_disconnect, with_app,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// How long [`slow_database`] holds a new connection: twice Loco's default
+/// How long the database holds a new connection: twice Loco's default
 /// `queue.connect_timeout` of 500 ms, so a pool that still has the default
 /// never gets one.
 const CONNECTION_DELAY: Duration = Duration::from_secs(1);
-
-/// Starts a database server that is slow to answer new connections, on a free
-/// port of 127.0.0.1, and returns its address: a TCP proxy that holds each
-/// connection for [`CONNECTION_DELAY`] before it connects it to the real
-/// server.
-///
-/// It runs on threads, not on the test's runtime, which [`run_cli`] blocks
-/// while the child process connects. They end with the test process.
-///
-/// - `server`: the host and port of the real server.
-fn slow_database(server: (String, u16)) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the proxy");
-    let address = listener.local_addr().expect("the proxy's address");
-    thread::spawn(move || {
-        for client in listener.incoming() {
-            let client = client.expect("accept a connection");
-            let server = server.clone();
-            thread::spawn(move || {
-                thread::sleep(CONNECTION_DELAY);
-                let server = TcpStream::connect(server).expect("connect to PostgreSQL");
-                relay(client, server);
-            });
-        }
-    });
-    address
-}
-
-/// Copies both directions until each side has closed. The end of one
-/// direction is passed on, so PostgreSQL ends the session when the child
-/// process exits.
-///
-/// - `client`: the child process's connection.
-/// - `server`: the proxy's connection to PostgreSQL.
-fn relay(client: TcpStream, server: TcpStream) {
-    let mut from_server = server.try_clone().expect("clone the server's socket");
-    let mut to_client = client.try_clone().expect("clone the client's socket");
-    let answers = thread::spawn(move || {
-        // A child that exits without closing its session resets the
-        // connection; either way this direction is over.
-        let _ = io::copy(&mut from_server, &mut to_client);
-        let _ = to_client.shutdown(Shutdown::Write);
-    });
-    let (mut from_client, mut to_server) = (client, server);
-    let _ = io::copy(&mut from_client, &mut to_server);
-    let _ = to_server.shutdown(Shutdown::Write);
-    let _ = answers.join();
-}
 
 #[tokio::test]
 async fn production_starts_with_a_database_slower_than_loco_s_queue_default() {
@@ -88,15 +37,11 @@ async fn production_starts_with_a_database_slower_than_loco_s_queue_default() {
         // Due in an hour: the summary below then has no age to compare.
         enqueue_job(&ctx, 3600).await;
 
-        let mut url = url::Url::parse(&child_database_url(&ctx)).expect("the database URL");
-        let database = slow_database((
-            url.host_str().expect("a host").to_owned(),
-            url.port().unwrap_or(5432),
-        ));
-        url.set_host(Some(&database.ip().to_string()))
-            .expect("the proxy's host");
-        url.set_port(Some(database.port()))
-            .expect("the proxy's port");
+        let delays = Delays {
+            connection: CONNECTION_DELAY,
+            ..Delays::default()
+        };
+        let url = slow_database(&child_database_url(&ctx), delays);
 
         let jwt_secret = cli_jwt_secret();
         let totp_key = cli_totp_key();

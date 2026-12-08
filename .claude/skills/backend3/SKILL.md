@@ -1206,8 +1206,14 @@ outside the table; its documentation lists what a text check cannot see.
    hashes, dummy hashes included, with no database connection or transaction
    held across it, and after the throttle check
    (`login_throttle::throttle_check`), whose refusal is answered with
-   `too_many_attempts_response`. `Busy` is answered with
-   `server_busy_response` and counts as no failure.
+   `too_many_attempts_response`. Its two steps in the database, the throttle
+   check with the lookup before the hashing and the record of the outcome
+   after it, each run inside `SignInConnections::step`
+   (`src/models/sign_in_connections.rs`; `Attempt::step` in
+   `controllers/admin/auth.rs` does it and answers the refusals): one `step`
+   for everything the answer records, and no hashing in it. `Busy` and
+   `NoConnection` are answered with `server_busy_response` and count as no
+   failure.
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
    and on a new blocking helper in `src/models/users.rs` that hashes until its
    `HASHING_FUNCTIONS` names it.

@@ -43,7 +43,7 @@ use sea_orm::{
 };
 use serde_json::json;
 
-use crate::support::{hashing, hashing_cost::assert_same_hashing_cost, with_app};
+use crate::support::{authenticate, hashing, hashing_cost::assert_same_hashing_cost, with_app};
 
 /// The password of the hashing tests.
 const PASSWORD: &str = "any password";
@@ -408,15 +408,7 @@ async fn seed_account_creates_an_active_account_that_signs_in() {
         // A fresh Argon2id hash, with the hasher's default cost.
         let hash = created.password_hash.as_deref().expect("hash");
         assert_eq!(phc_head(hash), ["", "argon2id", "v=19", "m=19456,t=2,p=1"]);
-        let signed_in = Model::authenticate(
-            &ctx.db,
-            &hashing(),
-            "mag.proba@EXAMPLE.test",
-            SEED.password,
-            true,
-        )
-        .await
-        .expect("authenticate");
+        let signed_in = authenticate(&ctx.db, "mag.proba@EXAMPLE.test", SEED.password, true).await;
         assert_eq!(signed_in.accepted().map(|user| user.id), Some(created.id));
         // Its roles, and no extra grant.
         assert_eq!(
@@ -591,10 +583,9 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
             ("nincs@example.test", PASSWORD),
             ("uj\0@example.test", PASSWORD),
         ];
-        let hashing = hashing();
         assert_same_hashing_cost(&paths, async |(email, password)| {
-            let outcome = Model::authenticate(&ctx.db, &hashing, email, password, true).await;
-            assert_eq!(outcome.expect("query").accepted(), None, "{email:?}");
+            let outcome = authenticate(&ctx.db, email, password, true).await;
+            assert_eq!(outcome.accepted(), None, "{email:?}");
         })
         .await;
     })

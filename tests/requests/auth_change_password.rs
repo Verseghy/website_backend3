@@ -19,7 +19,7 @@ use axum::http::{
 };
 use axum_test::{TestResponse, TestServer};
 use backend3::{
-    controllers::admin::auth::sign_in_rules,
+    controllers::admin::{auth::sign_in_rules, routes::routes},
     domain::{
         activity::Actor,
         password_hash::{PasswordHashKind, classify},
@@ -30,6 +30,7 @@ use backend3::{
     models::{
         activity_log, login_throttle, login_throttle_accounts,
         password_hashing::PasswordHashing,
+        sign_in_connections::SignInConnections,
         users::{self, ActiveModel, Model},
     },
 };
@@ -40,11 +41,16 @@ use sea_orm::{
     QueryOrder, TransactionTrait,
 };
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::{sync::oneshot, time::timeout};
 
-use super::auth_throttle::login_samples;
+use super::{
+    auth_busy_database::answer_without_a_second_place,
+    auth_password_hashing::{observable, one_permit, until_idle_after, written},
+    auth_throttle::login_samples,
+};
 use crate::support::{
     ADMIN_ORIGIN,
+    admin_probe::probe_server,
     concurrent::{commit_once_one_waits, with_second_pool},
     session_refresh::{
         cookie_header, jwt_secret, place_session, renewed_cookie, set_cookies, token_times,
@@ -194,6 +200,26 @@ async fn while_nothing_can_be_hashed(ctx: &AppContext, requests: impl Future<Out
         has_started.await.expect("the hash started");
         requests.await;
         release.send(()).expect("the hash still runs");
+    });
+    assert_eq!(held.expect("no panic"), Ok(true));
+}
+
+/// Awaits `requests` while another sign-in has the only place in the
+/// database, so a request that gets as far as the throttle answers
+/// `503 server_busy`.
+async fn while_no_connection_is_free(ctx: &AppContext, requests: impl Future<Output = ()>) {
+    let connections = SignInConnections::new(NonZeroUsize::MIN, Duration::from_millis(20));
+    ctx.shared_store.insert(connections.clone());
+    let (started, has_started) = oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let held = connections.step(async move {
+        let _ = started.send(());
+        Ok(timeout(HANG, released).await.is_ok())
+    });
+    let (held, ()) = tokio::join!(held, async {
+        has_started.await.expect("the step started");
+        requests.await;
+        release.send(()).expect("the step still runs");
     });
     assert_eq!(held.expect("no panic"), Ok(true));
 }
@@ -513,8 +539,60 @@ async fn a_busy_server_changes_and_counts_nothing() {
             }
         })
         .await;
+        while_no_connection_is_free(&ctx, async {
+            for current in [PASSWORD, WRONG] {
+                let busy = change(&server, &session, current, NEW).await;
+                assert_refused(&busy, StatusCode::SERVICE_UNAVAILABLE, "server_busy", None);
+                assert_eq!(busy.header("retry-after"), "1");
+            }
+        })
+        .await;
         assert_eq!(entries(&ctx).await, []);
         assert_eq!(stored(&ctx, &user).await, user);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_checked_password_that_cannot_be_recorded_changes_and_counts_nothing() {
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        let user = account(&ctx).await;
+        let session = token(&ctx, &user);
+        let hashing = one_permit(&ctx, HANG);
+        let connections = SignInConnections::new(NonZeroUsize::MIN, Duration::from_millis(300));
+        ctx.shared_store.insert(connections.clone());
+        let mut answers = Vec::new();
+        for (case, current) in [("right", PASSWORD), ("wrong", WRONG)] {
+            let uri = format!("{}?application_name={case}", ctx.config.database.uri);
+            let (ctx, session, answers) = (&ctx, &session, &mut answers);
+            let (hashing, connections) = (&hashing, &connections);
+            // Boxed: the future is larger than clippy's `large_futures` allows.
+            Box::pin(with_second_pool(&uri, 1, |pool| async move {
+                let mut changing = ctx.clone();
+                changing.db = pool;
+                let changes = probe_server(&changing, routes());
+                let busy = answer_without_a_second_place(
+                    hashing,
+                    connections,
+                    // The throttle check.
+                    until_idle_after(&ctx.db, case, "SELECT account.failures%"),
+                    change(&changes, session, current, NEW),
+                )
+                .await;
+                assert_refused(&busy, StatusCode::SERVICE_UNAVAILABLE, "server_busy", None);
+                assert_eq!(busy.header("retry-after"), "1", "{case}");
+                answers.push(observable(&busy));
+            }))
+            .await;
+        }
+        assert_eq!(answers[0], answers[1]);
+        assert_eq!(written(&ctx).await, (0, 0));
+        // The hash and the `token_version` included.
+        assert_eq!(stored(&ctx, &user).await, user);
+
+        // The place is free again, and the session still holds.
+        let changed = change(&server, &session, PASSWORD, NEW).await;
+        assert_eq!(changed.status_code(), StatusCode::NO_CONTENT);
     })
     .await;
 }

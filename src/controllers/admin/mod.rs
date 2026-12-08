@@ -49,7 +49,7 @@ use crate::{
     controllers::metrics::logins::LoginMetrics,
     domain::throttle::Locked,
     dtos::admin::error::{ErrorCode, ErrorEnvelope},
-    models::password_hashing::{Busy, PasswordHashing},
+    models::{password_hashing::PasswordHashing, sign_in_connections::SignInConnections},
 };
 
 pub mod auth;
@@ -121,15 +121,16 @@ pub fn too_many_attempts_response(
     response
 }
 
-/// The answer to a request whose password was not hashed, because no permit
-/// became free in time: `503 server_busy` with `Retry-After`
-/// ([`crate::models::password_hashing`]).
+/// The answer to a sign-in, or another check of a password, whose turn did
+/// not come in time, for the hashing ([`crate::models::password_hashing`]) or
+/// for the database ([`crate::models::sign_in_connections`]):
+/// `503 server_busy` with `Retry-After`.
 ///
-/// - `busy`: the refusal of [`PasswordHashing::run`].
+/// - `retry_after_secs`: the `retry_after_secs` of the refusal.
 #[must_use]
-pub fn server_busy_response(busy: Busy) -> Response {
+pub fn server_busy_response(retry_after_secs: u64) -> Response {
     let mut response = error_response(ErrorCode::ServerBusy);
-    let seconds = HeaderValue::from(busy.retry_after_secs);
+    let seconds = HeaderValue::from(retry_after_secs);
     response.headers_mut().insert(RETRY_AFTER, seconds);
     response
 }
@@ -165,6 +166,25 @@ pub fn password_hashing(ctx: &AppContext) -> Result<PasswordHashing> {
     ctx.shared_store.get::<PasswordHashing>().ok_or_else(|| {
         Error::string(
             "the password hashing permits are missing from the shared store; App::after_context \
+             registers them, so this context was not built by App::boot",
+        )
+    })
+}
+
+/// The places under which the sign-ins of this process use the database,
+/// which every handler that checks a password behind the sign-in throttle
+/// takes ([`crate::models::sign_in_connections`]).
+///
+/// - `ctx`: the request's app context.
+///
+/// # Errors
+///
+/// [`Error::Message`] when the context carries none: every context Loco
+/// builds has them (`App::after_context`), one built by hand does not.
+pub fn sign_in_connections(ctx: &AppContext) -> Result<SignInConnections> {
+    ctx.shared_store.get::<SignInConnections>().ok_or_else(|| {
+        Error::string(
+            "the sign-in connections are missing from the shared store; App::after_context \
              registers them, so this context was not built by App::boot",
         )
     })
@@ -362,9 +382,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_busy_server_says_when_to_try_again() {
-        let response = server_busy_response(Busy {
-            retry_after_secs: 5,
-        });
+        let response = server_busy_response(5);
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response.headers()[RETRY_AFTER], "5");
         let body = to_bytes(response.into_body(), 4096).await.expect("body");
