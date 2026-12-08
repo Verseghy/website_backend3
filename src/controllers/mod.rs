@@ -5,6 +5,8 @@
 //!   `Cache-Control: no-store` (ADR 0023 §6), JSON bodies limited to 4 MiB,
 //!   and in `admin::media` what every upload endpoint shares.
 //! - [`admin_ui`]: the `/admin` static router (ADR 0004 §3).
+//! - [`compression`]: Loco's compression of answers, except those that a
+//!   handler marks, such as the files of the admin build (ADR 0055).
 //! - [`metrics`]: `/metrics` on its own port, and the HTTP request metrics
 //!   (ADR 0023 §9).
 //! - [`not_found`]: the fallback for unknown paths, with the JSON `404` of
@@ -26,6 +28,7 @@
 
 pub mod admin;
 pub mod admin_ui;
+pub mod compression;
 pub mod metrics;
 pub mod not_found;
 pub mod request_id;

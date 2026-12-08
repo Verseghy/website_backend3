@@ -6,11 +6,15 @@
 //!   members: its derived field struct carries `deny_unknown_fields`, and
 //!   [`deserialize_object`] hands it the members of a JSON object and of
 //!   nothing else. A body with an unknown member (an `id`, a `created_by`, a
-//!   typo), a repeated or missing member, a member of the wrong type, or a
-//!   body that is not a JSON object, is refused whole as `422 invalid_body`
-//!   (`controllers::admin::json_rejection_response`) before any field is
-//!   checked or written, so a write can never set a column that its DTO
-//!   does not declare.
+//!   typo), a repeated member, a missing required one, a member of the wrong
+//!   type, or a body that is not a JSON object, is refused whole as
+//!   `422 invalid_body` (`controllers::admin::json_rejection_response`)
+//!   before any field is checked or written, so a write can never set a
+//!   column that its DTO does not declare.
+//! - **A left-out optional text is `null`** (SHR-09). It is stored as NULL
+//!   (`crate::domain::input::optional_text`), by an update too: a save
+//!   replaces every field of the DTO, so leaving the member out clears the
+//!   column and never keeps the stored text.
 //! - **A field error, never a server error** (SHR-13). The handler checks the
 //!   DTO's fields with the resource's domain rules, which mirror every
 //!   column limit (`crate::domain::input`), and answers the first refused

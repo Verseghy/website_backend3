@@ -56,6 +56,9 @@
 //! - the purge, „Végleges törlés”, deletes a trashed label and its revisions
 //!   and answers `204`: there is no label left to send.
 //!
+//! The global trash restores and purges labels through the same functions
+//! ([`LabelTrash`], `super::trash`).
+//!
 //! Who may call them: the reads ([`READ`]) an account with `edit labels`, or
 //! with `edit posts`, whose post form picks labels from this list (ADR 0007
 //! §4), which offers live labels only, so the list of the trash asks for
@@ -82,10 +85,14 @@ use axum::{
     http::StatusCode,
 };
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
+use sea_orm::{DatabaseConnection, sea_query::SelectStatement};
 
 use super::{
-    envelope_response, error_response, history::deletion_response, json_rejection_response,
+    envelope_response, error_response,
+    history::deletion_response,
+    json_rejection_response, request_id_of,
     session::AdminSession,
+    trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
     domain::{
@@ -95,12 +102,12 @@ use crate::{
         list_query, v1_params,
     },
     dtos::admin::{
-        error::ErrorCode,
+        error::{ErrorCode, ErrorEnvelope},
         labels::{LabelRequest, LabelResponse, name_taken_envelope, restore_name_taken_envelope},
         list::{ListResponse, list_query_error_envelope},
         write::{UpdateRequest, field_error_envelope, revert_of_envelope},
     },
-    models::{labels, revisions::unknown_revert_of},
+    models::{global_trash::trashed_rows, labels, revisions::unknown_revert_of},
 };
 
 /// What the label reads ask of the account: `edit labels`, or `edit posts`
@@ -142,20 +149,6 @@ fn label_response(label: labels::Model) -> LabelResponse {
 /// either, so axum's refusal answers like any other id that names no label.
 fn label_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> {
     id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
-}
-
-/// The request id that a write's revision and activity entry record, so the
-/// rows of one request can be grouped (ADR 0011 §4, §5).
-///
-/// - `request_id`: the id that Loco's `request_id` middleware put into the
-///   request's extensions, the one the response's `x-request-id` header
-///   carries; `None` only where that middleware is off.
-///
-/// The handlers take the extension as an `Option`, so a write never fails
-/// for a missing id: the revision and the entry then leave the column empty,
-/// as a task's do.
-fn request_id_of(request_id: Option<Extension<LocoRequestId>>) -> Option<String> {
-    request_id.map(|Extension(id)| id.get().to_owned())
 }
 
 /// `GET /api/admin/labels`: one page of the live labels, or of those in the
@@ -459,40 +452,9 @@ pub async fn restore(
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
-    let txn = ctx.db.begin().await?;
-    let trashed = match labels::Model::find_trashed_by_id(&txn, id).await {
-        Ok(label) => label,
-        Err(ModelError::EntityNotFound) => {
-            txn.rollback().await?;
-            return Ok(error_response(ErrorCode::NotFound));
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let name = trashed.name.clone();
-    match trashed
-        .into_active_model()
-        .restore(&txn, actor, request_id_of(request_id))
-        .await
-    {
-        Ok(label) => {
-            txn.commit().await?;
-            format::json(label_response(label))
-        }
-        Err(ModelError::EntityNotFound) => {
-            txn.rollback().await?;
-            Ok(error_response(ErrorCode::NotFound))
-        }
-        Err(ModelError::EntityAlreadyExists) => {
-            // The index's refusal aborted `txn`, so the live label is read
-            // after the rollback. It may have been renamed or deleted since;
-            // the trashed label's own name then stands for it, the same but
-            // for case.
-            txn.rollback().await?;
-            let holder = labels::Model::find_live_by_name(&ctx.db, &name).await?;
-            let live_name = holder.map_or(name, |label| label.name);
-            Ok(envelope_response(restore_name_taken_envelope(&live_name)))
-        }
-        Err(error) => Err(error.into()),
+    match restore_label(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(label) => format::json(label_response(label)),
+        Err(refusal) => Ok(envelope_response(refusal)),
     }
 }
 
@@ -526,14 +488,93 @@ pub async fn purge(
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
+    match purge_label(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(()) => format::render().status(StatusCode::NO_CONTENT).empty(),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// Restores one label in a transaction of its own, for [`restore`] and for
+/// the global trash ([`LabelTrash`]): the restored label, or the refusal that
+/// [`restore`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who restores it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the label's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn restore_label(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<labels::Model>> {
+    let txn = db.begin().await?;
+    let trashed = match labels::Model::find_trashed_by_id(&txn, id).await {
+        Ok(label) => label,
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let name = trashed.name.clone();
+    match trashed
+        .into_active_model()
+        .restore(&txn, actor, request_id)
+        .await
+    {
+        Ok(label) => {
+            txn.commit().await?;
+            Ok(Ok(label))
+        }
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)))
+        }
+        Err(ModelError::EntityAlreadyExists) => {
+            // The index's refusal aborted `txn`, so the live label is read
+            // after the rollback. It may have been renamed or deleted since;
+            // the trashed label's own name then stands for it, the same but
+            // for case.
+            txn.rollback().await?;
+            let holder = labels::Model::find_live_by_name(db, &name).await?;
+            let live_name = holder.map_or(name, |label| label.name);
+            Ok(Err(restore_name_taken_envelope(&live_name)))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Deletes one label for good in a transaction of its own, for [`purge`] and
+/// for the global trash ([`LabelTrash`]), or says why not, as [`purge`]
+/// documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the label's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn purge_label(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<()>> {
     // The purge marks this transaction as a permanent delete, so it is the
     // outermost one (`activity_log::with_permanent_delete_flag`).
-    let txn = ctx.db.begin().await?;
+    let txn = db.begin().await?;
     let purged = match labels::Model::find_trashed_by_id(&txn, id).await {
         Ok(label) => {
             label
                 .into_active_model()
-                .purge(&txn, actor, request_id_of(request_id))
+                .purge(&txn, actor, request_id)
                 .await
         }
         Err(error) => Err(error),
@@ -541,12 +582,41 @@ pub async fn purge(
     match purged {
         Ok(_) => {
             txn.commit().await?;
-            format::render().status(StatusCode::NO_CONTENT).empty()
+            Ok(Ok(()))
         }
         Err(ModelError::EntityNotFound) => {
             txn.rollback().await?;
-            Ok(error_response(ErrorCode::NotFound))
+            Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)))
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+/// The labels in the global trash (`super::trash::REGISTRY`).
+pub struct LabelTrash;
+
+#[async_trait::async_trait]
+impl TrashedType for LabelTrash {
+    fn resource(&self) -> &'static str {
+        "labels"
+    }
+
+    fn restore_requires(&self) -> Requirement {
+        WRITE
+    }
+
+    fn rows(&self) -> ModelResult<SelectStatement> {
+        trashed_rows::<labels::Entity>(self.resource())
+    }
+
+    async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let restored = restore_label(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(restored.map(|_| ()))
+    }
+
+    async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        purge_label(&caller.ctx.db, caller.actor(), request_id, id).await
     }
 }

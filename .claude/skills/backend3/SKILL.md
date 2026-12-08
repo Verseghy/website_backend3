@@ -1301,9 +1301,11 @@ outside the table; its documentation lists what a text check cannot see.
    record, and nothing outside the database. Every write route under
    `/api/admin/users` must also refuse the account that holds every
    permission but `edit users` (ADR 0007 §5); a slice that mounts a user,
-   role or extra-grant write anywhere else (such as a restore of the
-   global trash, ADR 0011 §8) extends `is_user_editor_write` of the
-   harness to that route in the same PR, with a probe test. The matrix
+   role or extra-grant write anywhere else extends `is_user_editor_write`
+   of the harness to that route in the same PR, with a probe test. The
+   global trash's restore is the exception: it refuses each record inside a
+   `200`, which the trash helper checks as an account with every permission
+   but the resource's own (recipe 13 step 5). The matrix
    compares each answer with the route's declaration only: the
    record-level rules, and whether the declared requirement is the one
    ADR 0007 §4 names, are this step's request tests and step 6's access-row
@@ -1610,10 +1612,12 @@ updates, and both answer the saved record as the record route sends it.
    object and nothing else (recipe 1 step 6), as `LabelRequest` does. One DTO
    serves the create and the update when both write the same fields. A body
    with another member (the record's `id`, an audit column, a typo), a
-   repeated, missing or mistyped member, or a body that is not an object is
-   refused whole as `422 invalid_body` before any field is checked (SHR-10),
-   so the admin's data provider sends the DTO's members only, never
-   ra-core's whole `data` (step 8). Test that it
+   repeated or mistyped member, a missing required one, or a body that is
+   not an object is refused whole as `422 invalid_body` before any field is
+   checked (SHR-10), so the admin's data provider sends the DTO's members
+   only, never ra-core's whole `data` (step 8). An optional text is an
+   `Option<String>`, and leaving it out counts as `null`, so an update that
+   leaves it out clears the column (`AuthorRequest`). Test that it
    reads exactly its members and refuses each of those, and that its member
    names are the domain's field constants. The DTO never declares
    `revert_of`: an update's body is a `dtos::admin::write::UpdateRequest` of
@@ -1640,11 +1644,12 @@ updates, and both answer the saved record as the record route sends it.
 4. **The handlers** take `AdminSession` (the actor,
    `Actor::User(session.user.id)`), Loco's request id as
    `Option<Extension<LocoRequestId>>` (it goes to the revision and the
-   entry, as `controllers::admin::labels` reads it; a content entry holds no
-   address), for an update the id as `Result<Path<String>, PathRejection>`
-   read with `domain::v1_params::id` (an id that cannot name a row is `404`
-   before the body is looked at), and `Result<Json<Request>, JsonRejection>`
-   last, for an update `Json<UpdateRequest<Request>>`. In this order:
+   entry, read with `controllers::admin::request_id_of`; a content entry
+   holds no address), for an update the id as
+   `Result<Path<String>, PathRejection>` read with `domain::v1_params::id`
+   (an id that cannot name a row is `404` before the body is looked at), and
+   `Result<Json<Request>, JsonRejection>` last, for an update
+   `Json<UpdateRequest<Request>>`. In this order:
    `json_rejection_response` (`422 invalid_body`, `413 body_too_large`);
    the domain check, answered with
    `envelope_response(field_error_envelope(&error))`; then one transaction,
@@ -1694,9 +1699,11 @@ updates, and both answer the saved record as the record route sends it.
    rule's `422` with its `field` and `params` on both routes; each refused
    body as `invalid_body`, and `413`, on both routes; the `409`; the
    update's `404`s; a revert, and the `422` of one to a revision that the
-   record does not have; and that every refusal writes nothing. The end-to-end
-   NULL of an empty optional text is pinned by the first resource that has
-   one (the authors' description).
+   record does not have; and that every refusal writes nothing. A resource
+   with an optional text also tests its empty values, left out, `null`, empty
+   and white space only, down to the column's NULL, as the authors'
+   description, the first one, does
+   (`tests/requests/admin_authors_write.rs`).
 8. **The admin forms** (`admin/src/`; parity SHR-06, SHR-07, SHR-18). The
    saves need no request code of their own: spread
    `createWriteHandlers({ path, parseRow, toRequest })` of
@@ -1734,8 +1741,9 @@ anonymised instead of purged.
 
 1. **Join the convention**: `impl Trashable for Entity` in
    `src/models/<name>.rs`, with the entity's revision snapshot type (recipe 2
-   step 6) and `entry_label`, the label of its entries: a content record's
-   title or name, `None` for people (ADR 0011 §5).
+   step 6), `entry_label`, the label of its entries: a content record's title
+   or name, `None` for people (ADR 0011 §5), and `label_expr`, the same label
+   as an SQL expression, which the global trash reads.
 2. **The model methods** on `impl ActiveModel`: `move_to_trash`, `restore`
    and `purge`, each `(self, txn, actor, request_id)`, reading only the
    record's `id` and calling the function of the same name in
@@ -1760,12 +1768,22 @@ anonymised instead of purged.
    `find_trashed_by_id(&txn, id)` for the other two, then the step. Delete
    and restore answer `200` with the record's DTO, and purge `204 No
    Content`. A missing record, and one in the other state, is `404
-   not_found`. A restore whose unique value a live row has taken is a `409`
-   with a code of its own, `<resource>.restore_<value>_taken`, whose
-   `params` name the live row (`dtos::admin::labels::restore_name_taken_envelope`)
-   and whose `field` is `null`: the create's `409` asks for another value at
-   a field, and a restore has no field. The index's refusal aborts the
-   transaction, so roll it back first and look the live row up on the pool.
+   not_found`. The transaction of the restore and of the purge is a function
+   of its own, which returns the refusal's envelope for a refused record
+   (`controllers::admin::labels::restore_label`, `purge_label`), because the
+   global trash calls it too: `impl TrashedType` on a unit struct in the
+   resource's controller (`LabelTrash`), with the requirement of the restore
+   route, and one line in `REGISTRY` of `controllers::admin::trash`. A
+   record-level rule (ADR 0007 §5) goes inside that function, so that both
+   callers keep it. Users have no purge route, so their `TrashedType::purge`
+   refuses every record as `not_found`.
+
+   A restore whose unique value a live row has taken is a `409` with a code of
+   its own, `<resource>.restore_<value>_taken`, whose `params` name the live
+   row (`dtos::admin::labels::restore_name_taken_envelope`) and whose `field`
+   is `null`: the create's `409` asks for another value at a field, and a
+   restore has no field. The index's refusal aborts the transaction, so roll
+   it back first and look the live row up on the pool.
 4. **The routes** (recipe 10): delete and restore with the resource's write
    permission, purge with `Requirement::AdminRole`, marked
    `.serving("<resource>", &[AccessAction::Delete])`, `Restore` and `Purge`.
@@ -1786,9 +1804,12 @@ anonymised instead of purged.
    the value in an uncommitted row. In the request tests
    (`tests/requests/admin_labels_trash.rs`) call `assert_trash_routes`,
    which checks who may call the three routes, their `404`s and answers, the
-   list and the record route without the trashed record, and the entries'
-   request id; then test each `409` and that it writes nothing. Users, who
-   have no purge, implement only `TrashEntity` and call
+   list and the record route without the trashed record, the entries' request
+   id, and the global trash: it lists the deleted record first, under its
+   entry's label, and refuses its restore to an account with every
+   permission but the resource's own, so the helper fails for a resource that
+   has not joined `REGISTRY`. Then test each `409` and that it writes nothing.
+   Users, who have no purge, implement only `TrashEntity` and call
    `assert_delete_and_restore` and `assert_delete_and_restore_routes`, the
    first part of each helper. The latter takes the status that the record
    route answers for a trashed record: `200` for the users, whose record
@@ -1822,7 +1843,10 @@ anonymised instead of purged.
    are tested in `resources/trash/trash.test.tsx`, over the labels; a resource
    tests its row reader and that its list and edit page offer the buttons,
    and in Playwright a delete, an undo, a restore and a purge, as an admin and
-   as an editor (`e2e/label-trash.spec.ts`).
+   as an editor (`e2e/label-trash.spec.ts`). The „Lomtár” screen of every
+   type (`GlobalTrashList`) needs nothing more: it names a type with
+   `resources.<name>.name`, and offers a row the steps that the access map has
+   for its resource.
 
 ---
 
@@ -1871,9 +1895,11 @@ one revision. The handlers are generic over the entity
    the next save of the form is an update with `revert_of`. Each value
    goes, as the snapshot holds it, to the input whose `source` is the
    snapshot field's name, so the two have one name and the same shape. The
-   first field that is stored in another shape than the record route sends
-   (an instant that goes out as a Budapest wall time) is converted on the
-   server, in `models::history::snapshot_fields`. A field that the
+   first field with an input that is stored in another shape than the record
+   route sends (an instant that goes out as a Budapest wall time, or an
+   author's image, a file name that goes out as an address, once the author
+   form has its input) is converted on the server, in
+   `models::history::snapshot_fields`. A field that the
    answer leaves out, which is rich text (step 2), keeps what its input
    holds. An id that names no row any more is dropped, and the notice above
    the form names its field; that needs the type's `REFERENCES` (recipe 2

@@ -30,6 +30,11 @@
 //! stage sets the allocator threshold ([`check_mmap_threshold`]) that the
 //! memory bound of password hashing rests on
 //! (`backend3::domain::hashing_limits`).
+//!
+//! The admin's compressed copies (ADR 0055) are checked in the image build
+//! itself, by `admin/scripts/check-precompressed.mjs`. Here,
+//! [`check_admin_copies`] makes sure that the admin stage runs it on the
+//! files that the image gets.
 
 use std::{collections::BTreeSet, fs};
 
@@ -245,6 +250,71 @@ fn the_image_gives_the_memory_of_a_password_hash_back() {
     ] {
         let checked = check_mmap_threshold(&containerfile.replace(line, changed));
         assert_eq!(checked.is_ok(), passes, "{changed:?}: {checked:?}");
+    }
+}
+
+/// The instruction that ships the built admin, as [`instructions`]
+/// normalises it.
+const COPY_ADMIN: &str =
+    "COPY --from=admin --chown=0:0 /opt/app-root/src/admin/dist/ /app/admin/dist/";
+
+/// Checks that the admin's files reach the image with their compressed
+/// copies: the admin stage runs `check-precompressed.mjs` after the build, in
+/// the same instruction, and the image takes the whole `dist/` from there.
+///
+/// - `containerfile`: the text of a Containerfile.
+///
+/// Returns what is missing.
+fn check_admin_copies(containerfile: &str) -> Result<(), String> {
+    let stages = stages(containerfile);
+    let checked = stages
+        .iter()
+        .filter(|(name, _)| name == "admin")
+        .flat_map(|(_, admin)| admin)
+        .filter_map(|instruction| instruction.split_once("npm run build && "))
+        .any(|(_, after)| {
+            after
+                .split(" && ")
+                .any(|command| command == "node scripts/check-precompressed.mjs dist")
+        });
+    if !checked {
+        return Err(
+            "the admin stage does not run `node scripts/check-precompressed.mjs dist` after \
+             `npm run build`"
+                .to_owned(),
+        );
+    }
+    let copied = stages
+        .last()
+        .is_some_and(|(_, image)| image.iter().any(|instruction| instruction == COPY_ADMIN));
+    if !copied {
+        return Err(format!("the image does not get all of dist/: {COPY_ADMIN}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_image_gets_the_compressed_copies_of_the_admin() {
+    let containerfile = read("Containerfile");
+    check_admin_copies(&containerfile).unwrap_or_else(|problem| panic!("{problem}"));
+
+    let script = "admin/scripts/check-precompressed.mjs";
+    assert!(repository_root().join(script).is_file(), "{script}");
+
+    for (line, changed) in [
+        (" && node scripts/check-precompressed.mjs dist \\\n", ""),
+        (
+            "check-precompressed.mjs dist",
+            "check-precompressed.mjs src",
+        ),
+        (
+            "admin/dist/ /app/admin/dist/",
+            "admin/dist/*.html /app/admin/dist/",
+        ),
+    ] {
+        assert!(containerfile.contains(line), "no {line:?}");
+        let checked = check_admin_copies(&containerfile.replace(line, changed));
+        assert!(checked.is_err(), "{changed:?}");
     }
 }
 

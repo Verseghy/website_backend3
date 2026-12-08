@@ -128,7 +128,7 @@ use super::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
-    users,
+    trash, users,
 };
 use crate::{
     domain::{
@@ -145,6 +145,10 @@ use crate::{
 /// A new admin route is one more entry here, with its requirement from
 /// ADR 0007 §4; the module documentation says what the guard does with it.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a table, not logic: one entry per route, all in one place for review"
+)]
 pub fn table() -> Vec<AdminRoute> {
     vec![
         // The sign-in issues the session, so it cannot ask for one
@@ -223,6 +227,30 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("authors", &[AccessAction::List]),
         AdminRoute::get("/authors/{id}", authors::READ, authors::show)
             .serving("authors", &[AccessAction::Show]),
+        // The author writes (AUT-02) and an author's history: `edit authors`
+        // only (ADR 0007 §4), never the picker's `edit posts`.
+        AdminRoute::post("/authors", authors::WRITE, authors::create)
+            .serving("authors", &[AccessAction::Create]),
+        AdminRoute::put("/authors/{id}", authors::WRITE, authors::update)
+            .serving("authors", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/authors/{id}/revisions",
+            authors::HISTORY,
+            history::revisions::<models::authors::Entity>,
+        )
+        .serving("authors", &[AccessAction::History]),
+        AdminRoute::get(
+            "/authors/{id}/revisions/{no}",
+            authors::HISTORY,
+            history::revision::<models::authors::Entity>,
+        )
+        .serving("authors", &[AccessAction::History]),
+        AdminRoute::get(
+            "/authors/{id}/activity",
+            authors::HISTORY,
+            history::activity::<models::authors::Entity>,
+        )
+        .serving("authors", &[AccessAction::History]),
         // Posts (POS-L01 to POS-L03): the list and the record, for `edit
         // posts` (ADR 0007 §4).
         AdminRoute::get("/posts", posts::READ, posts::list).serving("posts", &[AccessAction::List]),
@@ -244,6 +272,15 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::get("/users", users::READ, users::list).serving("users", &[AccessAction::List]),
         AdminRoute::get("/users/{id}", users::READ, users::show)
             .serving("users", &[AccessAction::Show]),
+        // The global trash (NEW-05; ADR 0011 §6): `view logs` sees it and
+        // restores from it, where each record also asks for its resource's
+        // own permission (`trash::TrashedType::restore_requires`); the
+        // permanent delete asks for the `admin` role.
+        AdminRoute::get("/trash", trash::VIEW, trash::list).serving("trash", &[AccessAction::List]),
+        AdminRoute::post("/trash/restore", trash::VIEW, trash::restore)
+            .serving("trash", &[AccessAction::Restore]),
+        AdminRoute::post("/trash/purge", trash::PURGE, trash::purge)
+            .serving("trash", &[AccessAction::Purge]),
         // The media library (FILE-01): every operation asks for `manage
         // media` (ADR 0015 §5).
         AdminRoute::get("/media", media_library::MANAGE, media_library::list)
@@ -827,9 +864,36 @@ mod tests {
     }
 
     #[test]
-    fn authors_are_only_read_with_edit_authors_or_edit_posts() {
-        // ADR 0007 §4: `edit posts` for the post form's author picker. The
-        // writes come with their own slices.
+    fn the_table_declares_the_global_trash_with_its_requirements() {
+        // ADR 0011 §6; a restore's per-record check is in `super::trash`.
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/trash"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let view = Requirement::Permission(crate::domain::authz::Permission::ViewLogs);
+        assert_eq!(
+            declared,
+            [
+                (Method::GET, "/api/admin/trash".to_owned(), view),
+                (Method::POST, "/api/admin/trash/restore".to_owned(), view),
+                (
+                    Method::POST,
+                    "/api/admin/trash/purge".to_owned(),
+                    Requirement::AdminRole
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn authors_are_read_with_edit_authors_or_edit_posts_and_the_rest_needs_edit_authors() {
+        // ADR 0007 §4: `edit posts` for the post form's author picker, which
+        // neither writes an author nor reads its history. The trash comes with
+        // its own slice.
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -840,13 +904,18 @@ mod tests {
             })
             .collect();
         let read = Requirement::AnyPermission(&[Permission::EditAuthors, Permission::EditPosts]);
-        assert_eq!(
-            declared,
-            [
-                (Method::GET, "/api/admin/authors".to_owned(), read),
-                (Method::GET, "/api/admin/authors/{id}".to_owned(), read),
-            ]
-        );
+        let edit = Requirement::Permission(Permission::EditAuthors);
+        let expected = [
+            (Method::GET, "", read),
+            (Method::GET, "/{id}", read),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
+        ]
+        .map(|(method, path, asks)| (method, format!("/api/admin/authors{path}"), asks));
+        assert_eq!(declared, expected);
     }
 
     #[test]

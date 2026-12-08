@@ -39,10 +39,11 @@
  * `src/resources/<resource>/`; their data-provider handlers come from
  * `src/resources/handlers.ts`. So far the list and the page of the posts
  * („Bejegyzések”), the list and the create and edit forms of the labels
- * („Címkék”), the lists of the authors („Szerzők”), the pages („Oldalak”),
- * the roles („Szerepkörök”) and the permissions („Jogosultságok”), the list
- * and the record page of the accounts („Felhasználók”), and the media
- * library („Médiatár”).
+ * („Címkék”) and of the authors („Szerzők”), the lists of the pages
+ * („Oldalak”), the roles („Szerepkörök”) and the permissions
+ * („Jogosultságok”), the list and the record page of the accounts
+ * („Felhasználók”), the media library („Médiatár”), and the global trash
+ * („Lomtár”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -70,6 +71,7 @@ import { Dashboard } from "@/dashboard/Dashboard"
 import { ABOUT_PATH } from "@/layout/AppFooter"
 import { createAppLayout } from "@/layout/AppLayout"
 import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
+import { AuthorCreate, AuthorEdit } from "@/resources/authors/AuthorForm"
 import { AuthorList } from "@/resources/authors/AuthorList"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { LabelCreate, LabelEdit } from "@/resources/labels/LabelForm"
@@ -85,6 +87,8 @@ import { PostList } from "@/resources/posts/PostList"
 import { PostShow } from "@/resources/posts/PostShow"
 import { ROLES_RESOURCE } from "@/resources/roles/role-handlers"
 import { RoleList } from "@/resources/roles/RoleList"
+import { TRASH_RESOURCE } from "@/resources/trash/global-trash-handlers"
+import { GlobalTrashList } from "@/resources/trash/GlobalTrashList"
 import { USERS_RESOURCE } from "@/resources/users/user-handlers"
 import { UserList } from "@/resources/users/UserList"
 import { UserShow } from "@/resources/users/UserShow"
@@ -223,6 +227,8 @@ export function AdminApp({
       <Resource
         name={AUTHORS_RESOURCE}
         list={AuthorList}
+        create={AuthorCreate}
+        edit={AuthorEdit}
         recordRepresentation="name"
       />
       <Resource
@@ -239,6 +245,7 @@ export function AdminApp({
         recordRepresentation="name"
       />
       <Resource name={MEDIA_RESOURCE} list={MediaLibrary} />
+      <Resource name={TRASH_RESOURCE} list={GlobalTrashList} />
       <CustomRoutes>
         <Route
           path={ABOUT_PATH}

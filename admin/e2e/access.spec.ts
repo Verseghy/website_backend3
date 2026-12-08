@@ -104,6 +104,7 @@ test.describe("the access map", () => {
       ["permissions", "Jogosultságok"],
       ["users", "Felhasználók"],
       ["media", "Médiatár"],
+      ["trash", "Lomtár"],
     ]) {
       expect(access[resource] ?? [], resource).toContain("list")
       await expect(

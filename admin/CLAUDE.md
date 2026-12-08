@@ -43,11 +43,12 @@ ADR 0005 (bindings) before changing anything here.
   Beside ra-core's methods the provider has backend3's own (ADR 0011 §8),
   so far a record's history, `getRevisions`, `getRevisionFields` and
   `getActivity` (`src/data-provider/history-methods.ts`), registered with
-  `createHistoryHandlers`, and the trash's `restore` and `purge`
+  `createHistoryHandlers`, the trash's `restore` and `purge`
   (`src/data-provider/trash-methods.ts`), registered with ra-core's `delete`
-  by `createTrashHandlers`. They are called through
-  `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
-  of `src/resources/trash/`.
+  by `createTrashHandlers`, and the global trash's `restoreMany` and
+  `purgeMany`, which answer what became of each record. They are called
+  through `useDataProvider<AdminDataProvider>()`, the trash's only by
+  `useTrashStep` and `useGlobalTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -62,11 +63,10 @@ ADR 0005 (bindings) before changing anything here.
   `alwaysOn` (parity SHR-04); the server does the matching, so a screen
   never filters or folds accents itself. The kit's `FilterForm` renders
   `src/resources/ListFilterForm.tsx` around ra-core's `FilterLiveForm`, which
-  on its own can send a removed filter again, or lead back to a list that was
-  just left; never use `FilterLiveForm` directly. One case remains: an edit
-  whose half-second wait ends in the milliseconds between a change of the
-  address (the filter menu, a saved query, the Back button, an opened row) and
-  the next render is still sent over the old filters.
+  on its own can send a removed filter again, lead back to a list that was
+  just left, or undo a sort clicked just before it sends and be undone by one
+  clicked just after; never use `FilterLiveForm` directly. Its module
+  documentation says what remains.
   A text column shows its value through `TruncatedTextField`
   (`<DataTable.Col source="name" field={TruncatedTextField} />`), which
   cuts it to 40 characters; the edit page shows it whole (parity SHR-05).
@@ -79,7 +79,17 @@ ADR 0005 (bindings) before changing anything here.
   of a delete offers „Visszavonás”. Never delete with the kit's button: it
   asks nothing. `TrashFilter` shows only to an account that may restore, as
   the server lists the trash only to it. Recipe 13 of the project skill has
-  the steps.
+  the steps. The „Lomtár” screen lists the trash of every type
+  (`GlobalTrashList`). Its rows are not the resources' records, so its buttons
+  ask `canAccess` about the row's resource, without a record.
+- **Bulk actions.** A list with them passes `storeKey={false}`, its own
+  `bulkActionButtons` (the kit's default has an export and a „select all” of
+  the whole list), and acts on the rows that `usePageSelection` of
+  `src/resources/use-page-selection.ts` returns: only rows of the page on
+  screen, none after another page, order or filter. Every other list passes
+  `bulkActionButtons={false}`. A bulk request answers `200` with one result per
+  record, so a record refused as `forbidden` reaches `checkError`, which reads
+  `/auth/me` again, only if the caller passes it on (`useGlobalTrashStep`).
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the
@@ -295,16 +305,17 @@ ADR 0005 (bindings) before changing anything here.
   account cached behind it (ADR 0006 §2). `src/auth/sign-out-flows.test.tsx`
   counts these for every such way out; a slice that adds one (the forced
   password change, say) adds its test there. Five rules keep it so:
-  - The navigation to the sign-in page, and only that one, is rendered
-    before ra-core clears its caches: the router provider of
-    `src/auth/sign-in-navigation.ts` gives it react-router's `flushSync`.
-    As the React transition that react-router makes of every navigation, it
-    came after the clear, and the old page signed out again and again. It
-    works only while `AdminApp` builds the provider in the data route's own
-    element, the route of `src/router.tsx` has no loader, middleware or lazy
-    part, and the sign-in page is not lazy. Never put
-    `useTransitions={false}` on `<RouterProvider>` instead: it blanks the
-    content area while a lazy page loads.
+  - The navigation to the sign-in page is rendered before ra-core clears its
+    caches: the router provider of `src/auth/sign-in-navigation.ts` gives it
+    react-router's `flushSync`. As the React transition that react-router
+    makes of every navigation, it came after the clear, and the old page
+    signed out again and again. It works only while `AdminApp` builds the
+    provider in the data route's own element, the route of `src/router.tsx`
+    has no loader, middleware or lazy part, and the sign-in page is not lazy.
+    Never put `useTransitions={false}` on `<RouterProvider>` instead: it
+    blanks the content area while a lazy page loads. Only `ListFilterForm`
+    (List screens, above) uses `flushSync` as well, for an address of the
+    list that is on screen.
   - A page that was left gets no more answers: a data-provider call or a
     session check that began before a sign-out, or before a sign-in on the
     sign-in page (below), never settles after it (`answerUnlessLeft` of
@@ -319,10 +330,10 @@ ADR 0005 (bindings) before changing anything here.
   - Every write is `pessimistic`, delete and bulk-delete buttons included;
     `ResourceCreate` and `ResourceEdit` set the mode for every form,
     `CanAccessDeleteButton` and `CanAccessBulkDeleteButton` for the kit's
-    deletes, and `useTrashStep` waits for the server by itself. ra-core's
-    default for an edit or a delete is `undoable`, and an undoable write is
-    sent only when its notification closes. After a sign-out that can be
-    under the next user's session. The
+    deletes, and `useTrashStep` and `useGlobalTrashStep` wait for the server
+    by themselves. ra-core's default for an edit or a delete is `undoable`,
+    and an undoable write is sent only when its notification closes. After a
+    sign-out that can be under the next user's session. The
     `local/no-undoable-writes` lint rule fails a write that is undoable by
     default and does not set `mutationMode="pessimistic"`, and any other
     `mutationMode`.

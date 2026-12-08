@@ -1,6 +1,6 @@
 # 0004. Admin UI lives in admin/ and ships in the backend3 image
 
-- Status: Accepted (2026-10-24)
+- Status: Amended by [0055](0055-compressed-copies-of-the-admin-files-written-at-build-time.md) (2026-12-08)
 - Decision questions: Q3
 
 ## Context

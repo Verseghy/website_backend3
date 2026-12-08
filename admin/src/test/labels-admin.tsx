@@ -11,8 +11,9 @@
  * (`tests/requests/admin_labels.rs`, `admin_labels_write.rs`, and the
  * Playwright suite against backend3). It stores every save but the one
  * that a test refuses with `refuseNext`, and moves labels in and out of its
- * trash. Every Hungarian key a screen looks up must exist: the test setup
- * fails a test on a missing one.
+ * trash, which the global trash lists too, in front of the records of other
+ * types that a test adds to `otherTrash`. Every Hungarian key a screen looks
+ * up must exist: the test setup fails a test on a missing one.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render } from "@testing-library/react"
@@ -20,6 +21,7 @@ import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { vi } from "vitest"
 
 import { AdminApp } from "@/App"
+import { invalidateAccessChecks } from "@/auth/access-checks"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { ActivityEntryResponse } from "@/bindings/ActivityEntryResponse"
@@ -29,6 +31,9 @@ import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
+import type { TrashRecordRef } from "@/bindings/TrashRecordRef"
+import type { TrashRecordResponse } from "@/bindings/TrashRecordResponse"
+import type { TrashStepRequest } from "@/bindings/TrashStepRequest"
 import type { UpdateRequest } from "@/bindings/UpdateRequest"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { createI18nProvider } from "@/i18n/provider"
@@ -98,6 +103,16 @@ export interface StoredRevision extends RevisionResponse {
   readonly fields?: readonly RevisionFieldResponse[]
 }
 
+/**
+ * Names a record by its type and id.
+ *
+ * @param record - the record.
+ * @returns the name, as in `labels/7`.
+ */
+function keyOf({ resource, id }: TrashRecordRef): string {
+  return `${resource}/${id}`
+}
+
 /** The admin API as the label screens see it. */
 export class FakeLabelsApi {
   /** Every save received, the refused ones included, in order. */
@@ -114,9 +129,19 @@ export class FakeLabelsApi {
 
   /**
    * Every trash step received, the refused ones included, in order:
-   * `DELETE /labels/7`, `POST /labels/7/restore` or `POST /labels/7/purge`.
+   * `DELETE /labels/7`, `POST /labels/7/restore` or `POST /labels/7/purge`,
+   * and for the global trash `POST /trash/restore labels/7 users/5`.
    */
   readonly steps: string[] = []
+
+  /** The trashed records of other types; none at the start. */
+  readonly otherTrash: TrashRecordResponse[] = []
+
+  /**
+   * The envelopes with which the global trash refuses single records, by type
+   * and id, as in `labels/7`; none at the start.
+   */
+  readonly refusedRecords = new Map<string, unknown>()
 
   /** The answer to the next label record, save or step, if refused. */
   private refusal: (() => Response) | undefined
@@ -130,8 +155,8 @@ export class FakeLabelsApi {
   /** The stored labels in the trash, with their `deleted`. */
   private readonly trash: LabelResponse[]
 
-  /** The account `/auth/me` answers. */
-  private readonly me: MeResponse
+  /** The account `/auth/me` answers; a test may change its access. */
+  me: MeResponse
 
   /** The `fetch` stub both providers call. */
   readonly fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
@@ -151,10 +176,24 @@ export class FakeLabelsApi {
         total: listed.length,
       })
     }
+    if (path === "/trash" && method === "GET") {
+      const perPage = Number(url.searchParams.get("perPage"))
+      const start = (Number(url.searchParams.get("page")) - 1) * perPage
+      const rows = this.globalTrash()
+      return json(200, {
+        data: rows.slice(start, start + perPage),
+        total: rows.length,
+      })
+    }
+    const globalStep = /^\/trash\/(restore|purge)$/.exec(path)
     const step = /^\/labels\/(\d+)(?:\/(restore|purge))?$/.exec(path)
     const isStep = method === "DELETE" || step?.[2] !== undefined
-    if (isStep) {
-      this.steps.push(`${method} ${path}`)
+    const stepped =
+      globalStep === null
+        ? []
+        : (JSON.parse(String(init?.body)) as TrashStepRequest).records
+    if (isStep || globalStep !== null) {
+      this.steps.push([`${method} ${path}`, ...stepped.map(keyOf)].join(" "))
     } else if (method !== "GET") {
       const body: unknown = JSON.parse(String(init?.body))
       this.saves.push({ request: `${method} ${path}`, body })
@@ -168,6 +207,14 @@ export class FakeLabelsApi {
     if (refuse !== undefined) {
       this.refusal = undefined
       return refuse()
+    }
+    if (globalStep !== null) {
+      return json(200, {
+        results: stepped.map((record) => ({
+          ...record,
+          refusal: this.globalStepRefusal(record, globalStep[1]),
+        })),
+      })
     }
     if (isStep) {
       return this.stepAnswer(Number(step?.[1]), step?.[2])
@@ -247,15 +294,16 @@ export class FakeLabelsApi {
   }
 
   /**
-   * The query strings of the label list's requests so far, in order.
+   * The query strings of a list's requests so far, in order.
    *
+   * @param list - the list's name; the labels' by default.
    * @returns each request's query, without the `?`.
    */
-  listQueries(): string[] {
+  listQueries(list = "labels"): string[] {
     return this.fetch.mock.calls
       .filter(([, init]) => (init?.method ?? "GET") === "GET")
       .map(([input]) => new URL(String(input), "https://backend3.example"))
-      .filter((url) => url.pathname === "/api/admin/labels")
+      .filter((url) => url.pathname === `/api/admin/${list}`)
       .map((url) => url.search.replace(/^\?/, ""))
   }
 
@@ -283,6 +331,44 @@ export class FakeLabelsApi {
       this.trash.push({ id, name, color, deleted: DELETION })
     }
     return json(200, { id, name, color })
+  }
+
+  /**
+   * The rows of the global trash.
+   *
+   * @returns the trashed labels, then `otherTrash`.
+   */
+  private globalTrash(): TrashRecordResponse[] {
+    const labels = this.trash.map(({ id, name, deleted }) => ({
+      resource: "labels",
+      id,
+      label: name,
+      deleted: deleted!,
+    }))
+    return [...labels, ...this.otherTrash]
+  }
+
+  /**
+   * Takes one record's step in the global trash.
+   *
+   * @param record - the record.
+   * @param step - `restore` or `purge`.
+   * @returns `null` once it is done, or the envelope of its refusal.
+   */
+  private globalStepRefusal(record: TrashRecordRef, step: string): unknown {
+    const refused = this.refusedRecords.get(keyOf(record))
+    if (refused !== undefined) {
+      return refused
+    }
+    if (record.resource === "labels") {
+      this.stepAnswer(record.id, step)
+    } else {
+      const index = this.otherTrash.findIndex(
+        (other) => keyOf(other) === keyOf(record)
+      )
+      this.otherTrash.splice(index, 1)
+    }
+    return null
   }
 
   /**
@@ -379,6 +465,9 @@ export function mountLabelsAdmin(
           apiBaseUrl: "/api/admin",
           fetch: api.fetch,
           sessionExpiry,
+          onAccessChange: () => {
+            void invalidateAccessChecks(queryClient)
+          },
         })}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
         queryClient={queryClient}

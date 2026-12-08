@@ -2,6 +2,7 @@
 //! whole middleware stack exactly as in production.
 
 mod admin_authors;
+mod admin_authors_write;
 mod admin_authz;
 mod admin_history;
 mod admin_labels;
@@ -13,6 +14,7 @@ mod admin_origin;
 mod admin_pages;
 mod admin_posts;
 mod admin_routes;
+mod admin_trash;
 mod admin_ui;
 mod admin_users;
 mod auth_activity;
