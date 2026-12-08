@@ -29,13 +29,14 @@
 //! - The place belongs to the work, not to the request. A client that
 //!   disconnects while it waits leaves the queue. One that disconnects later
 //!   does not stop the work, which ends as if the client were there, its
-//!   commit included: the sign-in or the new password is recorded, or the
-//!   failure counted. Dropping the work instead would free the place at once,
-//!   while its connection stays in use until the database has answered the
-//!   statement and the rollback, so the number of places would bound nothing.
-//!   ADR 0057 §1 accepts this for the sign-ins and the own password change
-//!   only. Any other check of a password uses
-//!   [`SignInConnections::attended_step`], which a disconnect stops.
+//!   commit included: the sign-in, the new password or the new e-mail address
+//!   is recorded, or the failure counted. Dropping the work instead would free
+//!   the place at once, while its connection stays in use until the database
+//!   has answered the statement and the rollback, so the number of places
+//!   would bound nothing. ADR 0057 §1 accepts this for the sign-ins and the
+//!   own password change, and ADR 0060 for the own e-mail address change. The
+//!   steps of any other check of a password may run on only once an ADR names
+//!   that check.
 //!
 //! Three rules for callers:
 //!
@@ -53,11 +54,7 @@ use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{ConnAcquireErr, DbErr};
-use tokio::{
-    runtime::Handle,
-    sync::{OwnedSemaphorePermit, Semaphore},
-    time::timeout,
-};
+use tokio::{runtime::Handle, sync::Semaphore, time::timeout};
 use tracing::instrument::{Instrument as _, WithSubscriber as _};
 
 use crate::domain::hashing_limits::retry_after_secs;
@@ -113,46 +110,10 @@ impl SignInConnections {
         self.wait
     }
 
-    /// A place for one step of a sign-in, or `None` when none became free in
-    /// time.
-    ///
-    /// # Errors
-    ///
-    /// [`ModelError::Any`] when the semaphore is closed, which nothing does.
-    async fn place(&self) -> ModelResult<Option<OwnedSemaphorePermit>> {
-        let acquire = Arc::clone(&self.free).acquire_owned();
-        timeout(self.wait, acquire)
-            .await
-            .ok()
-            .transpose()
-            .map_err(ModelError::wrap)
-    }
-
-    /// The refusal of a step that got no connection in time.
-    fn refused(&self) -> NoConnection {
-        NoConnection {
-            retry_after_secs: retry_after_secs(self.wait),
-        }
-    }
-
-    /// The result of a step that ran: the pool's timeout becomes the refusal.
-    ///
-    /// - `done`: what the work returned.
-    fn outcome<T>(&self, done: ModelResult<T>) -> ModelResult<Result<T, NoConnection>> {
-        match done {
-            Err(ModelError::DbErr(error @ DbErr::ConnectionAcquire(ConnAcquireErr::Timeout))) => {
-                // Other requests hold the pool, or the database accepts no
-                // connection. A warning, because the `503` logs no error.
-                tracing::warn!(%error, "a sign-in found no free database connection");
-                Ok(Err(self.refused()))
-            }
-            done => done.map(Ok),
-        }
-    }
-
-    /// Runs `work`, one step of a sign-in or an own password change in the
-    /// database, under a place, and returns its result, or [`NoConnection`]
-    /// when no place became free in time or the pool had no connection for it.
+    /// Runs `work`, one step of a sign-in or of an own password or e-mail
+    /// address change in the database, under a place, and returns its result,
+    /// or [`NoConnection`] when no place became free in time or the pool had
+    /// no connection for it.
     ///
     /// - `work`: the step. It owns what it needs, a clone of the pool
     ///   included, and uses one connection at a time (the module documentation
@@ -164,9 +125,9 @@ impl SignInConnections {
     ///
     /// The request normally awaits the work. After a disconnect it runs on and
     /// nobody awaits it: the one exception to ADR 0016 §3, accepted in ADR 0057
-    /// §1. No job is handed over that has to be done later: the client was
-    /// promised nothing, and work that the end of the process cuts short is
-    /// rolled back and needs no retry.
+    /// §1 and ADR 0060. No job is handed over that has to be done later: the
+    /// client was promised nothing, and work that the end of the process cuts
+    /// short is rolled back and needs no retry.
     ///
     /// # Errors
     ///
@@ -177,9 +138,15 @@ impl SignInConnections {
         F: Future<Output = ModelResult<T>> + Send + 'static,
         T: Send + 'static,
     {
-        let Some(place) = self.place().await? else {
-            return Ok(Err(self.refused()));
+        let refused = NoConnection {
+            retry_after_secs: retry_after_secs(self.wait),
         };
+        let acquire = Arc::clone(&self.free).acquire_owned();
+        let Ok(place) = timeout(self.wait, acquire).await else {
+            return Ok(Err(refused));
+        };
+        // Only a closed semaphore fails, and nothing closes this one.
+        let place = place.map_err(ModelError::wrap)?;
         let runtime = Handle::current();
         // The other thread has neither the request's span nor, in a test, its
         // subscriber.
@@ -190,29 +157,15 @@ impl SignInConnections {
             let _place = place;
             runtime.block_on(work)
         });
-        self.outcome(done.await.map_err(ModelError::wrap)?)
-    }
-
-    /// [`SignInConnections::step`] for a password check that ADR 0057 §1 does
-    /// not name, such as the own e-mail address change: the request itself
-    /// runs `work`, so that ADR 0016 §3 holds and a disconnect stops it.
-    ///
-    /// - `work`: the step, under the rules of [`SignInConnections::step`].
-    ///
-    /// A transaction that a disconnect stops is rolled back. The place is
-    /// free at once then, perhaps a moment before its connection is.
-    ///
-    /// # Errors
-    ///
-    /// The error of `work`, other than the pool's timeout.
-    pub async fn attended_step<T>(
-        &self,
-        work: impl Future<Output = ModelResult<T>>,
-    ) -> ModelResult<Result<T, NoConnection>> {
-        let Some(_place) = self.place().await? else {
-            return Ok(Err(self.refused()));
-        };
-        self.outcome(work.await)
+        match done.await.map_err(ModelError::wrap)? {
+            Err(ModelError::DbErr(error @ DbErr::ConnectionAcquire(ConnAcquireErr::Timeout))) => {
+                // Other requests hold the pool, or the database accepts no
+                // connection. A warning, because the `503` logs no error.
+                tracing::warn!(%error, "a sign-in found no free database connection");
+                Ok(Err(refused))
+            }
+            done => done.map(Ok),
+        }
     }
 }
 
@@ -335,33 +288,6 @@ mod tests {
         assert_eq!(has_ended.await, Ok(7));
         let next = connections.step(async { Ok(8) }).await;
         assert_eq!(next.expect("no error"), Ok(8));
-    }
-
-    #[tokio::test]
-    async fn an_attended_step_takes_a_place_and_ends_with_its_request() {
-        let connections = connections(1, Duration::from_millis(20));
-        let (work, has_started, answer) = held_work();
-        {
-            let mut request = std::pin::pin!(connections.attended_step(work));
-            assert!(poll_immediate(request.as_mut()).await.is_none());
-            has_started.await.expect("the work started");
-            assert_eq!(connections.free.available_permits(), 0);
-            let never = async { panic!("ran without a place") };
-            let refused = connections.attended_step::<()>(never).await;
-            let retry_after_secs = 1;
-            assert_eq!(
-                refused.expect("no panic"),
-                Err(NoConnection { retry_after_secs })
-            );
-        }
-        // The request is gone, and its work with it.
-        assert_eq!(answer.send(7), Err(7));
-        let next = connections.attended_step(async { Ok(8) }).await;
-        assert_eq!(next.expect("no error"), Ok(8));
-        let timeout = DbErr::ConnectionAcquire(ConnAcquireErr::Timeout);
-        let timed_out = async { Err::<(), _>(ModelError::from(timeout)) };
-        let timed_out = connections.attended_step(timed_out).await;
-        assert!(timed_out.expect("a refusal").is_err());
     }
 
     #[tokio::test]

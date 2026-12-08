@@ -5,13 +5,19 @@
 //! current one, which goes through the sign-in throttle as in the own
 //! password change. Every save writes a `users` revision with the allow-listed
 //! keys only and an `update` entry, and ends no session. A wrong password, a
-//! taken address, a busy server, an ended session and a client that
-//! disconnects change nothing. Every account and password is invented
-//! (`super::auth_change_password`).
+//! taken address, a busy server and an ended session change nothing. After a
+//! disconnect, a started step of a new address runs to its end (ADR 0060): the
+//! address is stored, or the failure counted. Every account and password is
+//! invented (`super::auth_change_password`).
 
-use std::pin::pin;
+use std::{
+    num::NonZeroUsize,
+    pin::pin,
+    time::{Duration, Instant},
+};
 
 use axum::{
+    Router,
     body::Body,
     http::{
         Request, StatusCode,
@@ -20,35 +26,42 @@ use axum::{
 };
 use axum_test::{TestResponse, TestServer};
 use backend3::{
-    controllers::admin::JSON_BODY_LIMIT,
+    app::App,
+    controllers::admin::{JSON_BODY_LIMIT, routes::routes},
     domain::{
         activity::Actor,
         authz::{Permission, Role},
     },
     models::{
-        activity_log, login_throttle_accounts, revisions, user_permissions, user_roles,
+        activity_log, login_throttle_accounts, revisions,
+        sign_in_connections::SignInConnections,
+        user_permissions, user_roles,
         users::{ActiveModel, Model},
     },
 };
 use chrono::{DateTime, Utc};
 use futures_util::future::{Either, select};
-use loco_rs::app::AppContext;
+use loco_rs::{app::AppContext, controller::AppRoutes};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue, ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait,
-    QuerySelect, TransactionTrait, sea_query::LockType,
+    ActiveModelTrait, ActiveValue, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
+    EntityTrait, IntoActiveModel, PaginatorTrait, QuerySelect, TransactionTrait,
+    sea_query::LockType,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use super::auth_change_password::{
-    CLIENT, EMAIL, LOGIN, PASSWORD, WRONG, account, assert_refused, earlier_failures, entries,
-    instant, me, stored, token, while_no_connection_is_free, while_nothing_can_be_hashed,
+use super::{
+    auth_change_password::{
+        CLIENT, EMAIL, LOGIN, PASSWORD, WRONG, account, assert_refused, earlier_failures, entries,
+        instant, me, stored, token, while_no_connection_is_free, while_nothing_can_be_hashed,
+    },
+    auth_password_hashing::{HANG, fail, held_hash, one_permit, until_idle_after},
 };
 use crate::support::{
     ADMIN_ORIGIN,
     concurrent::{commit_once_one_waits, until_one_waits, with_second_pool},
     session_refresh::{cookie_header, set_cookies},
-    with_app_at, with_server_at,
+    test_server, time_limit, with_app_at, with_server_at,
 };
 
 const ACCOUNT: &str = "/api/admin/account";
@@ -121,6 +134,52 @@ async fn assert_unchanged(ctx: &AppContext, user: &Model) {
 async fn counters(ctx: &AppContext) -> u64 {
     let counters = login_throttle_accounts::Entity::find().count(&ctx.db).await;
     counters.expect("count")
+}
+
+/// A save of `body` by `user`, for a router whose client the test can
+/// disconnect ([`disconnect_once`]).
+fn request(ctx: &AppContext, user: &Model, body: &Value) -> Request<Body> {
+    Request::put(ACCOUNT)
+        .header(CONTENT_TYPE, "application/json")
+        .header(COOKIE, cookie_header(&token(ctx, user)))
+        .header(ORIGIN, ADMIN_ORIGIN)
+        .body(Body::from(body.to_string()))
+        .expect("a request")
+}
+
+/// Sends `request` to `router` and drops it, as a disconnect does, once
+/// `reached` has ended.
+async fn disconnect_once(
+    router: Router,
+    request: Request<Body>,
+    reached: impl Future<Output = ()>,
+) {
+    match select(pin!(router.oneshot(request)), pin!(reached)).await {
+        Either::Left(_) => panic!("answered before the client disconnected"),
+        Either::Right(((), _dropped)) => {}
+    }
+}
+
+/// Locks the row of `user` on a transaction of `pool`, so that a save of the
+/// account waits until that transaction ends.
+async fn lock_account(pool: &DatabaseConnection, user: &Model) -> DatabaseTransaction {
+    let txn = pool.begin().await.expect("begin");
+    let row = backend3::models::users::Entity::find_by_id(user.id);
+    let row = row.lock(LockType::NoKeyUpdate).one(&txn).await;
+    assert_eq!(row.expect("lock the account").as_ref(), Some(user));
+    txn
+}
+
+/// Polls until `done`; panics after about ten seconds.
+///
+/// - `what`: what `done` waits for, for the panic.
+async fn until(what: &str, done: impl AsyncFn() -> bool) {
+    let limit = time_limit(Duration::from_secs(10));
+    let start = Instant::now();
+    while !done().await {
+        assert!(start.elapsed() < limit, "timed out before {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]
@@ -541,44 +600,157 @@ async fn a_session_that_ended_meanwhile_changes_nothing() {
 }
 
 #[tokio::test]
-async fn a_client_that_disconnects_stops_the_save() {
-    // ADR 0057 §1 lets the steps of a sign-in and an own password change run
-    // on after a disconnect, and no others (ADR 0016 §3).
+async fn a_client_that_disconnects_stops_a_save_that_keeps_the_address() {
+    // It checks no password, so ADR 0060 does not cover it (ADR 0016 §3).
     with_app_at(instant(), |router, ctx, _clock| async move {
         let user = account(&ctx).await;
         let uri = ctx.config.database.uri.clone();
-        let request = Request::put(ACCOUNT)
-            .header(CONTENT_TYPE, "application/json")
-            .header(COOKIE, cookie_header(&token(&ctx, &user)))
-            .header(ORIGIN, ADMIN_ORIGIN)
-            .body(Body::from(new_address(PASSWORD).to_string()))
-            .expect("a request");
+        let name_only = json!({ "name": NEW_NAME, "email": EMAIL });
+        let request = request(&ctx, &user, &name_only);
         // Boxed, as above.
         Box::pin(with_second_pool(&uri, 1, |pool| async move {
-            let holding = pool.begin().await.expect("begin");
-            let row = backend3::models::users::Entity::find_by_id(user.id);
-            let row = row.lock(LockType::NoKeyUpdate).one(&holding).await;
-            assert!(row.expect("lock the account").is_some());
-            {
-                let dropped = pin!(router.oneshot(request));
-                let waits = pin!(until_one_waits(&ctx.db));
-                match select(dropped, waits).await {
-                    Either::Left(_) => panic!("answered before the row was free"),
-                    Either::Right(((), _dropped)) => {}
-                }
-            }
+            let holding = lock_account(&pool, &user).await;
+            disconnect_once(router, request, until_one_waits(&ctx.db)).await;
             holding.commit().await.expect("commit");
             // The stopped save's session gives the lock back once it has
             // rolled back; until then this waits.
-            let after = pool.begin().await.expect("begin");
-            let row = backend3::models::users::Entity::find_by_id(user.id);
-            let row = row.lock(LockType::NoKeyUpdate).one(&after).await;
-            assert_eq!(row.expect("lock the account").as_ref(), Some(&user));
+            let after = lock_account(&pool, &user).await;
             after.rollback().await.expect("rollback");
             assert_unchanged(&ctx, &user).await;
             assert_eq!(entries(&ctx).await, []);
         }))
         .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_new_address_is_stored_when_the_client_disconnects_during_the_save() {
+    with_app_at(instant(), |router, ctx, _clock| async move {
+        let user = account(&ctx).await;
+        earlier_failures(&ctx, 4).await;
+        let uri = ctx.config.database.uri.clone();
+        let request = request(&ctx, &user, &new_address(PASSWORD));
+        // Boxed, as above.
+        Box::pin(with_second_pool(&uri, 1, |pool| async move {
+            let holding = lock_account(&pool, &user).await;
+            disconnect_once(router.clone(), request, until_one_waits(&ctx.db)).await;
+            assert_unchanged(&ctx, &user).await;
+            holding.commit().await.expect("commit");
+            until("the new address was stored", async || {
+                stored(&ctx, &user).await.email.as_deref() == Some(NEW_EMAIL)
+            })
+            .await;
+
+            // Everything that an answered save writes, and nothing else: the
+            // counter is cleared, and the session holds.
+            assert_eq!(counters(&ctx).await, 0);
+            let revisions = revisions::Model::for_record(&ctx.db, "users", user.id).await;
+            assert_eq!(revisions.expect("revisions").len(), 1);
+            assert_eq!(
+                entries(&ctx).await,
+                [("update".to_owned(), Some(user.id), Actor::User(user.id))]
+            );
+            let server = test_server(router);
+            assert_eq!(me(&server, &token(&ctx, &user)).await, StatusCode::OK);
+        }))
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_wrong_password_is_counted_when_the_client_disconnects_during_the_count() {
+    with_app_at(instant(), |router, ctx, _clock| async move {
+        let user = account(&ctx).await;
+        let uri = ctx.config.database.uri.clone();
+        let request = request(&ctx, &user, &new_address(WRONG));
+        // Boxed, as above.
+        Box::pin(with_second_pool(&uri, 1, |pool| async move {
+            // Four failures of the same address that are being recorded.
+            let four = fail(&ctx, &pool, 4).await;
+            disconnect_once(router.clone(), request, until_one_waits(&ctx.db)).await;
+            assert_eq!(entries(&ctx).await, []);
+            four.commit().await.expect("commit");
+            until("the failure was counted", async || {
+                !entries(&ctx).await.is_empty()
+            })
+            .await;
+
+            // It was the fifth, so it locked the address.
+            let of_the_system = |action: &str| (action.to_owned(), Some(user.id), Actor::System);
+            assert_eq!(
+                entries(&ctx).await,
+                [
+                    of_the_system("login_failed"),
+                    of_the_system("account_locked")
+                ]
+            );
+            let server = test_server(router);
+            let locked = save(&server, &token(&ctx, &user), &new_address(PASSWORD)).await;
+            let status = StatusCode::TOO_MANY_REQUESTS;
+            assert_refused(&locked, status, "too_many_attempts", None);
+            assert_unchanged(&ctx, &user).await;
+        }))
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_client_that_disconnects_during_the_password_check_changes_and_counts_nothing() {
+    // The step that records the outcome has not started (ADR 0060 §1), as in
+    // a sign-in.
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        let user = account(&ctx).await;
+        let hashing = one_permit(&ctx, HANG);
+        let connections = SignInConnections::new(NonZeroUsize::MIN, HANG);
+        ctx.shared_store.insert(connections.clone());
+        let mut attended = Vec::new();
+        for (case, password) in [("right", PASSWORD), ("wrong", WRONG)] {
+            let uri = format!("{}?application_name={case}", ctx.config.database.uri);
+            let request = request(&ctx, &user, &new_address(password));
+            let (ctx, user) = (&ctx, &user);
+            let (hashing, connections) = (&hashing, &connections);
+            // Boxed, as above.
+            Box::pin(with_second_pool(&uri, 1, |pool| async move {
+                let mut saving = ctx.clone();
+                saving.db = pool;
+                let router = AppRoutes::empty()
+                    .add_route(routes())
+                    .to_router::<App>(saving, Router::new())
+                    .expect("build the router");
+                let (hash, checking, release) = held_hash();
+                let (held, ()) = tokio::join!(hashing.run(hash), async {
+                    checking.await.expect("the hash started");
+                    let checked = async {
+                        until_idle_after(&ctx.db, case, "SELECT account.failures%").await;
+                        // The session is idle a moment before the throttle
+                        // check gives its place back. After that, the request
+                        // waits for the password's turn.
+                        let place = connections.step(async { Ok(()) }).await;
+                        assert_eq!(place.expect("no error"), Ok(()));
+                    };
+                    disconnect_once(router.clone(), request, checked).await;
+                    release.send(()).expect("the hash still runs");
+                });
+                assert_eq!(held.expect("no panic"), Ok(true));
+                // The permit and the only connection are handed out in order.
+                // If the dropped request ran on, its outcome would be recorded
+                // before the one of this attempt, on a pool that is still open.
+                let saves = test_server(router);
+                let next = save(&saves, &token(ctx, user), &new_address(WRONG)).await;
+                assert_eq!(next.status_code(), StatusCode::UNAUTHORIZED, "{case}");
+            }))
+            .await;
+            // Only the attempts whose client stayed are counted.
+            attended.push(("login_failed".to_owned(), Some(user.id), Actor::System));
+            assert_eq!(entries(ctx).await, attended, "{case}");
+            assert_unchanged(ctx, user).await;
+        }
+        // The permit and the place are free again.
+        let saved = save(&server, &token(&ctx, &user), &new_address(PASSWORD)).await;
+        assert_eq!(saved.status_code(), StatusCode::OK);
     })
     .await;
 }

@@ -11,10 +11,11 @@
 //! (`super::auth`, ADR 0023 §3): on the counter of the address that the
 //! account still has and on the client address, with the same entries for a
 //! wrong one (research: DECISIONS R43 (D192)), the same hashing permits and
-//! the same places for its database steps. Only a disconnect differs: it
-//! stops a step here, because ADR 0057 §1 lets the steps of a sign-in and an
-//! own password change run on and no others
-//! ([`crate::models::sign_in_connections::SignInConnections::attended_step`]).
+//! the same places for its database steps
+//! ([`crate::models::sign_in_connections`]). A step that has started runs to
+//! its end after a disconnect (ADR 0060): the failure is still counted, or
+//! the new address stored. A save that keeps the address takes no place, and
+//! a disconnect stops it.
 //!
 //! A save is a content update (ADR 0011 §4): it writes a `users` revision and
 //! an `update` entry, which names the changed fields and holds no name,
@@ -109,8 +110,11 @@ pub async fn update(
         let hashing = password_hashing(&ctx)?;
         let attempt = Attempt::new(&ctx, stored_email, client)?;
         // The session check has read the account: there is nothing to look up.
-        let check = attempt.check(|| async { Ok(()) });
-        if let Err(refusal) = attempt.attended_step(check).await? {
+        let check = {
+            let attempt = attempt.clone();
+            async move { attempt.check(|| async { Ok(()) }).await }
+        };
+        if let Err(refusal) = attempt.step(check).await? {
             return Ok(refusal);
         }
         // `check` has refused a new address without a password.
@@ -119,21 +123,24 @@ pub async fn update(
             Ok(true) => {}
             Ok(false) => {
                 let record = attempt.clone().record_failure(Some(user.id));
-                return Ok(match attempt.attended_step(record).await? {
+                return Ok(match attempt.step(record).await? {
                     Ok(()) => envelope_response(wrong_current_password_envelope()),
                     Err(refusal) => refusal,
                 });
             }
             Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
         }
-        let step = async {
-            Ok(match attempt.begin_accepted().await? {
-                Ok(txn) => Ok(save(txn, user, &input, request_id).await?),
-                Err(locked) => Err(locked),
-            })
+        let change = {
+            let (attempt, user) = (attempt.clone(), user.clone());
+            async move {
+                Ok(match attempt.begin_accepted().await? {
+                    Ok(txn) => Ok(save(txn, &user, &input, request_id).await?),
+                    Err(locked) => Err(locked),
+                })
+            }
         };
         // Boxed, as the sign-in's record is.
-        match attempt.attended_step(Box::pin(step)).await? {
+        match attempt.step(Box::pin(change)).await? {
             Ok(saved) => saved,
             Err(refusal) => return Ok(refusal),
         }
