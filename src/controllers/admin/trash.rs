@@ -1,7 +1,12 @@
 //! The global trash, „Lomtár” across all types (parity NEW-05; ADR 0011 §6,
 //! §8): its list, `GET /api/admin/trash`, and the two bulk steps,
 //! `POST /api/admin/trash/restore` and `POST /api/admin/trash/purge`, which
-//! the screen uses for a single record too.
+//! the screen uses for a single record too. Beside it, the bulk steps of one
+//! resource's list (ADR 0056): the selected rows into the trash,
+//! `POST /api/admin/<resource>/delete` ([`delete_ids`]), and their
+//! „Visszavonás”, `POST /api/admin/<resource>/restore` ([`restore_ids`]). The
+//! two are generic over the type, so a resource adds them with two lines of
+//! the route table.
 //!
 //! **The registry.** [`REGISTRY`] lists every type with a trash. A resource
 //! joins with one line there and implements [`TrashedType`] in its own
@@ -9,10 +14,10 @@
 //! `tests/support/trash.rs`, which every resource with a trash runs, fails
 //! until it has.
 //!
-//! **The steps are the resource's own.** [`TrashedType::restore`] and
-//! [`TrashedType::purge`] are the functions behind the resource's own restore
-//! and purge routes, so a record is refused here for the same reasons and
-//! with the same envelope.
+//! **The steps are the resource's own.** [`TrashedType::move_to_trash`],
+//! [`TrashedType::restore`] and [`TrashedType::purge`] are the functions
+//! behind the resource's own routes for one record, so a record is refused
+//! here for the same reasons and with the same envelope.
 //!
 //! **Who may do what** (ADR 0011 §6). The list and the restore ask for `view
 //! logs` ([`VIEW`]), the purge for the `admin` role ([`PURGE`]); the route
@@ -20,6 +25,9 @@
 //! record's own restore route asks ([`TrashedType::restore_requires`]), and a
 //! record that the account may not restore is refused as `forbidden`. The
 //! list shows the records of every type to every account with `view logs`.
+//! A resource's bulk steps ask for what its delete and its restore of one
+//! record ask, in the route table, and never for `view logs`: an editor
+//! without it deletes several records and undoes that.
 //!
 //! **One transaction per record.** The records are taken one after the other,
 //! each in a transaction of its own: a purge marks its transaction as a
@@ -51,8 +59,8 @@ use crate::{
         error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
         trash::{
-            TrashRecordRef, TrashRecordResponse, TrashStepRequest, TrashStepResponse,
-            TrashStepResult,
+            TrashIdsRequest, TrashRecordRef, TrashRecordResponse, TrashStepRequest,
+            TrashStepResponse, TrashStepResult,
         },
     },
     models::global_trash,
@@ -66,8 +74,9 @@ pub const VIEW: Requirement = Requirement::Permission(Permission::ViewLogs);
 /// §2).
 pub const PURGE: Requirement = Requirement::AdminRole;
 
-/// Every type of record that the global trash lists, restores and purges, in
-/// the order the resources joined.
+/// Every type of record with a trash, in the order the resources joined: what
+/// the global trash lists, restores and purges, and what the resources' own
+/// bulk steps take.
 pub const REGISTRY: &[&dyn TrashedType] = &[&labels::LabelTrash];
 
 /// What a step did with one record: `T`, or the envelope that says why the
@@ -113,6 +122,18 @@ pub trait TrashedType: Sync {
     /// As for [`global_trash::trashed_rows`].
     fn rows(&self) -> ModelResult<SelectStatement>;
 
+    /// Moves one live record to the trash in a transaction of its own, as the
+    /// resource's own delete route does. The route has checked what a delete
+    /// asks of the account.
+    ///
+    /// - `caller`: who deletes it.
+    /// - `id`: the record's id, unchecked.
+    ///
+    /// # Errors
+    ///
+    /// An internal error when the database fails.
+    async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>>;
+
     /// Restores one record in a transaction of its own, as the resource's own
     /// route does. The caller has checked [`TrashedType::restore_requires`].
     ///
@@ -140,9 +161,11 @@ pub trait TrashedType: Sync {
     async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>>;
 }
 
-/// The two bulk steps.
+/// The bulk steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
+    /// „Törlés”, into the trash; only a resource's own list has it.
+    Delete,
     /// „Visszaállítás”.
     Restore,
     /// „Végleges törlés”.
@@ -212,7 +235,7 @@ pub async fn restore(
         session: &session,
         request_id: request_id_of(request_id),
     };
-    take_all(Step::Restore, &caller, body).await
+    take_all(Step::Restore, &caller, body.map(named)).await
 }
 
 /// `POST /api/admin/trash/purge`, „Végleges törlés”: deletes records in the
@@ -241,7 +264,86 @@ pub async fn purge(
         session: &session,
         request_id: request_id_of(request_id),
     };
-    take_all(Step::Purge, &caller, body).await
+    take_all(Step::Purge, &caller, body.map(named)).await
+}
+
+/// `POST /api/admin/<resource>/delete`: moves several live records of `T` to
+/// the trash, each as the resource's own delete does, and answers `200` with
+/// one result per record (ADR 0056).
+///
+/// - `ctx`: the application context.
+/// - `session`: the checked admin session, of an account that may delete the
+///   resource's records; its account is the actor.
+/// - `request_id`: Loco's request id, which every entry records.
+/// - `body`: the ids, a [`TrashIdsRequest`]; anything else is
+///   `422 invalid_body`.
+///
+/// No `#[debug_handler]`, which takes no generic function.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+pub async fn delete_ids<T: TrashedType + Default>(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<TrashIdsRequest>, JsonRejection>,
+) -> Result<Response> {
+    let caller = StepCaller {
+        ctx: &ctx,
+        session: &session,
+        request_id: request_id_of(request_id),
+    };
+    take_all(Step::Delete, &caller, body.map(of_type::<T>)).await
+}
+
+/// `POST /api/admin/<resource>/restore`: brings several records of `T` back
+/// from the trash, each as the resource's own restore does, and answers `200`
+/// with one result per record (ADR 0056). It is the „Visszavonás” of
+/// [`delete_ids`], which names exactly the records that moved, the last one
+/// first.
+///
+/// - `ctx`, `request_id`, `body`: as for [`delete_ids`].
+/// - `session`: the checked admin session, of an account that may restore the
+///   resource's records; its account is the actor.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+pub async fn restore_ids<T: TrashedType + Default>(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<TrashIdsRequest>, JsonRejection>,
+) -> Result<Response> {
+    let caller = StepCaller {
+        ctx: &ctx,
+        session: &session,
+        request_id: request_id_of(request_id),
+    };
+    take_all(Step::Restore, &caller, body.map(of_type::<T>)).await
+}
+
+/// The records that a global step names.
+///
+/// - `request`: the body.
+fn named(Json(request): Json<TrashStepRequest>) -> Vec<TrashRecordRef> {
+    request.records
+}
+
+/// The records of `T` that a resource's bulk step names.
+///
+/// - `request`: the body.
+fn of_type<T: TrashedType + Default>(Json(request): Json<TrashIdsRequest>) -> Vec<TrashRecordRef> {
+    let resource = T::default().resource();
+    request
+        .ids
+        .into_iter()
+        .map(|id| TrashRecordRef {
+            resource: resource.to_owned(),
+            id,
+        })
+        .collect()
 }
 
 /// Takes `step` with every record of the request, in its order, and answers
@@ -249,18 +351,18 @@ pub async fn purge(
 ///
 /// - `step`: the step.
 /// - `caller`: who takes it.
-/// - `body`: the request's records, or why axum could not read them.
+/// - `records`: the request's records, or why axum could not read them.
 async fn take_all(
     step: Step,
     caller: &StepCaller<'_>,
-    body: std::result::Result<Json<TrashStepRequest>, JsonRejection>,
+    records: std::result::Result<Vec<TrashRecordRef>, JsonRejection>,
 ) -> Result<Response> {
-    let request = match body {
-        Ok(Json(request)) => request,
+    let records = match records {
+        Ok(records) => records,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
-    let mut results = Vec::with_capacity(request.records.len());
-    for TrashRecordRef { resource, id } in request.records {
+    let mut results = Vec::with_capacity(records.len());
+    for TrashRecordRef { resource, id } in records {
         let refusal = take(step, caller, &resource, id).await?.err();
         results.push(TrashStepResult {
             resource,
@@ -288,6 +390,7 @@ async fn take(
         return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)));
     };
     match step {
+        Step::Delete => kind.move_to_trash(caller, id).await,
         // Before the record is looked up, as the resource's own route does:
         // the refusal says nothing about the record.
         Step::Restore if !kind.restore_requires().is_met_by(&caller.session.grants) => {
@@ -326,20 +429,43 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_restore_asks_for_what_the_type_s_own_restore_route_asks() {
-        for kind in REGISTRY {
-            let own: Vec<_> = table()
-                .iter()
-                .filter(|route| {
-                    route.serves().iter().any(|served| {
-                        served.resource == kind.resource()
-                            && served.actions.contains(&AccessAction::Restore)
-                    })
+    /// The paths and requirements of the routes that serve `action` of
+    /// `kind`'s resource, in the table's order.
+    fn routes_of(kind: &dyn TrashedType, action: AccessAction) -> Vec<(String, Requirement)> {
+        table()
+            .iter()
+            .filter(|route| {
+                route.serves().iter().any(|served| {
+                    served.resource == kind.resource() && served.actions.contains(&action)
                 })
-                .map(crate::controllers::admin::routes::AdminRoute::requirement)
-                .collect();
-            assert_eq!(own, [kind.restore_requires()], "{}", kind.resource());
+            })
+            .map(|route| (route.path(), route.requirement()))
+            .collect()
+    }
+
+    #[test]
+    fn every_type_deletes_and_restores_one_record_and_several_with_one_requirement() {
+        for kind in REGISTRY {
+            let path = format!("/api/admin/{}", kind.resource());
+            let delete = routes_of(*kind, AccessAction::Delete);
+            let Some((_, delete_requires)) = delete.first().cloned() else {
+                panic!("{path} has no delete route");
+            };
+            assert_eq!(
+                delete,
+                [
+                    (format!("{path}/{{id}}"), delete_requires),
+                    (format!("{path}/delete"), delete_requires),
+                ]
+            );
+            // The global trash asks for it too.
+            assert_eq!(
+                routes_of(*kind, AccessAction::Restore),
+                [
+                    (format!("{path}/{{id}}/restore"), kind.restore_requires()),
+                    (format!("{path}/restore"), kind.restore_requires()),
+                ]
+            );
         }
     }
 

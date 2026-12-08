@@ -10,22 +10,12 @@
  * also asks each record's own permission. The permanent delete needs the
  * `admin` role.
  */
-import { parseErrorEnvelope } from "@/api/error-envelope"
 import type { TrashRecordRef } from "@/bindings/TrashRecordRef"
 import type { TrashRecordResponse } from "@/bindings/TrashRecordResponse"
-import type {
-  DataProviderContext,
-  ResourceHandlers,
-} from "@/data-provider/data-provider"
+import type { ResourceHandlers } from "@/data-provider/data-provider"
 import { isRecordId, listSearchParams } from "@/data-provider/list-contract"
-import {
-  UnreadableAnswerError,
-  getPage,
-  isRecord,
-  requestJson,
-} from "@/data-provider/list-handlers"
-import { parseDeletion } from "@/data-provider/trash-handlers"
-import type { TrashStepOutcome } from "@/data-provider/trash-methods"
+import { getPage, isRecord } from "@/data-provider/list-handlers"
+import { parseDeletion, takeBulkStep } from "@/data-provider/trash-handlers"
 
 /** The ra-core resource name of the global trash, as the access map has it. */
 export const TRASH_RESOURCE = "trash"
@@ -66,57 +56,14 @@ export function parseTrashRow(value: unknown): TrashRow | undefined {
 }
 
 /**
- * Reads what the server did with one record.
+ * Names a record in a request: the server refuses a member that the binding
+ * does not have.
  *
- * @param value - one item of the answer's `results`.
- * @param record - the record that the request named in its place.
- * @returns the outcome, or `undefined` for another shape than the
- *   `TrashStepResult` binding, or another record.
+ * @param record - the record.
+ * @returns its type and id only.
  */
-function parseOutcome(
-  value: unknown,
-  { resource, id }: TrashRecordRef
-): TrashStepOutcome | undefined {
-  if (!isRecord(value) || value.resource !== resource || value.id !== id) {
-    return undefined
-  }
-  if (value.refusal === null) {
-    return { resource, id, refusal: null }
-  }
-  const refusal = parseErrorEnvelope(value.refusal)
-  return refusal && { resource, id, refusal }
-}
-
-/**
- * Takes one step with several records.
- *
- * @param context - the provider's context, whose `request` sends it.
- * @param step - the step's route below {@link TRASH_PATH}.
- * @param records - the records.
- * @returns one outcome per record, in their order.
- * @throws as `requestJson` does, and {@link UnreadableAnswerError} for an
- *   answer that does not say what happened to each of the records.
- */
-async function takeStep(
-  context: DataProviderContext,
-  step: "restore" | "purge",
-  records: readonly TrashRecordRef[]
-): Promise<{ data: TrashStepOutcome[] }> {
-  const target = `${TRASH_PATH}/${step}`
-  const { status, body } = await requestJson(context, target, undefined, {
-    // The server refuses a member that the binding does not have.
-    records: records.map(({ resource, id }) => ({ resource, id })),
-  })
-  const results: unknown = isRecord(body) ? body.results : undefined
-  const data = Array.isArray(results)
-    ? records.flatMap(
-        (record, index) => parseOutcome(results[index], record) ?? []
-      )
-    : []
-  if (data.length !== records.length) {
-    throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
-  }
-  return { data }
+function recordRef({ resource, id }: TrashRecordRef): TrashRecordRef {
+  return { resource, id }
 }
 
 /**
@@ -136,7 +83,12 @@ export function createGlobalTrashHandlers(): ResourceHandlers {
       return { data, total }
     },
     restoreMany: ({ records }, context) =>
-      takeStep(context, "restore", records),
-    purgeMany: ({ records }, context) => takeStep(context, "purge", records),
+      takeBulkStep(context, `${TRASH_PATH}/restore`, records, {
+        records: records.map(recordRef),
+      }),
+    purgeMany: ({ records }, context) =>
+      takeBulkStep(context, `${TRASH_PATH}/purge`, records, {
+        records: records.map(recordRef),
+      }),
   }
 }

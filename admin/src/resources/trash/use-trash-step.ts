@@ -2,7 +2,7 @@
  * The one way the admin takes a trash step: `delete` (into the trash),
  * `restore` or `purge` (parity NEW-05; ADR 0011 §3, §6).
  *
- * The global trash, whose steps take several records, has `useGlobalTrashStep`.
+ * A step of several records is `useBulkTrashStep`.
  *
  * Why not ra-core's `useDelete`: it knows only the delete, and what the admin
  * must do afterwards is the same for all three.

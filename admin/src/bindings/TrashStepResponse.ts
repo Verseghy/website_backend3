@@ -2,7 +2,7 @@
 import type { TrashStepResult } from "./TrashStepResult";
 
 /**
- * The answer to a bulk restore or permanent delete.
+ * The answer to a bulk delete, restore or permanent delete.
  */
 export type TrashStepResponse = { 
 /**

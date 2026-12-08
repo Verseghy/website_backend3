@@ -8,8 +8,9 @@
  * filter, and a row that the list no longer has leaves it. A page has at most
  * 100 rows, which is also the most that a bulk request takes.
  *
- * The list also passes `storeKey={false}`, so that ra-core does not keep the
- * selection in the browser's store.
+ * The selection must also stay out of the browser's store, which every tab
+ * shares: the table stands in a `LocalSelection`, or the list passes
+ * `storeKey={false}`, which makes it forget its page and filters too.
  */
 import { useListContext, type RaRecord } from "ra-core"
 import { useEffect } from "react"

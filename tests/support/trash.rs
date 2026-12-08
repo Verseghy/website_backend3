@@ -36,7 +36,9 @@
 //! account (ADR 0006 §7; recipe 11 step 4), so
 //! [`assert_delete_and_restore_routes`] takes the status that the record route
 //! answers for a trashed record, `404` for every other resource and `200` for
-//! the users.
+//! the users. The record then goes into the trash and back once more through
+//! the bulk routes of the resource's list (ADR 0056), which ask for the same
+//! permission.
 //!
 //! **Without a purge**: users are anonymised instead, and their row stays
 //! (ADR 0011 §6). They implement only [`TrashEntity`] and run the first part
@@ -506,9 +508,27 @@ pub async fn bulk_step(
     user: &User,
     body: &Value,
 ) -> TestResponse {
+    post_json(server, ctx, &format!("{GLOBAL_TRASH}/{step}"), user, body).await
+}
+
+/// `POST path` of `body` as JSON, with a full session of `user`, from the
+/// admin origin: a bulk step of the global trash, or of one resource
+/// (ADR 0056).
+///
+/// - `server`, `ctx`: the test server and its context.
+/// - `path`: the route, such as `/api/admin/labels/delete`.
+/// - `user`: the signed-in account.
+/// - `body`: the body.
+pub async fn post_json(
+    server: &TestServer,
+    ctx: &AppContext,
+    path: &str,
+    user: &User,
+    body: &Value,
+) -> TestResponse {
     let token = session_token(ctx, user, SessionScope::Admin);
     server
-        .post(&format!("{GLOBAL_TRASH}/{step}"))
+        .post(path)
         .add_header(ORIGIN, ADMIN_ORIGIN)
         .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
         .json(body)
@@ -695,6 +715,37 @@ pub async fn assert_delete_and_restore_routes<S: RevisionSnapshot>(
     calls
         .expect(Method::GET, &record, Some(editor), StatusCode::OK)
         .await;
+
+    // The same two steps for the selected rows of the list (ADR 0056).
+    let name = resource.rsplit('/').next().expect("a path");
+    for (step, action) in [("delete", Action::Delete), ("restore", Action::Restore)] {
+        let path = format!("{resource}/{step}");
+        calls
+            .refused(&[
+                (Method::POST, &path, None, StatusCode::UNAUTHORIZED),
+                (Method::POST, &path, Some(&nobody), forbidden),
+            ])
+            .await;
+        let before = entry_count(ctx).await;
+        // Named twice: the record is on the other side by the second time.
+        let body = json!({"ids": [id, id]});
+        let answer = post_json(server, ctx, &path, editor, &body).await;
+        assert_eq!(answer.status_code(), StatusCode::OK, "{path}");
+        let results = answer.json::<Value>()["results"].clone();
+        assert_eq!(
+            results[0],
+            json!({"resource": name, "id": id, "refusal": null}),
+            "{path}"
+        );
+        assert_eq!(
+            (&results[1]["id"], &results[1]["refusal"]["error"]),
+            (&json!(id), &json!("not_found")),
+            "{path}"
+        );
+        assert_eq!(entry_count(ctx).await, before + 1, "{path}");
+        assert_last_entry::<S>(ctx, id, action, editor, &answer).await;
+        assert_eq!(listed().await, action == Action::Restore, "{path}");
+    }
 }
 
 /// Sends the requests of the two route helpers.

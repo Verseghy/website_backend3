@@ -1,6 +1,7 @@
 //! The pure parts of the global trash, the „Lomtár” screen across all types
-//! (parity NEW-05; ADR 0011 §6, §8): what its list accepts, and how many
-//! records one bulk step takes.
+//! (parity NEW-05; ADR 0011 §6, §8), and of the resources' bulk steps
+//! (ADR 0056): what the global trash's list accepts, and how many records one
+//! bulk step takes.
 //!
 //! The rows come from `models::global_trash`, and the routes and the
 //! registry that each resource with a trash joins are in
@@ -26,8 +27,8 @@ pub const LIST: ListSpec = ListSpec {
     filters: &[],
 };
 
-/// The most records that one bulk restore or purge takes: the largest page of
-/// a list, since the screen acts on the selected rows of one page.
+/// The most records that one bulk delete, restore or purge takes: the largest
+/// page of a list, since a screen acts on the selected rows of one page.
 pub const MAX_STEP_RECORDS: usize = 100;
 
 #[cfg(test)]

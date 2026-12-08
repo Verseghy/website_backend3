@@ -45,10 +45,11 @@ ADR 0005 (bindings) before changing anything here.
   `getActivity` (`src/data-provider/history-methods.ts`), registered with
   `createHistoryHandlers`, the trash's `restore` and `purge`
   (`src/data-provider/trash-methods.ts`), registered with ra-core's `delete`
-  by `createTrashHandlers`, and the global trash's `restoreMany` and
-  `purgeMany`, which answer what became of each record. They are called
-  through `useDataProvider<AdminDataProvider>()`, the trash's only by
-  `useTrashStep` and `useGlobalTrashStep` of `src/resources/trash/`.
+  by `createTrashHandlers`, and the trash steps of several records, which
+  answer what became of each: `trashMany` and `restoreMany` of a resource,
+  from the same call, and `restoreMany` and `purgeMany` of the global trash.
+  They are called through `useDataProvider<AdminDataProvider>()`, the trash's
+  only by `useTrashStep` and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -73,7 +74,8 @@ ADR 0005 (bindings) before changing anything here.
 - **Trash.** A resource with a trash gets its screens from
   `src/resources/trash/` (parity NEW-05, SHR-12; ADR 0011 §8): `TrashFilter`,
   the „Lomtár” button of the list's `filters`; `TrashDataTable` instead of the
-  kit's `DataTable`, with the buttons of a live or a trashed row; and
+  kit's `DataTable`, with the buttons of a live or a trashed row, and tick
+  boxes on live rows with „Törlés” for the selected ones (ADR 0056); and
   `MoveToTrashButton`, „Törlés”, which `ResourceEdit` shows by default. „Törlés”
   and „Végleges törlés” ask first, each with its own question, and the notice
   of a delete offers „Visszavonás”. Never delete with the kit's button: it
@@ -82,14 +84,17 @@ ADR 0005 (bindings) before changing anything here.
   the steps. The „Lomtár” screen lists the trash of every type
   (`GlobalTrashList`). Its rows are not the resources' records, so its buttons
   ask `canAccess` about the row's resource, without a record.
-- **Bulk actions.** A list with them passes `storeKey={false}`, its own
-  `bulkActionButtons` (the kit's default has an export and a „select all” of
-  the whole list), and acts on the rows that `usePageSelection` of
-  `src/resources/use-page-selection.ts` returns: only rows of the page on
-  screen, none after another page, order or filter. Every other list passes
-  `bulkActionButtons={false}`. A bulk request answers `200` with one result per
-  record, so a record refused as `forbidden` reaches `checkError`, which reads
-  `/auth/me` again, only if the caller passes it on (`useGlobalTrashStep`).
+- **Bulk actions.** A table with them passes its own `bulkActionButtons` (the
+  kit's default has an export and a „select all” of the whole list), and acts
+  on the rows that `usePageSelection` of `src/resources/use-page-selection.ts`
+  returns: only rows of the page on screen, none after another page, order or
+  filter. Its selection stays out of the browser's store, which all tabs
+  share: the table stands in a `LocalSelection` (`TrashDataTable` does), or
+  the list passes `storeKey={false}`, which also makes it forget its page and
+  search. Every other table passes `bulkActionButtons={false}`. A bulk request
+  answers `200` with one result per record, so a record refused as `forbidden`
+  reaches `checkError`, which reads `/auth/me` again, only if the caller passes
+  it on (`useBulkTrashStep`).
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the
@@ -330,7 +335,7 @@ ADR 0005 (bindings) before changing anything here.
   - Every write is `pessimistic`, delete and bulk-delete buttons included;
     `ResourceCreate` and `ResourceEdit` set the mode for every form,
     `CanAccessDeleteButton` and `CanAccessBulkDeleteButton` for the kit's
-    deletes, and `useTrashStep` and `useGlobalTrashStep` wait for the server
+    deletes, and `useTrashStep` and `useBulkTrashStep` wait for the server
     by themselves. ra-core's default for an edit or a delete is `undoable`,
     and an undoable write is sent only when its notification closes. After a
     sign-out that can be under the next user's session. The
@@ -410,13 +415,14 @@ ADR 0005 (bindings) before changing anything here.
   (`CanAccessCreateButton`, `CanAccessEditButton`,
   `CanAccessBulkDeleteButton`), and a restore or permanent-delete button
   goes inside `CanAccessRestoreButton` or `CanAccessPurgeButton`. A screen's
-  delete button is `MoveToTrashButton` (Trash, above), which has its gate
-  inside; `CanAccessDeleteButton`, which deletes without asking, is only for
-  the kit's own pages. Each renders only on a yes: not while the
-  question is open, not when it failed. An action on a record asks about
-  that record, so its record-level rule decides; a bulk delete asks about
-  every selected record the list has loaded. The kit's own pages use them
-  too (`src/components/admin/LOCAL_CHANGES.md`), and the
+  delete button is `MoveToTrashButton`, and `DeleteSelectedButton` for
+  selected rows (Trash, above), which have their gates inside;
+  `CanAccessDeleteButton` and `CanAccessBulkDeleteButton`, which delete
+  without asking, are only for the kit's own pages. Each renders only on a
+  yes: not while the question is open, not when it failed. An action on a
+  record asks about that record, so its record-level rule decides; a bulk
+  delete asks about every selected record the list has loaded. The kit's own
+  pages use them too (`src/components/admin/LOCAL_CHANGES.md`), and the
   `local/no-ungated-buttons` lint rule fails an import of the kit's four
   buttons anywhere but that module and tests.
 - **Clean room (ADR 0011 §8, ADR 0018 §3.4).** Never install an

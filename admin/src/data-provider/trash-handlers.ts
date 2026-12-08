@@ -2,21 +2,29 @@
  * The trash handlers of an admin resource (parity NEW-05; ADR 0011 §3, §6,
  * §8; recipe 13 of the project skill): ra-core's `delete`, which moves a
  * record to the trash (`DELETE <path>/<id>`), and backend3's own `restore`
- * and `purge` (`POST <path>/<id>/restore` and `/purge`). Every resource with
- * a trash answers them the same way, so a slice registers them with one call
- * of {@link createTrashHandlers}.
+ * and `purge` (`POST <path>/<id>/restore` and `/purge`); and for the selected
+ * rows of its list `trashMany` and `restoreMany` (`POST <path>/delete` and
+ * `/restore`, ADR 0056). Every resource with a trash answers them the same
+ * way, so a slice registers them with one call of {@link createTrashHandlers}.
  *
- * None sends a body. A delete and a restore answer the record, a purge
- * `204`. They refuse as the reads of `./list-handlers.ts` do: a refusal's
- * message may have placeholders for the envelope's `params` (the `409` of a
- * restore names the record in the way), which `useNotifyRejection` fills.
+ * Those of one record send no body. A delete and a restore answer the record,
+ * a purge `204`. They refuse as the reads of `./list-handlers.ts` do: a
+ * refusal's message may have placeholders for the envelope's `params` (the
+ * `409` of a restore names the record in the way), which `useNotifyRejection`
+ * fills. The two that take several records send their ids, and answer what
+ * became of each ({@link takeBulkStep}, which the global trash uses too).
  *
- * There is no `deleteMany`: only the global trash selects rows.
+ * There is no `deleteMany`: ra-core's cannot say that some records were
+ * refused.
  */
 import type { DeletionResponse } from "@/bindings/DeletionResponse"
+import type { TrashIdsRequest } from "@/bindings/TrashIdsRequest"
+import type { TrashRecordRef } from "@/bindings/TrashRecordRef"
+import type { TrashStepRequest } from "@/bindings/TrashStepRequest"
 import { basePathProblem } from "@/api/base-path"
 import {
   REFUSED_WITHOUT_ENVELOPE_KEY,
+  parseErrorEnvelope,
   refusalError,
 } from "@/api/error-envelope"
 import { isInstant } from "@/i18n/dates"
@@ -32,9 +40,10 @@ import {
   isRecord,
   readJson,
   recordPath,
+  requestJson,
   type ListRow,
 } from "./list-handlers"
-import type { TRASH_METHODS } from "./trash-methods"
+import type { TRASH_METHODS, TrashStepOutcome } from "./trash-methods"
 
 /** Options of {@link createTrashHandlers}. */
 export interface TrashHandlersOptions<Row extends ListRow> {
@@ -93,13 +102,72 @@ async function send(
 }
 
 /**
- * Builds the `delete`, `restore` and `purge` handlers of one resource.
+ * Reads what the server did with one record.
+ *
+ * @param value - one item of the answer's `results`.
+ * @param record - the record that the request named in its place.
+ * @returns the outcome, or `undefined` for another shape than the
+ *   `TrashStepResult` binding, or another record.
+ */
+function parseOutcome(
+  value: unknown,
+  { resource, id }: TrashRecordRef
+): TrashStepOutcome | undefined {
+  if (!isRecord(value) || value.resource !== resource || value.id !== id) {
+    return undefined
+  }
+  if (value.refusal === null) {
+    return { resource, id, refusal: null }
+  }
+  const refusal = parseErrorEnvelope(value.refusal)
+  return refusal && { resource, id, refusal }
+}
+
+/**
+ * Takes one step with several records, each of which the server does or
+ * refuses on its own.
+ *
+ * @param context - the provider's context, whose `request` sends it.
+ * @param target - the step's route below the API base path.
+ * @param records - the records.
+ * @param body - the request's body, which names the records in their order.
+ * @returns one outcome per record, in their order.
+ * @throws as `requestJson` does, and {@link UnreadableAnswerError} for an
+ *   answer that does not say what happened to each of the records.
+ */
+export async function takeBulkStep(
+  context: DataProviderContext,
+  target: string,
+  records: readonly TrashRecordRef[],
+  body: TrashStepRequest | TrashIdsRequest
+): Promise<{ data: TrashStepOutcome[] }> {
+  const answer = await requestJson(context, target, undefined, body)
+  const results: unknown = isRecord(answer.body)
+    ? answer.body.results
+    : undefined
+  const data = Array.isArray(results)
+    ? records.flatMap(
+        (record, index) => parseOutcome(results[index], record) ?? []
+      )
+    : []
+  if (data.length !== records.length) {
+    throw new UnreadableAnswerError(
+      `${context.apiBaseUrl}${target}`,
+      answer.status
+    )
+  }
+  return { data }
+}
+
+/**
+ * Builds the `delete`, `restore`, `purge`, `trashMany` and `restoreMany`
+ * handlers of one resource.
  *
  * An id that cannot name a record rejects with the Hungarian `not_found`
  * message and status `404`, without a request.
  *
  * @param options - see {@link TrashHandlersOptions}.
- * @returns the three handlers, to be spread beside the resource's list
+ * @returns the five handlers, to be spread beside the resource's list
  *   handlers.
  * @throws {DataProviderConfigError} when `path` is not a root-relative path.
  */
@@ -107,7 +175,10 @@ export function createTrashHandlers<Row extends ListRow>({
   path,
   parseRow,
 }: TrashHandlersOptions<Row>): Required<
-  Pick<ResourceHandlers, "delete" | (typeof TRASH_METHODS)[number]>
+  Pick<
+    ResourceHandlers,
+    "delete" | (typeof TRASH_METHODS)[number] | "trashMany" | "restoreMany"
+  >
 > {
   const problem = basePathProblem("path", path)
   if (problem !== undefined) {
@@ -155,5 +226,15 @@ export function createTrashHandlers<Row extends ListRow>({
       await send(context, "POST", `${recordPath(path, id)}/purge`)
       return { data: { id } }
     },
+
+    trashMany: ({ records }, context) =>
+      takeBulkStep(context, `${path}/delete`, records, {
+        ids: records.map(({ id }) => id),
+      }),
+
+    restoreMany: ({ records }, context) =>
+      takeBulkStep(context, `${path}/restore`, records, {
+        ids: records.map(({ id }) => id),
+      }),
   }
 }

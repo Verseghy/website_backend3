@@ -56,8 +56,9 @@
 //! - the purge, „Végleges törlés”, deletes a trashed label and its revisions
 //!   and answers `204`: there is no label left to send.
 //!
-//! The global trash restores and purges labels through the same functions
-//! ([`LabelTrash`], `super::trash`).
+//! The list's bulk delete and its undo, `POST /api/admin/labels/delete` and
+//! `POST /api/admin/labels/restore` (ADR 0056), and the global trash take
+//! labels through the same functions ([`LabelTrash`], `super::trash`).
 //!
 //! Who may call them: the reads ([`READ`]) an account with `edit labels`, or
 //! with `edit posts`, whose post form picks labels from this list (ADR 0007
@@ -399,26 +400,9 @@ pub async fn delete(
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
-    let txn = ctx.db.begin().await?;
-    let deleted = match labels::Model::find_live_by_id(&txn, id).await {
-        Ok(label) => {
-            label
-                .into_active_model()
-                .move_to_trash(&txn, actor, request_id_of(request_id))
-                .await
-        }
-        Err(error) => Err(error),
-    };
-    match deleted {
-        Ok(label) => {
-            txn.commit().await?;
-            format::json(label_response(label))
-        }
-        Err(ModelError::EntityNotFound) => {
-            txn.rollback().await?;
-            Ok(error_response(ErrorCode::NotFound))
-        }
-        Err(error) => Err(error.into()),
+    match delete_label(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(label) => format::json(label_response(label)),
+        Err(refusal) => Ok(envelope_response(refusal)),
     }
 }
 
@@ -494,9 +478,50 @@ pub async fn purge(
     }
 }
 
-/// Restores one label in a transaction of its own, for [`restore`] and for
-/// the global trash ([`LabelTrash`]): the restored label, or the refusal that
-/// [`restore`] documents.
+/// Moves one label to the trash in a transaction of its own, for [`delete`]
+/// and for the bulk delete ([`LabelTrash`]): the deleted label, or the refusal
+/// that [`delete`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the label's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn delete_label(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<labels::Model>> {
+    let txn = db.begin().await?;
+    let deleted = match labels::Model::find_live_by_id(&txn, id).await {
+        Ok(label) => {
+            label
+                .into_active_model()
+                .move_to_trash(&txn, actor, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match deleted {
+        Ok(label) => {
+            txn.commit().await?;
+            Ok(Ok(label))
+        }
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Restores one label in a transaction of its own, for [`restore`], the bulk
+/// restore and the global trash ([`LabelTrash`]): the restored label, or the
+/// refusal that [`restore`] documents.
 ///
 /// - `db`: the pool.
 /// - `actor`: who restores it.
@@ -592,7 +617,8 @@ async fn purge_label(
     }
 }
 
-/// The labels in the global trash (`super::trash::REGISTRY`).
+/// The labels as a type with a trash (`super::trash::REGISTRY`).
+#[derive(Debug, Clone, Copy, Default)]
 pub struct LabelTrash;
 
 #[async_trait::async_trait]
@@ -607,6 +633,12 @@ impl TrashedType for LabelTrash {
 
     fn rows(&self) -> ModelResult<SelectStatement> {
         trashed_rows::<labels::Entity>(self.resource())
+    }
+
+    async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let deleted = delete_label(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(deleted.map(|_| ()))
     }
 
     async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {

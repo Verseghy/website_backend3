@@ -31,6 +31,7 @@ import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
+import type { TrashIdsRequest } from "@/bindings/TrashIdsRequest"
 import type { TrashRecordRef } from "@/bindings/TrashRecordRef"
 import type { TrashRecordResponse } from "@/bindings/TrashRecordResponse"
 import type { TrashStepRequest } from "@/bindings/TrashStepRequest"
@@ -113,6 +114,19 @@ function keyOf({ resource, id }: TrashRecordRef): string {
   return `${resource}/${id}`
 }
 
+/**
+ * Reads the records that the body of a step of several names.
+ *
+ * @param body - the body: records, or ids of labels.
+ * @returns the records.
+ */
+function namedRecords(body: string): readonly TrashRecordRef[] {
+  const request = JSON.parse(body) as TrashStepRequest | TrashIdsRequest
+  return "records" in request
+    ? request.records
+    : request.ids.map((id) => ({ resource: "labels", id }))
+}
+
 /** The admin API as the label screens see it. */
 export class FakeLabelsApi {
   /** Every save received, the refused ones included, in order. */
@@ -129,8 +143,10 @@ export class FakeLabelsApi {
 
   /**
    * Every trash step received, the refused ones included, in order:
-   * `DELETE /labels/7`, `POST /labels/7/restore` or `POST /labels/7/purge`,
-   * and for the global trash `POST /trash/restore labels/7 users/5`.
+   * `DELETE /labels/7`, `POST /labels/7/restore` or `POST /labels/7/purge`;
+   * for several labels `POST /labels/delete labels/7 labels/8` or
+   * `POST /labels/restore ...`; and for the global trash
+   * `POST /trash/restore labels/7 users/5`.
    */
   readonly steps: string[] = []
 
@@ -138,8 +154,8 @@ export class FakeLabelsApi {
   readonly otherTrash: TrashRecordResponse[] = []
 
   /**
-   * The envelopes with which the global trash refuses single records, by type
-   * and id, as in `labels/7`; none at the start.
+   * The envelopes with which a step of several records refuses single ones,
+   * by type and id, as in `labels/7`; none at the start.
    */
   readonly refusedRecords = new Map<string, unknown>()
 
@@ -185,14 +201,11 @@ export class FakeLabelsApi {
         total: rows.length,
       })
     }
-    const globalStep = /^\/trash\/(restore|purge)$/.exec(path)
+    const bulkStep = /^\/(?:trash|labels)\/(delete|restore|purge)$/.exec(path)
     const step = /^\/labels\/(\d+)(?:\/(restore|purge))?$/.exec(path)
     const isStep = method === "DELETE" || step?.[2] !== undefined
-    const stepped =
-      globalStep === null
-        ? []
-        : (JSON.parse(String(init?.body)) as TrashStepRequest).records
-    if (isStep || globalStep !== null) {
+    const stepped = bulkStep === null ? [] : namedRecords(String(init?.body))
+    if (isStep || bulkStep !== null) {
       this.steps.push([`${method} ${path}`, ...stepped.map(keyOf)].join(" "))
     } else if (method !== "GET") {
       const body: unknown = JSON.parse(String(init?.body))
@@ -208,11 +221,11 @@ export class FakeLabelsApi {
       this.refusal = undefined
       return refuse()
     }
-    if (globalStep !== null) {
+    if (bulkStep !== null) {
       return json(200, {
         results: stepped.map((record) => ({
           ...record,
-          refusal: this.globalStepRefusal(record, globalStep[1]),
+          refusal: this.bulkStepRefusal(record, bulkStep[1]),
         })),
       })
     }
@@ -349,19 +362,19 @@ export class FakeLabelsApi {
   }
 
   /**
-   * Takes one record's step in the global trash.
+   * Takes one record's part of a step of several.
    *
    * @param record - the record.
-   * @param step - `restore` or `purge`.
+   * @param step - `delete`, `restore` or `purge`.
    * @returns `null` once it is done, or the envelope of its refusal.
    */
-  private globalStepRefusal(record: TrashRecordRef, step: string): unknown {
+  private bulkStepRefusal(record: TrashRecordRef, step: string): unknown {
     const refused = this.refusedRecords.get(keyOf(record))
     if (refused !== undefined) {
       return refused
     }
     if (record.resource === "labels") {
-      this.stepAnswer(record.id, step)
+      this.stepAnswer(record.id, step === "delete" ? undefined : step)
     } else {
       const index = this.otherTrash.findIndex(
         (other) => keyOf(other) === keyOf(record)

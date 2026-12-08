@@ -1,8 +1,9 @@
 /**
- * What `useGlobalTrashStep` does that the „Lomtár” screen cannot show: a step
+ * What `useBulkTrashStep` does that the „Lomtár” screen cannot show: a step
  * that ended in a sign-out is not reported as done, and no page that is
  * opened next starts from what was cached before the step. The screen is in
- * `global-trash.test.tsx`.
+ * `global-trash.test.tsx`, and the delete of a list's selected rows in
+ * `delete-selected.test.tsx`.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { act, renderHook, waitFor } from "@testing-library/react"
@@ -18,8 +19,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import type { TrashStepOutcome } from "@/data-provider/trash-methods"
 
-import type { TrashRow } from "./global-trash-handlers"
-import { useGlobalTrashStep } from "./use-global-trash-step"
+import { useBulkTrashStep, type BulkTrashRow } from "./use-bulk-trash-step"
 
 /**
  * An invented trashed label.
@@ -27,12 +27,10 @@ import { useGlobalTrashStep } from "./use-global-trash-step"
  * @param recordId - its id.
  * @returns its row.
  */
-const label = (recordId: number): TrashRow => ({
-  id: `labels/${recordId}`,
+const label = (recordId: number): BulkTrashRow => ({
   recordId,
   resource: "labels",
   label: "Sport",
-  deleted: { at: "2026-11-15T08:30:00Z", by: { kind: "system" } },
 })
 
 /**
@@ -49,7 +47,11 @@ function renderRestore(
   const queryClient = new QueryClient()
   const { result } = renderHook(
     () => ({
-      step: useGlobalTrashStep("restore", [label(2), label(3)]),
+      step: useBulkTrashStep({
+        step: "restore",
+        rows: [label(2), label(3)],
+        through: "trash",
+      }),
       notices: useNotificationContext().notifications,
     }),
     {
@@ -69,7 +71,7 @@ function renderRestore(
   return { result, queryClient }
 }
 
-describe("useGlobalTrashStep", () => {
+describe("useBulkTrashStep", () => {
   it("does not report a step as done that ended in a sign-out", async () => {
     // ra-core logs the rejected call, which the test setup would fail.
     vi.spyOn(console, "error").mockImplementation(() => undefined)

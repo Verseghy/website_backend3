@@ -11,16 +11,28 @@
  *   records stand for a moment in a list that is already filtered to the
  *   trash. The server sends `deleted` only with the rows of the trash.
  * - The server sorts on neither of the two columns.
- * - No row can be selected: the lists have no bulk action.
+ * - Live rows can be selected and deleted together (ADR 0056) by an account
+ *   that may delete records of the resource. Rows of the trash cannot: the
+ *   global trash restores and purges several at once. The selection is of the
+ *   page on screen (`usePageSelection`) and of this tab (`LocalSelection`).
  */
-import { useListContext, useRecordContext, type RaRecord } from "ra-core"
+import {
+  useCanAccess,
+  useListContext,
+  useRecordContext,
+  useResourceContext,
+  type RaRecord,
+} from "ra-core"
 import type { MouseEvent, ReactNode } from "react"
 
 import type { DeletionResponse } from "@/bindings/DeletionResponse"
 import { DataTable } from "@/components/admin"
 import { formatInstant } from "@/i18n/dates"
 import { ActorName } from "@/resources/ActorName"
+import { LocalSelection } from "@/resources/LocalSelection"
+import { usePageSelection } from "@/resources/use-page-selection"
 
+import { DeleteSelectedButton } from "./DeleteSelectedButton"
 import { MoveToTrashButton, PurgeButton, RestoreButton } from "./TrashButtons"
 
 /** A record of a resource with a trash. */
@@ -73,14 +85,43 @@ export interface TrashDataTableProps {
  * The table of the surrounding list.
  *
  * @param props - see {@link TrashDataTableProps}.
- * @returns the table.
+ * @returns the table, with the toolbar of the selected rows.
  */
-export function TrashDataTable({ children, rowButtons }: TrashDataTableProps) {
+export function TrashDataTable(props: TrashDataTableProps) {
+  return (
+    <LocalSelection>
+      <TrashTable {...props} />
+    </LocalSelection>
+  )
+}
+
+/**
+ * {@link TrashDataTable} inside its selection.
+ *
+ * @param props - see {@link TrashDataTableProps}.
+ * @returns the table, with the toolbar of the selected rows.
+ * @throws {Error} outside a resource context, a mistake in the screen.
+ */
+function TrashTable({ children, rowButtons }: TrashDataTableProps) {
+  const resource = useResourceContext()
+  if (resource === undefined) {
+    throw new Error(
+      "A TrashDataTable needs a resource context: use it in a list."
+    )
+  }
   const { data } = useListContext<TrashableRecord>()
+  const selected = usePageSelection<TrashableRecord>()
+  const { canAccess } = useCanAccess({ action: "delete", resource })
   const showsTrash = data?.some(({ deleted }) => deleted !== undefined) === true
   return (
     <DataTable<TrashableRecord>
-      bulkActionButtons={false}
+      bulkActionButtons={
+        canAccess === true && !showsTrash ? (
+          <DeleteSelectedButton resource={resource} records={selected} />
+        ) : (
+          false
+        )
+      }
       // Without one, ra-core opens the page that the account may see.
       rowClick={showsTrash ? false : undefined}
     >

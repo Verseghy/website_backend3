@@ -599,8 +599,9 @@ export const hu = {
   },
   // The trash of every resource (ADR 0011 §3, §6, §8). `name` is the list's
   // filter, `deleted_at` and `deleted_by` the columns that it adds. The keys
-  // with `_many`, `refused`, `record` and `refusal` are the global trash's,
-  // which takes several records at once.
+  // with `_many`, `refused`, `record` and `refusal` are for the steps that
+  // take several records: the global trash's, and those of a list's selected
+  // rows (ADR 0056).
   trash: {
     name: "Lomtár",
     deleted_at: "Törölve",
@@ -613,6 +614,11 @@ export const hu = {
       question: "Törlöd ezt: „%{name}”?",
       consequence: "Az elem a lomtárba kerül, onnan visszaállítható.",
       done: "A lomtárba került: „%{name}”.",
+      question_many: "Törlöd a kijelölt elemeket (%{count})?",
+      consequence_many:
+        "Az elemek a lomtárba kerülnek, onnan visszaállíthatók.",
+      done_many: "%{count} elem a lomtárba került.",
+      refused: "Nem sikerült törölni:",
     },
     restore: {
       action: "Visszaállítás",

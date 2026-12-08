@@ -21,10 +21,10 @@
  * edit page; so does the row's „Szerkesztés” link, which the keyboard
  * reaches too.
  *
- * „Törlés” moves the row's label to the trash, and the „Lomtár” filter lists
- * the trash (`trashed=true`, ADR 0011 §8), where a row has „Visszaállítás”
- * and, for an admin, „Végleges törlés” (`src/resources/trash/`). As in the
- * old admin, the list has no bulk action, so it selects no rows.
+ * „Törlés” moves the row's label to the trash, or the selected labels at once
+ * (ADR 0056), and the „Lomtár” filter lists the trash (`trashed=true`,
+ * ADR 0011 §8), where a row has „Visszaállítás” and, for an admin, „Végleges
+ * törlés” (`src/resources/trash/`).
  */
 import type { SortPayload } from "ra-core"
 
