@@ -1037,13 +1037,14 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    (section 6, "`login_failed` entries for the account", to which ADR 0050
    adds `account_locked`), so a failed attempt is never put on the
    account's owner.
-   A wrong current password of the own password change writes them the same
-   way, for another reason: its caller has a session, but whoever guesses
-   the password with one is not known to be the account's owner. That is a
-   reading, not a decision: ADR 0023 section 3 and ADR 0050 do not say which
-   entry and actor such a failure takes, and the maintainer's answer is
-   still open, so a slice that checks a password inside a session looks for
-   that answer before it copies this.
+   A wrong current password inside a session writes them the same way, for
+   another reason: its caller has a session, but whoever guesses the password
+   with one is not known to be the account's owner. This is the rule for the
+   own password change, the own e-mail change and turning two-factor sign-in
+   off: "Keep it: the same entries as a failed sign-in, with the system as
+   the actor", the maintainer's answer of 2026-12-08 (research: DECISIONS R43
+   (D192)). Such a handler records the failure with
+   `users::record_failed_sign_in`, like a sign-in.
    Every other account entry, including one written before a full sign-in
    (`password_changed` by a reset link, `recovery_code_used` at the
    two-factor step), takes the account as its actor unless its own slice

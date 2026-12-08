@@ -28,6 +28,8 @@
 //!   (ADR 0007 §5).
 //! - [`concurrent`]: a second pool and a wait for a lock, for the model
 //!   tests that run two saves at the same time.
+//! - [`hashing_cost`]: the check that several paths spend the same password
+//!   hashing, in CPU time.
 //! - [`time_limit()`]: the wall-clock limits of the tests, which a slow
 //!   machine stretches with `TEST_TIME_LIMIT_FACTOR`.
 
@@ -35,6 +37,7 @@ pub mod admin_probe;
 pub mod authz_matrix;
 pub mod concurrent;
 pub mod fixtures;
+pub mod hashing_cost;
 pub mod history;
 pub mod office_files;
 pub mod openapi_schema;

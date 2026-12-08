@@ -25,7 +25,6 @@ use std::{
     fmt,
     net::IpAddr,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
 };
 
 use axum::{
@@ -60,6 +59,7 @@ use tracing::{
 
 use crate::support::{
     concurrent::{commit_once_one_waits, with_second_pool},
+    hashing_cost::assert_same_hashing_cost,
     test_server, with_app_at, with_server_at,
 };
 
@@ -255,10 +255,10 @@ pub(super) fn login_samples(ctx: &AppContext) -> [String; 4] {
     let metrics = ctx.shared_store.get::<Metrics>().expect("the metrics");
     let exposition = metrics.render().expect("render the registry");
     [
-        "login_failures_total ",
-        r#"login_locks_total{target="account"} "#,
-        r#"login_locks_total{target="address"} "#,
-        "login_throttled_total ",
+        "backend3_login_failures_total ",
+        r#"backend3_login_locks_total{target="account"} "#,
+        r#"backend3_login_locks_total{target="address"} "#,
+        "backend3_login_throttled_total ",
     ]
     .map(|series| {
         let value = exposition
@@ -551,33 +551,15 @@ async fn no_sign_in_tells_anything_when_failures_cannot_be_counted() {
 async fn a_right_password_that_fails_late_costs_what_a_wrong_one_costs() {
     // A right password whose sign-in cannot be recorded must have verified
     // the bcrypt dummy too before its `500`; a faster `500` would tell that
-    // the password was right. The
-    // method is that of `no_failed_sign_in_costs_much_more_than_another`
-    // (tests/models/users.rs): the fastest run of each, because load on the
-    // machine only slows a run down, and at least eight rounds, because on a
-    // busy machine the first few say little. Unlike that test, this one
-    // measures the time that passes, not CPU time.
+    // the password was right.
     with_server_at(instant(), |server, ctx, _clock| async move {
         account(&ctx).await;
         refuse_throttle_writes(&ctx, "login_throttle_accounts").await;
-        let mut right = Duration::MAX;
-        let mut wrong = Duration::MAX;
-        let mut bcrypt_check = Duration::MAX;
-        for round in 1..=30 {
-            for (password, fastest) in [(PASSWORD, &mut right), (WRONG, &mut wrong)] {
-                let start = Instant::now();
-                let response = sign_in(&server, LOGIN, KNOWN, password).await;
-                *fastest = start.elapsed().min(*fastest);
-                assert_eq!(response.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-            }
-            let start = Instant::now();
-            users::verify_dummy_legacy_password(PASSWORD);
-            bcrypt_check = start.elapsed().min(bcrypt_check);
-            if round >= 8 && right.abs_diff(wrong) < bcrypt_check / 2 {
-                return;
-            }
-        }
-        panic!("right {right:?}, wrong {wrong:?}, one bcrypt check {bcrypt_check:?}");
+        assert_same_hashing_cost(&[PASSWORD, WRONG], async |password| {
+            let response = sign_in(&server, LOGIN, KNOWN, password).await;
+            assert_eq!(response.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        })
+        .await;
     })
     .await;
 }

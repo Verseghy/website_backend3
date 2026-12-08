@@ -163,8 +163,9 @@
 //! (ADR 0023 §3), on the counter of the account's own e-mail address and on
 //! the client address, so a stolen session gives no second place to guess
 //! the password at: a wrong one counts as a failed sign-in, with the
-//! `login_failed` and `account_locked` entries, and a right one resets the
-//! counter. It answers `401 invalid_credentials` with the `field`
+//! `login_failed` and `account_locked` entries and the system as their actor
+//! (research: DECISIONS R43 (D192)), and a right one resets the counter. A
+//! wrong one answers `401 invalid_credentials` with the `field`
 //! `current_password`, never `unauthorized`, because the session holds.
 //!
 //! A success stores the Argon2id hash, ends every session of the account and

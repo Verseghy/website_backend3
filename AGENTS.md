@@ -487,9 +487,10 @@ signal (ADR 0023 §9, ADR 0008).
   takes `login_metrics(&ctx)?`, passes what `users::record_failed_sign_in`
   returned to `LoginMetrics::failure`, and refuses with
   `too_many_attempts_response`, which counts the refusal
-  (`src/controllers/metrics/logins.rs`: `login_failures_total`,
-  `login_locks_total{target}` and `login_throttled_total`). An address
-  without an account counts like any other.
+  (`src/controllers/metrics/logins.rs`: `backend3_login_failures_total`,
+  `backend3_login_locks_total{target}` and
+  `backend3_login_throttled_total`). An address without an account counts
+  like any other.
 - **Bounded labels.** Label values come from sets the code bounds, never
   from raw client input: the matched route template, not the request path;
   the nine standard methods or `other`; the status code, or 499 when the
@@ -501,9 +502,14 @@ signal (ADR 0023 §9, ADR 0008).
   `db_client_connections{state}`, `loco_queue_jobs{state}`,
   `loco_queue_oldest_queued_job_age_seconds` and the standard `process_*`
   names) and port 9464, the maintainer answered "Confirm as built" on
-  2026-10-25 (research: DECISIONS R15, D85). The hub-monitoring ADR that
-  ADR 0023 plans (follow-up 5) will build its alerts on them, so a rename
-  or another port is the maintainer's decision.
+  2026-10-25 (research: DECISIONS R15, D85). Asked to confirm the names
+  of the sign-in metrics, then without a prefix, the maintainer answered
+  "Prefix them with backend3_" on 2026-12-08 (research: DECISIONS R43
+  (D195)). So a new family that only backend3 has takes the prefix
+  `backend3_`; the names confirmed in D85 stay, and that answer did not
+  rename the `media_*` families either. The hub-monitoring ADR that ADR 0023
+  plans (follow-up 5) will build its alerts on these names, so a rename or
+  another port is the maintainer's decision.
 - **The snapshot.** A PR that adds or renames a family updates the
   metric-name snapshot in `tests/requests/metrics.rs`.
 
