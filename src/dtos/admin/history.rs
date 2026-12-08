@@ -13,9 +13,11 @@
 //! `ListResponse<LogEntryResponse>`, and `GET /api/admin/activity/actors` a
 //! `ListResponse<LogActorResponse>`, the choices of its filter.
 //!
-//! The types are allow-lists: an entry's client address, request id and
-//! `details` (but the paths of a media entry), and an account's e-mail
-//! address, have no member here (ADR 0005). An actor is named without its id.
+//! The types are allow-lists: an entry's request id and `details` (but the
+//! paths of a media entry), and an account's e-mail address, have no member
+//! here (ADR 0005). An entry's client address is a member of
+//! [`LogEntryResponse`] only, never of a record's history (research: DECISIONS
+//! R46 (D200)). An actor is named without its id.
 //! The log's entries about an account hold the account's id, as those about
 //! any record do, and so do the choices of its actor filter.
 //!
@@ -23,6 +25,8 @@
 //! as `super::authz` does: a new reason or action does not compile until it
 //! has its wire variant, and the admin does not compile until `hu.ts` names
 //! it.
+
+use std::net::IpAddr;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -333,6 +337,10 @@ pub struct LogEntryResponse {
     pub old_path: Option<String>,
     /// Where the file of a media entry was put; `null` when it is gone.
     pub new_path: Option<String>,
+    /// The IPv4 or IPv6 address that a sign-in or another account action came
+    /// from; `null` for every other entry, and where none is stored, as after
+    /// the account's anonymisation.
+    pub client_address: Option<IpAddr>,
 }
 
 /// An account that the activity log names as an actor.
@@ -465,7 +473,7 @@ mod tests {
 
     #[test]
     fn an_entry_of_the_log_adds_its_record_beside_the_members_of_the_history() {
-        let entry = LogEntryResponse {
+        let mut entry = LogEntryResponse {
             entry: ActivityEntryResponse {
                 id: 9,
                 occurred_at: at(),
@@ -480,9 +488,10 @@ mod tests {
             record_state: Some(RecordState::Live),
             old_path: None,
             new_path: None,
+            client_address: None,
         };
         assert_eq!(
-            serde_json::to_value(entry).expect("serializes"),
+            serde_json::to_value(&entry).expect("serializes"),
             json!({
                 "id": 9,
                 "occurred_at": "2026-10-24T12:05:00Z",
@@ -496,8 +505,16 @@ mod tests {
                 "record_state": "live",
                 "old_path": null,
                 "new_path": null,
+                "client_address": null,
             })
         );
+        for address in ["192.0.2.7", "2001:db8::7"] {
+            entry.client_address = Some(address.parse().expect("an address"));
+            assert_eq!(
+                serde_json::to_value(&entry).expect("serializes")["client_address"],
+                json!(address)
+            );
+        }
         for (state, name) in [
             (history::RecordState::Live, "live"),
             (history::RecordState::Trashed, "trashed"),

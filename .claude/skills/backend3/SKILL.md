@@ -1037,7 +1037,10 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    - `ip`: only for sign-in and account events, the address that Loco's
      `remote_ip` middleware resolved (ADR 0023 §2), canonical (an IPv4
      address in its IPv6 form becomes the IPv4 address) and always in full;
-     `None` where the configuration leaves the middleware off.
+     `None` where the configuration leaves the middleware off. The activity
+     log of all records shows it to the holders of `view logs`; a record's
+     own history, which asks for less, never sends it (research: DECISIONS
+     R46 (D200)).
 
    An admin handler gets the request id and the address from the extractor
    `controllers::admin::client_context::ClientContext`, whose inner

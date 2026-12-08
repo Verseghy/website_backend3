@@ -3,23 +3,40 @@
 //! ADR 0007 §4, ADR 0011 §5, §8).
 //!
 //! One record's entries are `admin_history.rs`'s. Every account and label is
-//! invented.
+//! invented, and the client addresses come from the documentation ranges of
+//! RFC 5737 and RFC 3849.
 
-use axum::http::{Method, StatusCode};
+use std::net::IpAddr;
+
+use axum::http::{
+    Method, StatusCode,
+    header::{COOKIE, ORIGIN},
+};
 use axum_test::TestServer;
 use backend3::{
     domain::{
-        activity::Actor,
+        activity::{Action, ActionGroup, Actor},
         authz::{Permission, Role},
         labels::LabelInput,
+        session::SessionScope,
+        session_cookie::SESSION_COOKIE_NAME,
     },
-    models::{labels, users::Model as User},
+    models::{
+        activity_log::{self, Entry, with_permanent_delete_flag},
+        labels,
+        users::{self, Model as User},
+    },
 };
 use loco_rs::app::AppContext;
 use sea_orm::{ActiveValue, ConnectionTrait, TransactionTrait};
 use serde_json::{Value, json};
 
-use crate::support::{admin_probe::account_with, trash::call, with_server};
+use crate::support::{
+    ADMIN_ORIGIN,
+    admin_probe::{account_with, session_token},
+    trash::call,
+    with_server,
+};
 
 /// The log's path.
 const LOG: &str = "/api/admin/activity";
@@ -119,30 +136,126 @@ async fn the_log_shows_every_type_newest_first_and_people_without_a_label() {
                         "actor": {"kind": "system"}, "changed_fields": ["name"],
                         "revision_no": null, "entity_type": "labels", "entity_id": 7,
                         "label": "Ünnepség", "record_state": "live",
-                        "old_path": null, "new_path": null,
+                        "old_path": null, "new_path": null, "client_address": null,
                     },
                     {
                         "id": 903, "occurred_at": "2026-11-15T10:00:00Z", "action": "media_move",
                         "actor": person, "changed_fields": [], "revision_no": null,
                         "entity_type": null, "entity_id": null, "label": null,
                         "record_state": null, "old_path": "a/x.pdf", "new_path": "b/x.pdf",
+                        "client_address": null,
                     },
-                    // No client address and no request id.
+                    // With its client address, but without the request id.
                     {
                         "id": 902, "occurred_at": "2026-11-15T09:00:00Z", "action": "login",
                         "actor": person, "changed_fields": [], "revision_no": null,
                         "entity_type": "users", "entity_id": viewer.id, "label": null,
                         "record_state": "live", "old_path": null, "new_path": null,
+                        "client_address": "192.0.2.7",
                     },
                     {
                         "id": 901, "occurred_at": "2026-11-15T08:00:00Z", "action": "import",
                         "actor": {"kind": "import"}, "changed_fields": [], "revision_no": null,
                         "entity_type": "post_labels", "entity_id": null, "label": null,
                         "record_state": null, "old_path": null, "new_path": null,
+                        "client_address": null,
                     },
                 ],
                 "total": 4,
             })
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn every_account_action_shows_its_client_address_and_no_other_action_has_one() {
+    with_server(|server, ctx| async move {
+        let admin = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
+        let address = "2001:db8::7";
+        let ip: IpAddr = address.parse().expect("an address");
+        let mut expected = Vec::new();
+        for action in Action::ALL {
+            let is_account = action.group() == ActionGroup::Account;
+            let entry = Entry {
+                ip: is_account.then_some(ip),
+                ..Entry::new(*action)
+            };
+            activity_log::record(&ctx.db, Actor::System, entry)
+                .await
+                .expect("recorded");
+            expected.push(json!([action.as_str(), is_account.then_some(address)]));
+        }
+        assert_eq!(
+            listed(
+                &server,
+                &ctx,
+                &admin,
+                "?sort=id&perPage=100",
+                &["action", "client_address"]
+            )
+            .await,
+            expected
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_log_shows_where_sign_ins_came_from_until_the_address_is_cleared() {
+    with_server(|server, ctx| async move {
+        let (email, password, wrong) = ("naplo@example.test", "helyes jelszó 2026", "rossz jelszó");
+        let viewer = account_with(&ctx, email, &[], &[Permission::ViewLogs], |user| {
+            let hash = users::hash_password(password).expect("hash");
+            user.password_hash = ActiveValue::Set(Some(hash));
+        })
+        .await;
+        for (password, client, status) in [
+            (wrong, "192.0.2.7", StatusCode::UNAUTHORIZED),
+            (password, "2001:db8::7", StatusCode::OK),
+        ] {
+            let answer = server
+                .post("/api/admin/auth/login")
+                .add_header("x-forwarded-for", client)
+                .json(&json!({"email": email, "password": password}))
+                .await;
+            assert_eq!(answer.status_code(), status, "{client}");
+        }
+        // A wrong current password in an open session is logged as a failed
+        // sign-in, by the system (research: DECISIONS R43 (D192)).
+        let token = session_token(&ctx, &viewer, SessionScope::Admin);
+        let refused = server
+            .post("/api/admin/auth/change-password")
+            .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
+            .add_header(ORIGIN, ADMIN_ORIGIN)
+            .add_header("x-forwarded-for", "198.51.100.7")
+            .json(&json!({"current_password": wrong, "new_password": "új jelszó 2027"}))
+            .await;
+        assert_eq!(refused.status_code(), StatusCode::UNAUTHORIZED);
+
+        let person = json!({"kind": "user", "name": "Próba Szerkesztő", "active": true});
+        let system = json!({"kind": "system"});
+        let members = ["action", "actor", "client_address"];
+        assert_eq!(
+            listed(&server, &ctx, &viewer, "?sort=id", &members).await,
+            [
+                json!(["login_failed", system, "192.0.2.7"]),
+                json!(["login", person, "2001:db8::7"]),
+                json!(["login_failed", system, "198.51.100.7"]),
+            ]
+        );
+
+        // What the anonymisation of an account does to its entries (ADR 0011
+        // §6).
+        let txn = ctx.db.begin().await.expect("begin");
+        with_permanent_delete_flag(&txn).await.expect("the flag");
+        txn.execute_unprepared("UPDATE activity_log SET ip = NULL")
+            .await
+            .expect("cleared");
+        txn.commit().await.expect("commit");
+        assert_eq!(
+            listed(&server, &ctx, &viewer, "?sort=id", &["client_address"]).await,
+            vec![json!([null]); 3]
         );
     })
     .await;
