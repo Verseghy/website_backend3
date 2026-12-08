@@ -1,13 +1,27 @@
 /**
  * An account's page (parity RBAC-02, NEW-10): what the list shows of it, read
- * only. It also opens for an account in the trash, which the list leaves out,
- * and says so: other records keep naming the account (ADR 0006 §7).
+ * only, with „Szerkesztés” beside the title. It also opens for an account in
+ * the trash, which the list leaves out, and says so: other records keep naming
+ * the account (ADR 0006 §7). Such an account cannot be edited.
  */
+import { useRecordContext } from "ra-core"
+
+import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { UserResponse } from "@/bindings/UserResponse"
 import { RecordField, Show } from "@/components/admin"
 import { PermissionBadges, RoleBadges } from "@/resources/authz-badges"
 
 import { LastLogin, UserStatusBadge } from "./user-fields"
+
+/**
+ * „Szerkesztés”, as the kit's `Show` has it.
+ *
+ * @returns the button; nothing for an account in the trash.
+ */
+function EditAction() {
+  const user = useRecordContext<UserResponse>()
+  return user?.deleted_at === null ? <CanAccessEditButton /> : null
+}
 
 /**
  * The show screen of the `users` resource.
@@ -16,7 +30,7 @@ import { LastLogin, UserStatusBadge } from "./user-fields"
  */
 export function UserShow() {
   return (
-    <Show>
+    <Show actions={<EditAction />}>
       <div className="flex flex-col gap-4">
         <RecordField<UserResponse> source="name" />
         <RecordField<UserResponse> source="email" />

@@ -3,9 +3,11 @@
 //!
 //! - The list contract of `GET /api/admin/users` ([`LIST`]): the fields a
 //!   list of accounts may be sorted on and the filters it takes.
-//! - The fields of the own account's save ([`OwnAccountInput::check`]): the
-//!   name and the e-mail address. The limits are every account's, so the
-//!   user editor's field rules, which come with their slice, use them too.
+//! - The fields of the user editor ([`UserInput`]) and of the own account's
+//!   save ([`OwnAccountInput`]): the name and the e-mail address, with the
+//!   same limits.
+//! - Who may change an address: an account's own changes only in „Fiókom”,
+//!   with its current password ([`changes_own_email`]).
 //! - The revision snapshot of an account ([`UserRevision`], version 1), which
 //!   every content change of an account writes (ADR 0011 §4).
 
@@ -41,6 +43,97 @@ pub const NAME_MAX_CHARS: usize = 191;
 /// `super::email_address::MAX_CHARS`, so the sign-in finds every one.
 pub const EMAIL_MAX_CHARS: usize = 254;
 
+/// Whether `email` is another address than the stored one: it differs from it
+/// at all once trimmed, in case only too.
+///
+/// - `stored_email`: the account's e-mail address.
+/// - `email`: the address as the request sent it.
+///
+/// A save that sends the stored address back does not check it: an imported
+/// one that breaks today's rule must not block a change of the name.
+fn is_new_email(stored_email: &str, email: &str) -> bool {
+    input::trim(email) != stored_email
+}
+
+/// Whether a save of the user editor changes the e-mail address of the
+/// account that makes it, which the editor refuses: one's own address changes
+/// only in „Fiókom”, where it takes the current password (ADR 0006 §7).
+///
+/// - `actor_id`: the signed-in account.
+/// - `account_id`: the account that is saved.
+/// - `stored_email`: the saved account's e-mail address.
+/// - `email`: the address as the request sent it.
+///
+/// No address of another account is refused here: `edit users` gives them all
+/// (ADR 0007 §6 has no guard for a name or an address).
+#[must_use]
+pub fn changes_own_email(actor_id: i64, account_id: i64, stored_email: &str, email: &str) -> bool {
+    actor_id == account_id && is_new_email(stored_email, email)
+}
+
+/// The fields of the user editor, checked and trimmed (parity RBAC-02,
+/// SHR-10). The only ways to build one are [`UserInput::check`], for a new
+/// account, and [`UserInput::check_edit`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserInput {
+    /// The trimmed name, 1 to [`NAME_MAX_CHARS`] characters.
+    name: String,
+    /// The trimmed e-mail address: one of at most [`EMAIL_MAX_CHARS`]
+    /// characters, or the stored one of an edit.
+    email: String,
+}
+
+impl UserInput {
+    /// Checks the fields of a new account in the order the form shows them,
+    /// and returns the values to store.
+    ///
+    /// - `name`: the name as the request sent it.
+    /// - `email`: the e-mail address as the request sent it.
+    ///
+    /// # Errors
+    ///
+    /// The [`FieldError`] of the first field that breaks a rule: the name
+    /// ([`input::required_text`]), then the address ([`input::email`]).
+    pub fn check(name: &str, email: &str) -> Result<Self, FieldError> {
+        Ok(Self {
+            name: input::required_text(NAME_FIELD, name, NAME_MAX_CHARS)?,
+            email: input::email(EMAIL_FIELD, email, EMAIL_MAX_CHARS)?,
+        })
+    }
+
+    /// [`UserInput::check`] for an edit, which keeps the stored address
+    /// unchecked when the request sends it back.
+    ///
+    /// - `stored_email`: the account's e-mail address.
+    /// - `name`: the name as the request sent it.
+    /// - `email`: the e-mail address as the request sent it.
+    ///
+    /// # Errors
+    ///
+    /// As [`UserInput::check`].
+    pub fn check_edit(stored_email: &str, name: &str, email: &str) -> Result<Self, FieldError> {
+        if is_new_email(stored_email, email) {
+            return Self::check(name, email);
+        }
+        Ok(Self {
+            name: input::required_text(NAME_FIELD, name, NAME_MAX_CHARS)?,
+            email: stored_email.to_owned(),
+        })
+    }
+
+    /// The checked name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The e-mail address to store.
+    #[must_use]
+    pub fn email(&self) -> &str {
+        &self.email
+    }
+}
+
 /// The fields of the own account's save, checked and trimmed (parity
 /// AUTH-07, SHR-10). The only way to build one is
 /// [`OwnAccountInput::check`].
@@ -62,10 +155,8 @@ impl OwnAccountInput {
     /// - `current_password`: the current password as the request sent it, if
     ///   it did. Only whether there is one is looked at here.
     ///
-    /// An address that differs from the stored one at all, in case only too,
-    /// is a new one, and needs the current password (ADR 0006 §7). The stored
-    /// address sent back is not checked: an imported one that breaks today's
-    /// rule must not keep its owner from changing the name.
+    /// A new address ([`is_new_email`]) needs the current password (ADR 0006
+    /// §7). The stored address sent back is not checked.
     ///
     /// # Errors
     ///
@@ -80,7 +171,7 @@ impl OwnAccountInput {
         current_password: Option<&str>,
     ) -> Result<Self, FieldError> {
         let name = input::required_text(NAME_FIELD, name, NAME_MAX_CHARS)?;
-        if input::trim(email) == stored_email {
+        if !is_new_email(stored_email, email) {
             return Ok(Self {
                 name,
                 new_email: None,
@@ -301,6 +392,82 @@ mod tests {
         ))
     }
 
+    /// The fields of the user editor's input, or its refusal.
+    fn fields(input: Result<UserInput, FieldError>) -> Result<(String, String), FieldError> {
+        input.map(|input| (input.name().to_owned(), input.email().to_owned()))
+    }
+
+    #[test]
+    fn the_editor_s_fields_are_trimmed_and_checked_in_the_order_of_the_form() {
+        let (name_max, email_max) = (NAME_MAX_CHARS, EMAIL_MAX_CHARS);
+        let long_email = format!("{}@{}.test", "a".repeat(186), "b".repeat(63));
+        assert_eq!(long_email.len(), email_max + 1);
+        let trimmed = Ok(("Próba Anna".to_owned(), "uj@example.test".to_owned()));
+        for check in [UserInput::check as fn(&str, &str) -> _, |name, email| {
+            UserInput::check_edit(STORED, name, email)
+        }] {
+            assert_eq!(fields(check(" Próba Anna\n", " uj@example.test ")), trimmed);
+            assert!(check(&"ő".repeat(name_max), &long_email[1..]).is_ok());
+            for (name, email, field, rule) in [
+                (" ", "anna", NAME_FIELD, FieldRule::Required),
+                ("An\0na", "", NAME_FIELD, FieldRule::InvalidCharacter),
+                (
+                    &"ő".repeat(name_max + 1),
+                    STORED,
+                    NAME_FIELD,
+                    FieldRule::TooLong { max: name_max },
+                ),
+                ("Anna", "\u{feff}", EMAIL_FIELD, FieldRule::Required),
+                ("Anna", "anna", EMAIL_FIELD, FieldRule::InvalidEmail),
+                (
+                    "Anna",
+                    "a\0@example.test",
+                    EMAIL_FIELD,
+                    FieldRule::InvalidCharacter,
+                ),
+                (
+                    "Anna",
+                    &long_email,
+                    EMAIL_FIELD,
+                    FieldRule::TooLong { max: email_max },
+                ),
+            ] {
+                assert_eq!(
+                    check(name, email),
+                    Err(FieldError::new(field, rule)),
+                    "{name:?} {email:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_an_imported_address_that_a_new_account_may_not_have() {
+        let kept = fields(UserInput::check_edit("régi cím", "Anna", " régi cím "));
+        assert_eq!(kept, Ok(("Anna".to_owned(), "régi cím".to_owned())));
+        let invalid = Err(FieldError::new(EMAIL_FIELD, FieldRule::InvalidEmail));
+        assert_eq!(UserInput::check("Anna", "régi cím"), invalid);
+        // Another one like it is checked, and the name always is.
+        let other = UserInput::check_edit("régi cím", "Anna", "Régi cím");
+        assert_eq!(other, invalid);
+        assert_eq!(
+            UserInput::check_edit("régi cím", "", "régi cím"),
+            Err(FieldError::new(NAME_FIELD, FieldRule::Required))
+        );
+    }
+
+    #[test]
+    fn only_another_address_on_the_own_account_is_a_change_of_one_s_own() {
+        for email in [STORED, "\u{feff}Anna@example.test\n"] {
+            assert!(!changes_own_email(7, 7, STORED, email), "{email:?}");
+        }
+        // In case only too, and whatever the field's own check would say.
+        for email in ["anna@example.test", "uj@example.test", "", "anna"] {
+            assert!(changes_own_email(7, 7, STORED, email), "{email:?}");
+            assert!(!changes_own_email(7, 8, STORED, email), "{email:?}");
+        }
+    }
+
     #[test]
     fn a_save_with_the_stored_address_needs_no_password() {
         for email in [STORED, " Anna@example.test\n"] {
@@ -414,6 +581,29 @@ mod tests {
                 } else {
                     prop_assert_eq!(trim(&email), STORED);
                 }
+            }
+        }
+
+        #[test]
+        fn an_accepted_edit_is_storable_and_changes_an_own_address_only_where_the_rule_says_so(
+            name in any::<String>(),
+            email in prop_oneof![
+                any::<String>(),
+                "[ a-c]{1,3}@[a-c.]{1,4} ?",
+                Just(format!(" {STORED}")),
+            ],
+        ) {
+            if let Ok(input) = UserInput::check_edit(STORED, &name, &email) {
+                prop_assert_eq!(input.name(), trim(&name));
+                prop_assert!(!input.name().is_empty() && !input.name().contains('\0'));
+                prop_assert!(char_count(input.name()) <= NAME_MAX_CHARS);
+                prop_assert_eq!(input.email(), trim(&email));
+                prop_assert!(is_email(input.email()) && can_be_an_accounts(input.email()));
+                prop_assert_eq!(
+                    changes_own_email(7, 7, STORED, &email),
+                    input.email() != STORED
+                );
+                prop_assert_eq!(UserInput::check(&name, &email), Ok(input));
             }
         }
 

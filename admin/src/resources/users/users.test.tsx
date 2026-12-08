@@ -5,8 +5,9 @@
  *
  * The stub answers the same accounts whatever the query: sorting and
  * filtering are the server's (`tests/models/users_list.rs`). These tests check
- * what the screens show and what they ask for. The test setup fails a test on
- * a missing Hungarian key.
+ * what the screens show and what they ask for; the forms have their own
+ * (`UserForm.test.tsx`). The test setup fails a test on a missing Hungarian
+ * key.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
@@ -24,11 +25,12 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { accessChecksAnswered } from "@/test/access-checks"
 
 /** The field labels of the accounts. */
 const FIELDS = hu.resources.users.fields
 
-/** An invented account that may list and open the accounts. */
+/** An invented account with every account action that has a route. */
 const ME: MeResponse = {
   pid: "5d1f0c33-8a64-4b7e-9d20-6c1e2f3a4b5c",
   name: "Próba Kezelő",
@@ -37,7 +39,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit users"],
   is_admin: false,
-  access: { users: ["list", "show"] },
+  access: { users: ["list", "show", "create", "edit", "history"] },
 }
 
 /** The invented accounts: two live ones, and one in the trash. */
@@ -87,8 +89,9 @@ function json(status: number, body: unknown): Response {
  *
  * @param entry - the initial path.
  * @param users - the accounts that the list answers.
- * @returns the memory router, and a function that gives the filters of the
- *   list requests sent so far, as query strings without paging and sort.
+ * @returns the memory router, the query client, and functions that give the
+ *   sorts and the filters of the list requests sent so far, the filters as
+ *   query strings without paging and sort.
  */
 function mountAdmin(entry: string, users = [ANNA, BELA]) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
@@ -106,6 +109,7 @@ function mountAdmin(entry: string, users = [ANNA, BELA]) {
         throw new Error(`unexpected request: ${pathname}`)
     }
   })
+  const queryClient = new QueryClient()
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
   const router = createMemoryRouter(
@@ -123,7 +127,7 @@ function mountAdmin(entry: string, users = [ANNA, BELA]) {
           sessionExpiry,
         })}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -140,6 +144,7 @@ function mountAdmin(entry: string, users = [ANNA, BELA]) {
       .map(({ searchParams }) => searchParams)
   return {
     router,
+    queryClient,
     listSorts: () =>
       listSearches().map((search) =>
         [search.get("sort"), search.get("order")].join(" ")
@@ -244,9 +249,11 @@ describe("the „Felhasználók” list", () => {
         "Soha nem lépett be",
       ],
     ])
-    // Nothing to write with yet.
+    // No bulk action yet.
     expect(screen.queryAllByRole("checkbox")).toEqual([])
-    expect(screen.queryByRole("link", { name: hu.ra.action.create })).toBeNull()
+    expect(
+      await screen.findByRole("link", { name: hu.ra.action.create })
+    ).toHaveAttribute("href", "/admin/users/create")
     expect(new Set(listSorts())).toEqual(new Set(["name ASC"]))
     expect(new Set(listFilters())).toEqual(new Set([""]))
   })
@@ -425,8 +432,9 @@ describe("an account's page", () => {
     ]) {
       expect(screen.getByText(text)).toBeInTheDocument()
     }
-    // The editor comes with its own slice.
-    expect(screen.queryByRole("link", { name: hu.ra.action.edit })).toBeNull()
+    expect(
+      await screen.findByRole("link", { name: hu.ra.action.edit })
+    ).toHaveAttribute("href", "/admin/users/1")
     // One step back is the list: the row's click did not open it again.
     await act(() => router.navigate(-1))
     expect(router.state.location.pathname).toBe("/admin/users")
@@ -440,9 +448,18 @@ describe("an account's page", () => {
     })
   })
 
-  it("marks an account in the trash", async () => {
-    mountAdmin("/admin/users/3/show")
+  it("marks an account in the trash, which cannot be edited", async () => {
+    const { queryClient } = mountAdmin("/admin/users/3/show")
     expect(await screen.findByText("Lomtárban")).toBeInTheDocument()
     expect(screen.queryByText("Aktív")).toBeNull()
+    await accessChecksAnswered(queryClient)
+    expect(screen.queryByRole("link", { name: hu.ra.action.edit })).toBeNull()
+  })
+
+  it("opens instead of the form of an account in the trash", async () => {
+    const { router } = mountAdmin("/admin/users/3")
+    expect(await screen.findByText("Lomtárban")).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe("/admin/users/3/show")
+    expect(screen.queryByRole("textbox")).toBeNull()
   })
 })

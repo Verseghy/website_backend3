@@ -14,10 +14,11 @@
 //! The two lists follow the shared admin list contract (recipe 11) and take
 //! no filter. Each answers `404 not_found` for an id or a number that can
 //! name nothing, for a record that is missing or in the trash, and for a
-//! revision that the record does not have. The labels' record route answers
-//! a trashed label the same way. The users' still answers a trashed account,
-//! and the site settings have no trash, so neither fits [`Trashable`]'s check
-//! as it is: recipe 14 leaves their rule to the slices that add them.
+//! revision that the record does not have. A trashed account answers the same,
+//! although its record route still shows it: only the edit page has the panel,
+//! and an account in the trash has none. The site settings have no trash, so
+//! they do not fit [`Trashable`]'s check as it is: recipe 14 leaves their rule
+//! to the slice that adds them.
 //!
 //! Who may call them: the accounts that the resource's `list` is offered to
 //! (ADR 0007 §4, „Előzmények”), so never a picker's permission (research:

@@ -38,12 +38,11 @@
  * The resources are registered here, each with its screens from
  * `src/resources/<resource>/`; their data-provider handlers come from
  * `src/resources/handlers.ts`. So far the list, the page and the create and
- * edit forms of the posts („Bejegyzések”), the list and the create and edit
- * forms of the labels
+ * edit forms of the posts („Bejegyzések”) and of the accounts
+ * („Felhasználók”), the list and the create and edit forms of the labels
  * („Címkék”) and of the authors („Szerzők”), the lists of the pages
  * („Oldalak”), the roles („Szerepkörök”) and the permissions
- * („Jogosultságok”), the list and the record page of the accounts
- * („Felhasználók”), the media library („Médiatár”), the global trash
+ * („Jogosultságok”), the media library („Médiatár”), the global trash
  * („Lomtár”), and the activity log („Tevékenységnapló”).
  */
 import type { QueryClient } from "@tanstack/react-query"
@@ -96,6 +95,7 @@ import { RoleList } from "@/resources/roles/RoleList"
 import { TRASH_RESOURCE } from "@/resources/trash/global-trash-handlers"
 import { GlobalTrashList } from "@/resources/trash/GlobalTrashList"
 import { USERS_RESOURCE } from "@/resources/users/user-handlers"
+import { UserCreate, UserEdit } from "@/resources/users/UserForm"
 import { UserList } from "@/resources/users/UserList"
 import { UserShow } from "@/resources/users/UserShow"
 import { ADMIN_BASENAME } from "@/router"
@@ -263,6 +263,8 @@ export function AdminApp({
         name={USERS_RESOURCE}
         list={UserList}
         show={UserShow}
+        create={UserCreate}
+        edit={UserEdit}
         recordRepresentation="name"
       />
       <Resource name={MEDIA_RESOURCE} list={MediaLibrary} />

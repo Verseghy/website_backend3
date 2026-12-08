@@ -23,7 +23,7 @@ const ADMIN: MeResponse["access"] = {
   activity: ["list"],
   trash: ["list", "restore", "purge"],
   labels: ["list", "show", "create", "edit", "history"],
-  users: ["list", "show"],
+  users: ["list", "show", "create", "edit", "history"],
 }
 
 /** A changed label; every other entry differs from it. */
@@ -242,7 +242,7 @@ describe("the „Tevékenységnapló” screen", () => {
       ["/admin/labels/1", "/admin/labels/1?revision=3"],
       // The first revision changed nothing.
       ["/admin/labels/1"],
-      ["/admin/users/5/show"],
+      ["/admin/users/5"],
       [`/admin/trash${filterSearch({ resource: "labels", id: 2 })}`],
       [
         `/admin/activity${filterSearch({
@@ -262,8 +262,8 @@ describe("the „Tevékenységnapló” screen", () => {
     })
   })
 
-  it("names every field of an account's change and links to its page, not to a diff", async () => {
-    const { queryClient } = mount(ADMIN, [
+  it("names every field of an account's change and links to its form and the diff", async () => {
+    mount(ADMIN, [
       {
         ...UPDATED,
         entity_type: "users",
@@ -276,17 +276,16 @@ describe("the „Tevékenységnapló” screen", () => {
     ])
     expect(await screen.findByRole("link", { name: "#5" })).toHaveAttribute(
       "href",
-      "/admin/users/5/show"
+      "/admin/users/5"
     )
     expect(
       screen.getByRole("cell", {
         name: "Aktív, E-mail-cím, Egyéni jogosultságok, Név, Szerepkörök",
       })
     ).toBeInTheDocument()
-    // The accounts have no edit page, so no history panel to open.
-    await accessChecksAnswered(queryClient)
-    expect(screen.getByRole("cell", { name: "2. változat" })).toBeVisible()
-    expect(screen.queryByRole("link", { name: "2. változat" })).toBeNull()
+    expect(
+      await screen.findByRole("link", { name: "2. változat" })
+    ).toHaveAttribute("href", "/admin/users/5?revision=2")
   })
 
   it("shows the same texts without the links that the account may not follow", async () => {

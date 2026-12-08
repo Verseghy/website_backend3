@@ -26,6 +26,7 @@ import {
   useCanAccess,
   useRecordContext,
   useResourceContext,
+  useTranslate,
   useTranslateLabel,
 } from "ra-core"
 import { useEffect, useId, useRef, useState } from "react"
@@ -66,6 +67,16 @@ import { linkedPair } from "./linked-revision"
 
 /** The snapshot field that holds a day, `YYYY-MM-DD`. */
 const DAY_FIELD = "date"
+
+/**
+ * The snapshot fields that hold a list of English identifiers, an account's
+ * roles and extra permissions, with the enum that `hu.ts` names them in (ADR
+ * 0021 §6).
+ */
+const IDENTIFIER_FIELDS: ReadonlyMap<string, string> = new Map([
+  ["roles", "role"],
+  ["grants", "permission"],
+])
 
 /** A cell whose text may be long. */
 const WRAPPED = "wrap-anywhere whitespace-pre-wrap"
@@ -500,8 +511,9 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
  * A field's value in the before/after table, as text.
  *
  * @param props - `name`: the field's name; `value`: the value.
- * @returns the cell; an empty value is named as such, and a day has the
- *   Hungarian form (ADR 0021 §5).
+ * @returns the cell; an empty value is named as such, a day has the Hungarian
+ *   form (ADR 0021 §5), and a role or a permission its Hungarian name. One that
+ *   this build does not know any more stays as stored.
  */
 function ValueCell({
   name,
@@ -511,10 +523,19 @@ function ValueCell({
   readonly value: unknown
 }) {
   const t = useT()
+  const translate = useTranslate()
+  const names = IDENTIFIER_FIELDS.get(name)
+  let shown = value
   // By the field's name: a title may be the text of a day, and is shown as
   // it was written.
-  const isDay = name === DAY_FIELD && typeof value === "string"
-  const text = fieldText(isDay ? formatDay(value) : value, {
+  if (name === DAY_FIELD && typeof value === "string") {
+    shown = formatDay(value)
+  } else if (names !== undefined && Array.isArray(value)) {
+    shown = value.map((id) =>
+      translate(`enums.${names}.${id}`, { _: String(id) })
+    )
+  }
+  const text = fieldText(shown, {
     yes: t("ra.boolean.true"),
     no: t("ra.boolean.false"),
   })

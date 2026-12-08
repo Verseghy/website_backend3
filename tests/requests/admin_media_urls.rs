@@ -52,6 +52,40 @@ fn addresses(member: &str, value: &Value, found: &mut Vec<(String, String)>) {
     }
 }
 
+/// Revision 1 of each record of the test that no upload writes one for: the
+/// entity type and the snapshot.
+fn first_revisions() -> [(&'static str, Value); 3] {
+    [
+        ("labels", json!({"name": "Hírek", "color": "#123456"})),
+        // The test's one account.
+        (
+            "users",
+            json!({
+                "name": "Próba Szerkesztő",
+                "email": "admin@example.test",
+                "active": true,
+                "roles": ["admin"],
+                "grants": [],
+            }),
+        ),
+        (
+            "posts",
+            json!({
+                "title": "Terv",
+                "description": null,
+                "date": null,
+                "label_ids": [],
+                "author_id": null,
+                "color": "#FDD835",
+                "index_image": "index/a.jpg",
+                "images": ["b.jpg"],
+                "featured": false,
+                "published": false,
+            }),
+        ),
+    ]
+}
+
 #[tokio::test]
 async fn every_media_address_of_the_admin_api_is_root_relative() {
     with_server(|server, ctx| async move {
@@ -75,25 +109,9 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
             )
             .await
             .expect("the records");
-        // Revision 1 of the author is its upload's.
-        for (entity, snapshot) in [
-            ("labels", json!({"name": "Hírek", "color": "#123456"})),
-            (
-                "posts",
-                json!({
-                    "title": "Terv",
-                    "description": null,
-                    "date": null,
-                    "label_ids": [],
-                    "author_id": null,
-                    "color": "#FDD835",
-                    "index_image": "index/a.jpg",
-                    "images": ["b.jpg"],
-                    "featured": false,
-                    "published": false,
-                }),
-            ),
-        ] {
+        // Revision 1 of the author is its upload's. The account, whose id is 1
+        // too, comes after its revision.
+        for (entity, snapshot) in first_revisions() {
             insert_raw_revision(&ctx.db, entity, 1, 1, snapshot).await;
         }
         let admin = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;

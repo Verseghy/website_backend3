@@ -524,6 +524,15 @@ export const hu = {
         never_signed_in: "Soha nem lépett be",
         last_login_before: "Utolsó belépés e nap előtt",
       },
+      help: {
+        // Above the form of a new account (ADR 0006 §5).
+        pending:
+          "Az új fióknak még nincs jelszava, ezért nem lehet vele bejelentkezni. Ha létrehoztad, adj ki hozzá jelszó-visszaállító linket vagy ideiglenes jelszót!",
+        // Under one's own address, which the form does not change (ADR 0006
+        // §7).
+        own_email:
+          "A saját e-mail-címedet a Fiókom oldalon módosíthatod, a jelenlegi jelszavaddal.",
+      },
     },
     media: {
       name: "Médiatár |||| Médiatár",
@@ -1154,6 +1163,9 @@ export const hu = {
     // §3).
     "user.email_taken":
       "A(z) „%{email}” címmel már van másik fiók. Adj meg másik e-mail-címet!",
+    // A save of the user editor that changes one's own address (ADR 0006 §7).
+    "user.own_email":
+      "A saját e-mail-címedet itt nem módosíthatod, csak a Fiókom oldalon, a jelenlegi jelszavaddal.",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",

@@ -664,7 +664,7 @@
       "resource": "users",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -674,7 +674,7 @@
       "resource": "users",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -688,13 +688,105 @@
       "expected": false
     },
     {
-      "name": "the user editor is not offered before its route exists",
+      "name": "edit users alone may create a user",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "create",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "every permission but edit users does not create a user",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "users",
+      "action": "create",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit users alone edits a user",
       "permissions": ["edit users"],
       "is_admin": false,
       "resource": "users",
       "action": "edit",
       "record": { "id": 7 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "every permission but edit users does not edit a user",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "users",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit users alone may read a user's history",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "view logs, which lists every entry, may not read a user's history",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the user delete is not offered before its route exists",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": false
     },
     {

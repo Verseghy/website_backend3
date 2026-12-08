@@ -1,15 +1,18 @@
 /**
  * The data-provider handlers of the admin accounts, „felhasználók” (parity
- * RBAC-02, NEW-10): the generic list handlers of the shared admin list
- * contract over `GET /api/admin/users`, with the reader of one account, and
- * the list's filter names.
+ * RBAC-02, NEW-10): the generic list, write and history handlers over
+ * `/api/admin/users`, with the reader of one account, the request of a save,
+ * and the list's filter names.
  */
 import { readPermissions, readRoles } from "@/auth/authz"
 import type { Role } from "@/bindings/Role"
+import type { UserRequest } from "@/bindings/UserRequest"
 import type { UserResponse } from "@/bindings/UserResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
+import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
+import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { isInstant } from "@/i18n/dates"
 import { filterSearch } from "@/resources/list-link"
 
@@ -83,10 +86,36 @@ export function parseUser(value: unknown): UserResponse | undefined {
 }
 
 /**
+ * The request that creates or updates an account, from the account form's
+ * values.
+ *
+ * @param data - ra-core's form values: the two fields and the rest of the
+ *   record, which the server would refuse (SHR-10).
+ * @returns the DTO's two members and nothing else, as typed: the server trims
+ *   and checks them. An emptied one (`null`) is sent as `""`, which the server
+ *   refuses at that field.
+ */
+export function userRequest(
+  data: Readonly<Record<string, unknown>>
+): UserRequest {
+  const { name, email } = data
+  return {
+    name: typeof name === "string" ? name : "",
+    email: typeof email === "string" ? email : "",
+  }
+}
+
+/**
  * Builds the accounts' handlers.
  *
- * @returns the read methods for `users`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the history
+ *   methods for `users`.
  */
 export function createUserHandlers(): ResourceHandlers {
-  return createListHandlers({ path: USERS_PATH, parseRow: parseUser })
+  const resource = { path: USERS_PATH, parseRow: parseUser }
+  return {
+    ...createListHandlers(resource),
+    ...createWriteHandlers({ ...resource, toRequest: userRequest }),
+    ...createHistoryHandlers(USERS_PATH),
+  }
 }

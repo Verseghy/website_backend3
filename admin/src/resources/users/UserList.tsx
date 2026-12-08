@@ -11,8 +11,9 @@
  *
  * A row opens the account's page; so does its name, a link that the keyboard
  * reaches. A name or e-mail address longer than 40 characters is cut
- * (SHR-05); the account's page shows it whole. The editor, the deactivation
- * and the trash come with their own slices.
+ * (SHR-05); the account's page shows it whole, and leads to its form. „Új”
+ * opens the form of a new account. The deactivation and the trash come with
+ * their own slices.
  */
 import { LinkBase, useCreatePath, type SortPayload } from "ra-core"
 import type { MouseEvent } from "react"
