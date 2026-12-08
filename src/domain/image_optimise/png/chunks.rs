@@ -744,6 +744,35 @@ mod tests {
         found
     }
 
+    /// The CRCs come from zlib. `crc32fast` picks its code by the length of
+    /// the input and by the CPU, and the other tests write their chunks with
+    /// it too, so only fixed values show that an update still computes the
+    /// same CRC. The lengths, with the 4 bytes of the type, lie on both sides
+    /// of 16 bytes and go up to many 256-byte steps.
+    #[test]
+    fn a_chunk_has_the_crc_that_zlib_computes() {
+        for (kind, len, crc) in [
+            (*b"IEND", 0, 0xAE42_6082_u32),
+            (*b"IDAT", 3, 0x0EDF_1ECF),
+            (*b"IDAT", 11, 0xAA83_014F),
+            (*b"IDAT", 12, 0xA319_E905),
+            (*b"IDAT", 60, 0x4A57_E624),
+            (*b"IDAT", 124, 0x1A66_FA88),
+            (*b"IDAT", 252, 0x40B2_1E98),
+            (*b"IDAT", 1020, 0x18D0_0726),
+            (*b"IDAT", 70_000, 0x4980_A391),
+        ] {
+            let data: Vec<u8> = (0..=250).cycle().take(len).collect();
+            let mut written = Vec::new();
+            write_chunk(&mut written, kind, &data);
+            assert_eq!(written[8 + len..], crc.to_be_bytes(), "{len} bytes");
+            // The walk hashes the type and the data in one piece.
+            let (chunk, end) = read_chunk(&written, 0).expect("a whole chunk");
+            assert!(chunk.intact, "{len} bytes");
+            assert_eq!(end, written.len());
+        }
+    }
+
     /// The data of the first chunk of `kind` in a PNG.
     fn data_of(png: &[u8], kind: &[u8]) -> Option<Vec<u8>> {
         let mut at = SIGNATURE.len();

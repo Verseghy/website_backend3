@@ -33,30 +33,30 @@
 //! purpose, so nobody has to reason about which aliases are safe.
 //!
 //! The guard does not work out which of several hosts the PostgreSQL driver
-//! would dial, because sqlx 0.9.0 and 0.9.1 choose differently. Everything
+//! would dial: sqlx changed that order between 0.9.0 and 0.9.1. Everything
 //! that can name the server must be local instead. These are all the inputs
-//! from which sqlx-postgres 0.9.0 and 0.9.1 take it; Sea-ORM and Loco's
-//! Postgres queue parse their URI with the driver and add none:
+//! from which sqlx-postgres 0.9.1 takes it; Sea-ORM and Loco's Postgres queue
+//! parse their URI with the driver and add none:
 //!
 //! - **The URI's authority and its `host` and `hostaddr` parameters.** The
 //!   parameters can override the authority.
-//! - **`PGHOSTADDR`.** In sqlx 0.9.0 it is only the default host, which any
-//!   host in the URI replaces. sqlx 0.9.1 keeps it apart from the host and
-//!   dials it first, so `PGHOSTADDR=192.0.2.1` with a `localhost` URI
-//!   connects to 192.0.2.1; only a Unix socket or the URI's own `hostaddr`
-//!   goes before it. The guard refuses an address that is not local with
-//!   every URI, those two included: the rule then needs no knowledge of the
-//!   driver's order. A value that is not an IP address is ignored, as
-//!   sqlx 0.9.1 ignores it; sqlx 0.9.0 would use it only for a URI without a
-//!   host, which is refused anyway. `App::load_config` reads the variable and
-//!   passes it in, because this module reads no environment (ADR 0008).
+//! - **`PGHOSTADDR`.** sqlx keeps it apart from the host and dials it first,
+//!   so `PGHOSTADDR=192.0.2.1` with a `localhost` URI connects to 192.0.2.1;
+//!   only a Unix socket or the URI's own `hostaddr` goes before it
+//!   (`tests/cli/database_guard.rs` shows this order; up to sqlx 0.9.0, any
+//!   host in the URI replaced the variable). The guard refuses an address
+//!   that is not local with every URI, those two included: the rule then
+//!   needs no knowledge of the driver's order. A value that is not an IP
+//!   address is ignored, as sqlx ignores it. `App::load_config` reads the
+//!   variable and passes it in, because this module reads no environment
+//!   (ADR 0008).
 //! - **`PGHOST`, and without it a default socket directory or `localhost`.**
 //!   sqlx uses them only when the URI has neither an authority host nor a
 //!   `host` parameter. Without a `hostaddr` parameter either, the URI is not
-//!   local, whatever `PGHOST` says. With only a local `hostaddr`, sqlx 0.9.0
-//!   connects to that address; sqlx 0.9.1 does too, unless these defaults give
-//!   a socket directory, which it then uses and which is local as well. So the
-//!   guard needs no value for `PGHOST`.
+//!   local, whatever `PGHOST` says. With only a local `hostaddr`, sqlx
+//!   connects to that address, unless these defaults give a socket directory,
+//!   which it then uses and which is local as well. So the guard needs no
+//!   value for `PGHOST`.
 //!
 //! `PGPORT`, `PGDATABASE` and `PGUSER` fill in what the URI leaves out, but
 //! choose no other machine. `PGPASSFILE` and `~/.pgpass` only give a password.

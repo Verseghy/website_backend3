@@ -85,10 +85,10 @@ accepted = ["IJG"]
 # value in double quotes, and whole files only (no `start`, `end` or `git`).
 # Another form fails the check as unreadable.
 #
-# Crates whose licence file is only a link that packaging flattened into a
-# one-line file such as "../LICENSE-MIT" (sqlx-core, sqlx-mysql,
-# sqlx-postgres) ship no licence text, so they get the standard
-# text, like the crates that ship no licence file at all (ADR 0042).
+# A crate whose licence file is only a link that packaging flattened into a
+# one-line file such as "../LICENSE-MIT" ships no licence text, so it gets the
+# standard text, like the crates that ship no licence file at all (ADR 0042).
+# The sqlx crates were such crates up to 0.9.0; no listed crate is one now.
 
 # Bundled C libraries. These -sys crates compile C code whose licence the
 # crate's `license` field does not declare: libwebp (BSD-3-Clause, as
