@@ -1462,9 +1462,11 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    fails on a screen in `src/resources/` that imports it) with the
    resource's default order as its `sort`, and the kit's `DataTable`, one
    `DataTable.Col` per field with its `resources.<name>.fields.<field>`
-   label in `hu.ts`. A list's search box is the kit's `SearchInput` in the
-   list's `filters`, with `SEARCH_PARAM` of `list-contract.ts` as its
-   `source` and `alwaysOn` (`LABEL_LIST_FILTERS`). The other filters follow
+   label in `hu.ts`; a text column takes `field={TruncatedTextField}`,
+   which cuts a long value to 40 characters (SHR-05). A list's search box is
+   the kit's `SearchInput` in the list's `filters`, with `SEARCH_PARAM` of
+   `list-contract.ts` as its `source` and `alwaysOn` (`LABEL_LIST_FILTERS`).
+   The other filters follow
    it without `alwaysOn`, so the filter button adds them
    (`USER_LIST_FILTERS`): the kit's `SelectInput` for a choice, backend3's
    `resources/DateInput.tsx` with its `filter` prop for a day, and for an
@@ -1472,8 +1474,12 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    the server refuses. A filter of one click may stay in view beside the
    search box instead, as a button that is `alwaysOn` and says whether it is
    pressed (the posts' „Piszkozat”, `DraftFilter`).
-   Until the resource has a show or edit page and a bulk action, the table
-   takes `rowClick={false}` and `bulkActionButtons={false}`. Register it with
+   Until the resource has a show or edit page, the table takes
+   `rowClick={false}`; with one, each row also has a link to it, because the
+   keyboard cannot reach a row click: a `CanAccessEditButton` as the last
+   column for an edit page (`LabelList`), the record's name or title for a
+   show page (`PostList`, `UserList`). Until it has a bulk action, it takes
+   `bulkActionButtons={false}`. Register it with
    `<Resource>` in `src/App.tsx` (`LabelList` is the first), with its
    `resources.<name>.name` (`"<one> |||| <other>"`) in `hu.ts`, which
    `resources/resource-coverage.test.tsx` checks for every `<Resource>`
@@ -1558,10 +1564,7 @@ updates, and both answer the saved record as the record route sends it.
    repeated, missing or mistyped member, or a body that is not an object is
    refused whole as `422 invalid_body` before any field is checked (SHR-10),
    so the admin's data provider sends the DTO's members only, never
-   ra-core's whole `data`: the resource's `create` and `update` handlers
-   sit beside its list handlers in the one `ResourceHandlers` of
-   `resources/handlers.ts` (recipe 11 step 7), and send that body as a JSON
-   string through the provider's `request` (recipe 1 step 9). Test that it
+   ra-core's whole `data` (step 8). Test that it
    reads exactly its members and refuses each of those, and that its member
    names are the domain's field constants.
 3. **The model** (recipe 2 step 3): the create on `impl Model`
@@ -1638,6 +1641,27 @@ updates, and both answer the saved record as the record route sends it.
    update's `404`s; and that every refusal writes nothing. The end-to-end
    NULL of an empty optional text is pinned by the first resource that has
    one (the authors' description).
+8. **The admin forms** (`admin/src/`; parity SHR-06, SHR-07, SHR-18). The
+   saves need no request code of their own: spread
+   `createWriteHandlers({ path, parseRow, toRequest })` of
+   `data-provider/write-handlers.ts` beside the resource's list handlers
+   (`resources/labels/label-handlers.ts`). `toRequest` picks the DTO's
+   members from the form's values (`labelRequest`), and sends an emptied
+   required text as `""`, so the server refuses it at its field. A refusal
+   whose `field` is one of those members is shown at that input, so the
+   form needs an input for each; any other refusal is a notification, with
+   its `params` filled in. The pages are a `ResourceCreate` and a
+   `ResourceEdit` around one `ResourceForm` (`resources/ResourceForms.tsx`),
+   which brings the save toolbar (`resources/labels/LabelForm.tsx` is the
+   first). Give every field the server requires `validate={required()}` for
+   its marker, and `aria-required` on a kit input, whose marker screen
+   readers do not read; leave every other rule to the server. A colour is a
+   `resources/ColorInput.tsx`. Register the pages as the `create` and `edit`
+   of the `<Resource>` in `src/App.tsx`. Test the screens through `AdminApp`
+   (`resources/labels/LabelForm.test.tsx`), and in Playwright a create, an
+   edit and a refusal at its input (`e2e/label-forms.spec.ts`); what such a
+   test writes must not disturb the tests beside it
+   (`e2e/written-labels.ts`).
 
 ---
 

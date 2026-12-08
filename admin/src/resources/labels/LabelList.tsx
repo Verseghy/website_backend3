@@ -16,17 +16,20 @@
  * typing, and goes back to the first page.
  *
  * The column titles are `resources.labels.fields.*` of `hu.ts`; the page
- * title and the sidebar entry are `resources.labels.name`. A row opens
- * nothing yet and the list selects no rows: the forms and the trash come
- * with their own slices, which turn both on together with the pages they
- * lead to.
+ * title and the sidebar entry are `resources.labels.name`. A name longer
+ * than 40 characters is cut (SHR-05). A click on a row opens the label's
+ * edit page; so does the row's „Szerkesztés” link, which the keyboard
+ * reaches too. The list selects no rows yet: the trash's screens come with
+ * their own slice, which turns the bulk delete on.
  */
 import type { SortPayload } from "ra-core"
 
+import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import { DataTable, SearchInput } from "@/components/admin"
 import { SEARCH_PARAM } from "@/data-provider/list-contract"
 import { ResourceList } from "@/resources/ResourceList"
+import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { LabelColorField } from "./LabelColorField"
 
@@ -52,10 +55,13 @@ export function LabelList() {
       sort={LABEL_LIST_SORT}
       filters={LABEL_LIST_FILTERS}
     >
-      <DataTable<LabelResponse> rowClick={false} bulkActionButtons={false}>
-        <DataTable.Col source="name" />
+      <DataTable<LabelResponse> bulkActionButtons={false}>
+        <DataTable.Col source="name" field={TruncatedTextField} />
         <DataTable.Col source="color">
           <LabelColorField />
+        </DataTable.Col>
+        <DataTable.Col cellClassName="text-right">
+          <CanAccessEditButton />
         </DataTable.Col>
       </DataTable>
     </ResourceList>

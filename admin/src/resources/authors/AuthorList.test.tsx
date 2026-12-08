@@ -56,17 +56,18 @@ const FIRST_PAGE = "/api/admin/authors?page=1&perPage=25&sort=name&order=ASC"
  *
  * @param entry - the initial path.
  * @param me - the signed-in account.
+ * @param authors - the authors that the list answers.
  * @returns the memory router, the query client, and a function that gives
  *   the list requests sent so far (path and query).
  */
-function mountAdmin(entry: string, me: MeResponse = ME) {
+function mountAdmin(entry: string, me: MeResponse = ME, authors = AUTHORS) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     switch (pathname) {
       case "/api/admin/auth/me":
         return Response.json(me)
       case "/api/admin/authors":
-        return Response.json({ data: AUTHORS, total: AUTHORS.length })
+        return Response.json({ data: authors, total: authors.length })
       default:
         throw new Error(`unexpected request: ${pathname}`)
     }
@@ -164,6 +165,18 @@ describe("the „Szerzők” list", () => {
       "",
     ])
     expect(within(bare[2]).queryByRole("img")).toBeNull()
+  })
+
+  it("cuts a name and a description longer than 40 characters (SHR-05)", async () => {
+    const [name, description] = ["á".repeat(41), "é".repeat(41)]
+    mountAdmin("/admin/authors", ME, [{ ...AUTHORS[1], name, description }])
+    // Each tooltip has the whole text.
+    expect((await screen.findByTitle(name)).textContent).toBe(
+      `${"á".repeat(40)}…`
+    )
+    expect(screen.getByTitle(description).textContent).toBe(
+      `${"é".repeat(40)}…`
+    )
   })
 
   it("sorts by every column it shows (SHR-03)", async () => {

@@ -8,7 +8,8 @@
  * The admin is mounted as `main.tsx` mounts it, on a memory router built
  * from the same route table, with both real providers over one `fetch` stub
  * that plays the admin API with a session that can end. An edit form of an
- * invented resource (`probes`) comes in as a development route.
+ * invented resource (`probes`) comes in as a development route; the label
+ * form stands for the forms of backend3's own screens (`ResourceForms`).
  *
  * The tests count navigations, requests and notifications; none measures
  * time. What fails first when ra-core clears its caches under the old page
@@ -49,7 +50,10 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit labels"],
   is_admin: false,
-  access: { labels: ["list", "show"], probes: ["list", "show", "edit"] },
+  access: {
+    labels: ["list", "show", "create", "edit"],
+    probes: ["list", "show", "edit"],
+  },
 }
 
 /** Another account, whose session a sign-in in another tab left behind. */
@@ -64,6 +68,7 @@ const PASSWORD = "helyes jelszó"
 const ME_REQUEST = "GET /api/admin/auth/me"
 const LOGOUT_REQUEST = "POST /api/admin/auth/logout"
 const SAVE_REQUEST = "PUT /api/admin/probes/1"
+const LABEL_SAVE_REQUEST = "PUT /api/admin/labels/1"
 
 /**
  * A JSON answer.
@@ -106,8 +111,10 @@ interface HeldRequest {
   answer(response?: Response): Promise<void>
 }
 
-/** The admin API with one session, one probe record and a page of labels. */
+/** The admin API with one session, one probe record and one label. */
 class FakeApi {
+  /** The stored label, which a save changes. */
+  label = { id: 1, name: "Próbacímke", color: "#1E88E5" }
   /** Whether the browser's cookie holds a valid session. */
   signedIn: boolean
   /** The account whose session the cookie holds. */
@@ -210,10 +217,12 @@ class FakeApi {
       case ME_REQUEST:
         return json(200, this.account)
       case "GET /api/admin/labels":
-        return json(200, {
-          data: [{ id: 1, name: "Próbacímke", color: "#1E88E5" }],
-          total: 1,
-        })
+        return json(200, { data: [this.label], total: 1 })
+      case "GET /api/admin/labels/1":
+        return json(200, this.label)
+      case LABEL_SAVE_REQUEST:
+        this.label = { ...this.label, ...JSON.parse(String(init?.body)) }
+        return json(200, this.label)
       case "GET /api/admin/probes/1":
         return json(200, { id: 1, title: "Régi cím" })
       case SAVE_REQUEST:
@@ -455,6 +464,27 @@ async function typeTitle(): Promise<void> {
   await userEvent.type(input, "Új cím")
 }
 
+/** The label form's name input, once the form is on screen. */
+function labelName(): Promise<HTMLElement> {
+  return screen.findByRole("textbox", { name: /^Név/ })
+}
+
+/** Types a new name into the label form, which makes it dirty. */
+async function typeLabelName(): Promise<void> {
+  const input = await labelName()
+  await userEvent.clear(input)
+  await userEvent.type(input, "Új címke")
+}
+
+/**
+ * Clicks a button of the label form's save toolbar.
+ *
+ * @param name - the button's label.
+ */
+async function clickInToolbar(name: string): Promise<void> {
+  await userEvent.click(await screen.findByRole("button", { name }))
+}
+
 /** Signs in on the sign-in page. */
 async function signIn(): Promise<void> {
   await userEvent.type(screen.getByLabelText(/E-mail-cím/), ME.email)
@@ -590,6 +620,84 @@ describe("the user menu's sign-out is one exit", () => {
   })
 })
 
+describe("the label form with unsaved changes", () => {
+  const { save_and_back, save_and_edit, save_and_new } = hu.app.form
+
+  it("keeps them over an ended session, and the in-place sign-in sends the save again, once", async () => {
+    const admin = mountAdmin("/admin/labels/1")
+    await typeLabelName()
+    admin.api.signedIn = false
+    const watch = watchExit(admin)
+    await clickInToolbar(save_and_edit)
+    const dialog = await expiryDialog()
+    expect(screen.getByDisplayValue("Új címke")).toBeInTheDocument()
+    expect(admin.api.label.name).toBe("Próbacímke")
+
+    await userEvent.type(within(dialog).getByLabelText("Jelszó"), PASSWORD)
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Bejelentkezés" })
+    )
+    await waitFor(() => expect(watch.notifications).toEqual(["Módosítva"]))
+    await settle()
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(await labelName()).toHaveValue("Új címke")
+    expect(admin.router.state.location.pathname).toBe("/admin/labels/1")
+    expect(admin.api.label).toEqual({
+      id: 1,
+      name: "Új címke",
+      color: "#1E88E5",
+    })
+    // The refused one and the one after the sign-in.
+    expect(admin.api.count(LABEL_SAVE_REQUEST)).toBe(2)
+    expect(watch.signInNavigations).toBe(0)
+    expect(watch.clearedOver).toEqual([])
+  })
+
+  // Each button goes on in its own way after a save: none may do so here.
+  it.each([save_and_back, save_and_edit, save_and_new])(
+    "is left once with „Kilépés” after „%s” met the ended session, and nothing is stored",
+    async (button) => {
+      const admin = mountAdmin("/admin/labels/1")
+      await typeLabelName()
+      admin.api.signedIn = false
+      await clickInToolbar(button)
+      await expiryDialog()
+      const watch = watchExit(admin)
+      await leaveDialog()
+      await expectOneExit(admin, watch)
+      expect(admin.api.count(LABEL_SAVE_REQUEST)).toBe(1)
+      expect(admin.api.label.name).toBe("Próbacímke")
+    }
+  )
+
+  it("is left once with „Kilépés” after the label's refetch met the ended session", async () => {
+    const admin = mountAdmin("/admin/labels/1")
+    await typeLabelName()
+    admin.api.signedIn = false
+    await act(async () => {
+      void admin.queryClient.invalidateQueries({ queryKey: ["labels"] })
+    })
+    await expiryDialog()
+    const watch = watchExit(admin)
+    await leaveDialog()
+    await expectOneExit(admin, watch)
+    expect(admin.api.count(LABEL_SAVE_REQUEST)).toBe(0)
+  })
+
+  it.each(["/admin/labels/1", "/admin/labels/create"])(
+    "is left once by the user menu's sign-out from %s, and nothing is sent",
+    async (entry) => {
+      const admin = mountAdmin(entry)
+      await typeLabelName()
+      const watch = watchExit(admin)
+      await signOutFromMenu()
+      await expectOneExit(admin, watch)
+      expect(admin.api.count(LABEL_SAVE_REQUEST)).toBe(0)
+      expect(admin.api.count("POST /api/admin/labels")).toBe(0)
+    }
+  )
+})
+
 describe("a page that was left gets no more answers", () => {
   it("keeps the old account's record out of the cache when its save is answered after the sign-out", async () => {
     const admin = mountAdmin("/admin/probe")
@@ -718,7 +826,7 @@ describe("the browser's Back button", () => {
 })
 
 describe("a visit without a session", () => {
-  it.each(["/admin/", "/admin/labels"])(
+  it.each(["/admin/", "/admin/labels", "/admin/labels/1"])(
     "asks /auth/me once and navigates once from %s",
     async (entry) => {
       const admin = mountAdmin(entry, new FakeApi(false))

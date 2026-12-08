@@ -8,7 +8,7 @@ import {
   LABELS_PATH,
   LABELS_RESOURCE,
   createLabelHandlers,
-  isLabelColour,
+  labelRequest,
   parseLabel,
 } from "./label-handlers"
 
@@ -51,17 +51,16 @@ describe("parseLabel", () => {
   })
 })
 
-describe("isLabelColour", () => {
-  it.each(["#000000", "#FFFFFF", "#a1B2c3"])("accepts %s", (colour) => {
-    expect(isLabelColour(colour)).toBe(true)
+describe("labelRequest", () => {
+  it("takes the two writable fields as typed, and nothing else", () => {
+    expect(
+      labelRequest({ id: 7, name: " Hírek ", color: "#1E88E5", extra: 1 })
+    ).toEqual({ name: " Hírek ", color: "#1E88E5" })
   })
 
-  it.each(["", "#", "#12345", "#1234567", "#12345g", " #123456", "#123456 "])(
-    "refuses %j",
-    (colour) => {
-      expect(isLabelColour(colour)).toBe(false)
-    }
-  )
+  it("sends an emptied or missing field as empty text", () => {
+    expect(labelRequest({ name: null })).toEqual({ name: "", color: "" })
+  })
 })
 
 describe("the labels' handlers", () => {

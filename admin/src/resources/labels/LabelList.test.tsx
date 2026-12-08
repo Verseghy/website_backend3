@@ -1,40 +1,24 @@
 /**
- * The „Címkék” list (parity LBL-01; SHR-02, SHR-03) mounted as `main.tsx`
- * mounts the admin: `AdminApp` on a memory router built from the same
- * route table, the real auth provider, and the data provider with the
- * handlers of `src/resources/handlers.ts`, all over one `fetch` stub that
- * plays `/api/admin/auth/me` and `/api/admin/labels`.
- *
- * The stub answers pages of invented labels in a fixed order, whatever the
- * sort: ordering is the server's (`tests/requests/admin_labels.rs`, and the
- * Playwright suite `e2e/labels.spec.ts` against backend3). These tests check
- * what the screen shows and what it asks for. Every Hungarian key the screen
- * looks up must exist: the test setup fails a test on a missing one.
+ * The „Címkék” list (parity LBL-01; SHR-02, SHR-03, SHR-04, SHR-05) in the
+ * whole admin over the fake admin API of `src/test/labels-admin.tsx`. These
+ * tests check what the screen shows and what it asks for; the order and the
+ * search are the server's (`tests/requests/admin_labels.rs`,
+ * `e2e/labels.spec.ts`).
  */
-import { QueryClient } from "@tanstack/react-query"
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { AdminApp } from "@/App"
-import { createAuthProvider } from "@/auth/auth-provider"
-import { createSessionExpiry } from "@/auth/session-expiry"
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
-import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
-import { createI18nProvider } from "@/i18n/provider"
-import { createResourceHandlers } from "@/resources/handlers"
-import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
+import {
+  AFTER_NAVIGATION,
+  LABEL_EDITOR,
+  mountLabelsAdmin,
+  refusal,
+} from "@/test/labels-admin"
 
 /** 30 invented labels: more than one page of 25. */
 const LABELS: readonly LabelResponse[] = Array.from(
@@ -46,124 +30,15 @@ const LABELS: readonly LabelResponse[] = Array.from(
   })
 )
 
-/** An invented account that may list and read labels. */
-const ME: MeResponse = {
-  pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
-  name: "Próba Szerkesztő",
-  email: "proba@example.test",
-  scope: "admin",
-  roles: [],
-  permissions: ["edit labels"],
-  is_admin: false,
-  access: { labels: ["list", "show"] },
-}
-
 /**
- * A JSON answer.
- *
- * @param status - the HTTP status.
- * @param body - the body.
- * @returns a `Response`.
- */
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  })
-}
-
-/**
- * The admin API as the screen sees it: `/auth/me` answers `me`, and the
- * label list answers the page that `page` and `perPage` ask for, from
- * {@link LABELS}, with the total.
- */
-class FakeAdminApi {
-  /** The account `/auth/me` answers. */
-  me: MeResponse
-
-  /** The `fetch` stub both providers call. */
-  readonly fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
-    const url = new URL(String(input), "https://backend3.example")
-    if (url.pathname === "/api/admin/auth/me") {
-      return json(200, this.me)
-    }
-    if (url.pathname === "/api/admin/labels") {
-      const page = Number(url.searchParams.get("page") ?? "1")
-      const perPage = Number(url.searchParams.get("perPage") ?? "25")
-      return json(200, {
-        data: LABELS.slice((page - 1) * perPage, page * perPage),
-        total: LABELS.length,
-      })
-    }
-    return json(404, {
-      error: "not_found",
-      description: "d",
-      field: null,
-      params: {},
-    })
-  })
-
-  /**
-   * @param me - the account `/auth/me` answers.
-   */
-  constructor(me: MeResponse) {
-    this.me = me
-  }
-
-  /**
-   * The query strings of the label list's requests so far, in order.
-   *
-   * @returns each request's query, without the `?`.
-   */
-  listQueries(): string[] {
-    return this.fetch.mock.calls
-      .map(([input]) => new URL(String(input), "https://backend3.example"))
-      .filter((url) => url.pathname === "/api/admin/labels")
-      .map((url) => url.search.replace(/^\?/, ""))
-  }
-}
-
-/**
- * Mounts the admin at `entry`, signed in as `me`.
+ * Mounts the admin at `entry` with {@link LABELS}.
  *
  * @param entry - the initial path.
  * @param me - the signed-in account.
- * @returns the fake API, the memory router and the query client that
- *   ra-core caches its answers in.
+ * @returns as `mountLabelsAdmin`.
  */
-function mountAdmin(entry: string, me: MeResponse = ME) {
-  const api = new FakeAdminApi(me)
-  const queryClient = new QueryClient()
-  // One retry queue for both providers and the app, as main.tsx has it.
-  const sessionExpiry = createSessionExpiry()
-  const router = createMemoryRouter(
-    adminRoutes(
-      <AdminApp
-        dataProvider={createDataProvider({
-          apiBaseUrl: "/api/admin",
-          resources: createResourceHandlers(),
-          fetch: api.fetch,
-          sessionExpiry,
-        })}
-        authProvider={createAuthProvider({
-          apiBaseUrl: "/api/admin",
-          fetch: api.fetch,
-          sessionExpiry,
-        })}
-        i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={queryClient}
-        sourceCommit={undefined}
-        // A target that no test dispatches on, so the session's activity
-        // tracker stays quiet.
-        activityTarget={new EventTarget()}
-        now={() => 0}
-        sessionExpiry={sessionExpiry}
-      />
-    ),
-    { initialEntries: [entry] }
-  )
-  render(<RouterProvider router={router} />)
-  return { api, router, queryClient }
+function mountAdmin(entry: string, me?: MeResponse) {
+  return mountLabelsAdmin(entry, LABELS, me)
 }
 
 /**
@@ -236,19 +111,54 @@ describe("the „Címkék” list", () => {
     expect(screen.getByText("1–25 / 30")).toBeInTheDocument()
   })
 
-  it("offers no export, no „Új” and no row selection", async () => {
-    const { router } = mountAdmin("/admin/labels")
-    const cell = await screen.findByText("Próbacímke 01")
+  it("offers no export and no row selection", async () => {
+    mountAdmin("/admin/labels")
+    await screen.findByText("Próbacímke 01")
     expect(
       screen.queryByRole("button", { name: hu.ra.action.export })
     ).toBeNull()
-    expect(screen.queryByRole("link", { name: hu.ra.action.create })).toBeNull()
     expect(
       within(screen.getByRole("table")).queryAllByRole("checkbox")
     ).toEqual([])
-    // A row leads nowhere yet: the forms come with their own slice.
+  })
+
+  it("leads to the forms: „Új”, each row's „Szerkesztés” and a click on the row", async () => {
+    const { router } = mountAdmin("/admin/labels")
+    const cell = await screen.findByText("Próbacímke 02")
+    expect(
+      await screen.findByRole("link", { name: hu.ra.action.create })
+    ).toHaveAttribute("href", "/admin/labels/create")
+    const row = cell.closest("tr") as HTMLElement
+    expect(
+      await within(row).findByRole("link", { name: hu.ra.action.edit })
+    ).toHaveAttribute("href", "/admin/labels/2")
+    await userEvent.click(cell)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/labels/2")
+    })
+  })
+
+  it("offers no form to an account that may only list", async () => {
+    const { router, queryClient } = mountAdmin("/admin/labels", {
+      ...LABEL_EDITOR,
+      access: { labels: ["list", "show"] },
+    })
+    const cell = await screen.findByText("Próbacímke 02")
+    await accessChecksAnswered(queryClient)
+    expect(screen.queryByRole("link", { name: hu.ra.action.create })).toBeNull()
+    expect(screen.queryAllByRole("link", { name: hu.ra.action.edit })).toEqual(
+      []
+    )
     await userEvent.click(cell)
     expect(router.state.location.pathname).toBe("/admin/labels")
+  })
+
+  it("cuts a name longer than 40 characters (SHR-05)", async () => {
+    mountLabelsAdmin("/admin/labels", [
+      { id: 1, name: "á".repeat(64), color: "#1E88E5" },
+    ])
+    expect(await screen.findByText(`${"á".repeat(40)}…`)).toBeInTheDocument()
+    expect(screen.queryByText("á".repeat(64))).toBeNull()
   })
 
   it("sorts by a column header, and a second click turns the order round", async () => {
@@ -262,7 +172,7 @@ describe("the „Címkék” list", () => {
       expect(api.listQueries()).toContain(
         "page=1&perPage=25&sort=color&order=ASC"
       )
-    })
+    }, AFTER_NAVIGATION)
 
     await userEvent.click(
       screen.getByRole("button", { name: hu.resources.labels.fields.color })
@@ -271,7 +181,7 @@ describe("the „Címkék” list", () => {
       expect(api.listQueries()).toContain(
         "page=1&perPage=25&sort=color&order=DESC"
       )
-    })
+    }, AFTER_NAVIGATION)
 
     // Another column sorts A to Zs again. That page may come from ra-core's
     // cache, so the list's address says what it shows.
@@ -285,7 +195,7 @@ describe("the „Címkék” list", () => {
         shown.get("order"),
         shown.get("page"),
       ]).toEqual(["name", "ASC", "1"])
-    })
+    }, AFTER_NAVIGATION)
     // Every request asked for one of the two sortable fields of the
     // server's allow-list (domain::labels::LIST), never for `id` alone.
     for (const query of api.listQueries()) {
@@ -302,7 +212,9 @@ describe("the „Címkék” list", () => {
     await userEvent.click(
       screen.getByRole("button", { name: hu.ra.navigation.next })
     )
-    expect(await screen.findByText("Próbacímke 26")).toBeInTheDocument()
+    expect(
+      await screen.findByText("Próbacímke 26", undefined, AFTER_NAVIGATION)
+    ).toBeInTheDocument()
     expect(api.listQueries()).toContain("page=2&perPage=25&sort=name&order=ASC")
     expect(screen.getByText("26–30 / 30")).toBeInTheDocument()
     expect(screen.queryByText("Próbacímke 01")).toBeNull()
@@ -316,7 +228,7 @@ describe("the „Címkék” list", () => {
     await userEvent.type(box, "ünnep %")
     await waitFor(() => {
       expect(api.listQueries()).toContain(`${FIRST_PAGE}&q=%C3%BCnnep+%25`)
-    })
+    }, AFTER_NAVIGATION)
 
     await userEvent.click(
       screen.getByRole("button", { name: hu.ra.action.clear_search })
@@ -327,7 +239,7 @@ describe("the „Címkék” list", () => {
     await waitFor(() => {
       const shown = new URLSearchParams(router.state.location.search)
       expect([shown.get("filter"), shown.get("page")]).toEqual(["{}", "1"])
-    })
+    }, AFTER_NAVIGATION)
   })
 
   it("says in Hungarian why the server refused a search term", async () => {
@@ -338,14 +250,8 @@ describe("the „Címkék” list", () => {
     vi.useFakeTimers()
     const { api } = mountAdmin("/admin/labels")
     await stepUntilShown("Próbacímke 01")
-    api.fetch.mockImplementation(async () =>
-      json(422, {
-        error: "search.term_too_long",
-        description: "d",
-        field: "q",
-        params: {},
-      })
-    )
+    const refuse = refusal(422, "search.term_too_long", "q")
+    api.fetch.mockImplementation(async () => refuse())
     // `fireEvent`, because user-event waits for a timer between its steps.
     fireEvent.change(
       screen.getByRole("textbox", { name: hu.ra.action.search }),
@@ -395,7 +301,7 @@ describe("the sidebar's „Címkék” entry", () => {
     // `edit posts` reads labels only through the post form's picker: the
     // access map offers the screens to `edit labels` alone (ADR 0007 §4).
     const { api, queryClient } = mountAdmin("/admin", {
-      ...ME,
+      ...LABEL_EDITOR,
       permissions: ["edit posts"],
       access: {},
     })

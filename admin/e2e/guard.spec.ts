@@ -18,6 +18,13 @@ test.describe("the console guard's expected HTTP errors", () => {
     expect(isExpectedHttpError(FAILED_401, `${ME_URL}?x=1`, ME_401)).toBe(true)
   })
 
+  test("matches a path given as an expression", () => {
+    const record = [{ status: 401, path: /^\/api\/admin\/labels\/\d+$/ }]
+    const labels = "http://localhost:5150/api/admin/labels"
+    expect(isExpectedHttpError(FAILED_401, `${labels}/7`, record)).toBe(true)
+    expect(isExpectedHttpError(FAILED_401, labels, record)).toBe(false)
+  })
+
   test("keeps every other console error", () => {
     for (const [text, url, expected] of [
       // Nothing listed: the default of every signed-in test.

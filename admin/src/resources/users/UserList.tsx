@@ -1,7 +1,7 @@
 /**
- * The „Felhasználók” list (parity RBAC-02, NEW-10; SHR-02, SHR-03, SHR-04):
- * the live accounts with their roles, extra permissions, state and last
- * sign-in.
+ * The „Felhasználók” list (parity RBAC-02, NEW-10; SHR-02, SHR-03, SHR-04,
+ * SHR-05): the live accounts with their roles, extra permissions, state and
+ * last sign-in.
  *
  * The search box covers the name and the e-mail address. The filter button
  * adds the others (`domain::users::LIST` says what each matches): a role, an
@@ -10,8 +10,9 @@
  * list links here with its role.
  *
  * A row opens the account's page; so does its name, a link that the keyboard
- * reaches. The editor, the deactivation and the trash come with their own
- * slices.
+ * reaches. A name or e-mail address longer than 40 characters is cut
+ * (SHR-05); the account's page shows it whole. The editor, the deactivation
+ * and the trash come with their own slices.
  */
 import { LinkBase, useCreatePath, type SortPayload } from "ra-core"
 import type { MouseEvent } from "react"
@@ -27,6 +28,7 @@ import { useT, type MessageKey } from "@/i18n/keys"
 import { PermissionBadges, RoleBadges } from "@/resources/authz-badges"
 import { DateInput } from "@/resources/DateInput"
 import { ResourceList } from "@/resources/ResourceList"
+import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { LastLogin, UserStatusBadge } from "./user-fields"
 import { USERS_RESOURCE, USER_FILTERS } from "./user-handlers"
@@ -119,7 +121,7 @@ function UserNameLink({ user }: { readonly user: UserResponse }) {
         event.stopPropagation()
       }}
     >
-      {user.name}
+      <TruncatedTextField source="name" />
     </LinkBase>
   )
 }
@@ -140,7 +142,10 @@ export function UserList() {
           source="name"
           render={(user) => <UserNameLink user={user} />}
         />
-        <DataTable.Col<UserResponse> source="email" />
+        <DataTable.Col<UserResponse>
+          source="email"
+          field={TruncatedTextField}
+        />
         <DataTable.Col<UserResponse>
           source="roles"
           disableSort

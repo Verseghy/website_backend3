@@ -203,7 +203,7 @@ export function isCount(value: unknown): value is number {
  * @param response - the answer.
  * @returns the parsed body, or `undefined` when it is empty or not JSON.
  */
-async function readJson(response: Response): Promise<unknown> {
+export async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json()
   } catch {

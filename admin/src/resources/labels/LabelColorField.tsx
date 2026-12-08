@@ -15,7 +15,7 @@ import { useRecordContext } from "ra-core"
 
 import type { LabelResponse } from "@/bindings/LabelResponse"
 
-import { isLabelColour } from "./label-handlers"
+import { isHexColour } from "@/resources/hex-colour"
 
 /**
  * Renders the colour of the label in the record context.
@@ -34,7 +34,7 @@ export function LabelColorField() {
         aria-hidden="true"
         data-testid="label-color-swatch"
         className="inline-block size-4 shrink-0 rounded-sm border"
-        style={isLabelColour(color) ? { backgroundColor: color } : undefined}
+        style={isHexColour(color) ? { backgroundColor: color } : undefined}
       />
       <span className="font-mono text-sm">{color}</span>
     </span>

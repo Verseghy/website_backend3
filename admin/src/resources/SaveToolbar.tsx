@@ -1,0 +1,185 @@
+/**
+ * The toolbar of every resource form (parity SHR-06): „Mentés és vissza”,
+ * „Mentés és szerkesztés”, „Mentés és új”, and „Mégse”.
+ *
+ * - „Mentés és vissza” is the form's submit button, so Enter in an input
+ *   does the same; it leads to the list, the `redirect` of `ResourceCreate`
+ *   and `ResourceEdit`.
+ * - „Mentés és szerkesztés” opens the saved record's edit page, or stays on
+ *   it, with the values as the server stored them (trimmed, for example).
+ *   An input that the editor changed while the save was under way keeps the
+ *   change, unsaved. On a create form such a change is lost with the form.
+ * - „Mentés és új” opens an empty create form.
+ * - „Mégse” leads to the list. The kit's own goes one step back in the
+ *   browser's history, which after a „Mentés és szerkesztés” is the create
+ *   form, and in a newly opened tab is nothing.
+ *
+ * A save the server refuses leads nowhere: the form keeps what was typed
+ * (`src/data-provider/write-handlers.ts`).
+ *
+ * The save buttons sit behind the access gates of ADR 0007 §7: on an edit
+ * page behind `edit` on the record, on a create page behind `create`, and
+ * the two that lead to another page also behind that page's action.
+ */
+import isEqual from "lodash/isEqual"
+import {
+  useNotify,
+  useRecordContext,
+  useRedirect,
+  useResourceContext,
+  useResourceDefinition,
+  type RaRecord,
+} from "ra-core"
+import type { ReactNode } from "react"
+import { useFormContext } from "react-hook-form"
+
+import { RecordAccessGate, ResourceAccessGate } from "@/auth/access-buttons"
+import { CancelButton, FormToolbar, SaveButton } from "@/components/admin"
+import type { MessageKey } from "@/i18n/keys"
+
+/** Props of the internal {@link SaveAndGoOnButton}. */
+interface SaveAndGoOnButtonProps {
+  /** The button's `hu.ts` key. */
+  readonly label: MessageKey
+  /**
+   * Where the editor goes on once the server stored the record; `sent` are
+   * the form's values that were saved.
+   */
+  readonly onSaved: (
+    saved: RaRecord,
+    sent: Readonly<Record<string, unknown>>
+  ) => void
+}
+
+/**
+ * A save button with its own way on, which replaces the page's redirect to
+ * the list; the notice is the one ra-core shows for the plain save.
+ *
+ * @param props - see {@link SaveAndGoOnButtonProps}.
+ * @returns the button.
+ */
+function SaveAndGoOnButton({ label, onSaved }: SaveAndGoOnButtonProps) {
+  const notify = useNotify()
+  const isEdit = useIsEditForm()
+  const notice: MessageKey = isEdit
+    ? "ra.notification.updated"
+    : "ra.notification.created"
+  return (
+    <SaveButton
+      // Not a submit button: ra-core ignores the mutationOptions of those.
+      type="button"
+      variant="outline"
+      icon={null}
+      label={label}
+      mutationOptions={{
+        onSuccess: (saved, { data }) => {
+          notify(notice, { type: "info", messageArgs: { smart_count: 1 } })
+          onSaved(saved, data)
+        },
+      }}
+    />
+  )
+}
+
+/**
+ * Whether the surrounding form edits a stored record.
+ *
+ * @returns `false` on a create form, whose record, if any, has no id.
+ */
+function useIsEditForm(): boolean {
+  return useRecordContext()?.id !== undefined
+}
+
+/**
+ * Shows a saved record in the edit form it was saved from.
+ *
+ * ra-core resets the form only when the record changed, so a typed trailing
+ * space, which the server trims, would stay in the input without this.
+ *
+ * @returns a function of the record as stored and the values as sent. An
+ *   input whose value is no longer the sent one was changed during the save:
+ *   it keeps that value and counts as changed, so the `resetOptions` of
+ *   `ResourceForm` keep it too when ra-core resets the form after this.
+ */
+function useShowSaved(): (
+  saved: RaRecord,
+  sent: Readonly<Record<string, unknown>>
+) => void {
+  const { getValues, reset, setValue } = useFormContext()
+  return (saved, sent) => {
+    const changedSince = Object.entries(getValues()).filter(
+      ([name, value]) => !isEqual(value, sent[name])
+    )
+    reset(saved)
+    for (const [name, value] of changedSince) {
+      setValue(name, value, { shouldDirty: true })
+    }
+  }
+}
+
+/**
+ * Renders the save buttons only for an account that may save this form.
+ *
+ * @param props - `children`: the buttons.
+ * @returns the buttons, or nothing.
+ */
+function SaveAccessGate({ children }: { readonly children: ReactNode }) {
+  return useIsEditForm() ? (
+    <RecordAccessGate action="edit">{children}</RecordAccessGate>
+  ) : (
+    <ResourceAccessGate action="create">{children}</ResourceAccessGate>
+  )
+}
+
+/**
+ * The save toolbar, which `ResourceForm` puts under every form.
+ *
+ * @returns the toolbar; a button whose page the resource lacks is left out.
+ */
+export function SaveToolbar() {
+  const resource = useResourceContext()
+  const { hasCreate, hasEdit } = useResourceDefinition()
+  const isEdit = useIsEditForm()
+  const redirect = useRedirect()
+  const { reset } = useFormContext()
+  const showSaved = useShowSaved()
+  return (
+    <FormToolbar>
+      <div className="flex flex-row flex-wrap justify-end gap-2">
+        <CancelButton onClick={() => redirect("list", resource)} />
+        <SaveAccessGate>
+          {hasCreate === true ? (
+            <ResourceAccessGate action="create">
+              <SaveAndGoOnButton
+                label="app.form.save_and_new"
+                onSaved={() => {
+                  if (isEdit) {
+                    redirect("create", resource)
+                  } else {
+                    // Already there: the router would keep the typed form.
+                    reset()
+                  }
+                }}
+              />
+            </ResourceAccessGate>
+          ) : null}
+          {hasEdit === true ? (
+            <ResourceAccessGate action="edit">
+              <SaveAndGoOnButton
+                label="app.form.save_and_edit"
+                onSaved={(saved, sent) => {
+                  if (isEdit) {
+                    showSaved(saved, sent)
+                  } else {
+                    redirect("edit", resource, saved.id)
+                  }
+                }}
+              />
+            </ResourceAccessGate>
+          ) : null}
+          <SaveButton label="app.form.save_and_back" />
+        </SaveAccessGate>
+      </div>
+    </FormToolbar>
+  )
+}

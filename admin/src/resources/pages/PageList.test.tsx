@@ -61,17 +61,18 @@ const FIRST_PAGE = "/api/admin/pages?page=1&perPage=25&sort=id&order=DESC"
  * Mounts the admin at the page list, signed in as {@link ME}, and waits for
  * its rows.
  *
+ * @param pages - the pages that the list answers, „Menza” among them.
  * @returns a function that gives the page requests sent so far (path and
  *   query).
  */
-async function mountPages() {
+async function mountPages(pages = PAGES) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     switch (pathname) {
       case "/api/admin/auth/me":
         return Response.json(ME)
       case "/api/admin/pages":
-        return Response.json({ data: PAGES, total: PAGES.length })
+        return Response.json({ data: pages, total: pages.length })
       default:
         throw new Error(`unexpected request: ${pathname}`)
     }
@@ -134,10 +135,14 @@ describe("the „Oldalak” list", () => {
       ["<b>Őszi</b> terv", "b-oszi-b-terv", "Rejtett", "2026. 12. 01. 09:00"],
       ["Menza", "menza-1", "Közzétéve", "2026. 10. 24. 14:05"],
     ])
-    // A long title or slug is cut by CSS (SHR-05); its tooltip has it whole.
-    for (const text of ["<b>Őszi</b> terv", "b-oszi-b-terv"]) {
-      expect(screen.getByTitle(text)).toHaveTextContent(text)
-    }
+  })
+
+  it("cuts a title and a slug longer than 40 characters (SHR-05)", async () => {
+    const [title, slug] = ["ő".repeat(41), "o".repeat(41)]
+    await mountPages([{ ...PAGES[0], title, slug }, PAGES[1]])
+    // Each tooltip has the whole text.
+    expect(screen.getByTitle(title).textContent).toBe(`${"ő".repeat(40)}…`)
+    expect(screen.getByTitle(slug).textContent).toBe(`${"o".repeat(40)}…`)
   })
 
   it("sorts by every column it shows (SHR-03)", async () => {

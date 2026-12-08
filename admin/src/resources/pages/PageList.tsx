@@ -7,7 +7,7 @@
  * not show, and the slugs. The filter button adds the state, „Közzétéve” or
  * „Rejtett”.
  *
- * A long title or slug is cut to about 40 characters, with the whole text in
+ * A title or slug longer than 40 characters is cut, with the whole text in
  * its tooltip (SHR-05). A row opens nothing yet and the list selects no
  * rows: the forms, Clone, the trash and the menu item column come with their
  * own slices.
@@ -21,6 +21,7 @@ import { SEARCH_PARAM } from "@/data-provider/list-contract"
 import { formatInstant } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { ResourceList } from "@/resources/ResourceList"
+import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 /**
  * The pages' default order: the newest first, as the server orders them when
@@ -43,20 +44,6 @@ const PAGE_LIST_FILTERS = [
   <SearchInput key={SEARCH_PARAM} source={SEARCH_PARAM} alwaysOn />,
   <SelectInput key="published" source="published" choices={STATE_CHOICES} />,
 ]
-
-/**
- * A text cut to about 40 characters, on one line (SHR-05).
- *
- * @param props.text - the whole text, which the tooltip shows.
- * @returns the text.
- */
-function CutText({ text }: { readonly text: string }) {
-  return (
-    <span title={text} className="block max-w-[40ch] truncate">
-      {text}
-    </span>
-  )
-}
 
 /**
  * Shows whether a page is published or hidden, in words.
@@ -87,12 +74,9 @@ export function PageList() {
       <DataTable<PageResponse> rowClick={false} bulkActionButtons={false}>
         <DataTable.Col<PageResponse>
           source="title"
-          render={({ title }) => <CutText text={title} />}
+          field={TruncatedTextField}
         />
-        <DataTable.Col<PageResponse>
-          source="slug"
-          render={({ slug }) => <CutText text={slug} />}
-        />
+        <DataTable.Col<PageResponse> source="slug" field={TruncatedTextField} />
         <DataTable.Col<PageResponse>
           source="published"
           render={({ published }) => <PageState published={published} />}
