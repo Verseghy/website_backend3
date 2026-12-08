@@ -312,8 +312,11 @@ describe("the „Médiatár” screen", () => {
       )
       await act(() => vi.advanceTimersByTimeAsync(60_000))
       expect(message).toBeInTheDocument()
+      expect(
+        screen.getByRole("region", { name: /^Értesítések/ })
+      ).toContainElement(message)
       // By keyboard: jsdom lacks the pointer capture that sonner asks for.
-      screen.getByRole("button", { name: "Close toast" }).focus()
+      screen.getByRole("button", { name: hu.ra.action.close }).focus()
       await user.keyboard("{Enter}")
       await waitFor(() => {
         expect(message).not.toBeInTheDocument()

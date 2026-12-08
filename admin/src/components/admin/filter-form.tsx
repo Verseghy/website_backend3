@@ -8,7 +8,6 @@ import type { SavedQuery } from "ra-core";
 import {
   extractValidSavedQueries,
   FieldTitle,
-  FilterLiveForm,
   useFilterContext,
   useListContext,
   useNavigate,
@@ -26,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ListFilterForm } from "@/resources/ListFilterForm";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -51,9 +51,9 @@ export const FilterForm = (inProps: FilterFormProps) => {
   const filters = useFilterContext() || filtersProps;
 
   return (
-    <FilterLiveForm formComponent={StyledForm} {...sanitizeRestProps(rest)}>
+    <ListFilterForm formComponent={StyledForm} {...sanitizeRestProps(rest)}>
       <FilterFormBase filters={filters} />
-    </FilterLiveForm>
+    </ListFilterForm>
   );
 };
 

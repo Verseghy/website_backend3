@@ -52,7 +52,13 @@ ADR 0005 (bindings) before changing anything here.
   `src/resources/` that imports the kit's `List`. A search box is the
   kit's `SearchInput` in `filters`, with `source={SEARCH_PARAM}` and
   `alwaysOn` (parity SHR-04); the server does the matching, so a screen
-  never filters or folds accents itself.
+  never filters or folds accents itself. The kit's `FilterForm` renders
+  `src/resources/ListFilterForm.tsx` around ra-core's `FilterLiveForm`, which
+  on its own can send a removed filter again, or lead back to a list that was
+  just left; never use `FilterLiveForm` directly. One case remains: an edit
+  whose half-second wait ends in the milliseconds between a change of the
+  address (the filter menu, a saved query, the Back button, an opened row) and
+  the next render is still sent over the old filters.
   A text column shows its value through `TruncatedTextField`
   (`<DataTable.Col source="name" field={TruncatedTextField} />`), which
   cuts it to 40 characters; the edit page shows it whole (parity SHR-05).

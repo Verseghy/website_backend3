@@ -15,7 +15,7 @@
  *
  * - `perPage`: {@link DEFAULT_PER_PAGE} rows;
  * - `pagination`: the kit's `ListPagination` offering exactly
- *   {@link PAGE_SIZES};
+ *   {@link PAGE_SIZES}, hidden until the total is known;
  * - `actions`: {@link ResourceListActions}, the kit's filter button when the
  *   list has filters and the access-gated „Új” when the resource has a
  *   create page, and no export.
@@ -26,7 +26,12 @@
  * fixed list (`createFixedListHandlers`) has one order and one page, so it
  * passes no `sort` and `pagination={false}`.
  */
-import { useFilterContext, useResourceDefinition, type RaRecord } from "ra-core"
+import {
+  useFilterContext,
+  useListPaginationContext,
+  useResourceDefinition,
+  type RaRecord,
+} from "ra-core"
 
 import { CanAccessCreateButton } from "@/auth/access-buttons"
 import {
@@ -41,11 +46,18 @@ import { DEFAULT_PER_PAGE, PAGE_SIZES } from "@/data-provider/list-contract"
 const ROWS_PER_PAGE_OPTIONS: number[] = [...PAGE_SIZES]
 
 /**
- * The kit's pagination with the list contract's page sizes.
+ * The kit's pagination with the list contract's page sizes, once the list's
+ * total is known. Without one, while the first page loads or after the server
+ * refused the list, the kit would show the raw text `1–%{offsetEnd} /
+ * %{total}`.
  *
- * @returns the pagination bar of a resource list.
+ * @returns the pagination bar of a resource list, or nothing.
  */
 export function ResourceListPagination() {
+  const { total } = useListPaginationContext()
+  if (total === undefined) {
+    return null
+  }
   return <ListPagination rowsPerPageOptions={ROWS_PER_PAGE_OPTIONS} />
 }
 
