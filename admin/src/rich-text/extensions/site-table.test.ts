@@ -11,6 +11,7 @@ import {
   cellHintStyle,
   cellStyle,
   cellStyleAttributes,
+  collidingSpans,
   createSiteTable,
   fixTablesFully,
   MAX_FIX_PASSES,
@@ -18,6 +19,7 @@ import {
   TABLE_NODE_NAMES,
   unanchoredSpans,
 } from "./site-table"
+import type { SpanNarrowing } from "./site-table"
 import type { Json } from "@/test/rich-text-policy"
 import { policyWith } from "@/test/rich-text-policy"
 import { storedHtmlHarness } from "@/test/stored-html"
@@ -577,18 +579,71 @@ describe("tables in an editor", () => {
   })
 })
 
-describe("unanchoredSpans", () => {
-  const schema = siteSchema()
-  /** The first table of `html`, parsed without an editor (no fix yet). */
-  const tableOf = (html: string) => parseHtml(schema, html).firstChild!
-  /** Each narrowed cell as its text and its new colspan. */
-  const narrowed = (html: string) => {
-    const table = tableOf(html)
-    return unanchoredSpans(table).map(({ position, colspan }) => [
-      table.nodeAt(position)!.textContent,
-      colspan,
+/**
+ * Each cell that `spansOf` narrows in the first table of `html`, parsed
+ * without an editor (no fix yet), as its text and its new colspan.
+ */
+function narrowedBy(
+  spansOf: (table: ProseMirrorNode) => SpanNarrowing[],
+  html: string
+) {
+  const table = parseHtml(siteSchema(), html).firstChild!
+  return spansOf(table).map(({ position, colspan }) => [
+    table.nodeAt(position)!.textContent,
+    colspan,
+  ])
+}
+
+describe("collidingSpans", () => {
+  const narrowed = (html: string) => narrowedBy(collidingSpans, html)
+
+  it("narrows a colspan to the columns before a rowspan from above", () => {
+    expect(
+      narrowed(
+        '<table><tr><td>a</td><td rowspan="2">b</td></tr><tr><td colspan="1000">c</td></tr></table>'
+      )
+    ).toEqual([["c", 1]])
+    expect(
+      narrowed(
+        '<table><tr><td>a</td><td>b</td><td colspan="2" rowspan="2">c</td><td>d</td></tr><tr><td colspan="5">e</td></tr></table>'
+      )
+    ).toEqual([["e", 2]])
+  })
+
+  it("narrows a cell once, however many rows it collides in", () => {
+    expect(
+      narrowed(
+        '<table><tr><td>a</td><td rowspan="9">b</td></tr><tr><td colspan="3" rowspan="9">c</td></tr><tr></tr><tr></tr></table>'
+      )
+    ).toEqual([["c", 1]])
+  })
+
+  it("lays the next cells out after the narrowed one", () => {
+    // c keeps column 0 only, so d starts in column 2 instead of 4, and there
+    // e runs into its rowspan.
+    expect(
+      narrowed(
+        '<table><tr><td>a</td><td rowspan="2">b</td></tr><tr><td colspan="3">c</td><td rowspan="2">d</td></tr><tr><td colspan="4">e</td></tr></table>'
+      )
+    ).toEqual([
+      ["c", 1],
+      ["e", 2],
     ])
-  }
+  })
+
+  it("leaves a table without a collision alone", () => {
+    for (const html of [
+      '<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><td colspan="9">c</td></tr></table>',
+      "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>",
+      "<table><tr></tr></table>",
+    ]) {
+      expect(narrowed(html), html).toEqual([])
+    }
+  })
+})
+
+describe("unanchoredSpans", () => {
+  const narrowed = (html: string) => narrowedBy(unanchoredSpans, html)
 
   it("narrows a span past the grid to the columns where a cell starts", () => {
     expect(
@@ -614,16 +669,6 @@ describe("unanchoredSpans", () => {
       ["b", 2],
       ["d", 2],
     ])
-  })
-
-  it("narrows a wide span that collides with a rowspan from above", () => {
-    // c starts in column 0 and runs over b's column 1, where it collides;
-    // the columns after 1 hold no cell's start, so c keeps two.
-    expect(
-      narrowed(
-        '<table><tr><td>a</td><td rowspan="2">b</td></tr><tr><td colspan="1000">c</td></tr></table>'
-      )
-    ).toEqual([["c", 2]])
   })
 
   it("leaves a table alone that fixTables pads without a span past its grid", () => {
@@ -705,6 +750,79 @@ describe("fixTablesFully", () => {
     const fixed = fixTablesFully(EditorState.create({ doc: wide }), empty)!.doc
     const map = TableMap.get(fixed.firstChild!)
     expect([map.width, map.height, map.problems]).toEqual([1, 31, null])
+  })
+
+  /** A table's width and its rows, each cell as its text and its spans. */
+  const shapeOf = (table: ProseMirrorNode) => {
+    const rows: string[] = []
+    table.forEach((row) => {
+      const cells: string[] = []
+      row.forEach(({ textContent, attrs }) => {
+        cells.push(
+          `${textContent || "_"}${attrs.colspan > 1 ? ` c${attrs.colspan}` : ""}${attrs.rowspan > 1 ? ` r${attrs.rowspan}` : ""}`
+        )
+      })
+      rows.push(cells.join(", "))
+    })
+    return [TableMap.get(table).width, ...rows]
+  }
+
+  it("adds only the cells that a table with a collision lacks", () => {
+    const empty = EditorState.create({ doc: parseHtml(schema, "<p></p>") })
+    // c collides with b in each of its 20 rows. fixTables alone gives each
+    // of those rows 20 cells; none lacks any.
+    const rows = 20
+    const tall = parseHtml(
+      schema,
+      `<table><tr><td>a</td><td rowspan="${rows + 1}">b</td></tr><tr><td colspan="2" rowspan="${rows}">c</td></tr>${"<tr></tr>".repeat(rows - 1)}</table>`
+    )
+    const stock = fixTables(EditorState.create({ doc: tall }), empty)!.doc
+    expect(TableMap.get(stock.firstChild!).width).toBeGreaterThan(rows)
+    const fixed = fixTablesFully(EditorState.create({ doc: tall }), empty)!.doc
+    expect(shapeOf(fixed.firstChild!)).toEqual([
+      2,
+      `a, b r${rows + 1}`,
+      `c r${rows}`,
+      ...Array<string>(rows - 1).fill(""),
+    ])
+  })
+
+  it("ends a collision before it looks for a short row", () => {
+    // c collides with b. Once c ends before b, no row is short, so a and c
+    // keep both their columns, though no cell starts in the second one. If
+    // unanchoredSpans ran first, it would count the overlap as a fourth
+    // column, take the rows for short and narrow a and c to one column.
+    const empty = EditorState.create({ doc: parseHtml(schema, "<p></p>") })
+    const collision = parseHtml(
+      schema,
+      '<table><tr><td colspan="2">a</td><td rowspan="3">b</td></tr><tr><td colspan="3">c</td></tr></table>'
+    )
+    const fixed = fixTablesFully(
+      EditorState.create({ doc: collision }),
+      empty
+    )!.doc
+    expect(shapeOf(fixed.firstChild!)).toEqual([3, "a c2, b r2", "c c2"])
+  })
+
+  it("narrows a span that cells added before it push into a rowspan", () => {
+    // Only the first row is short, so fixTables adds its two cells at the
+    // start. That moves a from column 0 to 2, where d, after b, now reaches.
+    const empty = EditorState.create({ doc: parseHtml(schema, "<p></p>") })
+    const pushed = parseHtml(
+      schema,
+      '<table><tr><td rowspan="2">a</td><td>x</td><td rowspan="2">c</td></tr><tr><td>b</td><td colspan="2">d</td></tr><tr><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td></tr></table>'
+    )
+    const fixed = fixTablesFully(
+      EditorState.create({ doc: pushed }),
+      empty
+    )!.doc
+    expect(problems(fixed)).toEqual([])
+    expect(shapeOf(fixed.firstChild!)).toEqual([
+      5,
+      "_, _, a r2, x, c r2",
+      "b, d, _",
+      "1, 2, 3, 4, 5",
+    ])
   })
 
   it("narrows the tables nested in a changed cell, and only changed tables", () => {
