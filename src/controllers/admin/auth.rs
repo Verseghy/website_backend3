@@ -238,7 +238,7 @@ use crate::{
     models::{
         activity_log::RequestContext,
         login_throttle,
-        sign_in_connections::{NoConnection, SignInConnections},
+        sign_in_connections::SignInConnections,
         users::{self, AcceptedSignIn, SignInOutcome},
     },
     settings::{LoginThrottleSettings, Settings},
@@ -529,8 +529,8 @@ where
 /// confirmation of an own password or e-mail address change
 /// ([`super::account`]): what its steps in the database need.
 ///
-/// A step of [`Attempt::step`] owns a clone of it, because it outlives a
-/// request that is dropped ([`SignInConnections::step`]).
+/// A step owns a clone of it, because it outlives a request that is dropped
+/// ([`SignInConnections::step`]).
 // No `Debug`, as for the `ThrottleKey` in it.
 #[derive(Clone)]
 pub(super) struct Attempt {
@@ -588,41 +588,12 @@ impl Attempt {
     /// # Errors
     ///
     /// The error of `step`.
-    async fn step<T, F>(&self, step: F) -> Result<Result<T, Response>>
+    pub(super) async fn step<T, F>(&self, step: F) -> Result<Result<T, Response>>
     where
         F: Future<Output = ModelResult<Result<T, Locked>>> + Send + 'static,
         T: Send + 'static,
     {
-        self.unless_refused(self.connections.step(step).await)
-    }
-
-    /// [`Attempt::step`] for a step that ends with its request
-    /// ([`SignInConnections::attended_step`]).
-    ///
-    /// - `step`: one step of this attempt.
-    ///
-    /// # Errors
-    ///
-    /// The error of `step`.
-    pub(super) async fn attended_step<T>(
-        &self,
-        step: impl Future<Output = ModelResult<Result<T, Locked>>>,
-    ) -> Result<Result<T, Response>> {
-        self.unless_refused(self.connections.attended_step(step).await)
-    }
-
-    /// The result of a step, or the answer that refuses the attempt.
-    ///
-    /// - `done`: what the step returned, if it got a connection in time.
-    ///
-    /// # Errors
-    ///
-    /// The error in `done`.
-    fn unless_refused<T>(
-        &self,
-        done: ModelResult<Result<Result<T, Locked>, NoConnection>>,
-    ) -> Result<Result<T, Response>> {
-        Ok(match done? {
+        Ok(match self.connections.step(step).await? {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(locked)) => Err(too_many_attempts_response(&self.metrics, locked, self.now)),
             Err(refused) => Err(server_busy_response(refused.retry_after_secs)),

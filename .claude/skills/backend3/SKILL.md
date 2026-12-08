@@ -1230,12 +1230,11 @@ outside the table; its documentation lists what a text check cannot see.
    `controllers/admin/auth.rs` does it and answers the refusals): one `step`
    for everything the answer records, and no hashing in it. Such a step runs
    on after a disconnect, which ADR 0057 allows a sign-in and an own password
-   change only. Any other handler that checks a password, as the own e-mail
-   change does (`controllers/admin/account.rs`), uses
-   `SignInConnections::attended_step` (`Attempt::attended_step`), which ends
-   with its request, until an ADR names it too. `Busy` and
-   `NoConnection` are answered with `server_busy_response` and count as no
-   failure.
+   change, and ADR 0060 an own e-mail address change
+   (`controllers/admin/account.rs`). The steps of any other check of a
+   password may run on only once an ADR names that check, with the
+   maintainer's answer. `Busy` and `NoConnection` are answered with
+   `server_busy_response` and count as no failure.
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
    and on a new blocking helper in `src/models/users.rs` that hashes until its
    `HASHING_FUNCTIONS` names it.
