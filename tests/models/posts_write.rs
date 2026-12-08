@@ -1,24 +1,28 @@
-//! The post writes of the `posts` model (parity POS-F01, POS-H09, POS-H14,
-//! SHR-10; ADR 0011 §2-§7, ADR 0018 §1): `Model::create` and
-//! `ActiveModel::edit` pass every check of the safety-net helper
-//! (`tests/support/safety_net.rs`) for a user and for the system, with
+//! The post writes of the `posts` model (parity POS-F01, POS-H09, POS-H11,
+//! POS-H14, POS-H16, SHR-10, SHR-11; ADR 0011 §2-§7, ADR 0018 §1):
+//! `Model::create` and `ActiveModel::edit` pass every check of the safety-net
+//! helper (`tests/support/safety_net.rs`) for a user and for the system, with
 //! activity entries labelled with the title; a new post is a draft with a
-//! preview token, which an edit keeps; an edit leaves the labels, the author,
-//! the content, the images and the two flags alone, and its snapshot holds
-//! them; an undated draft gets its date; the row that an edit reads is locked;
-//! and an edit of a missing or trashed post is `EntityNotFound`. Every post is
-//! invented.
+//! preview token, which an edit keeps; an edit leaves the content, the images
+//! and the two flags alone, and its snapshot holds them; an undated draft gets
+//! its date; a save that changes only the labels counts as one of the post; a
+//! label that a save adds and its author are live ones, also when one goes to
+//! the trash while the save waits, and a label in the trash stays on a post
+//! that has it; the row that an edit reads is locked, and two edits that add
+//! one label both succeed; and an edit of a missing or trashed post is
+//! `EntityNotFound`. Every post is invented.
 
 use backend3::{
     domain::{
         activity::{Action, Actor, CHANGED_FIELDS_KEY},
         authz::Role,
+        input::{FieldError, FieldRule},
         posts::{PostInput, PostRevision},
     },
     models::{
-        activity_log,
+        activity_log, post_labels,
         posts::{ActiveModel, EditPostError, Entity, Model},
-        revisions,
+        revisions::{self, refused_field},
     },
 };
 use loco_rs::model::{ModelError, ModelResult};
@@ -30,6 +34,7 @@ use serde_json::json;
 
 use crate::support::{
     admin_probe::account_with,
+    concurrent::{commit_once_one_waits, with_second_pool},
     safety_net::{SafetyNetEntity, assert_safety_net},
     with_app,
 };
@@ -37,13 +42,53 @@ use crate::support::{
 /// A valid colour.
 const COLOR: &str = "#1E88E5";
 
-/// The checked input of the four properties; panics on a refusal.
+/// The checked input of a post without labels and author; panics on a
+/// refusal.
 fn input(title: &str, description: Option<&str>, date: &str, color: &str) -> PostInput {
+    linked(title, description, date, &[], None, color)
+}
+
+/// [`input`] with the labels `label_ids` and the author `author_id`.
+fn linked(
+    title: &str,
+    description: Option<&str>,
+    date: &str,
+    label_ids: &[i64],
+    author_id: Option<i64>,
+    color: &str,
+) -> PostInput {
     let day = date
         .parse()
         .unwrap_or_else(|error| panic!("{date}: {error}"));
-    PostInput::check(title, description, Some(day), color)
+    let labels = label_ids.iter().copied();
+    PostInput::check(title, description, Some(day), labels, author_id, color)
         .unwrap_or_else(|error| panic!("{title} {date} {color}: {error}"))
+}
+
+/// The input of a post of which only the labels and the author matter.
+fn links(label_ids: &[i64], author_id: Option<i64>) -> PostInput {
+    linked("Hír", None, "2026-10-24", label_ids, author_id, COLOR)
+}
+
+/// Writes the live labels 2, 3 and 5 and the live authors 7 and 8, and the
+/// label 4 and the author 9 in the trash.
+async fn insert_links(db: &DatabaseConnection) {
+    db.execute_unprepared(
+        "INSERT INTO labels (id, name, color, deleted_at) VALUES (2, 'Hírek', '#123456', NULL), \
+         (3, 'Sport', '#123456', NULL), (4, 'Törölt', '#123456', '2026-12-07 08:00+00'), \
+         (5, 'Zene', '#123456', NULL); \
+         INSERT INTO authors (id, name, deleted_at) VALUES (7, 'Próba szakkör', NULL), \
+         (8, 'Őz szakkör', NULL), (9, 'Törölt szakkör', '2026-12-07 08:00+00')",
+    )
+    .await
+    .expect("the labels and the authors");
+}
+
+/// The ids of the labels on post `id`.
+async fn label_ids(db: &DatabaseConnection, id: i64) -> Vec<i64> {
+    post_labels::Model::label_ids(db, id)
+        .await
+        .expect("the labels")
 }
 
 /// Creates and commits a post as the system, and returns the stored row.
@@ -101,8 +146,8 @@ async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
         .expect("a number")
 }
 
-/// The posts under the safety-net helper: each update changes all four
-/// properties.
+/// The posts under the safety-net helper: each update changes all six
+/// properties. The labels and the author are those of [`insert_links`].
 struct PostSaves;
 
 impl SafetyNetEntity for PostSaves {
@@ -110,7 +155,7 @@ impl SafetyNetEntity for PostSaves {
 
     async fn create(&self, txn: &DatabaseTransaction, actor: Actor) -> ModelResult<i64> {
         let request_id = Some("posts-safety-net".to_owned());
-        let first = input("Hír", None, "2026-10-24", COLOR);
+        let first = links(&[2, 3], Some(7));
         Model::create(txn, actor, &first, request_id)
             .await
             .map(|post| post.id)
@@ -126,9 +171,10 @@ impl SafetyNetEntity for PostSaves {
         let current = Model::lock_live_by_id(txn, id).await?;
         let title = format!("{} +", current.title);
         let next = if current.description.is_none() {
-            input(&title, Some("Rövid leírás"), "2026-12-01", "#FDD835")
+            let description = Some("Rövid leírás");
+            linked(&title, description, "2026-12-01", &[3, 5], None, "#FDD835")
         } else {
-            input(&title, None, "2026-10-24", COLOR)
+            linked(&title, None, "2026-10-24", &[], Some(8), COLOR)
         };
         current
             .into_active_model()
@@ -138,9 +184,16 @@ impl SafetyNetEntity for PostSaves {
     }
 
     fn changed_fields(&self) -> Vec<String> {
-        ["color", "date", "description", "title"]
-            .map(str::to_owned)
-            .into()
+        [
+            "author_id",
+            "color",
+            "date",
+            "description",
+            "label_ids",
+            "title",
+        ]
+        .map(str::to_owned)
+        .into()
     }
 
     async fn snapshot(&self, db: &DatabaseConnection, id: i64) -> PostRevision {
@@ -156,6 +209,7 @@ impl SafetyNetEntity for PostSaves {
 #[tokio::test]
 async fn the_post_writes_meet_every_safety_net_check_for_a_user_and_for_the_system() {
     with_app(|_router, ctx| async move {
+        insert_links(&ctx.db).await;
         let editor = account_with(&ctx, "iro@example.test", &[Role::Writer], &[], |_| {}).await;
         for actor in [Actor::User(editor.id), Actor::System] {
             let id = assert_safety_net(&ctx.db, &PostSaves, actor).await;
@@ -217,7 +271,7 @@ async fn a_new_post_is_a_draft_with_a_token_that_edits_keep_and_the_history_neve
 }
 
 #[tokio::test]
-async fn an_edit_leaves_every_other_column_and_the_labels_alone_and_records_them() {
+async fn an_edit_leaves_every_other_column_and_the_label_in_the_trash_and_records_them() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         // An undated draft with everything that no save writes yet, as the
@@ -234,7 +288,14 @@ async fn an_edit_leaves_every_other_column_and_the_labels_alone_and_records_them
         .await
         .expect("a draft");
         let before = stored(db, 900).await;
-        let next = input("Új terv", Some("Leírás"), "2026-12-08", COLOR);
+        let next = linked(
+            "Új terv",
+            Some("Leírás"),
+            "2026-12-08",
+            &[5, 2],
+            Some(7),
+            COLOR,
+        );
         let saved = edit(db, 900, &next).await;
         assert_eq!(
             saved,
@@ -309,6 +370,221 @@ async fn an_edit_lists_exactly_the_fields_it_changed() {
 }
 
 #[tokio::test]
+async fn a_save_that_changes_only_the_labels_is_a_save_of_the_post() {
+    // POS-H16: backend1 left `updated_at` alone, and the sitemap with it.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_links(db).await;
+        let editor = account_with(&ctx, "iro@example.test", &[Role::Writer], &[], |_| {}).await;
+        let created = create(db, &links(&[2, 3], Some(7))).await;
+        assert_eq!(created.updated_by, None);
+        let id = created.id;
+        assert_eq!(label_ids(db, id).await, [2, 3]);
+
+        let txn = db.begin().await.expect("begin");
+        let saved = created
+            .clone()
+            .into_active_model()
+            .edit(
+                &txn,
+                Actor::User(editor.id),
+                &links(&[5, 3], Some(7)),
+                None,
+                None,
+            )
+            .await
+            .expect("saved");
+        txn.commit().await.expect("commit");
+        assert_eq!(label_ids(db, id).await, [3, 5]);
+        assert!(saved.updated_at > created.updated_at);
+        assert_eq!(
+            saved,
+            Model {
+                updated_at: saved.updated_at,
+                updated_by: Some(editor.id),
+                ..created
+            }
+        );
+        let held: Vec<_> = revisions::Model::for_record(db, "posts", id)
+            .await
+            .expect("revisions")
+            .iter()
+            .map(|revision| revision.snapshot["label_ids"].clone())
+            .collect();
+        assert_eq!(held, [json!([2, 3]), json!([3, 5])]);
+        assert_eq!(
+            latest_entry(db, id).await.details,
+            Some(json!({ CHANGED_FIELDS_KEY: ["label_ids"] }))
+        );
+
+        // The links of other posts stay.
+        let other = create(db, &links(&[3, 5], None)).await.id;
+        edit(db, id, &links(&[], Some(7))).await;
+        assert_eq!(label_ids(db, id).await, [0_i64; 0]);
+        assert_eq!(label_ids(db, other).await, [3, 5]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_save_takes_live_labels_and_a_live_author_only_and_names_the_refused_field() {
+    // POS-H11. Every id is a number that PostgreSQL can compare, so one that
+    // no record can have is a missing record.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_links(db).await;
+        let id = create(db, &links(&[2], Some(7))).await.id;
+        for (label_ids, author_id, field) in [
+            (&[4][..], None, "label_ids"),
+            (&[2, 3, 99], None, "label_ids"),
+            (&[0], None, "label_ids"),
+            (&[-1], None, "label_ids"),
+            (&[i64::MIN, i64::MAX], None, "label_ids"),
+            (&[], Some(9), "author_id"),
+            (&[3], Some(99), "author_id"),
+            (&[3], Some(0), "author_id"),
+            // In the order of the form.
+            (&[4], Some(9), "label_ids"),
+        ] {
+            let next = links(label_ids, author_id);
+            let expected = FieldError::new(field, FieldRule::UnavailableRecord);
+            for post in [None, Some(id)] {
+                let txn = db.begin().await.expect("begin");
+                let outcome = match post {
+                    None => Model::create(&txn, Actor::System, &next, None).await,
+                    Some(id) => {
+                        let post = Model::lock_live_by_id(&txn, id).await.expect("live");
+                        post.into_active_model()
+                            .edit(&txn, Actor::System, &next, None, None)
+                            .await
+                    }
+                };
+                let error = outcome.expect_err(field);
+                assert_eq!(refused_field(&error), Some(expected), "{post:?} {next:?}");
+                // Refused before any write: even a commit leaves nothing.
+                txn.commit().await.expect("commit");
+            }
+        }
+        assert_eq!(label_ids(db, id).await, [2]);
+        for table in ["posts", "revisions", "activity_log"] {
+            let count = format!("SELECT count(*) FROM {table}");
+            assert_eq!(scalar(db, &count).await, 1, "{table}");
+        }
+        assert_eq!(refused_field(&ModelError::EntityNotFound), None);
+        let other = ModelError::wrap(EditPostError::NoId);
+        assert_eq!(refused_field(&other), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_post_keeps_a_label_in_the_trash_until_an_editor_takes_it_off() {
+    // ADR 0011 §3: the link stays, and a restored label is back on its posts.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_links(db).await;
+        let id = create(db, &links(&[2, 3], None)).await.id;
+        db.execute_unprepared("UPDATE labels SET deleted_at = CURRENT_TIMESTAMP WHERE id = 3")
+            .await
+            .expect("trash");
+        edit(db, id, &links(&[2, 3, 5], None)).await;
+        assert_eq!(label_ids(db, id).await, [2, 3, 5]);
+        edit(db, id, &links(&[2, 5], None)).await;
+        assert_eq!(label_ids(db, id).await, [2, 5]);
+
+        // Once off, it is a label in the trash like any other.
+        let txn = db.begin().await.expect("begin");
+        let post = Model::lock_live_by_id(&txn, id).await.expect("live");
+        let error = post
+            .into_active_model()
+            .edit(&txn, Actor::System, &links(&[2, 3, 5], None), None, None)
+            .await
+            .expect_err("a label in the trash");
+        txn.rollback().await.expect("roll back");
+        assert_eq!(
+            refused_field(&error),
+            Some(FieldError::new("label_ids", FieldRule::UnavailableRecord))
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_label_or_an_author_that_is_gone_once_the_save_had_waited_is_refused() {
+    // A check without a lock would let the first two through, and answer the
+    // purges with a foreign key error.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_links(db).await;
+        let uri = ctx.config.database.uri.clone();
+        with_second_pool(&uri, 2, |pool| async move {
+            for (gone, next, field) in [
+                (
+                    "UPDATE labels SET deleted_at = CURRENT_TIMESTAMP WHERE id = 2",
+                    links(&[2, 3], None),
+                    "label_ids",
+                ),
+                (
+                    "UPDATE authors SET deleted_at = CURRENT_TIMESTAMP WHERE id = 7",
+                    links(&[3], Some(7)),
+                    "author_id",
+                ),
+                (
+                    "DELETE FROM labels WHERE id = 5",
+                    links(&[3, 5], None),
+                    "label_ids",
+                ),
+                (
+                    "DELETE FROM authors WHERE id = 8",
+                    links(&[], Some(8)),
+                    "author_id",
+                ),
+            ] {
+                let first = pool.begin().await.expect("begin");
+                first.execute_unprepared(gone).await.expect(gone);
+                let second = pool.begin().await.expect("begin");
+                let (outcome, ()) = tokio::join!(
+                    Model::create(&second, Actor::System, &next, None),
+                    commit_once_one_waits(db, first)
+                );
+                second.rollback().await.expect("roll back");
+                assert_eq!(
+                    refused_field(&outcome.expect_err(gone)),
+                    Some(FieldError::new(field, FieldRule::UnavailableRecord)),
+                    "{gone}"
+                );
+            }
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_label_and_the_author_of_a_save_stay_locked_until_it_ends_but_not_for_other_saves() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_links(db).await;
+        let txn = db.begin().await.expect("begin");
+        Model::create(&txn, Actor::System, &links(&[2], Some(7)), None)
+            .await
+            .expect("created");
+        for (table, id) in [("labels", 2), ("authors", 7)] {
+            // `FOR NO KEY UPDATE` is the lock of a move to the trash.
+            for (lock, rows) in [("FOR NO KEY UPDATE", 0), ("FOR SHARE", 1)] {
+                let sql = format!(
+                    "SELECT count(*) FROM (SELECT id FROM {table} WHERE id = {id} {lock} SKIP \
+                     LOCKED) row"
+                );
+                assert_eq!(scalar(db, &sql).await, rows, "{sql}");
+            }
+        }
+        txn.rollback().await.expect("roll back");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_post_that_an_edit_reads_is_locked_until_the_edit_ends() {
     // ADR 0018 §1.2: nobody publishes a draft between the check that it is
     // one and the save.
@@ -325,6 +601,40 @@ async fn the_post_that_an_edit_reads_is_locked_until_the_edit_ends() {
         assert_eq!(scalar(db, &unlocked).await, 0);
         txn.rollback().await.expect("roll back");
         assert_eq!(scalar(db, &unlocked).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn two_edits_that_add_the_same_label_at_the_same_time_both_succeed() {
+    // The second one's post was read without a lock, so only the lock that
+    // `edit` takes itself makes it compare with the links that the first one
+    // stored. Otherwise it would add the label again: a duplicate key.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_links(db).await;
+        let post = create(db, &links(&[2], None)).await;
+        let id = post.id;
+        let uri = ctx.config.database.uri.clone();
+        with_second_pool(&uri, 2, |pool| async move {
+            let (next, last) = (links(&[2, 3], None), links(&[3, 5], None));
+            let first = pool.begin().await.expect("begin");
+            post.clone()
+                .into_active_model()
+                .edit(&first, Actor::System, &next, None, None)
+                .await
+                .expect("the first edit");
+            let second = pool.begin().await.expect("begin");
+            let (outcome, ()) = tokio::join!(
+                post.into_active_model()
+                    .edit(&second, Actor::System, &last, None, None),
+                commit_once_one_waits(db, first)
+            );
+            outcome.expect("the second edit");
+            second.commit().await.expect("commit");
+        })
+        .await;
+        assert_eq!(label_ids(db, id).await, [3, 5]);
     })
     .await;
 }

@@ -21,10 +21,13 @@
 //! `revert_of`), or `422 invalid_body`; its fields pass [`PostInput::check`],
 //! or the first refused one is a `422` on that field, a missing date as `422
 //! post.date_required` (ADR 0018 §1.3); an edited post passes
-//! [`may_edit_post`], or `403 post.published_locked`; and the model writes
-//! the row, its revision and its activity entry in one transaction (ADR 0011
-//! §7), with the signed-in account as the actor. They write the title, the
-//! description, the date and the colour, and a new post is a draft.
+//! [`may_edit_post`], or `403 post.published_locked`; its labels and its
+//! author are live ones, or `422 field_unavailable_record` on `label_ids` or
+//! `author_id` (POS-H11; `models::posts` says which labels it asks about); and
+//! the model writes the row, its labels, its revision and its activity entry
+//! in one transaction (SHR-11, ADR 0011 §7), with the signed-in account as
+//! the actor. They write the title, the description, the date, the labels,
+//! the author and the colour, and a new post is a draft.
 //!
 //! The form opens a new post and an undated draft with today's date, which
 //! [`defaults`] computes from the app clock in Europe/Budapest (ADR 0018 §1.3,
@@ -46,7 +49,7 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use sea_orm::DatabaseTransaction;
 
 use super::{
-    envelope_response, error_response, json_rejection_response, request_id_of,
+    envelope_response, error_response, json_rejection_response, refusal_envelope, request_id_of,
     session::AdminSession,
 };
 use crate::{
@@ -64,14 +67,11 @@ use crate::{
             error::ErrorCode,
             list::{ListResponse, list_query_error_envelope},
             posts::{PostDefaultsResponse, PostRequest, PostResponse, post_input_envelope},
-            write::{UpdateRequest, revert_of_envelope},
+            write::UpdateRequest,
         },
         shared::{CalendarDate, WireTimeError},
     },
-    models::{
-        posts::{self, PostRow},
-        revisions::unknown_revert_of,
-    },
+    models::posts::{self, PostRow},
 };
 
 /// What the post reads ask of the account: `edit posts` (ADR 0007 §4).
@@ -121,6 +121,8 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
         description: post.description,
         color: post.color,
         index_image,
+        label_ids: post.label_ids,
+        author_id: post.author_id,
         author_name: post.author_name,
         featured: post.featured,
         date,
@@ -224,12 +226,14 @@ fn checked(request: &PostRequest) -> std::result::Result<PostInput, PostInputErr
         &request.title,
         request.description.as_deref(),
         request.date.map(CalendarDate::date),
+        request.label_ids.iter().copied(),
+        request.author_id,
         &request.color,
     )
 }
 
 /// The wire form of a post that `txn` has just saved, read with its author's
-/// name, which the post's own row does not hold.
+/// name and its labels, which the post's own row does not hold.
 ///
 /// - `txn`: the save's transaction, not committed yet, so that the answer is
 ///   what this save stored.
@@ -254,8 +258,9 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 ///   record.
 /// - `body`: the JSON body, or why axum could not read it.
 ///
-/// The refusals, in order: `422 invalid_body` (or `413 body_too_large`), and
-/// a `422` on the first refused field. A refused save writes nothing.
+/// The refusals, in order: `422 invalid_body` (or `413 body_too_large`), a
+/// `422` on the first refused field, and `422 field_unavailable_record` on
+/// the labels or the author. A refused save writes nothing.
 ///
 /// # Errors
 ///
@@ -278,10 +283,19 @@ pub async fn create(
     };
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
-    // A failed write drops `txn`, which rolls the row, the revision and the
-    // entry back together (ADR 0011 §7).
+    // A failed write drops `txn`, which rolls the row, its labels, the
+    // revision and the entry back together (ADR 0011 §7).
     let txn = ctx.db.begin().await?;
-    let post = posts::Model::create(&txn, actor, &input, request_id).await?;
+    let post = match posts::Model::create(&txn, actor, &input, request_id).await {
+        Ok(post) => post,
+        Err(error) => match refusal_envelope(&error) {
+            Some(envelope) => {
+                txn.rollback().await?;
+                return Ok(envelope_response(envelope));
+            }
+            None => return Err(error.into()),
+        },
+    };
     let response = saved_response(&txn, post.id).await?;
     txn.commit().await?;
     format::render().status(StatusCode::CREATED).json(response)
@@ -304,7 +318,8 @@ pub async fn create(
 /// The refusals, in order: `404 not_found` for an id that cannot name a post,
 /// `422 invalid_body` (or `413 body_too_large`), a `422` on the first refused
 /// field, `404 not_found` for a post that is missing or in the trash, `403
-/// post.published_locked` for a published one ([`may_edit_post`]), and `422
+/// post.published_locked` for a published one ([`may_edit_post`]), `422
+/// field_unavailable_record` on the labels or the author, and `422
 /// invalid_revert_of` for a revision that the post does not have. A refused
 /// save writes nothing.
 ///
@@ -360,10 +375,10 @@ pub async fn update(
             txn.rollback().await?;
             Ok(error_response(ErrorCode::NotFound))
         }
-        Err(error) => match unknown_revert_of(&error) {
-            Some(refused) => {
+        Err(error) => match refusal_envelope(&error) {
+            Some(envelope) => {
                 txn.rollback().await?;
-                Ok(envelope_response(revert_of_envelope(refused)))
+                Ok(envelope_response(envelope))
             }
             None => Err(error.into()),
         },
@@ -382,6 +397,8 @@ mod tests {
             description: None,
             color: "#123456".to_owned(),
             index_image: None,
+            label_ids: Vec::new(),
+            author_id: None,
             author_name: None,
             featured: false,
             date: Some(date.parse().expect("an instant")),

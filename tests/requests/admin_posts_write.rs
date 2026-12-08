@@ -1,18 +1,20 @@
 //! `POST /api/admin/posts` and `PUT /api/admin/posts/{id}`, the day that the
 //! post form fills in, `GET /api/admin/posts/defaults`, and the history of a
-//! post (parity POS-F01, POS-H09, POS-H14, SHR-08, SHR-09, SHR-10, SHR-13;
-//! ADR 0005, ADR 0007 §4, ADR 0009, ADR 0010, ADR 0011 §2-§8, ADR 0018 §1,
-//! ADR 0021 §4).
+//! post (parity POS-F01, POS-H09, POS-H11, POS-H14, POS-H16, SHR-08 to
+//! SHR-11, SHR-13; ADR 0005, ADR 0007 §4, ADR 0009, ADR 0010, ADR 0011 §2-§8,
+//! ADR 0018 §1, ADR 0021 §4).
 //!
 //! Who may write: `edit posts` only, and nobody without a session, before the
 //! body is read; `publish posts` alone writes nothing. What a write answers:
 //! the saved post, trimmed (`201` for a create, `200` for an edit), with its
-//! revision and its one activity entry, labelled with the title, written in
-//! one transaction; `422 invalid_body` for a body with any member but the
-//! four properties, and `413 body_too_large` for one above the JSON limit; a
-//! `422` on the first field that cannot be stored, `422 post.date_required` for
-//! a save without a date; `404` for an edit of a post that is missing or in the
-//! trash; and `403 post.published_locked` for an edit of a published post,
+//! labels, its revision and its one activity entry, labelled with the title,
+//! written in one transaction, so a refused entry takes all of them back;
+//! `422 invalid_body` for a body with any member but the six properties, and
+//! `413 body_too_large` for one above the JSON limit; a `422` on the first
+//! field that cannot be stored, `422 post.date_required` for a save without a
+//! date, `422 field_unavailable_record` for a label or an author that is
+//! missing or in the trash; `404` for an edit of a post that is missing or in
+//! the trash; and `403 post.published_locked` for an edit of a published post,
 //! whoever sends it, also when it was published while the edit was under way. A
 //! refused write writes nothing, and neither does any read: the preview token
 //! is made by the create. `tests/models/posts_write.rs` covers the model.
@@ -109,9 +111,29 @@ async fn granted(ctx: &AppContext, email: &str, extra: &[Permission]) -> User {
     account_with(ctx, email, &[], extra, |_| {}).await
 }
 
-/// A valid body with `title`.
+/// Writes the live labels 900 and 901 and the live author 900, and the label
+/// 902 and the author 902 in the trash.
+const LINKS: &str = "INSERT INTO labels (id, name, color, deleted_at) VALUES \
+     (900, 'Hírek', '#123456', NULL), (901, 'Sport', '#123456', NULL), \
+     (902, 'Törölt', '#123456', '2026-12-07 08:00+00'); \
+     INSERT INTO authors (id, name, deleted_at) VALUES (900, 'Őz szakkör', NULL), \
+     (902, 'Törölt szakkör', '2026-12-07 08:00+00')";
+
+/// A valid body with `title`, without labels and author.
 fn post(title: &str) -> Value {
-    json!({"title": title, "description": null, "date": "2026-10-24", "color": "#1E88E5"})
+    linked(title, &json!([]), &Value::Null)
+}
+
+/// A valid body with `title`, `label_ids` and `author_id`.
+fn linked(title: &str, label_ids: &Value, author_id: &Value) -> Value {
+    json!({
+        "title": title,
+        "description": null,
+        "date": "2026-10-24",
+        "label_ids": label_ids,
+        "author_id": author_id,
+        "color": "#1E88E5",
+    })
 }
 
 /// Creates a post through the API as `user` and returns its id.
@@ -129,12 +151,13 @@ async fn write(ctx: &AppContext, sql: &str) {
         .unwrap_or_else(|error| panic!("{sql}: {error}"));
 }
 
-/// The number of posts, revisions and activity entries.
-async fn totals(ctx: &AppContext) -> [i64; 3] {
-    let mut counts = [0; 3];
-    for (total, table) in counts
-        .iter_mut()
-        .zip(["posts", "revisions", "activity_log"])
+/// The number of posts, links to labels, revisions and activity entries.
+async fn totals(ctx: &AppContext) -> [i64; 4] {
+    let mut counts = [0; 4];
+    for (total, table) in
+        counts
+            .iter_mut()
+            .zip(["posts", "post_labels", "revisions", "activity_log"])
     {
         let sql = format!("SELECT count(*) FROM {table}");
         *total = ctx
@@ -251,10 +274,14 @@ async fn edit_posts_writes_drafts_and_nobody_else_gets_past_the_guard() {
 async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
     with_server(|server, ctx| async move {
         let user = writer(&ctx).await;
+        write(&ctx, LINKS).await;
+        // A label that is there twice counts once, and the order not at all.
         let body = json!({
             "title": " \u{feff}Őszi hír \n",
             "description": "\tElső sor\n\nMásodik sor  ",
             "date": "2026-10-24",
+            "label_ids": [901, 900, 901],
+            "author_id": 900,
             "color": " #1e88E5 ",
         });
         let response = send(&server, &ctx, &Method::POST, LIST, &user, &body).await;
@@ -271,7 +298,9 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
                 "description": "Első sor\n\nMásodik sor",
                 "color": "#1e88E5",
                 "index_image": null,
-                "author_name": null,
+                "label_ids": [900, 901],
+                "author_id": 900,
+                "author_name": "Őz szakkör",
                 "featured": false,
                 "date": "2026-10-24",
                 "published": false,
@@ -312,8 +341,8 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
                 "title": "Őszi hír",
                 "description": "Első sor\n\nMásodik sor",
                 "date": "2026-10-24",
-                "label_ids": [],
-                "author_id": null,
+                "label_ids": [900, 901],
+                "author_id": 900,
                 "color": "#1e88E5",
                 "index_image": null,
                 "images": [],
@@ -350,6 +379,8 @@ async fn an_edit_answers_200_with_the_author_and_keeps_the_token() {
             "title": "Téli hír",
             "description": "  ",
             "date": "2026-12-01",
+            "label_ids": [],
+            "author_id": 900,
             "color": "#FDD835",
         });
         let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
@@ -361,6 +392,8 @@ async fn an_edit_answers_200_with_the_author_and_keeps_the_token() {
             "description": null,
             "color": "#FDD835",
             "index_image": null,
+            "label_ids": [],
+            "author_id": 900,
             "author_name": "Őz szakkör",
             "featured": false,
             "date": "2026-12-01",
@@ -506,7 +539,8 @@ async fn every_field_rule_is_a_422_on_its_field_and_writes_nothing() {
         }
         // A left-out date is a missing one, also for an undated draft.
         write(&ctx, "UPDATE posts SET date = NULL").await;
-        let body = json!({"title": "Hír", "color": "#1E88E5"});
+        let mut body = post("Hír");
+        body.as_object_mut().expect("an object").remove("date");
         assert_envelope(
             &send(
                 &server,
@@ -524,6 +558,158 @@ async fn every_field_rule_is_a_422_on_its_field_and_writes_nothing() {
             "a left-out date",
         );
         assert_eq!(totals(&ctx).await, before, "a refused write writes nothing");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_label_or_an_author_that_is_missing_or_trashed_is_a_422_and_writes_nothing() {
+    // POS-H11: backend1 took any id.
+    with_server(|server, ctx| async move {
+        let user = writer(&ctx).await;
+        write(&ctx, LINKS).await;
+        let body = linked("Hír", &json!([900]), &json!(900));
+        let created = send(&server, &ctx, &Method::POST, LIST, &user, &body).await;
+        assert_eq!(created.status_code(), StatusCode::CREATED);
+        let id = created.json::<Value>()["id"].as_i64().expect("an id");
+        let before = (totals(&ctx).await, stored(&ctx, id).await);
+        for (label_ids, author_id, field) in [
+            (json!([900, 902]), json!(900), "label_ids"),
+            (json!([999_999]), Value::Null, "label_ids"),
+            (json!([0]), Value::Null, "label_ids"),
+            (json!([]), json!(902), "author_id"),
+            (json!([901]), json!(-1), "author_id"),
+        ] {
+            let body = linked("Más", &label_ids, &author_id);
+            for (method, path) in [
+                (Method::POST, LIST.to_owned()),
+                (Method::PUT, format!("{LIST}/{id}")),
+            ] {
+                assert_envelope(
+                    &send(&server, &ctx, &method, &path, &user, &body).await,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "field_unavailable_record",
+                    &json!(field),
+                    &json!({}),
+                    &format!("{method} {body}"),
+                );
+            }
+        }
+        assert_eq!((totals(&ctx).await, stored(&ctx, id).await), before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn more_ids_than_postgresql_takes_parameters_are_refused_like_one() {
+    with_server(|server, ctx| async move {
+        let user = writer(&ctx).await;
+        let ids: Vec<i64> = (1..=70_000).collect();
+        let body = linked("Hír", &json!(ids), &Value::Null);
+        assert_envelope(
+            &send(&server, &ctx, &Method::POST, LIST, &user, &body).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "field_unavailable_record",
+            &json!("label_ids"),
+            &json!({}),
+            "70,000 labels",
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_labels_only_edit_is_a_save_of_the_post_and_a_revert_brings_the_labels_back() {
+    // POS-H16: the row, the revision and the entry follow the labels.
+    with_server(|server, ctx| async move {
+        let author = writer(&ctx).await;
+        let editor = account_with(&ctx, "fo@example.test", &[Role::Supervisor], &[], |_| {}).await;
+        write(&ctx, LINKS).await;
+        let body = linked("Hír", &json!([900]), &json!(900));
+        let created = send(&server, &ctx, &Method::POST, LIST, &author, &body).await;
+        let id = created.json::<Value>()["id"].as_i64().expect("an id");
+        let before = stored(&ctx, id).await;
+        let path = format!("{LIST}/{id}");
+
+        let body = linked("Hír", &json!([901]), &json!(900));
+        let edited = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
+        assert_eq!(edited.status_code(), StatusCode::OK);
+        assert_eq!(edited.json::<Value>()["label_ids"], json!([901]));
+        let after = stored(&ctx, id).await;
+        assert!(after.updated_at > before.updated_at);
+        assert_eq!(after.updated_by, Some(editor.id));
+
+        // The revision's label went to the trash meanwhile: a revert asks for
+        // a label that the post no longer has.
+        let mut revert = linked("Hír", &json!([900]), &json!(900));
+        revert["revert_of"] = json!(1);
+        write(
+            &ctx,
+            "UPDATE labels SET deleted_at = CURRENT_TIMESTAMP WHERE id = 900",
+        )
+        .await;
+        assert_envelope(
+            &send(&server, &ctx, &Method::PUT, &path, &editor, &revert).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "field_unavailable_record",
+            &json!("label_ids"),
+            &json!({}),
+            "a trashed label",
+        );
+        write(&ctx, "UPDATE labels SET deleted_at = NULL WHERE id = 900").await;
+        let reverted = send(&server, &ctx, &Method::PUT, &path, &editor, &revert).await;
+        assert_eq!(reverted.status_code(), StatusCode::OK);
+        assert_eq!(reverted.json::<Value>()["label_ids"], json!([900]));
+
+        let (revisions, entries) = history(&ctx, id).await;
+        let held: Vec<_> = revisions
+            .iter()
+            .map(|revision| &revision.snapshot["label_ids"])
+            .collect();
+        assert_eq!(held, [&json!([900]), &json!([901]), &json!([900])]);
+        let details: Vec<_> = entries.iter().skip(1).map(|entry| &entry.details).collect();
+        assert_eq!(
+            details,
+            [
+                &Some(json!({ CHANGED_FIELDS_KEY: ["label_ids"] })),
+                &Some(json!({ CHANGED_FIELDS_KEY: ["label_ids"], REVERT_OF_KEY: 1 })),
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_activity_entry_takes_the_row_and_its_labels_back() {
+    // SHR-11: one transaction. backend1 wrote the labels after the row.
+    with_server(|server, ctx| async move {
+        let user = writer(&ctx).await;
+        write(&ctx, LINKS).await;
+        let body = linked("Hír", &json!([900]), &json!(900));
+        let created = send(&server, &ctx, &Method::POST, LIST, &user, &body).await;
+        let id = created.json::<Value>()["id"].as_i64().expect("an id");
+        let path = format!("{LIST}/{id}");
+        let read = call(&server, &ctx, Method::GET, &path, Some(&user)).await;
+        let before = (totals(&ctx).await, read.json::<Value>());
+        write(
+            &ctx,
+            "CREATE FUNCTION refuse_entry() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER refuse_entry BEFORE INSERT ON activity_log FOR EACH ROW \
+             EXECUTE FUNCTION refuse_entry()",
+        )
+        .await;
+        let body = linked("Más", &json!([901]), &Value::Null);
+        for (method, path) in [(Method::POST, LIST), (Method::PUT, path.as_str())] {
+            let response = send(&server, &ctx, &method, path, &user, &body).await;
+            assert_eq!(
+                response.status_code(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{method}"
+            );
+        }
+        let read = call(&server, &ctx, Method::GET, &path, Some(&user)).await;
+        assert_eq!((totals(&ctx).await, read.json::<Value>()), before);
     })
     .await;
 }
@@ -606,9 +792,14 @@ async fn a_body_that_is_not_the_post_request_is_refused_whole() {
         let before = (totals(&ctx).await, stored(&ctx, id).await);
         let mut bodies = vec![
             r#"{"title":"#.to_owned(),
-            json!(["Hír", null, "2026-10-24", "#1E88E5"]).to_string(),
-            json!({"title": "Hír", "date": "2026-10-24"}).to_string(),
+            json!(["Hír", null, "2026-10-24", [], null, "#1E88E5"]).to_string(),
         ];
+        // The labels and the author too: left out, they would come off the post.
+        for member in ["title", "label_ids", "author_id", "color"] {
+            let mut body = post("Hír");
+            body.as_object_mut().expect("an object").remove(member);
+            bodies.push(body.to_string());
+        }
         for (member, value) in [
             ("published", json!(true)),
             ("featured", json!(true)),
@@ -618,6 +809,9 @@ async fn a_body_that_is_not_the_post_request_is_refused_whole() {
             ("date", json!("")),
             ("date", json!("2026. 10. 24.")),
             ("date", json!("2026-10-24T00:00:00Z")),
+            ("label_ids", Value::Null),
+            ("label_ids", json!(["900"])),
+            ("author_id", json!("900")),
         ] {
             let mut body = post("Hír");
             body[member] = value;
@@ -816,9 +1010,7 @@ async fn a_posts_history_is_read_with_edit_posts_only_and_names_purged_rows() {
             &ctx,
             &format!(
                 "UPDATE posts SET deleted_at = CURRENT_TIMESTAMP WHERE id = {trashed}; \
-                 INSERT INTO labels (id, name, color) VALUES (900, 'Hírek', '#123456'), \
-                 (901, 'Sport', '#123456'); \
-                 INSERT INTO post_labels (post_id, label_id) VALUES ({live}, 900), ({live}, 901)"
+                 {LINKS}"
             ),
         )
         .await;
@@ -830,7 +1022,8 @@ async fn a_posts_history_is_read_with_edit_posts_only_and_names_purged_rows() {
 
         // Revision 2 has both labels, and then one is purged.
         let path = format!("{LIST}/{live}");
-        let saved = send(&server, &ctx, &Method::PUT, &path, &editor, &post("Hír")).await;
+        let body = linked("Hír", &json!([900, 901]), &Value::Null);
+        let saved = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(saved.status_code(), StatusCode::OK);
         write(&ctx, "DELETE FROM labels WHERE id = 901").await;
         let path = format!("{path}/revisions/2");

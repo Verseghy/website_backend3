@@ -25,6 +25,10 @@
 //! - **Empty optional text is NULL** (SHR-09): an optional text field that is
 //!   absent, empty or only white space is stored as NULL, never as `''`, so
 //!   "no value" has one form in the database ([`optional_text`]).
+//! - **A field that names another record names a live one** (POS-H11). Only
+//!   the database knows which records are live, so the model checks it
+//!   (`models::posts` is the first) and refuses with the shared rule
+//!   [`FieldRule::UnavailableRecord`].
 //! - **Every column limit is checked here first** (SHR-13): a value that the
 //!   database would refuse is refused with a field error before any
 //!   statement runs, so the editor sees a message at the input and never a
@@ -81,6 +85,8 @@ pub enum FieldRule {
     /// The image is neither the record's own nor one of its revisions'. Only
     /// the model can tell (`models::owned_files::kept_image`).
     UnknownImage,
+    /// The field names a record that does not exist or is in the trash.
+    UnavailableRecord,
 }
 
 impl fmt::Display for FieldRule {
@@ -106,6 +112,9 @@ impl fmt::Display for FieldRule {
             Self::InvalidEmail => formatter.write_str("is not an e-mail address"),
             Self::UnknownImage => formatter
                 .write_str("is not the address of an image that the record has or once had"),
+            Self::UnavailableRecord => {
+                formatter.write_str("names a record that does not exist or is in the trash")
+            }
         }
     }
 }
@@ -608,6 +617,10 @@ mod tests {
         assert_eq!(
             FieldError::new("email", FieldRule::InvalidEmail).to_string(),
             "email is not an e-mail address"
+        );
+        assert_eq!(
+            FieldError::new("author_id", FieldRule::UnavailableRecord).to_string(),
+            "author_id names a record that does not exist or is in the trash"
         );
     }
 

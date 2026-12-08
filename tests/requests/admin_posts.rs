@@ -52,7 +52,8 @@ async fn get(
     }
 }
 
-/// Writes an author and four posts: the published 1 with every column set,
+/// Writes an author, two labels and four posts: the published 1 with every
+/// column set and both labels, of which 6 is in the trash,
 /// the undated draft 2 whose image names no file, the trashed 3 and the dated
 /// draft 4.
 async fn insert_posts(ctx: &AppContext) {
@@ -68,7 +69,10 @@ async fn insert_posts(ctx: &AppContext) {
              (3, 'Lomtár', '#FDD835', NULL, NULL, '', 'c', false, false, NULL, NULL, NULL, \
               '2026-12-07 08:00+00'), \
              (4, 'Téli terv', '#FDD835', NULL, NULL, '', 'd', false, false, NULL, \
-              '2026-11-30 23:00+00', NULL, NULL)",
+              '2026-11-30 23:00+00', NULL, NULL); \
+             INSERT INTO labels (id, name, color, deleted_at) VALUES \
+             (5, 'Hírek', '#123456', NULL), (6, 'Törölt', '#123456', '2026-12-07 08:00+00'); \
+             INSERT INTO post_labels (post_id, label_id) VALUES (1, 6), (1, 5), (3, 5)",
         )
         .await
         .expect("the posts");
@@ -82,6 +86,8 @@ fn autumn() -> Value {
         "description": "Leírás",
         "color": "#1E88E5",
         "index_image": "/storage/posts_images/index/0123456789abcdef0123456789abcdef.JPG",
+        "label_ids": [5, 6],
+        "author_id": 1,
         "author_name": "Őz szakkör",
         "featured": true,
         "date": "2026-10-24",
@@ -172,6 +178,8 @@ async fn the_list_answers_the_live_posts_the_latest_first_without_their_bodies()
                 "description": null,
                 "color": "#FDD835",
                 "index_image": null,
+                "label_ids": [],
+                "author_id": null,
                 "author_name": null,
                 "featured": false,
                 "date": date,

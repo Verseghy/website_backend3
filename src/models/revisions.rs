@@ -68,6 +68,7 @@ pub use super::_entities::revisions::{self, ActiveModel, Column, Entity, Model};
 use super::activity_log::{self, EntityRef, Entry};
 use crate::domain::{
     activity::Actor,
+    input::FieldError,
     revision::{
         Reason, RevisionError, RevisionSnapshot, SnapshotObject, UnknownReason, UnknownRevertOf,
         UpcastError, check_revert_of, check_revision, check_snapshot_type, comparable_snapshot,
@@ -450,6 +451,23 @@ pub async fn record_save<S: RevisionSnapshot>(
 /// `None` for every other error.
 #[must_use]
 pub fn unknown_revert_of(error: &ModelError) -> Option<UnknownRevertOf> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref().copied(),
+        _ => None,
+    }
+}
+
+/// The field of a save that only the model could refuse, because the rule
+/// asks the database: an image that the record never had
+/// (`super::owned_files::kept_image`), or a record that is not a live one
+/// (`super::posts`). The write contract answers it with a `422`
+/// (`dtos::admin::write::field_error_envelope`).
+///
+/// - `error`: the error of a write method.
+///
+/// `None` for every other error.
+#[must_use]
+pub fn refused_field(error: &ModelError) -> Option<FieldError> {
     match error {
         ModelError::Any(source) => source.downcast_ref().copied(),
         _ => None,

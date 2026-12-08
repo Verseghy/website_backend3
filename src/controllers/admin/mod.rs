@@ -48,8 +48,15 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use crate::{
     controllers::metrics::logins::LoginMetrics,
     domain::throttle::Locked,
-    dtos::admin::error::{ErrorCode, ErrorEnvelope},
-    models::{password_hashing::PasswordHashing, sign_in_connections::SignInConnections},
+    dtos::admin::{
+        error::{ErrorCode, ErrorEnvelope},
+        write::{field_error_envelope, revert_of_envelope},
+    },
+    models::{
+        password_hashing::PasswordHashing,
+        revisions::{refused_field, unknown_revert_of},
+        sign_in_connections::SignInConnections,
+    },
 };
 
 pub mod account;
@@ -101,6 +108,20 @@ pub fn envelope_response(envelope: ErrorEnvelope) -> Response {
     let status =
         StatusCode::from_u16(envelope.error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(envelope)).into_response()
+}
+
+/// The `422` envelope of a save that the model refused for what the request
+/// asked (the write contract): a field that only the database could check, or
+/// a `revert_of` that names no revision of the record.
+///
+/// - `error`: the error of the model's write method.
+///
+/// `None` for every other error.
+#[must_use]
+pub fn refusal_envelope(error: &ModelError) -> Option<ErrorEnvelope> {
+    refused_field(error)
+        .map(|field| field_error_envelope(&field))
+        .or_else(|| unknown_revert_of(error).map(revert_of_envelope))
 }
 
 /// Counts an attempt that the sign-in throttle refuses, and returns its

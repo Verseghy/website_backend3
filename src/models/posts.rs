@@ -9,19 +9,30 @@
 //! for `published` (public-api.md §3).
 //!
 //! The admin reads [`PostRow`], which leaves the body out and adds the
-//! author's name. The public reads come with their own slice.
+//! author's name and the ids of the labels. The public reads come with their
+//! own slice.
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked [`PostInput`], the only value they
 //! write (parity SHR-10), as the authors' do (`super::authors`): the title,
-//! the description, the date and the colour. The labels, which are the rows
-//! of [`super::post_labels`], the author, the content, the images, `featured`
-//! and `published` come with their own slices, and a save leaves them as they
-//! are. Each writes the row, then the post's next revision ([`PostRevision`])
+//! the description, the date, the labels, the author and the colour. The
+//! content, the images, `featured` and `published` come with their own
+//! slices, and a save leaves them as they are. Each writes the row, the rows
+//! of [`super::post_labels`], then the post's next revision ([`PostRevision`])
 //! and its activity entry, whose label is the title, through
-//! `revisions::record_save`. Whether an account may edit a post at all is the
-//! caller's question (`crate::domain::authz::may_edit_post`), asked of the
-//! row that [`Model::lock_live_by_id`] holds.
+//! `revisions::record_save`, all in that one transaction (SHR-11). The row is
+//! written also when only the labels changed, so its `updated_at` and
+//! `updated_by` always name the last save (POS-H16). Whether an account may
+//! edit a post at all is the caller's question
+//! (`crate::domain::authz::may_edit_post`), asked of the row that
+//! [`Model::lock_live_by_id`] holds.
+//!
+//! **The labels and the author of a save are live ones** (POS-H11), or
+//! `revisions::refused_field` names the refused field. They are locked until
+//! the save ends, so nobody can trash or purge one under it. The author is
+//! checked on every save, a label only when the save adds it: a post keeps the
+//! link of a label in the trash, so that a restore brings it back (ADR 0011
+//! §3), and an edit of such a post sends it along with the others.
 //!
 //! **The preview token** is made by the insert, in `before_save`: every post
 //! has one from its first moment, and opening a form or saving a post again
@@ -37,6 +48,8 @@
 //! Nothing here may use `publish_at`, which is reserved for scheduled
 //! publishing (ADR 0018 §1.6); `tests/architecture/publish_at.rs` checks it.
 
+use std::collections::BTreeSet;
+
 use loco_rs::{hash, prelude::*};
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, PaginatorTrait,
@@ -45,7 +58,7 @@ use sea_orm::{
 
 pub use super::_entities::posts::{ActiveModel, Column, Entity, Model};
 use super::{
-    authors,
+    authors, labels,
     list_page::{self, Page},
     post_labels,
     revisions::{self, Save},
@@ -54,8 +67,9 @@ use super::{
 use crate::domain::{
     activity::Actor,
     budapest,
+    input::{FieldError, FieldRule},
     list_query::ListQuery,
-    posts::{PostInput, PostRevision},
+    posts::{AUTHOR_ID_FIELD, LABEL_IDS_FIELD, PostInput, PostRevision},
     revision::Reason,
     seed::{SEED_POST_COLOR, SEED_POST_IMAGE, SeedPost},
 };
@@ -67,6 +81,12 @@ pub type Posts = Entity;
 /// §1.5, parity POS-H09). An imported post keeps its legacy token of 80
 /// (POS-H05).
 const PREVIEW_TOKEN_CHARS: usize = 32;
+
+/// The ids of a post's labels in a select of `posts`, ascending, those of
+/// trashed labels included: [`post_labels::Model::label_ids`] for every row
+/// of a list at once. An empty array for a post without labels, never NULL.
+const LABEL_IDS_SQL: &str = "ARRAY(SELECT post_labels.label_id FROM post_labels \
+     WHERE post_labels.post_id = posts.id ORDER BY post_labels.label_id)";
 
 impl Trashable for Entity {
     type Snapshot = PostRevision;
@@ -110,6 +130,11 @@ pub struct PostRow {
     pub color: String,
     /// `posts.index_image`, `index/<name>`.
     pub index_image: Option<String>,
+    /// The ids of the post's labels, ascending, those of trashed labels
+    /// included.
+    pub label_ids: Vec<i64>,
+    /// `posts.author_id`.
+    pub author_id: Option<i64>,
     /// `authors.name` of the post's author.
     pub author_name: Option<String>,
     /// `posts.featured`.
@@ -201,7 +226,8 @@ impl Model {
     }
 
     /// The select of every live post as a [`PostRow`]: the columns of the row
-    /// alone, with the author left-joined, because a draft may have none.
+    /// alone, with the author left-joined, because a draft may have none. The
+    /// labels are a subselect, not a join, so a post stays one row.
     fn find_live_rows() -> Select<Entity> {
         Self::find_live()
             .left_join(authors::Entity)
@@ -212,10 +238,12 @@ impl Model {
                 Column::Description,
                 Column::Color,
                 Column::IndexImage,
+                Column::AuthorId,
                 Column::Featured,
                 Column::Date,
                 Column::Published,
             ])
+            .expr_as(Expr::cust(LABEL_IDS_SQL), "label_ids")
             .column_as(authors::Column::Name, "author_name")
     }
 
@@ -336,9 +364,9 @@ impl Model {
         Ok(created)
     }
 
-    /// Creates a post as `actor`, a draft: the row, then its revision 1 and
-    /// its `create` entry, in `txn` (ADR 0011 §7), and returns the stored
-    /// row.
+    /// Creates a post as `actor`, a draft: the row and its labels, then its
+    /// revision 1 and its `create` entry, in `txn` (ADR 0011 §7), and returns
+    /// the stored row.
     ///
     /// - `txn`: the save's transaction; the caller commits it, or rolls it
     ///   back on any error.
@@ -350,23 +378,29 @@ impl Model {
     ///
     /// # Errors
     ///
-    /// Every error of `revisions::record_save`, among them a refused activity
-    /// entry, and [`ModelError::DbErr`] when the insert fails.
+    /// - [`ModelError::Any`] with a [`FieldError`] when a label or the author
+    ///   is not a live one (`revisions::refused_field`), before any write;
+    /// - every error of `revisions::record_save`, among them a refused
+    ///   activity entry;
+    /// - [`ModelError::DbErr`] when another statement fails.
     pub async fn create(
         txn: &DatabaseTransaction,
         actor: Actor,
         input: &PostInput,
         request_id: Option<String>,
     ) -> ModelResult<Self> {
+        let no_labels = BTreeSet::new();
+        check_references(txn, input, &no_labels).await?;
         let post = ActiveModel {
             created_by: ActiveValue::Set(actor.user_id()),
             // The other columns stay unset: `before_save` makes the preview
             // token, and the database fills in the rest, so the post is a
-            // draft that is not featured, without an author and images.
+            // draft that is not featured, without images.
             ..saved_columns(actor, input)
         }
         .insert(txn)
         .await?;
+        post_labels::Model::replace_label_ids(txn, post.id, &no_labels, input.label_ids()).await?;
         record_save(txn, actor, &post, Reason::Create, None, request_id).await?;
         Ok(post)
     }
@@ -405,10 +439,10 @@ impl Model {
 }
 
 impl ActiveModel {
-    /// Saves `input` over this live post as `actor`: the row, then its next
-    /// revision and the `update` entry (`revert` for a save that was loaded
-    /// from an earlier revision) with the names of the changed fields, in
-    /// `txn` (ADR 0011 §7), and returns the stored row.
+    /// Saves `input` over this live post as `actor`: the row and its labels,
+    /// then its next revision and the `update` entry (`revert` for a save that
+    /// was loaded from an earlier revision) with the names of the changed
+    /// fields, in `txn` (ADR 0011 §7), and returns the stored row.
     ///
     /// - `self`: the post, from a stored row (`into_active_model`). Only its
     ///   `id` is read, so a column set on `self` is never written (parity
@@ -433,6 +467,9 @@ impl ActiveModel {
     /// - [`ModelError::Any`] with [`EditPostError::NoId`] when `self` has no
     ///   `id`, before any query;
     /// - [`ModelError::EntityNotFound`] when no live post has the id;
+    /// - [`ModelError::Any`] with a [`FieldError`] when a label that the post
+    ///   does not have yet, or the author, is not a live one
+    ///   (`revisions::refused_field`), before any write;
     /// - every error of `revisions::record_save`, among them a `revert_of`
     ///   that names no revision of the post (`revisions::unknown_revert_of`)
     ///   and a refused activity entry;
@@ -449,6 +486,14 @@ impl ActiveModel {
             ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
             ActiveValue::NotSet => return Err(ModelError::wrap(EditPostError::NoId)),
         };
+        // Before the links are read: a second save of the post waits here, and
+        // then compares with what this one stored.
+        Model::lock_live_by_id(txn, id).await?;
+        let stored_labels = post_labels::Model::label_ids(txn, id)
+            .await?
+            .into_iter()
+            .collect();
+        check_references(txn, input, &stored_labels).await?;
         let post = Entity::update_many()
             .set(saved_columns(actor, input))
             .col_expr(Column::UpdatedAt, Expr::current_timestamp())
@@ -459,9 +504,91 @@ impl ActiveModel {
             .into_iter()
             .next()
             .ok_or(ModelError::EntityNotFound)?;
+        post_labels::Model::replace_label_ids(txn, id, &stored_labels, input.label_ids()).await?;
         let reason = Reason::of_edit(revert_of);
         record_save(txn, actor, &post, reason, revert_of, request_id).await?;
         Ok(post)
+    }
+}
+
+/// Checks that a save names live records only (POS-H11), in the order of the
+/// post form: the labels that it adds, then its author.
+///
+/// - `txn`: the save's transaction, in which the records stay locked.
+/// - `input`: the checked properties.
+/// - `stored_labels`: the ids of the labels that the post already has, which
+///   are not asked about (the module documentation says why).
+///
+/// # Errors
+///
+/// [`ModelError::Any`] with a [`FieldError`] on the refused field, and
+/// [`ModelError::DbErr`] when a query fails.
+async fn check_references(
+    txn: &DatabaseTransaction,
+    input: &PostInput,
+    stored_labels: &BTreeSet<i64>,
+) -> ModelResult<()> {
+    let added_labels = input.label_ids() - stored_labels;
+    let live_labels = labels::Model::find_live();
+    lock_every(
+        txn,
+        live_labels,
+        labels::Column::Id,
+        LABEL_IDS_FIELD,
+        &added_labels,
+    )
+    .await?;
+    let author = input.author_id().into_iter().collect();
+    let live_authors = authors::Model::find_live();
+    lock_every(
+        txn,
+        live_authors,
+        authors::Column::Id,
+        AUTHOR_ID_FIELD,
+        &author,
+    )
+    .await
+}
+
+/// Locks the rows of `select` with the ids `ids` until `txn` ends, or refuses
+/// `field` when one of them is missing.
+///
+/// - `txn`: the save's transaction.
+/// - `select`: the rows that the field may name, the live ones.
+/// - `id_column`: their id column.
+/// - `field`: the request member that holds the ids.
+/// - `ids`: the ids; none asks nothing.
+///
+/// The lock is `FOR SHARE`: other saves may name the same records, while a
+/// move to the trash or a permanent delete waits. Otherwise a save could be
+/// committed with a label that went to the trash meanwhile, or fail with a
+/// foreign key error. The rows are locked in the order of their ids.
+async fn lock_every<E: EntityTrait>(
+    txn: &DatabaseTransaction,
+    select: Select<E>,
+    id_column: E::Column,
+    field: &'static str,
+    ids: &BTreeSet<i64>,
+) -> ModelResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    // One array parameter and no list of them: PostgreSQL takes at most
+    // 65,535 parameters, and a body has room for more ids.
+    let found = select
+        .select_only()
+        .column(id_column)
+        .filter(id_column.eq_any(ids.iter().copied()))
+        .order_by_asc(id_column)
+        .lock_shared()
+        .into_tuple::<i64>()
+        .all(txn)
+        .await?;
+    if found.len() == ids.len() {
+        Ok(())
+    } else {
+        let unavailable = FieldError::new(field, FieldRule::UnavailableRecord);
+        Err(ModelError::wrap(unavailable))
     }
 }
 
@@ -474,6 +601,7 @@ fn saved_columns(actor: Actor, input: &PostInput) -> ActiveModel {
         title: ActiveValue::Set(input.title().to_owned()),
         description: ActiveValue::Set(input.description().map(str::to_owned)),
         date: ActiveValue::Set(Some(input.midnight().into())),
+        author_id: ActiveValue::Set(input.author_id()),
         color: ActiveValue::Set(input.color().to_owned()),
         updated_by: ActiveValue::Set(actor.user_id()),
         ..Default::default()

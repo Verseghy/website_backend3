@@ -4,15 +4,19 @@
 //! - The list contract of `GET /api/admin/posts` ([`LIST`]): the fields a
 //!   list of posts may be sorted on and the filters it takes.
 //! - The properties of a post save ([`PostInput::check`]): the title, the
-//!   short description, the date and the colour, checked with the shared
-//!   input rules of `super::input`. The date is required on every save, also
-//!   of a draft (ADR 0018 §1.3). The limits are the legacy ones.
+//!   short description, the date, the labels, the author and the colour,
+//!   checked with the shared input rules of `super::input`. The date is
+//!   required on every save, also of a draft (ADR 0018 §1.3). The limits are
+//!   the legacy ones. Whether the labels and the author are live ones only
+//!   the database knows: `models::posts` checks it (POS-H11).
 //! - The revision snapshot of a post ([`PostRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4).
 //!
-//! A save writes neither the labels and the author, nor the content, the
-//! images, `featured` and `published` yet: they come with their own slices.
-//! Who may edit a published post is a record rule of `super::authz`.
+//! A save does not write the content, the images, `featured` and `published`
+//! yet: they come with their own slices. Who may edit a published post is a
+//! record rule of `super::authz`.
+
+use std::collections::BTreeSet;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -35,6 +39,14 @@ pub const DESCRIPTION_FIELD: &str = "description";
 /// The date field of a post save, as the request DTO spells it, and the
 /// column it is stored in.
 pub const DATE_FIELD: &str = "date";
+
+/// The labels field of a post save, as the request DTO and the revision
+/// snapshot spell it: the ids of the post's labels.
+pub const LABEL_IDS_FIELD: &str = "label_ids";
+
+/// The author field of a post save, as the request DTO and the revision
+/// snapshot spell it, and the column it is stored in.
+pub const AUTHOR_ID_FIELD: &str = "author_id";
 
 /// The colour field of a post save, as the request DTO spells it, and the
 /// column it is stored in.
@@ -77,6 +89,10 @@ pub struct PostInput {
     description: Option<String>,
     /// The Europe/Budapest midnight of the post's day.
     midnight: DateTime<Utc>,
+    /// The ids of the post's labels, each once; empty for none.
+    label_ids: BTreeSet<i64>,
+    /// The id of the post's author; `None` for a draft without one.
+    author_id: Option<i64>,
     /// The trimmed colour, `#rrggbb`.
     color: String,
 }
@@ -91,10 +107,15 @@ impl PostInput {
     /// - `date`: the post's calendar day; `None` when the request sent `null`
     ///   or left the member out. Nothing is filled in here: the form shows
     ///   today's date before the save, and the editor sees what is stored.
+    /// - `label_ids`: the ids of all the labels the post has after the save,
+    ///   in any order. An id that is there twice counts once.
+    /// - `author_id`: the id of the post's author; `None` for none.
     /// - `color`: the colour as the request sent it.
     ///
     /// The texts are trimmed, and the description keeps its line breaks. A
-    /// description that is empty once trimmed is none (SHR-09).
+    /// description that is empty once trimmed is none (SHR-09). The ids have
+    /// no rule of their own here: the model refuses one that names no live
+    /// record, whatever number it is.
     ///
     /// # Errors
     ///
@@ -108,6 +129,8 @@ impl PostInput {
         title: &str,
         description: Option<&str>,
         date: Option<NaiveDate>,
+        label_ids: impl IntoIterator<Item = i64>,
+        author_id: Option<i64>,
         color: &str,
     ) -> Result<Self, PostInputError> {
         Ok(Self {
@@ -118,6 +141,8 @@ impl PostInput {
                 DESCRIPTION_MAX_CHARS,
             )?,
             midnight: input::stored_day(DATE_FIELD, date.ok_or(PostInputError::DateRequired)?)?,
+            label_ids: label_ids.into_iter().collect(),
+            author_id,
             color: input::color(COLOR_FIELD, color)?,
         })
     }
@@ -139,6 +164,18 @@ impl PostInput {
     #[must_use]
     pub const fn midnight(&self) -> DateTime<Utc> {
         self.midnight
+    }
+
+    /// The ids of the post's labels, each once, ascending.
+    #[must_use]
+    pub const fn label_ids(&self) -> &BTreeSet<i64> {
+        &self.label_ids
+    }
+
+    /// The id of the post's author, `None` (stored as NULL) for none.
+    #[must_use]
+    pub const fn author_id(&self) -> Option<i64> {
+        self.author_id
     }
 
     /// The checked colour.
@@ -192,8 +229,8 @@ impl RevisionSnapshot for PostRevision {
         TITLE_FIELD,
         DESCRIPTION_FIELD,
         DATE_FIELD,
-        "label_ids",
-        "author_id",
+        LABEL_IDS_FIELD,
+        AUTHOR_ID_FIELD,
         COLOR_FIELD,
         "index_image",
         "images",
@@ -202,11 +239,11 @@ impl RevisionSnapshot for PostRevision {
     ];
     const REFERENCES: &'static [Reference] = &[
         Reference {
-            field: "label_ids",
+            field: LABEL_IDS_FIELD,
             table: "labels",
         },
         Reference {
-            field: "author_id",
+            field: AUTHOR_ID_FIELD,
             table: "authors",
         },
     ];
@@ -369,6 +406,17 @@ mod tests {
         day("2026-10-24")
     }
 
+    /// [`PostInput::check`] of a post without labels and author, which have no
+    /// rule of their own here.
+    fn check(
+        title: &str,
+        description: Option<&str>,
+        date: Option<NaiveDate>,
+        color: &str,
+    ) -> Result<PostInput, PostInputError> {
+        PostInput::check(title, description, date, [], None, color)
+    }
+
     /// The refusal of `field` for `rule`.
     fn refused(field: &'static str, rule: FieldRule) -> Result<PostInput, PostInputError> {
         Err(PostInputError::Field(FieldError::new(field, rule)))
@@ -376,7 +424,7 @@ mod tests {
 
     #[test]
     fn a_post_is_stored_trimmed_with_its_budapest_midnight() {
-        let input = PostInput::check(
+        let input = check(
             "\u{feff} Őszi  hír \n",
             Some("\tElső sor\n\nMásodik "),
             Some(valid_day()),
@@ -392,12 +440,30 @@ mod tests {
                 .expect("an instant")
         );
         assert_eq!(input.color(), "#1e88E5");
+        assert_eq!(input.label_ids(), &BTreeSet::new());
+        assert_eq!(input.author_id(), None);
+    }
+
+    #[test]
+    fn a_post_has_each_label_once_whatever_the_order() {
+        // An id that no record can have passes too: the model refuses it.
+        let input = PostInput::check(
+            "Hír",
+            None,
+            Some(valid_day()),
+            [5, 2, 5, -1, 2],
+            Some(0),
+            COLOR,
+        )
+        .expect("valid");
+        assert_eq!(input.label_ids(), &BTreeSet::from([-1, 2, 5]));
+        assert_eq!(input.author_id(), Some(0));
     }
 
     #[test]
     fn an_empty_description_is_none() {
         for empty in [None, Some(""), Some(" \r\n\t"), Some("\u{a0}\u{feff}")] {
-            let input = PostInput::check("Hír", empty, Some(valid_day()), COLOR).expect("valid");
+            let input = check("Hír", empty, Some(valid_day()), COLOR).expect("valid");
             assert_eq!(input.description(), None, "{empty:?}");
         }
     }
@@ -406,16 +472,15 @@ mod tests {
     fn the_title_takes_1_to_255_characters_and_the_description_up_to_1024() {
         // Two bytes each: the limits count characters.
         let (title, description) = ("Ő".repeat(255), "ű".repeat(1024));
-        let longest =
-            PostInput::check(&title, Some(&description), Some(valid_day()), COLOR).expect("valid");
+        let longest = check(&title, Some(&description), Some(valid_day()), COLOR).expect("valid");
         assert_eq!(longest.title(), title);
         assert_eq!(longest.description(), Some(description.as_str()));
         assert_eq!(
-            PostInput::check(&format!("{title}x"), None, Some(valid_day()), COLOR),
+            check(&format!("{title}x"), None, Some(valid_day()), COLOR),
             refused(TITLE_FIELD, FieldRule::TooLong { max: 255 })
         );
         assert_eq!(
-            PostInput::check(
+            check(
                 "x",
                 Some(&format!("{description}x")),
                 Some(valid_day()),
@@ -425,7 +490,7 @@ mod tests {
         );
         for empty in ["", " \n", "\u{feff}"] {
             assert_eq!(
-                PostInput::check(empty, None, Some(valid_day()), COLOR),
+                check(empty, None, Some(valid_day()), COLOR),
                 refused(TITLE_FIELD, FieldRule::Required),
                 "{empty:?}"
             );
@@ -435,7 +500,7 @@ mod tests {
     #[test]
     fn a_post_without_a_date_or_with_a_day_that_cannot_be_stored_is_refused() {
         assert_eq!(
-            PostInput::check("Hír", None, None, COLOR),
+            check("Hír", None, None, COLOR),
             Err(PostInputError::DateRequired)
         );
         assert_eq!(
@@ -443,7 +508,7 @@ mod tests {
             "date is required: every save of a post sets its date"
         );
         assert_eq!(
-            PostInput::check("Hír", None, Some(day("2100-07-01")), COLOR),
+            check("Hír", None, Some(day("2100-07-01")), COLOR),
             refused(DATE_FIELD, FieldRule::InvalidDay { max_year: 2099 })
         );
     }
@@ -457,7 +522,7 @@ mod tests {
             ("kék", FieldRule::InvalidColor),
         ] {
             assert_eq!(
-                PostInput::check("Hír", None, Some(valid_day()), color),
+                check("Hír", None, Some(valid_day()), color),
                 refused(COLOR_FIELD, rule),
                 "{color:?}"
             );
@@ -469,19 +534,19 @@ mod tests {
         let nul = || Some("a\0");
         for (outcome, expected) in [
             (
-                PostInput::check("", nul(), None, ""),
+                check("", nul(), None, ""),
                 refused(TITLE_FIELD, FieldRule::Required),
             ),
             (
-                PostInput::check("Hír", nul(), None, ""),
+                check("Hír", nul(), None, ""),
                 refused(DESCRIPTION_FIELD, FieldRule::InvalidCharacter),
             ),
             (
-                PostInput::check("Hír", None, None, ""),
+                check("Hír", None, None, ""),
                 Err(PostInputError::DateRequired),
             ),
             (
-                PostInput::check("Hír", None, Some(valid_day()), ""),
+                check("Hír", None, Some(valid_day()), ""),
                 refused(COLOR_FIELD, FieldRule::Required),
             ),
         ] {
@@ -546,17 +611,26 @@ mod tests {
             title in any::<String>(),
             description in any::<Option<String>>(),
             days in 0_i32..1_000_000,
+            label_ids in any::<Vec<i64>>(),
+            author_id in any::<Option<i64>>(),
             color in "( )?#[0-9a-fA-F]{5,7}",
         ) {
             let date = NaiveDate::from_num_days_from_ce_opt(days).expect("a day");
-            if let Ok(input) =
-                PostInput::check(&title, description.as_deref(), Some(date), &color)
-            {
+            if let Ok(input) = PostInput::check(
+                &title,
+                description.as_deref(),
+                Some(date),
+                label_ids.iter().copied(),
+                author_id,
+                &color,
+            ) {
                 prop_assert_eq!(input.title(), trim(&title));
                 prop_assert!((1..=TITLE_MAX_CHARS).contains(&char_count(input.title())));
                 let expected = description.as_deref().map(trim).filter(|text| !text.is_empty());
                 prop_assert_eq!(input.description(), expected);
                 prop_assert_eq!(input.color(), trim(&color));
+                prop_assert_eq!(input.label_ids(), &label_ids.into_iter().collect());
+                prop_assert_eq!(input.author_id(), author_id);
                 // The stored midnight reads back as the day that was sent.
                 prop_assert_eq!(midnight_to_date(input.midnight()), Ok(date));
                 // A stored post checks again to itself.
@@ -565,6 +639,8 @@ mod tests {
                         input.title(),
                         input.description(),
                         Some(date),
+                        input.label_ids().iter().copied(),
+                        input.author_id(),
                         input.color()
                     ),
                     Ok(input.clone())
@@ -578,7 +654,7 @@ mod tests {
             description in any::<Option<String>>(),
             color in any::<String>(),
         ) {
-            prop_assert!(PostInput::check(&title, description.as_deref(), None, &color).is_err());
+            prop_assert!(check(&title, description.as_deref(), None, &color).is_err());
         }
 
         #[test]

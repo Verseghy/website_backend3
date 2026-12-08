@@ -1,9 +1,10 @@
 /**
- * The post forms (parity POS-F01, POS-H14; SHR-06, SHR-07, SHR-08, SHR-18,
- * NEW-06) in the whole admin over one `fetch` stub: the tabs, the server's
- * today on a new post and on an undated draft, what each save sends, the
- * refusals at their inputs, the history with a revert, and a
- * published post, which is read only. What every resource form shares is
+ * The post forms (parity POS-F01, POS-H11, POS-H14; SHR-06, SHR-07, SHR-08,
+ * SHR-18, NEW-06) in the whole admin over one `fetch` stub: the tabs, the
+ * server's today on a new post and on an undated draft, the labels and the
+ * author, what each save sends, the refusals at their inputs, the history with
+ * a revert, and a published post, which is read only. The picker itself is
+ * tested in `RecordPicker.test.tsx`. What every resource form shares is
  * tested with the labels (`labels/LabelForm.test.tsx`, `history/`), and the
  * tabs in `FormTabs.test.tsx`. The rules are the server's
  * (`tests/requests/admin_posts_write.rs`, and `e2e/post-forms.spec.ts`
@@ -41,11 +42,25 @@ const DRAFT: PostResponse = {
   description: "Első sor\nMásodik sor",
   color: "#1E88E5",
   index_image: null,
+  label_ids: [2, 4],
+  author_id: 8,
   author_name: "Alma szakkör",
   featured: false,
   date: "2026-10-24",
   published: false,
 }
+
+/** The live labels; 4 is in the trash, and its link stays on the draft. */
+const LABELS = [
+  { id: 2, name: "zene" },
+  { id: 5, name: "sport" },
+].map((label) => ({ ...label, color: "#123456" }))
+
+/** The live authors. */
+const AUTHORS = [
+  { id: 3, name: "Őz szakkör" },
+  { id: 8, name: "Alma szakkör" },
+].map((author) => ({ ...author, description: null, image: null }))
 
 /** An invented account with every post action that has a route. */
 const ME: MeResponse = {
@@ -114,7 +129,18 @@ function mount(
   const saves: [string, unknown][] = []
   const reads: string[] = []
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-    const { pathname } = new URL(String(input), "https://backend3.example")
+    const { pathname, searchParams } = new URL(
+      String(input),
+      "https://backend3.example"
+    )
+    /** One page of `rows`, or those that the `id` filter names. */
+    const page = (rows: readonly { readonly id: number }[]) => {
+      const ids = searchParams.getAll("id")
+      const data = rows.filter(
+        ({ id }) => ids.length === 0 || ids.includes(String(id))
+      )
+      return Response.json({ data, total: data.length })
+    }
     const path = pathname.replace(/^\/api\/admin/, "")
     const method = init?.method ?? "GET"
     if (method !== "GET") {
@@ -129,6 +155,10 @@ function mount(
         return Response.json(ME)
       case "/posts/defaults":
         return defaults()
+      case "/labels":
+        return page(LABELS)
+      case "/authors":
+        return page(AUTHORS)
       case "/posts":
         return Response.json({ data: [post], total: 1 })
       case "/posts/7":
@@ -187,6 +217,37 @@ const dateInput = () => screen.getByRole("textbox", { name: /^Dátum/ })
 /** The colour's text field. */
 const colorInput = () => screen.getByRole("textbox", { name: /^Szín/ })
 
+/** The button that opens the labels' popup. */
+const labelsButton = () => screen.getByRole("button", { name: /^Címkék / })
+
+/** The button that opens the author's popup. */
+const authorButton = () => screen.getByRole("button", { name: /^Szerző / })
+
+/**
+ * The chosen labels or authors, in the order shown.
+ *
+ * @param name - the field's label.
+ */
+const picked = (name: string) =>
+  within(screen.getByRole("list", { name }))
+    .getAllByRole("listitem")
+    .map((item) => item.textContent)
+
+/**
+ * Chooses a record of a picker's popup.
+ *
+ * @param button - the picker's button.
+ * @param name - the record's name.
+ */
+async function pick(button: HTMLElement, name: string): Promise<void> {
+  await userEvent.click(button)
+  await userEvent.click(await screen.findByRole("option", { name }))
+  await userEvent.keyboard("{Escape}")
+  await waitFor(() => {
+    expect(screen.queryByRole("option")).toBeNull()
+  })
+}
+
 /**
  * Clicks a button of the page.
  *
@@ -220,6 +281,8 @@ describe("creating a post", () => {
     expect(descriptionInput()).toHaveAccessibleDescription(help.description)
     expect(dateInput()).toBeRequired()
     expect(dateInput()).toHaveAccessibleDescription(help.date)
+    expect(labelsButton()).toHaveAccessibleDescription(help.labels)
+    expect(authorButton()).toHaveAccessibleDescription(help.author)
     expect(colorInput()).toBeRequired()
     expect(colorInput()).toHaveAccessibleDescription(help.color)
 
@@ -237,6 +300,10 @@ describe("creating a post", () => {
     const { router, saves } = mount("/admin/posts/create")
     await userEvent.type(await titleInput(), "Nyári hír")
     expect(dateInput()).toHaveValue("2026. 07. 15.")
+    await pick(labelsButton(), "zene")
+    await pick(labelsButton(), "sport")
+    await pick(authorButton(), "Őz szakkör")
+    expect(picked("Címkék")).toEqual(["sport", "zene"])
     await userEvent.type(colorInput(), "#1E88E5")
     expect(saves).toEqual([])
     await click(save_and_back)
@@ -250,6 +317,8 @@ describe("creating a post", () => {
           title: "Nyári hír",
           description: null,
           date: "2026-07-15",
+          label_ids: [2, 5],
+          author_id: 3,
           color: "#1E88E5",
         },
       ],
@@ -289,15 +358,24 @@ describe("creating a post", () => {
     await userEvent.type(await titleInput(), "Nyári hír")
     await userEvent.clear(dateInput())
     await userEvent.type(dateInput(), "2026. 8. 1.")
+    await pick(labelsButton(), "zene")
     await userEvent.type(colorInput(), "#1E88E5")
     await click(save_and_new)
     await waitFor(async () => {
       expect(await titleInput()).toHaveValue("")
     })
     expect(saves).toEqual([
-      ["POST /posts", expect.objectContaining({ date: "2026-08-01" })],
+      [
+        "POST /posts",
+        expect.objectContaining({
+          date: "2026-08-01",
+          label_ids: [2],
+          author_id: null,
+        }),
+      ],
     ])
     expect(dateInput()).toHaveValue("2026. 07. 15.")
+    expect(screen.queryByRole("list", { name: "Címkék" })).toBeNull()
   })
 
   it("refuses an empty title, date and colour without a request, from any tab", async () => {
@@ -340,6 +418,10 @@ describe("editing a draft", () => {
     expect(descriptionInput()).toHaveValue(DRAFT.description)
     expect(dateInput()).toHaveValue("2026. 10. 24.")
     expect(colorInput()).toHaveValue(DRAFT.color)
+    await waitFor(() => {
+      expect(picked("Címkék")).toEqual(["#4 (lomtárban vagy törölve)", "zene"])
+      expect(picked("Szerző")).toEqual(["Alma szakkör"])
+    })
     await userEvent.clear(descriptionInput())
     await click(save_and_edit)
     await waitFor(() => {
@@ -350,8 +432,35 @@ describe("editing a draft", () => {
             title: DRAFT.title,
             description: null,
             date: "2026-10-24",
+            // With the label in the trash, whose link stays (ADR 0011 §3).
+            label_ids: [2, 4],
+            author_id: 8,
             color: DRAFT.color,
           },
+        ],
+      ])
+    })
+  })
+
+  it("keeps the labels and the author that were changed when the post is read again", async () => {
+    const { queryClient, saves, reads } = mount("/admin/posts/7")
+    await titleInput()
+    await pick(labelsButton(), "sport")
+    await userEvent.click(
+      await screen.findByRole("button", { name: "„Alma szakkör” levétele" })
+    )
+    const before = reads.filter((path) => path === "/posts/7").length
+    // What react-query does when the window gets the focus again.
+    await act(() => queryClient.refetchQueries({ stale: true }))
+    expect(reads.filter((path) => path === "/posts/7").length).toBeGreaterThan(
+      before
+    )
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({ label_ids: [2, 4, 5], author_id: null }),
         ],
       ])
     })
@@ -387,6 +496,10 @@ describe("editing a draft", () => {
       expect(await titleInput()).toHaveValue("2026-01-05")
     })
     expect(dateInput()).toHaveValue("2026. 01. 05.")
+    await waitFor(() => {
+      expect(picked("Címkék")).toEqual(["sport", "zene"])
+      expect(picked("Szerző")).toEqual(["Őz szakkör"])
+    })
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
@@ -396,6 +509,8 @@ describe("editing a draft", () => {
             title: "2026-01-05",
             description: null,
             date: "2026-01-05",
+            label_ids: [2, 5],
+            author_id: 3,
             color: "#FDD835",
             revert_of: 1,
           },
@@ -417,6 +532,9 @@ describe("a published post", () => {
       await titleInput(),
       descriptionInput(),
       dateInput(),
+      labelsButton(),
+      authorButton(),
+      screen.getByRole("button", { name: "„Alma szakkör” levétele" }),
       colorInput(),
     ]) {
       expect(input).toBeDisabled()
@@ -455,6 +573,20 @@ describe("a refused post", () => {
       { max: 255 },
       titleInput,
       "Legfeljebb 255 karakter lehet.",
+    ],
+    [
+      "field_unavailable_record",
+      "label_ids",
+      {},
+      labelsButton,
+      `${help.labels} ${hu.errors.field_unavailable_record}`,
+    ],
+    [
+      "field_unavailable_record",
+      "author_id",
+      {},
+      authorButton,
+      `${help.author} ${hu.errors.field_unavailable_record}`,
     ],
   ])("shows %s at its input", async (code, field, params, input, message) => {
     const { router, saves } = mount("/admin/posts/7", {

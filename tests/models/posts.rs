@@ -142,19 +142,27 @@ async fn the_admin_list_orders_searches_and_filters_the_live_posts() {
 }
 
 #[tokio::test]
-async fn a_row_is_read_by_id_with_its_author_and_not_from_the_trash() {
+async fn a_row_is_read_by_id_with_its_author_and_labels_and_not_from_the_trash() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         insert_posts(db).await;
-        for (id, title, author) in [
-            (1, "Közzétett", Some("Próba szakkör")),
-            (2, "Piszkozat", None),
+        // The label 2 is in the trash; its link stays (ADR 0011 §3).
+        db.execute_unprepared(
+            "INSERT INTO labels (id, name, color, deleted_at) VALUES \
+             (2, 'Törölt', '#123456', '2026-12-07 08:00+00'); \
+             INSERT INTO post_labels (post_id, label_id) VALUES (1, 2); \
+             DELETE FROM post_labels WHERE post_id = 2",
+        )
+        .await
+        .expect("the links");
+        for (id, title, author, label_ids) in [
+            (1, "Közzétett", Some((1, "Próba szakkör")), &[1, 2][..]),
+            (2, "Piszkozat", None, &[]),
         ] {
             let row = Model::find_live_row_by_id(db, id).await.expect(title);
-            assert_eq!(
-                (row.id, row.title.as_str(), row.author_name.as_deref()),
-                (id, title, author)
-            );
+            assert_eq!((row.id, row.title.as_str()), (id, title));
+            assert_eq!(row.author_id.zip(row.author_name.as_deref()), author);
+            assert_eq!(row.label_ids, label_ids);
         }
         for missing in [3, 4] {
             assert!(

@@ -1,0 +1,423 @@
+/**
+ * The form input that refers to other records by id (parity POS-F01,
+ * POS-H11): one record (a post's author) or several (its labels). The chosen
+ * records are shown by name, each with a button that takes it off, and a
+ * button opens a popup that searches the live ones.
+ *
+ * Why it exists: the kit's autocomplete inputs show nothing for an id whose
+ * record is in the trash, so the editor could neither see it nor take it off;
+ * their search box has no name, and neither do their remove buttons. The list
+ * is not the kit's `Command` either: cmdk would bring into the bundle a package
+ * without a licence file, which needs a recorded decision first (ADR 0038).
+ *
+ * - The form's value is the id, or `null`; with `multiple`, the ids in
+ *   ascending order, as the server stores them, so a record that was taken
+ *   off and added again leaves the form unchanged.
+ * - Only live records are offered (ADR 0011 §3): the list answers no other.
+ *   An id that it does not answer is shown as a record in the trash, and it
+ *   is kept until the editor takes it off.
+ * - The server does the matching (ADR 0020), and answers the smallest page of
+ *   a list, {@link OFFERED}. The names are shown in the Hungarian alphabet,
+ *   and records with the same name newest first (ADR 0020 §4).
+ */
+import { keepPreviousData } from "@tanstack/react-query"
+import { CheckIcon, XIcon } from "lucide-react"
+import {
+  FieldTitle,
+  useGetList,
+  useGetMany,
+  useInput,
+  useResourceContext,
+  type InputProps,
+} from "ra-core"
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react"
+
+import { FormError, FormField, FormLabel } from "@/components/admin"
+import { InputHelperText } from "@/components/admin/input-helper-text"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
+import { PAGE_SIZES, SEARCH_PARAM } from "@/data-provider/list-contract"
+import { useT, type MessageKey } from "@/i18n/keys"
+import { cn } from "@/lib/utils"
+
+/** The most records that the popup offers at once. */
+const OFFERED = PAGE_SIZES[0]
+
+/** The longest search term that the server takes (`search.term_too_long`). */
+const MAX_TERM = 200
+
+/** How long the typing must rest before the server is asked, in ms. */
+const TYPING_PAUSE = 250
+
+/** How far the arrow keys move the highlight of the list. */
+const STEPS = new Map([
+  ["ArrowDown", 1],
+  ["ArrowUp", -1],
+])
+
+/** What the picker needs of a record: every `name` is one line of text. */
+interface NamedRecord {
+  readonly id: number
+  readonly name: string
+}
+
+/** The order of names, the same as in the admin lists (ADR 0020 §4). */
+const COLLATOR = new Intl.Collator("hu")
+
+/**
+ * Compares two records by name, then by id, the higher one first.
+ *
+ * @param a - a record.
+ * @param b - another one.
+ * @returns a negative number when `a` comes first, a positive one for `b`.
+ */
+function byName(a: NamedRecord, b: NamedRecord): number {
+  return COLLATOR.compare(a.name, b.name) || b.id - a.id
+}
+
+/** Props of {@link RecordPicker}. */
+export interface RecordPickerProps extends Pick<
+  InputProps,
+  "source" | "disabled"
+> {
+  /** The `hu.ts` key of the field's label. */
+  readonly label: MessageKey
+  /** The resource of the records, whose list takes `q` and sorts on `name`. */
+  readonly reference: string
+  /** Whether the field holds several records. */
+  readonly multiple?: boolean
+  /** The `hu.ts` key of the help text under the field. */
+  readonly helperText?: MessageKey
+}
+
+/** Props of {@link Search}. */
+interface SearchProps {
+  /** The resource of the records. */
+  readonly reference: string
+  /** Whether the field holds several records. */
+  readonly multiple: boolean
+  /** The ids that the field holds, which are ticked. */
+  readonly chosen: readonly number[]
+  /** Called with the record that the editor chose, a ticked one too. */
+  readonly onChoose: (record: NamedRecord) => void
+}
+
+/**
+ * The inside of the popup: the search box, the offered records, and a line
+ * that says what else there is. It is mounted while the popup is open, so
+ * every opening starts with an empty term and asks the server again.
+ *
+ * The focus stays in the search box, as the ARIA combobox pattern has it: the
+ * arrow keys move the highlight, and Enter chooses the highlighted record.
+ *
+ * @param props - see {@link SearchProps}.
+ * @returns the search.
+ */
+function Search({ reference, multiple, chosen, onChoose }: SearchProps) {
+  const t = useT()
+  const listId = useId()
+  const input = useRef<HTMLInputElement>(null)
+  const list = useRef<HTMLUListElement>(null)
+  const [text, setText] = useState("")
+  const [term, setTerm] = useState("")
+  const [highlightedId, setHighlightedId] = useState<number>()
+  useEffect(() => {
+    const pause = setTimeout(() => {
+      setTerm(text.trim())
+    }, TYPING_PAUSE)
+    return () => {
+      clearTimeout(pause)
+    }
+  }, [text])
+  const { data, total, isError, isPlaceholderData } = useGetList<NamedRecord>(
+    reference,
+    {
+      pagination: { page: 1, perPage: OFFERED },
+      sort: { field: "name", order: "ASC" },
+      filter: term === "" ? {} : { [SEARCH_PARAM]: term },
+    },
+    { placeholderData: keepPreviousData }
+  )
+  const offered = isError ? [] : (data ?? []).toSorted(byName)
+  // The last answer stays until the next one is there. Nothing can be chosen
+  // from it: Enter right after the typing would take a record of the old one.
+  const isStale = text.trim() !== term || isPlaceholderData
+  // The first record, until the arrow keys or the mouse move on.
+  const highlighted = Math.max(
+    offered.findIndex(({ id }) => id === highlightedId),
+    0
+  )
+
+  const choose = (record: NamedRecord) => {
+    if (!isStale) {
+      onChoose(record)
+      // The next term replaces this one.
+      input.current?.focus()
+      input.current?.select()
+    }
+  }
+  const press = (event: KeyboardEvent) => {
+    const step = STEPS.get(event.key)
+    if (step === undefined && event.key !== "Enter") {
+      return
+    }
+    event.preventDefault()
+    if (offered.length === 0) {
+      return
+    }
+    if (step === undefined) {
+      choose(offered[highlighted])
+      return
+    }
+    const last = offered.length - 1
+    const next = Math.min(Math.max(highlighted + step, 0), last)
+    setHighlightedId(offered[next].id)
+    list.current?.children[next].scrollIntoView({ block: "nearest" })
+  }
+
+  let status: MessageKey | undefined
+  if (isError) {
+    status = "app.form.picker.failed"
+  } else if (data !== undefined && !isStale) {
+    if (offered.length === 0) {
+      status = "app.form.picker.no_match"
+    } else if ((total ?? 0) > offered.length) {
+      status = "app.form.picker.more"
+    }
+  }
+  return (
+    <div className="flex flex-col gap-1 p-1">
+      <Input
+        ref={input}
+        role="combobox"
+        aria-label={t("app.form.picker.search")}
+        aria-autocomplete="list"
+        aria-expanded
+        aria-controls={listId}
+        aria-activedescendant={
+          offered.length === 0
+            ? undefined
+            : `${listId}-${offered[highlighted].id}`
+        }
+        autoComplete="off"
+        maxLength={MAX_TERM}
+        value={text}
+        onChange={(event) => {
+          setText(event.target.value)
+          setHighlightedId(undefined)
+        }}
+        onKeyDown={press}
+      />
+      <ul
+        ref={list}
+        id={listId}
+        role="listbox"
+        aria-label={t("app.form.picker.offered")}
+        aria-multiselectable={multiple}
+        aria-busy={isStale}
+        className={cn("max-h-72 overflow-y-auto", isStale && "opacity-50")}
+      >
+        {offered.map((record, index) => (
+          <li
+            key={record.id}
+            id={`${listId}-${record.id}`}
+            role="option"
+            aria-selected={chosen.includes(record.id)}
+            className={cn(
+              "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm select-none",
+              index === highlighted && "bg-muted"
+            )}
+            onMouseMove={() => {
+              setHighlightedId(record.id)
+            }}
+            onClick={() => {
+              choose(record)
+            }}
+          >
+            <span className="min-w-0 wrap-anywhere">{record.name}</span>
+            {chosen.includes(record.id) ? (
+              <CheckIcon className="ml-auto size-4 shrink-0" />
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      <p role="status" className="px-2 py-1 text-sm text-muted-foreground">
+        {status === undefined ? null : t(status)}
+      </p>
+    </div>
+  )
+}
+
+/**
+ * Renders the field of the surrounding form.
+ *
+ * @param props - see {@link RecordPickerProps}.
+ * @returns the label, the chosen records, the button of the popup, the help
+ *   text and the error.
+ */
+export function RecordPicker({
+  source,
+  label,
+  reference,
+  multiple = false,
+  disabled,
+  helperText,
+}: RecordPickerProps) {
+  const t = useT()
+  const resource = useResourceContext()
+  const labelId = useId()
+  const actionId = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [isOpen, setOpen] = useState(false)
+  // The names of the records picked here, until the server has answered them.
+  const [picked, setPicked] = useState<readonly NamedRecord[]>([])
+  const {
+    id,
+    field,
+    fieldState: { error },
+  } = useInput({ source, disabled })
+
+  const held: unknown = field.value
+  const ids = [held].flat().filter((one) => typeof one === "number")
+  const names = useGetMany<NamedRecord>(
+    reference,
+    { ids },
+    { placeholderData: keepPreviousData }
+  )
+
+  // A refused id may have gone to the trash since its name was read.
+  const { refetch } = names
+  useEffect(() => {
+    if (error !== undefined) {
+      void refetch()
+    }
+  }, [error, refetch])
+
+  const isAnswered = names.isSuccess && !names.isPlaceholderData
+  const chosen = ids
+    .map((one) => {
+      const isSame = (record: NamedRecord) => record.id === one
+      const live = names.data?.find(isSame)
+      const name = (live ?? picked.find(isSame))?.name
+      if (name === undefined && names.isPending) {
+        return { id: one, name: "…" }
+      }
+      return {
+        id: one,
+        name:
+          live === undefined && isAnswered
+            ? t("app.form.picker.unavailable", { name: name ?? `#${one}` })
+            : (name ?? `#${one}`),
+      }
+    })
+    .sort(byName)
+
+  const give = (next: readonly number[]) => {
+    field.onChange(
+      multiple ? next.toSorted((a, b) => a - b) : (next.at(-1) ?? null)
+    )
+  }
+  const remove = (one: number) => {
+    give(ids.filter((other) => other !== one))
+  }
+  const choose = (record: NamedRecord) => {
+    setPicked((known) => [...known, record])
+    if (!multiple) {
+      give([record.id])
+      setOpen(false)
+    } else if (ids.includes(record.id)) {
+      remove(record.id)
+    } else {
+      give([...ids, record.id])
+    }
+  }
+
+  let action: MessageKey = "app.form.picker.add"
+  if (!multiple) {
+    action =
+      ids.length === 0 ? "app.form.picker.choose" : "app.form.picker.replace"
+  }
+  // The ids that the kit gives its help text and its error.
+  const describedBy = [
+    helperText === undefined ? "" : `${id}-description`,
+    error === undefined ? "" : `${id}-message`,
+  ]
+    .join(" ")
+    .trim()
+  return (
+    <FormField id={id} name={field.name}>
+      <FormLabel id={labelId}>
+        <FieldTitle label={label} source={source} resource={resource} />
+      </FormLabel>
+      {chosen.length === 0 ? null : (
+        <ul aria-labelledby={labelId} className="flex flex-wrap gap-2">
+          {chosen.map((record) => (
+            <li key={record.id} className="max-w-full">
+              <Badge
+                variant="secondary"
+                className="h-auto max-w-full py-0 pr-0 text-sm whitespace-normal"
+              >
+                <span className="min-w-0 wrap-anywhere">{record.name}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("app.form.picker.remove", {
+                    name: record.name,
+                  })}
+                  disabled={field.disabled}
+                  onClick={() => {
+                    remove(record.id)
+                    // This button goes away, and the focus with it.
+                    trigger.current?.focus()
+                  }}
+                >
+                  <XIcon />
+                </Button>
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Popover open={isOpen} onOpenChange={setOpen}>
+        <PopoverTrigger
+          ref={(button: HTMLButtonElement | null) => {
+            trigger.current = button
+            field.ref(button)
+          }}
+          id={id}
+          // Both: the field's label alone would hide what the button says.
+          aria-labelledby={`${labelId} ${actionId}`}
+          aria-describedby={describedBy === "" ? undefined : describedBy}
+          disabled={field.disabled}
+          onBlur={field.onBlur}
+          render={
+            <Button
+              type="button"
+              variant="outline"
+              className="justify-self-start"
+            />
+          }
+        >
+          <span id={actionId}>{t(action)}</span>
+        </PopoverTrigger>
+        <PopoverContent align="start" aria-labelledby={labelId} className="p-0">
+          <Search
+            reference={reference}
+            multiple={multiple}
+            chosen={ids}
+            onChoose={choose}
+          />
+        </PopoverContent>
+      </Popover>
+      <InputHelperText helperText={helperText} />
+      <FormError />
+    </FormField>
+  )
+}

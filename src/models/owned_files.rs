@@ -318,7 +318,8 @@ pub async fn files_of_record<S: RevisionSnapshot>(
 /// # Errors
 ///
 /// - [`ModelError::Any`] with the [`FieldError`] of the column and
-///   [`FieldRule::UnknownImage`] for any other address ([`refused_field`]);
+///   [`FieldRule::UnknownImage`] for any other address
+///   (`super::revisions::refused_field`);
 /// - [`ModelError::Any`] with the [`OwnedFilesError`] of [`files_of_record`].
 pub async fn kept_image<S: RevisionSnapshot>(
     db: &impl ConnectionTrait,
@@ -344,21 +345,6 @@ pub async fn kept_image<S: RevisionSnapshot>(
         .find(|value| is_at_address(value))
         .map(|value| Some(value.to_owned()))
         .ok_or_else(|| ModelError::wrap(FieldError::new(owner.column, FieldRule::UnknownImage)))
-}
-
-/// The field that a write method refused once it had read the record, which
-/// the write contract answers with a `422`
-/// (`dtos::admin::write::field_error_envelope`).
-///
-/// - `error`: the error of a write method that called [`kept_image`].
-///
-/// `None` for every other error.
-#[must_use]
-pub fn refused_field(error: &ModelError) -> Option<FieldError> {
-    match error {
-        ModelError::Any(source) => source.downcast_ref().copied(),
-        _ => None,
-    }
 }
 
 /// The registered columns of record `entity_id`'s row as one JSON object,

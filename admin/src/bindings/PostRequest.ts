@@ -11,6 +11,12 @@ import type { CalendarDate } from "./CalendarDate";
  * description at most 1024, and a description that is `null`, empty or only
  * white space is stored as none. The date is required: a `null` is refused
  * on its field, `post.date_required`.
+ *
+ * The labels are all that the post has after the save, in any order. They
+ * and the author are always sent, `[]` and `null` for none. A label or an
+ * author that does not exist or is in the trash is refused on its field,
+ * `field_unavailable_record`. A label that the post already has stays
+ * accepted while it is in the trash.
  */
 export type PostRequest = { 
 /**
@@ -25,6 +31,14 @@ description: string | null,
  * The post's date, or `null` for a form whose date is empty.
  */
 date: CalendarDate | null, 
+/**
+ * The ids of the post's labels; `[]` for none.
+ */
+label_ids: Array<number>, 
+/**
+ * The id of the post's author, or `null` for none.
+ */
+author_id: number | null, 
 /**
  * The post's colour, `#rrggbb`.
  */
