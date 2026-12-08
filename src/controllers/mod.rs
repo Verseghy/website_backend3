@@ -12,6 +12,8 @@
 //! - [`request_id`]: the layer that drops a client's `x-request-id`, so
 //!   every request's id is one the server made (research: DECISIONS R23
 //!   (D119)).
+//! - [`request_log`]: one log line for each request, and the client address
+//!   on every line that a request logs (ADR 0023 §2, §9).
 //! - [`site`]: `/` and `/robots.txt` (ADR 0014).
 //! - [`storage`]: `/storage/**` served by backend3 itself, the fallback of
 //!   ADR 0015 §4, mounted only when `settings.media.serve_storage` is on.
@@ -27,6 +29,7 @@ pub mod admin_ui;
 pub mod metrics;
 pub mod not_found;
 pub mod request_id;
+pub mod request_log;
 pub mod site;
 pub mod storage;
 pub mod v1;

@@ -14,4 +14,5 @@
 
 #[cfg(feature = "import-mysql")]
 pub mod import_mysql;
+pub mod purge_login_throttle;
 pub mod rich_text_manifest;

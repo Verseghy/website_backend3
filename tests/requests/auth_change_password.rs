@@ -41,6 +41,7 @@ use sea_orm::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+use super::auth_throttle::login_samples;
 use crate::support::{
     ADMIN_ORIGIN,
     concurrent::{commit_once_one_waits, with_second_pool},
@@ -324,6 +325,8 @@ async fn a_wrong_current_password_counts_as_a_failed_sign_in() {
             );
         })
         .await;
+        // Two failures, the lock of the second, and both refusals.
+        assert_eq!(login_samples(&ctx), ["2", "1", "0", "2"]);
 
         // The session holds, the account is untouched, and no failure is put
         // on its owner (recipe 8 of the project skill).

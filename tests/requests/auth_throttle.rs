@@ -15,6 +15,9 @@
 //! still sign in. The addresses of one IPv6 /64 network count as one client
 //! (ADR 0050 §3), and the activity log keeps each of them in full.
 //!
+//! The metrics count every failure, lock and refusal, with and without an
+//! account (ADR 0023 §9).
+//!
 //! Every account and password is invented, and the client addresses come
 //! from the documentation ranges of RFC 5737 and RFC 3849.
 
@@ -32,7 +35,10 @@ use axum::{
 };
 use axum_test::{TestResponse, TestServer};
 use backend3::{
-    controllers::admin::auth::{self, sign_in_rules},
+    controllers::{
+        admin::auth::{self, sign_in_rules},
+        metrics::Metrics,
+    },
     domain::throttle::ThrottleKey,
     models::{
         activity_log, login_throttle, login_throttle_accounts,
@@ -239,6 +245,58 @@ async fn the_sixth_attempt_is_locked_alike_with_and_without_an_account() {
         assert_eq!(signed_in.status_code(), StatusCode::OK);
         let counters = login_throttle_accounts::Entity::find().count(&ctx.db).await;
         assert_eq!(counters.expect("count"), 1);
+    })
+    .await;
+}
+
+/// The sign-in metrics: failures, account locks, client address locks and
+/// refused attempts.
+pub(super) fn login_samples(ctx: &AppContext) -> [String; 4] {
+    let metrics = ctx.shared_store.get::<Metrics>().expect("the metrics");
+    let exposition = metrics.render().expect("render the registry");
+    [
+        "login_failures_total ",
+        r#"login_locks_total{target="account"} "#,
+        r#"login_locks_total{target="address"} "#,
+        "login_throttled_total ",
+    ]
+    .map(|series| {
+        let value = exposition
+            .lines()
+            .find_map(|line| line.strip_prefix(series));
+        value.expect(series).to_owned()
+    })
+}
+
+#[tokio::test]
+async fn the_metrics_count_failures_locks_and_refusals_with_and_without_an_account() {
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        account(&ctx).await;
+        assert_eq!(login_samples(&ctx), ["0", "0", "0", "0"]);
+        // The fifth failure of each address, then a refused attempt, also
+        // with the right password.
+        for (path, email, failed, refused) in [
+            (LOGIN, KNOWN, ["1", "1", "0", "0"], ["1", "1", "0", "1"]),
+            (TOKEN, UNKNOWN, ["2", "2", "0", "1"], ["2", "2", "0", "2"]),
+        ] {
+            earlier_failures(&ctx, email, 4, instant()).await;
+            let response = sign_in(&server, path, email, WRONG).await;
+            assert_eq!(response.status_code(), StatusCode::UNAUTHORIZED);
+            assert_eq!(login_samples(&ctx), failed, "{email}");
+            let response = sign_in(&server, path, email, PASSWORD).await;
+            assert_throttled(&response, "60", email);
+            assert_eq!(login_samples(&ctx), refused, "{email}");
+        }
+        // The twentieth failure of a client, for an address of its own.
+        earlier_failures_of_the_client(&ctx, 19, instant()).await;
+        for (status, samples) in [
+            (StatusCode::UNAUTHORIZED, ["3", "2", "1", "2"]),
+            (StatusCode::TOO_MANY_REQUESTS, ["3", "2", "1", "3"]),
+        ] {
+            let response = sign_in_from(&server, CLIENT, LOGIN, "masik@example.test", WRONG).await;
+            assert_eq!(response.status_code(), status);
+            assert_eq!(login_samples(&ctx), samples, "{status}");
+        }
     })
     .await;
 }

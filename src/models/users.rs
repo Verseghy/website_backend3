@@ -108,7 +108,7 @@ use crate::domain::{
     },
     seed::SeedAccount,
     session::{AUTH_TIME_CLAIM, AccountState, SCOPE_CLAIM, SessionScope, TOKEN_VERSION_CLAIM},
-    throttle::{Locked, ThrottleKey},
+    throttle::{CountedFailure, Locked, ThrottleKey},
     totp::TotpSecret,
     totp_secret::{self, DecryptError, TotpEncryptionKey},
 };
@@ -496,9 +496,11 @@ const NO_ACCOUNT_ID: i64 = 0;
 ///   address that it passed to [`login_throttle::throttle_check`]. The
 ///   failure counts on that address too.
 ///
-/// Returns [`Locked`], with nothing written, when other attempts locked the
-/// key or the client address while this one was being verified; the caller
-/// answers `429 too_many_attempts` then ([`login_throttle`] says why).
+/// Returns what the failure did, once it is committed, for the metrics
+/// (`LoginMetrics::failure` in `controllers::metrics::logins`). Returns
+/// [`Locked`], with nothing written, when other attempts locked the key or
+/// the client address while this one was being verified; the caller answers
+/// `429 too_many_attempts` then ([`login_throttle`] says why).
 ///
 /// **The lock's entry.** The failure that reaches the limit locks the
 /// account, and so does every failure after a lock has ended, so each of
@@ -568,11 +570,11 @@ pub async fn record_failed_sign_in(
     key: &ThrottleKey,
     account_id: Option<i64>,
     request: RequestContext,
-) -> ModelResult<Result<(), Locked>> {
+) -> ModelResult<Result<CountedFailure, Locked>> {
     let txn = db.begin().await?;
-    let counted = login_throttle::record_failure(&txn, throttle, now, key, request.ip).await?;
-    let failures = match counted {
-        Ok(failures) => failures,
+    let recorded = login_throttle::record_failure(&txn, throttle, now, key, request.ip).await?;
+    let counted = match recorded {
+        Ok(counted) => counted,
         Err(locked) => {
             txn.rollback().await?;
             return Ok(Err(locked));
@@ -580,10 +582,9 @@ pub async fn record_failed_sign_in(
     };
     // The counter alone decides this, so it is the same for an address
     // without an account.
-    let locks = throttle.account.lock_duration(failures.count).is_some();
     let actions = [
         Some(Action::LoginFailed),
-        locks.then_some(Action::AccountLocked),
+        counted.locks_account.then_some(Action::AccountLocked),
     ];
     let mut lost = Vec::new();
     for action in actions.into_iter().flatten() {
@@ -610,7 +611,7 @@ pub async fn record_failed_sign_in(
             );
         }
     }
-    Ok(Ok(()))
+    Ok(Ok(counted))
 }
 
 impl ActiveModel {

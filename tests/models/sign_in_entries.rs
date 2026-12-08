@@ -592,7 +592,9 @@ async fn record_failed_sign_in_counts_and_writes_login_failed_on_its_own_transac
                 users::record_failed_sign_in(db, throttle, now, key, account_id, request.clone())
                     .await
                     .expect("record the failure");
-            assert_eq!(recorded, Ok(()));
+            let counted = recorded.expect("not locked");
+            assert_eq!(counted.failures.count, 1);
+            assert!(!counted.locks_account && !counted.locks_address);
         }
         request_work.rollback().await.expect("roll back");
 
@@ -621,7 +623,7 @@ async fn record_failed_sign_in_counts_and_writes_login_failed_on_its_own_transac
             request_id: Some("x".repeat(256)),
             ip: None,
         };
-        for _ in 0..4 {
+        for count in 2..=5 {
             let recorded = users::record_failed_sign_in(
                 db,
                 throttle,
@@ -631,7 +633,9 @@ async fn record_failed_sign_in_counts_and_writes_login_failed_on_its_own_transac
                 refused.clone(),
             )
             .await;
-            assert_eq!(recorded.expect("count the failure"), Ok(()));
+            let counted = recorded.expect("count the failure").expect("not locked");
+            assert_eq!(counted.failures.count, count);
+            assert_eq!(counted.locks_account, count == 5, "{count}");
         }
         assert_eq!(failure_counts(db).await, [1, 5]);
         assert_eq!(entries(db).await.len(), 1);

@@ -258,6 +258,41 @@ fn the_tests_resolve_the_client_address_from_the_router_hop() {
 }
 
 #[test]
+fn production_resolves_the_client_address_as_the_tests_do() {
+    // ADR 0023 §2. config/production.yaml cannot be loaded here (the module
+    // documentation says why), so this compares the text: the same block, in
+    // the same place, as in config/test.yaml, which the test above loads.
+    for name in ["production.yaml", "test.yaml"] {
+        let path = repository_root().join("config").join(name);
+        let text = std::fs::read_to_string(&path).expect(name);
+        let lines: Vec<&str> = text
+            .lines()
+            .map(|line| without_comment(line).trim_end())
+            .filter(|line| !line.is_empty())
+            .collect();
+        let at = lines.iter().position(|line| line.trim() == "remote_ip:");
+        let (before, block) = lines.split_at(at.expect(name));
+        assert_eq!(
+            block[..3],
+            [
+                "    remote_ip:",
+                "      enable: true",
+                "      source: RightmostXForwardedFor"
+            ],
+            "{name}"
+        );
+        // The nearest keys further out are its parents.
+        let parent = |indent: usize| {
+            before
+                .iter()
+                .rfind(|line| line.len() - line.trim_start().len() <= indent)
+        };
+        assert_eq!(parent(2), Some(&"  middlewares:"), "{name}");
+        assert_eq!(parent(0), Some(&"server:"), "{name}");
+    }
+}
+
+#[test]
 fn development_runs_the_production_queue_setup() {
     let config = load(&Environment::Development);
     assert_eq!(config.workers.mode, WorkerMode::BackgroundQueue);

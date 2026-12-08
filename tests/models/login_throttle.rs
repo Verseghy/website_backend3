@@ -5,7 +5,9 @@
 //! however it is spelt, and the table holds only its hash. A client address
 //! is refused the same way once its window is full, whatever the attempts
 //! named, and a success does not empty it; the addresses of one IPv6 /64
-//! network share a window (ADR 0050 §3).
+//! network share a window (ADR 0050 §3). A counted failure says what it
+//! locked. The purge removes exactly the rows that no longer count, and keeps
+//! one that a failure renews at the same time.
 //!
 //! The rules themselves are tested in `src/domain/throttle.rs`, and the
 //! sign-ins through HTTP in `tests/requests/auth_throttle.rs`. Every e-mail
@@ -21,14 +23,16 @@ use backend3::{
     app::App,
     domain::throttle::{AccountThrottle, AddressThrottle, Failures, Locked, ThrottleKey},
     models::{
-        login_throttle::{record_failure, reset, throttle_check},
+        login_throttle::{Purged, purge_expired, record_failure, reset, throttle_check},
         login_throttle_accounts, login_throttle_addresses,
     },
     settings::LoginThrottleSettings,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use loco_rs::app::Hooks;
-use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, TransactionTrait};
+use sea_orm::{
+    ConnectionTrait, DatabaseConnection, EntityTrait, IntoActiveModel, TransactionTrait,
+};
 
 use crate::support::{
     concurrent::{commit_once_one_waits, with_second_pool},
@@ -103,7 +107,7 @@ async fn fail_from(
     } else {
         txn.rollback().await.expect("roll back");
     }
-    recorded
+    recorded.map(|counted| counted.failures)
 }
 
 /// Fails `count` attempts from `client` at `at`, each for another address.
@@ -448,6 +452,144 @@ async fn failures_of_one_client_at_the_same_time_are_counted_one_by_one() {
             );
             let until = now() + TimeDelta::minutes(15);
             assert_eq!(refused, Err(Locked { until }));
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_counted_failure_says_what_it_locked() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let client: IpAddr = "192.0.2.7".parse().expect("IPv4");
+        fill(db, client, 14, now()).await;
+        let (key, other) = ("zarolt@example.test", "masik@example.test");
+        let mut locks = Vec::new();
+        let txn = db.begin().await.expect("begin");
+        // Failures 1 to 5 of one address and 15 to 19 of the client, then
+        // the client's 20th for another address, and one without a client.
+        for (email, client) in [(key, Some(client)); 5]
+            .into_iter()
+            .chain([(other, Some(client)), (other, None)])
+        {
+            let email = ThrottleKey::email(email);
+            let recorded = record_failure(&txn, rules(), now(), &email, client).await;
+            let counted = recorded.expect("write").expect("not locked");
+            locks.push((counted.locks_account, counted.locks_address));
+        }
+        let mut expected = [(false, false); 7];
+        expected[4].0 = true;
+        expected[5].1 = true;
+        assert_eq!(locks, expected);
+        txn.rollback().await.expect("roll back");
+    })
+    .await;
+}
+
+/// Stores a counter whose last failure was at `at`.
+async fn store_counter(db: &DatabaseConnection, email: &str, at: DateTime<Utc>) {
+    let sql = format!(
+        "INSERT INTO login_throttle_accounts (key_sha256, failures, last_failed_at) \
+         VALUES (sha256('{email}'), 9, '{}')",
+        at.to_rfc3339()
+    );
+    db.execute_unprepared(&sql).await.expect(&sql);
+}
+
+#[tokio::test]
+async fn the_purge_removes_exactly_the_rows_that_no_longer_count() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        // PostgreSQL stores microseconds.
+        let (micro, quarter) = (TimeDelta::microseconds(1), TimeDelta::minutes(15));
+        let (day_ago, ahead) = (now() - TimeDelta::days(1), now() + quarter);
+        let kept = [day_ago + micro, now(), ahead];
+        for at in kept.into_iter().chain([day_ago, ahead + micro]) {
+            store_counter(db, &at.to_rfc3339(), at).await;
+        }
+
+        let (old, far) = (now() - quarter, ahead + micro);
+        let client = |number: u8, failed_at: &[DateTime<Utc>]| login_throttle_addresses::Model {
+            address: format!("192.0.2.{number}/32").parse().expect("a network"),
+            failed_at: failed_at.iter().map(DateTime::fixed_offset).collect(),
+        };
+        // One failure that counts keeps the row, whatever else it holds.
+        let kept_clients = [
+            client(1, &[old + micro]),
+            client(2, &[ahead]),
+            client(3, &[old, now(), far]),
+        ];
+        let expired = [
+            client(4, &[old]),
+            client(5, &[far, far]),
+            client(6, &[old, far]),
+            client(7, &[]),
+        ];
+        let rows = kept_clients.iter().chain(&expired).cloned();
+        login_throttle_addresses::Entity::insert_many(rows.map(IntoActiveModel::into_active_model))
+            .exec_without_returning(db)
+            .await
+            .expect("insert the clients");
+
+        for (accounts, addresses) in [(2, 4), (0, 0)] {
+            let purged = purge_expired(db, rules(), now()).await.expect("purge");
+            assert_eq!(
+                purged,
+                Purged {
+                    accounts,
+                    addresses
+                }
+            );
+            let mut left: Vec<_> = counters(db)
+                .await
+                .into_iter()
+                .map(|row| row.last_failed_at.to_utc())
+                .collect();
+            left.sort_unstable();
+            assert_eq!(left, kept);
+            let mut left = clients(db).await;
+            left.sort_unstable_by_key(|row| row.address);
+            assert_eq!(left, kept_clients);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_purge_keeps_a_row_that_a_failure_renews_meanwhile() {
+    // Both rows are expired when the purge starts, and a failure that is not
+    // committed yet has just renewed them: the purge waits for it and looks
+    // again. A failure for a new e-mail address renews only the client's row,
+    // so there the purge of the second table is the one that waits.
+    with_app(|_router, ctx| async move {
+        let client: IpAddr = "192.0.2.7".parse().expect("IPv4");
+        let ctx = &ctx;
+        with_second_pool(&ctx.config.database.uri, 2, |pool| async move {
+            for (email, accounts) in [("0@example.test", 0), ("uj@example.test", 1)] {
+                App::truncate(ctx).await.expect("truncate");
+                fill(&ctx.db, client, 1, now() - TimeDelta::days(2)).await;
+                let key = ThrottleKey::email(email);
+                let renewal = pool.begin().await.expect("begin");
+                record_failure(&renewal, rules(), now(), &key, Some(client))
+                    .await
+                    .expect("write")
+                    .expect("counted");
+                let (purged, ()) = tokio::join!(
+                    purge_expired(&pool, rules(), now()),
+                    commit_once_one_waits(&ctx.db, renewal)
+                );
+                let expected = Purged {
+                    accounts,
+                    addresses: 0,
+                };
+                assert_eq!(purged.expect("purge"), expected, "{email}");
+                let [counter] = &counters(&ctx.db).await[..] else {
+                    panic!("{email}: one counter expected");
+                };
+                assert_eq!(counter.last_failed_at, now(), "{email}");
+                assert_eq!(clients(&ctx.db).await[0].failed_at, [now()], "{email}");
+            }
         })
         .await;
     })

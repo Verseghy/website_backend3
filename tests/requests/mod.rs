@@ -36,6 +36,7 @@ mod public_global;
 mod public_harness;
 mod public_router;
 mod request_id;
+mod request_log;
 mod retired_routes;
 mod security_headers;
 mod site;
