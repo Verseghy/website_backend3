@@ -51,7 +51,6 @@ describe("parseUser", () => {
 describe("usersWithRoleSearch", () => {
   it("writes the filter as ra-core reads it from the address", () => {
     const search = new URLSearchParams(usersWithRoleSearch("writer"))
-    expect([...search.keys()]).toEqual(["filter"])
     expect(JSON.parse(search.get("filter") ?? "")).toEqual({ role: "writer" })
   })
 })

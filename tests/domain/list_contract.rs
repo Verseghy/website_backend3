@@ -32,9 +32,10 @@ const ID_FILTER_PARAM: &str = "id";
 /// search box covers (ADR 0020 §3 and the resource's parity row), none when
 /// the list has no search box. A slice that adds a resource's list adds its
 /// entry here. The fixed lists (the roles, the permissions) take no query, so
-/// they have no spec and no entry. The global trash (`domain::trash::LIST`) has
-/// no entry either: an id alone names none of its records, so `getMany` never
-/// asks for them.
+/// they have no spec and no entry. The global trash (`domain::trash::LIST`) and
+/// the activity log (`domain::history::LOG`) have no entry either: an id alone
+/// names no record of the first, and nothing refers to an entry of the second,
+/// so `getMany` never asks for them.
 const LIST_SPECS: &[(&str, &ListSpec, &[&str])] = &[
     ("labels", &labels::LIST, &["name"]),
     ("authors", &authors::LIST, &["name", "description"]),

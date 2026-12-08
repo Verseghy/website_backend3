@@ -78,7 +78,7 @@ fn revision_response(revision: HistoryRevision) -> RevisionResponse {
 /// The wire form of a listed activity entry.
 ///
 /// - `entry`: the entry as read.
-fn entry_response(entry: HistoryEntry) -> ActivityEntryResponse {
+pub(super) fn entry_response(entry: HistoryEntry) -> ActivityEntryResponse {
     ActivityEntryResponse {
         id: entry.id,
         occurred_at: entry.occurred_at.to_utc(),

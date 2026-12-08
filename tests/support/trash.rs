@@ -696,7 +696,7 @@ pub async fn assert_delete_and_restore_routes<S: RevisionSnapshot>(
     let entry = assert_last_entry::<S>(ctx, id, Action::Delete, editor, &deleted).await;
     assert!(!listed().await, "{record} is not listed from the trash");
     calls
-        .in_global_trash(resource, editor, id, entry.label)
+        .in_global_trash(S::ENTITY_TYPE, editor, id, entry.label)
         .await;
     calls
         .refused(&[
@@ -784,22 +784,29 @@ impl Calls<'_> {
         );
     }
 
-    /// Checks that the global trash (ADR 0011 §6, §8) lists record `id` of
-    /// `resource`, which `editor` just deleted, under `label`, the label of
-    /// its `delete` entry, and refuses its restore to an account that holds
+    /// Checks that the global trash (ADR 0011 §6, §8) lists record `id` of the
+    /// resource `name`, which `editor` just deleted, under `label`, the label
+    /// of its `delete` entry, and refuses its restore to an account that holds
     /// every permission but the resource's own.
+    ///
+    /// `name` is the type's `ENTITY_TYPE`, which the access row and the
+    /// registry must both use: the activity log links to the record and to its
+    /// trash entry by it. It is not the last part of the routes' path, which
+    /// may be spelled otherwise (`/menu-items`).
     ///
     /// Which permission that is comes from the resource's access row, not from
     /// the type's `restore_requires`, which is what this tests.
-    async fn in_global_trash(&self, resource: &str, editor: &User, id: i64, label: Option<String>) {
+    async fn in_global_trash(&self, name: &str, editor: &User, id: i64, label: Option<String>) {
         let (server, ctx) = (self.server, self.ctx);
-        let name = resource.rsplit('/').next().expect("a path");
         let own = RESOURCE_ACCESS
             .iter()
             .filter(|row| row.resource == name)
             .flat_map(|row| row.rules)
             .find(|rule| rule.action == AccessAction::Restore)
-            .expect("the resource's access row has `restore` (recipe 13 step 4)")
+            .expect(
+                "the access row named by the type's ENTITY_TYPE has `restore` (recipe 10 step 6, \
+                 recipe 13 step 4)",
+            )
             .requires;
         let (own, others): (Vec<_>, Vec<_>) = Permission::ALL
             .into_iter()

@@ -8,9 +8,16 @@
 //! - `GET /api/admin/<resource>/{id}/activity` a
 //!   `ListResponse<ActivityEntryResponse>`.
 //!
+//! The activity log of all records, „Tevékenységnapló”, answers with the same
+//! entries and what they are about: `GET /api/admin/activity` a
+//! `ListResponse<LogEntryResponse>`, and `GET /api/admin/activity/actors` a
+//! `ListResponse<LogActorResponse>`, the choices of its filter.
+//!
 //! The types are allow-lists: an entry's client address, request id and
-//! `details`, and an account's id and e-mail address, have no member here
-//! (ADR 0005).
+//! `details` (but the paths of a media entry), and an account's e-mail
+//! address, have no member here (ADR 0005). An actor is named without its id.
+//! The log's entries about an account hold the account's id, as those about
+//! any record do, and so do the choices of its actor filter.
 //!
 //! The two enums mirror the domain's and convert with an exhaustive `match`,
 //! as `super::authz` does: a new reason or action does not compile until it
@@ -276,6 +283,71 @@ pub struct ActivityEntryResponse {
     pub revision_no: Option<i32>,
 }
 
+/// Where the record of an activity entry is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub enum RecordState {
+    /// On its own list.
+    Live,
+    /// In the trash.
+    Trashed,
+    /// Deleted for good.
+    Purged,
+}
+
+impl From<history::RecordState> for RecordState {
+    /// The wire spelling of a domain state.
+    ///
+    /// - `state`: the domain value.
+    fn from(state: history::RecordState) -> Self {
+        match state {
+            history::RecordState::Live => Self::Live,
+            history::RecordState::Trashed => Self::Trashed,
+            history::RecordState::Purged => Self::Purged,
+        }
+    }
+}
+
+/// An activity entry as the log of all records lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct LogEntryResponse {
+    /// What the record's own history shows of it.
+    #[serde(flatten)]
+    pub entry: ActivityEntryResponse,
+    /// The record's type by its table's name, such as `labels`, which is also
+    /// the name of its ra-core resource, if it has one; `null` for a media
+    /// file.
+    pub entity_type: Option<String>,
+    /// The record's id; `null` for a media file and for an entry about a
+    /// whole table.
+    #[ts(type = "number | null")]
+    pub entity_id: Option<i64>,
+    /// The record's name or title at the time; `null` for people (users,
+    /// authors, colleagues), who are shown by their id.
+    pub label: Option<String>,
+    /// Where the record is now; `null` without an `entity_id`.
+    pub record_state: Option<RecordState>,
+    /// Where the file of a media entry was; `null` for a new one.
+    pub old_path: Option<String>,
+    /// Where the file of a media entry was put; `null` when it is gone.
+    pub new_path: Option<String>,
+}
+
+/// An account that the activity log names as an actor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct LogActorResponse {
+    /// The account's id, which the log's `actor` filter takes.
+    #[ts(type = "number")]
+    pub id: i64,
+    /// The person's name.
+    pub name: String,
+    /// `false` for an account that is deactivated or in the trash.
+    pub active: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -389,5 +461,52 @@ mod tests {
                 "revision_no": null,
             })
         );
+    }
+
+    #[test]
+    fn an_entry_of_the_log_adds_its_record_beside_the_members_of_the_history() {
+        let entry = LogEntryResponse {
+            entry: ActivityEntryResponse {
+                id: 9,
+                occurred_at: at(),
+                action: ActivityAction::Update,
+                actor: ActorResponse::Import,
+                changed_fields: vec!["name".to_owned()],
+                revision_no: Some(2),
+            },
+            entity_type: Some("labels".to_owned()),
+            entity_id: Some(7),
+            label: Some("Ünnepség".to_owned()),
+            record_state: Some(RecordState::Live),
+            old_path: None,
+            new_path: None,
+        };
+        assert_eq!(
+            serde_json::to_value(entry).expect("serializes"),
+            json!({
+                "id": 9,
+                "occurred_at": "2026-10-24T12:05:00Z",
+                "action": "update",
+                "actor": {"kind": "import"},
+                "changed_fields": ["name"],
+                "revision_no": 2,
+                "entity_type": "labels",
+                "entity_id": 7,
+                "label": "Ünnepség",
+                "record_state": "live",
+                "old_path": null,
+                "new_path": null,
+            })
+        );
+        for (state, name) in [
+            (history::RecordState::Live, "live"),
+            (history::RecordState::Trashed, "trashed"),
+            (history::RecordState::Purged, "purged"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(RecordState::from(state)).expect("serializes"),
+                json!(name)
+            );
+        }
     }
 }

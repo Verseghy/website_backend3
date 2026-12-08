@@ -1337,11 +1337,19 @@ outside the table; its documentation lists what a text check cannot see.
    ra-core resource name and one `ActionRule` per action the admin offers
    (`list`, `show`, `create`, `edit`, `delete`, `publish`, `restore`,
    `purge`, `history`), each with the requirements its routes carry in the
-   table (all of them; `publish` reads "edit posts and publish posts"). A
-   row asks only for the resource's own permission, also where ADR 0007
-   section 4 reads "or" (the labels and authors that `edit posts` may read
-   for the post form's pickers, the pages that `edit menu` may read): the
-   other permission goes on the routes the picker calls, whose
+   table (all of them; `publish` reads "edit posts and publish posts").
+   **The ra-core resource name of an entity is its `ENTITY_TYPE`**, the
+   table's name (ADR 0011 section 4), whatever the path of its routes:
+   `/menu-items` serves `menu_items`, and `canteen_days` and
+   `site_settings` are named the same way in the access row, `.serving`,
+   `TrashedType::resource`, `handlers.ts`, `<Resource name>` and `hu.ts`.
+   The activity log and the global trash find a record's pages and labels
+   by that name, and their type filters send it. The module's tests refuse
+   a name with a hyphen, and `assert_trash_routes` looks the row up by the
+   `ENTITY_TYPE`. A row asks only for the resource's own permission, also
+   where ADR 0007 section 4 reads "or" (the labels and authors that `edit
+   posts` may read for the post form's pickers, the pages that `edit menu` may
+   read): the other permission goes on the routes the picker calls, whose
    `AnyPermission` of step 2 lets it in, never into the row, so every rule
    stays a list that needs all of its requirements. Asked whether such a
    row asks only for the resource's own permission or carries the "or"
@@ -1446,9 +1454,13 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `FilterKey::before_day`, an instant before a day's start in Budapest; and
    `FilterKey::flag`, a boolean column, which takes `true` or `false`.
    `FilterKey::trash()` is the „Lomtár” filter, `trashed=true` (recipe 13
-   step 6). Another kind of filter is a `FilterKind` variant with its checks
-   and tests there, a `FilterValue` variant, and its SQL in
-   `models::list_page::filter`.
+   step 6). The activity log (`domain::history::LOG`) has the rest:
+   `FilterKey::from_day` and `FilterKey::through_day`, the first and the last
+   day of a range, both included; `FilterKey::type_name`, a type of record by
+   its table's name; `FilterKey::action`; and `FilterKey::actor`, an account's
+   id, `system` or `import`. Another kind of filter is a `FilterKind` variant
+   with its checks and tests there, a `FilterValue` variant, and its SQL in
+   `models::list_page::condition`.
 3. **The model** (`src/models/<resource>.rs`): `Model::find_live()`, the
    live-row helper (recipe 2 step 4), and `Model::list_live_page(db, &query)`,
    which hands it to `models::list_page::fetch`: that applies the filters,
@@ -1528,7 +1540,8 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    the server refuses. A filter of one click may stay in view beside the
    search box instead, as a `resources/ToggleFilter.tsx` that is `alwaysOn`,
    a button that says whether it is pressed (the posts' „Piszkozat” and the
-   „Lomtár” of recipe 13).
+   „Lomtár” of recipe 13). A list without a search box whose ADR names its
+   filters keeps those in view (`ACTIVITY_LIST_FILTERS`, ADR 0011 §8).
    Until the resource has a show or edit page, the table takes
    `rowClick={false}`; with one, each row also has a link to it, because the
    keyboard cannot reach a row click: a `CanAccessEditButton` as the last
@@ -1566,6 +1579,14 @@ code that stores another file in `uploads/` calls
 `models::media_library::upload::{receive_file, store_file}`, with
 `OnConflict::KeepBoth` where nobody can be asked, and never writes there
 itself.
+
+The choices of one filter may have a route of their own when the list they
+come from asks for another permission: `GET /activity/actors`
+(`src/controllers/admin/activity.rs`), the accounts that the activity log
+names. It reads the database, and like a fixed list it is answered whole with
+`ListResponse::whole`, after `list_query::refuse_parameters`. It belongs to the
+screen's resource, as a data-provider method (`getActors`), and has no access
+row of its own.
 
 **Links to the public website.** An absolute link that an editor copies or
 sends is built by a function of `src/domain/public_urls.rs` on
@@ -1909,8 +1930,13 @@ one revision. The handlers are generic over the entity
    `ResourceEdit` already shows the panel to whoever is offered `history`.
    Give every field of the revision snapshot type its label,
    `resources.<resource>.fields.<field>` in `hu.ts`, also one that no form
-   shows: the panel names the fields by it. A new `Reason` or `Action` does
-   not compile until `hu.ts` names it.
+   shows: the panel and the activity log name the fields by it. A new
+   `Reason` or `Action` does not compile until `hu.ts` names it. The log of
+   all records, „Tevékenységnapló” (`admin/src/resources/activity/`), needs
+   nothing more from a resource that is registered under its `ENTITY_TYPE`
+   (recipe 10 step 6) with a `recordRepresentation`: it links an entry to the
+   resource's edit page, or its show page when there is none, and its type
+   filter offers the resource.
 4. **The revert**, „Visszaállítás erre a változatra” (ADR 0011 §4), comes
    with the panel and `createWriteHandlers`: the button sets each field of
    the revision in the edit form

@@ -490,6 +490,20 @@ pub fn media_details(
     .collect()
 }
 
+/// Where the file of a media entry was and is now, below `media.root`, as
+/// [`media_details`] stored it; both `None` for every other action.
+///
+/// - `action`: the entry's action.
+/// - `details`: its stored `details`.
+#[must_use]
+pub fn media_paths(action: Action, details: Option<&Value>) -> (Option<&str>, Option<&str>) {
+    let path = |key| match action.group() {
+        ActionGroup::Media => details?.get(key)?.as_str(),
+        ActionGroup::Content | ActionGroup::Account => None,
+    };
+    (path("old_path"), path("new_path"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -513,6 +527,26 @@ mod tests {
             Value::Object(media_details(None, Some("uploads/a"), None)),
             json!({"old_path": null, "new_path": "uploads/a", "size": null})
         );
+    }
+
+    #[test]
+    fn only_a_media_entry_has_paths() {
+        let moved = Value::Object(media_details(Some("uploads/a"), Some("uploads/b"), Some(1)));
+        let new = Value::Object(media_details(None, Some("uploads/b"), None));
+        for action in Action::ALL {
+            let (both, one) = match action.group() {
+                ActionGroup::Media => (
+                    (Some("uploads/a"), Some("uploads/b")),
+                    (None, Some("uploads/b")),
+                ),
+                ActionGroup::Content | ActionGroup::Account => ((None, None), (None, None)),
+            };
+            assert_eq!(media_paths(*action, Some(&moved)), both, "{action:?}");
+            assert_eq!(media_paths(*action, Some(&new)), one, "{action:?}");
+            for details in [None, Some(&json!({})), Some(&json!({"new_path": 7}))] {
+                assert_eq!(media_paths(*action, details), (None, None), "{action:?}");
+            }
+        }
     }
 
     /// ADR 0011 §5's action table, as amended by ADR 0050 and ADR 0053,

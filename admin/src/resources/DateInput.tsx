@@ -44,7 +44,7 @@ import type { MessageKey } from "@/i18n/keys"
 /** Props of {@link DateInput}. */
 export interface DateInputProps extends Pick<
   InputProps,
-  "source" | "label" | "defaultValue" | "disabled"
+  "source" | "label" | "defaultValue" | "disabled" | "alwaysOn"
 > {
   /** The `hu.ts` key of the error shown for a text that names no day. */
   readonly invalidMessage: MessageKey

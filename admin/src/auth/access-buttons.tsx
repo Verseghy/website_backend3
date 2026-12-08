@@ -91,22 +91,30 @@ interface CheckProps {
   readonly record: RaRecord | undefined
   /** What to render when the answer is yes. */
   readonly children: ReactNode
+  /** What to render until then, and on any other answer; nothing by default. */
+  readonly otherwise?: ReactNode
 }
 
 /**
  * Asks `canAccess` once and renders `children` only on a yes.
  *
  * @param props - see {@link CheckProps}.
- * @returns `children` when the account may take the action, otherwise
- *   nothing: also while the question is open and when it failed.
+ * @returns `children` when the account may take the action, and `otherwise`
+ *   when it may not, while the question is open and when it failed.
  */
-function Check({ action, resource, record, children }: CheckProps) {
+function Check({
+  action,
+  resource,
+  record,
+  children,
+  otherwise = null,
+}: CheckProps) {
   const { canAccess, error, isPending } = useCanAccess({
     action,
     resource,
     record,
   })
-  return !isPending && !error && canAccess === true ? children : null
+  return !isPending && !error && canAccess === true ? children : otherwise
 }
 
 /** Props of {@link RecordAccessGate}. */
@@ -157,6 +165,11 @@ export interface ResourceAccessGateProps {
   readonly resource?: string
   /** The button, rendered in the surrounding record context. */
   readonly children: ReactNode
+  /**
+   * What to show instead of `children`, in the same context: the text of a
+   * link that the account may not follow. Nothing by default.
+   */
+  readonly otherwise?: ReactNode
 }
 
 /**
@@ -164,25 +177,32 @@ export interface ResourceAccessGateProps {
  * resource, asked without a record.
  *
  * @param props - see {@link ResourceAccessGateProps}.
- * @returns `children` when the answer is yes; nothing when it is not,
+ * @returns `children` when the answer is yes; `otherwise` when it is not,
  *   while it is open and when it failed.
  */
 export function ResourceAccessGate({
   action,
   resource,
   children,
+  otherwise,
 }: ResourceAccessGateProps) {
   const resolvedResource = useResourceContext({ resource })
   const surrounding = useRecordContext()
   // ra-core's useCanAccess falls back to the record context when it gets no
-  // record, so the question is asked in an empty one; the children get the
+  // record, so the question is asked in an empty one; what is shown gets the
   // surrounding record back.
+  const inSurrounding = (shown: ReactNode) => (
+    <RecordContextProvider value={surrounding}>{shown}</RecordContextProvider>
+  )
   return (
     <RecordContextProvider value={undefined}>
-      <Check action={action} resource={resolvedResource} record={undefined}>
-        <RecordContextProvider value={surrounding}>
-          {children}
-        </RecordContextProvider>
+      <Check
+        action={action}
+        resource={resolvedResource}
+        record={undefined}
+        otherwise={inSurrounding(otherwise)}
+      >
+        {inSurrounding(children)}
       </Check>
     </RecordContextProvider>
   )

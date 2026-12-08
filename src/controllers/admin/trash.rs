@@ -107,7 +107,8 @@ impl StepCaller<'_> {
 #[async_trait::async_trait]
 pub trait TrashedType: Sync {
     /// The type's ra-core resource name, the key of its access row
-    /// (`domain::authz::RESOURCE_ACCESS`).
+    /// (`domain::authz::RESOURCE_ACCESS`): its table's name, the
+    /// `ENTITY_TYPE` of its revisions, whatever the path of its routes.
     fn resource(&self) -> &'static str;
 
     /// What a restore of one of its records asks of the account: the

@@ -161,10 +161,29 @@ async fn view_logs_lists_the_trash_of_every_type_latest_first() {
         let (_, oldest_first) = list("?sort=deleted_at&order=ASC&perPage=10").await;
         assert_eq!(oldest_first["data"][0]["id"], json!(older));
 
+        // As the activity log links to a trashed record.
+        for (query, found) in [
+            (format!("?resource=labels&id={older}"), vec![json!(older)]),
+            (format!("?resource=users&id={older}"), vec![]),
+            (
+                "?resource=labels".to_owned(),
+                vec![json!(newer), json!(older)],
+            ),
+        ] {
+            let (status, body) = list(&query).await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+            assert_eq!(body["total"], json!(found.len()), "{query}");
+            let rows = body["data"].as_array().expect("data is a list");
+            let ids: Vec<_> = rows.iter().map(|row| row["id"].clone()).collect();
+            assert_eq!(ids, found, "{query}");
+        }
+
         for (query, code) in [
             ("?sort=label", "invalid_sort"),
             ("?perPage=7", "invalid_per_page"),
-            ("?id=1", "unknown_filter"),
+            ("?id=x", "invalid_filter"),
+            ("?resource=Labels", "invalid_filter"),
+            ("?q=x", "unknown_filter"),
         ] {
             let (status, body) = list(query).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}");

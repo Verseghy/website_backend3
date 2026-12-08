@@ -72,11 +72,12 @@ const ACTIVITY: ActivityEntryResponse = {
  * Mounts the edit page of a label with a history.
  *
  * @param revisions - its revisions, newest first.
+ * @param query - the query of the page's address.
  * @returns the fake API.
  */
-function mount(revisions: readonly StoredRevision[]) {
+function mount(revisions: readonly StoredRevision[], query = "") {
   const { api } = mountLabelsAdmin(
-    "/admin/labels/1",
+    `/admin/labels/1${query}`,
     [{ id: 1, name: "Hírek", color: "#1E88E5" }],
     HISTORIAN
   )
@@ -297,6 +298,37 @@ describe("HistoryPanel", () => {
       ],
       ["2026. 10. 24. 14:05", "Rendszer", "Visszaállítás a lomtárból", "", ""],
     ])
+  })
+
+  it("opens on the revision that the address names, and stays where the editor then goes", async () => {
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView")
+    mount(REVISIONS, "?revision=2")
+    const compared = async () =>
+      (await table(hu.history.compare.title))[0].slice(1)
+    expect(await compared()).toEqual([
+      "Előtte: 1. változat",
+      "Utána: 2. változat",
+    ])
+    expect(scroll).toHaveBeenCalledTimes(1)
+    await userEvent.click(radio("Utána", 3))
+    await waitFor(async () => {
+      expect(await compared()).toEqual([
+        "Előtte: 1. változat",
+        "Utána: 3. változat",
+      ])
+    })
+    expect(scroll).toHaveBeenCalledTimes(1)
+  })
+
+  it("opens on the last two revisions when the address names one that is not there", async () => {
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView")
+    const api = mount(REVISIONS, "?revision=9")
+    expect((await table(hu.history.compare.title))[0].slice(1)).toEqual([
+      "Előtte: 2. változat",
+      "Utána: 3. változat",
+    ])
+    expect(scroll).not.toHaveBeenCalled()
+    expect(historyRequests(api).join()).not.toContain("revisions/9")
   })
 
   it("loads the older revisions on demand, each once", async () => {

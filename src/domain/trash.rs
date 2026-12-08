@@ -7,13 +7,13 @@
 //! registry that each resource with a trash joins are in
 //! `controllers::admin::trash`.
 
-use super::list_query::{Direction, ListSpec, SortKey};
+use super::list_query::{Direction, FilterKey, ListSpec, SortKey};
 
 /// What the global trash accepts (the shared admin list contract,
-/// [`super::list_query`]): paging, the latest deletion first by default. It
-/// has no filter, and no `id` filter either: an id names a record only
-/// together with its type. `id` is a sort key because the contract asks every
-/// spec for it.
+/// [`super::list_query`]): paging, the latest deletion first by default, and
+/// the filters by type and id with which the activity log links a trashed
+/// record's entry. An id names a record only together with its type. `id` is
+/// a sort key because the contract asks every spec for it.
 ///
 /// The columns are those that every type's rows have in
 /// `models::global_trash`.
@@ -24,7 +24,10 @@ pub const LIST: ListSpec = ListSpec {
     ],
     default_sort: "deleted_at",
     default_direction: Direction::Desc,
-    filters: &[],
+    filters: &[
+        FilterKey::type_name("resource", "resource"),
+        FilterKey::ids("id", "id"),
+    ],
 };
 
 /// The most records that one bulk delete, restore or purge takes: the largest

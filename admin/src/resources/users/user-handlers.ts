@@ -11,6 +11,7 @@ import type { ResourceHandlers } from "@/data-provider/data-provider"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
 import { isInstant } from "@/i18n/dates"
+import { filterSearch } from "@/resources/list-link"
 
 /** The ra-core resource name of the accounts, as the access map names it. */
 export const USERS_RESOURCE = "users"
@@ -38,8 +39,7 @@ export const USER_FILTERS = {
  * @returns the query string, with its `?`.
  */
 export function usersWithRoleSearch(role: Role): string {
-  const filter = JSON.stringify({ [USER_FILTERS.role]: role })
-  return `?${new URLSearchParams({ filter }).toString()}`
+  return filterSearch({ [USER_FILTERS.role]: role })
 }
 
 /**

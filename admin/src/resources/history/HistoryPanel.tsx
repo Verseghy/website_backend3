@@ -8,7 +8,9 @@
  * to an account whose access map offers `history` on the resource, which is
  * also what the server asks for.
  *
- * - It starts closed and asks the server nothing until it is opened.
+ * - It starts closed and asks the server nothing until it is opened. An
+ *   address that names a revision, such as a link of the activity log, opens
+ *   it on what that revision changed (`./linked-revision.ts`).
  * - It sits outside the form, so its buttons and radio buttons never count
  *   as an edit and never save. „Visszaállítás erre a változatra”, on every
  *   revision but the newest, only fills the form (`./LoadedRevision.tsx`); it
@@ -26,7 +28,8 @@ import {
   useResourceContext,
   useTranslateLabel,
 } from "ra-core"
-import { useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
+import { useSearchParams } from "react-router-dom"
 
 import { RecordAccessGate } from "@/auth/access-buttons"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
@@ -59,6 +62,7 @@ import {
   type HistoryList,
   type HistoryRecord,
 } from "./history-queries"
+import { linkedPair } from "./linked-revision"
 
 /** The snapshot field that holds a day, `YYYY-MM-DD`. */
 const DAY_FIELD = "date"
@@ -104,7 +108,11 @@ function RecordHistory() {
   const t = useT()
   const resource = useResourceContext()
   const id = useRecordContext()?.id
-  const [open, setOpen] = useState(false)
+  const [search] = useSearchParams()
+  const linked = linkedPair(search)
+  // Only at first: a save that stays on the page drops the revision from the
+  // address, and the panel stays as it is.
+  const [open, setOpen] = useState(linked !== undefined)
   const content = useId()
   if (resource === undefined || id === undefined) {
     return null
@@ -129,7 +137,7 @@ function RecordHistory() {
           // The next record's page may keep this component: the key drops
           // the picked revisions with the record they belong to.
           <div key={`${resource}/${id}`} className="space-y-6">
-            <Revisions record={{ resource, id }} />
+            <Revisions record={{ resource, id }} linked={linked} />
             <Activity record={{ resource, id }} />
           </div>
         ) : null}
@@ -199,19 +207,30 @@ function ListEnd<Row>({
 /**
  * The revisions, the choice of two of them and their comparison.
  *
- * @param props - `record`: the record.
+ * @param props - `record`: the record; `linked`: the pair that the address
+ *   names, which counts as picked.
  * @returns the part of the panel.
  */
-function Revisions({ record }: { readonly record: HistoryRecord }) {
+function Revisions({
+  record,
+  linked,
+}: {
+  readonly record: HistoryRecord
+  readonly linked: RevisionPair | undefined
+}) {
   const t = useT()
   const heading = useId()
   const list = useRevisions(record)
   // Until the editor picks, the pair follows the newest revision, so a save
   // shows what it changed.
-  const [picked, setPicked] = useState<RevisionPair>()
+  const [picked, setPicked] = useState(linked)
   const { rows } = list
+  const numbers = (rows ?? []).map(({ revision_no }) => revision_no)
+  // An address can name a revision that the record does not have.
   const pair =
-    picked ?? latestPair((rows ?? []).map(({ revision_no }) => revision_no))
+    picked !== undefined && picked.after <= Math.max(0, ...numbers)
+      ? picked
+      : latestPair(numbers)
   return (
     <section aria-labelledby={heading} className="space-y-3">
       <h4 id={heading} className="font-semibold">
@@ -232,7 +251,11 @@ function Revisions({ record }: { readonly record: HistoryRecord }) {
       )}
       <ListEnd list={list} label="history.older_revisions" />
       {pair !== undefined ? (
-        <Comparison record={record} pair={pair} />
+        <Comparison
+          record={record}
+          pair={pair}
+          inView={linked !== undefined && pair === picked}
+        />
       ) : rows?.length === 1 ? (
         <p className="text-sm text-muted-foreground">{t("history.only_one")}</p>
       ) : null}
@@ -372,6 +395,8 @@ interface ComparisonProps {
   readonly record: HistoryRecord
   /** The two revisions. */
   readonly pair: RevisionPair
+  /** Whether a link led here, so that the table is scrolled into view. */
+  readonly inView: boolean
 }
 
 /** Two revisions whose fields are both there. */
@@ -393,7 +418,7 @@ interface LoadedPair {
  *   stays, under its own numbers, so that the page does not jump; nothing
  *   before the first pair is there.
  */
-function Comparison({ record, pair }: ComparisonProps) {
+function Comparison({ record, pair, inView }: ComparisonProps) {
   const t = useT()
   const translateLabel = useTranslateLabel()
   const heading = useId()
@@ -407,6 +432,16 @@ function Comparison({ record, pair }: ComparisonProps) {
   ) {
     setShown({ pair, before: before.data, after: after.data })
   }
+  const section = useRef<HTMLElement>(null)
+  const scrolled = useRef(!inView)
+  const isShown = shown !== undefined
+  useEffect(() => {
+    // Once: another pick must not move the page.
+    if (isShown && !scrolled.current) {
+      scrolled.current = true
+      section.current?.scrollIntoView({ block: "center" })
+    }
+  }, [isShown])
   const failed = [before, after].filter(({ isError }) => isError)
   if (failed.length > 0) {
     return (
@@ -418,7 +453,7 @@ function Comparison({ record, pair }: ComparisonProps) {
   }
   const rows = compareFields(shown.before, shown.after)
   return (
-    <section aria-labelledby={heading} className="space-y-3">
+    <section ref={section} aria-labelledby={heading} className="space-y-3">
       <h4 id={heading} className="font-semibold">
         {t("history.compare.title")}
       </h4>

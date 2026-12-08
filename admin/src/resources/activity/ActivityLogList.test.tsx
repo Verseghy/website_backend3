@@ -1,0 +1,366 @@
+/**
+ * The „Tevékenységnapló” screen (parity NEW-07; ADR 0011 §8) in the whole
+ * admin over the fake admin API of `src/test/labels-admin.tsx`: what it lists,
+ * its filters, and where an entry leads for whom.
+ */
+import { screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import type { LogEntryResponse } from "@/bindings/LogEntryResponse"
+import type { MeResponse } from "@/bindings/MeResponse"
+import { hu } from "@/i18n/hu"
+import { filterSearch } from "@/resources/list-link"
+import { accessChecksAnswered } from "@/test/access-checks"
+import {
+  AFTER_NAVIGATION,
+  LABEL_EDITOR,
+  mountLabelsAdmin,
+} from "@/test/labels-admin"
+
+/** What an admin may do with the records of these tests. */
+const ADMIN: MeResponse["access"] = {
+  activity: ["list"],
+  trash: ["list", "restore", "purge"],
+  labels: ["list", "show", "create", "edit", "history"],
+  users: ["list", "show"],
+}
+
+/** A changed label; every other entry differs from it. */
+const UPDATED: LogEntryResponse = {
+  id: 9,
+  occurred_at: "2026-11-15T08:30:00Z",
+  action: "update",
+  actor: { kind: "user", name: "Volt Író", active: false },
+  changed_fields: ["name", "color"],
+  revision_no: 3,
+  entity_type: "labels",
+  entity_id: 1,
+  label: "Hírek",
+  record_state: "live",
+  old_path: null,
+  new_path: null,
+}
+
+/** What an entry without changed fields and a revision has instead. */
+const PLAIN = { changed_fields: [], revision_no: null }
+
+/** What a media entry has instead of a record. */
+const MEDIA = {
+  ...PLAIN,
+  entity_type: null,
+  entity_id: null,
+  label: null,
+  record_state: null,
+}
+
+/** Entries of every kind. */
+const ENTRIES: readonly LogEntryResponse[] = [
+  UPDATED,
+  { ...UPDATED, id: 8, action: "create", revision_no: 1, changed_fields: [] },
+  {
+    ...UPDATED,
+    ...PLAIN,
+    id: 7,
+    action: "login",
+    entity_type: "users",
+    entity_id: 5,
+    label: null,
+  },
+  {
+    ...UPDATED,
+    id: 6,
+    entity_id: 2,
+    label: "Törölt",
+    record_state: "trashed",
+  },
+  {
+    ...UPDATED,
+    ...PLAIN,
+    id: 5,
+    action: "delete",
+    entity_id: 3,
+    label: "Végleg törölt",
+    record_state: "purged",
+  },
+  {
+    ...UPDATED,
+    ...PLAIN,
+    id: 4,
+    action: "purge",
+    entity_id: 4,
+    label: "Törlés maga",
+    record_state: "purged",
+  },
+  {
+    ...UPDATED,
+    ...MEDIA,
+    id: 3,
+    action: "media_move",
+    actor: { kind: "system" },
+    old_path: "a/x.pdf",
+    new_path: "b/x.pdf",
+  },
+  { ...UPDATED, ...MEDIA, id: 2, action: "media_purge", old_path: "a/y.pdf" },
+  {
+    ...UPDATED,
+    ...MEDIA,
+    id: 1,
+    action: "import",
+    actor: { kind: "import" },
+    entity_type: "labels",
+  },
+  {
+    ...UPDATED,
+    ...MEDIA,
+    id: 10,
+    action: "import",
+    actor: { kind: "import" },
+    entity_type: "post_labels",
+  },
+]
+
+/**
+ * Mounts the admin on the screen.
+ *
+ * @param access - the account's access map.
+ * @param entries - the log.
+ * @param query - the query of the screen's address.
+ * @returns as `mountLabelsAdmin`.
+ */
+function mount(access = ADMIN, entries = ENTRIES, query = "") {
+  const mounted = mountLabelsAdmin(
+    `/admin/activity${query}`,
+    [{ id: 1, name: "Hírek", color: "#1E88E5" }],
+    { ...LABEL_EDITOR, access }
+  )
+  mounted.api.log.push(...entries)
+  mounted.api.logActors = [
+    { id: 5, name: "Próba Szerkesztő", active: true },
+    { id: 6, name: "Volt Író", active: false },
+  ]
+  return mounted
+}
+
+/**
+ * The rows of the table.
+ *
+ * @returns the rows, without the header, once they are there.
+ */
+async function rows(): Promise<HTMLElement[]> {
+  const table = await screen.findByRole("table", {}, AFTER_NAVIGATION)
+  return within(table).getAllByRole("row").slice(1)
+}
+
+/**
+ * Picks a choice of a select.
+ *
+ * @param label - the select's label.
+ * @param choice - the choice.
+ */
+async function pick(label: string, choice: string): Promise<void> {
+  await userEvent.click(await screen.findByRole("combobox", { name: label }))
+  await userEvent.click(await screen.findByRole("option", { name: choice }))
+}
+
+beforeEach(() => {
+  localStorage.clear()
+})
+
+describe("the „Tevékenységnapló” screen", () => {
+  it("lists the entries with their time in Budapest, and people by their id", async () => {
+    const { api } = mount()
+    const texts = (await rows()).map((row) =>
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent)
+    )
+    const time = "2026. 11. 15. 09:30"
+    const person = `Volt Író${hu.history.actor.inactive}`
+    const { action } = hu.activity
+    expect(texts).toEqual([
+      [
+        time,
+        person,
+        action.update,
+        "Címke",
+        "Hírek",
+        "Név, Szín",
+        "3. változat",
+      ],
+      [time, person, action.create, "Címke", "Hírek", "", "1. változat"],
+      [time, person, action.login, "Felhasználó", "#5", "", ""],
+      [
+        time,
+        person,
+        action.update,
+        "Címke",
+        "Törölt",
+        "Név, Szín",
+        "3. változat",
+      ],
+      [time, person, action.delete, "Címke", "Végleg törölt", "", ""],
+      [time, person, action.purge, "Címke", "Törlés maga", "", ""],
+      [time, "Rendszer", action.media_move, "", "a/x.pdf → b/x.pdf", "", ""],
+      [time, person, action.media_purge, "", "a/y.pdf", "", ""],
+      // A whole table, and one that has no screen.
+      [time, "Importálás", action.import, "Címkék", "", "", ""],
+      [time, "Importálás", action.import, "post_labels", "", "", ""],
+    ])
+    expect(api.listQueries("activity")).toEqual([
+      "page=1&perPage=25&sort=occurred_at&order=DESC",
+    ])
+    for (const header of screen.getAllByRole("columnheader")) {
+      expect(within(header).queryAllByRole("button")).toHaveLength(
+        header.textContent === hu.resources.activity.fields.occurred_at ? 1 : 0
+      )
+    }
+  })
+
+  it("links an entry to its record, its trash entry or its permanent delete, and to the diff", async () => {
+    mount()
+    const links = async () =>
+      (await rows()).map((row) =>
+        within(row)
+          .queryAllByRole("link")
+          .map((link) => link.getAttribute("href"))
+      )
+    const expected = [
+      ["/admin/labels/1", "/admin/labels/1?revision=3"],
+      // The first revision changed nothing.
+      ["/admin/labels/1"],
+      ["/admin/users/5/show"],
+      [`/admin/trash${filterSearch({ resource: "labels", id: 2 })}`],
+      [
+        `/admin/activity${filterSearch({
+          entity_type: "labels",
+          entity_id: 3,
+          action: "purge",
+        })}`,
+      ],
+      [],
+      [],
+      [],
+      [],
+      [],
+    ]
+    await waitFor(async () => {
+      expect(await links()).toEqual(expected)
+    })
+  })
+
+  it("shows the same texts without the links that the account may not follow", async () => {
+    const { queryClient } = mount({ activity: ["list"] })
+    await rows()
+    await accessChecksAnswered(queryClient)
+    const links = screen
+      .getAllByRole("row")
+      .flatMap((row) => within(row).queryAllByRole("link"))
+    // Only the log itself is open to it.
+    expect(links.map((link) => link.textContent)).toEqual(["Végleg törölt"])
+    expect(screen.getByRole("cell", { name: "Törölt" })).toBeInTheDocument()
+    expect(screen.getByRole("cell", { name: "#5" })).toBeInTheDocument()
+    expect(screen.getAllByText("3. változat")).toHaveLength(2)
+  })
+
+  it("links to the record but not to the diff without the history", async () => {
+    const access = { ...ADMIN, labels: ["list", "show", "edit"] as const }
+    const { queryClient } = mount(access as unknown as MeResponse["access"], [
+      UPDATED,
+    ])
+    expect(
+      await screen.findByRole("link", { name: "Hírek" })
+    ).toBeInTheDocument()
+    await accessChecksAnswered(queryClient)
+    expect(screen.queryByRole("link", { name: "3. változat" })).toBeNull()
+    expect(screen.getByText("3. változat")).toBeInTheDocument()
+  })
+})
+
+describe("the filters of the log", () => {
+  it("send who acted, the type, the action and the days", async () => {
+    const { api } = mount()
+    const { fields } = hu.resources.activity
+    const asked = async (query: string) => {
+      await waitFor(() => {
+        expect(api.listQueries("activity").at(-1)).toBe(
+          `page=1&perPage=25&sort=occurred_at&order=DESC&${query}`
+        )
+      }, AFTER_NAVIGATION)
+    }
+    await rows()
+    await pick(fields.actor, "Volt Író (inaktív)")
+    await asked("actor=6")
+    await pick(fields.entity_type, "Címke")
+    await asked("actor=6&entity_type=labels")
+    await pick(fields.action, hu.activity.action.update)
+    await asked("actor=6&entity_type=labels&action=update")
+    await userEvent.type(
+      screen.getByRole("textbox", { name: fields.occurred_from }),
+      "2026. 11. 01."
+    )
+    await userEvent.type(
+      screen.getByRole("textbox", { name: fields.occurred_until }),
+      "2026. 11. 15."
+    )
+    await asked(
+      "actor=6&entity_type=labels&action=update&occurred_from=2026-11-01&occurred_until=2026-11-15"
+    )
+  })
+
+  it("offer the types that have records", async () => {
+    mount()
+    await userEvent.click(
+      await screen.findByRole("combobox", {
+        name: hu.resources.activity.fields.entity_type,
+      })
+    )
+    const options = await screen.findAllByRole("option")
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Bejegyzés",
+      "Címke",
+      "Felhasználó",
+      "Oldal",
+      "Szerző",
+    ])
+  })
+
+  it("still offer the system and the importer when the accounts cannot be read", async () => {
+    // ra-core logs the rejection.
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    const { api } = mount()
+    api.logActors = undefined
+    await pick(hu.resources.activity.fields.actor, hu.history.actor.system)
+    await waitFor(() => {
+      expect(api.listQueries("activity").at(-1)).toContain("actor=system")
+    }, AFTER_NAVIGATION)
+    expect(error).toHaveBeenCalledTimes(1)
+  })
+
+  it("show a linked record's id, which stays when it is emptied and only takes digits", async () => {
+    const { api } = mount(
+      ADMIN,
+      ENTRIES,
+      filterSearch({ entity_type: "labels", entity_id: 3 })
+    )
+    const id = await screen.findByRole("textbox", {
+      name: hu.resources.activity.fields.entity_id,
+    })
+    expect(id).toHaveValue("3")
+    expect(api.listQueries("activity")[0]).toContain(
+      "entity_type=labels&entity_id=3"
+    )
+    await userEvent.clear(id)
+    await waitFor(() => {
+      expect(api.listQueries("activity").at(-1)).toMatch(/entity_type=labels$/)
+    }, AFTER_NAVIGATION)
+    // The list without the id is on screen, and the same field still is.
+    await rows()
+    expect(id).toBeInTheDocument()
+    await userEvent.type(id, "0x12")
+    expect(id).toHaveValue("12")
+    await waitFor(() => {
+      expect(api.listQueries("activity").at(-1)).toContain("entity_id=12")
+    }, AFTER_NAVIGATION)
+  })
+})

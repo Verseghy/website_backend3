@@ -15,6 +15,10 @@
 import type { ResourceHandlers } from "@/data-provider/data-provider"
 
 import {
+  ACTIVITY_RESOURCE,
+  createActivityHandlers,
+} from "./activity/activity-handlers"
+import {
   AUTHORS_RESOURCE,
   createAuthorHandlers,
 } from "./authors/author-handlers"
@@ -51,5 +55,6 @@ export function createResourceHandlers(): Readonly<
     [USERS_RESOURCE]: createUserHandlers(),
     [MEDIA_RESOURCE]: createMediaHandlers(),
     [TRASH_RESOURCE]: createGlobalTrashHandlers(),
+    [ACTIVITY_RESOURCE]: createActivityHandlers(),
   }
 }

@@ -736,9 +736,17 @@ pub struct ResourceAccess {
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
+/// - `activity`: `list` only, the activity log of all records, for `view
+///   logs`. One record's entries are part of its resource's `history`.
+///
+/// A type of record has one name everywhere: its ra-core resource name is its
+/// table's name, the `entity_type` of its revisions and activity entries (ADR
+/// 0011 §4), such as `menu_items`, also where its routes are under
+/// `/menu-items`. The activity log and the global trash find a record's pages,
+/// labels and access row by it.
 ///
 /// The tests of this module hold every row to the shape of ADR 0007 §4:
-/// unique resource names, each
+/// unique resource names in `snake_case`, each
 /// action once with at least one requirement and never
 /// [`Requirement::Public`], `purge` only with the `admin` role, and
 /// `history` with exactly the requirements of `list`.
@@ -902,6 +910,13 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ),
             ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
         ],
+    },
+    ResourceAccess {
+        resource: "activity",
+        rules: &[ActionRule::new(
+            AccessAction::List,
+            &[Requirement::Permission(Permission::ViewLogs)],
+        )],
     },
 ];
 
@@ -1807,7 +1822,7 @@ mod tests {
     /// slice owns them.
     const PROBE_TABLE: &[ResourceAccess] = &[
         ResourceAccess {
-            resource: "probe-posts",
+            resource: "probe_posts",
             rules: &[
                 ActionRule::new(AccessAction::List, &[EDIT_POSTS]),
                 ActionRule::new(AccessAction::Show, &[EDIT_POSTS]),
@@ -1828,7 +1843,7 @@ mod tests {
             ],
         },
         ResourceAccess {
-            resource: "probe-account",
+            resource: "probe_account",
             rules: &[ActionRule::new(
                 AccessAction::Show,
                 &[Requirement::AnyActiveUser],
@@ -1836,13 +1851,12 @@ mod tests {
         },
     ];
 
-    /// Whether `name` is an ra-core resource name the table accepts.
+    /// Whether `name` is an ra-core resource name the table accepts: one that
+    /// can be a table's name, so never with a hyphen ([`RESOURCE_ACCESS`]).
     fn is_resource_name(name: &str) -> bool {
         let mut chars = name.chars();
         chars.next().is_some_and(|first| first.is_ascii_lowercase())
-            && chars.all(|rest| {
-                rest.is_ascii_lowercase() || rest.is_ascii_digit() || rest == '-' || rest == '_'
-            })
+            && chars.all(|rest| rest.is_ascii_lowercase() || rest.is_ascii_digit() || rest == '_')
     }
 
     /// What is wrong with `table` against ADR 0007 §4, one line per defect;
@@ -1857,8 +1871,8 @@ mod tests {
             }
             if !is_resource_name(resource) {
                 problems.push(format!(
-                    "{resource:?}: not an ra-core resource name (lower-case letters, digits, - \
-                     and _, starting with a letter)"
+                    "{resource:?}: not an ra-core resource name (the table's name: lower-case \
+                     letters, digits and _, starting with a letter)"
                 ));
             }
             if row.rules.is_empty() {
@@ -1925,12 +1939,16 @@ mod tests {
         const HISTORY_ASKING_MORE: ActionRule =
             ActionRule::new(AccessAction::History, &[EDIT_POSTS, PUBLISH_POSTS]);
         const HISTORY: ActionRule = ActionRule::new(AccessAction::History, &[EDIT_POSTS]);
-        let defects: [(&[ResourceAccess], &str); 11] = [
+        let defects: [(&[ResourceAccess], &str); 12] = [
             (&[row("twice", &[LIST]), row("twice", &[LIST])], "two rows"),
             (&[row("Labels", &[LIST])], "not an ra-core resource name"),
             (&[row("", &[LIST])], "not an ra-core resource name"),
             (&[row("1labels", &[LIST])], "not an ra-core resource name"),
             (&[row("lab els", &[LIST])], "not an ra-core resource name"),
+            (
+                &[row("menu-items", &[LIST])],
+                "not an ra-core resource name",
+            ),
             (&[row("none", &[])], "offers no action"),
             (&[row("repeat", &[LIST, LIST])], "listed twice"),
             (&[row("empty", &[SHOW_FOR_NOBODY])], "no requirement"),
@@ -1961,7 +1979,7 @@ mod tests {
             "{problems:?}"
         );
         // And the names the table accepts.
-        for name in ["labels", "canteen-days", "canteen_days", "a1"] {
+        for name in ["labels", "canteen_days", "a1"] {
             assert!(is_resource_name(name), "{name}");
         }
     }
@@ -2003,9 +2021,9 @@ mod tests {
         assert_eq!(
             probe_map(&account(&[Role::Writer], &[])),
             [
-                ("probe-account", vec!["show"]),
+                ("probe_account", vec!["show"]),
                 (
-                    "probe-posts",
+                    "probe_posts",
                     vec![
                         "list", "show", "create", "edit", "delete", "restore", "history"
                     ]
@@ -2016,7 +2034,7 @@ mod tests {
         assert_eq!(
             probe_map(&account(&[Role::Supervisor], &[]))[1],
             (
-                "probe-posts",
+                "probe_posts",
                 vec![
                     "list", "show", "create", "edit", "delete", "publish", "restore", "history"
                 ]
@@ -2026,7 +2044,7 @@ mod tests {
         assert_eq!(
             probe_map(&account(&[Role::Secretary], &[])),
             [
-                ("probe-account", vec!["show"]),
+                ("probe_account", vec!["show"]),
                 ("probe_events", vec!["list", "edit"]),
             ]
         );
@@ -2039,13 +2057,13 @@ mod tests {
         // Every permission as an extra grant: everything but purge, which
         // only the admin role gives (ADR 0007 §2).
         let granted = access_map(PROBE_TABLE, &account(&[], &Permission::ALL));
-        assert!(!granted["probe-posts"].contains(&AccessAction::Purge));
-        assert_eq!(granted["probe-posts"].len(), 8);
+        assert!(!granted["probe_posts"].contains(&AccessAction::Purge));
+        assert_eq!(granted["probe_posts"].len(), 8);
         // No role and no grant: only what any active user may do. A
         // resource without an allowed action is left out.
         assert_eq!(
             probe_map(&AccountGrants::default()),
-            [("probe-account", vec!["show"])]
+            [("probe_account", vec!["show"])]
         );
         assert_eq!(
             access_map(&PROBE_TABLE[..2], &AccountGrants::default()),

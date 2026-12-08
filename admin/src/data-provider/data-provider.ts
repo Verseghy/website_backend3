@@ -41,9 +41,11 @@
  *
  * Beside ra-core's methods the provider has backend3's own, the custom
  * methods of ADR 0011 §8: a record's history, `HISTORY_METHODS`
- * (`./history-handlers.ts`), the trash's restore and permanent delete,
- * `TRASH_METHODS` (`./trash-handlers.ts`), and the trash steps of several
- * records, `BULK_TRASH_METHODS` (there, and for the global trash in
+ * (`./history-handlers.ts`), the actors of the activity log,
+ * `ACTIVITY_LOG_METHODS` (`src/resources/activity/activity-handlers.ts`), the
+ * trash's restore and permanent delete, `TRASH_METHODS`
+ * (`./trash-handlers.ts`), and the trash steps of several records,
+ * `BULK_TRASH_METHODS` (there, and for the global trash in
  * `src/resources/trash/global-trash-handlers.ts`).
  * They are registered and dispatched like the rest, so they share the sign-in
  * wait, the sign-out rule and the signal. A screen calls them through
@@ -65,7 +67,12 @@ import {
 import type { MessageKey } from "@/i18n/keys"
 
 import { DEFAULTS_METHODS, type DefaultsMethods } from "./defaults-methods"
-import { HISTORY_METHODS, type HistoryMethods } from "./history-methods"
+import {
+  ACTIVITY_LOG_METHODS,
+  HISTORY_METHODS,
+  type ActivityLogMethods,
+  type HistoryMethods,
+} from "./history-methods"
 import {
   BULK_TRASH_METHODS,
   TRASH_METHODS,
@@ -91,6 +98,7 @@ export const ALL_METHODS = [
   ...DATA_PROVIDER_METHODS,
   ...DEFAULTS_METHODS,
   ...HISTORY_METHODS,
+  ...ACTIVITY_LOG_METHODS,
   ...TRASH_METHODS,
   ...BULK_TRASH_METHODS,
 ] as const
@@ -102,6 +110,7 @@ export type DataProviderMethod = (typeof ALL_METHODS)[number]
 export type AdminDataProvider = DataProvider &
   DefaultsMethods &
   HistoryMethods &
+  ActivityLogMethods &
   TrashMethods &
   BulkTrashMethods
 

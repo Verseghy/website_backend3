@@ -49,6 +49,8 @@ if (hasWindow && typeof window.ResizeObserver !== "function") {
 // the list screens' tests do, so it gets an inert stand-in: nothing scrolls.
 if (hasWindow) {
   window.scrollTo = () => {}
+  // jsdom has no `scrollIntoView`, which the history panel calls.
+  Element.prototype.scrollIntoView = () => {}
 }
 
 let unexpected: unknown[][] = []

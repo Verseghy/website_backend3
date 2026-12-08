@@ -12,7 +12,8 @@
  * Playwright suite against backend3). It stores every save but the one
  * that a test refuses with `refuseNext`, and moves labels in and out of its
  * trash, which the global trash lists too, in front of the records of other
- * types that a test adds to `otherTrash`. Every Hungarian key a screen looks
+ * types that a test adds to `otherTrash`. The activity log of all records
+ * lists what a test adds to `log`. Every Hungarian key a screen looks
  * up must exist: the test setup fails a test on a missing one.
  */
 import { QueryClient } from "@tanstack/react-query"
@@ -28,6 +29,8 @@ import type { ActivityEntryResponse } from "@/bindings/ActivityEntryResponse"
 import type { DeletionResponse } from "@/bindings/DeletionResponse"
 import type { LabelRequest } from "@/bindings/LabelRequest"
 import type { LabelResponse } from "@/bindings/LabelResponse"
+import type { LogActorResponse } from "@/bindings/LogActorResponse"
+import type { LogEntryResponse } from "@/bindings/LogEntryResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
@@ -141,6 +144,12 @@ export class FakeLabelsApi {
   /** Every label's activity entries, newest first; none at the start. */
   readonly activity: ActivityEntryResponse[] = []
 
+  /** The entries of the activity log of all records; none at the start. */
+  readonly log: LogEntryResponse[] = []
+
+  /** The accounts that the log names; `undefined` refuses the request. */
+  logActors: readonly LogActorResponse[] | undefined = []
+
   /**
    * Every trash step received, the refused ones included, in order:
    * `DELETE /labels/7`, `POST /labels/7/restore` or `POST /labels/7/purge`;
@@ -200,6 +209,15 @@ export class FakeLabelsApi {
         data: rows.slice(start, start + perPage),
         total: rows.length,
       })
+    }
+    if (path === "/activity") {
+      return json(200, { data: this.log, total: this.log.length })
+    }
+    if (path === "/activity/actors") {
+      const data = this.logActors
+      return data === undefined
+        ? refusal(500, "internal_error")()
+        : json(200, { data, total: data.length })
     }
     const bulkStep = /^\/(?:trash|labels)\/(delete|restore|purge)$/.exec(path)
     const step = /^\/labels\/(\d+)(?:\/(restore|purge))?$/.exec(path)
