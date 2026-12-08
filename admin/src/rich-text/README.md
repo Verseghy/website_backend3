@@ -104,10 +104,13 @@ after the policy's properties, read by `readCellDecls` (the `style` over the
 `align`, `valign`, `bgcolor`, `width` and `height` hints, each hint left out
 when the `style` declares its property) and written as one sorted style
 string by `cellStyle`, and `fixTablesFully`, a plugin before
-prosemirror-tables' own: in a table that `fixTables` would pad, it first
-narrows every span that crosses a column in which no cell starts
-(`unanchoredSpans`), so a `colspan="1000"` adds no thousand cells to each
-short row, and it repeats `fixTables` until every table is rectangular. In a
+prosemirror-tables' own. It first ends every colspan that runs into a rowspan
+from above before that rowspan (`collidingSpans`), because `fixTables` adds
+too many cells when it fixes such a collision. In a table that `fixTables`
+would pad, it then narrows every span that crosses a column in which no cell
+starts (`unanchoredSpans`), so a `colspan="1000"` adds no thousand cells to
+each short row. It repeats both and `fixTables` until every table is
+rectangular; a table that gets cells ends at most as wide as it had cells. In a
 cell, the alignment commands of `extensions/site-text-align.ts` align the
 innermost cell that holds the selection.
 

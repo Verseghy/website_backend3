@@ -54,9 +54,14 @@
  * rectangular (`fixTables` adds the cells a short row lacks, shortens a
  * rowspan that runs past the table and narrows a cell that collides with
  * another) and gives cell selections. The table adds a plugin of its own,
- * {@link fixTablesFully}, which runs before `tableEditing`'s and does two
+ * {@link fixTablesFully}, which runs before `tableEditing`'s and does three
  * things that `fixTables` alone does not (editor.md §4.3 row 5):
  *
+ * - **It narrows a colspan that runs into a rowspan from above**
+ *   ({@link collidingSpans}), so `fixTables` never meets a collision. Its
+ *   own fix of one adds more cells than the rows lack, and the more rows
+ *   the cell spans, the more: a table of 5 rows and 5 cells grew 12 columns
+ *   wide instead of 3.
  * - **It narrows a span that crosses a column in which no cell starts,**
  *   in a table that `fixTables` would pad ({@link unanchoredSpans}).
  *   prosemirror-tables counts a table as wide as its widest row's spans
@@ -68,9 +73,14 @@
  *   table model error, and a browser gives it no width of its own, so the
  *   table is stored without it.
  * - **It repeats the fix until no table has a problem left.** One pass is
- *   not always enough: fixing a collision can leave rows of different
- *   lengths, which only the next pass sees, so a body with colliding spans
- *   would otherwise be stored differently after each of its first loads.
+ *   not always enough: `fixTables` adds some cells at the start of a row,
+ *   which moves the row's own cells, so a colspan can run into a rowspan
+ *   again, and such a body would otherwise be stored differently after each
+ *   of its first loads.
+ *
+ * Together they bound what a load can add: a table that needs a cell ends
+ * at most as wide as it has cells, so it holds at most its rows times its
+ * cells ({@link fixTablesFully} has the proof).
  *
  * A ragged legacy table is so stored rectangular after its first save and
  * loads back unchanged (editor.md §6, P-fix; `serialize/tables.test.ts`,
@@ -389,7 +399,7 @@ export function cellStyle(
     : canonicalStyle(policy, tag, declarations.join("; "))
 }
 
-/** One cell that {@link unanchoredSpans} narrows. */
+/** One cell that {@link collidingSpans} or {@link unanchoredSpans} narrows. */
 export interface SpanNarrowing {
   /** The cell's offset in its table, as prosemirror-tables' `TableMap` gives it. */
   readonly position: number
@@ -398,10 +408,72 @@ export interface SpanNarrowing {
 }
 
 /**
+ * The colspans of a table to narrow so that no two cells claim one slot of
+ * the grid: each cell keeps the columns up to the first one that a rowspan
+ * from above covers (editor.md §4.3 row 5).
+ *
+ * prosemirror-tables 1.8.5 must not be left to fix a collision. It reports
+ * one for each slot that two cells claim and, for each report, adds the
+ * cell's columns from that slot on to every row of the cell's rowspan, so a
+ * cell that collides in `k` rows gives each of them at least `k` cells. It
+ * also starts each change from the cell's old attributes, so the last one
+ * wins: shortening a rowspan that runs past the table puts the old colspan
+ * back, and the next pass meets the same collision and adds cells again.
+ *
+ * The cells are laid out as `TableMap` does it, each in the first free
+ * slot of its row, but with the narrowed widths, so one walk finds every
+ * collision, also those of the cells that a narrowed cell lets move left.
+ * Only a colspan can collide: a cell from an earlier row that covers a slot
+ * further down covers the same column in this row too, so the column in
+ * which a cell starts is free for its whole rowspan.
+ *
+ * @param table - a table node.
+ * @returns the cells to narrow, in table order; empty when no cell collides.
+ */
+export function collidingSpans(table: ProseMirrorNode): SpanNarrowing[] {
+  // The cached map answers for the usual table, without a second layout.
+  const collides = TableMap.get(table).problems?.some(
+    ({ type }) => type === "collision"
+  )
+  if (collides !== true) {
+    return []
+  }
+  const narrowings: SpanNarrowing[] = []
+  // For each column, how many rows, from the current one on, the last cell
+  // placed there still covers. A column past the end is free.
+  let covered: number[] = []
+  const isFree = (column: number) => (covered[column] ?? 0) === 0
+  table.forEach((row, rowOffset) => {
+    let column = 0
+    row.forEach((cell, cellOffset) => {
+      while (!isFree(column)) {
+        column += 1
+      }
+      const colspan = Number(cell.attrs.colspan)
+      let width = 1
+      while (width < colspan && isFree(column + width)) {
+        width += 1
+      }
+      if (width < colspan) {
+        // + 1 for the row's opening token: an offset as TableMap counts it.
+        narrowings.push({
+          position: rowOffset + 1 + cellOffset,
+          colspan: width,
+        })
+      }
+      for (const end = column + width; column < end; column += 1) {
+        covered[column] = Number(cell.attrs.rowspan)
+      }
+    })
+    covered = covered.map((rows) => Math.max(0, rows - 1))
+  })
+  return narrowings
+}
+
+/**
  * The spans of a table to narrow before prosemirror-tables pads it: in a
- * table whose fix adds cells (a short row, or a cell that collides with a
- * rowspan from above), every cell whose span crosses a column in which no
- * cell starts loses those columns (editor.md §4.3 row 5).
+ * table with a short row, every cell whose span crosses a column in which
+ * no cell starts loses those columns (editor.md §4.3 row 5).
  *
  * prosemirror-tables makes a table as wide as its widest row's spans and
  * fills every other row up to that width, so a span far wider than the
@@ -418,15 +490,14 @@ export interface SpanNarrowing {
  * padding, and editor.md §3.7's canonical shapes include a lone cell with
  * `colspan="2"`, which must stay a fixed point.
  *
- * @param table - a table node.
+ * @param table - a table node without collisions ({@link collidingSpans}
+ *   narrows them first).
  * @returns the cells to narrow, in table order; empty when the table needs
  *   no cell added or no span crosses such a column.
  */
 export function unanchoredSpans(table: ProseMirrorNode): SpanNarrowing[] {
   const map = TableMap.get(table)
-  const addsCells = map.problems?.some(
-    ({ type }) => type === "missing" || type === "collision"
-  )
+  const addsCells = map.problems?.some(({ type }) => type === "missing")
   if (addsCells !== true) {
     return []
   }
@@ -502,25 +573,30 @@ function forEachChangedTable(
 }
 
 /**
- * The narrowing of {@link unanchoredSpans} for every table that changed.
+ * The narrowing of {@link collidingSpans}, then that of
+ * {@link unanchoredSpans} on its result, for every table that changed.
  *
  * @param doc - the document to narrow.
  * @param before - a document whose tables need no fix.
  * @returns a transaction on `doc` that narrows the spans, or `null` when no
  *   span needs it.
  */
-function narrowUnanchoredSpans(
+function narrowSpans(
   doc: ProseMirrorNode,
   before: ProseMirrorNode
 ): Transaction | null {
   let tr: Transaction | null = null
-  forEachChangedTable(before, doc, 0, (table, tablePosition) => {
-    for (const { position, colspan } of unanchoredSpans(table)) {
-      tr ??= EditorState.create({ doc }).tr
-      const at = tr.mapping.map(tablePosition + 1 + position)
-      const cell = tr.doc.nodeAt(at)
-      if (cell !== null) {
-        tr.setNodeMarkup(at, undefined, { ...cell.attrs, colspan })
+  forEachChangedTable(before, doc, 0, (original, tablePosition) => {
+    for (const spansOf of [collidingSpans, unanchoredSpans]) {
+      // A new colspan moves nothing, so a position in `doc` holds in
+      // `tr.doc` too.
+      const table = tr?.doc.nodeAt(tablePosition) ?? original
+      for (const { position, colspan } of spansOf(table)) {
+        tr ??= EditorState.create({ doc }).tr
+        tr.setNodeMarkup(tablePosition + 1 + position, undefined, {
+          ...table.nodeAt(position)?.attrs,
+          colspan,
+        })
       }
     }
   })
@@ -528,11 +604,11 @@ function narrowUnanchoredSpans(
 }
 
 /**
- * The most passes one call of {@link fixTablesFully} runs. A pass narrows
- * the spans of {@link unanchoredSpans} and then runs `fixTables`, which
- * fixes every problem it finds; a later pass finds only what an earlier
- * fix left (a row that a narrowed collision made short). Two passes
- * settled every table the tests build, so eight leave a wide margin.
+ * The most passes one call of {@link fixTablesFully} runs. A pass runs
+ * `fixTables`, which fills every short row, and then narrows the spans
+ * that this made collide; only such a collision leaves a later pass
+ * anything to do. Three passes settled each of 200,000 random tables of up
+ * to 12 rows with spans up to 4, so eight leave a wide margin.
  *
  * The limit bounds the work of one call, not the editor's. In the editor,
  * ProseMirror calls a plugin's `appendTransaction` again after every
@@ -548,8 +624,27 @@ export const MAX_FIX_PASSES = 8
 
 /**
  * Fixes the tables of a state until none has a problem left: the
- * narrowing of {@link unanchoredSpans}, then prosemirror-tables'
- * `fixTables`, repeated on their own result.
+ * narrowing of {@link collidingSpans} and {@link unanchoredSpans}, then
+ * prosemirror-tables' `fixTables`, repeated on their own result.
+ *
+ * **A table ends with at most its rows times its cells.** Take as a row's
+ * length its own colspans plus those that reach it from above, and as the
+ * table's width its longest row, as prosemirror-tables does.
+ *
+ * 1. Without collisions, a row is as long as the slots it covers.
+ *    `fixTables` then adds exactly the slots a row lacks, so no row grows
+ *    past the width. Narrowing only shortens rows. The width therefore
+ *    never grows, however many passes run.
+ * 2. Every cell sits in the first free slot of its row, so the row in which
+ *    the rightmost cell starts covers every column, and the width is the
+ *    number of columns. Before the first cell is added,
+ *    {@link unanchoredSpans} leaves only columns in which a cell starts: at
+ *    most as many as the table has cells.
+ *
+ * So each row ends with at most as many cells as the table had, and a table
+ * without a short row gets none. Both steps need `fixTables` never to meet
+ * a collision, `tableEditing`'s own call included, so a call ends with the
+ * narrowing even when it runs out of passes.
  *
  * @param state - the state after the transactions to check.
  * @param oldState - the state before them; only tables that changed since
@@ -571,17 +666,19 @@ export function fixTablesFully(
       tr.step(step)
     }
   }
-  for (let pass = 0; pass < MAX_FIX_PASSES; pass += 1) {
-    const narrowed = narrowUnanchoredSpans(doc, before)
+  const narrow = () => {
+    const narrowed = narrowSpans(doc, before)
     if (narrowed !== null) {
       add(narrowed)
       doc = narrowed.doc
     }
+  }
+  narrow()
+  for (let pass = 0; pass < MAX_FIX_PASSES; pass += 1) {
     // Bare states of the documents: `fixTables` reads only `doc` and `tr`,
     // and a state without plugins runs no appendTransaction when the fix is
-    // built, so this plugin never calls itself. `before` stays the document
-    // of the pass's start, so the tables the narrowing left alone are
-    // checked too.
+    // built, so this plugin never calls itself. `before` is the document
+    // before the narrowing, so the tables it left alone are checked too.
     const fix = fixTables(
       EditorState.create({ doc }),
       EditorState.create({ doc: before })
@@ -592,6 +689,7 @@ export function fixTablesFully(
     add(fix)
     before = doc
     doc = fix.doc
+    narrow()
   }
   return tr
 }

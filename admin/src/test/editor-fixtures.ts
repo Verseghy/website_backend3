@@ -186,11 +186,16 @@ export const TABLE_INPUTS: Readonly<Record<string, string>> = {
   // item starts with a paragraph); the editor never writes this form.
   "table-first-in-list-item":
     "<ul><li><table><tr><td>a</td></tr></table></li></ul>",
-  // Spans that collide: narrowing the colliding cell leaves rows of other
-  // lengths, which one fixTables pass does not see (fixTablesFully in
-  // site-table.ts); the shrunk counterexample of tables.property.test.ts.
+  // Spans that collide: the colspan ends before the rowspan from above
+  // (collidingSpans in site-table.ts), so only the empty row gets cells; a
+  // shrunk counterexample of tables.property.test.ts.
   "colliding-spans":
     '<table><tbody><tr></tr></tbody><tfoot><tr><td><table><tr><td>A</td></tr></table></td><td rowspan="2"><p>A</p></td></tr><tr><td colspan="2"></td></tr></tfoot></table>',
+  // A colspan that collides in two rows, with a rowspan that runs past the
+  // table; another shrunk counterexample. It is stored three columns wide,
+  // where prosemirror-tables' own fix of the collision made it twelve.
+  "colliding-rows":
+    '<table><thead><tr><td>é</td><td rowspan="9"><p>0</p></td></tr><tr></tr></thead><tbody><tr><td><p>.</p></td><td>ű</td></tr></tbody><tfoot><tr><td colspan="40" rowspan="9">,</td></tr><tr></tr></tfoot></table>',
   // A table with no cell holds nothing to keep.
   "empty-table": "<p>a</p><table><tr></tr></table>",
   // A span past the columns where a cell starts loses them before the
