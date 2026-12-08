@@ -7,7 +7,7 @@
  * button beside it lists the drafts only.
  *
  * A row opens the post's page; so does its title, a link that the keyboard
- * reaches. A long title or author's name is cut to about 40 characters
+ * reaches. A title or author's name longer than 40 characters is cut
  * (SHR-05); the post's page shows it whole. The forms, publishing and the
  * trash come with their own slices.
  */
@@ -24,9 +24,9 @@ import { DataTable, SearchInput } from "@/components/admin"
 import { Button } from "@/components/ui/button"
 import { SEARCH_PARAM } from "@/data-provider/list-contract"
 import { useT } from "@/i18n/keys"
-import { cn } from "@/lib/utils"
 import { LabelColorField } from "@/resources/labels/LabelColorField"
 import { ResourceList } from "@/resources/ResourceList"
+import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { PostDate, PostFeatured, PostState, PostThumbnail } from "./post-fields"
 import { POSTS_RESOURCE, PUBLISHED_FILTER } from "./post-handlers"
@@ -76,9 +76,6 @@ function DraftFilter({
   )
 }
 
-/** Cuts a long text to about 40 characters, on one line (SHR-05). */
-const CUT_TEXT = "block max-w-[40ch] truncate"
-
 /** The posts' filters, always in view. */
 const POST_LIST_FILTERS = [
   <SearchInput key={SEARCH_PARAM} source={SEARCH_PARAM} alwaysOn />,
@@ -96,14 +93,13 @@ function PostTitleLink({ post }: { readonly post: PostResponse }) {
   return (
     <LinkBase
       to={createPath({ resource: POSTS_RESOURCE, type: "show", id: post.id })}
-      title={post.title}
-      className={cn(CUT_TEXT, "underline-offset-4 hover:underline")}
+      className="underline-offset-4 hover:underline"
       // The row's own click would open the page a second time.
       onClick={(event: MouseEvent) => {
         event.stopPropagation()
       }}
     >
-      {post.title}
+      <TruncatedTextField source="title" />
     </LinkBase>
   )
 }
@@ -133,13 +129,7 @@ export function PostList() {
         />
         <DataTable.Col<PostResponse>
           source="author_name"
-          render={({ author_name: name }) =>
-            name === null ? null : (
-              <span title={name} className={CUT_TEXT}>
-                {name}
-              </span>
-            )
-          }
+          field={TruncatedTextField}
         />
         <DataTable.Col<PostResponse>
           source="featured"

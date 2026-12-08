@@ -12,9 +12,10 @@
  * (`q`, ADR 0020 §3).
  *
  * The column titles are `resources.authors.fields.*` of `hu.ts`; the page
- * title and the sidebar entry are `resources.authors.name`. A row opens
- * nothing yet and the list selects no rows: the forms and the trash come
- * with their own slices.
+ * title and the sidebar entry are `resources.authors.name`. A name or
+ * description longer than 40 characters is cut (SHR-05). A row opens nothing
+ * yet and the list selects no rows: the forms and the trash come with their
+ * own slices.
  */
 import type { SortPayload } from "ra-core"
 
@@ -22,6 +23,7 @@ import type { AuthorResponse } from "@/bindings/AuthorResponse"
 import { DataTable, SearchInput } from "@/components/admin"
 import { SEARCH_PARAM } from "@/data-provider/list-contract"
 import { ResourceList } from "@/resources/ResourceList"
+import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { AuthorImageField } from "./AuthorImageField"
 
@@ -48,8 +50,8 @@ export function AuthorList() {
       filters={AUTHOR_LIST_FILTERS}
     >
       <DataTable<AuthorResponse> rowClick={false} bulkActionButtons={false}>
-        <DataTable.Col source="name" />
-        <DataTable.Col source="description" />
+        <DataTable.Col source="name" field={TruncatedTextField} />
+        <DataTable.Col source="description" field={TruncatedTextField} />
         <DataTable.Col source="image">
           <AuthorImageField />
         </DataTable.Col>

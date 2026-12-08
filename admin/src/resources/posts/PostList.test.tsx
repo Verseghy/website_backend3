@@ -67,17 +67,18 @@ const FIRST_PAGE = "/api/admin/posts?page=1&perPage=25&sort=date&order=DESC"
  * Mounts the admin at `entry`, signed in as {@link ME}.
  *
  * @param entry - the initial path.
+ * @param posts - the posts that the list answers.
  * @returns the memory router, and a function that gives the post requests
  *   sent so far (path and query).
  */
-function mountAdmin(entry: string) {
+function mountAdmin(entry: string, posts = POSTS) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     switch (pathname) {
       case "/api/admin/auth/me":
         return Response.json(ME)
       case "/api/admin/posts":
-        return Response.json({ data: POSTS, total: POSTS.length })
+        return Response.json({ data: posts, total: posts.length })
       case "/api/admin/posts/2":
         return Response.json(POSTS[0])
       default:
@@ -159,9 +160,6 @@ describe("the „Bejegyzések” list", () => {
       "2026. 10. 24.",
       "Közzétéve",
     ])
-    // A long title or name is cut by CSS (SHR-05); its tooltip has it whole.
-    expect(within(full[0]).getByTitle("<b>Őszi</b> hír")).toBeInTheDocument()
-    expect(within(full[3]).getByTitle("Csiga szakkör")).toBeInTheDocument()
     expect(within(full[2]).getByRole("img")).toHaveAttribute(
       "src",
       "/storage/posts_images/index/0f1e.png"
@@ -182,6 +180,22 @@ describe("the „Bejegyzések” list", () => {
     expect(bare.flatMap((cell) => within(cell).queryAllByRole("img"))).toEqual(
       []
     )
+  })
+
+  it("cuts a title and an author's name longer than 40 characters (SHR-05)", async () => {
+    const long = "ő".repeat(41)
+    const cut = `${"ő".repeat(40)}…`
+    mountAdmin("/admin/posts", [
+      { ...POSTS[0], title: long, author_name: long },
+    ])
+    // The title is still the link to the post's page.
+    const link = await screen.findByRole("link", { name: cut })
+    expect(within(link).getByTitle(long)).toBeInTheDocument()
+    // Each tooltip has the whole text.
+    expect(screen.getAllByText(cut).map(({ title }) => title)).toEqual([
+      long,
+      long,
+    ])
   })
 
   it("sorts by every column it shows (SHR-03)", async () => {
