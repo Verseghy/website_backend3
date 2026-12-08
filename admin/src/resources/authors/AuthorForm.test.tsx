@@ -1,16 +1,17 @@
 /**
  * The author forms (parity AUT-02, AUT-03; SHR-07, SHR-09, SHR-18, NEW-06)
  * in the whole admin over one `fetch` stub: the fields, what each save sends,
- * the refusals at their inputs, and the history with a revert. The image
- * input has its own tests (`../ImageInput.test.tsx`). What every
- * resource form shares, such as the rest of the save toolbar, is tested with
- * the labels (`labels/LabelForm.test.tsx`, `history/`). The rules are the
- * server's (`tests/requests/admin_authors_write.rs` and
+ * the refusals at their inputs, a new author whose image could not be
+ * uploaded, and the history with a revert. The image input has its own tests
+ * (`../ImageInput.test.tsx`). What every resource form shares, such as the
+ * rest of the save toolbar, is tested with the labels
+ * (`labels/LabelForm.test.tsx`, `history/`). The rules are the server's
+ * (`tests/requests/admin_authors_write.rs` and
  * `tests/requests/admin_authors_image.rs`, and `e2e/author-forms.spec.ts`
  * against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
@@ -72,7 +73,7 @@ const REVISION_FIELDS: RevisionFieldsResponse = {
   ],
 }
 
-const { save_and_back, save_and_edit } = hu.app.form
+const { save_and_back, save_and_edit, save_and_new } = hu.app.form
 
 /**
  * Mounts the admin at `entry` over a stub that answers {@link AUTHOR} to
@@ -81,18 +82,26 @@ const { save_and_back, save_and_edit } = hu.app.form
  * @param entry - the initial path.
  * @param refuse - the answer to the first save that is no upload, if it is
  *   refused.
+ * @param upload - the answer to the first upload, if it is not the author.
  * @returns the memory router, the query client and the saves received so far,
  *   each as its method and path and its body, parsed, or the uploaded file.
  */
-function mount(entry: string, refuse?: () => Response) {
+function mount(
+  entry: string,
+  refuse?: () => Response,
+  upload?: () => Response | Promise<Response>
+) {
   const saves: [string, unknown][] = []
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     const path = pathname.replace(/^\/api\/admin/, "")
     const method = init?.method ?? "GET"
     if (init?.body instanceof FormData) {
+      const isFirst = saves.every(([, sent]) => !(sent instanceof File))
       saves.push([`${method} ${path}`, init.body.get("file")])
-      return Response.json(AUTHOR)
+      return isFirst && upload !== undefined
+        ? await upload()
+        : Response.json(AUTHOR)
     }
     if (method !== "GET") {
       const isFirst = saves.every(([, sent]) => sent instanceof File)
@@ -168,6 +177,32 @@ async function click(name: string): Promise<void> {
   await userEvent.click(await screen.findByRole("button", { name }))
 }
 
+/** A page that no save of an author leads to. */
+const ELSEWHERE = "/admin/account"
+
+/**
+ * Leaves the form for {@link ELSEWHERE}.
+ *
+ * @param router - the admin's router.
+ */
+async function leave(
+  router: ReturnType<typeof createMemoryRouter>
+): Promise<void> {
+  await act(() => router.navigate(ELSEWHERE))
+  await waitFor(() => {
+    expect(screen.queryByRole("textbox", { name: /^Rövid leírás/ })).toBeNull()
+  }, AFTER_NAVIGATION)
+}
+
+/** An upload that waits for its answer. */
+function heldUpload() {
+  let answer: (response: Response) => void = () => undefined
+  const held = new Promise<Response>((resolve) => {
+    answer = resolve
+  })
+  return { upload: () => held, answer }
+}
+
 beforeEach(() => {
   // Both outlive a test: ra-core's list parameters in localStorage, and
   // sonner's toasts in its module.
@@ -220,6 +255,133 @@ describe("creating an author", () => {
   })
 })
 
+describe("creating an author with an image", () => {
+  const { choose, saved_without } = hu.app.form.image
+
+  /** The requests of one create with an image. */
+  const CREATE = [
+    ["POST /authors", { name: AUTHOR.name, description: null }],
+    ["POST /authors/7/image", expect.any(File)],
+  ]
+
+  /** The notice of a failed upload, up to its reason. */
+  const NOTICE = saved_without.replace("%{reason}", "")
+
+  /** The server's refusal of the file's content. */
+  const corrupt = refusal(422, "image_corrupt", "file", { format: "PNG" })
+
+  /**
+   * Fills the create form with a name and an image.
+   *
+   * @param upload - the answer to the upload, if it is not the author.
+   * @returns what {@link mount} does.
+   */
+  async function fill(upload?: () => Response | Promise<Response>) {
+    const mounted = mount("/admin/authors/create", undefined, upload)
+    await userEvent.type(await nameInput(), AUTHOR.name)
+    await userEvent.upload(
+      fileInput(),
+      new File(["x"], "kep.png", { type: "image/png" })
+    )
+    expect(mounted.saves).toEqual([])
+    return mounted
+  }
+
+  it("creates it and uploads the image with one save", async () => {
+    const { router, saves } = await fill()
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/authors")
+    }, AFTER_NAVIGATION)
+    expect(saves).toEqual(CREATE)
+  })
+
+  it("empties the image too for „Mentés és új”", async () => {
+    const { saves } = await fill()
+    await click(save_and_new)
+    expect(await screen.findByRole("button", { name: choose })).toBeEnabled()
+    expect(await nameInput()).toHaveValue("")
+    expect(saves).toEqual(CREATE)
+  })
+
+  it.each([
+    [save_and_back, "refused", corrupt, /A PNG kép sérült/],
+    [save_and_new, "refused", corrupt, /A PNG kép sérült/],
+    [
+      save_and_edit,
+      "failed",
+      () => {
+        throw new TypeError("Failed to fetch")
+      },
+      new RegExp(hu.ra.notification.http_error),
+    ],
+  ])(
+    "goes on to the new author after „%s” with a %s upload, and never creates a second one",
+    async (button, _what, upload, reason) => {
+      const { router, saves } = await fill(upload)
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      await click(button)
+      const notice = await screen.findByText(new RegExp(NOTICE))
+      expect(notice).toHaveTextContent(reason)
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/admin/authors/7")
+      }, AFTER_NAVIGATION)
+      await waitFor(async () => {
+        expect(await nameInput()).toHaveValue(AUTHOR.name)
+      })
+      await userEvent.upload(
+        fileInput(),
+        new File(["x"], "jo.png", { type: "image/png" })
+      )
+      await click(save_and_edit)
+      await waitFor(() => {
+        expect(saves).toEqual([
+          ...CREATE,
+          ["POST /authors/7/image", expect.any(File)],
+        ])
+      })
+    }
+  )
+
+  it("saves once for two clicks", async () => {
+    const { upload, answer } = heldUpload()
+    const { router, saves } = await fill(upload)
+    const save = await screen.findByRole("button", { name: save_and_back })
+    await userEvent.dblClick(save)
+    await waitFor(() => {
+      expect(saves).toEqual(CREATE)
+    })
+    // The form stays locked during the upload.
+    expect(save).toBeDisabled()
+    await userEvent.click(save)
+    answer(Response.json(AUTHOR))
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/authors")
+    }, AFTER_NAVIGATION)
+    expect(saves).toEqual(CREATE)
+  })
+
+  it.each([
+    ["saved", () => Response.json(AUTHOR), hu.ra.notification.created],
+    ["refused", corrupt, NOTICE],
+  ])(
+    "does not call back an editor who left before the image was %s",
+    async (_what, response, notice) => {
+      const { upload, answer } = heldUpload()
+      const { router, saves } = await fill(upload)
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      await click(save_and_back)
+      await waitFor(() => {
+        expect(saves).toEqual(CREATE)
+      })
+      await leave(router)
+      answer(response())
+      expect(await screen.findByText(new RegExp(notice))).toBeInTheDocument()
+      expect(router.state.location.pathname).toBe(ELSEWHERE)
+    }
+  )
+})
+
 describe("editing an author", () => {
   it("sends an emptied description as none, the image's address, and not the id", async () => {
     const { saves } = mount("/admin/authors/7")
@@ -267,6 +429,22 @@ describe("editing an author", () => {
       await screen.findByRole("img", { name: hu.app.form.image.current })
     ).toHaveAttribute("src", AUTHOR.image)
     expect(saves).toEqual([["POST /authors/7/image", expect.any(File)]])
+  })
+
+  it("does not call back an editor who left during the save", async () => {
+    const { upload, answer } = heldUpload()
+    const { router, saves } = mount("/admin/authors/7", undefined, upload)
+    await nameInput()
+    const file = new File(["x"], "kep.png", { type: "image/png" })
+    await userEvent.upload(fileInput(), file)
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    await leave(router)
+    answer(Response.json(AUTHOR))
+    expect(await screen.findByText("Módosítva")).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe(ELSEWHERE)
   })
 
   it("offers no „Törlés” before authors have a trash", async () => {

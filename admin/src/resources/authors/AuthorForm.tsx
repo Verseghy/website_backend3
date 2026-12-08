@@ -2,12 +2,10 @@
  * The create and edit pages of the authors, „szerzők” (parity AUT-02: name,
  * required, up to 255 characters; description, up to 1024; AUT-03: image).
  *
- * Both pages show the one form. Only the name is required (SHR-07); an emptied
- * description is stored as none (SHR-09). Every other rule is the server's
- * alone, shown at its input in Hungarian (SHR-18), as on the label form.
- *
- * A new author gets its image after the first save: the upload needs the
- * author's id (`ImageInput.tsx`).
+ * Both pages show the one form, the image included (research: DECISIONS R47
+ * (D205)). Only the name is required (SHR-07); an emptied description is
+ * stored as none (SHR-09). Every other rule is the server's alone, shown at
+ * its input in Hungarian (SHR-18), as on the label form.
  */
 import { required } from "ra-core"
 

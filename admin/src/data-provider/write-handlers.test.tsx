@@ -16,7 +16,11 @@ import { renderHungarian } from "@/test/render"
 import { DataProviderConfigError, createDataProvider } from "./data-provider"
 import { UnreadableAnswerError } from "./list-handlers"
 import { LOADED_REVISION } from "./loaded-revision"
-import { createWriteHandlers, saveRefusalError } from "./write-handlers"
+import {
+  SavedWithoutImageError,
+  createWriteHandlers,
+  saveRefusalError,
+} from "./write-handlers"
 
 /** The probe resource's options: a record with an id and a title. */
 const PROBES = {
@@ -183,20 +187,166 @@ describe("createWriteHandlers", () => {
   })
 })
 
+/** A record whose image has an address. */
+interface Pictured {
+  readonly id: number
+  readonly title: string
+  readonly image: string | null
+}
+
+/** The record before an update, and as an upload answers it. */
+const OLD: Pictured = { id: 7, title: "Régi", image: "/storage/a.png" }
+const UPLOADED: Pictured = { ...OLD, image: "/storage/b.png" }
+
+const FILE = new File(["x"], "kep.png", { type: "image/png" })
+
+/**
+ * The data provider with the write handlers of a resource with an image.
+ *
+ * @param answers - the answers, in the order of the requests.
+ * @returns the provider, and the `fetch` stub it calls.
+ */
+function setUpPictured(answers: readonly (() => Response)[]) {
+  const left = [...answers]
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    const answer = left.shift()
+    if (answer === undefined) {
+      throw new Error("one request too many")
+    }
+    return answer()
+  })
+  const provider = createDataProvider({
+    apiBaseUrl: "/api/admin",
+    resources: {
+      pictured: createWriteHandlers<Pictured>({
+        path: "/pictured",
+        parseRow: (value) => value as Pictured,
+        toRequest: ({ title }) => ({ title }),
+        toUpdateRequest: ({ title, image }) => ({ title, image }),
+        imageField: "image",
+      }),
+    },
+    fetch,
+    sessionExpiry: createSessionExpiry(),
+  })
+  return { fetch, provider }
+}
+
+/**
+ * The requests that a stub received.
+ *
+ * @param fetch - the stub.
+ * @returns each request's method and URL.
+ */
+const sentTo = (fetch: ReturnType<typeof setUpPictured>["fetch"]) =>
+  fetch.mock.calls.map(([url, init]) => [init?.method, url])
+
+describe("a create with an image", () => {
+  /** The new record, before its upload. */
+  const CREATED: Pictured = { ...OLD, image: null }
+
+  it.each([undefined, null, "/storage/a.png"])(
+    "uploads nothing for the value %s, which is no file",
+    async (image) => {
+      const { fetch, provider } = setUpPictured([json(201, CREATED)])
+      await expect(
+        provider.create("pictured", { data: { title: "Régi", image } })
+      ).resolves.toEqual({ data: CREATED })
+      expect(fetch.mock.calls[0]?.[1]?.body).toBe('{"title":"Régi"}')
+    }
+  )
+
+  it("saves the record, then uploads the file to it", async () => {
+    const { fetch, provider } = setUpPictured([
+      json(201, CREATED),
+      json(200, UPLOADED),
+    ])
+    await expect(
+      provider.create("pictured", { data: { title: "Régi", image: FILE } })
+    ).resolves.toEqual({ data: UPLOADED })
+    expect(sentTo(fetch)).toEqual([
+      ["POST", "/api/admin/pictured"],
+      ["POST", "/api/admin/pictured/7/image"],
+    ])
+    expect(fetch.mock.calls[0]?.[1]?.body).toBe('{"title":"Régi"}')
+    const form = fetch.mock.calls[1]?.[1]?.body as FormData
+    expect(form.get("file")).toMatchObject({ name: "kep.png" })
+  })
+
+  it("uploads nothing for a refused record, and the next save creates it", async () => {
+    const { fetch, provider } = setUpPictured([
+      json(422, {
+        error: "field_required",
+        description: "d",
+        field: "title",
+        params: {},
+      }),
+      json(201, CREATED),
+      json(200, UPLOADED),
+    ])
+    await expect(
+      provider.create("pictured", { data: { title: "", image: FILE } })
+    ).rejects.toMatchObject({ body: { errors: { title: expect.any(String) } } })
+    await provider.create("pictured", { data: { title: "Régi", image: FILE } })
+    expect(sentTo(fetch)).toEqual([
+      ["POST", "/api/admin/pictured"],
+      ["POST", "/api/admin/pictured"],
+      ["POST", "/api/admin/pictured/7/image"],
+    ])
+  })
+
+  it.each([
+    [
+      "is refused",
+      json(422, {
+        error: "image_corrupt",
+        description: "d",
+        field: "file",
+        params: { format: "PNG" },
+      }),
+      { status: 422, message: "errors.image_corrupt" },
+    ],
+    [
+      "is forbidden by now",
+      json(403, {
+        error: "forbidden",
+        description: "d",
+        field: null,
+        params: {},
+      }),
+      { status: 403, message: "errors.forbidden" },
+    ],
+    [
+      "does not reach the server",
+      () => {
+        throw new TypeError("Failed to fetch")
+      },
+      { status: undefined, message: "ra.notification.http_error" },
+    ],
+    [
+      "answers another record",
+      json(200, { ...UPLOADED, id: 8 }),
+      { status: undefined, message: "ra.notification.http_error" },
+    ],
+  ])(
+    "names the saved record when the upload %s",
+    async (_what, answer, expected) => {
+      const { provider } = setUpPictured([json(201, CREATED), answer])
+      const error: unknown = await provider
+        .create("pictured", { data: { title: "Régi", image: FILE } })
+        .catch((reason: unknown) => reason)
+      expect(error).toBeInstanceOf(SavedWithoutImageError)
+      expect(error).toMatchObject({ id: 7, ...expected })
+      expect((error as SavedWithoutImageError).cause.message).toBe(
+        expected.message
+      )
+      // ra-core would show the errors of a `body` in the create form.
+      expect(error).not.toHaveProperty("body")
+    }
+  )
+})
+
 describe("an update with an image", () => {
-  /** A record whose image has an address. */
-  interface Pictured {
-    readonly id: number
-    readonly title: string
-    readonly image: string | null
-  }
-
-  /** The record before the save, and as the upload answers it. */
-  const OLD: Pictured = { id: 7, title: "Régi", image: "/storage/a.png" }
-  const UPLOADED: Pictured = { ...OLD, image: "/storage/b.png" }
-
-  const FILE = new File(["x"], "kep.png", { type: "image/png" })
-
   /**
    * Saves `data` over {@link OLD}.
    *
@@ -209,28 +359,7 @@ describe("an update with an image", () => {
     data: Readonly<Record<string, unknown>>,
     ...answers: readonly (() => Response)[]
   ) {
-    const left = [...answers]
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
-      const answer = left.shift()
-      if (answer === undefined) {
-        throw new Error("one request too many")
-      }
-      return answer()
-    })
-    const provider = createDataProvider({
-      apiBaseUrl: "/api/admin",
-      resources: {
-        pictured: createWriteHandlers<Pictured>({
-          path: "/pictured",
-          parseRow: (value) => value as Pictured,
-          toRequest: ({ title }) => ({ title }),
-          toUpdateRequest: ({ title, image }) => ({ title, image }),
-          imageField: "image",
-        }),
-      },
-      fetch,
-      sessionExpiry: createSessionExpiry(),
-    })
+    const { fetch, provider } = setUpPictured(answers)
     const save = (next: Readonly<Record<string, unknown>>, id = OLD.id) =>
       provider.update("pictured", {
         id,
@@ -329,7 +458,7 @@ describe("an update with an image", () => {
     await expect(saved).rejects.toMatchObject({ status: 422 })
     await save({ image: FILE, title: "Új" })
     await save({ image: FILE }, 8)
-    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+    expect(sentTo(fetch)).toEqual([
       ["POST", "/api/admin/pictured/7/image"],
       ["PUT", "/api/admin/pictured/7"],
       ["PUT", "/api/admin/pictured/7"],

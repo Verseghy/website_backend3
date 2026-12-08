@@ -8,9 +8,9 @@
  * The server answers an author as the `AuthorResponse` binding; the list and
  * the record routes let in `edit authors`, and `edit posts` for the post
  * form's author picker (ADR 0007 §4). A create sends the `AuthorRequest`
- * binding and an update the `AuthorEditRequest`, after the upload of a newly
- * chosen image. They need `edit authors`, as the history does. The trash
- * comes with its own slice.
+ * binding, and then uploads a chosen image; an update sends the
+ * `AuthorEditRequest` after the upload. They need `edit authors`, as the
+ * history does. The trash comes with its own slice.
  */
 import type { AuthorEditRequest } from "@/bindings/AuthorEditRequest"
 import type { AuthorRequest } from "@/bindings/AuthorRequest"

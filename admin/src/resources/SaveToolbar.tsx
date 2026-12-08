@@ -17,7 +17,9 @@
  *   form, and in a newly opened tab is nothing.
  *
  * A save the server refuses leads nowhere: the form keeps what was typed
- * (`src/data-provider/write-handlers.ts`).
+ * (`src/data-provider/write-handlers.ts`). A create whose image alone is
+ * refused has saved the record: every button then leads to its edit page
+ * (`ResourceForms.tsx`).
  *
  * The save buttons sit behind the access gates of ADR 0007 §7: on an edit
  * page behind `edit` on the record, on a create page behind `create`, and
