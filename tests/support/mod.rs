@@ -171,6 +171,21 @@ impl ConnectionProbe {
         Self { listener }
     }
 
+    /// Binds one probe on each of two addresses, both on the same ephemeral
+    /// port, to tell which of the two a process connects to when only the
+    /// address differs. It tries again when the port it got on `first` is
+    /// taken on `second`.
+    pub fn bind_pair(first: &str, second: &str) -> (Self, Self) {
+        for _ in 0..20 {
+            let probe = Self::bind(first);
+            if let Ok(listener) = TcpListener::bind((second, probe.port())) {
+                listener.set_nonblocking(true).expect("non-blocking probe");
+                return (probe, Self { listener });
+            }
+        }
+        panic!("no port is free on both {first} and {second}");
+    }
+
     /// The port the probe listens on.
     pub fn port(&self) -> u16 {
         self.listener.local_addr().expect("probe address").port()
