@@ -29,6 +29,10 @@
 //! request whose connection closes before its answer is ready has none
 //! either, and only the HTTP metrics count it (status 499). The fallback
 //! `/storage` router runs outside Loco's middlewares and this one.
+//!
+//! The admin's static files have a line like any other request: the router's
+//! limits count them too. Writing the lines holds up no request
+//! (`crate::log_writer`).
 
 use axum::{
     Extension, Router as AxumRouter,

@@ -74,7 +74,8 @@ logger:
   enable: true
   pretty_backtrace: false
   level: <%= get_env(name="LOG_LEVEL", default="info") %>
-  # JSON to stdout, read with `oc logs` (ADR 0023 §9).
+  # JSON to stdout, read with `oc logs` (ADR 0023 §9). src/log_writer.rs
+  # writes the lines, so that no request waits for whoever reads them.
   format: json
 
 server:
