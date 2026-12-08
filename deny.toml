@@ -24,14 +24,14 @@ all-features = true
 version = 2
 # Every ignore entry needs a comment with the reason and a linked issue
 # (ADR 0022 §4). Each entry is removed by the PR that removes its cause,
-# normally a Loco bump (ADR 0024 §3). All three below have no patched release
-# that loco-rs 1.2.0's dependency tree can use, and come in through loco-rs
-# 1.2.0 dependencies that backend3 needs: jsonwebtoken through the `auth`
-# feature, which backend3's JWTs need (ADR 0006), and Loco's YAML loaders,
-# which are not optional. The maintainer accepted all three until the Loco
-# bump that removes their cause (ADR 0027 §4). Each entry links its backend3
-# tracking issue, which the PR that removes the entry closes, and the
-# upstream issues and pull requests that track its cause.
+# normally a Loco bump (ADR 0024 §3). The first three entries below have no
+# patched release that loco-rs 1.2.0's dependency tree can use, and come in
+# through loco-rs 1.2.0 dependencies that backend3 needs: jsonwebtoken
+# through the `auth` feature, which backend3's JWTs need (ADR 0006), and
+# Loco's YAML loaders, which are not optional. The maintainer accepted these
+# three until the Loco bump that removes their cause (ADR 0027 §4). Each entry
+# links its backend3 tracking issue, which the PR that removes the entry
+# closes, and any upstream issues and pull requests that track its cause.
 # cargo-deny reports an ignore that no crate matches any more as
 # `advisory-not-detected`, which tells a bump which entries to drop.
 ignore = [
@@ -63,6 +63,18 @@ ignore = [
   # Accepted until the Loco bump (ADR 0027 §4).
   # Tracking issue: https://github.com/Verseghy/website_backend3/issues/194
   { id = "RUSTSEC-2024-0449", reason = "unmaintained, no vulnerability; parses only committed config and fixtures; required by loco-rs 1.2.0" },
+  # chrono, chrono-tz and chrono-tz-build are unmaintained (informational, no
+  # known vulnerability, no safe upgrade). chrono's types are part of what
+  # loco-rs, sea-orm, sqlx and ts-rs offer, so moving backend3's own code off
+  # it would not take it out of the build. chrono-tz carries backend3's time
+  # zone data (ADR 0010). chrono-tz-build comes only with the older chrono-tz
+  # 0.9 that loco-gen's templates use.
+  # Accepted until Loco and SeaORM leave chrono (research: DECISIONS R41
+  # (D177)).
+  # Tracking issue: https://github.com/Verseghy/website_backend3/issues/366
+  { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no vulnerability; part of the API of loco-rs, sea-orm, sqlx and ts-rs" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz: unmaintained, no vulnerability; backend3's time zone data, and a dependency of loco-gen" },
+  { id = "RUSTSEC-2026-0559", reason = "chrono-tz-build: unmaintained, no vulnerability; builds the older chrono-tz that loco-gen needs" },
 ]
 
 [licenses]
