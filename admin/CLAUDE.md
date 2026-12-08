@@ -212,10 +212,12 @@ ADR 0005 (bindings) before changing anything here.
   (ADR 0006 §6), which sends the change with the auth provider's
   `changePassword`. The answer's new cookie keeps this browser signed in and
   every other session ends. Its length limits (`PASSWORD_LIMITS`) compile
-  only with the numbers of the generated `PasswordLimits`. A form that sets
-  a password is react-hook-form's own `useForm`, as there, never ra-core's
-  `Form` or a `ResourceForm`: those fill their inputs from the location
-  (`?source=`, `state.record`), and a link must not choose a password.
+  only with the numbers of the generated `PasswordLimits`. A form with
+  a password input is never ra-core's `Form` or a `ResourceForm`: those
+  fill their inputs from the location (`?source=`, `state.record`), and a
+  link must not choose a password. Use react-hook-form's own `useForm`, as
+  there and on the sign-in page, or plain React state, as in the
+  session-expiry dialog.
   The signed-in pages keep the session alive (ADR 0006 §1): the layout
   mounts `src/auth/SessionKeepAlive.tsx`, whose tracker
   (`src/auth/activity-refresh.ts`) calls the auth provider's
@@ -343,9 +345,30 @@ ADR 0005 (bindings) before changing anything here.
   ra-core's store and query cache are emptied, and the open notices close. A
   slice that keeps an account's data anywhere else (a module variable, its own
   localStorage key) empties that in the same place. The in-place sign-in of
-  the session-expiry dialog, for the same account, empties nothing. The
-  sign-in page does not send a visitor with a live session away: that would
-  ask `/auth/me` on every visit to it, and log its `401`.
+  the session-expiry dialog, for the same account, empties nothing and keeps
+  its page.
+
+  Once a session was open, the next sign-in on that page starts at the
+  dashboard, also after Back ("Start at the dashboard here too", the
+  maintainer's answer of 2026-12-08; research: DECISIONS R43 (D193)). A
+  link opened while signed out leads to its page, also after a reload of
+  the sign-in page. ra-core keeps the asked page in the state of the sign-in
+  page's history entry, which outlives a reload, so `SignInPage.tsx` takes it
+  out of the entry: when a sign-in succeeds, and whenever the page is shown
+  after `authProvider.hadSession()` became true in this page load. An
+  accepted sign-in whose first `/auth/me` fails is no open session yet: the
+  next one still opens the link's page.
+
+  `hadSession()` knows only its own page load, which leaves two limits. A
+  reload of any other page after the session ended counts as a link opened
+  while signed out. And a sign-in page at which nobody signed in, left for
+  another link in the same tab, still leads to its own page when somebody
+  signs in at that link and then goes back to it. Do not close them by
+  noting in `sessionStorage` that a session was open: a link opened in the
+  same tab after a sign-out would lose its page.
+
+  The sign-in page does not send a visitor with a live session away: that
+  would ask `/auth/me` on every visit to it, and log its `401`.
 - **Access (ADR 0007 §7).** `authProvider.canAccess` answers from the
   access map of the last `/auth/me` answer, which the provider keeps, and
   never asks the server per question: `decideAccess` in

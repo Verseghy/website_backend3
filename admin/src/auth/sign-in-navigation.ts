@@ -38,12 +38,11 @@
  * Why no form can block it: ra-core's unsaved-changes guard
  * (`warnWhenUnsavedChanges`) blocks navigations, and by the time of this one
  * the session has ended, so there is nothing left to save with. A blocked
- * one would keep the old account's page on screen, and would make ra-core
- * remember it as the page to return to for whoever signs in next. A screen
- * that should ask before a sign-out loses changes must ask before
- * `/auth/logout` is posted. The browser's Back button is no sign-out: the
- * sign-in page is one step behind every page that a sign-in returned to, the
- * session still holds there, and the guard asks as for any other step.
+ * one would keep the old account's page on screen. A screen that should ask
+ * before a sign-out loses changes must ask before `/auth/logout` is posted.
+ * The browser's Back button is no sign-out: the sign-in page is one step
+ * behind every page that a sign-in returned to, the session still holds
+ * there, and the guard asks as for any other step.
  *
  * Why it ends what the page waits for: the auth provider's `logout` did so
  * already (`SessionExpiry.leave`), but ra-core navigates in a later task,

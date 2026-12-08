@@ -5,7 +5,8 @@
  * account stays behind the sign-in page (ADR 0006 §2;
  * `sign-in-navigation.ts`, `session-expiry.ts`). And the way in: a sign-in
  * on that page starts without the previous account's data, also when nobody
- * signed out (`SignInPage.tsx`).
+ * signed out, and at the dashboard unless a link was opened while signed out
+ * (`SignInPage.tsx`).
  *
  * The admin is mounted as `main.tsx` mounts it, on a memory router built
  * from the same route table, with both real providers over one `fetch` stub
@@ -23,7 +24,12 @@ import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { EditBase } from "ra-core"
-import { Route, RouterProvider, createMemoryRouter } from "react-router-dom"
+import {
+  Route,
+  RouterProvider,
+  createMemoryRouter,
+  type Location,
+} from "react-router-dom"
 import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -203,7 +209,12 @@ class FakeApi {
         password: string
       }
       if (password !== PASSWORD) {
-        throw new Error("These tests sign in with the right password only.")
+        return json(401, {
+          error: "invalid_credentials",
+          description: "d",
+          field: null,
+          params: {},
+        })
       }
       this.signedIn = true
       this.account = this.loginAs
@@ -266,11 +277,12 @@ const PROBE_HANDLERS: ResourceHandlers = {
 /**
  * Mounts the admin.
  *
- * @param entry - the initial path.
+ * @param entry - the initial path or location.
  * @param api - the fake admin API.
- * @returns the API, the router, ra-core's query client and the retry queue.
+ * @returns the API, the router, ra-core's query client, the retry queue and
+ *   the function that unmounts the admin.
  */
-function mountAdmin(entry: string, api = new FakeApi()) {
+function mountAdmin(entry: string | Location, api = new FakeApi()) {
   const queryClient = new QueryClient()
   const sessionExpiry = createSessionExpiry()
   const router = createMemoryRouter(
@@ -325,12 +337,24 @@ function mountAdmin(entry: string, api = new FakeApi()) {
     ),
     { initialEntries: [entry] }
   )
-  render(<RouterProvider router={router} />)
-  return { api, router, queryClient, sessionExpiry }
+  const { unmount } = render(<RouterProvider router={router} />)
+  return { api, router, queryClient, sessionExpiry, unmount }
 }
 
 /** The mounted admin, as {@link mountAdmin} returns it. */
 type MountedAdmin = ReturnType<typeof mountAdmin>
+
+/**
+ * Reloads the tab: the admin starts anew with what the browser keeps, the
+ * cookie and the open history entry with its state.
+ *
+ * @param admin - the mounted admin.
+ * @returns the admin after the reload.
+ */
+function reload({ api, router, unmount }: MountedAdmin): MountedAdmin {
+  unmount()
+  return mountAdmin(router.state.location, api)
+}
 
 /** What {@link watchExit} records from its call on. */
 interface ExitWatch {
@@ -515,11 +539,41 @@ async function clickInToolbar(name: string): Promise<void> {
   await userEvent.click(await screen.findByRole("button", { name }))
 }
 
-/** Signs in on the sign-in page. */
-async function signIn(): Promise<void> {
-  await userEvent.type(screen.getByLabelText(/E-mail-cím/), ME.email)
-  await userEvent.type(screen.getByLabelText(/Jelszó/), PASSWORD)
+/**
+ * Signs in on the sign-in page.
+ *
+ * @param password - the password to type; the right one when left out.
+ */
+async function signIn(password = PASSWORD): Promise<void> {
+  for (const [label, value] of [
+    [/E-mail-cím/, ME.email],
+    [/Jelszó/, password],
+  ] as const) {
+    // A refused sign-in leaves both inputs filled.
+    await userEvent.clear(screen.getByLabelText(label))
+    await userEvent.type(screen.getByLabelText(label), value)
+  }
   await userEvent.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+}
+
+/** Signs in with a wrong password, which the server refuses. */
+async function failToSignIn(): Promise<void> {
+  await signIn("rossz jelszó")
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Hibás e-mail-cím vagy jelszó."
+  )
+}
+
+/**
+ * Goes back, step by step, to the sign-in page that the visit began at.
+ *
+ * @param admin - the mounted admin.
+ */
+async function backToSignIn({ router }: MountedAdmin): Promise<void> {
+  while (router.state.location.pathname !== "/admin/login") {
+    await act(() => router.navigate(-1))
+  }
+  await screen.findByTestId("sign-in-page")
 }
 
 beforeEach(() => {
@@ -888,14 +942,6 @@ describe("the browser's Back button", () => {
 })
 
 describe("a sign-in on the sign-in page", () => {
-  /** Goes back, step by step, to the sign-in page that the visit began at. */
-  async function backToSignIn({ router }: MountedAdmin): Promise<void> {
-    while (router.state.location.pathname !== "/admin/login") {
-      await act(() => router.navigate(-1))
-    }
-    await screen.findByTestId("sign-in-page")
-  }
-
   it("shows nothing of the account that went back to it without signing out", async () => {
     const admin = mountAdmin("/admin/labels", new FakeApi(false))
     await screen.findByTestId("sign-in-page")
@@ -925,6 +971,8 @@ describe("a sign-in on the sign-in page", () => {
     expect(watch.clearedOver).toEqual(["the sign-in page"])
 
     await me.answer()
+    await screen.findByTestId("dashboard")
+    await act(() => admin.router.navigate("/admin/labels"))
     await list.arrived
     await settle()
     expect(screen.queryByText("Próbacímke")).toBeNull()
@@ -952,6 +1000,8 @@ describe("a sign-in on the sign-in page", () => {
       await backToSignIn(admin)
       admin.api.loginAs = OTHER
       await signIn()
+      await screen.findByTestId("dashboard")
+      await act(() => admin.router.navigate("/admin/probe"))
       await screen.findByDisplayValue("Régi cím")
 
       const watch = watchExit(admin)
@@ -967,6 +1017,196 @@ describe("a sign-in on the sign-in page", () => {
       expect(admin.api.count(SAVE_REQUEST)).toBe(1)
     }
   )
+})
+
+describe("the page that a sign-in opens", () => {
+  /** Opens a link to the about page while signed out. */
+  async function openLink(): Promise<MountedAdmin> {
+    const admin = mountAdmin("/admin/about", new FakeApi(false))
+    await screen.findByTestId("sign-in-page")
+    return admin
+  }
+
+  /** Opens that link, signs in, and goes Back without a sign-out. */
+  async function openLinkAndGoBack(): Promise<MountedAdmin> {
+    const admin = await openLink()
+    await signIn()
+    await screen.findByTestId("about-page")
+    await backToSignIn(admin)
+    return admin
+  }
+
+  /**
+   * Signs in as the other account, and checks that it starts at the
+   * dashboard.
+   *
+   * @param admin - the mounted admin, at the sign-in page.
+   */
+  async function expectDashboardAfterSignIn({
+    api,
+    router,
+  }: MountedAdmin): Promise<void> {
+    api.loginAs = OTHER
+    await signIn()
+    expect(await screen.findByTestId("dashboard")).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe("/admin/")
+  }
+
+  it.each([
+    ["at once", async (admin: MountedAdmin) => admin],
+    [
+      "after a reload of the sign-in page",
+      async (admin: MountedAdmin) => reload(admin),
+    ],
+    [
+      "after a refused sign-in",
+      async (admin: MountedAdmin) => {
+        await failToSignIn()
+        return admin
+      },
+    ],
+  ])("is a link's that was opened while signed out, %s", async (_, then) => {
+    const admin = await then(await openLink())
+    await signIn()
+    expect(await screen.findByTestId("about-page")).toBeInTheDocument()
+    expect(admin.router.state.location.pathname).toBe("/admin/about")
+  })
+
+  it("is still the link's when the first /auth/me after the sign-in fails", async () => {
+    const admin = await openLink()
+    const me = admin.api.hold(ME_REQUEST)
+    await signIn()
+    await me.arrived
+    // Nobody has seen the page yet: ra-core shows the sign-in page again.
+    const watch = watchExit(admin)
+    await me.answer(new Response(null, { status: 503 }))
+    await waitFor(() => expect(watch.signInNavigations).toBe(1))
+    await settle()
+    await signIn()
+    expect(await screen.findByTestId("about-page")).toBeInTheDocument()
+    expect(admin.router.state.location.pathname).toBe("/admin/about")
+  })
+
+  it.each([
+    ["while the old session holds", async (admin: MountedAdmin) => admin],
+    [
+      "after the old session expired",
+      async (admin: MountedAdmin) => {
+        admin.api.signedIn = false
+        return admin
+      },
+    ],
+    [
+      "after a refused sign-in",
+      async (admin: MountedAdmin) => {
+        await failToSignIn()
+        return admin
+      },
+    ],
+    [
+      "after a reload of the sign-in page",
+      async (admin: MountedAdmin) => reload(admin),
+    ],
+  ])(
+    "is the dashboard when somebody went Back without a sign-out, %s",
+    async (_, then) => {
+      await expectDashboardAfterSignIn(await then(await openLinkAndGoBack()))
+    }
+  )
+
+  it("is the dashboard when the browser loads the used sign-in page anew from its history", async () => {
+    const admin = await openLink()
+    // A jump over several steps of the history: no page of the old session
+    // runs in the new page load.
+    let entry = admin.router.state.location
+    let action: string | undefined
+    expect(entry.state).toMatchObject({ nextPathname: "/admin/about" })
+    admin.router.subscribe(({ location, historyAction }) => {
+      if (location.pathname === "/admin/login") {
+        entry = location
+        action = historyAction
+      }
+    })
+    await signIn()
+    await screen.findByTestId("about-page")
+    // The same entry: a second one would leave the asked page in the first.
+    expect(action).toBe("REPLACE")
+    admin.unmount()
+    await expectDashboardAfterSignIn(mountAdmin(entry, admin.api))
+  })
+
+  it("is the open one after Back and Forward, also when the in-place sign-in comes next", async () => {
+    const admin = await openLinkAndGoBack()
+    admin.api.signedIn = false
+    const watch = watchExit(admin)
+    await act(() => admin.router.navigate(1))
+    const dialog = await expiryDialog()
+    await userEvent.type(within(dialog).getByLabelText("Jelszó"), PASSWORD)
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Bejelentkezés" })
+    )
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await settle()
+    expect(screen.getByTestId("about-page")).toBeInTheDocument()
+    expect(admin.router.state.location.pathname).toBe("/admin/about")
+    expect(watch.signInNavigations).toBe(0)
+  })
+
+  // In the next two, ra-core comes to the sign-in page from the old account's
+  // page, and remembers that page.
+  it.each([
+    ["", (admin: MountedAdmin) => admin],
+    [", also after a reload of the sign-in page", reload],
+  ])(
+    "is the dashboard when somebody signed out and went Back to the old page%s",
+    async (_, then) => {
+      const admin = mountAdmin("/admin/about")
+      await screen.findByTestId("about-page")
+      await signOutFromMenu()
+      await screen.findByTestId("sign-in-page")
+      const watch = watchExit(admin)
+      await act(() => admin.router.navigate(-1))
+      await waitFor(() => expect(watch.signInNavigations).toBeGreaterThan(0))
+      await settle()
+      await expectDashboardAfterSignIn(then(admin))
+    }
+  )
+
+  it("is the dashboard when somebody went Back from a save that met the expired session", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true)
+    // ra-core logs the refused save.
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const admin = mountAdmin("/admin/probe", new FakeApi(false))
+    await screen.findByTestId("sign-in-page")
+    await signIn()
+    await typeTitle()
+    admin.api.signedIn = false
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    await expiryDialog()
+    const watch = watchExit(admin)
+    await backToSignIn(admin)
+    // The step back, then ra-core's own sign-out for the save's 401.
+    await waitFor(() => expect(watch.signInNavigations).toBeGreaterThan(1))
+    await settle()
+    await expectDashboardAfterSignIn(admin)
+    expect(admin.api.count(SAVE_REQUEST)).toBe(1)
+  })
+
+  it("is the dashboard when another tab's session opened the link's page before", async () => {
+    const admin = await openLink()
+    admin.api.signedIn = true
+    await act(() => admin.router.navigate(-1))
+    await screen.findByTestId("about-page")
+    await act(() => admin.router.navigate(1))
+    await screen.findByTestId("sign-in-page")
+    // Back still leaves the sign-in page: forgetting the asked page adds no
+    // step to the history.
+    await act(() => admin.router.navigate(-1))
+    await screen.findByTestId("about-page")
+    await act(() => admin.router.navigate(1))
+    await screen.findByTestId("sign-in-page")
+    await expectDashboardAfterSignIn(admin)
+  })
 })
 
 describe("a visit without a session", () => {
