@@ -1,7 +1,7 @@
 # 0055. Compressed copies of the admin files written at build time
 
-- Status: Proposed (2026-12-08)
-- Decision questions: none: proposes an amendment of [ADR 0004](0004-admin-ui-lives-in-admin-and-ships-in-the-backend3-image.md) §3. No maintainer has answered it yet.
+- Status: Accepted (2026-12-08)
+- Decision questions: none: records the maintainer's answer of 2026-12-08 to item D197 of the third decision register (research: DECISIONS R44 (D197)), on whether the admin build may write compressed copies of its files already in release 1. It amends [ADR 0004](0004-admin-ui-lives-in-admin-and-ships-in-the-backend3-image.md) §3.
 
 ## Context
 
@@ -15,11 +15,11 @@ The middleware compresses each answer when it is sent. That suits the API, whose
 | `assets/index-*.css` | 130,853 | 20,891 | 17,234 |
 | `licenses.txt` ([ADR 0038](0038-licence-notices-of-the-bundled-admin-packages.md)) | 101,804 | 10,210 | 7,740 |
 
-A pull request that contradicts an Accepted ADR waits for a maintainer's answer ([ADR 0001](0001-record-architecture-decisions.md) §6), so this slice's pull request does.
+A pull request that contradicts an Accepted ADR waits for a maintainer's answer ([ADR 0001](0001-record-architecture-decisions.md) §6), so this slice's pull request did. The maintainer answered on 2026-12-08, with the recommended option:
+
+- **D197**, "May the admin build write compressed copies of its files already in release 1 (ADR 0055)?": "Yes, accept ADR 0055" (research: DECISIONS R44 (D197)).
 
 ## Decision
-
-This is the proposal. It takes effect only when a maintainer accepts it.
 
 ### 1. The build writes the copies
 
@@ -42,7 +42,7 @@ A Vite plugin, `admin/scripts/precompress.mjs`, writes two copies beside each te
 
 A client may accept only an encoding that the build does not write, such as `zstd`. So that the middleware does not compress the plain file for it, `App::middlewares` replaces Loco's `compression` with the same layer plus one condition: it leaves an answer alone that its handler has marked (`src/controllers/compression.rs`). API answers are compressed as before.
 
-### 4. What this ADR would amend
+### 4. What this ADR amends
 
 | Amended text | Change |
 |---|---|
@@ -53,7 +53,6 @@ A client may accept only an encoding that the build does not write, such as `zst
 
 - Positive: a request for an admin file costs backend3 a file read, whatever the client accepts, and the script is smaller on the wire, because the build can afford the highest level.
 - Negative: the image grows by about 0.7 MB, and the admin build takes some seconds longer. A client that accepts only `zstd` or `deflate` gets the plain file; browsers accept `gzip` and, over HTTPS, `br`.
-- Follow-up work, when a maintainer accepts this ADR and before the slice merges: quote the answer here and set the Status line to Accepted; set ADR 0004's Status line to `Amended by 0055`; update the rows of both ADRs in the two indexes; and drop "Proposed" from `AGENTS.md` and `admin/README.md`. If the answer is no, the pull request is closed.
 - What must be true in code and tests:
   - `tests/requests/admin_ui.rs` covers each row of section 2 with `br`, `gzip`, no encoding, unknown ones and `q=0`, and compares the decoded content with the file.
   - The image build runs `admin/scripts/check-precompressed.mjs`, which fails when a text file lacks a copy or a copy does not decode to it. `tests/image_data/` checks that the Containerfile runs it, since GitHub Actions builds no image.
