@@ -728,6 +728,10 @@ pub struct ResourceAccess {
 ///   the trash add their actions with their routes.
 /// - `posts`: `list` and `show`, for `edit posts`. The writes, publishing,
 ///   the trash and the history add their actions with their routes.
+/// - `pages`: `list` and `show`, for `edit pages`. Their routes also let in
+///   `edit menu` for the menu form's page picker, which is no screen, as for
+///   the labels (D153). The writes, Clone, the trash and the history add
+///   their actions with their routes.
 ///
 /// The tests of this module hold every row to the shape of ADR 0007 §4:
 /// unique resource names, each
@@ -836,6 +840,19 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditPosts)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "pages",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditPages)],
             ),
         ],
     },
@@ -1276,6 +1293,27 @@ mod tests {
         ] {
             assert_eq!(
                 access_map(RESOURCE_ACCESS, &grants).get("posts"),
+                expected
+                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
+                    .as_ref(),
+                "{grants:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pages_row_offers_the_screens_to_edit_pages_only() {
+        // ADR 0007 §4; `edit menu` reads pages only through the menu form's
+        // picker, which is no screen (D153).
+        for (grants, expected) in [
+            (account(&[Role::Admin], &[]), true),
+            (account(&[], &[Permission::EditPages]), true),
+            (account(&[Role::Supervisor], &[Permission::EditMenu]), false),
+            (account(&[Role::Writer], &[]), false),
+            (AccountGrants::default(), false),
+        ] {
+            assert_eq!(
+                access_map(RESOURCE_ACCESS, &grants).get("pages"),
                 expected
                     .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
                     .as_ref(),

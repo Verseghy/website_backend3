@@ -20,6 +20,7 @@ import {
 } from "./authors/author-handlers"
 import { LABELS_RESOURCE, createLabelHandlers } from "./labels/label-handlers"
 import { MEDIA_RESOURCE, createMediaHandlers } from "./media/media-handlers"
+import { PAGES_RESOURCE, createPageHandlers } from "./pages/page-handlers"
 import {
   PERMISSIONS_RESOURCE,
   createPermissionHandlers,
@@ -40,6 +41,7 @@ export function createResourceHandlers(): Readonly<
     [POSTS_RESOURCE]: createPostHandlers(),
     [LABELS_RESOURCE]: createLabelHandlers(),
     [AUTHORS_RESOURCE]: createAuthorHandlers(),
+    [PAGES_RESOURCE]: createPageHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
     [USERS_RESOURCE]: createUserHandlers(),

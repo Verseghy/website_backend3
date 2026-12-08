@@ -393,6 +393,16 @@ export const hu = {
       // The thumbnail's alternative text; `title` is the post's title.
       image_alt: "A(z) „%{title}” bejegyzés képe",
     },
+    pages: {
+      name: "Oldal |||| Oldalak",
+      fields: {
+        title: "Cím",
+        slug: "URL-név",
+        // Published or hidden, shown as `enums.page_state`.
+        published: "Állapot",
+        updated_at: "Utolsó módosítás",
+      },
+    },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
       fields: {
@@ -463,6 +473,11 @@ export const hu = {
     post_state: {
       draft: "Piszkozat",
       published: "Közzétéve",
+    },
+    // What a page's `published` says (ADR 0018 §2.2).
+    page_state: {
+      published: "Közzétéve",
+      hidden: "Rejtett",
     },
     // ADR 0007 §1's labels.
     permission: {

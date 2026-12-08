@@ -59,6 +59,7 @@ pub mod labels;
 pub mod media;
 pub mod media_library;
 pub mod origin;
+pub mod pages;
 pub mod posts;
 pub mod routes;
 pub mod session;

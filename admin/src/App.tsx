@@ -38,8 +38,8 @@
  * `src/resources/<resource>/`; their data-provider handlers come from
  * `src/resources/handlers.ts`. So far the list and the page of the posts
  * („Bejegyzések”), the lists of the labels („Címkék”), the authors
- * („Szerzők”), the roles („Szerepkörök”) and the permissions
- * („Jogosultságok”), the list and the record page of the accounts
+ * („Szerzők”), the pages („Oldalak”), the roles („Szerepkörök”) and the
+ * permissions („Jogosultságok”), the list and the record page of the accounts
  * („Felhasználók”), and the media library („Médiatár”).
  */
 import type { QueryClient } from "@tanstack/react-query"
@@ -71,6 +71,8 @@ import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 import { MediaLibrary } from "@/resources/media/MediaLibrary"
 import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handlers"
 import { PermissionList } from "@/resources/permissions/PermissionList"
+import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
+import { PageList } from "@/resources/pages/PageList"
 import { POSTS_RESOURCE } from "@/resources/posts/post-handlers"
 import { PostList } from "@/resources/posts/PostList"
 import { PostShow } from "@/resources/posts/PostShow"
@@ -213,6 +215,11 @@ export function AdminApp({
         name={AUTHORS_RESOURCE}
         list={AuthorList}
         recordRepresentation="name"
+      />
+      <Resource
+        name={PAGES_RESOURCE}
+        list={PageList}
+        recordRepresentation="title"
       />
       <Resource name={ROLES_RESOURCE} list={RoleList} />
       <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />
