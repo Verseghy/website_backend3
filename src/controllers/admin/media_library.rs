@@ -45,14 +45,9 @@
 //! All three ask for `manage media` ([`MANAGE`]); the route table checks it
 //! before a handler runs.
 //!
-//! An upload writes a `media_upload` activity entry. A new folder writes none
-//! yet: two ADRs disagree, and the maintainer decided for an entry (research:
-//! DECISIONS R41 (D190)), which needs a migration and comes in its own slice.
-//! ADR 0015 §5 lists "Create folder" among the operations and asks for an
-//! entry for every one ("Audit"). ADR 0011 limits the media library's entries
-//! to "every upload, rename, move, delete, restore and purge" (§1, the media
-//! library row), and its actions (§5), which the database checks, have none
-//! for a new folder. Until then, the handler logs the account and the path.
+//! Every change writes an activity entry (ADR 0015 §5, "Audit"): a new folder
+//! `media_folder_create` (ADR 0053), an upload `media_upload`. A change whose
+//! entry cannot be written is undone and answered with a `500`.
 
 use axum::{
     Extension, Json,
@@ -202,18 +197,21 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Res
 /// `POST /api/admin/media/folders`: creates a folder and answers `201` with
 /// it.
 ///
-/// - `ctx`: the application context; the handler takes the
+/// - `ctx`: the application context; the handler takes the database and the
 ///   [`MediaLibrary`] from it.
-/// - `session`: the checked admin session, for the log line.
+/// - `session`: the checked admin session, for the activity entry.
+/// - `request_id`: Loco's request id, for the activity entry.
 /// - `body`: the JSON body, or why axum could not read it.
 ///
 /// # Errors
 ///
-/// An internal error (`500`), as for [`list`].
+/// An internal error (`500`), as for [`list`], or when the activity entry
+/// cannot be written.
 #[debug_handler]
 pub async fn create_folder(
     State(ctx): State<AppContext>,
     session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<MediaFolderRequest>, JsonRejection>,
 ) -> Result<Response> {
     let request = match body {
@@ -234,13 +232,19 @@ pub async fn create_folder(
         Err(error) => return Ok(envelope_response(new_name_envelope(NAME_FIELD, error))),
     };
     let library = library(&ctx)?;
-    match media_library::create_folder(&library.media, &parent, &name).await {
-        Ok(entry) => {
-            tracing::info!(user_id = session.user.id, path = %entry.path, "media folder created");
-            format::render()
-                .status(StatusCode::CREATED)
-                .json(library.response(&entry))
-        }
+    let created = media_library::create_folder(
+        &ctx.db,
+        Actor::User(session.user.id),
+        request_id.map(|Extension(id)| id.get().to_owned()),
+        &library.media,
+        &parent,
+        &name,
+    )
+    .await;
+    match created {
+        Ok(entry) => format::render()
+            .status(StatusCode::CREATED)
+            .json(library.response(&entry)),
         Err(LibraryError::NotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(LibraryError::NameTaken) => Ok(envelope_response(name_conflict_envelope(
             ErrorCode::MediaNameTaken,
@@ -279,7 +283,7 @@ impl UploadFailure {
                 StoreError::FileExists(_) | StoreError::Library(LibraryError::NameTaken),
                 _,
             ) => UploadOutcome::Conflict,
-            Self::Store(StoreError::Library(_) | StoreError::Entry(_), _) => UploadOutcome::Failed,
+            Self::Store(StoreError::Library(_), _) => UploadOutcome::Failed,
         }
     }
 

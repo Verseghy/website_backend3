@@ -692,6 +692,7 @@ export const hu = {
       user_deactivated: "Deaktiválás",
       roles_changed: "Szerepkörök módosítása",
       grants_changed: "Egyéni jogosultságok módosítása",
+      media_folder_create: "Mappa létrehozása",
       media_upload: "Fájl feltöltése",
       media_rename: "Fájl átnevezése",
       media_move: "Fájl áthelyezése",

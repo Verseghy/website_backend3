@@ -1007,13 +1007,17 @@ impl Drop for RestoreUmask {
     }
 }
 
-/// Gives the process a strict umask, `0077`, until the returned guard is
-/// dropped. nextest runs each test in a process of its own, so no other test
-/// sees it.
-pub(super) fn strict_umask() -> RestoreUmask {
+/// Gives the process the umask `mask` until the returned guard is dropped.
+/// nextest runs each test in a process of its own, so no other test sees it.
+pub(super) fn umask(mask: u32) -> RestoreUmask {
     RestoreUmask(rustix::process::umask(rustix::fs::Mode::from_raw_mode(
-        0o077,
+        mask,
     )))
+}
+
+/// Gives the process a strict [`umask`], `0077`.
+pub(super) fn strict_umask() -> RestoreUmask {
+    umask(0o077)
 }
 
 /// The permission bits of `path`.

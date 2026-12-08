@@ -120,6 +120,8 @@ pub enum ActivityAction {
     RolesChanged,
     /// An account's extra grants were changed.
     GrantsChanged,
+    /// A folder was created in the media library (ADR 0053).
+    MediaFolderCreate,
     /// A file was uploaded to the media library.
     MediaUpload,
     /// A media file was renamed.
@@ -168,6 +170,7 @@ impl From<activity::Action> for ActivityAction {
             activity::Action::UserDeactivated => Self::UserDeactivated,
             activity::Action::RolesChanged => Self::RolesChanged,
             activity::Action::GrantsChanged => Self::GrantsChanged,
+            activity::Action::MediaFolderCreate => Self::MediaFolderCreate,
             activity::Action::MediaUpload => Self::MediaUpload,
             activity::Action::MediaRename => Self::MediaRename,
             activity::Action::MediaMove => Self::MediaMove,
