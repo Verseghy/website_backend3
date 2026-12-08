@@ -17,6 +17,7 @@ mod auth_activity;
 mod auth_legacy_password;
 mod auth_login;
 mod auth_logout;
+mod auth_password_hashing;
 mod auth_refresh;
 mod auth_session;
 mod auth_throttle;

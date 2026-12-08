@@ -16,6 +16,7 @@ mod database_guard;
 mod import_mysql;
 mod media_public_base_url;
 mod metrics_port;
+mod password_hashing;
 mod png_effort;
 mod precheck;
 mod public_site_url;

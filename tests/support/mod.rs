@@ -49,6 +49,7 @@ use std::{
     collections::BTreeSet,
     io::{self, Read},
     net::{SocketAddr, TcpListener},
+    num::NonZeroUsize,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -75,6 +76,7 @@ use backend3::{
         clock::Clock,
         task_lock_key::task_lock_key,
     },
+    models::password_hashing::PasswordHashing,
     settings::MediaSettings,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -388,6 +390,13 @@ pub fn test_server(router: axum::Router) -> TestServer {
         RequestConfig::default(),
     )
     .expect("start the test server")
+}
+
+/// Hashing permits for a model test that signs in or seeds an account
+/// without the app's own: two, with a wait that no test reaches.
+pub fn hashing() -> PasswordHashing {
+    let permits = NonZeroUsize::MIN.saturating_add(1);
+    PasswordHashing::new(permits, Duration::from_secs(120))
 }
 
 /// Takes the advisory lock of the task `task_name` on a transaction of its

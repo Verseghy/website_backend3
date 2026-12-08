@@ -34,6 +34,7 @@ pub mod database_target;
 pub mod date_text;
 pub mod email_address;
 pub mod etag;
+pub mod hashing_limits;
 pub mod http_metrics;
 pub mod image_optimise;
 pub mod import_mysql;

@@ -22,7 +22,10 @@
 //! (ADR 0006 §3, as amended by ADR 0044), also from the route table's guard,
 //! before the session is opened. `too_many_attempts` answers a sign-in whose
 //! address is locked after too many failures (ADR 0023 §3, ADR 0021 §4's 429
-//! row), with a `Retry-After` header. The seven codes of a refused rich-text
+//! row), with a `Retry-After` header. `server_busy` answers a request that
+//! got no permit to hash its password in time
+//! (`models::password_hashing`), with a `Retry-After` header too. The seven
+//! codes of a refused rich-text
 //! body (editor.md §7.6) came with the validator that finds them,
 //! `domain::rich_text::validate_content`, before the post and page writes
 //! that answer them: each finding is a [`super::content::ContentError`],
@@ -142,6 +145,10 @@ pub enum ErrorCode {
     /// account is locked the same way. The `Retry-After` header says how many
     /// seconds to wait.
     TooManyAttempts,
+    /// `503`: the server is checking as many passwords as it can, so this
+    /// one was not checked, and nothing was done or counted as a failure. The
+    /// `Retry-After` header says how many seconds to wait.
+    ServerBusy,
     /// `422`: the upload is not a JPEG, PNG, GIF or WebP image. Its file
     /// name has another extension or none, or its content is not an image
     /// at all (an SVG or HTML file renamed to `.png`, for example). `field`
@@ -251,6 +258,11 @@ impl ErrorCode {
             Self::Forbidden | Self::OriginMismatch => 403,
             // ADR 0021 §4's 429 row.
             Self::TooManyAttempts => 429,
+            // ADR 0021 §4 has no row for it. 503 Service Unavailable with
+            // `Retry-After` (RFC 9110 §15.6.4): a temporary overload, and
+            // nothing in the request is wrong (research: DECISIONS
+            // R41 (D183)).
+            Self::ServerBusy => 503,
             // ADR 0021 §4 has no row for it; 413 with the JSON envelope
             // follows ADR 0015 §6, whose upload limit answers it (D74).
             Self::BodyTooLarge => 413,
@@ -342,6 +354,10 @@ impl ErrorCode {
             }
             Self::TooManyAttempts => {
                 "Too many failed attempts; try again after the seconds in the Retry-After header"
+            }
+            Self::ServerBusy => {
+                "The server is busy and did not check the password; try again after the seconds \
+                 in the Retry-After header"
             }
             Self::ImageNotAllowed => "Only JPEG, PNG, GIF and WebP images are accepted",
             Self::ImageTypeMismatch => "The file content does not match its extension",
@@ -581,7 +597,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken" | "label.restore_name_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken" | "label.restore_name_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");
