@@ -500,6 +500,25 @@ export const hu = {
       fields: {
         resource: "Típus",
         label: "Elem",
+        // The filter.
+        id: "Elem azonosítója",
+      },
+    },
+    // The activity log of all records; its actions are `activity.action`.
+    activity: {
+      name: "Tevékenységnapló |||| Tevékenységnapló",
+      fields: {
+        occurred_at: "Időpont",
+        actor: "Ki",
+        action: "Művelet",
+        entity_type: "Típus",
+        label: "Elem",
+        changed_fields: "Módosult",
+        revision_no: "Változat",
+        // The filters; the last day belongs to the range.
+        entity_id: "Elem azonosítója",
+        occurred_from: "Első nap",
+        occurred_until: "Utolsó nap",
       },
     },
   },
@@ -727,11 +746,15 @@ export const hu = {
     },
   },
   // The activity entries (ADR 0011 §5): in the history panel those of one
-  // record.
+  // record, on the „Tevékenységnapló” screen all of them.
   activity: {
     title: "Tevékenységnapló",
     none: "Ehhez az elemhez nincs bejegyzés a tevékenységnaplóban.",
     older: "Korábbi tevékenységek betöltése",
+    // A choice of the actor filter, as „Inaktív” marks the name in a list.
+    inactive_actor: "%{name} (inaktív)",
+    // The paths of a media file that was renamed or moved.
+    moved: "%{from} → %{to}",
     action: {
       create: "Létrehozás",
       update: "Módosítás",

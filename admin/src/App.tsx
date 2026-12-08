@@ -43,8 +43,8 @@
  * („Címkék”) and of the authors („Szerzők”), the lists of the pages
  * („Oldalak”), the roles („Szerepkörök”) and the permissions
  * („Jogosultságok”), the list and the record page of the accounts
- * („Felhasználók”), the media library („Médiatár”), and the global trash
- * („Lomtár”).
+ * („Felhasználók”), the media library („Médiatár”), the global trash
+ * („Lomtár”), and the activity log („Tevékenységnapló”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -71,6 +71,8 @@ import { Admin } from "@/components/admin"
 import { Dashboard } from "@/dashboard/Dashboard"
 import { ABOUT_PATH } from "@/layout/AppFooter"
 import { createAppLayout } from "@/layout/AppLayout"
+import { ACTIVITY_RESOURCE } from "@/resources/activity/activity-handlers"
+import { ActivityLogList } from "@/resources/activity/ActivityLogList"
 import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
 import { AuthorCreate, AuthorEdit } from "@/resources/authors/AuthorForm"
 import { AuthorList } from "@/resources/authors/AuthorList"
@@ -250,6 +252,7 @@ export function AdminApp({
       />
       <Resource name={MEDIA_RESOURCE} list={MediaLibrary} />
       <Resource name={TRASH_RESOURCE} list={GlobalTrashList} />
+      <Resource name={ACTIVITY_RESOURCE} list={ActivityLogList} />
       <CustomRoutes>
         <Route
           path={ABOUT_PATH}

@@ -75,6 +75,7 @@ use chrono::{DateTime, Utc};
 use url::form_urlencoded;
 
 use super::{
+    activity::{Action, Actor},
     authz::{Permission, Role},
     budapest, date_text,
     search_term::{SearchTerm, SearchTermError},
@@ -105,6 +106,11 @@ pub const TRASH_PARAM: &str = "trashed";
 /// The column that is set on a trashed row and NULL on a live one, in every
 /// table with a trash (ADR 0011 §2).
 pub const DELETED_AT_COLUMN: &str = "deleted_at";
+
+/// The columns of an activity entry's actor (ADR 0011 §5), which
+/// [`FilterKind::Actor`] reads: the account's id, NULL for the system and the
+/// importer, and the kind of actor.
+pub const ACTOR_COLUMNS: [&str; 2] = ["actor_id", "actor_kind"];
 
 /// The parameters that are not filters, which no [`ListSpec`] may use as a
 /// filter's name.
@@ -324,6 +330,36 @@ pub enum FilterKind {
         /// The column that holds the instant.
         column: &'static str,
     },
+    /// A calendar day as [`FilterKind::BeforeDay`] takes it: the rows whose
+    /// `column` is the start of that day or later, so the first day of a range.
+    FromDay {
+        /// The column that holds the instant.
+        column: &'static str,
+    },
+    /// A calendar day as [`FilterKind::BeforeDay`] takes it: the rows whose
+    /// `column` is earlier than the end of that day, so the last day of a
+    /// range, which belongs to the range.
+    ThroughDay {
+        /// The column that holds the instant.
+        column: &'static str,
+    },
+    /// Who acted, given once: the id of an account, `system` or `import`
+    /// ([`Actor`]). It reads the [`ACTOR_COLUMNS`] of the activity log.
+    Actor,
+    /// The stored name of an [`Action`], given once: the rows whose `column`
+    /// holds it.
+    Action {
+        /// The column that holds the action.
+        column: &'static str,
+    },
+    /// The name of a type of record, a table's, given once: the rows whose
+    /// `column` holds it. The types are not a closed list (the importer logs
+    /// tables that have no screen), so any lower-case `snake_case` name is
+    /// accepted, and one that no row holds matches none.
+    TypeName {
+        /// The text column that holds the type.
+        column: &'static str,
+    },
     /// `true` or `false`, given once: the rows whose `column` holds it.
     Flag {
         /// The boolean column, `NOT NULL`, so that every row has one of the
@@ -351,8 +387,13 @@ impl FilterKind {
             | Self::ExtraPermission { column }
             | Self::IsNull { column }
             | Self::BeforeDay { column }
+            | Self::FromDay { column }
+            | Self::ThroughDay { column }
+            | Self::Action { column }
+            | Self::TypeName { column }
             | Self::Flag { column } => std::slice::from_ref(column),
             Self::Search { columns } => columns,
+            Self::Actor => &ACTOR_COLUMNS,
             Self::Trash => &[DELETED_AT_COLUMN],
         }
     }
@@ -441,6 +482,65 @@ impl FilterKey {
         Self {
             param,
             kind: FilterKind::BeforeDay { column },
+        }
+    }
+
+    /// The first day of a range ([`FilterKind::FromDay`]).
+    ///
+    /// - `param`: the query parameter's name.
+    /// - `column`: the column that holds the instant, a `timestamptz`.
+    #[must_use]
+    pub const fn from_day(param: &'static str, column: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::FromDay { column },
+        }
+    }
+
+    /// The last day of a range ([`FilterKind::ThroughDay`]).
+    ///
+    /// - `param`: the query parameter's name.
+    /// - `column`: the column that holds the instant, a `timestamptz`.
+    #[must_use]
+    pub const fn through_day(param: &'static str, column: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::ThroughDay { column },
+        }
+    }
+
+    /// A filter by who acted ([`FilterKind::Actor`]).
+    ///
+    /// - `param`: the query parameter's name.
+    #[must_use]
+    pub const fn actor(param: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::Actor,
+        }
+    }
+
+    /// A filter by what was done ([`FilterKind::Action`]).
+    ///
+    /// - `param`: the query parameter's name.
+    /// - `column`: the column that holds the action.
+    #[must_use]
+    pub const fn action(param: &'static str, column: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::Action { column },
+        }
+    }
+
+    /// A filter by a record's type ([`FilterKind::TypeName`]).
+    ///
+    /// - `param`: the query parameter's name.
+    /// - `column`: the text column that holds the type.
+    #[must_use]
+    pub const fn type_name(param: &'static str, column: &'static str) -> Self {
+        Self {
+            param,
+            kind: FilterKind::TypeName { column },
         }
     }
 
@@ -630,9 +730,19 @@ pub enum FilterValue {
     ExtraPermission(Permission),
     /// A [`FilterKind::IsNull`] filter that is set: its one value is `true`.
     IsNull,
-    /// The start of the day of a [`FilterKind::BeforeDay`] filter, its
-    /// Budapest midnight.
+    /// The instant that the rows of a [`FilterKind::BeforeDay`] or
+    /// [`FilterKind::ThroughDay`] filter are earlier than: the Budapest
+    /// midnight that starts the day, or the one that ends it.
     Before(DateTime<Utc>),
+    /// The Budapest midnight that starts the day of a [`FilterKind::FromDay`]
+    /// filter.
+    From(DateTime<Utc>),
+    /// The actor of a [`FilterKind::Actor`] filter.
+    Actor(Actor),
+    /// The action of a [`FilterKind::Action`] filter.
+    Action(Action),
+    /// The type of a [`FilterKind::TypeName`] filter.
+    TypeName(String),
     /// The value of a [`FilterKind::Flag`] filter.
     Flag(bool),
     /// A [`FilterKind::Trash`] filter that is set: its one value is `true`.
@@ -778,14 +888,25 @@ pub enum FilterError {
     /// A [`FilterKind::IsNull`] or [`FilterKind::Trash`] value is not `true`.
     #[error("takes only the value true; leave it out for the list without the filter")]
     True,
-    /// A [`FilterKind::BeforeDay`] value is no calendar day, or a day that
-    /// has no midnight in Europe/Budapest, which only a few days of the
-    /// twentieth century lack.
+    /// A [`FilterKind::BeforeDay`], [`FilterKind::FromDay`] or
+    /// [`FilterKind::ThroughDay`] value is no calendar day, or a day that has
+    /// no midnight in Europe/Budapest (at its end, for the last of the three),
+    /// which only a few days of the twentieth century lack.
     #[error("takes one calendar day in the form YYYY-MM-DD, such as 2026-09-01")]
     Day,
     /// A [`FilterKind::Flag`] value is neither `true` nor `false`.
     #[error("takes true or false")]
     Flag,
+    /// A [`FilterKind::Actor`] value is neither an id nor `system` or
+    /// `import`.
+    #[error("takes the id of one account, system or import")]
+    Actor,
+    /// A [`FilterKind::Action`] value names no action.
+    #[error("takes one action of the activity log by its name, such as \"update\"")]
+    Action,
+    /// A [`FilterKind::TypeName`] value is no lower-case `snake_case` name.
+    #[error("takes one type of record by its lower-case name, such as \"labels\"")]
+    TypeName,
 }
 
 impl ListQueryError {
@@ -962,6 +1083,23 @@ fn filter_value(kind: FilterKind, values: &[&str]) -> Result<Option<FilterValue>
         FilterKind::BeforeDay { .. } => day_start(only_value(values)?)
             .map(|start| Some(FilterValue::Before(start)))
             .ok_or(FilterError::Day),
+        FilterKind::FromDay { .. } => day_start(only_value(values)?)
+            .map(|start| Some(FilterValue::From(start)))
+            .ok_or(FilterError::Day),
+        FilterKind::ThroughDay { .. } => day_end(only_value(values)?)
+            .map(|end| Some(FilterValue::Before(end)))
+            .ok_or(FilterError::Day),
+        FilterKind::Actor => actor(only_value(values)?)
+            .map(|actor| Some(FilterValue::Actor(actor)))
+            .ok_or(FilterError::Actor),
+        FilterKind::Action { .. } => only_value(values)?
+            .parse()
+            .map(|action| Some(FilterValue::Action(action)))
+            .map_err(|_| FilterError::Action),
+        FilterKind::TypeName { .. } => match only_value(values)? {
+            name if is_identifier(name) => Ok(Some(FilterValue::TypeName(name.to_owned()))),
+            _ => Err(FilterError::TypeName),
+        },
         FilterKind::Flag { .. } => match only_value(values)? {
             "true" => Ok(Some(FilterValue::Flag(true))),
             "false" => Ok(Some(FilterValue::Flag(false))),
@@ -993,6 +1131,24 @@ fn only_value<'a>(values: &[&'a str]) -> Result<&'a str, FilterError> {
 fn day_start(text: &str) -> Option<DateTime<Utc>> {
     let day = date_text::parse_date(text).ok()?;
     budapest::date_to_midnight(day).ok()
+}
+
+/// The Budapest midnight that ends the calendar day `text`, the start of the
+/// day after it, or `None` as for [`day_start`]. The next day's own midnight,
+/// not 24 hours later: a day on which the clocks change is 23 or 25 hours
+/// long.
+fn day_end(text: &str) -> Option<DateTime<Utc>> {
+    let next = date_text::parse_date(text).ok()?.succ_opt()?;
+    budapest::date_to_midnight(next).ok()
+}
+
+/// The actor that a [`FilterKind::Actor`] value names: the stored kind of one
+/// without an account, or an account's id; `None` for anything else.
+fn actor(value: &str) -> Option<Actor> {
+    [Actor::System, Actor::Import]
+        .into_iter()
+        .find(|actor| actor.kind() == value)
+        .or_else(|| v1_params::id(value).ok().map(Actor::User))
 }
 
 /// The ids of an id-list filter's values: each a path-style id
@@ -1074,6 +1230,11 @@ mod tests {
             FilterKey::before_day("seenBefore", "seen_at"),
             FilterKey::flag("open", "is_open"),
             FilterKey::trash(),
+            FilterKey::from_day("seenFrom", "seen_at"),
+            FilterKey::through_day("seenThrough", "seen_at"),
+            FilterKey::actor("actor"),
+            FilterKey::action("action", "action"),
+            FilterKey::type_name("type", "entity_type"),
         ],
     };
 
@@ -1578,6 +1739,96 @@ mod tests {
     }
 
     #[test]
+    fn a_range_of_days_holds_both_of_its_days_whole() {
+        for (day, start, end) in [
+            ("2026-01-15", "2026-01-14T23:00:00Z", "2026-01-15T23:00:00Z"),
+            // The clocks change: 23 and 25 hours.
+            ("2026-03-29", "2026-03-28T23:00:00Z", "2026-03-29T22:00:00Z"),
+            ("2026-10-25", "2026-10-24T22:00:00Z", "2026-10-25T23:00:00Z"),
+            ("2026-12-31", "2026-12-30T23:00:00Z", "2026-12-31T23:00:00Z"),
+        ] {
+            assert_eq!(
+                filtered(&format!("seenThrough={day}&seenFrom={day}")),
+                Ok(vec![
+                    (
+                        "seenFrom",
+                        FilterValue::From(start.parse().expect("RFC 3339"))
+                    ),
+                    (
+                        "seenThrough",
+                        FilterValue::Before(end.parse().expect("RFC 3339"))
+                    ),
+                ]),
+                "{day}"
+            );
+        }
+        for name in ["seenFrom", "seenThrough"] {
+            for value in ["", "2026-02-30", "2026-2-3", "2026-02-03T00:00:00Z"] {
+                assert_eq!(
+                    filtered(&format!("{name}={value}")),
+                    Err(ListQueryError::Filter(name, FilterError::Day)),
+                    "{name} {value:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_actor_filter_takes_an_account_the_system_or_the_importer() {
+        for (value, actor) in [
+            ("7", Actor::User(7)),
+            ("007", Actor::User(7)),
+            ("system", Actor::System),
+            ("import", Actor::Import),
+        ] {
+            assert_eq!(
+                filtered(&format!("actor={value}")),
+                Ok(vec![("actor", FilterValue::Actor(actor))])
+            );
+        }
+        assert_eq!(FilterKind::Actor.columns(), ["actor_id", "actor_kind"]);
+        // `user` is a kind, but names nobody.
+        for value in ["", "user", "System", "0", "-1", "9007199254740992", "7,8"] {
+            assert_eq!(
+                filtered(&format!("actor={value}")),
+                Err(ListQueryError::Filter("actor", FilterError::Actor)),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_action_and_a_type_filter_take_one_exact_name() {
+        for action in Action::ALL {
+            assert_eq!(
+                filtered(&format!("action={}", action.as_str())),
+                Ok(vec![("action", FilterValue::Action(*action))])
+            );
+        }
+        for value in ["", "Update", "updated", "update+", "create,update"] {
+            assert_eq!(
+                filtered(&format!("action={value}")),
+                Err(ListQueryError::Filter("action", FilterError::Action)),
+                "{value:?}"
+            );
+        }
+        // Also the type of no record at all: the list is then empty.
+        for value in ["labels", "post_labels", "nothing"] {
+            assert_eq!(
+                filtered(&format!("type={value}")),
+                Ok(vec![("type", FilterValue::TypeName(value.to_owned()))])
+            );
+        }
+        for value in ["", "Labels", "labels+", "c%C3%ADmk%C3%A9k", "a-b", "%00"] {
+            assert_eq!(
+                filtered(&format!("type={value}")),
+                Err(ListQueryError::Filter("type", FilterError::TypeName)),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_filter_but_an_id_list_is_given_once() {
         for (name, value) in [
             ("role", "writer"),
@@ -1586,6 +1837,11 @@ mod tests {
             ("seenBefore", "2026-01-15"),
             ("open", "false"),
             ("trashed", "true"),
+            ("seenFrom", "2026-01-15"),
+            ("seenThrough", "2026-01-15"),
+            ("actor", "system"),
+            ("action", "update"),
+            ("type", "labels"),
         ] {
             assert_eq!(
                 filtered(&format!("{name}={value}&{name}={value}")),
@@ -1730,6 +1986,21 @@ mod tests {
                 ListQueryError::Filter("open", FilterError::Flag),
                 "open",
                 "the filter \"open\" takes true or false",
+            ),
+            (
+                ListQueryError::Filter("actor", FilterError::Actor),
+                "actor",
+                "the id of one account, system or import",
+            ),
+            (
+                ListQueryError::Filter("action", FilterError::Action),
+                "action",
+                "such as \"update\"",
+            ),
+            (
+                ListQueryError::Filter("type", FilterError::TypeName),
+                "type",
+                "such as \"labels\"",
             ),
         ] {
             assert_eq!(error.parameter(), parameter, "{error:?}");
@@ -1963,8 +2234,10 @@ mod tests {
 
     /// A parameter of the probe's filter `index` with the value it stands for:
     /// a role, an extra permission, `unseen=true`, a day from 1984 on, when
-    /// every day has a midnight, a flag, or the trash.
+    /// every day has a midnight, a flag, the trash, an actor, an action or a
+    /// type.
     fn single_filter() -> impl Strategy<Value = (usize, String, FilterValue)> {
+        let midnight = |date| budapest::date_to_midnight(date).expect("a midnight");
         prop_oneof![
             proptest::sample::select(Role::ALL.to_vec()).prop_map(|role| (
                 3,
@@ -1977,16 +2250,45 @@ mod tests {
                 FilterValue::ExtraPermission(permission),
             )),
             Just((5, "unseen=true".to_owned(), FilterValue::IsNull)),
-            (1984i32..=9999, 1u32..=12, 1u32..=28).prop_map(|(year, month, day)| {
-                let date = chrono::NaiveDate::from_ymd_opt(year, month, day).expect("a day");
-                (
-                    6,
-                    format!("seenBefore={year:04}-{month:02}-{day:02}"),
-                    FilterValue::Before(budapest::date_to_midnight(date).expect("a midnight")),
-                )
-            }),
+            (1984i32..=9999, 1u32..=12, 1u32..=28, 0usize..3).prop_map(
+                move |(year, month, day, kind)| {
+                    let date = chrono::NaiveDate::from_ymd_opt(year, month, day).expect("a day");
+                    let next = date.succ_opt().expect("a day after it");
+                    let (index, name, value) = [
+                        (6, "seenBefore", FilterValue::Before(midnight(date))),
+                        (9, "seenFrom", FilterValue::From(midnight(date))),
+                        (10, "seenThrough", FilterValue::Before(midnight(next))),
+                    ][kind]
+                        .clone();
+                    (
+                        index,
+                        format!("{name}={year:04}-{month:02}-{day:02}"),
+                        value,
+                    )
+                }
+            ),
             any::<bool>().prop_map(|flag| (7, format!("open={flag}"), FilterValue::Flag(flag))),
             Just((8, "trashed=true".to_owned(), FilterValue::Trashed)),
+            prop_oneof![
+                (1..=v1_params::MAX_ID).prop_map(|id| (id.to_string(), Actor::User(id))),
+                Just(("system".to_owned(), Actor::System)),
+                Just(("import".to_owned(), Actor::Import)),
+            ]
+            .prop_map(|(value, actor)| (
+                11,
+                format!("actor={value}"),
+                FilterValue::Actor(actor)
+            )),
+            proptest::sample::select(Action::ALL.to_vec()).prop_map(|action| (
+                12,
+                format!("action={}", action.as_str()),
+                FilterValue::Action(action)
+            )),
+            "[a-z_][a-z0-9_]{0,11}".prop_map(|name| (
+                13,
+                format!("type={name}"),
+                FilterValue::TypeName(name)
+            )),
         ]
     }
 
@@ -2005,7 +2307,7 @@ mod tests {
             // Any text, so that some are empty or white space and set none.
             proptest::option::of("[ \\PC]{0,12}"),
             // Some of the filters that take one value, each at most once.
-            proptest::collection::vec(single_filter(), 0..=6),
+            proptest::collection::vec(single_filter(), 0..=11),
         )
             .prop_map(
                 |(page, per_page, sort, direction, ids, author_ids, search, mut singles)| {
@@ -2188,6 +2490,11 @@ mod tests {
             "seenBefore",
             "open",
             "trashed",
+            "seenFrom",
+            "seenThrough",
+            "actor",
+            "action",
+            "type",
             "x",
             "",
         ];
@@ -2209,6 +2516,9 @@ mod tests {
             "true",
             "false",
             "2026-01-15",
+            "system",
+            "update",
+            "labels",
         ];
         prop_oneof![
             proptest::collection::vec(
@@ -2252,10 +2562,14 @@ mod tests {
                             prop_assert!(ids.iter().all(|id| (1..=v1_params::MAX_ID).contains(id)));
                         }
                         FilterValue::Search(term) => prop_assert!(!term.as_str().is_empty()),
+                        FilterValue::TypeName(name) => prop_assert!(is_identifier(name)),
                         FilterValue::Role(_)
                         | FilterValue::ExtraPermission(_)
                         | FilterValue::IsNull
                         | FilterValue::Before(_)
+                        | FilterValue::From(_)
+                        | FilterValue::Actor(_)
+                        | FilterValue::Action(_)
                         | FilterValue::Flag(_)
                         | FilterValue::Trashed => {}
                     }

@@ -47,7 +47,9 @@ use sea_orm::{
 };
 
 use super::{search, user_permissions, user_roles};
-use crate::domain::list_query::{Collation, Direction, FilterValue, ListQuery, OrderTerm};
+use crate::domain::list_query::{
+    ACTOR_COLUMNS, Collation, Direction, Filter, FilterValue, ListQuery, OrderTerm,
+};
 
 /// One page of a list: its rows, and how many rows the whole list has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,43 +144,68 @@ pub(super) async fn begin_snapshot(db: &DatabaseConnection) -> ModelResult<Datab
     Ok(txn)
 }
 
-/// `select` with every filter of `query`: the rows must match all of them,
-/// each in at least one of the filter's columns.
+/// `select` with every filter of `query`: the rows must match all of them.
 ///
 /// - `select`: the entity's narrowed select.
 /// - `query`: the checked request.
 fn filter<E: EntityTrait>(select: Select<E>, query: &ListQuery) -> ModelResult<Select<E>> {
-    let mut select = select;
-    for filter in &query.filters {
-        let mut any_column = Condition::any();
-        for name in filter.key.kind.columns() {
-            let column = column_expr::<E>(name)?;
-            any_column = any_column.add(match &filter.value {
-                FilterValue::Ids(ids) => column.is_in(ids.iter().copied()),
-                FilterValue::Search(term) => search::contains(column, term),
-                FilterValue::Role(role) => column.in_subquery(
-                    user_roles::Entity::find()
-                        .select_only()
-                        .column(user_roles::Column::UserId)
-                        .filter(user_roles::Column::RoleId.eq(role.id()))
-                        .into_query(),
-                ),
-                FilterValue::ExtraPermission(permission) => column.in_subquery(
-                    user_permissions::Entity::find()
-                        .select_only()
-                        .column(user_permissions::Column::UserId)
-                        .filter(user_permissions::Column::Permission.eq(permission.name()))
-                        .into_query(),
-                ),
-                FilterValue::IsNull => column.is_null(),
-                FilterValue::Trashed => column.is_not_null(),
-                FilterValue::Before(start) => column.lt(*start),
-                FilterValue::Flag(flag) => column.eq(*flag),
-            });
-        }
-        select = select.filter(any_column);
+    query.filters.iter().try_fold(select, |select, filter| {
+        Ok(select.filter(condition(filter, column_expr::<E>)?))
+    })
+}
+
+/// What one filter asks of a row, in at least one of the filter's columns.
+///
+/// - `filter`: the checked filter.
+/// - `column_of`: the expression of a column that the spec names.
+///
+/// # Errors
+///
+/// What `column_of` answers for a column that it does not have.
+pub(super) fn condition(
+    filter: &Filter,
+    column_of: impl Fn(&str) -> ModelResult<Expr>,
+) -> ModelResult<Condition> {
+    let columns = match &filter.value {
+        // One column of the two: the importer's and the system's entries have
+        // no account, and an account's are found through the index on its id.
+        FilterValue::Actor(actor) => &ACTOR_COLUMNS[usize::from(actor.user_id().is_none())..][..1],
+        _ => filter.key.kind.columns(),
+    };
+    let mut any_column = Condition::any();
+    for name in columns {
+        let column = column_of(name)?;
+        any_column = any_column.add(match &filter.value {
+            FilterValue::Ids(ids) => column.is_in(ids.iter().copied()),
+            FilterValue::Search(term) => search::contains(column, term),
+            FilterValue::Role(role) => column.in_subquery(
+                user_roles::Entity::find()
+                    .select_only()
+                    .column(user_roles::Column::UserId)
+                    .filter(user_roles::Column::RoleId.eq(role.id()))
+                    .into_query(),
+            ),
+            FilterValue::ExtraPermission(permission) => column.in_subquery(
+                user_permissions::Entity::find()
+                    .select_only()
+                    .column(user_permissions::Column::UserId)
+                    .filter(user_permissions::Column::Permission.eq(permission.name()))
+                    .into_query(),
+            ),
+            FilterValue::IsNull => column.is_null(),
+            FilterValue::Trashed => column.is_not_null(),
+            FilterValue::Before(end) => column.lt(*end),
+            FilterValue::From(start) => column.gte(*start),
+            FilterValue::Actor(actor) => match actor.user_id() {
+                Some(id) => column.eq(id),
+                None => column.eq(actor.kind()),
+            },
+            FilterValue::Action(action) => column.eq(action.as_str()),
+            FilterValue::TypeName(name) => column.eq(name.as_str()),
+            FilterValue::Flag(flag) => column.eq(*flag),
+        });
     }
-    Ok(select)
+    Ok(any_column)
 }
 
 /// `select` in the order of `query`, its `ORDER BY` terms one after the other.
@@ -272,10 +299,11 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
+            history::LOG,
             labels::LIST,
             list_query::{FilterKey, ListSpec, SortKey, TIE_BREAK, parse},
         },
-        models::_entities::labels,
+        models::_entities::{activity_log, labels},
     };
 
     /// A list over the labels' table with a sort and a filter of each kind
@@ -420,6 +448,41 @@ mod tests {
             ),
             "{sql}"
         );
+    }
+
+    #[test]
+    fn the_log_s_filters_are_plain_comparisons_of_one_column_each() {
+        // Over the log's own table, which has the columns of an actor.
+        let sql_of_log = |raw: &str| {
+            let query = parse(&LOG, Some(raw)).expect("a valid query");
+            filter(activity_log::Entity::find(), &query)
+                .expect("filters")
+                .build(DbBackend::Postgres)
+                .to_string()
+        };
+        for (raw, condition) in [
+            ("actor=7", r#""activity_log"."actor_id" = 7"#),
+            ("actor=system", r#""activity_log"."actor_kind" = 'system'"#),
+            ("actor=import", r#""activity_log"."actor_kind" = 'import'"#),
+            (
+                "action=totp_reset",
+                r#""activity_log"."action" = 'totp_reset'"#,
+            ),
+            (
+                "entity_type=labels&entity_id=7",
+                r#""activity_log"."entity_type" = 'labels' AND "activity_log"."entity_id" IN (7)"#,
+            ),
+        ] {
+            let sql = sql_of_log(raw);
+            assert!(sql.ends_with(&format!("WHERE {condition}")), "{sql}");
+        }
+        let sql = sql_of_log("occurred_from=2026-07-15&occurred_until=2026-07-15");
+        for bound in [
+            r#"WHERE "activity_log"."occurred_at" >= '2026-07-14 22:00:00"#,
+            r#"AND "activity_log"."occurred_at" < '2026-07-15 22:00:00"#,
+        ] {
+            assert!(sql.contains(bound), "{sql}");
+        }
     }
 
     #[test]

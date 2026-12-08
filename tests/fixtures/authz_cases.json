@@ -960,6 +960,26 @@
       "record": null,
       "access": ["list", "restore", "purge"],
       "expected": true
+    },
+    {
+      "name": "view logs alone lists the activity log",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "activity",
+      "action": "list",
+      "record": null,
+      "access": ["list"],
+      "expected": true
+    },
+    {
+      "name": "edit users does not list the activity log",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "activity",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
     }
   ]
 }

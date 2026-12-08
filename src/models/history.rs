@@ -1,10 +1,12 @@
 //! One record's history, „Előzmények” (parity NEW-06, NEW-07; ADR 0011 §8):
 //! its revisions and its activity entries, newest first, each with the name
-//! of who wrote it. A model module without an entity (ADR 0008 rule 5),
-//! because every entity with a history shares it.
+//! of who wrote it; and the activity log of all records, „Tevékenységnapló”,
+//! which is read the same way. A model module without an entity (ADR 0008
+//! rule 5), because every entity with a history shares it.
 //!
-//! The reads take the entity type from the caller, so the caller first checks
-//! that the record is one that the account may see (`super::trash::is_outside_trash`).
+//! The reads of one record take the entity type from the caller, so the
+//! caller first checks that the record is one that the account may see
+//! (`super::trash::is_outside_trash`).
 //!
 //! - **A list reads no snapshot.** A post's or a page's holds its whole body,
 //!   so a page of them could be megabytes. [`snapshot_fields`] reads one
@@ -14,6 +16,9 @@
 //!   (ADR 0011 §6), so the name is there whatever the account's state.
 //! - **Nothing personal but that name.** The selects leave out the client
 //!   address, the request id and the accounts' e-mail addresses.
+//! - **The log itself says where a record is now** ([`record_states`]): the
+//!   log names records of every type, and a look into each type's table would
+//!   need a registry of them. A purged record is in none of them anyway.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,9 +27,9 @@ use std::{
 
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, FromQueryResult,
-    JoinType, QueryFilter, QuerySelect, RelationTrait, Select, Statement,
-    prelude::DateTimeWithTimeZone,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, ExprTrait,
+    FromQueryResult, JoinType, Order, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
+    RelationTrait, Select, Statement, prelude::DateTimeWithTimeZone,
 };
 use serde_json::Value;
 
@@ -33,9 +38,11 @@ use super::{
     list_page::{self, Page},
 };
 use crate::domain::{
-    activity::{Action, Actor},
-    history::{ShownActor, changed_fields, ordered_fields, reference_ids, revision_actor},
-    list_query::ListQuery,
+    activity::{Action, Actor, media_paths},
+    history::{
+        RecordState, ShownActor, changed_fields, ordered_fields, reference_ids, revision_actor,
+    },
+    list_query::{Collation, Direction, ListQuery, OrderTerm},
     revision::{Reason, RevisionSnapshot, comparable_snapshot},
 };
 
@@ -79,6 +86,36 @@ pub struct HistoryEntry {
     pub changed_fields: Vec<String>,
     /// The number of the revision that the action wrote, if it wrote one.
     pub revision_no: Option<i32>,
+}
+
+/// An activity entry as the log of all records lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    /// What the record's own history shows of it.
+    pub entry: HistoryEntry,
+    /// The type of the record, its table; `None` for a media file.
+    pub entity_type: Option<String>,
+    /// The record's id; `None` for an entry about a whole table.
+    pub entity_id: Option<i64>,
+    /// The record's label at the time; `None` for people (ADR 0011 §5).
+    pub label: Option<String>,
+    /// Where the record is now; `None` without a record.
+    pub record_state: Option<RecordState>,
+    /// Where the file of a media entry was, below `media.root`.
+    pub old_path: Option<String>,
+    /// Where it was put.
+    pub new_path: Option<String>,
+}
+
+/// An account that the log names as an actor.
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+pub struct LogActor {
+    /// The account's id.
+    pub id: i64,
+    /// Its name.
+    pub name: String,
+    /// Whether it is active and not in the trash.
+    pub active: bool,
 }
 
 /// An entry, a revision or a trashed record whose account is not in `users`,
@@ -157,6 +194,64 @@ struct EntryRow {
     #[sea_orm(nested)]
     account: Account,
 }
+
+impl EntryRow {
+    /// The select of these columns of the entries that `entries` keeps.
+    ///
+    /// - `entries`: the log, narrowed to the entries to list.
+    fn select(entries: Select<activity_log::Entity>) -> Select<activity_log::Entity> {
+        Account::select(
+            entries
+                .select_only()
+                .columns([
+                    activity_log::Column::Id,
+                    activity_log::Column::OccurredAt,
+                    activity_log::Column::Action,
+                    activity_log::Column::ActorKind,
+                    activity_log::Column::ActorId,
+                    activity_log::Column::Details,
+                ])
+                .column_as(revisions::Column::RevisionNo, "entry_revision_no")
+                .join(JoinType::LeftJoin, activity_log::Relation::Users.def())
+                // No foreign key: a purge deletes the revisions and keeps the
+                // entries (ADR 0011 §6). `id` is the key, so one row at most.
+                .join(
+                    JoinType::LeftJoin,
+                    activity_log::Entity::belongs_to(revisions::Entity)
+                        .from(activity_log::Column::RevisionId)
+                        .to(revisions::Column::Id)
+                        .into(),
+                ),
+        )
+    }
+
+    /// The entry, its stored names read.
+    fn entry(self) -> ModelResult<HistoryEntry> {
+        let actor =
+            Actor::from_stored(&self.actor_kind, self.actor_id).map_err(ModelError::wrap)?;
+        Ok(HistoryEntry {
+            id: self.id,
+            occurred_at: self.occurred_at,
+            action: Action::from_str(&self.action).map_err(ModelError::wrap)?,
+            actor: self.account.shown(actor)?,
+            changed_fields: changed_fields(self.details.as_ref()),
+            revision_no: self.entry_revision_no,
+        })
+    }
+}
+
+/// The columns of [`LogEntry`], as stored.
+#[derive(FromQueryResult)]
+struct LogRow {
+    entity_type: Option<String>,
+    entity_id: Option<i64>,
+    label: Option<String>,
+    #[sea_orm(nested)]
+    entry: EntryRow,
+}
+
+/// A record by its type and its id.
+type RecordKey = (String, i64);
 
 /// One page of a record's revisions and their total.
 ///
@@ -290,43 +385,155 @@ pub async fn activity_page(
     entity_id: i64,
     query: &ListQuery,
 ) -> ModelResult<Page<HistoryEntry>> {
-    let select = Account::select(
+    let select = EntryRow::select(
         activity_log::Entity::find()
             .filter(activity_log::Column::EntityType.eq(entity_type))
-            .filter(activity_log::Column::EntityId.eq(entity_id))
-            .select_only()
-            .columns([
-                activity_log::Column::Id,
-                activity_log::Column::OccurredAt,
-                activity_log::Column::Action,
-                activity_log::Column::ActorKind,
-                activity_log::Column::ActorId,
-                activity_log::Column::Details,
-            ])
-            .column_as(revisions::Column::RevisionNo, "entry_revision_no")
-            .join(JoinType::LeftJoin, activity_log::Relation::Users.def())
-            // No foreign key: a purge deletes the revisions and keeps the
-            // entries (ADR 0011 §6). `id` is the key, so one row at most.
-            .join(
-                JoinType::LeftJoin,
-                activity_log::Entity::belongs_to(revisions::Entity)
-                    .from(activity_log::Column::RevisionId)
-                    .to(revisions::Column::Id)
-                    .into(),
-            ),
+            .filter(activity_log::Column::EntityId.eq(entity_id)),
     );
     let page = list_page::fetch_rows::<activity_log::Entity, EntryRow>(db, select, query).await?;
+    try_map(page, EntryRow::entry)
+}
+
+/// One page of the activity log of all records and the total of its entries.
+///
+/// - `db`: the pool, as for [`revisions_page`]. The records' states are read
+///   after the page.
+/// - `query`: the request, checked against `crate::domain::history::LOG`.
+///
+/// The caller has checked that the account may see the log (ADR 0007 §4).
+///
+/// # Errors
+///
+/// As for [`revisions_page`].
+pub async fn log_page(db: &DatabaseConnection, query: &ListQuery) -> ModelResult<Page<LogEntry>> {
+    let select = EntryRow::select(activity_log::Entity::find()).columns([
+        activity_log::Column::EntityType,
+        activity_log::Column::EntityId,
+        activity_log::Column::Label,
+    ]);
+    let page = list_page::fetch_rows::<activity_log::Entity, LogRow>(db, select, query).await?;
+    let records = page
+        .rows
+        .iter()
+        .filter_map(|row| Some((row.entity_type.clone()?, row.entity_id?)))
+        .collect();
+    let states = record_states(db, records).await?;
     try_map(page, |row| {
-        let actor = Actor::from_stored(&row.actor_kind, row.actor_id).map_err(ModelError::wrap)?;
-        Ok(HistoryEntry {
-            id: row.id,
-            occurred_at: row.occurred_at,
-            action: Action::from_str(&row.action).map_err(ModelError::wrap)?,
-            actor: row.account.shown(actor)?,
-            changed_fields: changed_fields(row.details.as_ref()),
-            revision_no: row.entry_revision_no,
+        let details = row.entry.details.clone();
+        let entry = row.entry.entry()?;
+        let (old_path, new_path) = media_paths(entry.action, details.as_ref());
+        Ok(LogEntry {
+            record_state: row
+                .entity_type
+                .clone()
+                .zip(row.entity_id)
+                .and_then(|record| states.get(&record).copied()),
+            old_path: old_path.map(str::to_owned),
+            new_path: new_path.map(str::to_owned),
+            entry,
+            entity_type: row.entity_type,
+            entity_id: row.entity_id,
+            label: row.label,
         })
     })
+}
+
+/// Where each of `records` is now, read from the log.
+///
+/// - `db`: the connection or transaction to read with.
+/// - `records`: the records; none reads nothing.
+///
+/// The last step is the one with the highest id, not the latest
+/// `occurred_at`: that is the start of its transaction, and a step that
+/// waited for another one on the same record may have begun before it.
+async fn record_states(
+    db: &impl ConnectionTrait,
+    records: BTreeSet<RecordKey>,
+) -> ModelResult<BTreeMap<RecordKey, RecordState>> {
+    if records.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let named = records
+        .iter()
+        .fold(Condition::any(), |any, (entity_type, entity_id)| {
+            any.add(
+                activity_log::Column::EntityType
+                    .eq(entity_type.as_str())
+                    .and(activity_log::Column::EntityId.eq(*entity_id)),
+            )
+        });
+    let last_steps: BTreeMap<RecordKey, String> = activity_log::Entity::find()
+        .select_only()
+        .columns([
+            activity_log::Column::EntityType,
+            activity_log::Column::EntityId,
+            activity_log::Column::Action,
+        ])
+        .distinct_on([
+            (activity_log::Entity, activity_log::Column::EntityType),
+            (activity_log::Entity, activity_log::Column::EntityId),
+        ])
+        .filter(activity_log::Column::Action.is_in(RecordState::STEPS.map(Action::as_str)))
+        .filter(named)
+        .order_by_asc(activity_log::Column::EntityType)
+        .order_by_asc(activity_log::Column::EntityId)
+        .order_by_desc(activity_log::Column::Id)
+        .into_tuple::<(String, i64, String)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|(entity_type, entity_id, action)| ((entity_type, entity_id), action))
+        .collect();
+    records
+        .into_iter()
+        .map(|record| {
+            let step = last_steps
+                .get(&record)
+                .map(|action| Action::from_str(action))
+                .transpose()
+                .map_err(ModelError::wrap)?;
+            Ok((record, RecordState::after(step)))
+        })
+        .collect()
+}
+
+/// The accounts that the log names as actors, by name in the Hungarian
+/// alphabet: the choices of its filter. An account that has done nothing is
+/// not among them.
+///
+/// - `db`: the connection or transaction to read with.
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the query fails, or [`ModelError::Message`]
+/// when `users` lacks its name column.
+pub async fn log_actors(db: &impl ConnectionTrait) -> ModelResult<Vec<LogActor>> {
+    let by_name = list_page::order_expr::<users::Entity>(&OrderTerm {
+        column: "name",
+        collation: Collation::Hungarian,
+        direction: Direction::Asc,
+    })?;
+    let acted = activity_log::Entity::find()
+        .select_only()
+        .column(activity_log::Column::ActorId)
+        .filter(activity_log::Column::ActorId.is_not_null())
+        .into_query();
+    let actors = users::Entity::find()
+        .select_only()
+        .columns([users::Column::Id, users::Column::Name])
+        .column_as(
+            users::Column::Active
+                .eq(true)
+                .and(users::Column::DeletedAt.is_null()),
+            "active",
+        )
+        .filter(users::Column::Id.in_subquery(acted))
+        .order_by(by_name, Order::Asc)
+        .order_by_asc(users::Column::Id)
+        .into_model::<LogActor>()
+        .all(db)
+        .await?;
+    Ok(actors)
 }
 
 /// The accounts of `ids` as the history shows them, by their ids: for rows

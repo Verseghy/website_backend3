@@ -10,12 +10,16 @@
  *
  * The selection is of the page on screen (`usePageSelection`), so the kit's
  * „Összes kijelölése” of the whole list and its export are not offered.
+ *
+ * The filter button adds the record's type and id. The activity log links to
+ * a trashed record with both.
  */
 import { useGetResourceLabel, type SortPayload } from "ra-core"
 
 import { DataTable } from "@/components/admin"
 import { formatInstant } from "@/i18n/dates"
 import { ActorName } from "@/resources/ActorName"
+import { RecordIdFilter, RecordTypeFilter } from "@/resources/record-filters"
 import { ResourceList } from "@/resources/ResourceList"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
 import { usePageSelection } from "@/resources/use-page-selection"
@@ -26,6 +30,12 @@ import { trashRowLabel } from "./use-bulk-trash-step"
 
 /** The server's default order (`domain::trash::LIST`). */
 const TRASH_LIST_SORT: SortPayload = { field: "deleted_at", order: "DESC" }
+
+/** The server's filters (`domain::trash::LIST`). */
+const TRASH_LIST_FILTERS = [
+  <RecordTypeFilter key="resource" source="resource" />,
+  <RecordIdFilter key="id" source="id" />,
+]
 
 /**
  * The table of the surrounding list.
@@ -86,7 +96,11 @@ function GlobalTrashTable() {
  */
 export function GlobalTrashList() {
   return (
-    <ResourceList<TrashRow> sort={TRASH_LIST_SORT} storeKey={false}>
+    <ResourceList<TrashRow>
+      sort={TRASH_LIST_SORT}
+      filters={TRASH_LIST_FILTERS}
+      storeKey={false}
+    >
       <GlobalTrashTable />
     </ResourceList>
   )

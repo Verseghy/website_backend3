@@ -1,18 +1,19 @@
-//! The pure parts of a record's history, „Előzmények” (parity NEW-06,
-//! NEW-07; ADR 0011 §4, §5, §8): what its two lists accept, the number in a
-//! revision's path, who to show as a revision's author, and a snapshot's
-//! fields in the order an editor knows them.
+//! The pure parts of a record's history, „Előzmények”, and of the activity log
+//! of all records, „Tevékenységnapló” (parity NEW-06, NEW-07; ADR 0011 §4, §5,
+//! §8): what their lists accept, the number in a revision's path, who to show
+//! as a revision's author, a snapshot's fields in the order an editor knows
+//! them, and where the record of an entry is now.
 //!
 //! The revisions themselves are `super::revision`'s and the activity entries
-//! `super::activity`'s; this module only prepares them for the history
-//! panel. The reads are in `models::history`, the routes in
-//! `controllers::admin::history`.
+//! `super::activity`'s; this module only prepares them for the screens. The
+//! reads are in `models::history`, the routes in `controllers::admin::history`
+//! and `controllers::admin::activity`.
 
 use serde_json::Value;
 
 use super::{
-    activity::{Actor, CHANGED_FIELDS_KEY},
-    list_query::{Direction, ListSpec, SortKey},
+    activity::{Action, Actor, CHANGED_FIELDS_KEY},
+    list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::{Reason, RevisionSnapshot, SnapshotObject},
     v1_params,
 };
@@ -41,6 +42,52 @@ pub const ACTIVITY: ListSpec = ListSpec {
     default_direction: Direction::Desc,
     filters: &[],
 };
+
+/// What the activity log of all records accepts: as [`ACTIVITY`], with the
+/// filters of ADR 0011 §8 (who, what type of record, what was done, and the
+/// first and the last day), and the id of one record, which means something
+/// only beside its type. It has no search.
+pub const LOG: ListSpec = ListSpec {
+    filters: &[
+        FilterKey::actor("actor"),
+        FilterKey::type_name("entity_type", "entity_type"),
+        FilterKey::ids("entity_id", "entity_id"),
+        FilterKey::action("action", "action"),
+        FilterKey::from_day("occurred_from", "occurred_at"),
+        FilterKey::through_day("occurred_until", "occurred_at"),
+    ],
+    ..ACTIVITY
+};
+
+/// Where the record of an activity entry is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecordState {
+    /// On its own list.
+    Live,
+    /// In the trash.
+    Trashed,
+    /// Deleted for good: only the entries about it are left.
+    Purged,
+}
+
+impl RecordState {
+    /// The actions that move a record in or out of the trash: every one is
+    /// logged (ADR 0011 §5), so the last of them says where the record is.
+    pub const STEPS: [Action; 3] = [Action::Delete, Action::Restore, Action::Purge];
+
+    /// The state after a record's last step.
+    ///
+    /// - `last_step`: the last of [`RecordState::STEPS`] about the record, or
+    ///   `None` when there is none.
+    #[must_use]
+    pub const fn after(last_step: Option<Action>) -> Self {
+        match last_step {
+            Some(Action::Delete) => Self::Trashed,
+            Some(Action::Purge) => Self::Purged,
+            _ => Self::Live,
+        }
+    }
+}
 
 /// The revision number in a path, or `None` when it can name no revision.
 ///
@@ -210,6 +257,45 @@ mod tests {
             assert_eq!(spec.default_direction, Direction::Desc);
             assert_eq!(spec.filters, []);
         }
+    }
+
+    #[test]
+    fn the_log_takes_the_filters_of_its_screen_and_has_no_search() {
+        assert_eq!(LOG.problems(), Vec::<String>::new());
+        assert_eq!(LOG.sort_keys, ACTIVITY.sort_keys);
+        assert_eq!(
+            (LOG.default_sort, LOG.default_direction),
+            ("occurred_at", Direction::Desc)
+        );
+        let params: Vec<_> = LOG.filters.iter().map(|key| key.param).collect();
+        assert_eq!(
+            params,
+            [
+                "actor",
+                "entity_type",
+                "entity_id",
+                "action",
+                "occurred_from",
+                "occurred_until"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_last_step_of_the_trash_says_where_a_record_is() {
+        assert_eq!(RecordState::after(None), RecordState::Live);
+        for action in Action::ALL {
+            let expected = match action {
+                Action::Delete => RecordState::Trashed,
+                Action::Purge => RecordState::Purged,
+                _ => RecordState::Live,
+            };
+            assert_eq!(RecordState::after(Some(*action)), expected, "{action:?}");
+        }
+        assert_eq!(
+            RecordState::STEPS,
+            [Action::Delete, Action::Restore, Action::Purge]
+        );
     }
 
     #[test]

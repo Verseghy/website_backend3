@@ -13,6 +13,7 @@ import type { AccessAction } from "@/bindings/AccessAction"
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { hu } from "@/i18n/hu"
+import { filterSearch } from "@/resources/list-link"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
   AFTER_NAVIGATION,
@@ -160,6 +161,25 @@ describe("the „Lomtár” screen", () => {
     }
     await userEvent.click(label.getByText("Régi ünnep"))
     expect(router.state.location.pathname).toBe("/admin/trash")
+  })
+
+  it("shows the record that a link of the activity log names, by its type and id", async () => {
+    const { api } = mount(
+      ADMIN,
+      LABELS,
+      filterSearch({ resource: "labels", id: 3 })
+    )
+    expect(
+      await screen.findByRole("textbox", {
+        name: hu.resources.trash.fields.id,
+      })
+    ).toHaveValue("3")
+    expect(
+      screen.getByRole("combobox", { name: hu.resources.trash.fields.resource })
+    ).toHaveTextContent("Címke")
+    expect(api.listQueries("trash")).toEqual([
+      "page=1&perPage=25&sort=deleted_at&order=DESC&resource=labels&id=3",
+    ])
   })
 
   it("restores one record", async () => {

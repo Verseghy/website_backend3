@@ -48,7 +48,8 @@ ADR 0005 (bindings) before changing anything here.
   by `createTrashHandlers`, the trash steps of several records, which
   answer what became of each: `trashMany` and `restoreMany` of a resource,
   from the same call, and `restoreMany` and `purgeMany` of the global trash,
-  and `getDefaults`, what only the server can fill into a form
+  the activity log's `getActors`, the accounts its filter offers, and
+  `getDefaults`, what only the server can fill into a form
   (`src/data-provider/defaults-methods.ts`). They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
@@ -86,6 +87,15 @@ ADR 0005 (bindings) before changing anything here.
   the steps. The „Lomtár” screen lists the trash of every type
   (`GlobalTrashList`). Its rows are not the resources' records, so its buttons
   ask `canAccess` about the row's resource, without a record.
+- **Activity log.** „Tevékenységnapló” (`src/resources/activity/`, parity
+  NEW-07) lists what was done to the records of every type. Its links lead to
+  the record, its trash entry or the entry of its permanent delete, and, with
+  `?revision=<number>` on the edit page's address
+  (`src/resources/history/linked-revision.ts`), to what a revision changed. A
+  link to a list with filters set is made with `filterSearch` of
+  `src/resources/list-link.ts`, which also keeps their fields in view when
+  they are emptied. The log and the „Lomtár” screen pass
+  `storeKey={false}`, so that the filters of a link are gone on the next visit.
 - **Bulk actions.** A table with them passes its own `bulkActionButtons` (the
   kit's default has an export and a „select all” of the whole list), and acts
   on the rows that `usePageSelection` of `src/resources/use-page-selection.ts`

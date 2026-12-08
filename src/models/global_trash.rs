@@ -8,6 +8,8 @@
 //!   so PostgreSQL sorts and pages the whole trash.
 //! - **Only those columns.** A trashed post's body is not read to show its
 //!   title.
+//! - **Filtered as a whole.** The filters by type and id narrow the union,
+//!   whose columns they name; PostgreSQL pushes them down into each select.
 //! - **A total order.** An id is unique only within its type, so the type
 //!   ends the order after the list contract's `id`.
 //! - **Reads only.** A restore and a purge go through each resource's own
@@ -100,7 +102,7 @@ pub async fn page(
     types: Vec<SelectStatement>,
     query: &ListQuery,
 ) -> ModelResult<Page<TrashedRecord>> {
-    let Some((count, window)) = statements(types, query) else {
+    let Some((count, window)) = statements(types, query)? else {
         return Ok(Page {
             rows: Vec::new(),
             total: 0,
@@ -148,18 +150,30 @@ pub async fn page(
 fn statements(
     types: Vec<SelectStatement>,
     query: &ListQuery,
-) -> Option<(SelectStatement, SelectStatement)> {
-    let mut all = types.into_iter().reduce(|mut union, rows| {
+) -> ModelResult<Option<(SelectStatement, SelectStatement)>> {
+    let Some(mut all) = types.into_iter().reduce(|mut union, rows| {
         union.union(UnionType::All, rows);
         union
-    })?;
+    }) else {
+        return Ok(None);
+    };
+    let column = |name: &str| Ok(Expr::col(Alias::new(name)));
+    let filters = query
+        .filters
+        .iter()
+        .map(|filter| list_page::condition(filter, column))
+        .collect::<ModelResult<Vec<_>>>()?;
     let trash = Alias::new("trash");
-    let count = Query::select()
+    let mut count = Query::select();
+    count
         .expr(Expr::col(Asterisk).count())
-        .from_subquery(all.clone(), trash.clone())
-        .to_owned();
+        .from_subquery(all.clone(), trash.clone());
     let mut window = Query::select();
     window.column(Asterisk).from_subquery(all.take(), trash);
+    for condition in filters {
+        count.cond_where(condition.clone());
+        window.cond_where(condition);
+    }
     for term in query.order() {
         window.order_by(Alias::new(term.column), list_page::order(term.direction));
     }
@@ -167,7 +181,7 @@ fn statements(
         .order_by(Alias::new("resource"), Order::Asc)
         .offset(query.offset())
         .limit(query.limit());
-    Some((count, window))
+    Ok(Some((count, window)))
 }
 
 #[cfg(test)]
@@ -184,12 +198,14 @@ mod tests {
     fn sql(types: usize, raw: &str) -> Option<(String, String)> {
         let query = parse(&LIST, Some(raw)).expect("a valid query");
         let rows = trashed_rows::<labels::Entity>("labels").expect("labels have a trash");
-        statements(vec![rows; types], &query).map(|(count, window)| {
-            (
-                count.to_string(PostgresQueryBuilder),
-                window.to_string(PostgresQueryBuilder),
-            )
-        })
+        statements(vec![rows; types], &query)
+            .expect("the trash has every column of its spec")
+            .map(|(count, window)| {
+                (
+                    count.to_string(PostgresQueryBuilder),
+                    window.to_string(PostgresQueryBuilder),
+                )
+            })
     }
 
     #[test]
@@ -219,6 +235,14 @@ mod tests {
             ),
             "{window}"
         );
+    }
+
+    #[test]
+    fn the_type_and_the_id_narrow_the_whole_union() {
+        let (count, window) = sql(2, "id=7&resource=labels").expect("two types");
+        let matches = r#"AS "trash" WHERE "resource" = 'labels' AND "id" IN (7)"#;
+        assert!(count.ends_with(matches), "{count}");
+        assert!(window.contains(&format!("{matches} ORDER BY")), "{window}");
     }
 
     #[test]

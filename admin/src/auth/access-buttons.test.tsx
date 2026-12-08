@@ -259,6 +259,24 @@ describe("CanAccessCreateButton", () => {
     expect(canAccess).toHaveBeenCalledTimes(1)
     expect(canAccess.mock.calls[0][0].record).toBeUndefined()
   })
+
+  it("shows what stands in for its children with that record too", async () => {
+    const { authProvider } = probeProvider(READER)
+    const { queryClient } = mount(
+      <RecordContextProvider value={PUBLISHED}>
+        <ResourceAccessGate action="create" otherwise={<RecordId />}>
+          <button type="button" />
+        </ResourceAccessGate>
+      </RecordContextProvider>,
+      authProvider
+    )
+    const shown = () => screen.getByTestId("record-id").textContent
+    // Already while the question is open.
+    expect(shown()).toBe(String(PUBLISHED.id))
+    await accessChecksAnswered(queryClient)
+    expect(shown()).toBe(String(PUBLISHED.id))
+    expect(screen.queryByRole("button")).toBeNull()
+  })
 })
 
 describe("CanAccessEditButton", () => {

@@ -122,8 +122,8 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, auth, authors, authz, error_response, history, labels, media_library, origin,
-    pages, posts,
+    JSON_BODY_LIMIT, activity, auth, authors, authz, error_response, history, labels,
+    media_library, origin, pages, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -322,6 +322,12 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("trash", &[AccessAction::Restore]),
         AdminRoute::post("/trash/purge", trash::PURGE, trash::purge)
             .serving("trash", &[AccessAction::Purge]),
+        // The activity log of all records (NEW-07), for `view logs`
+        // (ADR 0007 §4). The second route serves the list's actor filter.
+        AdminRoute::get("/activity", activity::VIEW, activity::list)
+            .serving("activity", &[AccessAction::List]),
+        AdminRoute::get("/activity/actors", activity::VIEW, activity::actors)
+            .serving("activity", &[AccessAction::List]),
         // The media library (FILE-01): every operation asks for `manage
         // media` (ADR 0015 §5).
         AdminRoute::get("/media", media_library::MANAGE, media_library::list)
@@ -926,6 +932,27 @@ mod tests {
                     "/api/admin/trash/purge".to_owned(),
                     Requirement::AdminRole
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_table_declares_the_activity_log_with_view_logs() {
+        // ADR 0007 §4: no role but `admin` holds it.
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/activity"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let view = Requirement::Permission(crate::domain::authz::Permission::ViewLogs);
+        assert_eq!(
+            declared,
+            [
+                (Method::GET, "/api/admin/activity".to_owned(), view),
+                (Method::GET, "/api/admin/activity/actors".to_owned(), view),
             ]
         );
     }
