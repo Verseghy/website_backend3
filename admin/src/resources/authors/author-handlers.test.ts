@@ -7,6 +7,7 @@ import { createDataProvider } from "@/data-provider/data-provider"
 import {
   AUTHORS_PATH,
   AUTHORS_RESOURCE,
+  authorRequest,
   createAuthorHandlers,
   parseAuthor,
 } from "./author-handlers"
@@ -53,21 +54,45 @@ describe("parseAuthor", () => {
   })
 })
 
+describe("authorRequest", () => {
+  it("sends the two fields as typed and nothing else of the record", () => {
+    expect(authorRequest({ ...AUTHOR, name: " Alma ", created_by: 1 })).toEqual(
+      { name: " Alma ", description: "Kitalált diákok" }
+    )
+  })
+
+  it.each([
+    ["emptied", { name: null, description: null }],
+    ["left out", {}],
+    ["not text", { name: 5, description: 5 }],
+  ])(
+    "sends fields that are %s as no name and no description",
+    (_what, data) => {
+      expect(authorRequest(data)).toEqual({ name: "", description: null })
+    }
+  )
+})
+
+/**
+ * The data provider with the authors' handlers, over one answer.
+ *
+ * @param body - the JSON body that every request is answered with.
+ * @returns the provider and its `fetch` stub.
+ */
+function providerAnswering(body: unknown) {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(body))
+  const provider = createDataProvider({
+    apiBaseUrl: "/api/admin",
+    resources: { [AUTHORS_RESOURCE]: createAuthorHandlers() },
+    fetch,
+    sessionExpiry: createSessionExpiry(),
+  })
+  return { fetch, provider }
+}
+
 describe("the authors' handlers", () => {
   it("read /api/admin/authors for the authors resource", async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>(
-      async () =>
-        new Response(JSON.stringify({ data: [AUTHOR], total: 1 }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
-    )
-    const provider = createDataProvider({
-      apiBaseUrl: "/api/admin",
-      resources: { [AUTHORS_RESOURCE]: createAuthorHandlers() },
-      fetch,
-      sessionExpiry: createSessionExpiry(),
-    })
+    const { fetch, provider } = providerAnswering({ data: [AUTHOR], total: 1 })
     await expect(
       provider.getList(AUTHORS_RESOURCE, {
         pagination: { page: 1, perPage: 25 },
@@ -78,5 +103,23 @@ describe("the authors' handlers", () => {
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
       `/api/admin${AUTHORS_PATH}?page=1&perPage=25&sort=name&order=ASC`
     )
+  })
+
+  it("save an author with its two fields, without its image", async () => {
+    const { fetch, provider } = providerAnswering(AUTHOR)
+    const data = { ...AUTHOR, description: null }
+    await expect(provider.create(AUTHORS_RESOURCE, { data })).resolves.toEqual({
+      data: AUTHOR,
+    })
+    await expect(
+      provider.update(AUTHORS_RESOURCE, { id: 7, data, previousData: AUTHOR })
+    ).resolves.toEqual({ data: AUTHOR })
+    const body = JSON.stringify({ name: AUTHOR.name, description: null })
+    expect(
+      fetch.mock.calls.map(([url, init]) => [init?.method, url, init?.body])
+    ).toEqual([
+      ["POST", `/api/admin${AUTHORS_PATH}`, body],
+      ["PUT", `/api/admin${AUTHORS_PATH}/7`, body],
+    ])
   })
 })

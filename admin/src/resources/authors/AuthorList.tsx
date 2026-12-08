@@ -13,12 +13,14 @@
  *
  * The column titles are `resources.authors.fields.*` of `hu.ts`; the page
  * title and the sidebar entry are `resources.authors.name`. A name or
- * description longer than 40 characters is cut (SHR-05). A row opens nothing
- * yet and the list selects no rows: the forms and the trash come with their
- * own slices.
+ * description longer than 40 characters is cut (SHR-05). A click on a row
+ * opens the author's edit page; so does the row's „Szerkesztés” link, which
+ * the keyboard reaches too. As in the old admin, the list has no bulk action,
+ * so it selects no rows. The trash comes with its own slice.
  */
 import type { SortPayload } from "ra-core"
 
+import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { AuthorResponse } from "@/bindings/AuthorResponse"
 import { DataTable, SearchInput } from "@/components/admin"
 import { SEARCH_PARAM } from "@/data-provider/list-contract"
@@ -49,11 +51,14 @@ export function AuthorList() {
       sort={AUTHOR_LIST_SORT}
       filters={AUTHOR_LIST_FILTERS}
     >
-      <DataTable<AuthorResponse> rowClick={false} bulkActionButtons={false}>
+      <DataTable<AuthorResponse> bulkActionButtons={false}>
         <DataTable.Col source="name" field={TruncatedTextField} />
         <DataTable.Col source="description" field={TruncatedTextField} />
         <DataTable.Col source="image">
           <AuthorImageField />
+        </DataTable.Col>
+        <DataTable.Col cellClassName="text-right">
+          <CanAccessEditButton />
         </DataTable.Col>
       </DataTable>
     </ResourceList>

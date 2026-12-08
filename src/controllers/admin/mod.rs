@@ -38,12 +38,12 @@
 //! (ADR 0011 §5, recipe 8 of the project skill).
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::rejection::JsonRejection,
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
 };
 use chrono::{DateTime, Utc};
-use loco_rs::prelude::*;
+use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 
 use crate::{
     controllers::metrics::logins::LoginMetrics,
@@ -167,6 +167,20 @@ pub fn password_hashing(ctx: &AppContext) -> Result<PasswordHashing> {
              registers them, so this context was not built by App::boot",
         )
     })
+}
+
+/// The request id that a write's revision and activity entry record, so the
+/// rows of one request can be grouped (ADR 0011 §4, §5).
+///
+/// - `request_id`: the id that Loco's `request_id` middleware put into the
+///   request's extensions, the one the response's `x-request-id` header
+///   carries; `None` only where that middleware is off.
+///
+/// The handlers take the extension as an `Option`, so a write never fails
+/// for a missing id: the revision and the entry then leave the column empty,
+/// as a task's do.
+fn request_id_of(request_id: Option<Extension<LocoRequestId>>) -> Option<String> {
+    request_id.map(|Extension(id)| id.get().to_owned())
 }
 
 /// The admin error envelope for a request body that axum's `Json` extractor

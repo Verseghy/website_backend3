@@ -85,7 +85,7 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 
 use super::{
     envelope_response, error_response, history::deletion_response, json_rejection_response,
-    session::AdminSession,
+    request_id_of, session::AdminSession,
 };
 use crate::{
     domain::{
@@ -142,20 +142,6 @@ fn label_response(label: labels::Model) -> LabelResponse {
 /// either, so axum's refusal answers like any other id that names no label.
 fn label_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> {
     id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
-}
-
-/// The request id that a write's revision and activity entry record, so the
-/// rows of one request can be grouped (ADR 0011 §4, §5).
-///
-/// - `request_id`: the id that Loco's `request_id` middleware put into the
-///   request's extensions, the one the response's `x-request-id` header
-///   carries; `None` only where that middleware is off.
-///
-/// The handlers take the extension as an `Option`, so a write never fails
-/// for a missing id: the revision and the entry then leave the column empty,
-/// as a task's do.
-fn request_id_of(request_id: Option<Extension<LocoRequestId>>) -> Option<String> {
-    request_id.map(|Extension(id)| id.get().to_owned())
 }
 
 /// `GET /api/admin/labels`: one page of the live labels, or of those in the

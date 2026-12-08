@@ -2,6 +2,7 @@
 //! whole middleware stack exactly as in production.
 
 mod admin_authors;
+mod admin_authors_write;
 mod admin_authz;
 mod admin_history;
 mod admin_labels;

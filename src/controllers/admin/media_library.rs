@@ -63,6 +63,7 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use super::{
     envelope_response, error_response, json_rejection_response,
     media::{self, FILE_PART, MediaUploads, media_uploads, upload_error_response},
+    request_id_of,
     session::AdminSession,
 };
 use crate::{
@@ -235,7 +236,7 @@ pub async fn create_folder(
     let created = media_library::create_folder(
         &ctx.db,
         Actor::User(session.user.id),
-        request_id.map(|Extension(id)| id.get().to_owned()),
+        request_id_of(request_id),
         &library.media,
         &parent,
         &name,
@@ -345,7 +346,7 @@ pub async fn upload(
     let uploads = media_uploads(&ctx)?;
     let uploader = Uploader {
         actor: Actor::User(session.user.id),
-        request_id: request_id.map(|Extension(id)| id.get().to_owned()),
+        request_id: request_id_of(request_id),
     };
     let record = uploads.metrics.start();
     match store_upload(&ctx.db, &uploads, uploader, query, multipart).await {

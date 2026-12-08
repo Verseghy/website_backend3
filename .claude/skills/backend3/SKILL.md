@@ -1604,10 +1604,12 @@ updates, and both answer the saved record as the record route sends it.
    object and nothing else (recipe 1 step 6), as `LabelRequest` does. One DTO
    serves the create and the update when both write the same fields. A body
    with another member (the record's `id`, an audit column, a typo), a
-   repeated, missing or mistyped member, or a body that is not an object is
-   refused whole as `422 invalid_body` before any field is checked (SHR-10),
-   so the admin's data provider sends the DTO's members only, never
-   ra-core's whole `data` (step 8). Test that it
+   repeated or mistyped member, a missing required one, or a body that is
+   not an object is refused whole as `422 invalid_body` before any field is
+   checked (SHR-10), so the admin's data provider sends the DTO's members
+   only, never ra-core's whole `data` (step 8). An optional text is an
+   `Option<String>`, and leaving it out counts as `null`, so an update that
+   leaves it out clears the column (`AuthorRequest`). Test that it
    reads exactly its members and refuses each of those, and that its member
    names are the domain's field constants. The DTO never declares
    `revert_of`: an update's body is a `dtos::admin::write::UpdateRequest` of
@@ -1634,11 +1636,12 @@ updates, and both answer the saved record as the record route sends it.
 4. **The handlers** take `AdminSession` (the actor,
    `Actor::User(session.user.id)`), Loco's request id as
    `Option<Extension<LocoRequestId>>` (it goes to the revision and the
-   entry, as `controllers::admin::labels` reads it; a content entry holds no
-   address), for an update the id as `Result<Path<String>, PathRejection>`
-   read with `domain::v1_params::id` (an id that cannot name a row is `404`
-   before the body is looked at), and `Result<Json<Request>, JsonRejection>`
-   last, for an update `Json<UpdateRequest<Request>>`. In this order:
+   entry, read with `controllers::admin::request_id_of`; a content entry
+   holds no address), for an update the id as
+   `Result<Path<String>, PathRejection>` read with `domain::v1_params::id`
+   (an id that cannot name a row is `404` before the body is looked at), and
+   `Result<Json<Request>, JsonRejection>` last, for an update
+   `Json<UpdateRequest<Request>>`. In this order:
    `json_rejection_response` (`422 invalid_body`, `413 body_too_large`);
    the domain check, answered with
    `envelope_response(field_error_envelope(&error))`; then one transaction,
@@ -1688,9 +1691,11 @@ updates, and both answer the saved record as the record route sends it.
    rule's `422` with its `field` and `params` on both routes; each refused
    body as `invalid_body`, and `413`, on both routes; the `409`; the
    update's `404`s; a revert, and the `422` of one to a revision that the
-   record does not have; and that every refusal writes nothing. The end-to-end
-   NULL of an empty optional text is pinned by the first resource that has
-   one (the authors' description).
+   record does not have; and that every refusal writes nothing. A resource
+   with an optional text also tests its empty values, left out, `null`, empty
+   and white space only, down to the column's NULL, as the authors'
+   description, the first one, does
+   (`tests/requests/admin_authors_write.rs`).
 8. **The admin forms** (`admin/src/`; parity SHR-06, SHR-07, SHR-18). The
    saves need no request code of their own: spread
    `createWriteHandlers({ path, parseRow, toRequest })` of
@@ -1865,9 +1870,11 @@ one revision. The handlers are generic over the entity
    the next save of the form is an update with `revert_of`. Each value
    goes, as the snapshot holds it, to the input whose `source` is the
    snapshot field's name, so the two have one name and the same shape. The
-   first field that is stored in another shape than the record route sends
-   (an instant that goes out as a Budapest wall time) is converted on the
-   server, in `models::history::snapshot_fields`. A field that the
+   first field with an input that is stored in another shape than the record
+   route sends (an instant that goes out as a Budapest wall time, or an
+   author's image, a file name that goes out as an address, once the author
+   form has its input) is converted on the server, in
+   `models::history::snapshot_fields`. A field that the
    answer leaves out, which is rich text (step 2), keeps what its input
    holds. An id that names no row any more is dropped, and the notice above
    the form names its field; that needs the type's `REFERENCES` (recipe 2

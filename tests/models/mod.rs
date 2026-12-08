@@ -2,6 +2,7 @@
 
 mod activity_log;
 mod authors;
+mod authors_write;
 mod grants;
 mod history;
 mod job_queue;

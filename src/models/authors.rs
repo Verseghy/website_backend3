@@ -1,6 +1,7 @@
-//! Authors, „szerzők”, the by-lines of posts (parity AUT-01), on top of the
-//! generated `authors` entity: the live-row finders that every read of
-//! authors goes through (ADR 0011 §3).
+//! Authors, „szerzők”, the by-lines of posts (parity AUT-01, AUT-02), on top
+//! of the generated `authors` entity: the live-row finders that every read of
+//! authors goes through (ADR 0011 §3), and the create and the edit, which
+//! write an author under the safety net (ADR 0011 §7).
 //!
 //! An author in the trash has `deleted_at` set. [`Model::find_live`] is the
 //! one place that leaves such rows out, and every other finder here starts
@@ -8,25 +9,73 @@
 //! `live` in their names is what lets the public API call them
 //! (`tests/architecture.rs`; recipe 2 step 4 of the project skill).
 //!
-//! The writes under the safety net (ADR 0011 §7) come with the author forms.
-//! [`Model::seed_authors`] is the one write so far: the invented authors of
-//! the development, test and E2E seed, which, like the seed's labels, carry
-//! no revision and no activity entry, because only local databases ever hold
-//! them (ADR 0040).
+//! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
+//! transaction, the actor and a checked [`AuthorInput`], the only value they
+//! write (parity SHR-10), as the labels' do (`super::labels`). Each writes the
+//! row, then the author's next revision ([`AuthorRevision`], built from the
+//! stored row) and its activity entry through `revisions::record_save`. An
+//! author is a person, so the entry has no label and keeps only the id
+//! (ADR 0011 §5). Two authors may share a name (ADR 0009 sets no rule), so no
+//! index refuses a save. An edit leaves the image as it is: the upload and the
+//! clearing come with their own slice.
+//!
+//! **The history** reads an author through [`Trashable`], which names its
+//! snapshot type. The steps of the trash come with their own slice.
+//!
+//! [`Model::seed_authors`] is the one write outside the safety net: the
+//! invented authors of the development, test and E2E seed, which, like the
+//! seed's labels, carry no revision and no activity entry, because only local
+//! databases ever hold them (ADR 0040).
 //!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`): an author goes out only through
 //! `crate::dtos::admin::authors::AuthorResponse`.
 
 use loco_rs::prelude::*;
-use sea_orm::{DatabaseConnection, PaginatorTrait, Select, TransactionSession};
+use sea_orm::{
+    DatabaseConnection, DatabaseTransaction, PaginatorTrait, Select, TransactionSession,
+};
 
 pub use super::_entities::authors::{ActiveModel, Column, Entity, Model};
-use super::list_page::{self, Page};
-use crate::domain::{list_query::ListQuery, seed::SeedAuthor};
+use super::{
+    list_page::{self, Page},
+    revisions::{self, Save},
+    trash::Trashable,
+};
+use crate::domain::{
+    activity::Actor,
+    authors::{AuthorInput, AuthorRevision},
+    list_query::ListQuery,
+    revision::Reason,
+    seed::SeedAuthor,
+};
 
 /// The `authors` entity, under the name Loco's generated models use.
 pub type Authors = Entity;
+
+impl Trashable for Entity {
+    type Snapshot = AuthorRevision;
+
+    /// No label: an author is a person, and the log keeps only the id
+    /// (ADR 0011 §5).
+    ///
+    /// - `_record`: unused.
+    fn entry_label(_record: &Model) -> Option<String> {
+        None
+    }
+}
+
+/// Why [`ActiveModel::edit`] refused an author before it wrote anything. A
+/// programming error of the caller, never of the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EditAuthorError {
+    /// The active model has no `id`, so no row can be addressed.
+    #[error(
+        "edit needs the author's id: build the active model from a stored row \
+         (`into_active_model`)"
+    )]
+    NoId,
+}
 
 #[async_trait::async_trait]
 impl ActiveModelBehavior for ActiveModel {
@@ -141,4 +190,158 @@ impl Model {
         txn.commit().await?;
         Ok(created)
     }
+
+    /// Creates an author as `actor`: the row, then its revision 1 and its
+    /// `create` entry, in `txn` (ADR 0011 §7), and returns the stored row.
+    ///
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who creates it; its user id becomes `created_by` and
+    ///   `updated_by`, NULL for [`Actor::System`] (ADR 0011 §2).
+    /// - `input`: the checked name and description.
+    /// - `request_id`: Loco's request id, written on the revision and the
+    ///   entry; `None` outside a request.
+    ///
+    /// # Errors
+    ///
+    /// Every error of `revisions::record_save`, among them a refused activity
+    /// entry, and [`ModelError::DbErr`] when the insert fails.
+    pub async fn create(
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &AuthorInput,
+        request_id: Option<String>,
+    ) -> ModelResult<Self> {
+        let author = ActiveModel {
+            created_by: ActiveValue::Set(actor.user_id()),
+            // `id`, the instants, the image and the trash columns stay unset:
+            // the INSERT leaves them out, and the database fills them in.
+            ..saved_columns(actor, input)
+        }
+        .insert(txn)
+        .await?;
+        record_save(txn, actor, &author, Reason::Create, None, request_id).await?;
+        Ok(author)
+    }
+
+    /// The author's revision snapshot: its fields as stored (ADR 0011 §4).
+    #[must_use]
+    pub fn revision_snapshot(&self) -> AuthorRevision {
+        AuthorRevision {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            image: self.image.clone(),
+        }
+    }
+}
+
+impl ActiveModel {
+    /// Saves `input` over this live author as `actor`: the row, then its next
+    /// revision and the `update` entry (`revert` for a save that was loaded
+    /// from an earlier revision) with the names of the changed fields, in
+    /// `txn` (ADR 0011 §7), and returns the stored row.
+    ///
+    /// - `self`: the author, from a stored row (`into_active_model`). Only
+    ///   its `id` is read, so a column set on `self` is never written (parity
+    ///   SHR-10).
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
+    ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
+    /// - `input`: the checked name and description.
+    /// - `revert_of`: the number of the revision that the editor loaded into
+    ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
+    ///   request gave it.
+    /// - `request_id`: Loco's request id, written on the revision and the
+    ///   entry; `None` outside a request.
+    ///
+    /// The one `UPDATE` matches only a live row, so an author that was moved
+    /// to the trash after the caller read it is not found. `updated_at`
+    /// becomes `CURRENT_TIMESTAMP`, the start of `txn`.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditAuthorError::NoId`] when `self` has
+    ///   no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live author has the id;
+    /// - every error of `revisions::record_save`, among them a `revert_of`
+    ///   that names no revision of the author
+    ///   (`revisions::unknown_revert_of`) and a refused activity entry;
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn edit(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &AuthorInput,
+        revert_of: Option<i32>,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = match self.id {
+            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
+            ActiveValue::NotSet => return Err(ModelError::wrap(EditAuthorError::NoId)),
+        };
+        let author = Entity::update_many()
+            .set(saved_columns(actor, input))
+            .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+            .filter(Column::Id.eq(id))
+            .filter(Column::DeletedAt.is_null())
+            .exec_with_returning(txn)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(ModelError::EntityNotFound)?;
+        record_save(
+            txn,
+            actor,
+            &author,
+            Reason::of_edit(revert_of),
+            revert_of,
+            request_id,
+        )
+        .await?;
+        Ok(author)
+    }
+}
+
+/// The columns that every author save writes; the others stay unset.
+///
+/// - `actor`: who saves the author.
+/// - `input`: the checked name and description; no description is NULL
+///   (SHR-09).
+fn saved_columns(actor: Actor, input: &AuthorInput) -> ActiveModel {
+    ActiveModel {
+        name: ActiveValue::Set(input.name().to_owned()),
+        description: ActiveValue::Set(input.description().map(str::to_owned)),
+        updated_by: ActiveValue::Set(actor.user_id()),
+        ..Default::default()
+    }
+}
+
+/// Writes the revision of a save of `author` and its activity entry, without
+/// a label (ADR 0011 §4, §5): the second half of [`Model::create`] and
+/// [`ActiveModel::edit`].
+///
+/// - `txn`: the save's transaction, which wrote `author`.
+/// - `actor`: who saved it.
+/// - `author`: the stored row after the write, which the snapshot is built
+///   from.
+/// - `reason`: [`Reason::Create`], or an edit's [`Reason::of_edit`].
+/// - `revert_of`: the revision that a revert was loaded from.
+/// - `request_id`: Loco's request id, if any.
+async fn record_save(
+    txn: &DatabaseTransaction,
+    actor: Actor,
+    author: &Model,
+    reason: Reason,
+    revert_of: Option<i32>,
+    request_id: Option<String>,
+) -> ModelResult<()> {
+    let snapshot = author.revision_snapshot();
+    let save = Save {
+        revert_of,
+        request_id,
+        ..Save::new(author.id, reason, &snapshot)
+    };
+    revisions::record_save(txn, actor, save).await?;
+    Ok(())
 }
