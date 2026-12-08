@@ -174,8 +174,8 @@ export function AdminApp({
   // (`src/auth/sign-in-navigation.ts`).
   const routerProvider = useAdminRouterProvider(sessionExpiry)
   const signInPage = useMemo(
-    () => createSignInPage(sourceCommit),
-    [sourceCommit]
+    () => createSignInPage(sourceCommit, () => authProvider.hadSession()),
+    [sourceCommit, authProvider]
   )
   return (
     <Admin

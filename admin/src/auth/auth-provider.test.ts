@@ -1665,6 +1665,51 @@ describe("checkAuth under an open page (the in-place sign-in)", () => {
   })
 })
 
+describe("hadSession", () => {
+  const CREDENTIALS = { email: ME.email, password: "titkos jelszó" }
+
+  it("is false until a session opens, whatever failed before", async () => {
+    const { provider } = providerAnsweringInTurn(
+      json(401, envelope("unauthorized")),
+      json(503, envelope("server_busy")),
+      json(401, envelope("invalid_credentials"))
+    )
+    expect(provider.hadSession()).toBe(false)
+    await provider.checkAuth({}).catch(() => undefined)
+    await provider.logout({})
+    await provider.checkAuth({}).catch(() => undefined)
+    await provider.login(CREDENTIALS).catch(() => undefined)
+    expect(provider.hadSession()).toBe(false)
+  })
+
+  it("is true after a sign-in only once /auth/me has answered", async () => {
+    const { provider } = providerAnsweringInTurn(
+      json(200, { step: "done" }),
+      json(503, envelope("server_busy")),
+      json(200, ME)
+    )
+    await provider.login(CREDENTIALS)
+    await provider.checkAuth({}).catch(() => undefined)
+    expect(provider.hadSession()).toBe(false)
+    await provider.checkAuth({})
+    expect(provider.hadSession()).toBe(true)
+  })
+
+  it("is true from an /auth/me answer on, also after the session has ended", async () => {
+    const { provider } = providerAnsweringInTurn(
+      json(200, ME),
+      json(401, envelope("unauthorized")),
+      new Response(null, { status: 204 })
+    )
+    await provider.checkAuth({})
+    expect(provider.hadSession()).toBe(true)
+    await provider.checkAuth({}).catch(() => undefined)
+    await provider.logout({})
+    await provider.logout(SIGN_OUT_PARAMS)
+    expect(provider.hadSession()).toBe(true)
+  })
+})
+
 describe("sessionAccount", () => {
   it("is unknown before the first /auth/me answer", () => {
     const { provider } = providerAnsweringInTurn()

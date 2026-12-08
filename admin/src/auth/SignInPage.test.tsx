@@ -1,7 +1,9 @@
 /**
  * The sign-in screen with the real auth provider over a `fetch` stub: its
- * Hungarian strings, its required fields, and the message it shows for each
- * kind of failed sign-in (ADR 0006 §4, ADR 0021 §4).
+ * Hungarian strings, its required fields, which nothing but the user fills,
+ * and the message it shows for each kind of failed sign-in (ADR 0006 §4,
+ * ADR 0021 §4). Which page a sign-in opens is tested through the whole admin
+ * (`sign-out-flows.test.tsx`).
  */
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -11,9 +13,11 @@ import { toast } from "sonner"
 import { describe, expect, it, vi } from "vitest"
 
 import { createI18nProvider } from "@/i18n/provider"
+import { ADMIN_BASENAME } from "@/router"
 
 import { createAuthProvider, SignInError } from "./auth-provider"
 import { createSessionExpiry } from "./session-expiry"
+import { SIGN_IN_PATH } from "./sign-in-navigation"
 import { createSignInPage, signInErrorMessage } from "./SignInPage"
 
 const SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -37,22 +41,29 @@ function json(status: number, body: unknown): Response {
  * provider calling `fetch`.
  *
  * @param fetch - the stub that answers the sign-in.
+ * @param location - the query or the state of the page's location.
  * @returns ra-core's store and query client, each with something in it.
  */
-function renderSignInPage(fetch: typeof globalThis.fetch) {
-  const SignInPage = createSignInPage(SHA)
+function renderSignInPage(
+  fetch: typeof globalThis.fetch,
+  location: { search?: string; state?: unknown } = {}
+) {
+  const authProvider = createAuthProvider({
+    apiBaseUrl: "/api/admin",
+    fetch,
+    sessionExpiry: createSessionExpiry(),
+  })
+  const SignInPage = createSignInPage(SHA, authProvider.hadSession)
   const store = memoryStore({ "labels.selectedIds": [1] })
   const queryClient = new QueryClient()
   queryClient.setQueryData(["labels"], "Próbacímke")
   render(
-    <TestMemoryRouter initialEntries={["/admin/login"]}>
+    <TestMemoryRouter
+      initialEntries={[{ pathname: SIGN_IN_PATH, ...location }]}
+    >
       <CoreAdminContext
-        basename="/admin"
-        authProvider={createAuthProvider({
-          apiBaseUrl: "/api/admin",
-          fetch,
-          sessionExpiry: createSessionExpiry(),
-        })}
+        basename={ADMIN_BASENAME}
+        authProvider={authProvider}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
         store={store}
         queryClient={queryClient}
@@ -114,6 +125,25 @@ describe("SignInPage", () => {
       .setup()
       .click(screen.getByRole("button", { name: "Bejelentkezés" }))
     expect(await screen.findAllByText("Kötelező")).toHaveLength(2)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  const FILLED = { email: "idegen@example.test", password: "idegen jelszó" }
+  it.each([
+    [
+      "query",
+      { search: `?source=${encodeURIComponent(JSON.stringify(FILLED))}` },
+    ],
+    ["state", { state: { record: FILLED } }],
+  ])("takes no value from the location's %s", async (_, location) => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+    renderSignInPage(fetch, location)
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    expect(await screen.findAllByText("Kötelező")).toHaveLength(2)
+    expect(screen.getByLabelText(/E-mail-cím/)).toHaveValue("")
+    expect(screen.getByLabelText(/Jelszó/)).toHaveValue("")
     expect(fetch).not.toHaveBeenCalled()
   })
 
