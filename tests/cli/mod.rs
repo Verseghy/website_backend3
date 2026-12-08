@@ -18,4 +18,5 @@ mod media_public_base_url;
 mod metrics_port;
 mod png_effort;
 mod precheck;
+mod public_site_url;
 mod session_secret;

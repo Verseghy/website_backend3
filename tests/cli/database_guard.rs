@@ -8,7 +8,8 @@
 use std::time::Duration;
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, ConnectionProbe, cli_jwt_secret, cli_totp_key, run_cli,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, ConnectionProbe, cli_jwt_secret, cli_totp_key,
+    run_cli,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -73,6 +74,7 @@ fn the_probe_address_is_reachable_when_no_guard_applies() {
             ("DATABASE_URL", &url),
             ("HOST", "http://localhost"),
             ("MEDIA_PUBLIC_BASE_URL", CLI_MEDIA_PUBLIC_BASE_URL),
+            ("PUBLIC_SITE_URL", CLI_PUBLIC_SITE_URL),
             ("JWT_SECRET", &jwt_secret),
             ("TOTP_ENCRYPTION_KEY", &totp_key),
             ("DB_CONNECT_TIMEOUT", "300"),

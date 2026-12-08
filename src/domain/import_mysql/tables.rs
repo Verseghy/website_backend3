@@ -1,0 +1,759 @@
+//! What the import writes into a target table, decided and checked
+//! (docs/design/data-migration.md §4.2, §5.1, §5.4, §10): the pure part of
+//! the writer that every table step uses (`tasks::import_mysql::writer`).
+//!
+//! - **A row that a rule of the target refuses** ([`RowRefusal`]): a
+//!   `NOT NULL`, CHECK, unique or foreign-key rule of the database, or a
+//!   field rule of `src/domain/` that the import keeps ([`TargetRule`]).
+//!   `apply` stops at the first; a dry run leaves the row out, lists it and
+//!   fails at its end (ADR 0047 §2). A field rule's refusal is collected like
+//!   a constraint's, because D49, which that ADR records, has a dry run "list
+//!   every defect, refusal and constraint failure". A refusal names the
+//!   table, the row's key and the rule, and never a value: PostgreSQL's own
+//!   detail line quotes the whole row, which may be an account with its
+//!   password hash.
+//! - **A row exempted from a save-time rule** ([`ExemptedRow`]): imported as
+//!   it is and listed in the report (§4.3). Each [`Exemption`] is one named
+//!   flag.
+//! - **The next id** of a table's identity sequence ([`next_id`], §5.1).
+//! - **The activity entry** of a table ([`import_entry_details`], §5.4).
+//! - **The checks V1, V2 and V3** of a table ([`verify_table`], §10).
+//! - **The table's part of the run report** ([`TableReport`], §11.3).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value, json};
+
+use super::{
+    defects::DefectId, options::format_instant, resolutions::FileDigest,
+    source_tables::SourceTable, values::RowKey,
+};
+use crate::domain::input::FieldError;
+
+/// How many ids a failed check names; the rest are counted.
+const SHOWN_IDS: usize = 10;
+
+/// A rule of the target that refuses a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetRule {
+    /// A `NOT NULL` column that the row has no value for.
+    NotNull {
+        /// The column.
+        column: String,
+    },
+    /// A CHECK constraint.
+    Check {
+        /// The constraint's name.
+        constraint: String,
+    },
+    /// A primary key, unique constraint or unique index.
+    Unique {
+        /// The constraint's or index's name.
+        constraint: String,
+    },
+    /// A foreign key.
+    ForeignKey {
+        /// The constraint's name.
+        constraint: String,
+    },
+    /// A field rule of `src/domain/`, which every admin save meets and no
+    /// constraint repeats (data-migration.md §4.3: the importer calls the
+    /// domain validators on every row).
+    Field(FieldError),
+}
+
+impl TargetRule {
+    /// The value for the `NOT NULL` target column `column`, from a legacy
+    /// column that admits NULL. The database never sees such a NULL, because
+    /// the entity's field cannot hold one, so the step refuses the row with
+    /// the rule that the database would have named.
+    ///
+    /// - `column`: the target column.
+    /// - `value`: the legacy value, `None` for NULL.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::NotNull`] for NULL.
+    pub fn not_null<T>(column: &str, value: Option<T>) -> Result<T, Self> {
+        value.ok_or_else(|| Self::NotNull {
+            column: column.to_owned(),
+        })
+    }
+
+    /// The rule behind PostgreSQL's refusal of a row, or `None` for an error
+    /// that is not one of the four constraint refusals of data-migration.md
+    /// §4.2.
+    ///
+    /// - `sqlstate`: the error's SQLSTATE.
+    /// - `constraint`: the constraint name that the server reports, if any.
+    /// - `column`: the column name that the server reports, if any; it does
+    ///   so for a `NOT NULL` violation, which names no constraint.
+    #[must_use]
+    pub fn from_sqlstate(
+        sqlstate: &str,
+        constraint: Option<&str>,
+        column: Option<&str>,
+    ) -> Option<Self> {
+        let name = |name: Option<&str>| name.unwrap_or("(not named by the server)").to_owned();
+        match sqlstate {
+            "23502" => Some(Self::NotNull {
+                column: name(column),
+            }),
+            "23503" => Some(Self::ForeignKey {
+                constraint: name(constraint),
+            }),
+            "23505" => Some(Self::Unique {
+                constraint: name(constraint),
+            }),
+            "23514" => Some(Self::Check {
+                constraint: name(constraint),
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for TargetRule {
+    /// `CHECK labels_color_format`, `NOT NULL name`, `field rule: name is
+    /// required, ...`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotNull { column } => write!(f, "NOT NULL {column}"),
+            Self::Check { constraint } => write!(f, "CHECK {constraint}"),
+            Self::Unique { constraint } => write!(f, "UNIQUE {constraint}"),
+            Self::ForeignKey { constraint } => write!(f, "FOREIGN KEY {constraint}"),
+            Self::Field(error) => write!(f, "field rule: {error}"),
+        }
+    }
+}
+
+/// A row that a rule of the target refuses. Its text names the table, the
+/// row and the rule: `` `labels` id 5 is refused by CHECK
+/// labels_color_format ``.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{table}` {key} is refused by {rule}")]
+pub struct RowRefusal {
+    /// The target table.
+    pub table: &'static str,
+    /// The row's key, the same in the source and in the target.
+    pub key: RowKey,
+    /// The rule.
+    pub rule: TargetRule,
+}
+
+impl RowRefusal {
+    /// The message with which this refusal, the first of an `apply` run,
+    /// stops the import.
+    #[must_use]
+    pub fn stop_message(&self) -> String {
+        format!(
+            "refusing to import: {self} (data-migration.md §4.2). The editors fix the row in the \
+             current admin before the final dump, or the importer gets a rule or a resolution \
+             entry for it (§8). Never edit the legacy database (ADR 0017 §4)"
+        )
+    }
+}
+
+/// A save-time rule that an imported row may break (data-migration.md §4.3).
+/// Each variant is one named exemption; every row it applies to is listed in
+/// the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exemption {
+    /// The text is longer than the field's limit (§5.3: reported, never
+    /// truncated).
+    LengthLimit {
+        /// The text's characters, once trimmed, as a save counts them.
+        chars: usize,
+        /// The most characters a save accepts.
+        max: usize,
+    },
+}
+
+impl Exemption {
+    /// The exemption's name in `summary.json`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LengthLimit { .. } => "length_limit",
+        }
+    }
+}
+
+impl fmt::Display for Exemption {
+    /// `65 characters, over the limit of 64`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LengthLimit { chars, max } => {
+                write!(f, "{chars} characters, over the limit of {max}")
+            }
+        }
+    }
+}
+
+/// An imported row that breaks a save-time rule, which its next save in the
+/// admin will ask to meet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExemptedRow {
+    /// The row's key.
+    pub key: RowKey,
+    /// The field that breaks the rule.
+    pub field: &'static str,
+    /// The exemption.
+    pub exemption: Exemption,
+}
+
+/// The ids of a table's rows that each resolution changed, by defect, for
+/// the table's activity entry (data-migration.md §5.4).
+pub type ResolvedIds = BTreeMap<DefectId, BTreeSet<i64>>;
+
+/// The id that a table's identity sequence gives next after the import:
+/// `greatest(max(id), AUTO_INCREMENT - 1) + 1` (data-migration.md §5.1, ADR
+/// 0009), so that no id MySQL ever issued is issued again.
+///
+/// - `max_id`: the greatest id of the legacy table, the rows that a
+///   resolution drops included; `None` for a table without rows.
+/// - `auto_increment`: the legacy table's `AUTO_INCREMENT`, the next id
+///   MySQL would have issued.
+///
+/// Returns `None` when the next id would not fit a `bigint`.
+#[must_use]
+pub fn next_id(max_id: Option<i64>, auto_increment: u64) -> Option<i64> {
+    let after_max = max_id.unwrap_or(0).max(0).checked_add(1)?;
+    Some(after_max.max(i64::try_from(auto_increment).ok()?))
+}
+
+/// What the `import` activity entry of a table records (data-migration.md
+/// §5.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportEntry<'a> {
+    /// The legacy table.
+    pub source: SourceTable,
+    /// How many rows it has.
+    pub source_rows: usize,
+    /// How many rows the import wrote.
+    pub rows: usize,
+    /// The run's `snapshot_at`.
+    pub snapshot_at: DateTime<Utc>,
+    /// The SHA-256 of the resolution file that the run validated.
+    pub resolutions: FileDigest,
+    /// The ids that each resolution changed.
+    pub resolved: &'a ResolvedIds,
+}
+
+/// The `details` of a table's `import` activity entry: `source_table`,
+/// `source_rows`, `rows`, `snapshot_at`, `resolutions_sha256`, and
+/// `resolved`, the changed ids by defect (`{"D8": [4, 9]}`, empty when no
+/// resolution changed a row). Ids and counts only, never a value of a row
+/// (ADR 0011 §5).
+///
+/// - `entry`: what the import did with the table.
+#[must_use]
+pub fn import_entry_details(entry: &ImportEntry<'_>) -> Map<String, Value> {
+    let resolved: Map<String, Value> = entry
+        .resolved
+        .iter()
+        .map(|(defect, ids)| (defect.as_str().to_owned(), json!(ids)))
+        .collect();
+    Map::from_iter([
+        ("source_table".to_owned(), json!(entry.source.name())),
+        ("source_rows".to_owned(), json!(entry.source_rows)),
+        ("rows".to_owned(), json!(entry.rows)),
+        (
+            "snapshot_at".to_owned(),
+            json!(format_instant(entry.snapshot_at)),
+        ),
+        (
+            "resolutions_sha256".to_owned(),
+            json!(entry.resolutions.to_string()),
+        ),
+        ("resolved".to_owned(), Value::Object(resolved)),
+    ])
+}
+
+/// How a check of data-migration.md §10 ended for a table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CheckOutcome {
+    /// The run stopped before the check.
+    #[default]
+    NotRun,
+    /// It passed.
+    Passed,
+    /// It failed, which stops the run.
+    Failed,
+}
+
+impl CheckOutcome {
+    /// The outcome in the report: `not_run`, `passed` or `failed`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotRun => "not_run",
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// The outcomes of a table's own checks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TableChecks {
+    /// V1, the row count.
+    pub v1: CheckOutcome,
+    /// V2, the preserved ids.
+    pub v2: CheckOutcome,
+    /// V3, the identity sequence.
+    pub v3: CheckOutcome,
+}
+
+/// What the import did with one target table, for the run report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableReport {
+    /// The target table.
+    pub table: &'static str,
+    /// The legacy table it comes from.
+    pub source: SourceTable,
+    /// How many rows the legacy table has.
+    pub source_rows: usize,
+    /// How many rows the import wrote; 0 when it stopped before the table
+    /// was written.
+    pub rows: usize,
+    /// The ids of the legacy rows that a resolution drops (D6, D8).
+    pub dropped: BTreeSet<i64>,
+    /// The dropped rows that a resolution merges into another row (D8), each
+    /// with the id of the row that is kept instead.
+    pub merged: BTreeMap<i64, i64>,
+    /// The rows that a rule of the target refuses: every one in a dry run,
+    /// the first in `apply`, which stops there.
+    pub refused: Vec<RowRefusal>,
+    /// The written rows that are exempted from a save-time rule. A row that
+    /// is refused as well was not imported, so it is only in `refused`.
+    pub exempted: Vec<ExemptedRow>,
+    /// The id that the table's identity sequence gives next, or `None` when
+    /// the run stopped before it was set.
+    pub next_id: Option<i64>,
+    /// The table's checks.
+    pub checks: TableChecks,
+}
+
+impl TableReport {
+    /// The report of a table that nothing is written into yet.
+    ///
+    /// - `table`: the target table.
+    /// - `source`: the legacy table.
+    /// - `source_rows`: how many rows the legacy table has.
+    #[must_use]
+    pub const fn new(table: &'static str, source: SourceTable, source_rows: usize) -> Self {
+        Self {
+            table,
+            source,
+            source_rows,
+            rows: 0,
+            dropped: BTreeSet::new(),
+            merged: BTreeMap::new(),
+            refused: Vec::new(),
+            exempted: Vec::new(),
+            next_id: None,
+            checks: TableChecks {
+                v1: CheckOutcome::NotRun,
+                v2: CheckOutcome::NotRun,
+                v3: CheckOutcome::NotRun,
+            },
+        }
+    }
+}
+
+/// What [`verify_table`] compares: what the table must hold, and what was
+/// read back from it.
+#[derive(Debug, Clone, Copy)]
+pub struct TableState<'a> {
+    /// The target table, for the messages.
+    pub table: &'static str,
+    /// Every id of the legacy table.
+    pub source_ids: &'a BTreeSet<i64>,
+    /// The ids that a resolution drops (D6, D8).
+    pub dropped: &'a BTreeSet<i64>,
+    /// The ids of the rows that a dry run left out, because a rule of the
+    /// target refuses them. An `apply` run has none: it stops at the first.
+    pub refused: &'a BTreeSet<i64>,
+    /// The legacy table's `AUTO_INCREMENT`.
+    pub auto_increment: u64,
+    /// The ids read back from the target table.
+    pub target_ids: &'a [i64],
+    /// The id that the target's identity sequence gives next, read back.
+    pub next_id: i64,
+}
+
+/// The checks of a table that failed, each with its id and the first failing
+/// rows.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("refusing to import: {} (data-migration.md §10)", .failures.join("; "))]
+pub struct VerificationFailure {
+    /// The outcome of every check.
+    pub checks: TableChecks,
+    /// One sentence per failed check.
+    pub failures: Vec<String>,
+}
+
+/// Runs the checks V1, V2 and V3 of data-migration.md §10 on one entity
+/// table.
+///
+/// - `state`: what the table must hold, and what was read back from it.
+///
+/// V1 compares the row counts and V2 the id sets: the source's, without the
+/// ids that a resolution drops and the rows that a dry run left out. Those
+/// rows are problems of their own, which fail the dry run at its end, so the
+/// checks describe what it wrote (ADR 0047 §2). V3 asks that the next id be
+/// above every id and not below the legacy `AUTO_INCREMENT`.
+///
+/// # Errors
+///
+/// [`VerificationFailure`], with every failed check, when one fails.
+pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationFailure> {
+    let TableState {
+        table,
+        source_ids,
+        dropped,
+        refused,
+        auto_increment,
+        target_ids,
+        next_id,
+    } = *state;
+    let expected: BTreeSet<i64> = source_ids
+        .iter()
+        .filter(|id| !dropped.contains(id) && !refused.contains(id))
+        .copied()
+        .collect();
+    let found: BTreeSet<i64> = target_ids.iter().copied().collect();
+    let mut failures = Vec::new();
+    let mut outcome = |passed: bool, failure: &dyn Fn() -> String| {
+        if passed {
+            CheckOutcome::Passed
+        } else {
+            failures.push(failure());
+            CheckOutcome::Failed
+        }
+    };
+
+    let v1 = outcome(target_ids.len() == expected.len(), &|| {
+        format!(
+            "V1 failed for `{table}`: it has {} rows, expected {} ({} in the source, {} dropped \
+             by a resolution, {} refused)",
+            target_ids.len(),
+            expected.len(),
+            source_ids.len(),
+            dropped.len(),
+            refused.len()
+        )
+    });
+    let v2 = outcome(found == expected, &|| {
+        format!(
+            "V2 failed for `{table}`: ids missing from the target: {}; ids that should not be \
+             there: {}",
+            first_ids(expected.difference(&found)),
+            first_ids(found.difference(&expected))
+        )
+    });
+    let max_id = source_ids.last().max(found.last()).copied();
+    let v3 = outcome(
+        max_id.is_none_or(|max_id| next_id > max_id)
+            && u64::try_from(next_id).is_ok_and(|next_id| next_id >= auto_increment),
+        &|| {
+            format!(
+                "V3 failed for `{table}`: its sequence gives {next_id} next, but the greatest id \
+                 is {} and the legacy AUTO_INCREMENT is {auto_increment}",
+                max_id.map_or_else(|| "none".to_owned(), |id| id.to_string())
+            )
+        },
+    );
+
+    let checks = TableChecks { v1, v2, v3 };
+    if failures.is_empty() {
+        Ok(checks)
+    } else {
+        Err(VerificationFailure { checks, failures })
+    }
+}
+
+/// The first [`SHOWN_IDS`] of `ids` and a count of the rest, or `none`.
+fn first_ids<'a>(ids: impl Iterator<Item = &'a i64>) -> String {
+    let ids: Vec<String> = ids.map(ToString::to_string).collect();
+    if ids.is_empty() {
+        return "none".to_owned();
+    }
+    let shown = ids[..ids.len().min(SHOWN_IDS)].join(", ");
+    match ids.len().saturating_sub(SHOWN_IDS) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::domain::input::FieldRule;
+
+    fn labels() -> SourceTable {
+        SourceTable::from_name("posts_labels").expect("allow-listed")
+    }
+
+    fn ids(ids: &[i64]) -> BTreeSet<i64> {
+        ids.iter().copied().collect()
+    }
+
+    #[test]
+    fn the_four_constraint_refusals_name_their_rule() {
+        for (sqlstate, constraint, column, text) in [
+            ("23502", None, Some("name"), "NOT NULL name"),
+            (
+                "23503",
+                Some("labels_created_by_fkey"),
+                None,
+                "FOREIGN KEY labels_created_by_fkey",
+            ),
+            (
+                "23505",
+                Some("labels_live_lower_name_key"),
+                None,
+                "UNIQUE labels_live_lower_name_key",
+            ),
+            (
+                "23514",
+                Some("labels_color_format"),
+                None,
+                "CHECK labels_color_format",
+            ),
+            ("23514", None, None, "CHECK (not named by the server)"),
+        ] {
+            let rule =
+                TargetRule::from_sqlstate(sqlstate, constraint, column).expect("a constraint");
+            assert_eq!(rule.to_string(), text);
+        }
+        // A restrict or exclusion violation, a serialization failure, a
+        // value out of range, a closed connection.
+        for sqlstate in ["23001", "23P01", "40001", "22003", "08006", ""] {
+            assert_eq!(
+                TargetRule::from_sqlstate(sqlstate, Some("labels_pkey"), Some("id")),
+                None,
+                "{sqlstate}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_null_for_a_not_null_column_is_the_rule_the_database_would_name() {
+        assert_eq!(TargetRule::not_null("category", Some(4)), Ok(4));
+        assert_eq!(
+            TargetRule::not_null("category", None::<i16>).err(),
+            TargetRule::from_sqlstate("23502", None, Some("category"))
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_the_table_the_row_and_the_rule() {
+        let refusal = RowRefusal {
+            table: "labels",
+            key: RowKey::id(5),
+            rule: TargetRule::Field(FieldError::new("color", FieldRule::InvalidColor)),
+        };
+        assert_eq!(
+            refusal.stop_message(),
+            "refusing to import: `labels` id 5 is refused by field rule: color is not a colour of \
+             the form #rrggbb (data-migration.md §4.2). The editors fix the row in the current \
+             admin before the final dump, or the importer gets a rule or a resolution entry for it \
+             (§8). Never edit the legacy database (ADR 0017 §4)"
+        );
+    }
+
+    #[test]
+    fn the_length_exemption_has_a_name_and_shows_both_lengths() {
+        let exemption = Exemption::LengthLimit { chars: 65, max: 64 };
+        assert_eq!(exemption.as_str(), "length_limit");
+        assert_eq!(exemption.to_string(), "65 characters, over the limit of 64");
+    }
+
+    #[test]
+    fn the_next_id_is_above_every_id_that_mysql_issued() {
+        // data-migration.md §5.1: 620 posts issued, 576 rows.
+        assert_eq!(next_id(Some(618), 621), Some(621));
+        // A dump whose AUTO_INCREMENT lags behind its rows.
+        assert_eq!(next_id(Some(93), 90), Some(94));
+        assert_eq!(next_id(Some(93), 94), Some(94));
+        // An empty table: what MySQL would have issued, 1 at the least.
+        assert_eq!(next_id(None, 1), Some(1));
+        assert_eq!(next_id(None, 0), Some(1));
+        assert_eq!(next_id(None, 8), Some(8));
+        assert_eq!(next_id(Some(i64::MAX), 1), None);
+        assert_eq!(next_id(Some(1), u64::MAX), None);
+    }
+
+    #[test]
+    fn the_activity_entry_holds_counts_the_digest_and_the_resolved_ids() {
+        let resolved = ResolvedIds::from([(DefectId::D8, ids(&[9, 4]))]);
+        let mut entry = ImportEntry {
+            source: labels(),
+            source_rows: 93,
+            rows: 90,
+            snapshot_at: "2026-10-23T17:01:02Z".parse().expect("RFC 3339"),
+            resolutions: FileDigest::of(b"version = 1\n"),
+            resolved: &resolved,
+        };
+        assert_eq!(
+            Value::Object(import_entry_details(&entry)),
+            json!({
+                "source_table": "posts_labels",
+                "source_rows": 93,
+                "rows": 90,
+                "snapshot_at": "2026-10-23T17:01:02Z",
+                "resolutions_sha256": FileDigest::of(b"version = 1\n").to_string(),
+                "resolved": { "D8": [4, 9] },
+            })
+        );
+        let none = ResolvedIds::new();
+        entry.resolved = &none;
+        assert_eq!(import_entry_details(&entry)["resolved"], json!({}));
+    }
+
+    #[test]
+    fn the_checks_pass_on_what_the_import_should_have_written() {
+        let passed = TableChecks {
+            v1: CheckOutcome::Passed,
+            v2: CheckOutcome::Passed,
+            v3: CheckOutcome::Passed,
+        };
+        let state = TableState {
+            table: "labels",
+            source_ids: &ids(&[1, 2, 4, 9, 12]),
+            dropped: &ids(&[9]),
+            refused: &ids(&[12]),
+            auto_increment: 15,
+            target_ids: &[1, 2, 4],
+            next_id: 15,
+        };
+        assert_eq!(verify_table(&state), Ok(passed));
+        let empty = TableState {
+            source_ids: &ids(&[]),
+            dropped: &ids(&[]),
+            refused: &ids(&[]),
+            auto_increment: 1,
+            target_ids: &[],
+            next_id: 1,
+            ..state
+        };
+        assert_eq!(verify_table(&empty), Ok(passed));
+    }
+
+    #[test]
+    fn a_failed_check_names_itself_and_the_first_failing_ids() {
+        let source_ids: BTreeSet<i64> = (1..=15).collect();
+        let none = ids(&[]);
+        let failure = verify_table(&TableState {
+            table: "labels",
+            source_ids: &source_ids,
+            dropped: &none,
+            refused: &none,
+            auto_increment: 20,
+            target_ids: &[1, 2, 3, 40],
+            next_id: 19,
+        })
+        .expect_err("every check fails");
+        assert_eq!(
+            failure.to_string(),
+            "refusing to import: V1 failed for `labels`: it has 4 rows, expected 15 (15 in the \
+             source, 0 dropped by a resolution, 0 refused); V2 failed for `labels`: ids missing \
+             from the target: 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 and 2 more; ids that should not be \
+             there: 40; V3 failed for `labels`: its sequence gives 19 next, but the greatest id \
+             is 40 and the legacy AUTO_INCREMENT is 20 (data-migration.md §10)"
+        );
+        assert_eq!(
+            failure.checks,
+            TableChecks {
+                v1: CheckOutcome::Failed,
+                v2: CheckOutcome::Failed,
+                v3: CheckOutcome::Failed,
+            }
+        );
+
+        // One failed check leaves the others as they ended: here the
+        // sequence lies above AUTO_INCREMENT but not above a dropped row.
+        let failure = verify_table(&TableState {
+            table: "labels",
+            source_ids: &ids(&[1, 30]),
+            dropped: &ids(&[30]),
+            refused: &none,
+            auto_increment: 20,
+            target_ids: &[1],
+            next_id: 30,
+        })
+        .expect_err("the next id was issued before");
+        assert_eq!(
+            failure.checks,
+            TableChecks {
+                v1: CheckOutcome::Passed,
+                v2: CheckOutcome::Passed,
+                v3: CheckOutcome::Failed,
+            }
+        );
+        for (outcome, text) in [
+            (CheckOutcome::NotRun, "not_run"),
+            (CheckOutcome::Passed, "passed"),
+            (CheckOutcome::Failed, "failed"),
+        ] {
+            assert_eq!(outcome.as_str(), text);
+        }
+    }
+
+    proptest! {
+        /// The formula of data-migration.md §5.1, in arithmetic that cannot
+        /// overflow.
+        #[test]
+        fn the_next_id_is_the_formula_of_the_specification(
+            max_id in proptest::option::of(prop_oneof![1i64..2000, any::<i64>()]),
+            auto_increment in prop_oneof![0u64..2000, any::<u64>()],
+        ) {
+            let formula = i128::from(max_id.unwrap_or(0).max(0))
+                .max(i128::from(auto_increment) - 1) + 1;
+            prop_assert_eq!(next_id(max_id, auto_increment).map(i128::from),
+                i64::try_from(formula).ok().map(i128::from));
+        }
+
+        /// With the sequence that [`next_id`] gives, the checks pass exactly
+        /// when the target holds the source's ids without the dropped and
+        /// the refused ones.
+        #[test]
+        fn the_checks_pass_exactly_on_the_expected_ids(
+            source in proptest::collection::btree_set(1i64..30, 0..20),
+            dropped in proptest::collection::btree_set(1i64..30, 0..5),
+            refused in proptest::collection::btree_set(1i64..30, 0..5),
+            auto_increment in 1u64..40,
+            change in proptest::option::of(1i64..30),
+        ) {
+            let mut target: BTreeSet<i64> =
+                &(&source - &dropped) - &refused;
+            // One id more or one less than expected.
+            if let Some(id) = change && !target.remove(&id) {
+                target.insert(id);
+            }
+            let next_id = next_id(
+                source.union(&target).max().copied(),
+                auto_increment,
+            ).expect("small");
+            let target: Vec<i64> = target.into_iter().collect();
+            let result = verify_table(&TableState {
+                table: "labels",
+                source_ids: &source,
+                dropped: &dropped,
+                refused: &refused,
+                auto_increment,
+                target_ids: &target,
+                next_id,
+            });
+            prop_assert_eq!(result.is_ok(), change.is_none());
+        }
+    }
+}

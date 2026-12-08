@@ -1,17 +1,17 @@
 /**
- * The admin's side of the shared admin list contract (parity SHR-02, SHR-03;
- * ADR 0005): how an ra-core list request becomes the query string of
+ * The admin's side of the shared admin list contract (parity SHR-02, SHR-03,
+ * SHR-04; ADR 0005): how an ra-core list request becomes the query string of
  * `GET /api/admin/<resource>`, and which ids can name a record.
  *
- * Why it exists: every admin resource is listed through one endpoint shape,
- * which the server reads with `src/domain/list_query.rs` and answers with
- * `ListResponse<T>` (`src/dtos/admin/list.rs`). ra-core's list screens, its
- * pickers and its `getMany` all ask that endpoint, so the admin writes the
- * query in one place, and the generic handlers of `./list-handlers.ts` use
- * it for every resource. The constants below mirror the server's; the Rust
- * test `tests/domain/list_contract.rs` reads these lines and fails when
- * they differ from `domain::list_query`, so keep each one on its own line,
- * as written.
+ * Why it exists: every stored admin resource is listed through one endpoint
+ * shape, which the server reads with `src/domain/list_query.rs` and answers
+ * with `ListResponse<T>` (`src/dtos/admin/list.rs`). ra-core's list screens,
+ * its pickers and its `getMany` all ask that endpoint, so the admin writes
+ * the query in one place, and the generic handlers of `./list-handlers.ts`
+ * use it for every stored resource. The constants below mirror the server's;
+ * the Rust test `tests/domain/list_contract.rs` reads these lines and fails
+ * when they differ from `domain::list_query`, so keep each one on its own
+ * line, as written.
  *
  * The server decides what a request may ask: an unknown sort field, a page
  * size that is not offered, or a filter the resource does not take is
@@ -40,6 +40,13 @@ export const ORDER_PARAM = "order"
  * every resource's list takes it, for ra-core's `getMany`.
  */
 export const ID_FILTER_PARAM = "id"
+
+/**
+ * The filter that a list's search box sends (SHR-04): the rows whose text
+ * contains the term, whatever the case and accents (ADR 0020 §3). The
+ * server trims it, and an empty one sets no filter.
+ */
+export const SEARCH_PARAM = "q"
 
 /** The page sizes an admin list offers (SHR-02): no other, and no "all". */
 export const PAGE_SIZES = [10, 25, 50, 100] as const

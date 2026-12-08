@@ -22,16 +22,12 @@ const SHA = "fedcba9876543210fedcba9876543210fedcba98"
 
 /**
  * How long a test waits for the page that follows a sign-out or the end of a
- * session. ra-core navigates after `logout` in a `setTimeout`, then clears its
- * caches, and React swaps the whole layout for the sign-in page; on a loaded
- * machine that takes more than a second.
- *
- * Do not raise it for a slow machine, where the test that leaves the
- * session-expiry dialog after a navigation can exceed it. That is a defect of
- * the admin, not of the test: the old page is still mounted when ra-core
- * clears its caches, so it checks the session again, and the `401` starts
- * another `logout`, over and over until the sign-in page renders. The wait
- * stays at five seconds until that loop is fixed.
+ * session. ra-core navigates after `logout` in a `setTimeout`, and React swaps
+ * the whole layout for the sign-in page in one render; on a loaded machine
+ * that takes more than a second. A wait that runs out is more likely a
+ * sign-out that loops than a slow machine:
+ * `src/auth/sign-out-flows.test.tsx` counts the navigations of every way
+ * out.
  */
 const AFTER_SIGN_OUT = { timeout: 5000 }
 
@@ -303,15 +299,8 @@ describe("AdminApp", () => {
   })
 
   it("renders the Hungarian not-found screen for an unknown record route", async () => {
-    mountAdmin("/admin/posts/12/show")
+    mountAdmin("/admin/nincs-ilyen/12/show")
     expect(await screen.findByText("Nem található")).toBeInTheDocument()
-  })
-
-  it("keeps a media-library deep link's query intact (ADR 0004 §3)", async () => {
-    const router = mountAdmin("/admin/media?path=uploads/posts")
-    await screen.findByRole("contentinfo")
-    expect(router.state.location.pathname).toBe("/admin/media")
-    expect(router.state.location.search).toBe("?path=uploads/posts")
   })
 
   it("renders a development route inside the layout when main.tsx passes one", async () => {
@@ -339,7 +328,7 @@ describe("AdminApp without a session", () => {
 
   it.each([
     "/admin/about",
-    "/admin/posts/12/show",
+    "/admin/nincs-ilyen/12/show",
     "/admin/media?path=uploads/posts",
   ])("renders no layout page at %s before the sign-in", async (entry) => {
     const router = mountAdmin(entry, undefined, new FakeAuthApi(false))

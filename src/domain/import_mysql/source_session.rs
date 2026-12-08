@@ -27,17 +27,19 @@
 //!    the latest one ([`check_snapshot_at`], §4.1), which
 //!    [`SourceFacts::checked`] runs: the session's facts exist only once it
 //!    has passed.
-//! 6. The import steps' reads (`tasks::import_mysql::source::select_rows`).
+//! 6. The import steps' reads (`tasks::import_mysql::source::select_rows`),
+//!    and the groups of labels with equal names ([`label_groups_statement`]),
+//!    which only MySQL can tell.
 //! 7. [`UNLOCK`].
 //!
 //! Every statement that names a legacy table names it from
 //! `source_tables::SOURCE_TABLES` (the lock, the fingerprint and the
 //! `AUTO_INCREMENT` read) or checks it against that list
-//! ([`latest_statement`]), so `newsletter`, `password_resets` and
-//! `migrations` are never locked, described or read (NWS-01, §9.1). A
-//! `LOCK TABLES` session can read only the tables it locked, so the lock
-//! itself also keeps every other table unread until [`UNLOCK`];
-//! `information_schema` is the one exception MySQL makes, and the
+//! ([`latest_statement`], [`label_groups_statement`]), so `newsletter`,
+//! `password_resets` and `migrations` are never locked, described or read
+//! (NWS-01, §9.1). A `LOCK TABLES` session can read only the tables it
+//! locked, so the lock itself also keeps every other table unread until
+//! [`UNLOCK`]; `information_schema` is the one exception MySQL makes, and the
 //! fingerprint and `AUTO_INCREMENT` statements ask it only about the
 //! allow-listed tables.
 
@@ -46,6 +48,7 @@ use std::fmt::Write as _;
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 
 use super::{
+    labels::LEGACY_TABLE as LEGACY_LABELS,
     options::{CanteenAuditLocalBefore, format_instant},
     source_tables::{SOURCE_TABLES, SourceTable, TableRefusal},
 };
@@ -114,6 +117,35 @@ pub fn auto_increment_statement() -> String {
          TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ({}) ORDER BY TABLE_NAME",
         quoted_table_list()
     )
+}
+
+/// The collation of the legacy label names
+/// (`tests/fixtures/legacy/schema.sql`), under which D8 compares them
+/// (data-migration.md §8.1).
+pub const LEGACY_COLLATION: &str = "utf8mb4_unicode_ci";
+
+/// The column of [`label_groups_statement`] with the group's lowest id.
+pub const NAME_GROUP: &str = "name_group";
+
+/// The query of D8's groups: every label's `id`, with the lowest id among
+/// the labels whose names equal its own under the legacy collation as
+/// [`NAME_GROUP`], ordered by `id`.
+///
+/// The statement names the collation, because the schema fingerprint does not
+/// compare collations: a source restored with another one gives the same
+/// groups. A window function, because a `LOCK TABLES` session may name a
+/// locked table only once in a statement, which rules out a self-join.
+///
+/// # Errors
+///
+/// The allow-list's refusal of a table that is not on it; `posts_labels` is.
+pub fn label_groups_statement() -> Result<String, TableRefusal> {
+    let table = SourceTable::from_name(LEGACY_LABELS)?;
+    Ok(format!(
+        "SELECT `id`, MIN(`id`) OVER (PARTITION BY `name` COLLATE {LEGACY_COLLATION}) AS \
+         `{NAME_GROUP}` FROM `{}` ORDER BY `id`",
+        table.name()
+    ))
 }
 
 /// How a legacy column's values become instants (data-migration.md §5.2).
@@ -519,6 +551,19 @@ impl SourceFacts {
         &self.auto_increments
     }
 
+    /// The `AUTO_INCREMENT` of `table`, the next id MySQL would issue, or
+    /// `None` when the table has none.
+    ///
+    /// - `table`: the legacy table whose ids a target sequence continues
+    ///   (data-migration.md §5.1).
+    #[must_use]
+    pub fn auto_increment_of(&self, table: SourceTable) -> Option<u64> {
+        self.auto_increments
+            .iter()
+            .find(|entry| entry.table == table)?
+            .next_id
+    }
+
     /// The latest timestamp in the source, or `None` when no write-instant
     /// column holds a value.
     #[must_use]
@@ -560,6 +605,7 @@ mod tests {
                 .iter()
                 .map(|columns| latest_statement(columns).expect("allow-listed")),
         );
+        statements.push(label_groups_statement().expect("allow-listed"));
         statements
     }
 
@@ -642,6 +688,15 @@ mod tests {
             .collect();
         assert_eq!(canteen.len(), 1);
         assert_eq!(canteen[0].table, "canteen_data");
+    }
+
+    #[test]
+    fn the_label_groups_are_compared_under_the_legacy_collation() {
+        assert_eq!(
+            label_groups_statement().expect("allow-listed"),
+            "SELECT `id`, MIN(`id`) OVER (PARTITION BY `name` COLLATE utf8mb4_unicode_ci) AS \
+             `name_group` FROM `posts_labels` ORDER BY `id`"
+        );
     }
 
     #[test]
@@ -856,6 +911,8 @@ mod tests {
         let facts = SourceFacts::checked(auto_increments.clone(), Some(latest), latest.at)
             .expect("at the latest timestamp");
         assert_eq!(facts.auto_increments(), auto_increments.as_slice());
+        assert_eq!(facts.auto_increment_of(SOURCE_TABLES[0]), Some(577));
+        assert_eq!(facts.auto_increment_of(SOURCE_TABLES[1]), None);
         assert_eq!(facts.latest_timestamp(), Some(latest));
         let empty = SourceFacts::checked(vec![], None, instant("2000-01-01T00:00:00Z"))
             .expect("an empty source bounds nothing");

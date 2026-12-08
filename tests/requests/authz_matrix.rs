@@ -28,6 +28,7 @@ use axum::{
 use backend3::{
     controllers::admin::{
         auth,
+        media_library::MediaLibrary,
         routes::{AdminRoute, build, table},
     },
     domain::authz::{AccountGrants, Permission, Requirement, Role},
@@ -35,7 +36,7 @@ use backend3::{
 use serde_json::{Value, json};
 
 use crate::support::{
-    ADMIN_ORIGIN,
+    ADMIN_ORIGIN, TempMedia,
     admin_probe::probe_server,
     authz_matrix::{
         ABSENT_ID, MatrixCell, MatrixSubject, Outcome, USER_EDITOR_PATH, cell_findings, fill_path,
@@ -50,6 +51,12 @@ const SUBJECTS: usize = 37;
 #[tokio::test]
 async fn every_route_of_the_admin_route_table_answers_as_the_role_matrix_says() {
     with_server(|server, ctx| async move {
+        // A server error is a finding, and the media library answers one
+        // while the media root is missing, as it is in a fresh checkout.
+        let volume = TempMedia::new();
+        let mut library = ctx.shared_store.get::<MediaLibrary>().expect("registered");
+        library.media = volume.settings().clone();
+        ctx.shared_store.insert(library);
         let routes = table();
         let report = run(&server, &ctx, &routes).await;
         assert!(

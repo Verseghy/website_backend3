@@ -13,9 +13,9 @@ async fn unknown_admin_api_paths_get_the_admin_envelope() {
         for (method, path) in [
             (Method::GET, "/api/admin"),
             (Method::GET, "/api/admin/"),
-            (Method::GET, "/api/admin/posts/12/show"),
-            (Method::POST, "/api/admin/posts"),
-            (Method::DELETE, "/api/admin/posts/12"),
+            (Method::GET, "/api/admin/does-not-exist/12/show"),
+            (Method::POST, "/api/admin/does-not-exist"),
+            (Method::DELETE, "/api/admin/does-not-exist/12"),
         ] {
             let response = request.method(method.clone(), path).await;
             assert_eq!(

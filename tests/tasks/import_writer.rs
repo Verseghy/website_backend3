@@ -1,0 +1,500 @@
+//! The import's shared table writer (`tasks::import_mysql::writer`,
+//! data-migration.md §4.2, §4.3, §5.1, §5.4, §10), on the test's own
+//! migrated database: what it writes beside the rows, how each rule of the
+//! target refuses a row in both modes, and where the identity sequence ends.
+//!
+//! The tests write into `labels`, the first table the import fills, with rows
+//! made here, so that a row can break a rule that the labels step itself
+//! would have checked; no MySQL source is read. Every name is invented.
+
+use std::num::NonZeroU32;
+
+use backend3::{
+    domain::{
+        import_mysql::{
+            defects::DefectId,
+            options::Mode,
+            resolutions::FileDigest,
+            source_session::{AutoIncrement, SourceFacts},
+            source_tables::SourceTable,
+            tables::{CheckOutcome, ExemptedRow, Exemption, TableChecks, TableReport, TargetRule},
+            values::RowKey,
+        },
+        input::{FieldError, FieldRule},
+        labels::LabelRevision,
+    },
+    models::{activity_log, labels, revisions},
+    tasks::import_mysql::{
+        target::in_import_transaction,
+        writer::{BATCH_ROWS, EntityRow, EntityTable, TableWriter},
+    },
+};
+use chrono::{DateTime, Utc};
+use loco_rs::Result;
+use sea_orm::{
+    ActiveValue::{NotSet, Set},
+    ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, QueryOrder, Statement,
+};
+use serde_json::json;
+
+use crate::support::with_app;
+
+type LabelsTable = EntityTable<labels::ActiveModel, LabelRevision>;
+
+fn id(number: u32) -> NonZeroU32 {
+    NonZeroU32::new(number).expect("an id")
+}
+
+fn posts_labels() -> SourceTable {
+    SourceTable::from_name("posts_labels").expect("allow-listed")
+}
+
+fn snapshot_at() -> DateTime<Utc> {
+    "2026-10-23T17:01:02Z".parse().expect("RFC 3339")
+}
+
+/// A complete row for label `number`, as the labels step makes it.
+fn label(number: u32, name: &str) -> EntityRow<labels::ActiveModel, LabelRevision> {
+    let color = "#1e88e5".to_owned();
+    EntityRow {
+        id: id(number),
+        row: labels::ActiveModel {
+            id: Set(number.into()),
+            name: Set(name.to_owned()),
+            color: Set(color.clone()),
+            created_at: Set(snapshot_at().into()),
+            updated_at: Set(snapshot_at().into()),
+            created_by: Set(None),
+            updated_by: Set(None),
+            deleted_at: Set(None),
+            deleted_by: Set(None),
+        },
+        snapshot: LabelRevision {
+            name: name.to_owned(),
+            color,
+        },
+    }
+}
+
+/// A table of the given rows.
+fn table(
+    rows: impl IntoIterator<Item = EntityRow<labels::ActiveModel, LabelRevision>>,
+) -> LabelsTable {
+    let mut table = EntityTable::new(posts_labels());
+    for row in rows {
+        table.add(row);
+    }
+    table
+}
+
+/// Writes `table` in an import transaction of `mode`, from a source whose
+/// `posts_labels` has the given `AUTO_INCREMENT`, and returns what the writer
+/// returned with the table's report.
+async fn write(
+    db: &DatabaseConnection,
+    mode: Mode,
+    auto_increment: Option<u64>,
+    table: LabelsTable,
+) -> (Result<()>, TableReport) {
+    let source = SourceFacts::checked(
+        vec![AutoIncrement {
+            table: posts_labels(),
+            next_id: auto_increment,
+        }],
+        None,
+        snapshot_at(),
+    )
+    .expect("no timestamp");
+    let mut reports = Vec::new();
+    let result = in_import_transaction(db, mode, async |txn| {
+        TableWriter {
+            txn,
+            mode,
+            snapshot_at: snapshot_at(),
+            resolutions: FileDigest::of(b"version = 1\n"),
+            source: &source,
+        }
+        .write(table, &mut reports)
+        .await
+    })
+    .await;
+    assert_eq!(reports.len(), 1, "one report, also for a failed table");
+    (result, reports.remove(0))
+}
+
+/// The single value in the first column of the first row of `sql`.
+async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> T {
+    db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error}"))
+        .expect("one row")
+        .try_get_by_index(0)
+        .expect("a value")
+}
+
+/// The ids of the committed labels.
+async fn label_ids(db: &DatabaseConnection) -> Vec<i64> {
+    labels::Entity::find()
+        .order_by_asc(labels::Column::Id)
+        .all(db)
+        .await
+        .expect("the labels")
+        .iter()
+        .map(|label| label.id)
+        .collect()
+}
+
+/// The id that the next admin save of a label would get; it is taken.
+async fn take_next_id(db: &DatabaseConnection) -> i64 {
+    scalar(db, "SELECT nextval(pg_get_serial_sequence('labels', 'id'))").await
+}
+
+/// The refused rows of `report`, as text.
+fn refused(report: &TableReport) -> Vec<String> {
+    report.refused.iter().map(ToString::to_string).collect()
+}
+
+const PASSED: TableChecks = TableChecks {
+    v1: CheckOutcome::Passed,
+    v2: CheckOutcome::Passed,
+    v3: CheckOutcome::Passed,
+};
+
+const NOT_RUN: TableChecks = TableChecks {
+    v1: CheckOutcome::NotRun,
+    v2: CheckOutcome::NotRun,
+    v3: CheckOutcome::NotRun,
+};
+
+/// More rows than one batch, a dropped row, a merged one and a resolved one:
+/// every written row gets its revision, and the table one activity entry with
+/// ids and counts. A merged row is a dropped one whose report names the kept
+/// row.
+#[tokio::test]
+async fn a_table_is_written_with_its_revisions_one_entry_and_its_sequence() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let count = u32::try_from(BATCH_ROWS).expect("small") + 2;
+        let mut table = table((1..=count).map(|number| label(number, &format!("Címke {number}"))));
+        table.drop_row(id(count + 1));
+        table.merge_row(id(count + 2), 1);
+        table
+            .resolved
+            .insert(DefectId::D8, [1, i64::from(count) + 2].into());
+        let (result, report) = write(db, Mode::Apply, Some(900), table).await;
+        result.expect("apply");
+
+        let rows = usize::try_from(count).expect("small");
+        assert_eq!((report.source_rows, report.rows), (rows + 2, rows));
+        let last = i64::from(count);
+        assert_eq!(report.dropped, [last + 1, last + 2].into());
+        assert_eq!(report.merged, [(last + 2, 1)].into());
+        assert_eq!(report.next_id, Some(900));
+        assert_eq!(report.checks, PASSED);
+        assert_eq!(
+            label_ids(db).await,
+            (1..=i64::from(count)).collect::<Vec<_>>()
+        );
+        let matching: i64 = scalar(
+            db,
+            "SELECT count(*) FROM revisions r JOIN labels l ON l.id = r.entity_id WHERE \
+             r.entity_type = 'labels' AND r.revision_no = 1 AND r.reason = 'import' AND \
+             r.created_by IS NULL AND r.snapshot = jsonb_build_object('name', l.name, 'color', \
+             l.color)",
+        )
+        .await;
+        assert_eq!(matching, i64::from(count), "one import revision per row");
+        assert_eq!(
+            scalar::<i64>(db, "SELECT count(*) FROM revisions").await,
+            i64::from(count)
+        );
+
+        let entries = activity_log::Entity::find().all(db).await.expect("entries");
+        assert_eq!(entries.len(), 1, "one entry per table");
+        let entry = &entries[0];
+        assert_eq!(
+            (
+                entry.action.as_str(),
+                entry.actor_kind.as_str(),
+                entry.entity_type.as_deref(),
+                entry.entity_id
+            ),
+            ("import", "import", Some("labels"), None)
+        );
+        assert_eq!(
+            entry.details,
+            Some(json!({
+                "source_table": "posts_labels",
+                "source_rows": rows + 2,
+                "rows": rows,
+                "snapshot_at": "2026-10-23T17:01:02Z",
+                "resolutions_sha256": FileDigest::of(b"version = 1\n").to_string(),
+                "resolved": { "D8": [1, count + 2] },
+            }))
+        );
+    })
+    .await;
+}
+
+/// data-migration.md §5.1: the next id is above every id of the source, the
+/// dropped ones included, and not below MySQL's `AUTO_INCREMENT`. A dry run
+/// and a failed run leave the sequence where it was.
+#[tokio::test]
+async fn the_sequence_goes_on_above_the_ids_and_the_auto_increment() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let (result, report) = write(db, Mode::DryRun, Some(621), table([label(5, "Hírek")])).await;
+        result.expect("a dry run");
+        assert_eq!(report.next_id, Some(621));
+        assert_eq!(take_next_id(db).await, 1, "the dry run rolled it back");
+
+        // AUTO_INCREMENT behind the greatest id, which a resolution drops.
+        let mut dropping = table([label(5, "Hírek")]);
+        dropping.drop_row(id(40));
+        let (result, report) = write(db, Mode::DryRun, Some(6), dropping).await;
+        result.expect("a dry run");
+        assert_eq!(report.next_id, Some(41));
+
+        let (result, report) = write(db, Mode::DryRun, None, table([label(5, "Hírek")])).await;
+        assert_eq!(
+            result.expect_err("no AUTO_INCREMENT").to_string(),
+            "refusing to import: the source reports no AUTO_INCREMENT for `posts_labels`, so the \
+             ids that MySQL issued cannot be kept from being issued again (data-migration.md §5.1)"
+        );
+        assert_eq!((report.next_id, report.checks), (None, NOT_RUN));
+
+        // No row at all: the table still gets its entry and its sequence.
+        let (result, report) = write(db, Mode::Apply, Some(8), table([])).await;
+        result.expect("an empty table");
+        assert_eq!((report.rows, report.checks), (0, PASSED));
+        assert_eq!(take_next_id(db).await, 8);
+        assert_eq!(
+            scalar::<i64>(db, "SELECT count(*) FROM activity_log").await,
+            1
+        );
+    })
+    .await;
+}
+
+/// Each kind of constraint refuses a row with its table, id and rule. A dry
+/// run collects every refused row of a batch and writes the others; `apply`
+/// stops at the first and leaves nothing.
+#[tokio::test]
+async fn a_dry_run_collects_every_refused_row_and_apply_stops_at_the_first() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let bad_rows = || {
+            let mut check = label(2, "Rossz szín");
+            check.row.color = Set("kék".to_owned());
+            let mut foreign_key = label(4, "Ismeretlen szerző");
+            foreign_key.row.created_by = Set(Some(999));
+            let mut table = table([
+                label(1, "Hírek"),
+                check,
+                // The live-name index compares without regard to case.
+                label(3, "HÍREK"),
+                foreign_key,
+                label(5, "Sport"),
+            ]);
+            table.refuse(
+                id(6),
+                TargetRule::Field(FieldError::new("name", FieldRule::Required)),
+            );
+            let null = TargetRule::not_null("name", None::<String>).expect_err("a NULL");
+            table.refuse(id(7), null);
+            table
+        };
+        let (result, report) = write(db, Mode::DryRun, Some(8), bad_rows()).await;
+        result.expect("the writer goes on; the run fails at its end");
+        assert_eq!(
+            refused(&report),
+            [
+                "`labels` id 6 is refused by field rule: name is required, but it is empty or \
+                 only white space",
+                "`labels` id 7 is refused by NOT NULL name",
+                "`labels` id 2 is refused by CHECK labels_color_format",
+                "`labels` id 3 is refused by UNIQUE labels_live_lower_name_key",
+                "`labels` id 4 is refused by FOREIGN KEY labels_created_by_fkey",
+            ]
+        );
+        // The checks describe what the dry run wrote: labels 1 and 5.
+        assert_eq!((report.source_rows, report.rows), (7, 2));
+        assert_eq!(report.checks, PASSED);
+
+        let (result, report) = write(db, Mode::Apply, Some(8), bad_rows()).await;
+        assert!(
+            result
+                .expect_err("label 6")
+                .to_string()
+                .starts_with("refusing to import: `labels` id 6 is refused by field rule: name"),
+        );
+        assert_eq!(report.refused.len(), 1);
+        let duplicates = table([label(1, "Hírek"), label(3, "HÍREK"), label(8, "hírek")]);
+        let (result, report) = write(db, Mode::Apply, Some(9), duplicates).await;
+        assert_eq!(
+            result.expect_err("label 3").to_string(),
+            "refusing to import: `labels` id 3 is refused by UNIQUE labels_live_lower_name_key \
+             (data-migration.md §4.2). The editors fix the row in the current admin before the \
+             final dump, or the importer gets a rule or a resolution entry for it (§8). Never edit \
+             the legacy database (ADR 0017 §4)"
+        );
+        assert_eq!(refused(&report).len(), 1, "apply stops at the first");
+        assert_eq!((report.rows, report.checks), (0, NOT_RUN));
+        assert_eq!(label_ids(db).await, Vec::<i64>::new());
+        assert_eq!(scalar::<i64>(db, "SELECT count(*) FROM revisions").await, 0);
+    })
+    .await;
+}
+
+/// The report lists an exempted row only when it was written: one that the
+/// database refuses was not imported, and a run that stopped imported none.
+#[tokio::test]
+async fn a_refused_row_is_not_listed_as_exempted() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let long = "Ő".repeat(70);
+        let exempted = |number| ExemptedRow {
+            key: RowKey::id(number),
+            field: "name",
+            exemption: Exemption::LengthLimit { chars: 70, max: 64 },
+        };
+        let rows = || {
+            let mut table = table([label(1, &long), label(2, &long)]);
+            table.exempted = vec![exempted(1), exempted(2)];
+            table
+        };
+        let (result, report) = write(db, Mode::DryRun, Some(3), rows()).await;
+        result.expect("a dry run goes on");
+        assert_eq!(
+            refused(&report),
+            ["`labels` id 2 is refused by UNIQUE labels_live_lower_name_key"]
+        );
+        assert_eq!(report.exempted, [exempted(1)]);
+
+        let (result, report) = write(db, Mode::Apply, Some(3), rows()).await;
+        result.expect_err("label 2");
+        assert_eq!((report.rows, report.exempted), (0, Vec::new()));
+    })
+    .await;
+}
+
+/// A `NOT NULL` refusal names the column, because PostgreSQL names no
+/// constraint for it.
+#[tokio::test]
+async fn a_not_null_refusal_names_the_column() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        db.execute_unprepared("ALTER TABLE labels ALTER COLUMN created_by SET NOT NULL")
+            .await
+            .expect("a stricter target");
+        let (result, report) = write(db, Mode::DryRun, Some(2), table([label(1, "Hírek")])).await;
+        result.expect("a dry run goes on");
+        assert_eq!(
+            refused(&report),
+            ["`labels` id 1 is refused by NOT NULL created_by"]
+        );
+    })
+    .await;
+}
+
+/// An error that is no constraint refusal stops a dry run too, and names the
+/// row.
+#[tokio::test]
+async fn an_error_that_is_no_rule_of_the_target_stops_a_dry_run() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        db.execute_unprepared(
+            "CREATE FUNCTION refuse_sport() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF \
+             NEW.name = 'Sport' THEN RAISE EXCEPTION 'the trigger says no'; END IF; RETURN NEW; \
+             END $$; CREATE TRIGGER refuse_sport BEFORE INSERT ON labels FOR EACH ROW EXECUTE \
+             FUNCTION refuse_sport()",
+        )
+        .await
+        .expect("a trigger");
+        let (result, report) = write(
+            db,
+            Mode::DryRun,
+            Some(3),
+            table([label(1, "Hírek"), label(2, "Sport")]),
+        )
+        .await;
+        let message = result.expect_err("the trigger's error").to_string();
+        assert!(
+            message.starts_with("writing `labels` id 2 failed: ")
+                && message.contains("the trigger says no"),
+            "{message}"
+        );
+        assert_eq!(refused(&report), Vec::<String>::new());
+    })
+    .await;
+}
+
+/// A step's own mistakes: a column left to the database's default, and a row
+/// written under another id than its legacy row's.
+#[tokio::test]
+async fn an_unset_column_and_a_changed_id_stop_the_run() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let mut unset = label(1, "Hírek");
+        unset.row.updated_at = NotSet;
+        let (result, _) = write(db, Mode::DryRun, Some(2), table([unset])).await;
+        assert_eq!(
+            result.expect_err("an unset column").to_string(),
+            "the import step of `labels` leaves the column `updated_at` of id 1 unset: set every \
+             column explicitly, NULL included (data-migration.md §4.3)"
+        );
+
+        let mut moved = label(2, "Sport");
+        moved.row.id = Set(3);
+        let rows = table([label(1, "Hírek"), moved]);
+        let (result, report) = write(db, Mode::DryRun, Some(4), rows).await;
+        let message = result.expect_err("a revision of label 2").to_string();
+        assert!(
+            message.contains("there is no labels row with id 2 to write a revision of"),
+            "{message}"
+        );
+        assert_eq!(report.checks, NOT_RUN);
+        assert_eq!(
+            revisions::Entity::find().all(db).await.expect("none"),
+            Vec::new()
+        );
+    })
+    .await;
+}
+
+/// The checks fail when the target does not hold exactly what the step
+/// counted. Here a trigger adds a row, so the database reports no error.
+#[tokio::test]
+async fn a_failed_check_stops_the_run_and_shows_in_the_report() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        db.execute_unprepared(
+            "CREATE FUNCTION add_a_label() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF \
+             NEW.id = 1 THEN INSERT INTO labels (id, name, color) VALUES (77, 'Többlet', \
+             '#000000'); END IF; RETURN NULL; END $$; CREATE TRIGGER add_a_label AFTER INSERT ON \
+             labels FOR EACH ROW EXECUTE FUNCTION add_a_label()",
+        )
+        .await
+        .expect("a trigger");
+        let (result, report) = write(db, Mode::Apply, Some(2), table([label(1, "Hírek")])).await;
+        assert_eq!(
+            result.expect_err("V1, V2 and V3").to_string(),
+            "refusing to import: V1 failed for `labels`: it has 2 rows, expected 1 (1 in the \
+             source, 0 dropped by a resolution, 0 refused); V2 failed for `labels`: ids missing \
+             from the target: none; ids that should not be there: 77; V3 failed for `labels`: its \
+             sequence gives 2 next, but the greatest id is 77 and the legacy AUTO_INCREMENT is 2 \
+             (data-migration.md §10)"
+        );
+        assert_eq!(
+            report.checks,
+            TableChecks {
+                v1: CheckOutcome::Failed,
+                v2: CheckOutcome::Failed,
+                v3: CheckOutcome::Failed,
+            }
+        );
+        assert_eq!(label_ids(db).await, Vec::<i64>::new(), "rolled back");
+        assert_eq!(take_next_id(db).await, 1, "the sequence too");
+    })
+    .await;
+}

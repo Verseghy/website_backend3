@@ -1,0 +1,57 @@
+/** The reader of one account, and the address of a role's accounts. */
+import { describe, expect, it } from "vitest"
+
+import type { UserResponse } from "@/bindings/UserResponse"
+
+import { parseUser, usersWithRoleSearch } from "./user-handlers"
+
+/** An invented account, as the server sends it. */
+const USER: UserResponse = {
+  id: 7,
+  name: "Próba Szerkesztő",
+  email: "proba@example.test",
+  roles: ["writer", "supervisor"],
+  extra_permissions: ["view logs"],
+  active: true,
+  last_login_at: "2026-10-24T12:05:00.123456Z",
+  deleted_at: null,
+}
+
+describe("parseUser", () => {
+  it("reads an account, with the binding's fields only", () => {
+    expect(parseUser({ ...USER, password_hash: "x" })).toEqual(USER)
+    const other = {
+      ...USER,
+      roles: [],
+      extra_permissions: [],
+      last_login_at: null,
+      deleted_at: "2026-11-15T08:00:00Z",
+    }
+    expect(parseUser(other)).toEqual(other)
+  })
+
+  it.each([
+    ["no object", null],
+    ["a list", [USER]],
+    ["an id that is no record's", { ...USER, id: 0 }],
+    ["no name", { ...USER, name: undefined }],
+    ["no address", { ...USER, email: null }],
+    ["a role this build does not know", { ...USER, roles: ["owner"] }],
+    ["an unknown permission", { ...USER, extra_permissions: ["edit all"] }],
+    ["no permissions", { ...USER, extra_permissions: undefined }],
+    ["a state that is no boolean", { ...USER, active: 1 }],
+    ["a sign-in that is no instant", { ...USER, last_login_at: "soha" }],
+    ["no sign-in member", { ...USER, last_login_at: undefined }],
+    ["no trash member", { ...USER, deleted_at: undefined }],
+  ])("refuses %s", (_case, value) => {
+    expect(parseUser(value)).toBeUndefined()
+  })
+})
+
+describe("usersWithRoleSearch", () => {
+  it("writes the filter as ra-core reads it from the address", () => {
+    const search = new URLSearchParams(usersWithRoleSearch("writer"))
+    expect([...search.keys()]).toEqual(["filter"])
+    expect(JSON.parse(search.get("filter") ?? "")).toEqual({ role: "writer" })
+  })
+})

@@ -14,7 +14,19 @@
  */
 import type { ResourceHandlers } from "@/data-provider/data-provider"
 
+import {
+  AUTHORS_RESOURCE,
+  createAuthorHandlers,
+} from "./authors/author-handlers"
 import { LABELS_RESOURCE, createLabelHandlers } from "./labels/label-handlers"
+import { MEDIA_RESOURCE, createMediaHandlers } from "./media/media-handlers"
+import {
+  PERMISSIONS_RESOURCE,
+  createPermissionHandlers,
+} from "./permissions/permission-handlers"
+import { POSTS_RESOURCE, createPostHandlers } from "./posts/post-handlers"
+import { ROLES_RESOURCE, createRoleHandlers } from "./roles/role-handlers"
+import { USERS_RESOURCE, createUserHandlers } from "./users/user-handlers"
 
 /**
  * Builds the handlers of every resource.
@@ -25,6 +37,12 @@ export function createResourceHandlers(): Readonly<
   Record<string, ResourceHandlers>
 > {
   return {
+    [POSTS_RESOURCE]: createPostHandlers(),
     [LABELS_RESOURCE]: createLabelHandlers(),
+    [AUTHORS_RESOURCE]: createAuthorHandlers(),
+    [ROLES_RESOURCE]: createRoleHandlers(),
+    [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
+    [USERS_RESOURCE]: createUserHandlers(),
+    [MEDIA_RESOURCE]: createMediaHandlers(),
   }
 }

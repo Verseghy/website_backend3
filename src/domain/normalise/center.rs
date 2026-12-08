@@ -253,7 +253,7 @@ fn centres(html: &Html) -> Vec<(NodeId, bool)> {
         |node: NodeRef<'_, Node>| dom::html_name(node).is_some_and(|n| UNSEEN.contains(&n));
     let mut depth = 0_usize;
     let mut found = Vec::new();
-    for edge in html.root_element().traverse() {
+    for edge in dom::traverse(*html.root_element()) {
         match edge {
             Edge::Open(node) if unseen(node) => depth += 1,
             Edge::Open(node) if dom::html_name(node) == Some("center") => {
@@ -295,8 +295,7 @@ impl Centring<'_> {
             dom::unwrap(self.html, centre);
             return;
         }
-        let parent = dom::node(self.html, centre)
-            .parent()
+        let parent = dom::parent(dom::node(self.html, centre))
             .expect("a center always has a parent")
             .id();
         if !self.parent_carries(parent) {
@@ -419,9 +418,7 @@ impl Centring<'_> {
     ///
     /// - `id`: a node of the body.
     fn only_seen_child(&self, id: NodeId) -> Option<NodeId> {
-        let mut seen = dom::node(self.html, id)
-            .children()
-            .filter(|child| is_seen(*child));
+        let mut seen = dom::children_of(dom::node(self.html, id)).filter(|child| is_seen(*child));
         match (seen.next(), seen.next()) {
             (Some(only), None) => Some(only.id()),
             _ => None,
@@ -454,8 +451,7 @@ impl Centring<'_> {
                     Kind::OtherBlock
                 } else if UNSEEN.contains(&name) {
                     Kind::Unseen
-                } else if node
-                    .children()
+                } else if dom::children_of(node)
                     .any(|child| answer(&mut self.blocks, child, block_rule))
                 {
                     // An inline element around a block (`<a><div>…`) is
@@ -557,13 +553,13 @@ fn answer(
                 memo.insert(node.id(), false);
             }
             Leaf::Children if expanded => {
-                let value = node.children().any(|child| memo[&child.id()]);
+                let value = dom::children_of(node).any(|child| memo[&child.id()]);
                 memo.insert(node.id(), value);
             }
             Leaf::Children => {
                 stack.push((node, true));
                 stack.extend(
-                    node.children()
+                    dom::children_of(node)
                         .filter(|child| !memo.contains_key(&child.id()))
                         .map(|child| (child, false)),
                 );
@@ -579,7 +575,8 @@ fn answer(
     value
 }
 
-/// [`answer`] without the kept answers, for the tests.
+/// [`answer`] without the kept answers, for the tests. It walks the tree
+/// past `dom.rs`, so that the cost tests do not count it.
 #[cfg(test)]
 fn fresh(node: NodeRef<'_, Node>, rule: fn(NodeRef<'_, Node>) -> Leaf) -> bool {
     match rule(node) {
@@ -632,7 +629,7 @@ fn is_embed(node: NodeRef<'_, Node>) -> bool {
         if !matches!(name, "p" | "div") {
             return false;
         }
-        let mut seen = current.children().filter(|child| match child.value() {
+        let mut seen = dom::children_of(current).filter(|child| match child.value() {
             Node::Text(text) => !dom::is_white_space(text),
             Node::Element(_) => dom::html_name(*child).is_none_or(|name| !UNSEEN.contains(&name)),
             _ => false,
@@ -1219,8 +1216,7 @@ mod tests {
     #[test]
     fn many_sibling_centres_cost_no_more_than_two_each() {
         // Each `center` in a crowded heading looks at two of its siblings
-        // at most, so this stays fast in a debug build (the integration
-        // test `tests/normalise/cost.rs` times it).
+        // at most (`cost.rs` counts them).
         let body = format!("<h2>{}</h2>", "<center>x</center>".repeat(500));
         let (out, report) = n3(&body);
         assert_eq!(out, format!("<h2>{}</h2>", "x".repeat(500)));

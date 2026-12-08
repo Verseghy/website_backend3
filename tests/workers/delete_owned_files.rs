@@ -400,10 +400,9 @@ async fn a_folder_without_a_registered_owner_fails_the_job() {
             .await
             .expect_err("no owner");
         assert!(error.to_string().contains("FILE_OWNERS"), "{error}");
-        // The production registry has no owner yet, so it refuses even the
-        // probe's folders.
+        // The production registry has no colleague column yet either.
         use_volume(&ctx, &volume, FILE_OWNERS);
-        run(&ctx, std::slice::from_ref(&author))
+        run(&ctx, std::slice::from_ref(&colleague))
             .await
             .expect_err("no owner yet");
         assert_eq!(files(&volume), set(&[&author, &colleague]));
@@ -721,7 +720,7 @@ async fn no_paths_make_no_job_and_the_commit_still_happens() {
 async fn the_booted_app_carries_the_production_registry_and_media_settings() {
     with_app(|_router, ctx| async move {
         let handles = owned_files(&ctx).expect("the handles");
-        assert!(std::ptr::eq(handles.owners, FILE_OWNERS));
+        assert_eq!(handles.owners, FILE_OWNERS);
         let settings = backend3::settings::Settings::from_section(ctx.config.settings.as_ref())
             .expect("the settings");
         assert_eq!(handles.media, settings.media);

@@ -26,10 +26,13 @@
 //! earlier than it, and ends the session with `UNLOCK TABLES`
 //! ([`SourceSession::close`]). The refusal is part of
 //! `SourceFacts::checked`, the only way to build the session's facts, so
-//! no run gets past the session without it. The import steps read their
-//! rows in the session, with `source::select_rows` on
-//! [`SourceSession::connection`]. Only the decoding of the answers stays
-//! here ([`decode_maxima`]); what a value means is decided in
+//! no run gets past the session without it. After it, and still under the
+//! lock, [`read`] reads every row of the tables that the steps import, with
+//! `source::select_rows` on [`SourceSession::connection`], and the groups of
+//! labels with equal names ([`SourceSession::label_groups`]), so every step
+//! works on one state of the source; the steps decode the rows after the
+//! session ([`SourceRead`]). Only the decoding of the session's own answers
+//! stays here ([`decode_maxima`]); what a value means is decided in
 //! `domain::import_mysql::source_session`.
 //!
 //! This file and `source.rs` are the only files of the import task that
@@ -48,9 +51,14 @@ use sqlx::{
     AssertSqlSafe, MySql, MySqlConnection, MySqlPool, Row, mysql::MySqlRow, pool::PoolConnection,
 };
 
-use super::{expected_schema::EXPECTED_SCHEMA, source::source_error};
+use super::{
+    expected_schema::EXPECTED_SCHEMA,
+    labels,
+    source::{select_rows, source_error},
+};
 use crate::domain::import_mysql::{
     fingerprint::{self, ExpectedTable, FoundColumn},
+    labels::{LEGACY_LINK_TABLE as LEGACY_POST_LABELS, LEGACY_TABLE as LEGACY_LABELS},
     options::{CanteenAuditLocalBefore, ImportOptions},
     source_session::{
         self, AutoIncrement, SESSION_SETTINGS, SOURCE_TIMESTAMPS, SourceFacts, SourceTimestamp,
@@ -189,6 +197,21 @@ impl SourceSession {
         Ok(source_session::latest(&found))
     }
 
+    /// Every label's `id` and the lowest id of its group of equal names
+    /// (`source_session::label_groups_statement`), in id order, for the D8
+    /// rule (data-migration.md §8.1).
+    ///
+    /// # Errors
+    ///
+    /// A failed read.
+    pub async fn label_groups(&mut self) -> Result<Vec<MySqlRow>> {
+        let statement = source_session::label_groups_statement().map_err(Error::msg)?;
+        sqlx::query(AssertSqlSafe(statement))
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|error| source_error("comparing the legacy label names", &error))
+    }
+
     /// Ends the session: `UNLOCK TABLES`, then hands the connection back to
     /// the pool.
     ///
@@ -203,10 +226,24 @@ impl SourceSession {
     }
 }
 
+/// What one source session read: its facts, and the rows of every table that
+/// a step imports, each in primary-key order, not decoded yet.
+pub struct SourceRead {
+    /// What the session established about the source.
+    pub facts: SourceFacts,
+    /// `posts_labels`, with the columns of `labels::COLUMNS`.
+    pub labels: Vec<MySqlRow>,
+    /// Each label's group of equal names ([`SourceSession::label_groups`]).
+    pub label_groups: Vec<MySqlRow>,
+    /// `posts_pivot_labels_data`, with the columns of `labels::LINK_COLUMNS`.
+    pub post_labels: Vec<MySqlRow>,
+}
+
 /// Reads what the import needs from the source in one locked session:
 /// opens it ([`SourceSession::open`] with [`EXPECTED_SCHEMA`]), reads every
 /// table's `AUTO_INCREMENT` and the latest timestamp, refuses a
-/// `snapshot_at` earlier than that timestamp, and ends the session.
+/// `snapshot_at` earlier than that timestamp, reads the rows of the tables
+/// that the steps import, and ends the session.
 ///
 /// - `source_db`: the source pool (`source::pool`).
 /// - `options`: the run's arguments; `snapshot_at` and
@@ -217,22 +254,43 @@ impl SourceSession {
 /// Every refusal of [`SourceSession::open`], a failed read, and the
 /// refusal of `snapshot_at` (data-migration.md §4.1), which names the
 /// latest timestamp and its column.
-pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<SourceFacts> {
+pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<SourceRead> {
     let mut session = SourceSession::open(source_db, &EXPECTED_SCHEMA).await?;
-    let facts = async {
+    let read = async {
         let auto_increments = session.auto_increments().await?;
         let latest_timestamp = session
             .latest_timestamp(options.canteen_audit_local_before)
             .await?;
         // The only way to the facts runs the check of `snapshot_at`.
-        SourceFacts::checked(auto_increments, latest_timestamp, options.snapshot_at)
-            .map_err(Error::msg)
+        let facts = SourceFacts::checked(auto_increments, latest_timestamp, options.snapshot_at)
+            .map_err(Error::msg)?;
+        let labels = select_rows(
+            session.connection(),
+            LEGACY_LABELS,
+            &labels::COLUMNS,
+            &["id"],
+        )
+        .await?;
+        let label_groups = session.label_groups().await?;
+        let post_labels = select_rows(
+            session.connection(),
+            LEGACY_POST_LABELS,
+            &labels::LINK_COLUMNS,
+            &labels::LINK_COLUMNS,
+        )
+        .await?;
+        Ok(SourceRead {
+            facts,
+            labels,
+            label_groups,
+            post_labels,
+        })
     }
     .await;
-    match facts {
-        Ok(facts) => {
+    match read {
+        Ok(read) => {
             session.close().await?;
-            Ok(facts)
+            Ok(read)
         }
         // Dropping the session closes its connection, which ends the locks.
         Err(error) => Err(error),

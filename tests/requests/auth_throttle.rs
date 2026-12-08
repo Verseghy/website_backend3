@@ -295,7 +295,8 @@ async fn a_right_password_that_fails_late_costs_what_a_wrong_one_costs() {
     // method is that of `no_failed_sign_in_costs_much_more_than_another`
     // (tests/models/users.rs): the fastest run of each, because load on the
     // machine only slows a run down, and at least eight rounds, because on a
-    // busy machine the first few say little.
+    // busy machine the first few say little. Unlike that test, this one
+    // measures the time that passes, not CPU time.
     with_server_at(instant(), |server, ctx, _clock| async move {
         account(&ctx).await;
         refuse_throttle_writes(&ctx).await;

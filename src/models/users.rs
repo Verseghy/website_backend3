@@ -1220,3 +1220,103 @@ impl Authenticable for Model {
         Self::find_by_pid(db, claims_key).await
     }
 }
+
+/// The reads of the „Felhasználók” screens (parity RBAC-02, NEW-10).
+impl Model {
+    /// The select of every live account: not in the trash and not anonymised
+    /// (ADR 0011 §3). A deactivated account is live.
+    #[must_use]
+    pub fn find_live() -> sea_orm::Select<Entity> {
+        Entity::find()
+            .filter(Column::DeletedAt.is_null())
+            .filter(Column::AnonymisedAt.is_null())
+    }
+
+    /// One page of the live accounts and their total, as a checked list
+    /// request asks (the shared admin list contract,
+    /// `crate::domain::list_query`; the request was checked against
+    /// `crate::domain::users::LIST`).
+    ///
+    /// - `db`: the pool; the page and the total are read in one snapshot
+    ///   ([`super::list_page::fetch`]).
+    /// - `query`: the checked request.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn list_live_page(
+        db: &DatabaseConnection,
+        query: &crate::domain::list_query::ListQuery,
+    ) -> ModelResult<super::list_page::Page<Self>> {
+        super::list_page::fetch(db, Self::find_live(), query).await
+    }
+
+    /// The account with `id`, live or in the trash, but not anonymised: what
+    /// an account's own page shows.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the account's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no account has the id or it is
+    /// anonymised; [`ModelError::DbErr`] when the query fails.
+    pub async fn find_not_anonymised_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Entity::find_by_id(id)
+            .filter(Column::AnonymisedAt.is_null())
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The roles and the extra grants of each account of a list page, by
+    /// account id; an account that holds nothing has an empty
+    /// [`AccountGrants`].
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `accounts`: the accounts, at most a page of them.
+    ///
+    /// For showing only. The roles and the grants come from two statements,
+    /// so a change between them can give a mixture that was never stored;
+    /// whatever decides what an account may do reads [`Model::grants`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::grants`].
+    pub async fn grants_of<C>(
+        db: &C,
+        accounts: &[Self],
+    ) -> ModelResult<std::collections::BTreeMap<i64, AccountGrants>>
+    where
+        C: ConnectionTrait,
+    {
+        let ids: Vec<i64> = accounts.iter().map(|account| account.id).collect();
+        let roles = user_roles::Entity::find()
+            .filter(user_roles::Column::UserId.is_in(ids.iter().copied()))
+            .all(db)
+            .await?;
+        let permissions = super::user_permissions::Entity::find()
+            .filter(super::user_permissions::Column::UserId.is_in(ids.iter().copied()))
+            .all(db)
+            .await?;
+        ids.into_iter()
+            .map(|id| {
+                let grants = AccountGrants::from_stored(
+                    roles
+                        .iter()
+                        .filter(|row| row.user_id == id)
+                        .map(|row| row.role_id),
+                    permissions
+                        .iter()
+                        .filter(|row| row.user_id == id)
+                        .map(|row| row.permission.as_str()),
+                )
+                .map_err(ModelError::wrap)?;
+                Ok((id, grants))
+            })
+            .collect()
+    }
+}

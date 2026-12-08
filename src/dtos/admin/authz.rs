@@ -1,13 +1,14 @@
 //! Wire types of roles, permissions and access actions (ADR 0007 §1, §2,
 //! §7).
 //!
-//! The admin UI receives an account's roles, effective permissions and
-//! access map in `/auth/me` ([`super::auth::MeResponse`]), and later the
-//! roles and permissions lists and the user editor. The values are the
-//! identifiers of `crate::domain::authz`, in English exactly as stored
-//! (`edit posts`, `writer`) or as ra-core names them (`list`), because
-//! identifiers stay in English and the admin shows Hungarian labels for them
-//! (ADR 0021 §6).
+//! The admin UI receives an account's roles, effective permissions and access
+//! map in `/auth/me` ([`super::auth::MeResponse`]), the four roles in
+//! `GET /api/admin/roles` ([`RoleResponse`]), the sixteen permissions in
+//! `GET /api/admin/permissions` ([`PermissionResponse`]), and later the user
+//! editor's values. The values are the identifiers of `crate::domain::authz`,
+//! in English exactly as stored (`edit posts`, `writer`) or as ra-core names
+//! them (`list`), because identifiers stay in English and the admin shows
+//! Hungarian labels for them (ADR 0021 §6).
 //!
 //! Domain types never derive ts-rs (ADR 0008 rule 6), so these enums mirror
 //! the domain's and convert from them with an exhaustive `match`: a new
@@ -180,6 +181,82 @@ impl From<authz::AccessAction> for AccessAction {
     }
 }
 
+/// A role in the roles list (`GET /api/admin/roles`): what it grants, and how
+/// many accounts hold it.
+// The doc comments here and on the fields are exported into the TypeScript
+// binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct RoleResponse {
+    /// The role's id, kept from backend1.
+    #[ts(type = "number")]
+    pub id: i64,
+    /// The role.
+    pub name: Role,
+    /// The permissions the role grants, in the order of ADR 0007 §1.
+    pub permissions: Vec<Permission>,
+    /// How many accounts hold the role, deactivated ones included; trashed
+    /// and anonymised accounts are not counted.
+    #[ts(type = "number")]
+    pub user_count: u64,
+}
+
+impl RoleResponse {
+    /// The list's row of `role`.
+    ///
+    /// - `role`: the role, whose permissions the code defines.
+    /// - `user_count`: how many live accounts hold it.
+    #[must_use]
+    pub fn new(role: authz::Role, user_count: u64) -> Self {
+        Self {
+            id: role.id(),
+            name: role.into(),
+            permissions: role.permissions().iter().copied().map(Into::into).collect(),
+            user_count,
+        }
+    }
+}
+
+/// A permission in the permissions list (`GET /api/admin/permissions`): the
+/// roles that grant it, and how many accounts hold it as an extra grant.
+// The doc comments here and on the fields are exported into the TypeScript
+// binding. ra-core needs an `id` on every record, and no table gives a
+// permission a number, so the identifier is the id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct PermissionResponse {
+    /// The permission; its identifier is the record's id.
+    pub id: Permission,
+    /// The roles that grant the permission, in id order.
+    pub roles: Vec<Role>,
+    /// How many accounts hold the permission as an extra grant, whatever
+    /// their roles give them, deactivated ones included; trashed and
+    /// anonymised accounts are not counted.
+    #[ts(type = "number")]
+    pub extra_user_count: u64,
+}
+
+impl PermissionResponse {
+    /// The list's row of `permission`.
+    ///
+    /// - `permission`: the permission, whose granting roles the code
+    ///   defines.
+    /// - `extra_user_count`: how many live accounts hold it as an extra
+    ///   grant.
+    #[must_use]
+    pub fn new(permission: authz::Permission, extra_user_count: u64) -> Self {
+        Self {
+            id: permission.into(),
+            roles: permission
+                .granting_roles()
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            extra_user_count,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -224,6 +301,45 @@ mod tests {
             .map(AccessAction::from)
             .collect();
         assert!(wire.is_sorted());
+    }
+
+    #[test]
+    fn a_role_is_sent_with_its_permissions_and_its_user_count() {
+        assert_eq!(
+            serde_json::to_value(RoleResponse::new(authz::Role::Secretary, 3)).expect("serializes"),
+            json!({
+                "id": 2,
+                "name": "secretary",
+                "permissions": ["edit events", "edit canteens", "edit colleagues"],
+                "user_count": 3,
+            })
+        );
+    }
+
+    #[test]
+    fn a_permission_is_sent_with_its_roles_and_its_extra_grant_count() {
+        assert_eq!(
+            serde_json::to_value(PermissionResponse::new(authz::Permission::PublishPosts, 1))
+                .expect("serializes"),
+            json!({
+                "id": "publish posts",
+                "roles": ["supervisor", "admin"],
+                "extra_user_count": 1,
+            })
+        );
+    }
+
+    #[test]
+    fn the_list_rows_have_no_bigint_in_typescript() {
+        // ADR 0005 §3: no 64-bit integer becomes a `bigint`.
+        let config = ts_rs::Config::default();
+        for declaration in [
+            RoleResponse::decl(&config),
+            PermissionResponse::decl(&config),
+        ] {
+            assert!(declaration.contains("user_count: number"), "{declaration}");
+            assert!(!declaration.contains("bigint"), "{declaration}");
+        }
     }
 
     #[test]

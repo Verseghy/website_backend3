@@ -195,6 +195,9 @@ describe("translation keys used in admin/src", () => {
     const missing = sourceFiles(SRC).flatMap((file) =>
       keyLiterals(readFileSync(file, "utf8"))
         .filter((key) => lookupMessage(hu, key) === undefined)
+        // A dotted error code, such as "media.name_taken", is shaped like a
+        // key of its namespace, but is looked up as `errors.<code>`.
+        .filter((key) => !Object.hasOwn(hu.errors, key))
         .map((key) => `${relative(SRC, file)}: ${key}`)
     )
     expect(

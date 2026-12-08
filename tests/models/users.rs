@@ -37,6 +37,7 @@ use loco_rs::{
         ActiveModelTrait, ActiveValue, Authenticable, DateTimeWithTimeZone, IntoActiveModel, Uuid,
     },
 };
+use rustix::time::{ClockId, clock_gettime};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, PaginatorTrait, Statement,
 };
@@ -540,8 +541,30 @@ async fn truncate_never_empties_the_accounts() {
     .await;
 }
 
-/// The fastest run so far of each of `paths`, after one more round of them
-/// all; load on the machine only ever slows a run down.
+/// An [`Instant`] of another clock: the CPU time that this process has used,
+/// on all of its threads. The clock stands still while the process waits for
+/// a CPU, so other work on the machine hardly changes what a computation costs
+/// by it. `cargo nextest` runs each test in a process of its own, so no other
+/// test adds to it.
+struct CpuInstant(Duration);
+
+impl CpuInstant {
+    /// The CPU time used so far.
+    fn now() -> Self {
+        let used = clock_gettime(ClockId::ProcessCPUTime);
+        Self(used.try_into().expect("CPU time is never negative"))
+    }
+
+    /// The CPU time used since this instant.
+    fn elapsed(&self) -> Duration {
+        let used = Self::now().0.checked_sub(self.0);
+        used.expect("CPU time never goes back")
+    }
+}
+
+/// The CPU time of the cheapest run so far of each of `paths`, after one more
+/// round of them all; what load still does to a run (a shared cache, a busy
+/// sibling of the CPU core) only ever makes it dearer.
 async fn fastest_runs(
     db: &DatabaseConnection,
     paths: &[(&'static str, &'static str)],
@@ -549,7 +572,7 @@ async fn fastest_runs(
 ) -> Vec<Duration> {
     let mut fastest = Vec::new();
     for (index, (email, password)) in paths.iter().enumerate() {
-        let start = Instant::now();
+        let start = CpuInstant::now();
         let outcome = Model::authenticate(db, email, password, true).await;
         let run = start.elapsed();
         assert_eq!(outcome.expect("query").accepted(), None, "{email:?}");
@@ -562,9 +585,12 @@ async fn fastest_runs(
 async fn no_failed_sign_in_costs_much_more_than_another() {
     // Research: DECISIONS R39 (D171): every failure verifies one bcrypt and
     // one Argon2id hash, refusals of a right password included. A path that
-    // skipped either would be faster than the others by at least the cheaper
-    // of the two, so the slowest path may cost at most half of that more
-    // than the fastest.
+    // skipped either would be cheaper than the others by at least the cheaper
+    // of the two, so the dearest path may cost at most half of that more
+    // than the cheapest. The cost is CPU time, because the time that passes
+    // depends on how busy the machine is. Both checks are computation, so it
+    // shows a skipped one; it does not show a path that only waits longer,
+    // for example for the database.
     with_app(|_router, ctx| async move {
         /// How an account below differs from a live, active one.
         type Change = fn(&mut ActiveModel);
@@ -604,17 +630,17 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
 
         let mut fastest = Vec::new();
         let mut cheaper_check = Duration::MAX;
-        // A busy machine can slow every run of one path in the first rounds,
-        // which can hide a skipped check as well as look like one. So no
-        // result counts before the fifth; a path that skips a check stays
-        // apart in all the later ones.
+        // Even in CPU time, a busy machine can make every run of one path
+        // dearer in the first rounds, which can hide a skipped check as well
+        // as look like one. So no result counts before the fifth; a path that
+        // skips a check stays apart in all the later ones.
         for round in 1..=30 {
             fastest = fastest_runs(&ctx.db, &paths, &fastest).await;
             for dummy in [
                 users::verify_dummy_password,
                 users::verify_dummy_legacy_password,
             ] {
-                let start = Instant::now();
+                let start = CpuInstant::now();
                 dummy(PASSWORD);
                 cheaper_check = cheaper_check.min(start.elapsed());
             }

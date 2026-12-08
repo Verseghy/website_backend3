@@ -138,9 +138,14 @@
 //! depth limits (editor.md §7.2; research: DECISIONS R11). N7 applies those
 //! limits to the import too, after the rules of the first pass: a deeper or
 //! larger legacy body is refused ([`NormaliseError::SanitiseRefused`]).
-//! N7 adds a sanitiser run per pass and the N9 run at the end, each
-//! linear in the body after its limits (editor.md §7.2). Like everything
-//! under `src/domain/`, the module is pure (ADR 0008).
+//! N7 adds a sanitiser run per pass and the N9 run at the end. In each, the
+//! sanitiser's own walks are linear in the body, and so is writing it,
+//! however many characters of a text are escaped (`domain::rich_text`'s
+//! `serialize.rs`, which N8 uses too); its parses cost what html5ever and
+//! ammonia take for a body within its limits (editor.md §7.2). `cost.rs`
+//! counts the nodes that the rules and the sanitiser visit and the bytes
+//! that the writing searches, and fails when one of them becomes quadratic.
+//! Like everything under `src/domain/`, the module is pure (ADR 0008).
 //!
 //! ```
 //! use backend3::domain::normalise::{Rule, normalise};
@@ -168,6 +173,8 @@
 
 mod blocks;
 mod center;
+#[cfg(test)]
+mod cost;
 mod dead_host;
 mod dom;
 pub mod fixed_point;
@@ -382,8 +389,9 @@ fn pass(
 /// inline rules), N5b (its image rules) and N6, on the tree that N0 parsed;
 /// they add their hits to `report`. A step of its own, apart from N7, so
 /// that the tests can check what the rules do to a body deeper than N7's
-/// sanitiser accepts (the cost tests' shapes): N7 refuses such a body
-/// after the rules of the first pass, and its refusal carries no report.
+/// sanitiser accepts (`cost.rs` counts their work on such bodies): N7
+/// refuses such a body after the rules of the first pass, and its refusal
+/// carries no report.
 ///
 /// - `html`: the parsed body, edited in place.
 /// - `report`: the report of the current run.
@@ -417,6 +425,7 @@ fn unclear_blocks(report: &NormaliseReport) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::cost::{nested, rules};
     use super::*;
     use crate::domain::rich_text::SanitizePolicy;
     use crate::domain::rich_text::search_text::html_to_search_text;
@@ -425,7 +434,7 @@ mod tests {
 
     /// The content-v1 sanitiser, built once for the tests of this module:
     /// the proptests normalise thousands of bodies.
-    static SANITIZER: LazyLock<Sanitizer> = LazyLock::new(|| {
+    pub(super) static SANITIZER: LazyLock<Sanitizer> = LazyLock::new(|| {
         Sanitizer::new(SanitizePolicy::content_v1()).expect("content-v1 is a valid policy")
     });
 
@@ -658,38 +667,44 @@ mod tests {
             panic!("a body deeper than the sanitiser's limit is refused");
         };
         assert_eq!(error.code(), Some("content_too_deep"));
+
+        // The size that counts is that of the rules' output. This body is
+        // under the limit until N8 writes each `>` as `&gt;`.
+        let limit = SanitizePolicy::content_v1().max_input_bytes;
+        let growing = ">".repeat(limit / 3);
+        let Err(NormaliseError::SanitiseRefused(error)) = run(&growing) else {
+            panic!("a body that the rules make larger than the sanitiser's limit is refused");
+        };
+        let actual = growing.len() * "&gt;".len();
+        assert_eq!(error, SanitizeError::TooLarge { limit, actual });
+        assert_eq!(error.code(), Some("content_too_large"));
     }
 
     #[test]
     fn the_rules_handle_every_level_of_a_deep_body() {
-        // The deep shapes of `tests/normalise/cost.rs`, at the same depths.
-        // N7 refuses each of them as too deep after the rules of the first
-        // pass, and its refusal carries no report, so what the rules made of
-        // every level is checked here, on the rules alone; the cost tests
-        // time the whole normaliser.
-        let rules = |raw: &str| {
-            let mut html = dom::parse(raw);
-            let mut report = NormaliseReport::default();
-            apply_rules(&mut html, &mut report);
-            (dom::serialise(&html), report)
-        };
-        let nested = |open: &str, close: &str, depth: usize| {
-            format!("{}x{}", open.repeat(depth), close.repeat(depth))
-        };
+        // Thousands of levels, which no rule may walk by recursion
+        // (`dom.rs`). N7 refuses each body as too deep after the rules of
+        // the first pass, and its refusal carries no report, so what the
+        // rules made of every level is checked on the rules alone.
 
-        // N3 unwraps every `center` around the deep inline chain.
-        let depth = 4_000;
-        let (out, report) = rules(&nested("<center><span>", "</span></center>", depth));
-        assert!(!out.contains("<center"), "{out}");
-        assert_eq!(report.count(Rule::CenterUnwrapped), depth);
+        // N3 asks one `center` about everything below it. Only one: in the
+        // unit tests each of N3's kept answers is checked by a walk of its
+        // own, which is quadratic for as many centres (`cost.rs` nests
+        // fewer, and does not count those walks).
+        let depth = 5_000;
+        let spans = nested("<span>", "</span>", depth);
+        let centred = format!("<center>{spans}</center>");
+        let (out, report) = rules(&centred);
+        assert_eq!(out, format!(r#"<p style="text-align: center">{spans}</p>"#));
+        assert_eq!(report.count(Rule::CenterUnwrapped), 1);
 
         // N5 gives every nested italic heading its own `em`.
-        let depth = 5_000;
-        let (out, report) = rules(&nested(
+        let headings = nested(
             r#"<h2 style="font-style: italic"><div><object>"#,
             "</object></div></h2>",
             depth,
-        ));
+        );
+        let (out, report) = rules(&headings);
         assert_eq!(
             out,
             nested("<h2><em><div><object>", "</object></div></em></h2>", depth)
@@ -698,21 +713,14 @@ mod tests {
 
         // N5 maps every level of the deep chain of legacy marks.
         let depth = 2_000;
-        let (out, report) = rules(&nested(
-            r#"<big><span dir="ltr"><b>"#,
-            "</b></span></big>",
-            depth,
-        ));
+        let marks = nested(r#"<big><span dir="ltr"><b>"#, "</b></span></big>", depth);
+        let (out, report) = rules(&marks);
         assert_eq!(out, nested("<strong>", "</strong>", depth));
         assert_eq!(report.count(Rule::BigUnwrapped), depth);
         assert_eq!(report.count(Rule::SpanDirUnwrapped), depth);
         assert_eq!(report.count(Rule::BToStrong), depth);
 
-        // And each of them is deeper than N7's sanitiser accepts.
-        for raw in [
-            nested("<center><span>", "</span></center>", 4_000),
-            nested(r#"<big><span dir="ltr"><b>"#, "</b></span></big>", 2_000),
-        ] {
+        for raw in [centred, headings, marks] {
             let Err(NormaliseError::SanitiseRefused(error)) = run(&raw) else {
                 panic!("a body deeper than the sanitiser's limit is refused");
             };

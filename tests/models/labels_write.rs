@@ -43,7 +43,7 @@ use crate::support::{
 };
 
 /// The checked input of `name` and `color`; panics on a refusal.
-fn input(name: &str, color: &str) -> LabelInput {
+pub fn input(name: &str, color: &str) -> LabelInput {
     LabelInput::check(name, color).unwrap_or_else(|error| panic!("{name} {color}: {error}"))
 }
 
@@ -62,7 +62,7 @@ async fn count(db: &DatabaseConnection, table: &str) -> i64 {
 
 /// The number of labels, revisions and activity entries, to show that a
 /// refused save wrote none.
-async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
+pub async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
     (
         count(db, "labels").await,
         count(db, "revisions").await,
@@ -71,7 +71,7 @@ async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
 }
 
 /// Creates and commits a label as `actor`, and returns the stored row.
-async fn create(db: &DatabaseConnection, actor: Actor, name: &str, color: &str) -> Model {
+pub async fn create(db: &DatabaseConnection, actor: Actor, name: &str, color: &str) -> Model {
     let txn = db.begin().await.expect("begin");
     let label = Model::create(&txn, actor, &input(name, color), None)
         .await
@@ -92,7 +92,7 @@ where
     outcome
 }
 
-/// Moves label `id` to the trash, as the trash slice will.
+/// Moves label `id` to the trash, straight in the table.
 async fn trash(db: &DatabaseConnection, id: i64) {
     db.execute_unprepared(&format!(
         "UPDATE labels SET deleted_at = CURRENT_TIMESTAMP WHERE id = {id}"
@@ -105,7 +105,7 @@ async fn trash(db: &DatabaseConnection, id: i64) {
 /// helper creates more than one label, and live names are unique), each
 /// update a longer name and the other colour.
 #[derive(Default)]
-struct LabelSaves {
+pub struct LabelSaves {
     /// How many labels this value has created, for the next name.
     created: AtomicU32,
 }

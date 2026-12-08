@@ -42,21 +42,36 @@
 //! [`super::signoff`]): the only extract of the report that leaves staging,
 //! which holds ids, paths and proposed resolutions only, in Hungarian.
 //!
+//! The third is the table steps' (data-migration.md §10, §11.3): per target
+//! table the row counts, the rows that a rule of the target refuses, the id
+//! its sequence gives next and the outcome of the checks V1, V2 and V3
+//! ([`super::tables`]). The rows exempted from a save-time rule are in the
+//! Rule hits section.
+//!
+//! A run ends with [`ReportParts::conclude`], which fails a dry run that
+//! collected a problem in either part (ADR 0047).
+//!
 //! The report is private: it holds draft content and account counts, and
 //! the Markdown starts by saying so (data-migration.md §11.3).
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::BTreeMap,
+    fmt::{self, Write as _},
+};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 
 use super::{
-    defects::{DefectOutcome, DefectRecord, DefectsPart, EntryRef, id_list},
+    defects::{
+        DefectOutcome, DefectProblems, DefectRecord, DefectsPart, EntryRef, SHOWN_PROBLEMS, id_list,
+    },
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
     signoff,
     source_session::SourceFacts,
     source_tables::SOURCE_TABLES,
+    tables::{ExemptedRow, RowRefusal, TableReport},
 };
 
 /// The version of the `summary.json` layout.
@@ -88,12 +103,25 @@ pub const DEFECTS_HOLDS: &str = "Every detected instance of D1-D10 and N7, with 
                                  image paths and fixed words only. signoff.md beside this report \
                                  is the editors' sign-off sheet (data-migration.md §8.2).";
 
+/// What the Tables section holds (data-migration.md §11.3), which the table
+/// steps fill ([`super::tables`]).
+pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, the rows the import \
+                                wrote, the legacy rows that a resolution dropped, with the row \
+                                that each merged one went into, the rows that a rule of the target \
+                                refuses, the id its sequence gives next, and the checks V1 (row \
+                                count), V2 (ids) and V3 (sequence) of data-migration.md §10. A dry \
+                                run goes on without a refused row; apply stops at the first.";
+
+/// The section of [`STEP_SECTIONS`] that also lists the rows exempted from a
+/// save-time rule.
+const RULE_HITS: &str = "Rule hits";
+
 /// The sections that the import steps fill, each with what it will hold
 /// (data-migration.md §11.3), in the order the Markdown report shows them,
-/// after the Defects section.
+/// after the Tables section.
 pub const STEP_SECTIONS: [(&str, &str); 4] = [
     (
-        "Rule hits",
+        RULE_HITS,
         "Per row, the hits of N1-N7 (N5b included), the images without alt, the rows exempted \
          from a save-time rule and the values over a validation limit.",
     ),
@@ -162,7 +190,80 @@ pub struct ReportParts {
     /// every instance and every entry whose subject the rule does not find,
     /// which `report.md`, `summary.json` and the sign-off sheet show.
     pub defects: DefectsPart,
+    /// What the table steps wrote, in the order they ran (data-migration.md
+    /// §4.3).
+    pub tables: Vec<TableReport>,
 }
+
+impl ReportParts {
+    /// Ends the run's checks, after its last step: marks the defect check
+    /// complete and fails when the run collected a problem, which only a dry
+    /// run can do (ADR 0047).
+    ///
+    /// # Errors
+    ///
+    /// [`RunProblems`], which counts the problems and names them: the defect
+    /// problems, and the rows that a rule of the target refuses.
+    pub fn conclude(&mut self) -> Result<(), RunProblems> {
+        let defects = self.defects.conclude().err();
+        let refused: Vec<RowRefusal> = self.refused_rows().cloned().collect();
+        if defects.is_none() && refused.is_empty() {
+            return Ok(());
+        }
+        Err(RunProblems { defects, refused })
+    }
+
+    /// Every row that a rule of the target refuses, table by table.
+    fn refused_rows(&self) -> impl Iterator<Item = &RowRefusal> {
+        self.tables.iter().flat_map(|table| &table.refused)
+    }
+}
+
+/// The problems a dry run collected, which fail it at its end (ADR 0047 §2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunProblems {
+    /// The defect problems, if any.
+    pub defects: Option<DefectProblems>,
+    /// The rows that a rule of the target refuses, which the run left out.
+    pub refused: Vec<RowRefusal>,
+}
+
+impl fmt::Display for RunProblems {
+    /// The defect problems as [`DefectProblems`] writes them, then the
+    /// refused rows, one line each. Together they name the first 50
+    /// problems (`SHOWN_PROBLEMS`), the defects first; the rest are counted.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut shown = SHOWN_PROBLEMS;
+        if let Some(defects) = &self.defects {
+            write!(f, "{defects}")?;
+            shown = shown.saturating_sub(defects.lines.len());
+        }
+        let total = self.refused.len();
+        if total == 0 {
+            return Ok(());
+        }
+        if self.defects.is_some() {
+            f.write_str("\n")?;
+        }
+        write!(
+            f,
+            "a rule of the target refuses {total} row{} (data-migration.md §4.2, §11.1). An apply \
+             run stops at the first; this dry run went on without {}, and the Tables part of the \
+             report lists every one:",
+            if total == 1 { "" } else { "s" },
+            if total == 1 { "it" } else { "them" },
+        )?;
+        for refusal in self.refused.iter().take(shown) {
+            write!(f, "\n- {refusal}")?;
+        }
+        if total > shown {
+            write!(f, "\n- and {} more", total - shown)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for RunProblems {}
 
 /// `summary.json`'s layout. The field order is the order of the file.
 #[derive(Serialize)]
@@ -177,6 +278,7 @@ struct SummaryJson<'a> {
     arguments: BTreeMap<String, String>,
     source: Option<SourceJson>,
     defects: DefectsJson,
+    tables: Vec<TableJson>,
     not_migrated: Vec<NotMigratedJson>,
 }
 
@@ -283,6 +385,95 @@ impl SourceJson {
     }
 }
 
+/// One target table of `summary.json`'s `tables` list.
+#[derive(Serialize)]
+struct TableJson {
+    table: &'static str,
+    source_table: &'static str,
+    source_rows: usize,
+    rows: usize,
+    /// The ids of the legacy rows that a resolution dropped.
+    dropped: Vec<i64>,
+    /// The dropped rows that a resolution merged into another row.
+    merged: Vec<MergedRowJson>,
+    refused: Vec<RefusedRowJson>,
+    exempted: Vec<ExemptedRowJson>,
+    /// The id the table's sequence gives next, or `null` when the run
+    /// stopped before it was set.
+    next_id: Option<i64>,
+    /// `passed`, `failed` or `not_run`, by check id.
+    checks: BTreeMap<&'static str, &'static str>,
+}
+
+/// A dropped row and the row that is kept instead.
+#[derive(Serialize)]
+struct MergedRowJson {
+    id: i64,
+    into: i64,
+}
+
+/// A row that a rule of the target refuses.
+#[derive(Serialize)]
+struct RefusedRowJson {
+    /// The row's key, `id 5`.
+    row: String,
+    /// The rule, `CHECK labels_color_format`.
+    rule: String,
+}
+
+/// A row exempted from a save-time rule.
+#[derive(Serialize)]
+struct ExemptedRowJson {
+    /// The row's key, `id 5`.
+    row: String,
+    field: &'static str,
+    /// The exemption's name, `length_limit`.
+    exemption: &'static str,
+    /// `65 characters, over the limit of 64`.
+    detail: String,
+}
+
+impl TableJson {
+    fn new(report: &TableReport) -> Self {
+        Self {
+            table: report.table,
+            source_table: report.source.name(),
+            source_rows: report.source_rows,
+            rows: report.rows,
+            dropped: report.dropped.iter().copied().collect(),
+            merged: report
+                .merged
+                .iter()
+                .map(|(&id, &into)| MergedRowJson { id, into })
+                .collect(),
+            refused: report
+                .refused
+                .iter()
+                .map(|refusal| RefusedRowJson {
+                    row: refusal.key.to_string(),
+                    rule: refusal.rule.to_string(),
+                })
+                .collect(),
+            exempted: report
+                .exempted
+                .iter()
+                .map(|row| ExemptedRowJson {
+                    row: row.key.to_string(),
+                    field: row.field,
+                    exemption: row.exemption.as_str(),
+                    detail: row.exemption.to_string(),
+                })
+                .collect(),
+            next_id: report.next_id,
+            checks: BTreeMap::from([
+                ("V1", report.checks.v1.as_str()),
+                ("V2", report.checks.v2.as_str()),
+                ("V3", report.checks.v3.as_str()),
+            ]),
+        }
+    }
+}
+
 /// One row of `summary.json`'s `not_migrated` list.
 #[derive(Serialize)]
 struct NotMigratedJson {
@@ -312,8 +503,13 @@ impl RunSummary {
     /// entry whose subject the rule does not find (`defect`, `subject`,
     /// `outcome`, `rows`, `paths`, and `entry`, `expected`, `found` and
     /// `proposed`, each `null` where there is none, `found` when no row is
-    /// the subject and `proposed` where the source value is kept). Equal
-    /// summaries give equal bytes.
+    /// the subject and `proposed` where the source value is kept).
+    /// `tables` is the table steps' part, one object per target table in the
+    /// order they ran: `table`, `source_table`, the counts `source_rows` and
+    /// `rows`, `dropped` (ids), `merged` (the `id` of a dropped row and the
+    /// one it went `into`), `refused` (`row` and `rule`), `exempted` (`row`,
+    /// `field`, `exemption` and `detail`), `next_id` and `checks` (`V1`, `V2`
+    /// and `V3`). Equal summaries give equal bytes.
     ///
     /// # Panics
     ///
@@ -336,6 +532,7 @@ impl RunSummary {
             arguments: self.options.to_arguments(),
             source: self.parts.source.as_ref().map(SourceJson::new),
             defects: DefectsJson::new(&self.parts.defects),
+            tables: self.parts.tables.iter().map(TableJson::new).collect(),
             not_migrated: NOT_MIGRATED_TABLES
                 .iter()
                 .map(|row| NotMigratedJson {
@@ -352,10 +549,11 @@ impl RunSummary {
 
     /// The contents of `report.md`: the privacy note, the summary table,
     /// the error of a failed run, the source session's part (`## Source`),
-    /// the defect detectors' part (`## Defects`), one section per entry of
-    /// [`STEP_SECTIONS`] and the not-migrated tables (data-migration.md
-    /// §9.1). Values from the arguments and the error are escaped, so no
-    /// path or message can break the Markdown structure.
+    /// the defect detectors' part (`## Defects`), the table steps' part
+    /// (`## Tables`), one section per entry of [`STEP_SECTIONS`] and the
+    /// not-migrated tables (data-migration.md §9.1). Values from the
+    /// arguments and the error are escaped, so no path or message can break
+    /// the Markdown structure.
     #[must_use]
     pub fn to_markdown(&self) -> String {
         // The arguments are labelled with their names, so a reader can copy
@@ -386,8 +584,14 @@ impl RunSummary {
         }
         markdown.push_str(&self.source_section());
         markdown.push_str(&self.defects_section());
+        markdown.push_str(&self.tables_section());
         for (title, holds) in STEP_SECTIONS {
-            markdown.push_str(&["\n## ", title, "\n\n", holds, "\n\n", NO_STEP_YET, "\n"].concat());
+            let reported = if title == RULE_HITS && !self.parts.tables.is_empty() {
+                self.exempted_rows()
+            } else {
+                [NO_STEP_YET, "\n"].concat()
+            };
+            markdown.push_str(&["\n## ", title, "\n\n", holds, "\n\n", &reported].concat());
         }
         markdown.push_str(
             "\n## Not migrated\n\n\
@@ -503,6 +707,95 @@ impl RunSummary {
         section
     }
 
+    /// The `## Tables` section of `report.md`: one row per target table, one
+    /// per merged row and one per row that a rule of the target refuses, or a
+    /// line that says no table was written.
+    fn tables_section(&self) -> String {
+        let mut section = ["\n## Tables\n\n", TABLES_HOLDS, "\n\n"].concat();
+        if self.parts.tables.is_empty() {
+            section
+                .push_str("The run stopped before it wrote a table; the error above says why.\n");
+            return section;
+        }
+        section.push_str(
+            "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id | V1 | V2 | V3 |\n\
+             |---|---|---|---|---|---|---|---|---|---|\n",
+        );
+        for report in &self.parts.tables {
+            section.push_str(&cells_row(&[
+                report.table,
+                report.source.name(),
+                &report.source_rows.to_string(),
+                &report.rows.to_string(),
+                &report.dropped.len().to_string(),
+                &report.refused.len().to_string(),
+                &report
+                    .next_id
+                    .map_or_else(|| "not set".to_owned(), |next_id| next_id.to_string()),
+                report.checks.v1.as_str(),
+                report.checks.v2.as_str(),
+                report.checks.v3.as_str(),
+            ]));
+        }
+        if self
+            .parts
+            .tables
+            .iter()
+            .any(|table| !table.merged.is_empty())
+        {
+            section.push_str("\n| Table | Merged row | Kept row |\n|---|---|---|\n");
+            for report in &self.parts.tables {
+                for (id, into) in &report.merged {
+                    section.push_str(&cells_row(&[
+                        report.table,
+                        &format!("id {id}"),
+                        &format!("id {into}"),
+                    ]));
+                }
+            }
+        }
+        if self.parts.refused_rows().next().is_some() {
+            section.push_str("\n| Table | Row | Refused by |\n|---|---|---|\n");
+            for refusal in self.parts.refused_rows() {
+                section.push_str(&cells_row(&[
+                    refusal.table,
+                    &refusal.key.to_string(),
+                    &refusal.rule.to_string(),
+                ]));
+            }
+        }
+        section
+    }
+
+    /// The rows exempted from a save-time rule, for the Rule hits section of
+    /// a run that wrote a table, and a line that says what the section does
+    /// not hold yet, so that its silence is never read as "nothing found".
+    fn exempted_rows(&self) -> String {
+        let exempted: Vec<(&str, &ExemptedRow)> = self
+            .parts
+            .tables
+            .iter()
+            .flat_map(|table| table.exempted.iter().map(|row| (table.table, row)))
+            .collect();
+        let mut text = format!(
+            "Rows exempted from a save-time rule: {}. The hits of N1-N7 and the images without alt \
+             come with the import steps of the bodies.\n",
+            exempted.len()
+        );
+        if !exempted.is_empty() {
+            text.push_str("\n| Table | Row | Field | Exempted |\n|---|---|---|---|\n");
+        }
+        for (table, row) in exempted {
+            text.push_str(&cells_row(&[
+                table,
+                &row.key.to_string(),
+                row.field,
+                &row.exemption.to_string(),
+            ]));
+        }
+        text
+    }
+
     /// The contents of `signoff.md`, the editors' sign-off sheet
     /// ([`signoff::render`]): the run's `snapshot_at` and every instance of
     /// its Defects part, with nothing else.
@@ -543,7 +836,15 @@ fn defect_row(record: &DefectRecord) -> String {
             .as_ref()
             .map_or_else(|| "source value kept".to_owned(), ToString::to_string),
     ];
-    let cells: Vec<String> = cells.iter().map(|cell| escape_cell(cell)).collect();
+    cells_row(&cells)
+}
+
+/// One row of a Markdown table, every cell escaped.
+fn cells_row(cells: &[impl AsRef<str>]) -> String {
+    let cells: Vec<String> = cells
+        .iter()
+        .map(|cell| escape_cell(cell.as_ref()))
+        .collect();
     format!("| {} |\n", cells.join(" | "))
 }
 
@@ -626,6 +927,9 @@ mod tests {
         options::{CanteenAuditLocalBefore, Mode},
         resolutions::{FileDigest, N7Accept, PageHidden, PostDateShift, PostIndexImage, parse},
         source_session::{AutoIncrement, SOURCE_TIMESTAMPS, SourceTimestamp},
+        source_tables::SourceTable,
+        tables::{CheckOutcome, Exemption, TargetRule},
+        values::RowKey,
     };
     use proptest::prelude::*;
     use std::num::NonZeroU32;
@@ -702,6 +1006,7 @@ mod tests {
             "\"arguments\"",
             "\"source\"",
             "\"defects\"",
+            "\"tables\"",
             "\"not_migrated\"",
         ]
         .iter()
@@ -856,6 +1161,7 @@ mod tests {
             "Summary",
             "Source",
             "Defects",
+            "Tables",
             "Rule hits",
             "Diffs",
             "Files",
@@ -877,6 +1183,188 @@ mod tests {
             );
             assert!(markdown.contains(&line), "{line} in {markdown}");
         }
+    }
+
+    /// The report of `labels`: two rows refused, one over the length limit,
+    /// one merged into another and therefore dropped.
+    fn labels_report() -> TableReport {
+        let source = SourceTable::from_name("posts_labels").expect("allow-listed");
+        let mut report = TableReport::new("labels", source, 93);
+        report.rows = 90;
+        report.dropped.insert(8);
+        report.merged.insert(8, 4);
+        report.refused = [5, 7]
+            .map(|id| RowRefusal {
+                table: "labels",
+                key: RowKey::id(id),
+                rule: TargetRule::Check {
+                    constraint: "labels_color_format".to_owned(),
+                },
+            })
+            .to_vec();
+        report.exempted = vec![ExemptedRow {
+            key: RowKey::id(9),
+            field: "name",
+            exemption: Exemption::LengthLimit { chars: 65, max: 64 },
+        }];
+        report.next_id = Some(101);
+        report.checks.v1 = CheckOutcome::Passed;
+        report.checks.v2 = CheckOutcome::Failed;
+        report
+    }
+
+    #[test]
+    fn the_tables_part_shows_counts_refusals_exemptions_and_checks() {
+        let mut run = summary(Outcome::Completed);
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(json["tables"], serde_json::json!([]));
+        assert!(
+            run.to_markdown()
+                .contains("\nThe run stopped before it wrote a table; the error above says why.\n")
+        );
+
+        run.parts.tables = vec![labels_report()];
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(
+            json["tables"],
+            serde_json::json!([{
+                "table": "labels",
+                "source_table": "posts_labels",
+                "source_rows": 93,
+                "rows": 90,
+                "dropped": [8],
+                "merged": [{ "id": 8, "into": 4 }],
+                "refused": [
+                    { "row": "id 5", "rule": "CHECK labels_color_format" },
+                    { "row": "id 7", "rule": "CHECK labels_color_format" },
+                ],
+                "exempted": [{
+                    "row": "id 9",
+                    "field": "name",
+                    "exemption": "length_limit",
+                    "detail": "65 characters, over the limit of 64",
+                }],
+                "next_id": 101,
+                "checks": { "V1": "passed", "V2": "failed", "V3": "not_run" },
+            }])
+        );
+        let markdown = run.to_markdown();
+        for part in [
+            "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run |\n",
+            "\n\n| Table | Merged row | Kept row |\n|---|---|---|\n| labels | id 8 | id 4 |\n\
+             \n| Table | Row | Refused by |\n|---|---|---|\n\
+             | labels | id 5 | CHECK labels\\_color\\_format |\n",
+            "\nRows exempted from a save-time rule: 1. The hits of N1-N7",
+            "| labels | id 9 | name | 65 characters, over the limit of 64 |\n",
+        ] {
+            assert!(markdown.contains(part), "{part} in {markdown}");
+        }
+        assert_eq!(
+            markdown.matches(NO_STEP_YET).count(),
+            STEP_SECTIONS.len() - 1
+        );
+    }
+
+    #[test]
+    fn a_run_concludes_with_its_defect_problems_and_its_refused_rows() {
+        let mut clean = ReportParts::default();
+        assert_eq!(clean.conclude(), Ok(()));
+        assert!(clean.defects.is_complete());
+
+        let mut refused = ReportParts {
+            tables: vec![labels_report()],
+            ..ReportParts::default()
+        };
+        let text = refused
+            .conclude()
+            .expect_err("two refused rows")
+            .to_string();
+        assert_eq!(
+            text,
+            "a rule of the target refuses 2 rows (data-migration.md §4.2, §11.1). An apply run \
+             stops at the first; this dry run went on without them, and the Tables part of the \
+             report lists every one:\n\
+             - `labels` id 5 is refused by CHECK labels_color_format\n\
+             - `labels` id 7 is refused by CHECK labels_color_format"
+        );
+        assert!(refused.defects.is_complete());
+
+        // Both kinds: the defects as they are without refused rows, then the
+        // rows.
+        let mut both = ReportParts {
+            defects: dry_run_defects(),
+            tables: vec![labels_report()],
+            ..ReportParts::default()
+        };
+        both.tables[0].refused.truncate(1);
+        let defects = dry_run_defects()
+            .conclude()
+            .expect_err("defect problems")
+            .to_string();
+        let text = both.conclude().expect_err("both kinds").to_string();
+        assert_eq!(
+            text.strip_prefix(&defects),
+            Some(
+                "\na rule of the target refuses 1 row (data-migration.md §4.2, §11.1). An apply \
+                 run stops at the first; this dry run went on without it, and the Tables part of \
+                 the report lists every one:\n\
+                 - `labels` id 5 is refused by CHECK labels_color_format"
+            )
+        );
+    }
+
+    #[test]
+    fn a_run_names_fifty_problems_in_all_and_counts_the_rest() {
+        let refusal = labels_report().refused.remove(0);
+        for (defect_lines, refused, shown, more) in [
+            (0, 50, 50, None),
+            (0, 53, 50, Some(3)),
+            (48, 5, 2, Some(3)),
+            (60, 5, 0, Some(5)),
+        ] {
+            let problems = RunProblems {
+                defects: (defect_lines > 0).then(|| DefectProblems {
+                    uncovered: defect_lines,
+                    refused: 0,
+                    lines: vec!["D1 post 12".to_owned(); defect_lines],
+                }),
+                refused: vec![refusal.clone(); refused],
+            };
+            let text = problems.to_string();
+            assert_eq!(text.matches("\n- `labels` id 5").count(), shown, "{text}");
+            match more {
+                Some(more) => assert!(text.ends_with(&format!("\n- and {more} more")), "{text}"),
+                None => assert!(!text.contains(" more"), "{text}"),
+            }
+        }
+    }
+
+    /// Any table report, with no, one or several merged rows and rule names
+    /// that hold Markdown.
+    fn any_table() -> impl Strategy<Value = TableReport> {
+        (
+            proptest::collection::btree_map(any::<i64>(), any::<i64>(), 0..3),
+            proptest::collection::vec(any_text(), 0..3),
+            0..3usize,
+            proptest::option::of(any::<i64>()),
+        )
+            .prop_map(|(merged, constraints, exempted, next_id)| {
+                let mut report = labels_report();
+                // A merged row is a dropped one, as the table writer counts it.
+                report.dropped = merged.keys().copied().collect();
+                report.merged = merged;
+                report.refused = constraints
+                    .into_iter()
+                    .map(|constraint| RowRefusal {
+                        table: "labels",
+                        key: RowKey::id(5),
+                        rule: TargetRule::Unique { constraint },
+                    })
+                    .collect();
+                report.exempted = vec![report.exempted[0].clone(); exempted];
+                report.next_id = next_id;
+                report
+            })
     }
 
     fn id(number: u32) -> NonZeroU32 {
@@ -1079,8 +1567,8 @@ mod tests {
         let markdown = run.to_markdown();
         let section = markdown
             .split_once("\n## Defects\n\n")
-            .and_then(|(_, rest)| rest.split_once("\n## Rule hits\n"))
-            .expect("a Defects section before Rule hits")
+            .and_then(|(_, rest)| rest.split_once("\n## Tables\n"))
+            .expect("a Defects section before Tables")
             .0;
         assert_eq!(
             section,
@@ -1252,7 +1740,11 @@ mod tests {
             ],
             (any_instant(), any_instant()),
             proptest::option::of(any_text()),
-            (proptest::option::of(any_source()), any_part()),
+            (
+                proptest::option::of(any_source()),
+                any_part(),
+                proptest::collection::vec(any_table(), 0..3),
+            ),
         )
             .prop_map(
                 |(
@@ -1262,7 +1754,7 @@ mod tests {
                     cutoff,
                     (started_at, finished_at),
                     message,
-                    (source, defects),
+                    (source, defects, tables),
                 )| {
                     RunSummary {
                         options: ImportOptions {
@@ -1277,7 +1769,11 @@ mod tests {
                         finished_at,
                         outcome: message
                             .map_or(Outcome::Completed, |message| Outcome::Failed { message }),
-                        parts: ReportParts { source, defects },
+                        parts: ReportParts {
+                            source,
+                            defects,
+                            tables,
+                        },
                     }
                 },
             )
@@ -1411,12 +1907,13 @@ mod tests {
             }
             expected.push("Source");
             expected.push("Defects");
+            expected.push("Tables");
             expected.extend(STEP_SECTIONS.iter().map(|(title, _)| *title));
             expected.push("Not migrated");
             prop_assert_eq!(headings, expected);
             prop_assert_eq!(
                 lines.iter().filter(|line| **line == NO_STEP_YET).count(),
-                STEP_SECTIONS.len()
+                STEP_SECTIONS.len() - usize::from(!run.parts.tables.is_empty())
             );
 
             // The error, verbatim, in the only fenced block.
@@ -1446,21 +1943,49 @@ mod tests {
                 prop_assert_eq!(unescaped_pipes(row), 3, "{}", row);
             }
 
-            // The Defects table, when the detectors recorded anything:
-            // every row one line of exactly eight cells.
-            let separator = "|---|---|---|---|---|---|---|---|";
-            let defect_tables: Vec<&[&str]> = lines
-                .split(|line| line.is_empty())
-                .filter(|paragraph| paragraph.get(1) == Some(&separator))
-                .collect();
-            let records = run.parts.defects.records().len();
-            prop_assert_eq!(defect_tables.len(), usize::from(records > 0));
-            for table in defect_tables {
-                prop_assert_eq!(table.len(), 2 + records);
-                for row in table {
-                    prop_assert!(row.starts_with("| ") || *row == separator, "{}", row);
-                    prop_assert!(row.ends_with(" |") || *row == separator, "{}", row);
-                    prop_assert_eq!(unescaped_pipes(row), 9, "{}", row);
+            // The wider tables, each there only when it has a row: the
+            // Defects table, the target tables, the merged rows, the refused
+            // rows and the exempted rows. Every row is one line with all of
+            // its cells.
+            let tables = &run.parts.tables;
+            for (head, rows) in [
+                (
+                    "| Defect | Subject | Outcome | Rows | Entry | Expected | Found | Proposed |",
+                    run.parts.defects.records().len(),
+                ),
+                (
+                    "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id \
+                     | V1 | V2 | V3 |",
+                    tables.len(),
+                ),
+                (
+                    "| Table | Merged row | Kept row |",
+                    tables.iter().map(|table| table.merged.len()).sum(),
+                ),
+                (
+                    "| Table | Row | Refused by |",
+                    tables.iter().map(|table| table.refused.len()).sum(),
+                ),
+                (
+                    "| Table | Row | Field | Exempted |",
+                    tables.iter().map(|table| table.exempted.len()).sum(),
+                ),
+            ] {
+                let cells = unescaped_pipes(head) - 1;
+                let separator = format!("|{}", "---|".repeat(cells));
+                let found: Vec<&[&str]> = lines
+                    .split(|line| line.is_empty())
+                    .filter(|paragraph| paragraph.first() == Some(&head))
+                    .collect();
+                prop_assert_eq!(found.len(), usize::from(rows > 0), "{}", head);
+                for table in found {
+                    prop_assert_eq!(table.len(), 2 + rows);
+                    prop_assert_eq!(table[1], separator.as_str());
+                    for row in table {
+                        prop_assert!(row.starts_with("| ") || *row == separator, "{}", row);
+                        prop_assert!(row.ends_with(" |") || *row == separator, "{}", row);
+                        prop_assert_eq!(unescaped_pipes(row), cells + 1, "{}", row);
+                    }
                 }
             }
         }

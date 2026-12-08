@@ -7,8 +7,7 @@
 //! within the 2 MiB input limit can take minutes. The sanitiser parses every
 //! body at least twice (ammonia, then the structural pass), so the depth is
 //! bounded before either parse, by [`exceeds_depth`]: one pass of html5ever's
-//! tokenizer, which is linear, with a model of the open elements that stays
-//! linear too.
+//! tokenizer, with a model of the open elements whose own work is linear.
 //!
 //! # Why the model follows the tree builder
 //!
@@ -308,8 +307,7 @@ struct State {
     /// are only tokenized.
     fallback: Option<Fallback>,
     /// Set by the first start tag that goes deeper than the limit. Later
-    /// tokens are only tokenized, so the scan stays linear and the stack
-    /// stops growing.
+    /// tokens are only tokenized, so the stack stops growing.
     exceeded: Option<DepthExceeded>,
     /// What the model told the tokenizer, for the oracle tests.
     #[cfg(test)]

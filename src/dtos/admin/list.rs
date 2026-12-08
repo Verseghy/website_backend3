@@ -1,5 +1,6 @@
 //! The answer of every admin list endpoint, and its refusals (the shared
-//! admin list contract; parity SHR-02, SHR-03; ADR 0005, ADR 0021 §4).
+//! admin list contract; parity SHR-02, SHR-03, SHR-04; ADR 0005, ADR 0020
+//! §3, ADR 0021 §4).
 //!
 //! A list endpoint answers one page as a [`ListResponse`]: the rows and the
 //! total that ra-core's pagination needs. Its query is read by
@@ -12,7 +13,10 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use super::error::{ErrorCode, ErrorEnvelope};
-use crate::domain::list_query::ListQueryError;
+use crate::domain::{
+    list_query::{FilterError, ListQueryError},
+    search_term::SearchTermError,
+};
 
 /// One page of an admin list: the rows, and the number of rows of the
 /// whole list with its filters, as ra-core's `getList` returns them.
@@ -27,6 +31,20 @@ pub struct ListResponse<T> {
     /// How many rows the whole list has with its filters.
     #[ts(type = "number")]
     pub total: u64,
+}
+
+impl<T> ListResponse<T> {
+    /// The answer of a fixed list, whose few rows the code defines (the roles,
+    /// the permissions): every row on one page.
+    ///
+    /// - `data`: the rows of the whole list, in its order.
+    #[must_use]
+    pub fn whole(data: Vec<T>) -> Self {
+        Self {
+            total: data.len() as u64,
+            data,
+        }
+    }
 }
 
 /// The admin error envelope for a list request that the contract refused.
@@ -46,7 +64,22 @@ pub fn list_query_error_envelope(error: &ListQueryError) -> ErrorEnvelope {
         ListQueryError::Sort => ErrorCode::InvalidSort,
         ListQueryError::Order => ErrorCode::InvalidOrder,
         ListQueryError::UnknownFilter(_) => ErrorCode::UnknownFilter,
-        ListQueryError::Filter(_) => ErrorCode::InvalidFilter,
+        ListQueryError::Filter(
+            _,
+            FilterError::Ids
+            | FilterError::Repeated
+            | FilterError::Role
+            | FilterError::Permission
+            | FilterError::True
+            | FilterError::Day
+            | FilterError::Flag,
+        ) => ErrorCode::InvalidFilter,
+        ListQueryError::Filter(_, FilterError::Term(SearchTermError::TooLong)) => {
+            ErrorCode::SearchTermTooLong
+        }
+        ListQueryError::Filter(_, FilterError::Term(SearchTermError::InvalidCharacter)) => {
+            ErrorCode::SearchInvalidTerm
+        }
     };
     ErrorEnvelope {
         description: error.to_string(),
@@ -82,6 +115,17 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_list_counts_its_own_rows() {
+        assert_eq!(
+            ListResponse::whole(vec!["a", "b"]),
+            ListResponse {
+                data: vec!["a", "b"],
+                total: 2,
+            }
+        );
+    }
+
+    #[test]
     fn every_refusal_is_a_422_that_names_its_parameter() {
         for (error, code, field) in [
             (ListQueryError::Page, "invalid_page", "page"),
@@ -89,11 +133,55 @@ mod tests {
             (ListQueryError::Sort, "invalid_sort", "sort"),
             (ListQueryError::Order, "invalid_order", "order"),
             (
-                ListQueryError::UnknownFilter("q".to_owned()),
+                ListQueryError::UnknownFilter("x".to_owned()),
                 "unknown_filter",
+                "x",
+            ),
+            (
+                ListQueryError::Filter("id", FilterError::Ids),
+                "invalid_filter",
+                "id",
+            ),
+            (
+                ListQueryError::Filter("q", FilterError::Repeated),
+                "invalid_filter",
                 "q",
             ),
-            (ListQueryError::Filter("id"), "invalid_filter", "id"),
+            (
+                ListQueryError::Filter("role", FilterError::Role),
+                "invalid_filter",
+                "role",
+            ),
+            (
+                ListQueryError::Filter("extra_permission", FilterError::Permission),
+                "invalid_filter",
+                "extra_permission",
+            ),
+            (
+                ListQueryError::Filter("never_signed_in", FilterError::True),
+                "invalid_filter",
+                "never_signed_in",
+            ),
+            (
+                ListQueryError::Filter("last_login_before", FilterError::Day),
+                "invalid_filter",
+                "last_login_before",
+            ),
+            (
+                ListQueryError::Filter("published", FilterError::Flag),
+                "invalid_filter",
+                "published",
+            ),
+            (
+                ListQueryError::Filter("q", FilterError::Term(SearchTermError::TooLong)),
+                "search.term_too_long",
+                "q",
+            ),
+            (
+                ListQueryError::Filter("q", FilterError::Term(SearchTermError::InvalidCharacter)),
+                "search.invalid_term",
+                "q",
+            ),
         ] {
             let envelope = list_query_error_envelope(&error);
             assert_eq!(envelope.error.status(), 422, "{error:?}");

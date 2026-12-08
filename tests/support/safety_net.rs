@@ -32,6 +32,9 @@
 //! The helper writes and commits through the entity's own methods on the
 //! pool it is given (each check opens and commits its own transaction), and
 //! reads only through SQL and the revision and activity-log models.
+//!
+//! An entity with a trash also runs the checks of [`super::trash`], which
+//! build on this module.
 
 use std::future::Future;
 
@@ -314,6 +317,32 @@ pub async fn assert_failed_entry_rolls_back<E: SafetyNetEntity>(
         Some(id) => Some(record_text::<E>(db, id).await),
         None => None,
     };
+    assert_refused_entry_fails(db, entity_type, async |txn| match id {
+        Some(id) => entity.update(txn, actor, id).await,
+        None => entity.create(txn, actor).await.map(|_| ()),
+    })
+    .await;
+
+    totals.assert_grew::<E>(db, 0, 0).await;
+    if let (Some(id), Some(before)) = (id, record_before) {
+        assert_eq!(
+            record_text::<E>(db, id).await,
+            before,
+            "a failed update of {entity_type} {id} leaves the record as it was"
+        );
+    }
+}
+
+/// Runs `write` in a transaction in which every activity insert fails,
+/// checks that it fails for that reason, and rolls it back.
+///
+/// - `db`: the test's pool.
+/// - `entity_type`: the entity's table, for the messages.
+/// - `write`: the write under test, on the transaction it is given.
+pub async fn assert_refused_entry_fails<F>(db: &DatabaseConnection, entity_type: &str, write: F)
+where
+    F: AsyncFnOnce(&DatabaseTransaction) -> ModelResult<()>,
+{
     db.execute_unprepared(INSTALL_REFUSAL)
         .await
         .expect("install the refusing trigger");
@@ -321,10 +350,7 @@ pub async fn assert_failed_entry_rolls_back<E: SafetyNetEntity>(
     txn.execute_unprepared(&format!("SET LOCAL {REFUSE_ENTRIES_FLAG} = 'on'"))
         .await
         .expect("switch the refusal on for the save's transaction");
-    let outcome = match id {
-        Some(id) => entity.update(&txn, actor, id).await,
-        None => entity.create(&txn, actor).await.map(|_| ()),
-    };
+    let outcome = write(&txn).await;
     // Roll back and remove the trigger before any assertion, so a failing
     // check leaves nothing behind for the rest of the test.
     txn.rollback().await.expect("roll the failed save back");
@@ -342,15 +368,6 @@ pub async fn assert_failed_entry_rolls_back<E: SafetyNetEntity>(
         error.to_string().contains(REFUSED_ENTRY),
         "the save of {entity_type} failed for another reason than its refused entry: {error}"
     );
-
-    totals.assert_grew::<E>(db, 0, 0).await;
-    if let (Some(id), Some(before)) = (id, record_before) {
-        assert_eq!(
-            record_text::<E>(db, id).await,
-            before,
-            "a failed update of {entity_type} {id} leaves the record as it was"
-        );
-    }
     assert_eq!(
         trigger_count(db).await,
         0,
@@ -469,7 +486,7 @@ async fn revisions_of<E: SafetyNetEntity>(
 }
 
 /// The activity entries about record `id` of `E`, oldest first.
-async fn entries_of<E: SafetyNetEntity>(
+pub async fn entries_of<E: SafetyNetEntity>(
     db: &DatabaseConnection,
     id: i64,
 ) -> Vec<activity_log::Model> {

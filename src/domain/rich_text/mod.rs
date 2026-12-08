@@ -23,11 +23,11 @@
 //! This module holds the policy tables, the URL rules, the attribute filter,
 //! the per-element CSS grammar with the canonical style string of §3.1 and
 //! the cases of `css-vectors.jsonl` ([`css`]), the ammonia builder, the
-//! structural pass with its tree-level style rules, the depth scan, the
-//! removal report, the checks of an admin write ([`validate`], editor.md
-//! §7.6), the plain-text copy that search matches against
-//! ([`search_text`], ADR 0020 §2) and the policy manifest that the admin
-//! imports ([`manifest`], editor.md §3.9).
+//! structural pass with its tree-level style rules, the serializer that writes
+//! every tree (`serialize.rs`), the depth scan, the removal report, the checks
+//! of an admin write ([`validate`], editor.md §7.6), the plain-text copy that
+//! search matches against ([`search_text`], ADR 0020 §2) and the policy
+//! manifest that the admin imports ([`manifest`], editor.md §3.9).
 //!
 //! Like everything under `src/domain/`, the module is pure (ADR 0008): the
 //! policy comes in as an argument, built once at boot from the settings.
@@ -53,9 +53,11 @@ pub mod policy;
 pub mod report;
 pub mod sanitize;
 pub mod search_text;
+pub(super) mod serialize;
 pub mod structure;
 pub mod url_rules;
 pub mod validate;
+pub(super) mod walks;
 
 pub use policy::{POLICY_VERSION, PolicyError, SanitizePolicy};
 pub use report::{Removal, RemovalReport, RemovalRule};

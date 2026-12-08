@@ -5,3 +5,14 @@
 [alias]
 loco = "run --"
 loco-tool = "run --"
+
+# Opens ammonia's parsed tree (`Document::to_dom_node`) to the sanitiser, which
+# writes it with its own serializer (src/domain/rich_text/serialize.rs;
+# editor.md §7.4). It is a rustc cfg, not a Cargo feature, so Cargo can set it
+# only for every crate; only ammonia reads it. Under `target`, because Cargo
+# ignores `build.rustflags` when a personal configuration sets flags for a
+# target (a linker, say), while all `target` entries are joined. A `RUSTFLAGS`
+# environment variable replaces these flags, and the build then fails in
+# sanitize.rs: add `--cfg ammonia_unstable` to the variable.
+[target.'cfg(all())']
+rustflags = ["--cfg", "ammonia_unstable"]

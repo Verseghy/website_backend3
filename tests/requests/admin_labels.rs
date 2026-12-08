@@ -1,16 +1,17 @@
 //! `GET /api/admin/labels` and `GET /api/admin/labels/{id}` (parity LBL-01,
-//! SHR-02, SHR-03; ADR 0007 §4, ADR 0020 §4, ADR 0021 §4).
+//! SHR-02, SHR-03, SHR-04; ADR 0007 §4, ADR 0020 §3 and §4, ADR 0021 §4).
 //!
 //! Who may read: `edit labels`, or `edit posts` for the post form's picker;
 //! nobody else (`403`), and nobody without a session (`401`). What the list
 //! answers: live labels only, by name in the Hungarian alphabet then id
-//! descending, 25 to a page, as `{data, total}`, with each refusal of the
-//! list contract a `422` envelope naming its parameter. The record route
+//! descending, 25 to a page, as `{data, total}`, searched by name with `q`,
+//! with each refusal of the list contract a `422` envelope naming its
+//! parameter. The record route
 //! answers a live label, and `404` for anything else. Every answer is
 //! `no-store`. The writes have their own tests (`admin_labels_write.rs`).
 //! Every account and label is invented.
 
-use axum::http::{StatusCode, header::COOKIE};
+use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
 use backend3::{
     domain::{
@@ -199,7 +200,7 @@ async fn the_access_map_offers_the_label_screens_to_edit_labels_only() {
         let body = get(&server, &ctx, me, Some(&writer)).await.json::<Value>();
         assert_eq!(
             body["access"]["labels"],
-            json!(["list", "show", "create", "edit"])
+            json!(["list", "show", "create", "edit", "delete", "restore"])
         );
         let picker_only = account_with(
             &ctx,
@@ -212,7 +213,7 @@ async fn the_access_map_offers_the_label_screens_to_edit_labels_only() {
         let body = get(&server, &ctx, me, Some(&picker_only))
             .await
             .json::<Value>();
-        assert_eq!(body["access"], json!({}));
+        assert_eq!(body["access"], json!({"posts": ["list", "show"]}));
     })
     .await;
 }
@@ -397,12 +398,56 @@ async fn the_queries_the_admin_writes_are_answered_as_the_screen_expects() {
     .await;
 }
 
+/// The search box (SHR-04): `q` as `URLSearchParams` writes it.
+#[tokio::test]
+async fn q_searches_the_live_labels_by_name() {
+    with_server(|server, ctx| async move {
+        for (id, name) in [
+            (1, "Ünnepség"),
+            (2, "ünnepi műsor"),
+            (3, "Sport"),
+            (4, "Régi ünnep"),
+            (5, "50% kedvezmény"),
+            (6, "AA tánccsoport"),
+        ] {
+            label(&ctx, id, name, "#AA0000").await;
+        }
+        trash(&ctx, 4).await;
+        let user = writer(&ctx).await;
+        let longest = format!("q={}", "x".repeat(200));
+        for (query, expected, total) in [
+            // Case and accents do not count; the trash is not searched.
+            ("q=UNNEP", vec![2, 1], 2),
+            ("q=%C3%BCnnep+", vec![2, 1], 2),
+            // With the sort, the page and the id filter of the list.
+            ("q=unnep&sort=id&order=ASC", vec![1, 2], 2),
+            ("q=unnep&perPage=10&page=2", vec![], 2),
+            ("q=unnep&id=1&id=3", vec![1], 1),
+            // `%` is a character, not a wildcard.
+            ("q=%25", vec![5], 1),
+            // The name only, never the colour.
+            ("q=aa", vec![6], 1),
+            ("q=AA0000", vec![], 0),
+            // An empty term is no filter.
+            ("q=&sort=id", vec![1, 2, 3, 5, 6], 5),
+            ("q=+%C2%A0&sort=id", vec![1, 2, 3, 5, 6], 5),
+            // 200 characters are a term like any other.
+            (longest.as_str(), vec![], 0),
+        ] {
+            let response = get(&server, &ctx, &format!("{LIST}?{query}"), Some(&user)).await;
+            assert_page(&response, &expected, total, query);
+        }
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn every_refused_list_query_is_a_422_that_names_its_parameter() {
     with_server(|server, ctx| async move {
         let user = writer(&ctx).await;
         let too_many: Vec<String> = (1..=101).map(|id| format!("id={id}")).collect();
         let too_many = too_many.join("&");
+        let too_long = format!("q={}", "x".repeat(201));
         for (query, code, field) in [
             ("page=0", "invalid_page", "page"),
             ("page=x", "invalid_page", "page"),
@@ -413,13 +458,16 @@ async fn every_refused_list_query_is_a_422_that_names_its_parameter() {
             ("sort=created_at", "invalid_sort", "sort"),
             ("sort=Name", "invalid_sort", "sort"),
             ("order=asc", "invalid_order", "order"),
-            ("q=alma", "unknown_filter", "q"),
+            ("name=alma", "unknown_filter", "name"),
             ("filter=%7B%7D", "unknown_filter", "filter"),
             ("id=abc", "invalid_filter", "id"),
             ("id=0", "invalid_filter", "id"),
             (too_many.as_str(), "invalid_filter", "id"),
+            ("q=a&q=b", "invalid_filter", "q"),
+            ("q=a%00b", "search.invalid_term", "q"),
+            (too_long.as_str(), "search.term_too_long", "q"),
             // The first failing check wins, whatever the order.
-            ("q=x&sort=x&page=0", "invalid_page", "page"),
+            ("q=%00&sort=x&page=0", "invalid_page", "page"),
         ] {
             let response = get(&server, &ctx, &format!("{LIST}?{query}"), Some(&user)).await;
             assert_envelope(
@@ -485,28 +533,25 @@ async fn the_record_route_answers_a_live_label_and_404_for_anything_else() {
 
 #[tokio::test]
 async fn the_label_routes_take_only_their_methods() {
-    // GET and POST on the list, GET and PUT on the record; delete comes
-    // with the trash. axum answers 405 to every other method, with the
-    // admin's `no-store`.
+    // GET and POST on the list, GET, PUT and DELETE on the record, POST on
+    // its restore and its purge. axum answers 405 to every other method,
+    // with the admin's `no-store`.
     with_server(|server, ctx| async move {
         let user = writer(&ctx).await;
         let token = session_token(&ctx, &user, SessionScope::Admin);
         for (path, methods) in [
             (
                 LIST.to_owned(),
-                [
-                    axum::http::Method::PUT,
-                    axum::http::Method::PATCH,
-                    axum::http::Method::DELETE,
-                ],
+                &[Method::PUT, Method::PATCH, Method::DELETE][..],
+            ),
+            (format!("{LIST}/1"), &[Method::POST, Method::PATCH]),
+            (
+                format!("{LIST}/1/restore"),
+                &[Method::GET, Method::PUT, Method::DELETE],
             ),
             (
-                format!("{LIST}/1"),
-                [
-                    axum::http::Method::POST,
-                    axum::http::Method::PATCH,
-                    axum::http::Method::DELETE,
-                ],
+                format!("{LIST}/1/purge"),
+                &[Method::GET, Method::PUT, Method::DELETE],
             ),
         ] {
             for method in methods {

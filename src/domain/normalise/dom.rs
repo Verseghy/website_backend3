@@ -16,8 +16,9 @@
 //! N7 sees, including the one tree-dependent question of the parser, an
 //! `annotation-xml` integration point.
 //!
-//! **N8.** The tree is written with html5ever's serializer and its default
-//! options, as the sanitiser's structural pass writes it: in text only `&`,
+//! **N8.** The tree is written with the sanitiser's serializer
+//! (`domain::rich_text`'s `serialize.rs`), which writes what html5ever's
+//! serializer writes with its default options: in text only `&`,
 //! `<`, `>` and U+00A0 are escaped, in attributes also `"`, so no other
 //! character reference is left (editor.md §3.8). scraper's own `html()` and
 //! `inner_html()` are not used: they serialise with scripting disabled,
@@ -39,12 +40,20 @@
 //! ([`content`]); its children are the body. Every walk here uses the
 //! tree's iterators or an explicit list, never recursion, so a deeply
 //! nested legacy body cannot overflow the stack.
+//!
+//! **Every walk is counted.** The rules reach the nodes of the tree only
+//! through this module: its own functions, such as [`node`] and [`append`],
+//! and the walks that the sanitiser uses too, such as [`descendants`]
+//! (`domain::rich_text`'s `walks.rs`). All of them count the nodes they visit
+//! for the cost tests (`cost.rs`), so a walk that a rule repeats for every
+//! element fails a test. `tests/architecture/tree_walks.rs` keeps the rules
+//! from walking the tree past this module.
 
 use std::io;
 
 use ego_tree::iter::Edge;
-use ego_tree::{NodeId, NodeRef};
-use html5ever::serialize::{HtmlSerializer, SerializeOpts, Serializer};
+use ego_tree::{NodeId, NodeMut, NodeRef};
+use html5ever::serialize::Serializer;
 use html5ever::tendril::StrTendril;
 use html5ever::{Attribute, LocalName, QualName, ns};
 use scraper::node::Element;
@@ -52,6 +61,11 @@ use scraper::{Html, Node};
 
 use crate::domain::rich_text::policy::element_rule;
 use crate::domain::rich_text::report::parse_like_ammonia;
+use crate::domain::rich_text::serialize::HtmlWriter;
+use crate::domain::rich_text::walks::visit;
+pub(super) use crate::domain::rich_text::walks::{
+    ancestors, children_of, descendants, next_siblings, parent, prev_siblings, traverse,
+};
 
 /// Parses a body (N0, see the module documentation).
 ///
@@ -65,9 +79,8 @@ pub(super) fn parse(html: &str) -> Html {
 /// - `html`: a parsed body, edited or not.
 pub(super) fn serialise(html: &Html) -> String {
     let root = html.root_element();
-    let mut out = Vec::new();
-    let mut serializer = HtmlSerializer::new(&mut out, SerializeOpts::default());
-    for edge in root.traverse() {
+    let mut serializer = HtmlWriter::default();
+    for edge in traverse(*root) {
         match edge {
             Edge::Open(node) if node.id() != root.id() => {
                 written(match node.value() {
@@ -92,9 +105,7 @@ pub(super) fn serialise(html: &Html) -> String {
             Edge::Open(_) | Edge::Close(_) => {}
         }
     }
-    drop(serializer);
-    // The serializer writes only `&str` data and ASCII markup.
-    String::from_utf8(out).expect("html5ever's serializer writes UTF-8")
+    serializer.into_html()
 }
 
 /// The attributes of `element` in the order N8 writes them: for an HTML
@@ -132,10 +143,10 @@ fn written_attributes(element: &Element) -> Vec<(&QualName, &str)> {
     ordered
 }
 
-/// The result of one serializer call. The serializer writes into a
-/// `Vec<u8>`, whose `io::Write` never fails.
+/// The result of one serializer call, which never fails: [`HtmlWriter`]
+/// writes into a string.
 fn written(result: io::Result<()>) {
-    result.expect("writing into a Vec<u8> cannot fail");
+    result.expect("writing into a string cannot fail");
 }
 
 /// The id of the `html` element that holds the parsed body.
@@ -151,8 +162,7 @@ pub(super) fn content(html: &Html) -> NodeId {
 /// - `html`: a parsed body.
 /// - `name`: a lower-case tag name.
 pub(super) fn elements_named(html: &Html, name: &str) -> Vec<NodeId> {
-    html.root_element()
-        .descendants()
+    descendants(*html.root_element())
         .filter(|node| html_name(*node) == Some(name))
         .map(|node| node.id())
         .collect()
@@ -184,7 +194,9 @@ pub(super) fn is_white_space(text: &str) -> bool {
 /// - `html`: a parsed body.
 /// - `id`: a node of it.
 pub(super) fn children(html: &Html, id: NodeId) -> Vec<NodeId> {
-    node(html, id).children().map(|child| child.id()).collect()
+    children_of(node(html, id))
+        .map(|child| child.id())
+        .collect()
 }
 
 /// The node `id` of `html`.
@@ -192,7 +204,17 @@ pub(super) fn children(html: &Html, id: NodeId) -> Vec<NodeId> {
 /// - `html`: a parsed body.
 /// - `id`: an id that a walk of this tree returned.
 pub(super) fn node(html: &Html, id: NodeId) -> NodeRef<'_, Node> {
+    visit(1);
     html.tree.get(id).expect("an id of this tree")
+}
+
+/// The node `id` of `html`, to edit it or what is around it.
+///
+/// - `html`: a parsed body.
+/// - `id`: an id that a walk of this tree returned.
+pub(super) fn node_mut(html: &mut Html, id: NodeId) -> NodeMut<'_, Node> {
+    visit(1);
+    html.tree.get_mut(id).expect("an id of this tree")
 }
 
 /// Runs `edit` on the element `id` of `html` and returns its result, or
@@ -208,7 +230,7 @@ pub(super) fn edit_element<R>(
     id: NodeId,
     edit: impl FnOnce(&mut Element) -> R,
 ) -> Option<R> {
-    match html.tree.get_mut(id).expect("an id of this tree").value() {
+    match node_mut(html, id).value() {
         Node::Element(element) => Some(edit(element)),
         _ => None,
     }
@@ -220,7 +242,7 @@ pub(super) fn edit_element<R>(
 /// - `id`: a node below the body's root.
 pub(super) fn unwrap(html: &mut Html, id: NodeId) {
     let children = children(html, id);
-    let mut node = html.tree.get_mut(id).expect("an id of this tree");
+    let mut node = node_mut(html, id);
     for child in children {
         // `insert_id_before` detaches the child from `id` first.
         node.insert_id_before(child);
@@ -237,17 +259,24 @@ pub(super) fn unwrap(html: &mut Html, id: NodeId) {
 /// - `element`: the new element, without children.
 pub(super) fn wrap(html: &mut Html, run: &[NodeId], element: Element) -> NodeId {
     let first = *run.first().expect("a run holds at least one node");
-    let wrapper = html
-        .tree
-        .get_mut(first)
-        .expect("an id of this tree")
+    let wrapper = node_mut(html, first)
         .insert_before(Node::Element(element))
         .id();
-    let mut node = html.tree.get_mut(wrapper).expect("the new element");
-    for &id in run {
-        node.append_id(id);
-    }
+    append(html, wrapper, run);
     wrapper
+}
+
+/// Moves the nodes `children`, in their order, to the end of `parent`.
+///
+/// - `html`: a parsed body.
+/// - `parent`: the new parent.
+/// - `children`: nodes of the tree, none of them `parent` or above it.
+pub(super) fn append(html: &mut Html, parent: NodeId, children: &[NodeId]) {
+    visit(children.len());
+    let mut node = node_mut(html, parent);
+    for &child in children {
+        node.append_id(child);
+    }
 }
 
 /// A new HTML element with attributes in no namespace, in the given order.

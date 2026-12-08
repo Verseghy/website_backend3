@@ -22,6 +22,10 @@
  * send through, and signs in again with the auth provider's
  * `resumeSession`. The page, and any form on it, stays mounted behind it.
  *
+ * A sign-out puts the sign-in page on screen before ra-core empties its
+ * caches, so the page being left never checks the session again: the router
+ * provider of `src/auth/sign-in-navigation.ts`.
+ *
  * The sidebar lists only the resources whose list the account may open: the
  * kit's `app-sidebar.tsx` asks `canAccess` for `list`, which the auth
  * provider answers from the access map of `/auth/me` (ADR 0007 §7). The
@@ -32,7 +36,11 @@
  *
  * The resources are registered here, each with its screens from
  * `src/resources/<resource>/`; their data-provider handlers come from
- * `src/resources/handlers.ts`. So far the labels' list („Címkék”).
+ * `src/resources/handlers.ts`. So far the list and the page of the posts
+ * („Bejegyzések”), the lists of the labels („Címkék”), the authors
+ * („Szerzők”), the roles („Szerepkörök”) and the permissions
+ * („Jogosultságok”), the list and the record page of the accounts
+ * („Felhasználók”), and the media library („Médiatár”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -49,13 +57,28 @@ import { AccessDeniedPage, AuthenticationErrorPage } from "@/auth/AccessPages"
 import type { ActivityEventTarget } from "@/auth/activity-refresh"
 import type { BackendAuthProvider } from "@/auth/auth-provider"
 import type { SessionExpiry } from "@/auth/session-expiry"
+import { useAdminRouterProvider } from "@/auth/sign-in-navigation"
 import { createSignInPage } from "@/auth/SignInPage"
 import { Admin } from "@/components/admin"
 import { Dashboard } from "@/dashboard/Dashboard"
 import { ABOUT_PATH } from "@/layout/AppFooter"
 import { createAppLayout } from "@/layout/AppLayout"
+import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
+import { AuthorList } from "@/resources/authors/AuthorList"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { LabelList } from "@/resources/labels/LabelList"
+import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
+import { MediaLibrary } from "@/resources/media/MediaLibrary"
+import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handlers"
+import { PermissionList } from "@/resources/permissions/PermissionList"
+import { POSTS_RESOURCE } from "@/resources/posts/post-handlers"
+import { PostList } from "@/resources/posts/PostList"
+import { PostShow } from "@/resources/posts/PostShow"
+import { ROLES_RESOURCE } from "@/resources/roles/role-handlers"
+import { RoleList } from "@/resources/roles/RoleList"
+import { USERS_RESOURCE } from "@/resources/users/user-handlers"
+import { UserList } from "@/resources/users/UserList"
+import { UserShow } from "@/resources/users/UserShow"
 import { ADMIN_BASENAME } from "@/router"
 
 /** Props of {@link AdminApp}. */
@@ -137,6 +160,10 @@ export function AdminApp({
       ),
     [sourceCommit, activityTarget, now, refresh, sessionExpiry, account, resume]
   )
+  // Called here, in the data route's element, not below <Admin>: only here
+  // does react-router honour the `flushSync` of its sign-in navigation
+  // (`src/auth/sign-in-navigation.ts`).
+  const routerProvider = useAdminRouterProvider(sessionExpiry)
   const signInPage = useMemo(
     () => createSignInPage(sourceCommit),
     [sourceCommit]
@@ -144,6 +171,7 @@ export function AdminApp({
   return (
     <Admin
       basename={ADMIN_BASENAME}
+      routerProvider={routerProvider}
       dataProvider={dataProvider}
       authProvider={authProvider}
       i18nProvider={i18nProvider}
@@ -171,10 +199,30 @@ export function AdminApp({
           provider. The sidebar lists one when canAccess lets the account
           list it. */}
       <Resource
+        name={POSTS_RESOURCE}
+        list={PostList}
+        show={PostShow}
+        recordRepresentation="title"
+      />
+      <Resource
         name={LABELS_RESOURCE}
         list={LabelList}
         recordRepresentation="name"
       />
+      <Resource
+        name={AUTHORS_RESOURCE}
+        list={AuthorList}
+        recordRepresentation="name"
+      />
+      <Resource name={ROLES_RESOURCE} list={RoleList} />
+      <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />
+      <Resource
+        name={USERS_RESOURCE}
+        list={UserList}
+        show={UserShow}
+        recordRepresentation="name"
+      />
+      <Resource name={MEDIA_RESOURCE} list={MediaLibrary} />
       <CustomRoutes>
         <Route
           path={ABOUT_PATH}

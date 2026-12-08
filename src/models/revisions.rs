@@ -2,6 +2,8 @@
 //! and [`record_save`] writes a save's revision together with the activity
 //! entry that records it, the pair that every create, update and revert of
 //! an admin-editable entity writes in its own transaction (ADR 0011 §7).
+//! [`append_imported`] writes the first revisions of the records that the
+//! legacy import inserted.
 //! [`delete_for_record`] removes a record's revisions in a permanent delete
 //! (ADR 0011 §6).
 //!
@@ -52,6 +54,8 @@
 //!   of the transaction, which the save's audit columns and its activity
 //!   entry get too.
 
+use std::collections::BTreeSet;
+
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend,
@@ -71,10 +75,11 @@ use crate::domain::{
     },
 };
 
-/// No save hooks: a revision is only ever inserted, by [`append`] or
-/// [`record_save`], and the database fills in its id and instant. The table
-/// has no `updated_at`, so the `before_save` that `cargo loco db entities`
-/// generated only returned the model unchanged, and is left out.
+/// No save hooks: a revision is only ever inserted, by [`append`],
+/// [`append_imported`] or [`record_save`], and the database fills in its id
+/// and instant. The table has no `updated_at`, so the `before_save` that
+/// `cargo loco db entities` generated only returned the model unchanged, and
+/// is left out.
 impl ActiveModelBehavior for ActiveModel {}
 
 /// A revision of a record that does not exist, or that this transaction
@@ -125,8 +130,9 @@ pub enum ReadSnapshotError {
 /// - `request_id`: Loco's request id, to group a request's writes; `None`
 ///   outside a request.
 ///
-/// Use it on its own for the importer's revisions, which the importer's
-/// one entry per table records (ADR 0011 §5). A save that the activity log
+/// Use it on its own for an importer's revision, which the importer's one
+/// entry per table records (ADR 0011 §5; [`append_imported`] writes the
+/// `import` revisions of a whole table). A save that the activity log
 /// records per record goes through [`record_save`] instead.
 ///
 /// # Errors
@@ -156,6 +162,91 @@ pub async fn append<S: RevisionSnapshot>(
     lock_record::<S>(txn, entity_id).await?;
     let latest = latest_number_and_reason::<S>(txn, entity_id).await?;
     insert_next::<S>(txn, actor, entity_id, reason, object, latest, request_id).await
+}
+
+/// Writes the `import` revision of records that the legacy import has just
+/// inserted in `txn`, in one statement: revision 1 of each, by the importer
+/// (ADR 0011 §4, "Import"; data-migration.md §5.4).
+///
+/// - `txn`: the import's transaction, which inserted the records.
+/// - `imported`: each record's id in the table that `S::ENTITY_TYPE` names,
+///   with its imported state. At most some thousands at a time: a statement
+///   takes 65,535 bound values, and a revision has seven.
+///
+/// The bulk form of [`append`], for the thousands of rows of an import. It
+/// keeps the same rules: every snapshot goes through [`snapshot_object`] and
+/// the revision through [`check_revision`], and the records' rows are locked,
+/// which proves that each exists. It does not read a latest number, because
+/// a record that was just inserted has none; one that has a revision already
+/// is refused by the unique index on the number.
+///
+/// # Errors
+///
+/// - [`ModelError::Any`] holding a
+///   [`crate::domain::revision::SnapshotError`] for a snapshot type or value
+///   that breaks a rule of [`RevisionSnapshot`];
+/// - [`ModelError::Any`] holding a [`MissingRecord`] for the first record
+///   whose row does not exist;
+/// - [`ModelError::DbErr`] when a statement fails, for example for a record
+///   that has a revision already.
+///
+/// Nothing is written then; a database error leaves `txn` for the caller to
+/// roll back.
+pub async fn append_imported<S: RevisionSnapshot>(
+    txn: &DatabaseTransaction,
+    imported: &[(i64, &S)],
+) -> ModelResult<()> {
+    let (actor, reason) = (Actor::Import, Reason::Import);
+    check_revision(actor, reason, None, None).map_err(ModelError::wrap)?;
+    let revision_no = next_revision_no(None).map_err(ModelError::wrap)?;
+    let rows = imported
+        .iter()
+        .map(|(entity_id, snapshot)| {
+            Ok(ActiveModel {
+                entity_type: ActiveValue::Set(S::ENTITY_TYPE.to_owned()),
+                entity_id: ActiveValue::Set(*entity_id),
+                revision_no: ActiveValue::Set(revision_no),
+                reason: ActiveValue::Set(reason.as_str().to_owned()),
+                schema_version: ActiveValue::Set(S::SCHEMA_VERSION),
+                snapshot: ActiveValue::Set(Value::Object(
+                    snapshot_object(*snapshot).map_err(ModelError::wrap)?,
+                )),
+                created_by: ActiveValue::Set(actor.user_id()),
+                // `id` and `created_at` come from the database, and there is
+                // no request.
+                ..Default::default()
+            })
+        })
+        .collect::<ModelResult<Vec<_>>>()?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // The snapshots passed their check, so the table name is `snake_case`
+    // (see `lock_row`).
+    let ids: Vec<i64> = imported.iter().map(|(entity_id, _)| *entity_id).collect();
+    let locked = txn
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!(
+                "SELECT id FROM {} WHERE id = ANY($1) FOR NO KEY UPDATE",
+                S::ENTITY_TYPE
+            ),
+            [ids.clone().into()],
+        ))
+        .await?
+        .iter()
+        .map(|row| row.try_get_by_index::<i64>(0))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if let Some(&entity_id) = ids.iter().find(|id| !locked.contains(id)) {
+        return Err(ModelError::wrap(MissingRecord {
+            entity_type: S::ENTITY_TYPE,
+            entity_id,
+        }));
+    }
+    Entity::insert_many(rows)
+        .exec_without_returning(txn)
+        .await?;
+    Ok(())
 }
 
 /// One save of a record under the safety net (ADR 0011 §4, §5, §7): what

@@ -155,10 +155,10 @@ jobs:
       - name: Start the legacy MySQL source (compose.yaml, profile import)
         # The import's throwaway source (data-migration.md §3.3, §12):
         # production's MySQL 8.4 with the legacy schema of
-        # tests/fixtures/legacy/schema.sql, no rows, and an account with the
-        # cut-over account's grants. The import_mysql tests of both nextest
-        # runs below read it. A step of this job, so no context changes
-        # (ADR 0022 section 3).
+        # tests/fixtures/legacy/schema.sql, no rows, an account with the
+        # cut-over account's grants, and one for the tests' own databases.
+        # The import_mysql tests of both nextest runs below read it. A step
+        # of this job, so no context changes (ADR 0022 section 3).
         run: docker compose --profile import up --detach --wait --wait-timeout 180 mysql
       - name: Script tests (scripts/tests)
         run: bash scripts/tests/run-all.sh

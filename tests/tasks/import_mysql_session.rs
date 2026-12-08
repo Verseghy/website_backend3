@@ -11,8 +11,8 @@
 //! `src/domain/import_mysql/` (the fingerprint comparison, the refusal of
 //! an early `snapshot_at` and its message); here the session runs them on
 //! the real server. The source holds no rows, so its latest timestamp is
-//! none; the synthetic legacy rows of the steps that follow give it some
-//! (data-migration.md §12).
+//! none; the test of the label names' comparison makes a database of its own
+//! with rows (`with_legacy_rows`).
 
 use std::collections::BTreeSet;
 
@@ -20,7 +20,7 @@ use backend3::{
     domain::import_mysql::{
         fingerprint::{ExpectedColumn, ExpectedTable},
         options::{CanteenAuditLocalBefore, DEFAULT_RESOLUTIONS, ImportOptions, Mode},
-        source_session::SESSION_SETTINGS,
+        source_session::{NAME_GROUP, SESSION_SETTINGS},
         source_tables::SOURCE_TABLES,
     },
     tasks::import_mysql::{
@@ -32,7 +32,10 @@ use backend3::{
 use chrono::{DateTime, Datelike, NaiveDateTime, Utc};
 use sqlx::{Column, MySqlPool, Row, TypeInfo, mysql::MySqlDatabaseError};
 
-use super::import_mysql_source::{CapturedLog, compose_source};
+use super::{
+    import_mysql_source::{CapturedLog, compose_source, task_pool},
+    legacy_rows::with_legacy_rows,
+};
 use crate::support::repository_root;
 
 /// The legacy tables that the import never reads (data-migration.md §9.1).
@@ -244,7 +247,8 @@ async fn reading_the_empty_source_finds_no_timestamp() {
     let source = compose_source().await;
     let facts = read(&source, &options("1970-01-01T00:00:00Z"))
         .await
-        .expect("the session");
+        .expect("the session")
+        .facts;
     assert_eq!(facts.latest_timestamp(), None);
     assert_eq!(facts.auto_increments().len(), SOURCE_TABLES.len());
 
@@ -259,6 +263,53 @@ async fn reading_the_empty_source_finds_no_timestamp() {
         None
     );
     session.close().await.expect("the session unlocks");
+}
+
+/// MySQL itself compares the label names for D8 (data-migration.md §8.1),
+/// under the lock: case, accents and trailing spaces do not tell two names
+/// apart, and `ß` equals `ss`. U+2C60 and U+2C61 stay apart, because the
+/// legacy collation is older than that case pair. A source whose column was
+/// restored with another collation gives the same groups.
+#[tokio::test]
+async fn the_session_groups_the_label_names_under_the_legacy_collation() {
+    let rows = "INSERT INTO posts_labels (id, name, color) VALUES \
+                (9, 'Őszi', '#111111'), (3, 'oszi  ', '#111111'), (12, 'ŐSZI', '#111111'), \
+                (4, 'Straße', '#111111'), (5, 'strasse', '#111111'), \
+                (6, '\u{2c60}', '#111111'), (7, '\u{2c61}', '#111111'), \
+                (8, 'őszi szünet', '#111111');";
+    let other_collation = "ALTER TABLE posts_labels MODIFY `name` varchar(191) CHARACTER SET \
+                           utf8mb4 COLLATE utf8mb4_bin NOT NULL;";
+    for sql in [rows.to_owned(), format!("{rows} {other_collation}")] {
+        with_legacy_rows(&sql, |url| async move {
+            let source = task_pool(&url);
+            let mut session = SourceSession::open(&source, &EXPECTED_SCHEMA)
+                .await
+                .expect("the session opens");
+            let groups: Vec<(u32, u32)> = session
+                .label_groups()
+                .await
+                .expect("the groups")
+                .iter()
+                .map(|row| (row.get("id"), row.get(NAME_GROUP)))
+                .collect();
+            session.close().await.expect("the session unlocks");
+            source.close().await;
+            assert_eq!(
+                groups,
+                [
+                    (3, 3),
+                    (4, 4),
+                    (5, 4),
+                    (6, 6),
+                    (7, 7),
+                    (8, 8),
+                    (9, 3),
+                    (12, 3)
+                ]
+            );
+        })
+        .await;
+    }
 }
 
 /// `schema` with `columns` in place of `table`'s columns.
@@ -368,6 +419,7 @@ async fn no_statement_of_the_session_names_a_table_the_import_never_reads() {
         "FROM information_schema.COLUMNS",
         "FROM information_schema.TABLES",
         "SELECT MAX(`created_at`), MAX(`updated_at`) FROM `posts_data`",
+        "OVER (PARTITION BY `name` COLLATE utf8mb4_unicode_ci)",
         "UNLOCK TABLES",
     ] {
         assert!(text.contains(statement), "{statement} in the log:\n{text}");
@@ -408,6 +460,7 @@ async fn no_statement_of_the_session_names_a_table_the_import_never_reads() {
     for read in [
         "FROM information_schema.TABLES",
         "SELECT MAX(`created_at`), MAX(`updated_at`) FROM `posts_data`",
+        "OVER (PARTITION BY `name` COLLATE utf8mb4_unicode_ci)",
     ] {
         let at = position(read);
         assert!(

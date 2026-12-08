@@ -274,6 +274,14 @@ describe("normalizeStructure (editor.md §5.2 step 10)", () => {
     )
   })
 
+  it("keeps the text around a container that holds nothing apart", () => {
+    expect(structure("<div>a<div> </div>b</div>").html).toBe(
+      "<p>a</p><p> b</p>"
+    )
+    expect(structure("<h2>a<div></div>b</h2>").html).toBe("<h2>a<br>b</h2>")
+    expect(structure("<div>a<div></div></div>").html).toBe("<p>a</p>")
+  })
+
   it("centres the blocks of a center element", () => {
     expect(
       structure(

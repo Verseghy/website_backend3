@@ -7,8 +7,8 @@
 //! after every ammonia pass, inside the same fixed-point loop
 //! (`Sanitizer::sanitize`). It parses ammonia's output again, exactly as
 //! ammonia parses its input (html5ever 0.40.1, a fragment in a `div`
-//! context), and writes the result with html5ever's own serializer, so the
-//! dialect of editor.md §3.8 does not change. It:
+//! context), and writes the result in html5ever's dialect of editor.md §3.8
+//! ([`super::serialize`]). It:
 //!
 //! - removes every child node of an `iframe`: html5ever writes iframe text
 //!   raw, which is inert to an HTML parser but live markup for an XML or
@@ -140,13 +140,15 @@
 
 use std::io;
 
-use html5ever::serialize::{HtmlSerializer, SerializeOpts, Serializer};
+use html5ever::serialize::Serializer;
 use html5ever::{QualName, local_name, ns};
 use scraper::{Html, Node};
 
 use super::css::{self, canonical};
 use super::policy::{ElementRule, element_rule};
 use super::report::{RemovalReport, RemovalRule, parse_like_ammonia};
+use super::serialize::HtmlWriter;
+use super::walks;
 
 /// An invariant of editor.md §7.5 that the input of the structural pass
 /// broke. ammonia's output never does, so each one is a bug in the
@@ -330,11 +332,8 @@ pub fn restructure(html: &str, report: &mut RemovalReport) -> Result<String, Vio
 /// the output length. Apart from tests, which build trees that no parse
 /// produces, the tree is always a fresh parse of ammonia's output.
 fn walk(parsed: &Html, capacity: usize, report: &mut RemovalReport) -> Result<String, Violation> {
-    let mut out = Vec::with_capacity(capacity);
-    let mut serializer = HtmlSerializer::new(&mut out, SerializeOpts::default());
-    let mut stack: Vec<Step<_>> = parsed
-        .root_element()
-        .children()
+    let mut serializer = HtmlWriter::with_capacity(capacity);
+    let mut stack: Vec<Step<_>> = walks::children_of(*parsed.root_element())
         .rev()
         .map(Step::Enter)
         .collect();
@@ -382,7 +381,7 @@ fn walk(parsed: &Html, capacity: usize, report: &mut RemovalReport) -> Result<St
             // The children take the element's place; they stay inside the
             // outer element of the same kind, so the counter is unchanged.
             report.record(rule, tag, None);
-            stack.extend(node.children().rev().map(Step::Enter));
+            stack.extend(walks::children_of(node).rev().map(Step::Enter));
             continue;
         }
         match tag {
@@ -421,11 +420,9 @@ fn walk(parsed: &Html, capacity: usize, report: &mut RemovalReport) -> Result<St
             name: element.name.clone(),
             counted,
         });
-        stack.extend(node.children().rev().map(Step::Enter));
+        stack.extend(walks::children_of(node).rev().map(Step::Enter));
     }
-    drop(serializer);
-    // The serializer writes only `&str` data and ASCII markup.
-    Ok(String::from_utf8(out).expect("html5ever's serializer writes UTF-8"))
+    Ok(serializer.into_html())
 }
 
 /// Checks that every attribute of `element` is one that its content-v1
@@ -538,10 +535,10 @@ fn restyle(
     }
 }
 
-/// The result of one serializer call. The serializer writes into a
-/// `Vec<u8>`, whose `io::Write` never fails.
+/// The result of one serializer call, which never fails: [`HtmlWriter`]
+/// writes into a string.
 fn written(result: io::Result<()>) {
-    result.expect("writing into a Vec<u8> cannot fail");
+    result.expect("writing into a string cannot fail");
 }
 
 #[cfg(test)]

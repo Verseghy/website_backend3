@@ -18,7 +18,9 @@ import { createI18nProvider } from "@/i18n/provider"
 import { DataProviderConfigError, createDataProvider } from "./data-provider"
 import {
   UnreadableAnswerError,
+  createFixedListHandlers,
   createListHandlers,
+  isCount,
   parseListPage,
   type ListRow,
 } from "./list-handlers"
@@ -214,6 +216,8 @@ describe("getList", () => {
     [401, "unauthorized", null, "errors.unauthorized"],
     [422, "invalid_per_page", "perPage", "errors.invalid_per_page"],
     [422, "invalid_sort", "sort", "errors.invalid_sort"],
+    [422, "search.term_too_long", "q", "errors.search.term_too_long"],
+    [422, "search.invalid_term", "q", "errors.search.invalid_term"],
   ])(
     "rejects a %d %s with the envelope's Hungarian message and the status checkError reads",
     async (status, code, field, key) => {
@@ -233,12 +237,12 @@ describe("getList", () => {
   it("shows a code this build does not know with the server's text", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () =>
       json(422, {
-        ...envelope("search.term_too_long", "q"),
-        description: "Too long",
+        ...envelope("probe.too_new", "q"),
+        description: "Too new",
       })
     )
     const error = await rejection(provider(fetch).getList("probes", {}))
-    expect(error).toMatchObject({ status: 422, message: "Too long" })
+    expect(error).toMatchObject({ status: 422, message: "Too new" })
   })
 
   it("rejects a refusal without an envelope with the generic Hungarian message", async () => {
@@ -602,6 +606,88 @@ describe("the in-place sign-in and ra-core's signal (ADR 0006, D158)", () => {
     )
     expect(error).toBe(controller.signal.reason)
     expect(error).not.toBeInstanceOf(UnreadableAnswerError)
+  })
+})
+
+describe("createFixedListHandlers", () => {
+  /**
+   * The data provider with a fixed list of rows that have a text id.
+   *
+   * @param fetch - the stub that the provider's `request` calls.
+   * @returns the provider.
+   */
+  function fixedProvider(fetch: typeof globalThis.fetch) {
+    return createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: {
+        fixed: createFixedListHandlers({
+          path: "/fixed",
+          parseRow: (value) =>
+            value === "refused" ? undefined : { id: String(value) },
+        }),
+      },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+  }
+
+  it("refuses a bad path as createListHandlers does, and registers getList only", () => {
+    const parseRow = () => undefined
+    expect(() => createFixedListHandlers({ path: "fixed", parseRow })).toThrow(
+      DataProviderConfigError
+    )
+    expect(
+      Object.keys(createFixedListHandlers({ path: "/fixed", parseRow }))
+    ).toEqual(["getList"])
+  })
+
+  it("asks without a query and returns every row, whatever ra-core asks for", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      json(200, { data: ["a", "b", "c"], total: 3 })
+    )
+    const controller = new AbortController()
+    await expect(
+      fixedProvider(fetch).getList("fixed", {
+        pagination: { page: 2, perPage: 1 },
+        sort: { field: "id", order: "DESC" },
+        filter: { q: "a" },
+        signal: controller.signal,
+      })
+    ).resolves.toEqual({
+      data: [{ id: "a" }, { id: "b" }, { id: "c" }],
+      total: 3,
+    })
+    expect(urls(fetch)).toEqual(["/api/admin/fixed"])
+    expect(fetch.mock.calls[0]?.[1]?.signal).toBe(controller.signal)
+  })
+
+  it("rejects a refusal with its Hungarian message, and an unreadable row", async () => {
+    const refused = await rejection(
+      fixedProvider(async () => json(403, envelope("forbidden"))).getList(
+        "fixed",
+        {}
+      )
+    )
+    expect(refused).toBeInstanceOf(HttpError)
+    expect(refused).toMatchObject({ message: "errors.forbidden", status: 403 })
+    expect(
+      await rejection(
+        fixedProvider(async () =>
+          json(200, { data: ["a", "refused"], total: 2 })
+        ).getList("fixed", {})
+      )
+    ).toBeInstanceOf(UnreadableAnswerError)
+  })
+})
+
+describe("isCount", () => {
+  it("accepts whole numbers from 0 to 2^53 − 1 only", () => {
+    for (const count of [0, 1, Number.MAX_SAFE_INTEGER]) {
+      expect(isCount(count)).toBe(true)
+    }
+    for (const other of [-1, 0.5, 2 ** 53, NaN, Infinity, "1", null]) {
+      expect(isCount(other)).toBe(false)
+    }
   })
 })
 

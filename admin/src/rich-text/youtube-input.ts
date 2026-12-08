@@ -1,6 +1,6 @@
 /**
  * YoutubeEmbed's one reader of YouTube input (editor.md §4.3 row 9,
- * "YouTube input rules"; ADR 0043 §2-§4).
+ * "YouTube input rules"; ADR 0043 §2-§4; ADR 0049 for Mix lists).
  *
  * Every route that turns YouTube input into a video goes through this
  * module, so the routes cannot read the same input differently: the node's
@@ -15,7 +15,10 @@
  *   `/playlist?list=<id>` on `www.youtube.com`, the bare `youtube.com`,
  *   `m.youtube.com` and `music.youtube.com`; and the embed addresses above.
  *   On a `youtu.be`, watch or shorts link a `t` of `^\d+s?$` becomes the
- *   start unless `start` is there (D131); `t=0` gives none.
+ *   start unless `start` is there (D131); `t=0` gives none. A Mix list
+ *   (`list=RD…`) is dropped from these links, so only the video is
+ *   embedded (D164, ADR 0049); an embed address keeps any list, so a
+ *   stored body loads back unchanged.
  * - **Embed code** (D128): text that is exactly one `<iframe …></iframe>`,
  *   parsed in an inert `DOMParser` document, so its `src` is read as the
  *   browser reads it (`&amp;` decoded), never by a regular expression.
@@ -26,9 +29,9 @@
  * `policy.json` gives the YouTube provider, of the shared id alphabet, or
  * the provider's list-only id (`videoseries`) together with a list. What a
  * reading drops that changes playback (`controls=0`, `end`, `autoplay=1`,
- * `loop`, `playlist`) is listed, so the routes can show the one notice of
- * D134; tracking and deprecated parameters (`si`, `pp`, `rel`, ...) are
- * dropped without a word.
+ * `loop`, `playlist`, a link's Mix list) is listed, so the routes can show
+ * the one notice of D134; tracking and deprecated parameters (`si`, `pp`,
+ * `rel`, ...) are dropped without a word.
  *
  * The module is pure apart from the `DOMParser` its caller passes in.
  */
@@ -69,10 +72,19 @@ export const YOUTUBE_LINK_HOSTS: readonly string[] = [
 export const YOUTUBE_SHORT_HOST = "youtu.be"
 
 /**
- * The player parameters whose loss changes playback, in the order the
- * notice lists them (D134). `controls` and `autoplay` count only with the
- * values that change the player (`0` and `1`); the others count whenever
- * they are present.
+ * How the list id of a YouTube Mix starts: `RD`, then the id of the video
+ * the Mix was started from. No YouTube source documents the prefix; it is
+ * what the Mix links of one watch page had. Every list whose id starts with
+ * it is read as a Mix, other kinds of `RD…` list included (ADR 0049).
+ */
+export const YOUTUBE_MIX_PREFIX = "RD"
+
+/**
+ * The parameters whose loss changes playback, in a fixed order (D134).
+ * `controls` and `autoplay` count only with the values that change the
+ * player (`0` and `1`); `end`, `loop` and `playlist` count whenever they are
+ * present; `list` counts only when it is a Mix list that a link lost
+ * (ADR 0049 §2), so it never comes from an iframe.
  */
 export const DROPPED_OPTIONS = [
   "controls",
@@ -80,9 +92,10 @@ export const DROPPED_OPTIONS = [
   "autoplay",
   "loop",
   "playlist",
+  "list",
 ] as const
 
-/** One player option that a reading dropped and the notice reports. */
+/** One parameter that a reading dropped and the notice reports. */
 export type DroppedOption = (typeof DROPPED_OPTIONS)[number]
 
 /** The YouTube rules of `policy.json` that the reader applies. */
@@ -121,7 +134,8 @@ export interface YoutubeVideo {
  * - `video_id`: the video id is not exactly the policy's length of the id
  *   alphabet, or `videoseries` comes without a list (D132, D129);
  * - `list_type`: a `listType` other than `playlist`, such as `user_uploads`
- *   (a user name, not a playlist) or `search` (no longer served), D129.
+ *   (a user name, not a playlist) or `search` (no longer served), D129; or
+ *   a link to a whole Mix, which names no video to embed (ADR 0049 §1).
  */
 export type YoutubeRefusal = "video_id" | "list_type"
 
@@ -273,8 +287,17 @@ function linkStart(params: URLSearchParams): string | null {
   return t === null || /^0+$/.test(t[1]) ? null : t[1]
 }
 
-/** The playback options of a query that the reading drops (D134). */
-function droppedOptions(params: URLSearchParams): DroppedOption[] {
+/**
+ * The playback options of a query that the reading drops (D134).
+ *
+ * @param params - the query of the address.
+ * @param mixDropped - whether the reading dropped the query's Mix list.
+ * @returns the options, in the order of {@link DROPPED_OPTIONS}.
+ */
+function droppedOptions(
+  params: URLSearchParams,
+  mixDropped: boolean
+): DroppedOption[] {
   return DROPPED_OPTIONS.filter((option) => {
     const value = params.get(option)
     switch (option) {
@@ -282,22 +305,49 @@ function droppedOptions(params: URLSearchParams): DroppedOption[] {
         return value === "0"
       case "autoplay":
         return value === "1"
+      case "list":
+        return mixDropped
       default:
         return value !== null
     }
   })
 }
 
-/** The video a path id names, checked, or the refusal. */
+/**
+ * Which kind of address a video was read from: a `link` loses a Mix list,
+ * an `embed` address keeps it. Stored iframes load through the embed
+ * addresses, and the server keeps every list (editor.md §3.6), so dropping
+ * one there would change a stored body at its next save (ADR 0049 §1).
+ */
+type AddressKind = "link" | "embed"
+
+/**
+ * The video an address names, checked, or the refusal.
+ *
+ * @param kind - whether the address is a link or an embed address.
+ * @param videoId - the video id, or the list-only id for a whole playlist.
+ * @param start - the start in seconds, as digits, or `null`.
+ * @param params - the query of the address, for its list and the options
+ *   the reading drops.
+ * @param rules - the policy's YouTube rules ({@link youtubeRules}).
+ * @returns the video, or why it is refused.
+ */
 function video(
+  kind: AddressKind,
   videoId: string,
   start: string | null,
   params: URLSearchParams,
   rules: YoutubeRules
 ): YoutubeReading {
   const listValue = params.get("list")
-  const list =
-    listValue !== null && inAlphabet(listValue, rules) ? listValue : null
+  const mixDropped =
+    kind === "link" && listValue?.startsWith(YOUTUBE_MIX_PREFIX) === true
+  if (mixDropped && videoId === rules.listOnlyId) {
+    // The whole Mix is all this link names. `video_id` would tell staff to
+    // copy the address again, which would give them the same link.
+    return { kind: "refused", reason: "list_type" }
+  }
+  const list = !mixDropped && inAlphabet(listValue, rules) ? listValue : null
   const candidate: YoutubeVideo = { videoId, start, list }
   if (!isYoutubeVideo(candidate, rules)) {
     return { kind: "refused", reason: "video_id" }
@@ -306,7 +356,7 @@ function video(
     kind: "video",
     video: candidate,
     title: null,
-    dropped: droppedOptions(params),
+    dropped: droppedOptions(params, mixDropped),
   }
 }
 
@@ -339,14 +389,14 @@ function readEmbedPath(url: URL, rules: YoutubeRules): YoutubeReading {
     // `/embed?listType=playlist&list=<id>`: the only playlist form of
     // YouTube's docs, which becomes `/embed/videoseries?list=<id>` (D129).
     return listType === "playlist"
-      ? video(rules.listOnlyId, start, params, rules)
+      ? video("embed", rules.listOnlyId, start, params, rules)
       : NONE
   }
   if (!url.pathname.startsWith(rules.pathPrefix)) {
     return NONE
   }
   const id = url.pathname.slice(rules.pathPrefix.length)
-  return id.includes("/") ? NONE : video(id, start, params, rules)
+  return id.includes("/") ? NONE : video("embed", id, start, params, rules)
 }
 
 /**
@@ -369,7 +419,7 @@ export function readYoutubeEmbedSrc(
 
 /**
  * Reads a lone URL (D130, D131, D136): a share link, a watch, shorts or
- * playlist page, or an embed address.
+ * playlist page, or an embed address. The links lose a Mix list (D164).
  *
  * @param text - the URL; leading and trailing whitespace is ignored.
  * @param rules - the policy's YouTube rules ({@link youtubeRules}).
@@ -391,22 +441,26 @@ export function readYoutubeUrl(
   const path = url.pathname
   if (url.hostname === YOUTUBE_SHORT_HOST) {
     const id = /^\/([^/]+)$/.exec(path)
-    return id === null ? NONE : video(id[1], linkStart(params), params, rules)
+    return id === null
+      ? NONE
+      : video("link", id[1], linkStart(params), params, rules)
   }
   if (YOUTUBE_LINK_HOSTS.includes(url.hostname)) {
     if (path === "/watch") {
       const id = params.get("v")
-      return id === null ? NONE : video(id, linkStart(params), params, rules)
+      return id === null
+        ? NONE
+        : video("link", id, linkStart(params), params, rules)
     }
     const short = /^\/shorts\/([^/]+)$/.exec(path)
     if (short !== null) {
-      return video(short[1], linkStart(params), params, rules)
+      return video("link", short[1], linkStart(params), params, rules)
     }
     if (path === "/playlist") {
-      // A playlist page plays the whole list (D130).
+      // A playlist page plays the whole list (D130), unless it is a Mix.
       return params.get("list") === null
         ? NONE
-        : video(rules.listOnlyId, null, params, rules)
+        : video("link", rules.listOnlyId, null, params, rules)
     }
   }
   return rules.embedHosts.includes(url.hostname)

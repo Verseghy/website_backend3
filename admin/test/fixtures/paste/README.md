@@ -2,8 +2,9 @@
 
 Small clipboard documents shaped like what the sources outside v1's paste
 targets write (editor.md §5.5, §13.5): Google Docs, Google Sheets,
-LibreOffice Writer and Calc, Safari's sanitised Word HTML, and a selection
-of a web page. They are inputs of the paste filter's degrade-safely suite
+LibreOffice Writer and Calc, Safari's sanitised Word HTML, a selection of a
+web page, and a small Word document with pictures for the picture rules
+(§5.3). They are inputs of the paste filter's degrade-safely suite
 (`admin/src/rich-text/paste/degrade-safely.test.ts`), which pastes each one
 through the whole paste path in Chromium, Firefox and WebKit and asserts
 only invariants, and of the editor's golden files
@@ -28,4 +29,5 @@ They are under the repository licence. Each file is the clipboard's
 | `libreoffice-writer.html` | a whole document with the generator `<meta>`, class rules, `p[align]`, `font[color]`, `ol[type]`, `col width="128*"`, a `file:` picture and an `h6` |
 | `libreoffice-calc.html` | `colgroup width` without `col`s, cell hints (`align`, `valign`, `bgcolor`, `height`) and `sdval` attributes |
 | `safari-word.html` | Word desktop HTML as Safari passes it on: computed inline styles, the list quirk `<style>`, a Word table and a `blob:` picture; it carries Word's namespace, so step 1 detects Word |
+| `word-pictures.html` | Word desktop HTML with pictures only where editor.md §13.5 wants them removed: inline with VML in a comment and the `<![if !vml]>` fallback, alone in a paragraph, as live VML, in a table cell and in a list item; step 1 detects Word |
 | `web-page.html` | a web page selection: `section`, `h5`, `mark`, `code`, refused and kept links, `picture` and `figure`, a YouTube iframe with `si` and `controls=0` (invented `si` value), a table with `caption`, `thead` and `tfoot` and a Padlet board in a cell, an image of the site in a list item, `script`, `svg`, a foreign iframe, `dl` and `pre` |

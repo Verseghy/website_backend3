@@ -4,8 +4,9 @@
 //!
 //! A run that completes reads the MySQL source of compose.yaml (profile
 //! `import`; the CI Test job starts it), whose legacy schema matches the
-//! expected DDL and holds no rows, so the run imports nothing and its source
-//! session finds no timestamp. The tests of refusals before the task lock
+//! expected DDL and holds no rows, so the run writes no row but the activity
+//! entry of each table, and its source session finds no timestamp. Runs over
+//! synthetic rows are in `import_labels.rs`. The tests of refusals before the task lock
 //! use a URL on the discard port, where nothing listens: they never connect.
 //! Each test sets the source in its own copy of the app context, because
 //! config/test.yaml configures none.
@@ -76,19 +77,19 @@ fn refused_source_url() -> String {
 }
 
 /// The instant the tests' runs start at.
-fn start() -> DateTime<Utc> {
+pub(crate) fn start() -> DateTime<Utc> {
     "2026-10-31T18:00:00Z".parse().expect("RFC 3339")
 }
 
 /// The directories and the resolution file of one run, in a scratch
 /// directory of their own.
-struct Paths {
+pub(crate) struct Paths {
     /// Holds everything below; removed when the test ends.
     root: ScratchDir,
 }
 
 impl Paths {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = ScratchDir::new("import-task");
         fs::create_dir(root.path().join("storage")).expect("storage_root");
         fs::create_dir(root.path().join("report")).expect("report");
@@ -100,16 +101,16 @@ impl Paths {
         self.root.path().join("storage")
     }
 
-    fn report(&self) -> PathBuf {
+    pub(crate) fn report(&self) -> PathBuf {
         self.root.path().join("report")
     }
 
-    fn resolutions(&self) -> PathBuf {
+    pub(crate) fn resolutions(&self) -> PathBuf {
         self.root.path().join("resolutions.toml")
     }
 
     /// Every argument of a valid run.
-    fn arguments(&self) -> BTreeMap<String, String> {
+    pub(crate) fn arguments(&self) -> BTreeMap<String, String> {
         let text = |path: PathBuf| path.to_string_lossy().into_owned();
         BTreeMap::from([
             ("snapshot_at".to_owned(), "2026-10-23T17:01:02Z".to_owned()),
@@ -139,7 +140,7 @@ impl Paths {
 /// A copy of `ctx` whose `settings.import.source_database_url` is `source`.
 /// The copy shares the database pool and the shared store (the clock) with
 /// `ctx`.
-fn with_source(ctx: &AppContext, source: &str) -> AppContext {
+pub(crate) fn with_source(ctx: &AppContext, source: &str) -> AppContext {
     let mut ctx = ctx.clone();
     let settings = ctx.config.settings.as_mut().expect("a settings section");
     settings["import"]["source_database_url"] = json!(source);
@@ -147,7 +148,10 @@ fn with_source(ctx: &AppContext, source: &str) -> AppContext {
 }
 
 /// Runs the task as Loco's CLI does.
-async fn run(ctx: &AppContext, arguments: BTreeMap<String, String>) -> loco_rs::Result<()> {
+pub(crate) async fn run(
+    ctx: &AppContext,
+    arguments: BTreeMap<String, String>,
+) -> loco_rs::Result<()> {
     run_task::<App>(ctx, Some(&TASK.to_owned()), &Vars { cli: arguments }).await
 }
 
@@ -216,6 +220,16 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 summary["arguments"]["canteen_audit_local_before"],
                 "2022-01-21T00:00:00Z"
             );
+            // The labels step ran over the empty table, and its checks passed.
+            assert_eq!(
+                summary["tables"],
+                json!([{
+                    "table": "labels", "source_table": "posts_labels", "source_rows": 0,
+                    "rows": 0, "dropped": [], "merged": [], "refused": [], "exempted": [],
+                    "next_id": 1, "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
+                }]),
+                "{mode}"
+            );
             // The source session's part: the empty compose source matched
             // the expected DDL and holds no timestamp.
             assert_eq!(summary["source"]["fingerprint"], "matched", "{mode}");
@@ -238,17 +252,17 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 let cell = escape_cell(row.table);
                 assert!(markdown.contains(&cell), "{cell} in {markdown}");
             }
-            // The run reached its end with no detector in this build, so
-            // its Defects part is complete and empty, and so is the sheet.
+            // D8 ran over the empty table, so the Defects part is complete
+            // without a record, and the sheet says that no case was found.
             assert_eq!(
                 summary["defects"],
                 json!({
-                    "complete": true, "checked": [], "uncovered": 0, "refused": 0, "records": [],
+                    "complete": true, "checked": ["D8"], "uncovered": 0, "refused": 0, "records": [],
                 }),
                 "{mode}"
             );
             assert!(
-                markdown.contains("No defect detector ran: this build has none yet."),
+                markdown.contains("\nChecked: D8. Instances: 0 ("),
                 "{markdown}"
             );
             let sheet = fs::read_to_string(paths.report().join("signoff.md")).expect("signoff.md");
@@ -258,7 +272,11 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 "{sheet}"
             );
             assert!(
-                sheet.ends_with(&format!("\n\n{}\n", signoff::NO_DETECTOR)),
+                sheet.ends_with(&format!(
+                    "\n\n{}\n\n## D8: Többször szereplő címkenevek\n\n{}\n",
+                    signoff::COMPLETE,
+                    signoff::NO_INSTANCE
+                )),
                 "{sheet}"
             );
         }
@@ -789,15 +807,16 @@ async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> T
         .expect("a value")
 }
 
-/// data-migration.md §11.1: a dry run, and so far an apply run too, since
-/// no step writes yet, leave every table the import writes empty, and a
-/// later run into the same database is not refused.
+/// data-migration.md §11.1: a dry run leaves every table the import writes
+/// empty, so a later run is not refused. An `apply` run over the empty source
+/// commits its activity entries alone, one per table, and they are enough to
+/// refuse every later run (§4.2).
 #[tokio::test]
-async fn dry_run_and_apply_leave_the_target_empty() {
+async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
     compose_source().await;
     with_app_at(start(), |_router, ctx, _clock| async move {
         let ctx = with_source(&ctx, COMPOSE_SOURCE_URL);
-        for mode in ["dry-run", "apply", "dry-run"] {
+        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 1)] {
             let paths = Paths::new();
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());
@@ -805,9 +824,17 @@ async fn dry_run_and_apply_leave_the_target_empty() {
                 .await
                 .unwrap_or_else(|error| panic!("{mode}: {error}"));
             for (table, rows) in target_row_counts(&ctx.db).await {
-                assert_eq!(rows, 0, "{mode}: {table}");
+                let expected = if table == "activity_log" { entries } else { 0 };
+                assert_eq!(rows, expected, "{mode}: {table}");
             }
         }
+        let message = refusal(&ctx, Paths::new().arguments()).await;
+        assert!(
+            message.starts_with(
+                "refusing to import: the target table `activity_log` already holds a row."
+            ),
+            "{message}"
+        );
     })
     .await;
 }

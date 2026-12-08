@@ -122,11 +122,12 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, auth, error_response, labels, origin,
+    JSON_BODY_LIMIT, auth, authors, authz, error_response, labels, media_library, origin, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
+    users,
 };
 use crate::{
     domain::{
@@ -175,6 +176,49 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("labels", &[AccessAction::Create]),
         AdminRoute::put("/labels/{id}", labels::WRITE, labels::update)
             .serving("labels", &[AccessAction::Edit]),
+        // The label trash (NEW-05, SHR-12; recipe 13 of the project skill):
+        // into the trash and back with `edit labels`, and the permanent
+        // delete with the `admin` role only (ADR 0007 §2, §4).
+        AdminRoute::delete("/labels/{id}", labels::WRITE, labels::delete)
+            .serving("labels", &[AccessAction::Delete]),
+        AdminRoute::post("/labels/{id}/restore", labels::WRITE, labels::restore)
+            .serving("labels", &[AccessAction::Restore]),
+        AdminRoute::post("/labels/{id}/purge", labels::PURGE, labels::purge)
+            .serving("labels", &[AccessAction::Purge]),
+        // Authors (AUT-01): the list and the record, which `edit authors`
+        // reads and `edit posts` reads for the post form's author picker
+        // (ADR 0007 §4), with an access row for `edit authors` only, as for
+        // the labels.
+        AdminRoute::get("/authors", authors::READ, authors::list)
+            .serving("authors", &[AccessAction::List]),
+        AdminRoute::get("/authors/{id}", authors::READ, authors::show)
+            .serving("authors", &[AccessAction::Show]),
+        // Posts (POS-L01 to POS-L03): the list and the record, for `edit
+        // posts` (ADR 0007 §4).
+        AdminRoute::get("/posts", posts::READ, posts::list).serving("posts", &[AccessAction::List]),
+        AdminRoute::get("/posts/{id}", posts::READ, posts::show)
+            .serving("posts", &[AccessAction::Show]),
+        // The read-only roles and permissions lists (RBAC-03, RBAC-04):
+        // `edit users` (ADR 0007 §4).
+        AdminRoute::get("/roles", authz::READ, authz::roles)
+            .serving("roles", &[AccessAction::List]),
+        AdminRoute::get("/permissions", authz::READ, authz::permissions)
+            .serving("permissions", &[AccessAction::List]),
+        // The accounts (RBAC-02, NEW-10): the list and the record, for
+        // `edit users` (ADR 0007 §4).
+        AdminRoute::get("/users", users::READ, users::list).serving("users", &[AccessAction::List]),
+        AdminRoute::get("/users/{id}", users::READ, users::show)
+            .serving("users", &[AccessAction::Show]),
+        // The media library (FILE-01): every operation asks for `manage
+        // media` (ADR 0015 §5).
+        AdminRoute::get("/media", media_library::MANAGE, media_library::list)
+            .serving("media", &[AccessAction::List]),
+        AdminRoute::post(
+            "/media/folders",
+            media_library::MANAGE,
+            media_library::create_folder,
+        )
+        .serving("media", &[AccessAction::Create]),
     ]
 }
 
@@ -688,6 +732,22 @@ mod tests {
                 &[SessionScope::Admin][..],
                 RequestBody::Json,
             ),
+            // ADR 0007 §4: the roles and permissions lists ask for
+            // `edit users`.
+            (
+                Method::GET,
+                "/api/admin/roles".to_owned(),
+                Requirement::Permission(crate::domain::authz::Permission::EditUsers),
+                &[SessionScope::Admin][..],
+                RequestBody::Json,
+            ),
+            (
+                Method::GET,
+                "/api/admin/permissions".to_owned(),
+                Requirement::Permission(crate::domain::authz::Permission::EditUsers),
+                &[SessionScope::Admin][..],
+                RequestBody::Json,
+            ),
         ] {
             assert!(declared.contains(&expected), "{expected:?} in {declared:?}");
         }
@@ -699,6 +759,83 @@ mod tests {
                 "{method} {path}"
             );
         }
+    }
+
+    #[test]
+    fn the_table_declares_the_label_trash_with_its_requirements() {
+        use crate::domain::authz::Permission::EditLabels;
+        // ADR 0007 §4: delete and restore need the resource's permission,
+        // the permanent delete the `admin` role.
+        for (method, path, requirement) in [
+            (
+                Method::DELETE,
+                "/api/admin/labels/{id}",
+                Requirement::Permission(EditLabels),
+            ),
+            (
+                Method::POST,
+                "/api/admin/labels/{id}/restore",
+                Requirement::Permission(EditLabels),
+            ),
+            (
+                Method::POST,
+                "/api/admin/labels/{id}/purge",
+                Requirement::AdminRole,
+            ),
+        ] {
+            let declared: Vec<_> = table()
+                .iter()
+                .filter(|route| *route.method() == method && route.path() == path)
+                .map(|route| (route.requirement(), route.scopes()))
+                .collect();
+            let expected = (requirement, &[SessionScope::Admin][..]);
+            assert_eq!(declared, [expected], "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn authors_are_only_read_with_edit_authors_or_edit_posts() {
+        // ADR 0007 §4: `edit posts` for the post form's author picker. The
+        // writes come with their own slices.
+        use crate::domain::authz::Permission;
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/authors"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let read = Requirement::AnyPermission(&[Permission::EditAuthors, Permission::EditPosts]);
+        assert_eq!(
+            declared,
+            [
+                (Method::GET, "/api/admin/authors".to_owned(), read),
+                (Method::GET, "/api/admin/authors/{id}".to_owned(), read),
+            ]
+        );
+    }
+
+    #[test]
+    fn posts_are_only_read_with_edit_posts() {
+        // ADR 0007 §4. The writes come with their own slices.
+        use crate::domain::authz::Permission;
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/posts"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let read = Requirement::Permission(Permission::EditPosts);
+        assert_eq!(
+            declared,
+            [
+                (Method::GET, "/api/admin/posts".to_owned(), read),
+                (Method::GET, "/api/admin/posts/{id}".to_owned(), read),
+            ]
+        );
     }
 
     #[test]
