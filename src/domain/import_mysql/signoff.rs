@@ -10,9 +10,10 @@
 //!
 //! The sheet lists, per defect whose detector ran, every instance with its
 //! legacy row ids, the paths to open on the live site (`/posts/<id>`,
-//! `/information/<slug>`) and the resolution the import proposes: the
-//! entry's resolution where a valid entry covers the instance, otherwise the
-//! defect's proposed default. It also lists the rows the editors fixed in
+//! `/information/<slug>` and, for each label of a D8 group,
+//! `/search/label/<id>`, ADR 0052) and the resolution the import proposes:
+//! the entry's resolution where a valid entry covers the instance, otherwise
+//! the defect's proposed default. It also lists the rows the editors fixed in
 //! the source as their entry pins (D3), so they see what they signed. An
 //! `N7-accept` entry that is no longer needed, because N7 now removes
 //! nothing unplanned from the unchanged body it was signed for, is not an
@@ -636,6 +637,7 @@ mod tests {
                 || path
                     .strip_prefix("/information/")
                     .is_some_and(|slug| PageSlug::new(slug).is_some())
+                || path.strip_prefix("/search/label/").is_some_and(is_id_list)
         })
     }
 
@@ -710,6 +712,8 @@ mod tests {
             "| Próba Szerző | /posts/55 | 7 |",
             "| 55 | /information/Not A Slug | 7 |",
             "| 55 | https://example.org/x | 7 |",
+            "| 4 | /search/label/Sport | 4 |",
+            "| 4 | /search/term/4 | 4 |",
             "| 55 | /posts/55 | 7 | extra |",
             "Some other sentence.",
             "## D2: Something else",
@@ -720,6 +724,7 @@ mod tests {
             assert!(!allowed(line), "{line}");
         }
         assert!(allowed("| 393, 398 | - | 398 |"));
+        assert!(allowed("| 4, 9 | /search/label/4, /search/label/9 | 9 |"));
         assert!(allowed("| - | - | \\[26, 29\\] |"));
     }
 

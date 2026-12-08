@@ -1,6 +1,6 @@
 # 0047. Import dry runs collect every defect and refusal
 
-- Status: Accepted (2026-11-15)
+- Status: Amended by [0052](0052-duplicate-labels-linked-on-the-sign-off-sheet.md) (2026-12-08)
 - Decision questions: none: records the maintainer's answer of 2026-10-25 to the decision-register item D49 (research: DECISIONS R9), which settles what a dry run of the legacy import does with the defects and refusals that stop `apply`. It amends the second, third and fourth bullets of [ADR 0017](0017-legacy-data-import-normalisation-and-defect-resolution.md) §3.
 
 ## Context

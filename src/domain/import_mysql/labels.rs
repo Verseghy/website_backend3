@@ -42,7 +42,7 @@ use std::{
 };
 
 use super::{
-    defects::{Decisions, DefectId, DefectRule, Instance, Proposal, Subject, Value},
+    defects::{Decisions, DefectId, DefectRule, Instance, Proposal, PublicPath, Subject, Value},
     resolutions::LabelDuplicate,
     tables::{ExemptedRow, Exemption},
     values::RowKey,
@@ -187,8 +187,10 @@ impl DefectRule for DuplicateNames {
     type Resolution = LabelMerge;
     const DEFECT: DefectId = DefectId::D8;
 
-    /// Every group of two or more labels. The proposed default keeps the one
-    /// with the most posts and, on a tie, the lowest id.
+    /// Every group of two or more labels, each with the public page of every
+    /// label, so that the editors who read the sign-off sheet can see which
+    /// label an id is (ADR 0052). The proposed default keeps the one with
+    /// the most posts and, on a tie, the lowest id.
     fn detect(&self, rows: &[GroupedLabel]) -> Vec<Instance<LabelMerge>> {
         let mut groups: BTreeMap<NonZeroU32, Vec<&GroupedLabel>> = BTreeMap::new();
         for label in rows {
@@ -206,6 +208,7 @@ impl DefectRule for DuplicateNames {
                 let listed: Vec<NonZeroU32> = ids.iter().copied().collect();
                 Some(
                     Instance::new(Subject::LabelGroup(group), Value::Ids(listed.clone()))
+                        .with_paths(listed.iter().copied().map(PublicPath::Label).collect())
                         .with_rows(listed)
                         .with_proposed(LabelMerge::proposal(ids, keep)),
                 )
@@ -438,6 +441,10 @@ mod tests {
             ]
         );
         assert_eq!(part.records()[1].rows, ids(&[5, 22, 31]));
+        assert_eq!(
+            part.records()[1].paths,
+            [5, 22, 31].map(|number| PublicPath::Label(id(number)))
+        );
         assert_eq!(merges, LabelMerges([(4, 9), (22, 5), (31, 5)].into()));
         assert_eq!(merges.label_for(4), 9);
         assert_eq!(merges.label_for(9), 9);
@@ -561,6 +568,11 @@ mod tests {
                 .map(|label| label.id.get().into())
                 .collect();
             prop_assert_eq!(merges.changed_ids(), in_groups);
+            // The sign-off sheet opens the page of every label it lists.
+            for record in part.records() {
+                let pages: Vec<_> = record.rows.iter().copied().map(PublicPath::Label).collect();
+                prop_assert_eq!(&record.paths, &pages);
+            }
             prop_assert_eq!(part.uncovered(), part.records().len());
         }
 
