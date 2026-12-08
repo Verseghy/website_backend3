@@ -25,7 +25,7 @@
 //!   storing it and refuses to start on a name that is not a plain
 //!   identifier, because the worker writes the names into SQL.
 //! - `load_config` runs the database-target guard of ADR 0024 §4 (layer 3),
-//!   handing it the `PGHOSTADDR` variable that the PostgreSQL driver reads,
+//!   handing it the `PGHOSTADDR` variable that the PostgreSQL driver reads (ADR 0051),
 //!   and validates the typed settings, including that `settings.metrics.port`
 //!   is not `server.port`, and the admin session's `auth.jwt` section
 //!   (ADR 0006 §1). In production it also refuses every public throwaway key
@@ -247,7 +247,7 @@ pub fn trim_trailing_slash(router: AxumRouter) -> NormalizePath<AxumRouter> {
 /// - `config`: the loaded configuration.
 /// - `pghostaddr`: the value of the `PGHOSTADDR` environment variable, `None`
 ///   when it is unset. The PostgreSQL driver may connect to the address in it
-///   instead of the host in either URI (`domain::database_target`).
+///   instead of the host in either URI (`domain::database_target`, ADR 0051).
 ///
 /// It checks the application database (`database.uri`, with
 /// `dangerously_truncate` and `dangerously_recreate`) and, when present, the
@@ -486,7 +486,7 @@ impl Hooks for App {
         #[expect(
             clippy::disallowed_methods,
             reason = "sqlx reads PGHOSTADDR from the process environment, not from the \
-                      configuration, so the guard must see the same value (ADR 0024 §4)"
+                      configuration, so the guard must see the same value (ADR 0051)"
         )]
         let pghostaddr = std::env::var(database_target::HOSTADDR_VARIABLE).ok();
         enforce_database_guard(env, &config, pghostaddr.as_deref())?;

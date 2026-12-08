@@ -1858,7 +1858,7 @@ blocks 'psql -h localhost' 'PGHOSTADDR=10.0.0.1'
 blocks 'cargo test' 'PGHOSTADDR=10.0.0.1'
 # sqlx 0.9.1 connects to PGHOSTADDR even when the URI names a local host, so
 # for cargo and sea-orm-cli it counts beside every URI: inline, exported or
-# from the environment, with a TCP host, a socket or a -u option.
+# from the environment, with a TCP host, a socket or a -u option (ADR 0051).
 blocks "PGHOSTADDR=192.0.2.1 DATABASE_URL=$local_pg cargo test"
 blocks "export PGHOSTADDR=192.0.2.1; DATABASE_URL=$local_pg cargo nextest run"
 blocks "env PGHOSTADDR=192.0.2.1 cargo loco db migrate" "DATABASE_URL=$local_pg"

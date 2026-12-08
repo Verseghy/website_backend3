@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # guard-bash.sh: the PreToolUse hook that screens every Bash command an agent
 # runs in this repository (layer 2 of the guardrails, ADR 0024 section 4 as
-# amended by ADR 0028, ADR 0035 and ADR 0036).
+# amended by ADR 0028, ADR 0035, ADR 0036 and ADR 0051).
 #
 # Why it exists
 #   Layer 1, the deny rules in .claude/settings.json, matches command text as
@@ -207,7 +207,8 @@
 #         checked unless the command does not use it (see db_targets), so a
 #         local inline PGHOST cannot hide a remote DATABASE_URL;
 #       - it also reads PGHOSTADDR (libpq and sqlx connect to it, sqlx 0.9.1
-#         and later even when the URI names a host) and treats a PGSERVICE or
+#         and later even when the URI names a host, so the environment's value
+#         counts beside every URI, ADR 0051) and treats a PGSERVICE or
 #         service= entry as not checkable;
 #       - a true --force on oc delete or oc replace is blocked even without
 #         --grace-period=0, because kubectl then sets the grace period to 0;
@@ -2437,10 +2438,11 @@ def redis_client_in_text:
 #     sqlx falls back to PGHOST only when that URI names no host, or when no
 #     URI is known (the configuration then decides, and layer 3 checks it, so
 #     a remote PGHOST is refused to be safe). PGHOSTADDR counts beside every
-#     URI, unless an inline value replaces it: sqlx 0.9.1 connects to it even
-#     when the URI names a host, and the hook cannot tell which sqlx a command
-#     runs (0.9.0 lets a host in the URI replace it). Layer 3 checks it again
-#     for the cargo commands, but nothing else does for sea-orm-cli;
+#     URI (ADR 0051), unless an inline value replaces it: sqlx 0.9.1 connects
+#     to it even when the URI names a host, and the hook cannot tell which
+#     sqlx a command runs (0.9.0 lets a host in the URI replace it). Layer 3
+#     checks it again for the cargo commands, but nothing else does for
+#     sea-orm-cli;
 #   - psql and pg_restore use PGHOST unless -h, a host= key or a URI host is
 #     given, but libpq connects to PGHOSTADDR even then, and a PGSERVICE entry
 #     cannot be checked at all; they do not read DATABASE_URL, which is

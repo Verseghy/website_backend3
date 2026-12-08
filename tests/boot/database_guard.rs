@@ -79,8 +79,8 @@ fn destructive_flags_on_a_local_test_database_are_allowed() {
 }
 
 /// `PGHOSTADDR` can redirect every connection, whatever its URI says
-/// (`domain::database_target`), so the guard gets its value beside the
-/// configuration.
+/// (`domain::database_target`, ADR 0051), so the guard gets its value beside
+/// the configuration.
 #[test]
 fn a_non_local_pghostaddr_is_refused_where_only_a_local_database_is_allowed() {
     for environment in [

@@ -1,6 +1,6 @@
 //! Integration tests that a non-local database URI, and a non-local
 //! `PGHOSTADDR` beside a local URI, fail before connecting in the test (and
-//! development, e2e) environment (ADR 0024 §4, layer 3).
+//! development, e2e) environment (ADR 0024 §4, layer 3, and ADR 0051).
 //!
 //! The probe listens on 127.0.0.2: a loopback address, so the test needs no
 //! network, but not one of the addresses the guard accepts as local.

@@ -24,7 +24,7 @@
 //!
 //! A connection is local when every host in its URI is local and the
 //! `PGHOSTADDR` environment variable names no other address (below). ADR 0024
-//! names only the URI's host; the variable counts because the driver may
+//! names only the URI's host; ADR 0051 adds the variable, because the driver may
 //! connect to it instead.
 //!
 //! "Local" means `localhost`, `127.0.0.1`, `::1` or a Unix socket (a host

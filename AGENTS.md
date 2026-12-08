@@ -135,10 +135,10 @@ Local database URLs: `postgres://loco:loco@localhost:5432/backend3_development`,
 `.../backend3_test` and `.../backend3_e2e`. Tests, development and E2E refuse
 any database that is not local, and a `PGHOSTADDR` in the environment that
 holds an IP address other than 127.0.0.1 and ::1, which the PostgreSQL driver
-may connect to instead of the URL's host. Unset it in the shell; an agent puts
-an empty value before the command (`PGHOSTADDR= cargo test`) or is started
-without the variable, because the guardrail hook does not read `unset` or
-`env -u`.
+may connect to instead of the URL's host (ADR 0051). Unset it in the shell; an
+agent puts an empty value before the command (`PGHOSTADDR= cargo test`) or is
+started without the variable, because the guardrail hook does not read `unset`
+or `env -u`.
 
 The legacy import (`import_mysql`, data-migration.md) reads a MySQL source.
 Locally and in the CI `Test` job that is the `mysql` service of
