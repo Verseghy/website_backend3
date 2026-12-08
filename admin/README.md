@@ -23,7 +23,7 @@ licences (see `../THIRD_PARTY.md`).
 | `src/components/admin/`, `src/components/ui/` | vendored shadcn-admin-kit and shadcn/ui code, with `LICENSE` and `LOCAL_CHANGES.md` |
 | `e2e/` | Playwright tests against a running backend3, with the seed values they expect (`seed-account.ts`, `seed-labels.ts`, `seed-authors.ts`, `seed-posts.ts`, `seed-pages.ts`) |
 | `eslint-rules/` | the `local/` lint rules: no UI literals (ADR 0021 §7), no ungated buttons (ADR 0007 §7), no undoable writes (`CLAUDE.md`, "One sign-out") |
-| `scripts/`, `license-policy.json` | the production-dependency licence check (ADR 0022 §4), the Vite plugin that completes the licence notices of the bundled packages and copied code, `dist/licenses.txt` (ADR 0038), and the clean-room check that no `@react-admin/` (Enterprise) package is named (ADR 0011 §8, ADR 0018 §3.4) |
+| `scripts/`, `license-policy.json` | the production-dependency licence check (ADR 0022 §4), the Vite plugin that completes the licence notices of the bundled packages and copied code, `dist/licenses.txt` (ADR 0038), the Vite plugin that writes the Brotli and gzip copies of the build's text files, with the check that the image build runs on them (ADR 0055, Proposed), and the clean-room check that no `@react-admin/` (Enterprise) package is named (ADR 0011 §8, ADR 0018 §3.4) |
 
 Commands, rules and the gate are in `CLAUDE.md`. In short: `npm ci`, then
 `npm run dev` (Vite on port 5173, proxying `/api` and `/storage` to a local

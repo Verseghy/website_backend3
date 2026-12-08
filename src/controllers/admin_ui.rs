@@ -21,19 +21,34 @@
 //! answered with `charset=utf-8` in its `Content-Type`, because the file
 //! services send the bare media type and the build writes UTF-8 only.
 //!
+//! **Compressed copies (ADR 0055).** The build writes a Brotli and a gzip
+//! copy beside each of its text files (`admin/scripts/precompress.mjs`), and
+//! the file services send the one that `Accept-Encoding` asks for, with its
+//! `Content-Length`. Nothing from the directory is compressed while a request
+//! waits: a client that accepts neither copy or prefers `identity`, and a
+//! file without one (a font), gets the plain file. What the file services
+//! leave out is done here:
+//!
+//! - every answer with a file says `Vary: Accept-Encoding`;
+//! - a range is cut from the plain file, as if the request named no
+//!   encoding, and a compressed answer does not offer ranges;
+//! - a range with `If-Range`, which continues an interrupted download, is
+//!   answered with the whole file: all copies share one `Last-Modified`, so
+//!   the condition cannot tell which of them the client holds a part of.
+//!
 //! The licence notices of the code bundled into the admin (ADR 0038) are
 //! `dist/licenses.txt`, which the Vite build writes. The root-file row of the
 //! table serves it at `/admin/licenses.txt`, as `text/plain; charset=utf-8`
 //! with `no-cache`; the router needs no route of its own for it.
 //!
 //! `App::before_routes` mounts the router, so Loco wraps it in its whole
-//! middleware stack: request id, logging, compression and the global secure
-//! headers apply to `/admin` exactly as to the API (loco-rs 1.4.0
-//! `boot::setup_routes`). The admin's own security headers (ADR 0023 §6) are
-//! set here with `SetResponseHeaderLayer::overriding`; Loco's
-//! `secure_headers` never overwrites a header that is already present, so
-//! these values win on `/admin` while every other header of the preset is
-//! still added.
+//! middleware stack: request id, logging and the global secure headers apply
+//! to `/admin` exactly as to the API (loco-rs 1.4.0 `boot::setup_routes`),
+//! and only compression passes its files by ([`SkipCompression`]). The
+//! admin's own security headers (ADR 0023 §6) are set here with
+//! `SetResponseHeaderLayer::overriding`; Loco's `secure_headers` never
+//! overwrites a header that is already present, so these values win on
+//! `/admin` while every other header of the preset is still added.
 
 use std::{
     convert::Infallible,
@@ -46,8 +61,11 @@ use axum::{
     body::{Body, Bytes, HttpBody},
     extract::{Request, State},
     http::{
-        HeaderName, HeaderValue, StatusCode, Uri,
-        header::{CACHE_CONTROL, CONTENT_TYPE},
+        HeaderMap, HeaderName, HeaderValue, StatusCode, Uri,
+        header::{
+            ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE,
+            IF_RANGE, RANGE, VARY,
+        },
     },
     response::{IntoResponse, Response},
     routing::get,
@@ -58,6 +76,7 @@ use tower_http::{
     set_header::SetResponseHeaderLayer,
 };
 
+use super::compression::SkipCompression;
 use crate::{
     domain::admin_path::{self, AdminRequest},
     settings::{ADMIN_UI_DIST_DIR_KEY, AdminUiSettings},
@@ -214,8 +233,13 @@ where
     }
 
     let ui = AdminUi {
-        files: ServeDir::new(dist_dir).append_index_html_on_directories(false),
-        index: ServeFile::new(dist_dir.join(INDEX_FILE)),
+        files: ServeDir::new(dist_dir)
+            .append_index_html_on_directories(false)
+            .precompressed_br()
+            .precompressed_gzip(),
+        index: ServeFile::new(dist_dir.join(INDEX_FILE))
+            .precompressed_br()
+            .precompressed_gzip(),
     };
 
     // `get` also answers HEAD; every other method gets axum's 405 with an
@@ -235,7 +259,7 @@ where
 }
 
 /// Answers one GET or HEAD request below `/admin`.
-async fn serve(State(ui): State<AdminUi>, request: Request) -> Response {
+async fn serve(State(ui): State<AdminUi>, mut request: Request) -> Response {
     let rest = request
         .uri()
         .path()
@@ -243,6 +267,7 @@ async fn serve(State(ui): State<AdminUi>, request: Request) -> Response {
         .unwrap_or_default()
         .to_owned();
     let class = admin_path::classify(&rest);
+    prepare_headers(request.headers_mut());
 
     let response = match class {
         AdminRequest::Rejected => not_found(),
@@ -267,9 +292,54 @@ async fn serve(State(ui): State<AdminUi>, request: Request) -> Response {
     let response = if response.status() == StatusCode::NOT_FOUND {
         not_found()
     } else {
-        with_utf8_charset(response)
+        with_settled_encoding(with_utf8_charset(response))
     };
     with_cache_control(response, class)
+}
+
+/// Leaves in the request's headers what the file services should act on.
+///
+/// - `headers`: the request's headers. `Range` goes when `If-Range` comes
+///   with it, and `Accept-Encoding` when a `Range` stays, for the reasons in
+///   the module documentation. [`admin_path::preferred_to_identity`] says
+///   why `Accept-Encoding` loses `identity` and what is wanted less.
+fn prepare_headers(headers: &mut HeaderMap) {
+    if headers.contains_key(IF_RANGE) {
+        headers.remove(RANGE);
+    }
+    let accepted = headers
+        .get_all(ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(",");
+    let accepted = admin_path::preferred_to_identity(&accepted);
+    headers.remove(ACCEPT_ENCODING);
+    if !headers.contains_key(RANGE)
+        && !accepted.is_empty()
+        && let Ok(accepted) = HeaderValue::from_str(&accepted)
+    {
+        headers.insert(ACCEPT_ENCODING, accepted);
+    }
+}
+
+/// Completes an answer of the file services, whose encoding is final.
+///
+/// It is marked for the compression middleware to leave alone. A success says
+/// that it depends on `Accept-Encoding`, the `304` included, as RFC 9110
+/// §15.4.5 asks. A compressed copy loses the `Accept-Ranges` that the file
+/// services add, because ranges are cut from the plain file only.
+fn with_settled_encoding(mut response: Response) -> Response {
+    response.extensions_mut().insert(SkipCompression);
+    let success = admin_path::is_cacheable_success(response.status().as_u16());
+    let headers = response.headers_mut();
+    if success {
+        headers.insert(VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if headers.contains_key(CONTENT_ENCODING) {
+        headers.remove(ACCEPT_RANGES);
+    }
+    response
 }
 
 /// States `charset=utf-8` on a text response of the file services.
@@ -411,6 +481,64 @@ mod tests {
         // A response without a Content-Type (a 304) gets none.
         let not_modified = with_utf8_charset(StatusCode::NOT_MODIFIED.into_response());
         assert!(not_modified.headers().get(CONTENT_TYPE).is_none());
+    }
+
+    #[test]
+    fn the_file_services_get_only_the_headers_they_should_act_on() {
+        let prepared = |given: &[(HeaderName, &str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in given {
+                headers.append(name, value.parse().expect("a header value"));
+            }
+            prepare_headers(&mut headers);
+            [ACCEPT_ENCODING, RANGE].map(|name| {
+                let value = headers.get(name)?;
+                Some(value.to_str().expect("ASCII").to_owned())
+            })
+        };
+        let some = |value: &str| Some(value.to_owned());
+        let range = (RANGE, "bytes=0-9");
+
+        assert_eq!(prepared(&[]), [None, None]);
+        assert_eq!(prepared(&[(ACCEPT_ENCODING, "identity")]), [None, None]);
+        assert_eq!(
+            prepared(&[(ACCEPT_ENCODING, "gzip, identity"), (ACCEPT_ENCODING, "br")]),
+            [some("gzip,br"), None]
+        );
+        // `identity` counts against the other lines of the header as well.
+        assert_eq!(
+            prepared(&[(ACCEPT_ENCODING, "identity"), (ACCEPT_ENCODING, "br;q=0.5")]),
+            [None, None]
+        );
+        // A range is cut from the plain file ...
+        assert_eq!(
+            prepared(&[(ACCEPT_ENCODING, "br"), range.clone()]),
+            [None, some("bytes=0-9")]
+        );
+        // ... unless it continues a download, which starts again.
+        let if_range = (IF_RANGE, "Tue, 08 Dec 2026 00:00:00 GMT");
+        assert_eq!(
+            prepared(&[(ACCEPT_ENCODING, "br"), range, if_range]),
+            [some("br"), None]
+        );
+    }
+
+    #[test]
+    fn every_answer_of_the_file_services_settles_its_encoding() {
+        for (status, varies) in [(200, true), (206, true), (304, true), (416, false)] {
+            let status = StatusCode::from_u16(status).expect("a status");
+            let answer = (status, [(ACCEPT_RANGES, "bytes")]).into_response();
+            let settled = with_settled_encoding(answer);
+            assert!(settled.extensions().get::<SkipCompression>().is_some());
+            assert_eq!(settled.headers().contains_key(VARY), varies, "{status}");
+            assert_eq!(settled.headers()[ACCEPT_RANGES], "bytes", "{status}");
+        }
+        let copy = [(ACCEPT_RANGES, "bytes"), (CONTENT_ENCODING, "br")].into_response();
+        assert!(
+            !with_settled_encoding(copy)
+                .headers()
+                .contains_key(ACCEPT_RANGES)
+        );
     }
 
     #[test]

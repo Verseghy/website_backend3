@@ -8,6 +8,9 @@
     "module": "nodenext",
     "types": ["node"],
     "skipLibCheck": true,
+    /* compressed-files.spec.ts shares the build plugin's list of text files,
+       a plain ES module with JSDoc types. */
+    "allowJs": true,
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",

@@ -556,6 +556,7 @@ ADRs 0001 to 0024 were accepted on 2026-10-24. ADR 0013 was accepted once the ma
 | [0050](adr/0050-account-locked-entries-for-known-accounts-only.md) | account_locked entries, for known accounts only | Accepted | Amends ADR 0011 §5 and §6 and ADR 0023 §3: a lock of a live account writes `account_locked`; failures and locks of unknown or trashed accounts' addresses write no entry; the sign-in limit per client address counts IPv6 clients per /64 network (D188, D189). |
 | [0051](adr/0051-pghostaddr-counted-as-a-database-target-beside-every-uri.md) | `PGHOSTADDR` counted as a database target beside every URI | Accepted | Amends ADR 0024 §4 layer 3 and ADR 0028 §4: a non-local `PGHOSTADDR` is refused in development, test and e2e, and with a destructive start-up flag elsewhere, whatever host the URI names; the hook counts it for the cargo commands and `sea-orm-cli` too (D174). |
 | [0053](adr/0053-media-folder-create-entries-for-new-media-library-folders.md) | media_folder_create entries for new media library folders | Accepted | Amends ADR 0011 §1 and §5: a new media library folder writes a `media_folder_create` entry (D190). |
+| [0055](adr/0055-compressed-copies-of-the-admin-files-written-at-build-time.md) | Compressed copies of the admin files written at build time | Proposed | Would amend ADR 0004 §3: the admin build writes a Brotli and a gzip copy of each text file, and backend3 sends the one the client accepts instead of compressing. Not yet answered. |
 
 ## Specs
 
