@@ -27,6 +27,10 @@ import {
 } from "./permissions/permission-handlers"
 import { POSTS_RESOURCE, createPostHandlers } from "./posts/post-handlers"
 import { ROLES_RESOURCE, createRoleHandlers } from "./roles/role-handlers"
+import {
+  TRASH_RESOURCE,
+  createGlobalTrashHandlers,
+} from "./trash/global-trash-handlers"
 import { USERS_RESOURCE, createUserHandlers } from "./users/user-handlers"
 
 /**
@@ -46,5 +50,6 @@ export function createResourceHandlers(): Readonly<
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
     [USERS_RESOURCE]: createUserHandlers(),
     [MEDIA_RESOURCE]: createMediaHandlers(),
+    [TRASH_RESOURCE]: createGlobalTrashHandlers(),
   }
 }

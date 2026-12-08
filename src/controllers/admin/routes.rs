@@ -128,7 +128,7 @@ use super::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
-    users,
+    trash, users,
 };
 use crate::{
     domain::{
@@ -145,6 +145,10 @@ use crate::{
 /// A new admin route is one more entry here, with its requirement from
 /// ADR 0007 §4; the module documentation says what the guard does with it.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a table, not logic: one entry per route, all in one place for review"
+)]
 pub fn table() -> Vec<AdminRoute> {
     vec![
         // The sign-in issues the session, so it cannot ask for one
@@ -268,6 +272,15 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::get("/users", users::READ, users::list).serving("users", &[AccessAction::List]),
         AdminRoute::get("/users/{id}", users::READ, users::show)
             .serving("users", &[AccessAction::Show]),
+        // The global trash (NEW-05; ADR 0011 §6): `view logs` sees it and
+        // restores from it, where each record also asks for its resource's
+        // own permission (`trash::TrashedType::restore_requires`); the
+        // permanent delete asks for the `admin` role.
+        AdminRoute::get("/trash", trash::VIEW, trash::list).serving("trash", &[AccessAction::List]),
+        AdminRoute::post("/trash/restore", trash::VIEW, trash::restore)
+            .serving("trash", &[AccessAction::Restore]),
+        AdminRoute::post("/trash/purge", trash::PURGE, trash::purge)
+            .serving("trash", &[AccessAction::Purge]),
         // The media library (FILE-01): every operation asks for `manage
         // media` (ADR 0015 §5).
         AdminRoute::get("/media", media_library::MANAGE, media_library::list)
@@ -848,6 +861,32 @@ mod tests {
             let expected = (requirement, &[SessionScope::Admin][..]);
             assert_eq!(declared, [expected], "{method} {path}");
         }
+    }
+
+    #[test]
+    fn the_table_declares_the_global_trash_with_its_requirements() {
+        // ADR 0011 §6; a restore's per-record check is in `super::trash`.
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/trash"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let view = Requirement::Permission(crate::domain::authz::Permission::ViewLogs);
+        assert_eq!(
+            declared,
+            [
+                (Method::GET, "/api/admin/trash".to_owned(), view),
+                (Method::POST, "/api/admin/trash/restore".to_owned(), view),
+                (
+                    Method::POST,
+                    "/api/admin/trash/purge".to_owned(),
+                    Requirement::AdminRole
+                ),
+            ]
+        );
     }
 
     #[test]

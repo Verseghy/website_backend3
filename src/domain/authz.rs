@@ -733,6 +733,9 @@ pub struct ResourceAccess {
 ///   `edit menu` for the menu form's page picker, which is no screen, as for
 ///   the labels (D153). The writes, Clone, the trash and the history add
 ///   their actions with their routes.
+/// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
+///   `view logs`, and `purge` for the `admin` role. A record's restore also
+///   needs the `restore` of its own resource, so the screen asks about both.
 ///
 /// The tests of this module hold every row to the shape of ADR 0007 §4:
 /// unique resource names, each
@@ -871,6 +874,20 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditPages)],
             ),
+        ],
+    },
+    ResourceAccess {
+        resource: "trash",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::ViewLogs)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::ViewLogs)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
         ],
     },
 ];

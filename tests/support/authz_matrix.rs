@@ -109,10 +109,13 @@ pub const ABSENT_ID: &str = "2147483647";
 ///
 /// The user-editor rule of [`cell_findings`] reaches only the writes under
 /// this path ([`is_user_editor_write`]). A slice that mounts a write of a
-/// user, its roles or its extra grants anywhere else (such as a restore of
-/// the global trash of ADR 0011 §8 that can take a user) extends
+/// user, its roles or its extra grants anywhere else extends
 /// [`is_user_editor_write`] to that route in the same PR, with a probe
-/// test in `tests/requests/authz_matrix.rs`.
+/// test in `tests/requests/authz_matrix.rs`. The global trash's restore
+/// (ADR 0011 §6) is the exception: its route takes records of every type and
+/// asks for `view logs`, so it refuses a user per record, inside a `200`.
+/// `super::trash::assert_delete_and_restore_routes` checks that refusal for
+/// every type, as an account with every permission but the type's own.
 pub const USER_EDITOR_PATH: &str = "/api/admin/users";
 
 /// One kind of account the matrix calls every route as.

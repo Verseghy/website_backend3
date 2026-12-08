@@ -11,7 +11,7 @@
  * message may have placeholders for the envelope's `params` (the `409` of a
  * restore names the record in the way), which `useNotifyRejection` fills.
  *
- * There is no `deleteMany`: no list selects rows.
+ * There is no `deleteMany`: only the global trash selects rows.
  */
 import type { DeletionResponse } from "@/bindings/DeletionResponse"
 import { basePathProblem } from "@/api/base-path"

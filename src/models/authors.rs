@@ -34,6 +34,7 @@
 use loco_rs::prelude::*;
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, PaginatorTrait, Select, TransactionSession,
+    sea_query::Expr,
 };
 
 pub use super::_entities::authors::{ActiveModel, Column, Entity, Model};
@@ -61,6 +62,10 @@ impl Trashable for Entity {
     ///
     /// - `_record`: unused.
     fn entry_label(_record: &Model) -> Option<String> {
+        None
+    }
+
+    fn label_expr() -> Option<Expr> {
         None
     }
 }

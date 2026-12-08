@@ -29,8 +29,8 @@ use backend3::{
 };
 use loco_rs::model::ModelResult;
 use sea_orm::{
-    ActiveValue, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, Statement,
-    Value,
+    ActiveValue, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend,
+    IntoSimpleExpr, Statement, Value, sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +90,10 @@ impl Trashable for notes::Entity {
 
     fn entry_label(record: &notes::Model) -> Option<String> {
         Some(record.title.clone())
+    }
+
+    fn label_expr() -> Option<Expr> {
+        Some(notes::Column::Title.into_simple_expr())
     }
 }
 

@@ -14,6 +14,7 @@ mod admin_origin;
 mod admin_pages;
 mod admin_posts;
 mod admin_routes;
+mod admin_trash;
 mod admin_ui;
 mod admin_users;
 mod auth_activity;

@@ -466,6 +466,15 @@ export const hu = {
         public_url: "URL",
       },
     },
+    // The global trash; its other columns are `trash.deleted_at` and
+    // `trash.deleted_by`.
+    trash: {
+      name: "Lomtár |||| Lomtár",
+      fields: {
+        resource: "Típus",
+        label: "Elem",
+      },
+    },
   },
   // Display names of values the server sends as English identifiers
   // (ADR 0021 §2, §6).
@@ -589,11 +598,17 @@ export const hu = {
     },
   },
   // The trash of every resource (ADR 0011 §3, §6, §8). `name` is the list's
-  // filter, `deleted_at` and `deleted_by` the columns that it adds.
+  // filter, `deleted_at` and `deleted_by` the columns that it adds. The keys
+  // with `_many`, `refused`, `record` and `refusal` are the global trash's,
+  // which takes several records at once.
   trash: {
     name: "Lomtár",
     deleted_at: "Törölve",
     deleted_by: "Törölte",
+    // `type` is the name of the record's resource, as in „Címke: Sport”.
+    record: "%{type}: %{name}",
+    // One refused record, with the message of its `errors.<code>`.
+    refusal: "%{record} – %{reason}",
     delete: {
       question: "Törlöd ezt: „%{name}”?",
       consequence: "Az elem a lomtárba kerül, onnan visszaállítható.",
@@ -602,6 +617,8 @@ export const hu = {
     restore: {
       action: "Visszaállítás",
       done: "Visszaállítva: „%{name}”.",
+      done_many: "%{count} elem visszaállítva.",
+      refused: "Nem sikerült visszaállítani:",
     },
     purge: {
       action: "Végleges törlés",
@@ -609,6 +626,11 @@ export const hu = {
       consequence:
         "Az elem a korábbi változataival együtt törlődik. Ezt nem lehet visszavonni.",
       done: "Véglegesen törölve: „%{name}”.",
+      question_many: "Végleg törlöd a kijelölt elemeket (%{count})?",
+      consequence_many:
+        "Az elemek a korábbi változataikkal együtt törlődnek. Ezt nem lehet visszavonni.",
+      done_many: "%{count} elem véglegesen törölve.",
+      refused: "Nem sikerült véglegesen törölni:",
     },
   },
   // The history panel of every edit page (ADR 0011 §8, ADR 0021 §6).

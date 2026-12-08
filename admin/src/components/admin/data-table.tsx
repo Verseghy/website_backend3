@@ -142,6 +142,7 @@ DataTable.Col = DataTableColumn;
 DataTable.NumberCol = DataTableNumberColumn;
 
 const DataTableHead = ({ children }: { children: ReactNode }) => {
+  const translate = useTranslate();
   const data = useDataTableDataContext();
   const { hasBulkActions = false } = useDataTableConfigContext();
   const { onSelect } = useDataTableCallbacksContext();
@@ -168,6 +169,7 @@ const DataTableHead = ({ children }: { children: ReactNode }) => {
         {hasBulkActions ? (
           <TableHead className="w-8">
             <Checkbox
+              aria-label={translate("ra.action.select_all")}
               onCheckedChange={handleToggleSelectAll}
               checked={
                 selectedIds &&
@@ -216,6 +218,7 @@ const DataTableRow = ({
   children: ReactNode;
   className?: string;
 }) => {
+  const translate = useTranslate();
   const { rowClick, handleToggleItem } = useDataTableCallbacksContext();
   const selectedIds = useDataTableSelectedIdsContext();
   const { hasBulkActions = false } = useDataTableConfigContext();
@@ -272,6 +275,7 @@ const DataTableRow = ({
       {hasBulkActions ? (
         <TableCell className="flex w-8" onClick={handleToggle}>
           <Checkbox
+            aria-label={translate("ra.action.select_row")}
             checked={selectedIds?.includes(record.id)}
             onClick={handleToggle}
           />

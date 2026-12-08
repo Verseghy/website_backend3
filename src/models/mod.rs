@@ -10,6 +10,8 @@
 //! - [`activity_log`]: the append-only activity log (ADR 0011 §5).
 //! - [`authors`]: the post authors (parity AUT-01), with the live-row finders
 //!   every read of them goes through (ADR 0011 §3).
+//! - [`global_trash`]: the records in the trash of every type, on one list
+//!   (ADR 0011 §8); a model module without an entity.
 //! - [`history`]: one record's revisions and activity entries, with the names
 //!   of their actors, for the history panel (ADR 0011 §8); a model module
 //!   without an entity.
@@ -77,6 +79,7 @@
 pub mod _entities;
 pub mod activity_log;
 pub mod authors;
+pub mod global_trash;
 pub mod history;
 pub mod job_queue;
 pub mod labels;
