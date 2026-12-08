@@ -1008,8 +1008,8 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      `x-request-id` header. Do not read the header yourself;
    - `ip`: only for sign-in and account events, the address that Loco's
      `remote_ip` middleware resolved (ADR 0023 §2), canonical (an IPv4
-     address in its IPv6 form becomes the IPv4 address); `None` where the
-     configuration leaves the middleware off.
+     address in its IPv6 form becomes the IPv4 address) and always in full;
+     `None` where the configuration leaves the middleware off.
 
    An admin handler gets the request id and the address from the extractor
    `controllers::admin::client_context::ClientContext`, whose inner
@@ -1019,15 +1019,16 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    the account: `entity` is `EntityRef::record("users", id)`. Its actor is
    the account that acted (`Actor::User(id)`), which is how the
    anonymisation finds the entries whose `ip` it clears (`actor_id = <id>`,
-   ADR 0011 section 6). The one exception so far is `login_failed`: its
-   caller has not signed in, so it is written by `Actor::System`, and
-   section 6 names it separately ("`login_failed` entries for the
-   account"), so a failed attempt is never put on the account's owner.
+   ADR 0011 section 6). The exceptions so far are `login_failed` and
+   `account_locked`: their caller has not signed in, so they are written by
+   `Actor::System`, and the anonymisation finds them by their record
+   (section 6, "`login_failed` entries for the account", to which ADR 0050
+   adds `account_locked`), so a failed attempt is never put on the
+   account's owner.
    Every other account entry, including one written before a full sign-in
    (`password_changed` by a reset link, `recovery_code_used` at the
    two-factor step), takes the account as its actor unless its own slice
-   decides otherwise and amends section 6 to match; `account_locked` is
-   settled by the ADR that adds it (login-throttle-address).
+   decides otherwise and amends section 6 to match.
 2. **Record it on the change's transaction**:
    `activity_log::record(&txn, actor, entry)`, with the actor passed down
    from the controller (`Actor::User(session.user.id)`, the account of the
@@ -1040,11 +1041,15 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    transaction (`users::record_failed_sign_in(&ctx.db, ...)`), so it cannot
    be put on the request's transaction by mistake. That transaction also
    counts the failure on the sign-in throttle (`models::login_throttle`,
-   ADR 0023 section 3), and it runs the same statements for an address
+   ADR 0023 section 3), per e-mail address and per client address, an IPv6
+   client by its /64 network (`domain::throttle::client_network`, ADR 0050
+   section 3), and it runs the same statements for an address
    without an account, whose entry it rolls back to a savepoint, so the time
    of the answer does not tell the two apart (research: DECISIONS R32
-   (D150)); an entry that a later slice adds to a failure (`account_locked`)
-   follows the same pattern. A refused entry of a failed sign-in never
+   (D150)); the `account_locked` entry of a failure that locks the account
+   (ADR 0050) has a savepoint of its own, and an entry that a later slice
+   adds to a failure follows the same pattern. An account in the trash
+   counts as no account here (D149). A refused entry of a failed sign-in never
    changes its answer: it is logged, and the answer is the same `401` as for
    an unknown address. A failure that cannot be counted answers `500`, for
    every address and for a right password too.
@@ -1074,8 +1079,9 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    rule for string codes), and the schema snapshot. A new account action
    also drops and re-adds `activity_log_ip_account_only` and
    `activity_log_label_content_only` with the whole list of account
-   actions. `tests/models/activity_log.rs` fails while the CHECKs and
-   `Action::ALL` differ.
+   actions, as `m20261208_000100_activity_account_locked` does.
+   `tests/models/activity_log.rs` fails while the CHECKs and `Action::ALL`
+   differ.
 5. **Tests**: model tests assert the entries each operation writes (action,
    actor, entity, label, the changed field names) and that a failed entry
    rolls the change back. Compare `occurred_at` with the database's clock,

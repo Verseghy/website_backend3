@@ -1,5 +1,7 @@
-//! The per-account sign-in throttle (ADR 0023 §3): when an account is
-//! locked, for how long, and what a failure does to its counter.
+//! The two sign-in throttles (ADR 0023 §3): when failed attempts refuse the
+//! next one, for how long, and what a failure does to the stored state.
+//!
+//! **Per account** ([`AccountThrottle`]):
 //!
 //! - After [`AccountThrottle::max_failures`] consecutive failures (5) the
 //!   account is locked for `lock_secs` (1 minute). Each failure after a lock
@@ -21,9 +23,26 @@
 //! clock that was hours ahead for a moment would keep an address locked for
 //! those hours after it was corrected.
 //!
+//! **Per client address** ([`AddressThrottle`]): a sliding window. Once
+//! `max_failures` attempts (20) from one address have failed within
+//! `window_secs` (15 minutes), its attempts are refused until the oldest of
+//! those failures is that old. An IPv4 client is counted by its address and
+//! an IPv6 client by its /64 network ([`client_network`]). The instants of
+//! the failures are stored, and only those that can still matter. Unlike the
+//! account's counter, a success clears nothing: otherwise someone with an
+//! account of their own could sign in after every few guesses and never
+//! reach the limit. A failure more than `window_secs` ahead of "now" is
+//! ignored, as above.
+//!
+//! An attempt that either throttle refuses is not a failure, because nothing
+//! was checked, so trying again too early makes nobody wait longer.
+//!
 //! Every function takes "now" (ADR 0008 rule 1). `crate::models::login_throttle`
 //! reads and writes the stored counters and decides nothing itself.
 
+// `core::net`, not `std::net`, which `src/domain/` must not name (ADR 0008):
+// the same address types, without the socket APIs.
+use core::net::{IpAddr, Ipv6Addr};
 use std::num::{NonZeroU16, NonZeroU32};
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -84,8 +103,12 @@ pub struct Failures {
 /// column that stores it. The lock has long reached its longest by then.
 pub const MAX_COUNT: u32 = i32::MAX.unsigned_abs();
 
-/// A lock that still runs: no attempt is checked before it ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A lock that still runs, of an account or of a client address whose window
+/// is full: no attempt is checked before it ends.
+///
+/// The lock that ends later is the greater one, and no lock (`None`) is less
+/// than any, so `max` of two `Option<Locked>` is the one to wait for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Locked {
     /// When the lock ends; an attempt at this instant is checked again.
     pub until: DateTime<Utc>,
@@ -223,6 +246,137 @@ impl AccountThrottle {
     }
 }
 
+/// The client addresses that share one window of the per-address throttle:
+/// one IPv4 address, or one IPv6 /64 network. [`client_network`] makes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientNetwork {
+    /// The IPv4 address, or the first address of the IPv6 network.
+    pub address: IpAddr,
+    /// The length of the network's prefix in bits: 32 for IPv4, 64 for IPv6.
+    pub prefix: u8,
+}
+
+/// What the per-address throttle counts the client at `address` on
+/// (ADR 0023 §3, as amended by ADR 0050 §3).
+///
+/// - `address`: the client's full address.
+///
+/// An IPv4 client is counted by its address, and an IPv6 client by its /64
+/// network, because one IPv6 connection usually gets a whole /64. An IPv4
+/// address in its IPv6 form (`::ffff:192.0.2.1`) is that IPv4 address: as an
+/// IPv6 one it would share `::/64` with every other.
+///
+/// Only the throttle groups addresses. What people read, such as the `ip` of
+/// an activity entry, keeps the full one.
+#[must_use]
+pub fn client_network(address: IpAddr) -> ClientNetwork {
+    match address.to_canonical() {
+        IpAddr::V4(host) => ClientNetwork {
+            address: host.into(),
+            prefix: 32,
+        },
+        IpAddr::V6(host) => {
+            let [a, b, c, d, ..] = host.segments();
+            ClientNetwork {
+                address: Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).into(),
+                prefix: 64,
+            }
+        }
+    }
+}
+
+/// The configured rules of the per-address throttle,
+/// `settings.login_throttle.address` (ADR 0023 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddressThrottle {
+    max_failures: NonZeroU16,
+    window_secs: NonZeroU32,
+}
+
+impl AddressThrottle {
+    /// The rules from the configured values, every one of which is valid.
+    ///
+    /// - `max_failures`: the failures that fill the window.
+    /// - `window_secs`: how long a failure counts.
+    #[must_use]
+    pub const fn new(max_failures: NonZeroU16, window_secs: NonZeroU32) -> Self {
+        Self {
+            max_failures,
+            window_secs,
+        }
+    }
+
+    /// How long a failure counts.
+    fn window(self) -> TimeDelta {
+        TimeDelta::seconds(i64::from(self.window_secs.get()))
+    }
+
+    /// The failures that count at `now`, oldest first: those less than
+    /// `window_secs` old and at most `window_secs` ahead (the module
+    /// documentation says why).
+    ///
+    /// - `failed_at`: the stored failures, in any order.
+    /// - `now`: the instant of the attempt.
+    fn current(self, failed_at: &[DateTime<Utc>], now: DateTime<Utc>) -> Vec<DateTime<Utc>> {
+        let window = self.window();
+        let mut current: Vec<_> = failed_at
+            .iter()
+            .copied()
+            .filter(|&at| now < later(at, window) && at <= later(now, window))
+            .collect();
+        current.sort_unstable();
+        current
+    }
+
+    /// The newest `max_failures` of `sorted`, or all of them when there are
+    /// fewer: the older ones decide nothing.
+    ///
+    /// - `sorted`: failures, oldest first.
+    fn newest(self, sorted: &[DateTime<Utc>]) -> &[DateTime<Utc>] {
+        let limit = usize::from(self.max_failures.get());
+        &sorted[sorted.len().saturating_sub(limit)..]
+    }
+
+    /// The lock of a client address whose window is full at `now`, if it is.
+    /// It ends when the window has room again.
+    ///
+    /// - `failed_at`: the stored failures of its [`client_network`], in any
+    ///   order; empty when there are none.
+    /// - `now`: the instant of the attempt.
+    ///
+    /// As for an account, an attempt that began before the last failure sees
+    /// the lock as well, so no lock has more than twice `window_secs` left.
+    #[must_use]
+    pub fn locked(self, failed_at: &[DateTime<Utc>], now: DateTime<Utc>) -> Option<Locked> {
+        let current = self.current(failed_at, now);
+        let newest = self.newest(&current);
+        if newest.len() < usize::from(self.max_failures.get()) {
+            return None;
+        }
+        newest.first().map(|&oldest| Locked {
+            until: later(oldest, self.window()),
+        })
+    }
+
+    /// The failures to store after one more at `now`, oldest first: those
+    /// that still count, at most `max_failures` of them.
+    ///
+    /// - `failed_at`: the stored failures of the client's [`client_network`],
+    ///   in any order.
+    /// - `now`: the instant of the failed attempt.
+    #[must_use]
+    pub fn after_failure(
+        self,
+        failed_at: &[DateTime<Utc>],
+        now: DateTime<Utc>,
+    ) -> Vec<DateTime<Utc>> {
+        let mut after = self.current(failed_at, now);
+        after.push(now);
+        after.sort_unstable();
+        self.newest(&after).to_vec()
+    }
+}
+
 /// `instant` plus `delta`, or the end of chrono's range when that is past
 /// it.
 fn later(instant: DateTime<Utc>, delta: TimeDelta) -> DateTime<Utc> {
@@ -275,6 +429,8 @@ impl ThrottleKey {
 
 #[cfg(test)]
 mod tests {
+    use core::net::Ipv4Addr;
+
     use proptest::prelude::*;
 
     use super::*;
@@ -477,6 +633,111 @@ mod tests {
         assert_eq!(key(&one_more.repeat(1000)), key(&one_more));
     }
 
+    /// Per-address rules from plain numbers, each at least 1.
+    fn window(max_failures: u16, secs: u32) -> AddressThrottle {
+        AddressThrottle::new(
+            NonZeroU16::new(max_failures).expect("positive"),
+            NonZeroU32::new(secs).expect("positive"),
+        )
+    }
+
+    #[test]
+    fn an_ipv4_client_is_counted_by_its_address_and_an_ipv6_client_by_its_64() {
+        for (address, network, prefix) in [
+            ("192.0.2.1", "192.0.2.1", 32),
+            ("192.0.2.2", "192.0.2.2", 32),
+            // An IPv4 address in its IPv6 form.
+            ("::ffff:192.0.2.1", "192.0.2.1", 32),
+            // The first and the last address of one /64, and its neighbours.
+            ("2001:db8:0:7::", "2001:db8:0:7::", 64),
+            ("2001:db8:0:7:ffff:ffff:ffff:ffff", "2001:db8:0:7::", 64),
+            ("2001:db8:0:6:ffff:ffff:ffff:ffff", "2001:db8:0:6::", 64),
+            ("2001:db8:0:8::", "2001:db8:0:8::", 64),
+            ("::1", "::", 64),
+        ] {
+            let parse = |text: &str| text.parse::<IpAddr>().expect("an address");
+            assert_eq!(
+                client_network(parse(address)),
+                ClientNetwork {
+                    address: parse(network),
+                    prefix
+                },
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn twenty_failures_in_fifteen_minutes_fill_the_window_of_an_address() {
+        // ADR 0023 §3, with one failure every 30 seconds.
+        let rules = window(20, 900);
+        let mut failed_at = Vec::new();
+        let mut now = start();
+        for attempt in 1..=20 {
+            assert_eq!(rules.locked(&failed_at, now), None, "attempt {attempt}");
+            failed_at = rules.after_failure(&failed_at, now);
+            now += TimeDelta::seconds(30);
+        }
+        // Full until the first failure is 15 minutes old, and no longer.
+        let until = start() + TimeDelta::minutes(15);
+        for at in [now, until - TimeDelta::nanoseconds(1)] {
+            assert_eq!(rules.locked(&failed_at, at), Some(Locked { until }), "{at}");
+        }
+        assert_eq!(rules.locked(&failed_at, until), None);
+        // There is room for one: the next failure fills the window until the
+        // second one is 15 minutes old. The first is no longer stored.
+        failed_at = rules.after_failure(&failed_at, until);
+        assert_eq!(failed_at.len(), 20);
+        assert_eq!(failed_at[0], start() + TimeDelta::seconds(30));
+        let next = until + TimeDelta::seconds(30);
+        assert_eq!(
+            rules.locked(&failed_at, until),
+            Some(Locked { until: next })
+        );
+        assert_eq!(rules.locked(&failed_at, next), None);
+    }
+
+    #[test]
+    fn an_address_failure_stamped_by_a_clock_that_ran_ahead_is_forgotten() {
+        let rules = window(1, 900);
+        let quarter = TimeDelta::minutes(15);
+        // Up to one window ahead it counts; further ahead it does not.
+        let ahead = start() + quarter;
+        assert_eq!(
+            rules.locked(&[ahead], start()),
+            Some(Locked {
+                until: ahead + quarter
+            })
+        );
+        let too_far = [ahead + TimeDelta::nanoseconds(1)];
+        assert_eq!(rules.locked(&too_far, start()), None);
+        assert_eq!(rules.after_failure(&too_far, start()), [start()]);
+    }
+
+    #[test]
+    fn a_lowered_limit_applies_to_the_failures_already_stored() {
+        // Four stored failures, a minute apart, under a limit that is now 2.
+        let failed_at = [0, 1, 2, 3].map(|minute| start() + TimeDelta::minutes(minute));
+        let rules = window(2, 900);
+        let until = failed_at[2] + TimeDelta::minutes(15);
+        assert_eq!(
+            rules.locked(&failed_at, failed_at[3]),
+            Some(Locked { until })
+        );
+        assert_eq!(rules.locked(&failed_at, until), None);
+    }
+
+    #[test]
+    fn the_later_of_two_locks_is_the_one_to_wait_for() {
+        let short = Some(Locked { until: start() });
+        let long = Some(Locked {
+            until: start() + TimeDelta::seconds(1),
+        });
+        assert_eq!(short.max(long), long);
+        assert_eq!(long.max(None), long);
+        assert_eq!(None.max(short), short);
+    }
+
     /// Any valid rules.
     fn any_rules() -> impl Strategy<Value = AccountThrottle> {
         (1..=u16::MAX, prop::array::uniform3(1..=u32::MAX)).prop_map(|(max_failures, mut secs)| {
@@ -625,6 +886,91 @@ mod tests {
                 prop_assert!(locked.until > now);
                 prop_assert!(locked.retry_after_secs(now) >= 1);
             }
+        }
+
+        #[test]
+        fn two_ipv6_clients_share_a_window_exactly_when_they_share_a_64(
+            // Not `::/64`, which holds the IPv4 addresses in their IPv6 form.
+            network in 1..=u64::MAX,
+            other_bit in 0..64_u32,
+            hosts in prop::array::uniform2(any::<u64>()),
+        ) {
+            let counted = |network: u64, host: u64| {
+                let bits = (u128::from(network) << 64) | u128::from(host);
+                client_network(Ipv6Addr::from_bits(bits).into())
+            };
+            let start = Ipv6Addr::from_bits(u128::from(network) << 64);
+            let first = counted(network, hosts[0]);
+            prop_assert_eq!(first, counted(network, hosts[1]));
+            prop_assert_eq!(first, ClientNetwork { address: start.into(), prefix: 64 });
+            // The numerically next network, and one that differs in any bit.
+            for other in [network.wrapping_add(1), network ^ (1 << other_bit)] {
+                prop_assert_ne!(first, counted(other, hosts[0]));
+                prop_assert_ne!(first, counted(other, hosts[1]));
+            }
+        }
+
+        #[test]
+        fn an_ipv4_client_is_counted_alone_in_either_form(bits in any::<u32>()) {
+            let host = Ipv4Addr::from_bits(bits);
+            let alone = ClientNetwork { address: host.into(), prefix: 32 };
+            prop_assert_eq!(client_network(host.into()), alone);
+            prop_assert_eq!(client_network(host.to_ipv6_mapped().into()), alone);
+        }
+
+        #[test]
+        fn an_address_fails_at_most_the_limit_in_any_window(
+            max_failures in 1..=6_u16,
+            secs in 1..=60_u32,
+            pauses in prop::collection::vec(0..=30_000_i64, 0..80),
+        ) {
+            // Attempts that all fail, against a list of every failure so far.
+            let rules = window(max_failures, secs);
+            let length = TimeDelta::seconds(secs.into());
+            let mut all = Vec::new();
+            let mut stored = Vec::new();
+            let mut now = start();
+            for pause in pauses {
+                now += TimeDelta::milliseconds(pause);
+                let counted = all.iter().filter(|&&at| now - at < length).count();
+                let locked = rules.locked(&stored, now);
+                prop_assert_eq!(locked.is_some(), counted >= usize::from(max_failures));
+                if let Some(Locked { until }) = locked {
+                    // The wait ends exactly when there is room again.
+                    prop_assert!(until > now && until <= now + length);
+                    prop_assert!(rules.locked(&stored, until).is_none());
+                    prop_assert!(
+                        rules.locked(&stored, until - TimeDelta::nanoseconds(1)).is_some()
+                    );
+                } else {
+                    all.push(now);
+                    stored = rules.after_failure(&stored, now);
+                    prop_assert!(stored.len() <= usize::from(max_failures));
+                    prop_assert_eq!(stored.last(), Some(&now));
+                }
+            }
+        }
+
+        #[test]
+        fn any_stored_failures_at_any_instant_are_judged_without_a_panic(
+            max_failures in 1..=4_u16,
+            secs in 1..=u32::MAX,
+            mut failed_at in prop::collection::vec(any_instant(), 0..10),
+            now in any_instant(),
+        ) {
+            let rules = window(max_failures, secs);
+            let locked = rules.locked(&failed_at, now);
+            if let Some(locked) = locked {
+                let wait = locked.retry_after_secs(now);
+                prop_assert!((1..=2 * u64::from(secs)).contains(&wait));
+            }
+            let after = rules.after_failure(&failed_at, now);
+            prop_assert!(after.contains(&now) || after.len() == usize::from(max_failures));
+            prop_assert!(after.is_sorted());
+            // The stored order does not matter.
+            failed_at.reverse();
+            prop_assert_eq!(rules.locked(&failed_at, now), locked);
+            prop_assert_eq!(rules.after_failure(&failed_at, now), after);
         }
 
         #[test]

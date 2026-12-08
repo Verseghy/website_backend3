@@ -22,6 +22,8 @@
 //! - [`login_throttle`]: the sign-in throttle that every check of a secret
 //!   goes through (ADR 0023 §3); a model module without an entity.
 //! - [`login_throttle_accounts`]: its counters, one per typed e-mail address.
+//! - [`login_throttle_addresses`]: its recent failures per client address,
+//!   per /64 network for IPv6.
 //! - [`media`]: the uploads volume: an upload streamed to staging, optimised
 //!   and renamed into place (ADR 0015 §6, §7); a model module without an
 //!   entity.
@@ -77,6 +79,7 @@ pub mod labels;
 pub mod list_page;
 pub mod login_throttle;
 pub mod login_throttle_accounts;
+pub mod login_throttle_addresses;
 pub mod media;
 pub mod media_library;
 pub mod owned_files;

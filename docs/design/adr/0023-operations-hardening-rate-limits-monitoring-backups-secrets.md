@@ -1,6 +1,6 @@
 # 0023. Operations: hardening, rate limits, monitoring, backups, secrets
 
-- Status: Accepted (2026-10-24)
+- Status: Amended by [0050](0050-account-locked-entries-for-known-accounts-only.md) (2026-12-08)
 - Decision questions: Q35, Q36, Q32a, Q32b (the backup dump option), Q33
 
 ## Context

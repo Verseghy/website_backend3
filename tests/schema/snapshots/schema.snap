@@ -19,14 +19,14 @@ column activity_log.label: text
 column activity_log.details: jsonb
 column activity_log.request_id: text
 column activity_log.ip: inet
-constraint activity_log.activity_log_action_known: CHECK ((action = ANY (ARRAY['create'::text, 'update'::text, 'revert'::text, 'delete'::text, 'restore'::text, 'purge'::text, 'publish'::text, 'unpublish'::text, 'reorder'::text, 'preview_link_regenerated'::text, 'import'::text, 'login'::text, 'login_failed'::text, 'logout'::text, 'password_changed'::text, 'reset_link_issued'::text, 'temporary_password_issued'::text, 'totp_enabled'::text, 'totp_disabled'::text, 'totp_reset'::text, 'recovery_code_used'::text, 'recovery_codes_regenerated'::text, 'account_unlocked'::text, 'user_activated'::text, 'user_deactivated'::text, 'roles_changed'::text, 'grants_changed'::text, 'media_upload'::text, 'media_rename'::text, 'media_move'::text, 'media_delete'::text, 'media_restore'::text, 'media_purge'::text])))
+constraint activity_log.activity_log_action_known: CHECK ((action = ANY (ARRAY['create'::text, 'update'::text, 'revert'::text, 'delete'::text, 'restore'::text, 'purge'::text, 'publish'::text, 'unpublish'::text, 'reorder'::text, 'preview_link_regenerated'::text, 'import'::text, 'login'::text, 'login_failed'::text, 'logout'::text, 'password_changed'::text, 'reset_link_issued'::text, 'temporary_password_issued'::text, 'totp_enabled'::text, 'totp_disabled'::text, 'totp_reset'::text, 'recovery_code_used'::text, 'recovery_codes_regenerated'::text, 'account_locked'::text, 'account_unlocked'::text, 'user_activated'::text, 'user_deactivated'::text, 'roles_changed'::text, 'grants_changed'::text, 'media_upload'::text, 'media_rename'::text, 'media_move'::text, 'media_delete'::text, 'media_restore'::text, 'media_purge'::text])))
 constraint activity_log.activity_log_actor_id_fkey: FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE RESTRICT
 constraint activity_log.activity_log_actor_kind_known: CHECK ((actor_kind = ANY (ARRAY['user'::text, 'system'::text, 'import'::text])))
 constraint activity_log.activity_log_actor_shape: CHECK (((actor_kind = 'user'::text) = (actor_id IS NOT NULL)))
 constraint activity_log.activity_log_details_object: CHECK ((jsonb_typeof(details) = 'object'::text))
 constraint activity_log.activity_log_entity_shape: CHECK (((entity_id IS NULL) OR (entity_type IS NOT NULL)))
-constraint activity_log.activity_log_ip_account_only: CHECK (((ip IS NULL) OR (action = ANY (ARRAY['login'::text, 'login_failed'::text, 'logout'::text, 'password_changed'::text, 'reset_link_issued'::text, 'temporary_password_issued'::text, 'totp_enabled'::text, 'totp_disabled'::text, 'totp_reset'::text, 'recovery_code_used'::text, 'recovery_codes_regenerated'::text, 'account_unlocked'::text, 'user_activated'::text, 'user_deactivated'::text, 'roles_changed'::text, 'grants_changed'::text]))))
-constraint activity_log.activity_log_label_content_only: CHECK (((label IS NULL) OR ((entity_type IS NOT NULL) AND (entity_type <> ALL (ARRAY['users'::text, 'authors'::text, 'colleagues'::text])) AND (action <> ALL (ARRAY['login'::text, 'login_failed'::text, 'logout'::text, 'password_changed'::text, 'reset_link_issued'::text, 'temporary_password_issued'::text, 'totp_enabled'::text, 'totp_disabled'::text, 'totp_reset'::text, 'recovery_code_used'::text, 'recovery_codes_regenerated'::text, 'account_unlocked'::text, 'user_activated'::text, 'user_deactivated'::text, 'roles_changed'::text, 'grants_changed'::text])))))
+constraint activity_log.activity_log_ip_account_only: CHECK (((ip IS NULL) OR (action = ANY (ARRAY['login'::text, 'login_failed'::text, 'logout'::text, 'password_changed'::text, 'reset_link_issued'::text, 'temporary_password_issued'::text, 'totp_enabled'::text, 'totp_disabled'::text, 'totp_reset'::text, 'recovery_code_used'::text, 'recovery_codes_regenerated'::text, 'account_locked'::text, 'account_unlocked'::text, 'user_activated'::text, 'user_deactivated'::text, 'roles_changed'::text, 'grants_changed'::text]))))
+constraint activity_log.activity_log_label_content_only: CHECK (((label IS NULL) OR ((entity_type IS NOT NULL) AND (entity_type <> ALL (ARRAY['users'::text, 'authors'::text, 'colleagues'::text])) AND (action <> ALL (ARRAY['login'::text, 'login_failed'::text, 'logout'::text, 'password_changed'::text, 'reset_link_issued'::text, 'temporary_password_issued'::text, 'totp_enabled'::text, 'totp_disabled'::text, 'totp_reset'::text, 'recovery_code_used'::text, 'recovery_codes_regenerated'::text, 'account_locked'::text, 'account_unlocked'::text, 'user_activated'::text, 'user_deactivated'::text, 'roles_changed'::text, 'grants_changed'::text])))))
 constraint activity_log.activity_log_pkey: PRIMARY KEY (id)
 constraint activity_log.activity_log_revision_shape: CHECK (((revision_id IS NULL) OR (entity_id IS NOT NULL)))
 index activity_log.activity_log_actor_id_occurred_at_idx: CREATE INDEX activity_log_actor_id_occurred_at_idx ON public.activity_log USING btree (actor_id, occurred_at DESC)
@@ -87,6 +87,18 @@ constraint login_throttle_accounts.login_throttle_accounts_failures_not_negative
 constraint login_throttle_accounts.login_throttle_accounts_key_is_sha256: CHECK ((octet_length(key_sha256) = 32))
 constraint login_throttle_accounts.login_throttle_accounts_pkey: PRIMARY KEY (key_sha256)
 index login_throttle_accounts.login_throttle_accounts_pkey: CREATE UNIQUE INDEX login_throttle_accounts_pkey ON public.login_throttle_accounts USING btree (key_sha256)
+
+table login_throttle_addresses
+column login_throttle_addresses.address: inet NOT NULL
+column login_throttle_addresses.failed_at: timestamp with time zone[] NOT NULL
+constraint login_throttle_addresses.login_throttle_addresses_address_is_ipv4_host_or_ipv6_64: CHECK (((masklen(address) =
+    | CASE family(address)
+    |     WHEN 4 THEN 32
+    |     ELSE 64
+    | END) AND (address = (network(address))::inet)))
+constraint login_throttle_addresses.login_throttle_addresses_failed_at_has_no_null: CHECK ((array_position(failed_at, NULL::timestamp with time zone) IS NULL))
+constraint login_throttle_addresses.login_throttle_addresses_pkey: PRIMARY KEY (address)
+index login_throttle_addresses.login_throttle_addresses_pkey: CREATE UNIQUE INDEX login_throttle_addresses_pkey ON public.login_throttle_addresses USING btree (address)
 
 table pages
 column pages.created_at: timestamp with time zone NOT NULL DEFAULT CURRENT_TIMESTAMP

@@ -136,7 +136,7 @@ use crate::{
         seed,
     },
     models::{
-        authors, labels, login_throttle_accounts, pages,
+        authors, labels, login_throttle_accounts, login_throttle_addresses, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
         users::{self, SeedOutcome},
@@ -676,8 +676,9 @@ impl Hooks for App {
     /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`
     /// and `pages`, each before the tables it references. All but the first
     /// also reference `users` (the audit columns), which this leaves alone. The
-    /// sign-in throttle's `login_throttle_accounts` goes too: it references
-    /// nothing, and without its rows every lock is simply over.
+    /// sign-in throttle's `login_throttle_accounts` and
+    /// `login_throttle_addresses` go too: they reference nothing, and without
+    /// their rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
         truncate_table(&ctx.db, post_labels::Entity).await?;
         truncate_table(&ctx.db, posts::Entity).await?;
@@ -685,6 +686,7 @@ impl Hooks for App {
         truncate_table(&ctx.db, authors::Entity).await?;
         truncate_table(&ctx.db, pages::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
+        truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
         Ok(())
     }
 

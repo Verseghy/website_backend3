@@ -17,9 +17,15 @@
 //! `429 too_many_attempts` with `Retry-After`, before the account is looked
 //! up or a hash is verified. An address without an account is counted and
 //! locked exactly like one with an account, and both sign-ins share one
-//! counter per address. A completed sign-in removes it. An attempt that was
-//! being verified while others locked its address answers the `429` too,
-//! whether its password was right or wrong.
+//! counter per address. A completed sign-in removes it.
+//!
+//! The throttle also counts per client address, and an IPv6 client by its
+//! /64 network (ADR 0050 §3), whatever e-mail addresses the attempts name:
+//! after 20 failures within 15 minutes, every attempt from there answers the
+//! same `429`, until the window has room again. A completed sign-in clears
+//! none of these failures. An attempt that was being verified while others
+//! locked its e-mail or client address answers the `429` too, whether its
+//! password was right or wrong.
 //!
 //! The passwords are hashed off the request threads, a few at a time
 //! ([`crate::models::password_hashing`]), so other requests keep answering
@@ -108,12 +114,13 @@
 //!   its password was being verified gets no session and no rehash: the
 //!   sign-in fails like any other;
 //! - every failed sign-in commits one transaction of its own before its
-//!   `401`: the throttle counter and, for an account that the sign-in finds,
-//!   `login_failed` ([`users::record_failed_sign_in`]). A failed sign-in that
+//!   `401`: the throttle counters and, for an account that the sign-in finds,
+//!   `login_failed`, with `account_locked` when the failure locks the account
+//!   ([`users::record_failed_sign_in`], ADR 0050). A failed sign-in that
 //!   names no such account does the same work and leaves no entry (research:
-//!   DECISIONS R9 (D09), R32 (D150)), and a body that is refused before any
-//!   lookup counts and writes nothing. The answer stays the one `401` when
-//!   only the entry cannot be written; the lost entry is logged as an error
+//!   DECISIONS R9 (D09), R32 (D149, D150)), and a body that is refused before
+//!   any lookup counts and writes nothing. The answer stays the one `401` when
+//!   only an entry cannot be written; the lost entry is logged as an error
 //!   instead, with the account's id and the request id, never the typed
 //!   address. When the failure cannot be counted (a read-only database, a
 //!   full disk), every sign-in answers the same `500`, with a right or a
@@ -168,7 +175,7 @@ use crate::{
         authz::RESOURCE_ACCESS,
         session::explicit_renewal,
         session_cookie::{cleared_session_cookie, session_cookie},
-        throttle::{AccountThrottle, Locked, ThrottleKey},
+        throttle::{Locked, ThrottleKey},
     },
     dtos::admin::{
         auth::{LoginRequest, LoginResponse, LoginStep, MeResponse, TokenRequest, TokenResponse},
@@ -179,7 +186,7 @@ use crate::{
         login_throttle,
         users::{self, AcceptedSignIn, SignInOutcome},
     },
-    settings::Settings,
+    settings::{LoginThrottleSettings, Settings},
 };
 
 /// What the password sign-ins take from the settings: the legacy password
@@ -193,9 +200,9 @@ pub struct SignInRules {
     /// `settings.admin_auth.force_change_short_legacy_password`: a legacy
     /// password shorter than 12 characters opens no full session.
     pub force_change_short_legacy_password: bool,
-    /// `settings.login_throttle.account`: when failed attempts lock an
-    /// address, and for how long.
-    pub throttle: AccountThrottle,
+    /// `settings.login_throttle`: when failed attempts lock an e-mail
+    /// address or a client address, and for how long.
+    pub throttle: LoginThrottleSettings,
 }
 
 impl SignInRules {
@@ -208,7 +215,7 @@ impl SignInRules {
             force_change_short_legacy_password: settings
                 .admin_auth
                 .force_change_short_legacy_password,
-            throttle: settings.login_throttle.account,
+            throttle: settings.login_throttle,
         }
     }
 }
@@ -241,14 +248,13 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 ///
 /// A body that is not a JSON `{email, password}` answers `422 invalid_body`,
 /// and one above the request body limit `413 body_too_large`, before any
-/// lookup (the module documentation says why). A locked address answers
-/// `429 too_many_attempts`, and a server that hashes as many passwords as it
-/// may `503 server_busy`. A credential failure answers
+/// lookup (the module documentation says why). A locked e-mail or client
+/// address answers `429 too_many_attempts`, and a server that hashes as many
+/// passwords as it may `503 server_busy`. A credential failure answers
 /// `401 invalid_credentials`, once it is counted ([`refuse_sign_in`]). A
-/// success sets `last_login_at`,
-/// replaces a legacy password hash and writes the `login` entry before it
-/// answers `{"step": "done"}` with the session cookie
-/// ([`sign_in_with_password`]).
+/// success sets `last_login_at`, replaces a legacy password hash and writes
+/// the `login` entry before it answers `{"step": "done"}` with the session
+/// cookie ([`sign_in_with_password`]).
 ///
 /// # Errors
 ///
@@ -349,25 +355,25 @@ pub async fn token(
 /// - `ctx`: the application context: the database, the app clock, the
 ///   sign-in rules and the `auth.jwt` configuration.
 /// - `client`: the request id and the client address, for the activity
-///   entry.
+///   entry; the throttle counts on the address too.
 /// - `email`: the address as typed.
 /// - `password`: the password as typed; it moves to the thread that hashes it.
 /// - `answer`: builds the success answer from the signed token and the
 ///   `auth.jwt` configuration it was signed with: the session cookie of the
 ///   browser, or the token in the body for a script.
 ///
-/// A locked address answers `429 too_many_attempts` before anything is
-/// looked up or hashed ([`login_throttle::throttle_check`]), and an attempt
-/// that gets no hashing permit in time `503 server_busy`. A credential
-/// failure answers the one `401 invalid_credentials`, once it is counted
-/// ([`refuse_sign_in`]). The token and the answer are built before anything
-/// is written, so that a sign-in is recorded only when its answer can be
-/// sent. Then the sign-in is recorded on one transaction
+/// A locked e-mail or client address answers `429 too_many_attempts` before
+/// anything is looked up or hashed ([`login_throttle::throttle_check`]), and
+/// an attempt that gets no hashing permit in time `503 server_busy`. A
+/// credential failure answers the one `401 invalid_credentials`, once it is
+/// counted ([`refuse_sign_in`]). The token and the answer are built before
+/// anything is written, so that a sign-in is recorded only when its answer
+/// can be sent. Then the sign-in is recorded on one transaction
 /// ([`complete_sign_in`]): a failed write rolls all of it back, and the `500`
 /// carries neither the cookie nor the token. An account that changed between
 /// the password check and the write gets the failure's `401` and its
-/// `login_failed` entry, and no rehash; an address that other attempts locked
-/// in the meantime gets the `429`.
+/// `login_failed` entry, and no rehash; an attempt whose e-mail or client
+/// address others locked in the meantime gets the `429`.
 ///
 /// # Errors
 ///
@@ -388,7 +394,7 @@ where
     // the project skill): the throttle's "now" and the token's `auth_time`.
     let now = clock(ctx)?.now();
     let key = ThrottleKey::email(email);
-    let checked = login_throttle::throttle_check(&ctx.db, rules.throttle, now, &key, || {
+    let verify = || {
         users::Model::authenticate(
             &ctx.db,
             &hashing,
@@ -396,8 +402,10 @@ where
             password,
             rules.force_change_short_legacy_password,
         )
-    })
-    .await?;
+    };
+    let checked =
+        login_throttle::throttle_check(&ctx.db, rules.throttle, now, &key, client.ip, verify)
+            .await?;
     let sign_in = match checked {
         Err(locked) => return Ok(too_many_attempts_response(locked, now)),
         Ok(SignInOutcome::Busy(busy)) => return Ok(server_busy_response(busy)),
@@ -447,24 +455,25 @@ where
 /// - `client`: the request id and the client address of the attempt.
 ///
 /// Returns `true` once everything is committed. Returns [`Locked`] when other
-/// attempts locked the address while the password was being verified, and
-/// `false` when the account was deactivated, trashed or had its sessions
-/// ended (a new password included) in that time, so that the session token
-/// is already void. Nothing is written then, the rehash included.
+/// attempts locked the e-mail or the client address while the password was
+/// being verified, and `false` when the account was deactivated, trashed or
+/// had its sessions ended (a new password included) in that time, so that
+/// the session token is already void. Nothing is written then, the rehash
+/// included.
 ///
 /// # Errors
 ///
 /// An internal error when a write fails; every write is rolled back.
 async fn complete_sign_in(
     db: &DatabaseConnection,
-    throttle: AccountThrottle,
+    throttle: LoginThrottleSettings,
     now: DateTime<Utc>,
     key: &ThrottleKey,
     sign_in: AcceptedSignIn,
     client: RequestContext,
 ) -> Result<Result<bool, Locked>> {
     let txn = db.begin().await?;
-    if let Err(locked) = login_throttle::reset(&txn, throttle, now, key).await? {
+    if let Err(locked) = login_throttle::reset(&txn, throttle, now, key, client.ip).await? {
         txn.rollback().await?;
         return Ok(Err(locked));
     }
@@ -510,8 +519,8 @@ fn token_expiry(secret: &str, token: &str) -> Result<DateTime<Utc>> {
     })
 }
 
-/// Answers a failed sign-in: counts it, with the `login_failed` entry of a
-/// known account, and returns the one `401 invalid_credentials`.
+/// Answers a failed sign-in: counts it, with the activity entries of a known
+/// account, and returns the one `401 invalid_credentials`.
 ///
 /// - `db`: the application's pool (`ctx.db`). The failure commits on a
 ///   transaction of its own, outside any transaction of the request, which
@@ -522,7 +531,7 @@ fn token_expiry(secret: &str, token: &str) -> Result<DateTime<Utc>> {
 /// - `account_id`: the account that the sign-in found, or `None`.
 /// - `client`: the request id and the client address of the attempt.
 ///
-/// An attempt whose address other attempts locked while it was being
+/// An attempt whose e-mail or client address others locked while it was being
 /// verified answers `429 too_many_attempts` instead, and is not counted.
 ///
 /// # Errors
@@ -531,7 +540,7 @@ fn token_expiry(secret: &str, token: &str) -> Result<DateTime<Utc>> {
 /// unknown address alike (the module documentation says why).
 async fn refuse_sign_in(
     db: &DatabaseConnection,
-    throttle: AccountThrottle,
+    throttle: LoginThrottleSettings,
     now: DateTime<Utc>,
     key: &ThrottleKey,
     account_id: Option<i64>,

@@ -734,6 +734,7 @@ mod tests {
                     "max_lock_secs": 900,
                     "decay_secs": 86_400,
                 },
+                "address": { "max_failures": 20, "window_secs": 900 },
             },
             "password_hashing": { "permits": "auto", "wait_secs": 5 },
             "image_optimisation": {

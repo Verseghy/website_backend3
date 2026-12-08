@@ -21,8 +21,9 @@
 //! the session cookie but not the admin's own origin in its `Origin` header
 //! (ADR 0006 §3, as amended by ADR 0044), also from the route table's guard,
 //! before the session is opened. `too_many_attempts` answers a sign-in whose
-//! address is locked after too many failures (ADR 0023 §3, ADR 0021 §4's 429
-//! row), with a `Retry-After` header. `server_busy` answers a request that
+//! e-mail address is locked after too many failures, or whose client address
+//! has too many recent ones (ADR 0023 §3, ADR 0021 §4's 429 row), with a
+//! `Retry-After` header. `server_busy` answers a request that
 //! got no permit to hash its password in time
 //! (`models::password_hashing`), with a `Retry-After` header too. The seven
 //! codes of a refused rich-text
@@ -144,8 +145,10 @@ pub enum ErrorCode {
     OriginMismatch,
     /// `429`: too many attempts failed for this account, so it is locked for
     /// a while, and the password was not checked. An address without an
-    /// account is locked the same way. The `Retry-After` header says how many
-    /// seconds to wait.
+    /// account is locked the same way. Every attempt from a client address,
+    /// or from an IPv6 /64 network, with too many recent failures gets the
+    /// same answer, whatever account it names. The `Retry-After` header says
+    /// how many seconds to wait.
     TooManyAttempts,
     /// `503`: the server is checking as many passwords as it can, so this
     /// one was not checked, and nothing was done or counted as a failure. The

@@ -1,22 +1,42 @@
 //! The sign-in throttle (ADR 0023 §3), as a model module without an entity:
 //! every step that checks a secret goes through it.
 //!
-//! - [`throttle_check`] runs the check of a secret only while its key is not
-//!   locked, so a locked attempt costs one query and no password hashing.
-//! - [`record_failure`] counts a failed check, on the failure's transaction.
-//! - [`reset`] forgets the failures, on the transaction of the success.
+//! - [`throttle_check`] runs the check of a secret only while neither its key
+//!   nor its client address is locked, so a locked attempt costs one query
+//!   and no password hashing.
+//! - [`record_failure`] counts a failed check on both, on the failure's
+//!   transaction.
+//! - [`reset`] forgets the failures of the key, on the transaction of the
+//!   success.
 //!
-//! The rules are `crate::domain::throttle`'s; the counters are rows of
-//! `login_throttle_accounts`.
+//! The rules are `crate::domain::throttle`'s. The counters of the keys are
+//! rows of `login_throttle_accounts`, and the failures of the client
+//! addresses rows of `login_throttle_addresses`.
+//!
+//! **The client address** is the one that Loco's `remote_ip` middleware
+//! resolved, as `controllers::admin::client_context::ClientContext` hands it
+//! over (ADR 0023 §2). Callers pass the full address. This module counts an
+//! IPv4 client by it and an IPv6 client by its /64 network
+//! ([`client_network`], ADR 0050 §3), and stores only that. An attempt
+//! without an address counts on its key alone: one counter shared by every
+//! such attempt would let anyone lock everyone out.
 //!
 //! **Attempts that run at the same time.** Between [`throttle_check`] and
 //! the end of a password verification other attempts may fail and lock the
-//! key, so a burst of requests could all pass the check. [`record_failure`]
-//! and [`reset`] therefore take the counter's row lock and look again: when
-//! the key is locked by now they answer [`Locked`], and the caller answers
-//! as if the attempt had come after the lock, whether its secret was right
-//! or wrong. However many attempts run at once, only as many as the rules
-//! allow learn whether their secret was right.
+//! key or the address, so a burst of requests could all pass the check.
+//! [`record_failure`] and [`reset`] therefore look again: when either is
+//! locked by now they answer [`Locked`], and the caller answers as if the
+//! attempt had come after the lock, whether its secret was right or wrong.
+//! However many attempts run at once, only as many as the rules allow learn
+//! whether their secret was right.
+//!
+//! **When nothing can be counted.** [`reset`] writes to both tables, as
+//! [`record_failure`] does, so a table that takes no writes fails a right
+//! secret like a wrong one. If only the failures failed, every guess would be
+//! answered and none counted.
+//!
+//! **Lock order.** A transaction locks at most one row of each table, the
+//! key's first, so two of them never wait for each other.
 //!
 //! **The key is hashed by PostgreSQL.** A counter's key is the SHA-256 of
 //! the [`ThrottleKey`], folded with the same `lower()` as the account lookup
@@ -24,11 +44,19 @@
 //! some letters (`İ` is one), and each such spelling of one account's
 //! address would get a counter, and five more attempts, of its own.
 
+use std::net::IpAddr;
+
 use chrono::{DateTime, Utc};
 use loco_rs::model::{ModelError, ModelResult};
-use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, QueryResult, Statement, Value};
+use sea_orm::{
+    ConnectionTrait, DatabaseTransaction, DbBackend, QueryResult, Statement, Value,
+    entity::prelude::IpNetwork,
+};
 
-use crate::domain::throttle::{AccountThrottle, Failures, Locked, ThrottleKey};
+use crate::{
+    domain::throttle::{Failures, Locked, ThrottleKey, client_network},
+    settings::LoginThrottleSettings,
+};
 
 // The stored key of the `ThrottleKey` `$1`. Written once: a statement that
 // folded the key differently would miss the counter that the others use, and
@@ -39,10 +67,15 @@ macro_rules! key_sha256 {
     };
 }
 
-/// The counter of the key `$1`.
+/// The counter of the key `$1` and the failures of the client network `$2`,
+/// in one row whose parts are NULL where nothing is stored. One statement, so
+/// that a refused attempt costs one round trip.
 const FIND: &str = concat!(
-    "SELECT failures, last_failed_at FROM login_throttle_accounts WHERE key_sha256 = ",
-    key_sha256!()
+    "SELECT account.failures, account.last_failed_at, client.failed_at \
+     FROM (VALUES (1)) AS attempt \
+     LEFT JOIN login_throttle_accounts AS account ON account.key_sha256 = ",
+    key_sha256!(),
+    " LEFT JOIN login_throttle_addresses AS client ON client.address = $2::inet"
 );
 
 /// Locks the counter of the key `$1` and returns it, after inserting one
@@ -69,9 +102,50 @@ const REMOVE: &str = concat!(
     " RETURNING failures, last_failed_at"
 );
 
+/// Locks the failures of the client network `$1`, if it has any, and returns
+/// them. The `UPDATE` changes nothing, as in [`FIND_OR_INSERT_LOCKED`], and a
+/// client that never failed gets no row.
+const FIND_ADDRESS_LOCKED: &str = "UPDATE login_throttle_addresses SET failed_at = failed_at \
+     WHERE address = $1::inet RETURNING failed_at";
+
+/// [`FIND_OR_INSERT_LOCKED`] for the failures of the client network `$1`.
+const FIND_OR_INSERT_ADDRESS_LOCKED: &str = "INSERT INTO login_throttle_addresses AS client \
+     (address, failed_at) VALUES ($1::inet, '{}') \
+     ON CONFLICT (address) DO UPDATE SET failed_at = client.failed_at RETURNING failed_at";
+
+/// Stores the failures `$2` of the client network `$1`.
+const STORE_ADDRESS: &str =
+    "UPDATE login_throttle_addresses SET failed_at = $2 WHERE address = $1::inet";
+
 /// The statement `sql` for `key`, followed by the other parameters.
 fn statement(sql: &str, key: &ThrottleKey, rest: impl IntoIterator<Item = Value>) -> Statement {
     let values = std::iter::once(Value::from(key.as_str())).chain(rest);
+    Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
+}
+
+/// The [`client_network`] of the client `address`, if there is one, as the
+/// `inet` that `login_throttle_addresses` stores.
+///
+/// # Errors
+///
+/// [`ModelError`] for a prefix longer than the address, which
+/// [`client_network`] never gives.
+fn network_of(address: Option<IpAddr>) -> ModelResult<Option<IpNetwork>> {
+    let network = address.map(client_network);
+    network
+        .map(|network| IpNetwork::new(network.address, network.prefix))
+        .transpose()
+        .map_err(ModelError::wrap)
+}
+
+/// The statement `sql` for the client `network`, followed by the other
+/// parameters.
+fn address_statement(
+    sql: &str,
+    network: IpNetwork,
+    rest: impl IntoIterator<Item = Value>,
+) -> Statement {
+    let values = std::iter::once(Value::from(network)).chain(rest);
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
@@ -88,15 +162,37 @@ fn failures(row: &QueryResult) -> ModelResult<Failures> {
     })
 }
 
-/// Runs `verify`, the check of a secret, unless `key` is locked.
+/// The lock to wait for, if the attempt's key or its client address is
+/// locked: the later one when both are, so that a client that waits for it
+/// is not refused again for the other.
+///
+/// - `rules`: `settings.login_throttle`.
+/// - `now`: the instant of the attempt.
+/// - `counter`: the key's counter, or `None` when there is none.
+/// - `failed_at`: the failures of the client address, empty when there are
+///   none or no address.
+fn locked(
+    rules: LoginThrottleSettings,
+    now: DateTime<Utc>,
+    counter: Option<Failures>,
+    failed_at: &[DateTime<Utc>],
+) -> Option<Locked> {
+    let account = rules.account.locked(counter, now);
+    account.max(rules.address.locked(failed_at, now))
+}
+
+/// Runs `verify`, the check of a secret, unless `key` or `address` is
+/// locked.
 ///
 /// - `db`: the connection to query.
-/// - `rules`: `settings.login_throttle.account`.
+/// - `rules`: `settings.login_throttle`.
 /// - `now`: the app clock's instant of the attempt; pass the same one to
 ///   [`record_failure`] or [`reset`].
 /// - `key`: whose counter the attempt counts on.
-/// - `verify`: looks up and verifies the secret. It is called only when the
-///   key is not locked, so no hash is verified for a locked one
+/// - `address`: the client address of the attempt, if one was resolved (the
+///   module documentation says what happens without one).
+/// - `verify`: looks up and verifies the secret. It is called only when
+///   neither is locked, so no hash is verified for a locked attempt
 ///   (ADR 0023 §3, "Order of checks").
 ///
 /// Returns what `verify` returned, or the running lock, which the caller
@@ -109,9 +205,10 @@ fn failures(row: &QueryResult) -> ModelResult<Failures> {
 /// error of `verify`.
 pub async fn throttle_check<C, F, Fut, T>(
     db: &C,
-    rules: AccountThrottle,
+    rules: LoginThrottleSettings,
     now: DateTime<Utc>,
     key: &ThrottleKey,
+    address: Option<IpAddr>,
     verify: F,
 ) -> ModelResult<Result<T, Locked>>
 where
@@ -119,24 +216,36 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = ModelResult<T>>,
 {
-    let row = db.query_one_raw(statement(FIND, key, [])).await?;
-    let counter = row.as_ref().map(failures).transpose()?;
-    match rules.locked(counter, now) {
+    let network = network_of(address)?;
+    let row = db
+        .query_one_raw(statement(FIND, key, [network.into()]))
+        .await?
+        .ok_or(ModelError::EntityNotFound)?;
+    // `failures` is NULL exactly when the key has no counter.
+    let counter = match row.try_get_by_index::<Option<i32>>(0)? {
+        Some(_) => Some(failures(&row)?),
+        None => None,
+    };
+    let failed_at: Option<Vec<DateTime<Utc>>> = row.try_get_by_index(2)?;
+    match locked(rules, now, counter, &failed_at.unwrap_or_default()) {
         Some(locked) => Ok(Err(locked)),
         None => Ok(Ok(verify().await?)),
     }
 }
 
-/// Counts one failed check of a secret on `txn`.
+/// Counts one failed check of a secret on `txn`, for its key and its client
+/// address.
 ///
-/// - `txn`: the failure's transaction. It holds the counter's row lock until
+/// - `txn`: the failure's transaction. It holds the row locks of both until
 ///   it ends, so keep it short. The caller commits it before it answers.
-/// - `rules`: `settings.login_throttle.account`.
+/// - `rules`: `settings.login_throttle`.
 /// - `now`: the instant that the attempt passed to [`throttle_check`].
 /// - `key`: the key that the attempt passed to [`throttle_check`].
+/// - `address`: the client address that the attempt passed to
+///   [`throttle_check`].
 ///
-/// Returns the counter as stored now. Returns [`Locked`], and counts
-/// nothing, when another attempt has locked the key since
+/// Returns the key's counter as stored now. Returns [`Locked`], and counts
+/// nothing, when other attempts have locked the key or the address since
 /// [`throttle_check`]: the caller rolls `txn` back and answers
 /// `429 too_many_attempts` (the module documentation says why).
 ///
@@ -145,19 +254,33 @@ where
 /// [`ModelError`] when a statement fails.
 pub async fn record_failure(
     txn: &DatabaseTransaction,
-    rules: AccountThrottle,
+    rules: LoginThrottleSettings,
     now: DateTime<Utc>,
     key: &ThrottleKey,
+    address: Option<IpAddr>,
 ) -> ModelResult<Result<Failures, Locked>> {
+    let network = network_of(address)?;
     let row = txn
         .query_one_raw(statement(FIND_OR_INSERT_LOCKED, key, [now.into()]))
         .await?
         .ok_or(ModelError::EntityNotFound)?;
     let counter = failures(&row)?;
-    if let Some(locked) = rules.locked(Some(counter), now) {
+    let failed_at: Vec<DateTime<Utc>> = match network {
+        Some(network) => txn
+            .query_one_raw(address_statement(
+                FIND_OR_INSERT_ADDRESS_LOCKED,
+                network,
+                [],
+            ))
+            .await?
+            .ok_or(ModelError::EntityNotFound)?
+            .try_get_by_index(0)?,
+        None => Vec::new(),
+    };
+    if let Some(locked) = locked(rules, now, Some(counter), &failed_at) {
         return Ok(Err(locked));
     }
-    let after = rules.after_failure(Some(counter), now);
+    let after = rules.account.after_failure(Some(counter), now);
     let count = i32::try_from(after.count).map_err(ModelError::wrap)?;
     txn.execute_raw(statement(
         STORE,
@@ -165,35 +288,65 @@ pub async fn record_failure(
         [count.into(), after.last_failed_at.into()],
     ))
     .await?;
+    if let Some(network) = network {
+        let failed_at = rules.address.after_failure(&failed_at, now);
+        txn.execute_raw(address_statement(
+            STORE_ADDRESS,
+            network,
+            [failed_at.into()],
+        ))
+        .await?;
+    }
     Ok(Ok(after))
 }
 
-/// Forgets the failures of `key` on `txn`, because its secret was right.
+/// Forgets the failures of `key` on `txn`, because its secret was right. The
+/// failures of the client address stay (`crate::domain::throttle` says why).
 ///
 /// - `txn`: the transaction of the success, so that the counter is removed
-///   only when the success is recorded. The caller commits it.
-/// - `rules`: `settings.login_throttle.account`.
+///   only when the success is recorded. It holds the row locks of both until
+///   it ends, so keep it short. The caller commits it.
+/// - `rules`: `settings.login_throttle`.
 /// - `now`: the instant that the attempt passed to [`throttle_check`].
 /// - `key`: the key that the attempt passed to [`throttle_check`].
+/// - `address`: the client address that the attempt passed to
+///   [`throttle_check`].
 ///
 /// Call it only when the sign-in is complete. A right password that still
 /// needs a two-factor code must not reset the counter, or every password
 /// step would allow five more guesses of the code.
 ///
-/// Returns [`Locked`] when another attempt has locked the key since
-/// [`throttle_check`]: the caller rolls `txn` back, which keeps the counter,
-/// and answers `429 too_many_attempts` (the module documentation says why).
+/// Returns [`Locked`] when other attempts have locked the key or the address
+/// since [`throttle_check`]: the caller rolls `txn` back, which keeps the
+/// counter, and answers `429 too_many_attempts` (the module documentation
+/// says why).
 ///
 /// # Errors
 ///
-/// [`ModelError`] when the statement fails.
+/// [`ModelError`] when a statement fails.
 pub async fn reset(
     txn: &DatabaseTransaction,
-    rules: AccountThrottle,
+    rules: LoginThrottleSettings,
     now: DateTime<Utc>,
     key: &ThrottleKey,
+    address: Option<IpAddr>,
 ) -> ModelResult<Result<(), Locked>> {
+    let network = network_of(address)?;
     let row = txn.query_one_raw(statement(REMOVE, key, [])).await?;
     let counter = row.as_ref().map(failures).transpose()?;
-    Ok(rules.locked(counter, now).map_or(Ok(()), Err))
+    // Not a plain read, although a success changes nothing here: it waits for
+    // the failures of the client that are being recorded, and it fails when
+    // they cannot be (the module documentation says why).
+    let window = match network {
+        Some(network) => {
+            txn.query_one_raw(address_statement(FIND_ADDRESS_LOCKED, network, []))
+                .await?
+        }
+        None => None,
+    };
+    let failed_at: Vec<DateTime<Utc>> = match window {
+        Some(row) => row.try_get_by_index(0)?,
+        None => Vec::new(),
+    };
+    Ok(locked(rules, now, counter, &failed_at).map_or(Ok(()), Err))
 }

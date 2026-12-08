@@ -202,9 +202,9 @@ pub struct RequestContext {
     /// the request, or `None` when there is none.
     pub request_id: Option<String>,
     /// The client address, for [`Entry::ip`]: the address that Loco's
-    /// `remote_ip` middleware resolved (ADR 0023 §2), or `None` when it
-    /// resolved none. Only sign-in and account entries may hold it, so a
-    /// content entry leaves it out.
+    /// `remote_ip` middleware resolved (ADR 0023 §2), always in full, or
+    /// `None` when it resolved none. Only sign-in and account entries may
+    /// hold it, so a content entry leaves it out.
     pub ip: Option<IpAddr>,
 }
 

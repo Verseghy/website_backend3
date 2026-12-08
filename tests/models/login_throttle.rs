@@ -2,33 +2,48 @@
 //! reaches the check of its secret, shown with a counting stub; failures add
 //! up to the lock and a success removes them; attempts that run at the same
 //! time learn no more than the rules allow; one address has one counter
-//! however it is spelt, and the table holds only its hash.
+//! however it is spelt, and the table holds only its hash. A client address
+//! is refused the same way once its window is full, whatever the attempts
+//! named, and a success does not empty it; the addresses of one IPv6 /64
+//! network share a window (ADR 0050 §3).
 //!
 //! The rules themselves are tested in `src/domain/throttle.rs`, and the
-//! sign-ins through HTTP in `tests/requests/auth_throttle.rs`. Every address
-//! is invented.
+//! sign-ins through HTTP in `tests/requests/auth_throttle.rs`. Every e-mail
+//! address is invented, and the client addresses come from the documentation
+//! ranges of RFC 5737 and RFC 3849.
 
-use std::num::{NonZeroU16, NonZeroU32};
+use std::{
+    net::IpAddr,
+    num::{NonZeroU16, NonZeroU32},
+};
 
 use backend3::{
     app::App,
-    domain::throttle::{AccountThrottle, Failures, Locked, ThrottleKey},
+    domain::throttle::{AccountThrottle, AddressThrottle, Failures, Locked, ThrottleKey},
     models::{
         login_throttle::{record_failure, reset, throttle_check},
-        login_throttle_accounts,
+        login_throttle_accounts, login_throttle_addresses,
     },
+    settings::LoginThrottleSettings,
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use loco_rs::app::Hooks;
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, TransactionTrait};
 
-use crate::support::with_app;
+use crate::support::{
+    concurrent::{commit_once_one_waits, with_second_pool},
+    with_app,
+};
 
 /// The values of ADR 0023 §3, as every committed configuration writes them.
-fn rules() -> AccountThrottle {
+fn rules() -> LoginThrottleSettings {
     let secs = |value| NonZeroU32::new(value).expect("positive");
-    let max_failures = NonZeroU16::new(5).expect("positive");
-    AccountThrottle::new(max_failures, secs(60), secs(900), secs(86_400)).expect("valid")
+    let failures = |value| NonZeroU16::new(value).expect("positive");
+    LoginThrottleSettings {
+        account: AccountThrottle::new(failures(5), secs(60), secs(900), secs(86_400))
+            .expect("valid"),
+        address: AddressThrottle::new(failures(20), secs(900)),
+    }
 }
 
 fn now() -> DateTime<Utc> {
@@ -42,8 +57,18 @@ async fn attempt(
     key: &ThrottleKey,
     at: DateTime<Utc>,
 ) -> (u32, Result<(), Locked>) {
+    attempt_from(db, None, key, at).await
+}
+
+/// [`attempt`] from the client address `client`.
+async fn attempt_from(
+    db: &DatabaseConnection,
+    client: Option<IpAddr>,
+    key: &ThrottleKey,
+    at: DateTime<Utc>,
+) -> (u32, Result<(), Locked>) {
     let mut verifications = 0;
-    let checked = throttle_check(db, rules(), at, key, || {
+    let checked = throttle_check(db, rules(), at, key, client, || {
         verifications += 1;
         async { Ok(()) }
     })
@@ -58,10 +83,44 @@ async fn fail(
     key: &ThrottleKey,
     at: DateTime<Utc>,
 ) -> Result<Failures, Locked> {
+    fail_from(db, None, key, at).await
+}
+
+/// [`fail`] from the client address `client`. A refused failure is rolled
+/// back, as the sign-in does.
+async fn fail_from(
+    db: &DatabaseConnection,
+    client: Option<IpAddr>,
+    key: &ThrottleKey,
+    at: DateTime<Utc>,
+) -> Result<Failures, Locked> {
     let txn = db.begin().await.expect("begin");
-    let recorded = record_failure(&txn, rules(), at, key).await.expect("write");
-    txn.commit().await.expect("commit");
+    let recorded = record_failure(&txn, rules(), at, key, client)
+        .await
+        .expect("write");
+    if recorded.is_ok() {
+        txn.commit().await.expect("commit");
+    } else {
+        txn.rollback().await.expect("roll back");
+    }
     recorded
+}
+
+/// Fails `count` attempts from `client` at `at`, each for another address.
+async fn fill(db: &DatabaseConnection, client: IpAddr, count: u32, at: DateTime<Utc>) {
+    for number in 0..count {
+        let key = ThrottleKey::email(&format!("{number}@example.test"));
+        let counted = fail_from(db, Some(client), &key, at).await;
+        counted.expect("counted");
+    }
+}
+
+/// The stored failures of every client address.
+async fn clients(db: &DatabaseConnection) -> Vec<login_throttle_addresses::Model> {
+    login_throttle_addresses::Entity::find()
+        .all(db)
+        .await
+        .expect("read the failures")
 }
 
 /// Every stored counter.
@@ -131,7 +190,7 @@ async fn attempts_at_the_same_time_learn_no_more_than_the_rules_allow() {
             assert_eq!(fail(db, &key, at).await, Err(locked));
             let txn = db.begin().await.expect("begin");
             assert_eq!(
-                reset(&txn, rules(), at, &key).await.expect("write"),
+                reset(&txn, rules(), at, &key, None).await.expect("write"),
                 Err(locked)
             );
             txn.rollback().await.expect("roll back");
@@ -152,7 +211,9 @@ async fn a_success_removes_the_counter_with_its_transaction() {
         // Rolled back with the success it belongs to, then committed.
         for (commit, left) in [(false, 1), (true, 0)] {
             let txn = db.begin().await.expect("begin");
-            let removed = reset(&txn, rules(), now(), &key).await.expect("write");
+            let removed = reset(&txn, rules(), now(), &key, None)
+                .await
+                .expect("write");
             assert_eq!(removed, Ok(()));
             if commit {
                 txn.commit().await.expect("commit");
@@ -165,7 +226,9 @@ async fn a_success_removes_the_counter_with_its_transaction() {
         // Without a counter there is nothing to remove.
         let txn = db.begin().await.expect("begin");
         let unknown = ThrottleKey::email("nincs@example.test");
-        let removed = reset(&txn, rules(), now(), &unknown).await.expect("write");
+        let removed = reset(&txn, rules(), now(), &unknown, None)
+            .await
+            .expect("write");
         assert_eq!(removed, Ok(()));
     })
     .await;
@@ -201,7 +264,9 @@ async fn every_spelling_that_finds_the_account_shares_its_counter() {
             let locked = Err(Locked { until });
             assert_eq!(attempt(db, &key, now()).await, (0, locked), "{email}");
             let txn = db.begin().await.expect("begin");
-            let late = reset(&txn, rules(), now(), &key).await.expect("write");
+            let late = reset(&txn, rules(), now(), &key, None)
+                .await
+                .expect("write");
             assert_eq!(late, locked, "{email}");
             txn.rollback().await.expect("roll back");
         }
@@ -212,11 +277,209 @@ async fn every_spelling_that_finds_the_account_shares_its_counter() {
 #[tokio::test]
 async fn truncate_removes_every_counter() {
     with_app(|_router, ctx| async move {
-        let key = ThrottleKey::email("zarolt@example.test");
-        fail(&ctx.db, &key, now()).await.expect("counted");
+        fill(&ctx.db, "192.0.2.7".parse().expect("IPv4"), 1, now()).await;
         assert_eq!(counters(&ctx.db).await.len(), 1);
+        assert_eq!(clients(&ctx.db).await.len(), 1);
         App::truncate(&ctx).await.expect("truncate");
         assert_eq!(counters(&ctx.db).await, []);
+        assert_eq!(clients(&ctx.db).await, []);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_client_with_twenty_failures_is_refused_before_any_secret_is_verified() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let client: IpAddr = "2001:db8::7".parse().expect("IPv6");
+        let fresh = ThrottleKey::email("uj@example.test");
+        // Twenty addresses, one failure each, so none of them is locked.
+        let first = now() - TimeDelta::minutes(5);
+        fill(db, client, 1, first).await;
+        for number in 1..20 {
+            let key = ThrottleKey::email(&format!("{number}@example.test"));
+            let checked = attempt_from(db, Some(client), &key, now()).await;
+            assert_eq!(checked, (1, Ok(())), "{number}");
+            let counted = fail_from(db, Some(client), &key, now()).await;
+            assert_eq!(counted.expect("counted").count, 1, "{number}");
+        }
+
+        // The 21st is refused, whatever it names, and counts nowhere: not
+        // at the check, and not when it was already being verified.
+        let until = first + TimeDelta::minutes(15);
+        let locked = Err(Locked { until });
+        let before = (counters(db).await, clients(db).await);
+        let refused = attempt_from(db, Some(client), &fresh, now()).await;
+        assert_eq!(refused, (0, locked));
+        let late = fail_from(db, Some(client), &fresh, now()).await;
+        assert_eq!(late, Err(Locked { until }));
+        let txn = db.begin().await.expect("begin");
+        let late = reset(&txn, rules(), now(), &fresh, Some(client)).await;
+        assert_eq!(late.expect("write"), locked);
+        txn.rollback().await.expect("roll back");
+        assert_eq!((counters(db).await, clients(db).await), before);
+
+        // Another client, and one whose address is not known, are not.
+        let other = "2001:db8:0:1::7".parse().ok();
+        for client in [other, None] {
+            let checked = attempt_from(db, client, &fresh, now()).await;
+            assert_eq!(checked, (1, Ok(())), "{client:?}");
+        }
+        // The window has room once the first failure is 15 minutes old.
+        let checked = attempt_from(db, Some(client), &fresh, until).await;
+        assert_eq!(checked, (1, Ok(())));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_ipv4_address_and_an_ipv6_64_have_one_row_each() {
+    // ADR 0050 §3. A /64 is stored without host bits, whichever of its
+    // addresses failed, and an IPv4 address the same way in either form.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        for client in [
+            "2001:db8:0:7::1",
+            "2001:db8:0:7:ffff:ffff:ffff:ffff",
+            "2001:db8:0:8::1",
+            "192.0.2.7",
+            "::ffff:192.0.2.7",
+            "192.0.2.8",
+        ] {
+            let address = client.parse().expect("an address");
+            fill(db, address, 1, now()).await;
+            // Five failures would lock the e-mail address that `fill` names,
+            // before the sixth client. A success removes its counter and
+            // keeps the failures of the client.
+            let key = ThrottleKey::email("0@example.test");
+            let txn = db.begin().await.expect("begin");
+            let removed = reset(&txn, rules(), now(), &key, Some(address)).await;
+            assert_eq!(removed.expect("write"), Ok(()), "{client}");
+            txn.commit().await.expect("commit");
+        }
+        let mut stored: Vec<_> = clients(db)
+            .await
+            .into_iter()
+            .map(|client| (client.address.to_string(), client.failed_at.len()))
+            .collect();
+        stored.sort_unstable();
+        let expected = [
+            ("192.0.2.7/32", 2),
+            ("192.0.2.8/32", 1),
+            ("2001:db8:0:7::/64", 2),
+            ("2001:db8:0:8::/64", 1),
+        ]
+        .map(|(network, failures)| (network.to_owned(), failures));
+        assert_eq!(stored, expected);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_success_keeps_the_failures_of_its_client() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let client: IpAddr = "192.0.2.7".parse().expect("IPv4");
+        let key = ThrottleKey::email("0@example.test");
+        fill(db, client, 3, now()).await;
+        let before = clients(db).await;
+        assert_eq!(before[0].failed_at, [now(); 3]);
+        let txn = db.begin().await.expect("begin");
+        let removed = reset(&txn, rules(), now(), &key, Some(client)).await;
+        assert_eq!(removed.expect("write"), Ok(()));
+        txn.commit().await.expect("commit");
+        assert_eq!(counters(db).await.len(), 2, "only its own counter");
+        assert_eq!(clients(db).await, before);
+        // A failure without a client address counts on its key only.
+        fail(db, &key, now()).await.expect("counted");
+        assert_eq!(clients(db).await, before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_lock_that_ends_later_is_answered() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let key = ThrottleKey::email("zarolt@example.test");
+        for _ in 0..5 {
+            fail(db, &key, now()).await.expect("counted");
+        }
+        let account = now() + TimeDelta::minutes(1);
+        // The client's window ends first, then last.
+        for (client, age, until) in [
+            ("192.0.2.7", TimeDelta::seconds(870), account),
+            (
+                "192.0.2.8",
+                TimeDelta::zero(),
+                now() + TimeDelta::minutes(15),
+            ),
+        ] {
+            let address = client.parse().expect("IPv4");
+            fill(db, address, 20, now() - age).await;
+            let refused = attempt_from(db, Some(address), &key, now()).await;
+            assert_eq!(refused, (0, Err(Locked { until })), "{client}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn failures_of_one_client_at_the_same_time_are_counted_one_by_one() {
+    // The 20th failure is not committed yet when the 21st, for another
+    // address, is recorded: it waits for the first one's row lock and then
+    // finds the window full.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let client: IpAddr = "192.0.2.7".parse().expect("IPv4");
+        fill(db, client, 19, now()).await;
+        with_second_pool(&ctx.config.database.uri, 2, |pool| async move {
+            let key = |email| ThrottleKey::email(email);
+            let twentieth = pool.begin().await.expect("begin");
+            let first = key("elso@example.test");
+            record_failure(&twentieth, rules(), now(), &first, Some(client))
+                .await
+                .expect("write")
+                .expect("the 20th failure");
+            let second = key("masodik@example.test");
+            let (refused, ()) = tokio::join!(
+                fail_from(&pool, Some(client), &second, now()),
+                commit_once_one_waits(&ctx.db, twentieth)
+            );
+            let until = now() + TimeDelta::minutes(15);
+            assert_eq!(refused, Err(Locked { until }));
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_table_refuses_any_other_network_and_a_null_instant() {
+    with_app(|_router, ctx| async move {
+        let network = "login_throttle_addresses_address_is_ipv4_host_or_ipv6_64";
+        for (values, constraint) in [
+            ("'192.0.2.0/24', '{}'", network),
+            ("'192.0.2.7/24', '{}'", network),
+            // A single IPv6 address, a larger network, and a /64 with host
+            // bits: no lookup would find any of them.
+            ("'2001:db8::7', '{}'", network),
+            ("'2001:db8::/48', '{}'", network),
+            ("'2001:db8::7/64', '{}'", network),
+            (
+                "'192.0.2.7', '{NULL}'",
+                "login_throttle_addresses_failed_at_has_no_null",
+            ),
+        ] {
+            let error = ctx
+                .db
+                .execute_unprepared(&format!(
+                    "INSERT INTO login_throttle_addresses (address, failed_at) VALUES ({values})"
+                ))
+                .await
+                .expect_err(constraint);
+            assert!(error.to_string().contains(constraint), "{error}");
+        }
     })
     .await;
 }

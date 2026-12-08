@@ -4,9 +4,10 @@
 //! PostgreSQL's clock, never backwards, and writes `login` on the same
 //! transaction, but only while the account is still the live, active one
 //! at the token version that the sign-in checked; `record_failed_sign_in`
-//! counts the failure and writes `login_failed` on one transaction of its
-//! own, so a rollback elsewhere leaves both, and leaves no entry for an
-//! address without an account; `log_out` revokes and writes `logout` on one
+//! counts the failure and writes `login_failed`, and `account_locked` when
+//! the failure locks the account, on one transaction of its own, so a
+//! rollback elsewhere leaves them, and leaves no entry for an address
+//! without an account; `log_out` revokes and writes `logout` on one
 //! transaction. None of them writes a revision or touches `updated_at`, and
 //! a refused entry rolls its change back.
 //!
@@ -614,8 +615,8 @@ async fn record_failed_sign_in_counts_and_writes_login_failed_on_its_own_transac
         assert_eq!(stored(db, &user).await, user);
         assert_eq!(revision_count(db).await, 0);
 
-        // A refused entry (a request id that is too long) is lost, but the
-        // failure still counts.
+        // A refused entry (a request id that is too long) is lost, the one of
+        // the lock too, but the failure still counts.
         let refused = RequestContext {
             request_id: Some("x".repeat(256)),
             ip: None,
