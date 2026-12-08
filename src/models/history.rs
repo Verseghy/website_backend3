@@ -15,7 +15,10 @@
 //! - **Nothing personal but that name.** The selects leave out the client
 //!   address, the request id and the accounts' e-mail addresses.
 
-use std::str::FromStr;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    str::FromStr,
+};
 
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
@@ -65,10 +68,10 @@ pub struct HistoryEntry {
     pub revision_no: Option<i32>,
 }
 
-/// An entry or a revision whose account is not in `users`, which the foreign
-/// keys never let happen.
+/// An entry, a revision or a trashed record whose account is not in `users`,
+/// which the foreign keys never let happen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the history names account {id}, which is not in users (ADR 0011 §6)")]
+#[error("a stored row names account {id}, which is not in users (ADR 0011 §6)")]
 pub struct MissingAccount {
     /// The id that names no account.
     pub id: i64,
@@ -107,6 +110,14 @@ impl Account {
             (Actor::Import, _) => Ok(ShownActor::Import),
         }
     }
+}
+
+/// An account by its id, for [`shown_accounts`].
+#[derive(FromQueryResult)]
+struct AccountRow {
+    id: i64,
+    #[sea_orm(nested)]
+    account: Account,
 }
 
 /// The columns of [`HistoryRevision`], as stored.
@@ -258,6 +269,45 @@ pub async fn activity_page(
             revision_no: row.entry_revision_no,
         })
     })
+}
+
+/// The accounts of `ids` as the history shows them, by their ids: for rows
+/// that name an account in an audit column, such as the `deleted_by` of a
+/// page of trashed records ([`super::trash::trashed_page`]).
+///
+/// - `db`: the connection or transaction to read with.
+/// - `ids`: the account ids; none reads nothing.
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the query fails, and [`ModelError::Any`] with
+/// [`MissingAccount`] when an id names no account.
+pub async fn shown_accounts(
+    db: &impl ConnectionTrait,
+    ids: &BTreeSet<i64>,
+) -> ModelResult<BTreeMap<i64, ShownActor>> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let select = users::Entity::find()
+        .filter(users::Column::Id.is_in(ids.iter().copied()))
+        .select_only()
+        .column(users::Column::Id);
+    let mut accounts: BTreeMap<i64, Account> = Account::select(select)
+        .into_model::<AccountRow>()
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| (row.id, row.account))
+        .collect();
+    ids.iter()
+        .map(|&id| {
+            let account = accounts
+                .remove(&id)
+                .ok_or_else(|| ModelError::wrap(MissingAccount { id }))?;
+            Ok((id, account.shown(Actor::User(id))?))
+        })
+        .collect()
 }
 
 /// The select of a record's revisions.

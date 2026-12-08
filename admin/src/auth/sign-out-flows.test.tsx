@@ -53,7 +53,7 @@ const ME: MeResponse = {
   permissions: ["edit labels"],
   is_admin: false,
   access: {
-    labels: ["list", "show", "create", "edit"],
+    labels: ["list", "show", "create", "edit", "delete", "restore"],
     probes: ["list", "show", "edit"],
   },
 }
@@ -221,6 +221,7 @@ class FakeApi {
       case "GET /api/admin/labels":
         return json(200, { data: [this.label], total: 1 })
       case "GET /api/admin/labels/1":
+      case "DELETE /api/admin/labels/1":
         return json(200, this.label)
       case LABEL_SAVE_REQUEST:
         this.label = { ...this.label, ...JSON.parse(String(init?.body)) }
@@ -630,6 +631,28 @@ describe("the user menu's sign-out is one exit", () => {
     const watch = watchExit(admin)
     await signOutFromMenu()
     await expectOneExit(admin, watch)
+  })
+
+  it("with the „Visszavonás” of a delete still open, which no later page shows", async () => {
+    const admin = mountAdmin("/admin/labels")
+    const button = (name: string) => screen.findByRole("button", { name })
+    await userEvent.click(await button(hu.ra.action.delete))
+    const dialog = await screen.findByRole("dialog")
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: hu.ra.action.delete })
+    )
+    expect(await button(hu.ra.action.undo)).toBeEnabled()
+    // sonner would show the notice again in the next page's Toaster.
+    const watch = watchExit(admin)
+    await signOutFromMenu()
+    await expectOneExit(admin, watch)
+
+    admin.api.loginAs = OTHER
+    await signIn()
+    await screen.findByTestId("dashboard")
+    await settle()
+    expect(watch.notifications).toEqual([])
+    expect(screen.queryByText("A lomtárba került: „Próbacímke”.")).toBeNull()
   })
 
   it("while a session check is on its way that then meets the ended session", async () => {

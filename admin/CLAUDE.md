@@ -41,10 +41,13 @@ ADR 0005 (bindings) before changing anything here.
   stores the picked entry's `src`, never its `public_url` (ADR 0015 §3). Its
   `refuse` shows why a file of those kinds cannot be used.
   Beside ra-core's methods the provider has backend3's own (ADR 0011 §8),
-  so far a record's history: `getRevisions`, `getRevisionFields` and
+  so far a record's history, `getRevisions`, `getRevisionFields` and
   `getActivity` (`src/data-provider/history-methods.ts`), registered with
-  `createHistoryHandlers` and called through
-  `useDataProvider<AdminDataProvider>()`.
+  `createHistoryHandlers`, and the trash's `restore` and `purge`
+  (`src/data-provider/trash-methods.ts`), registered with ra-core's `delete`
+  by `createTrashHandlers`. They are called through
+  `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
+  of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -67,13 +70,24 @@ ADR 0005 (bindings) before changing anything here.
   A text column shows its value through `TruncatedTextField`
   (`<DataTable.Col source="name" field={TruncatedTextField} />`), which
   cuts it to 40 characters; the edit page shows it whole (parity SHR-05).
+- **Trash.** A resource with a trash gets its screens from
+  `src/resources/trash/` (parity NEW-05, SHR-12; ADR 0011 §8): `TrashFilter`,
+  the „Lomtár” button of the list's `filters`; `TrashDataTable` instead of the
+  kit's `DataTable`, with the buttons of a live or a trashed row; and
+  `MoveToTrashButton`, „Törlés”, which `ResourceEdit` shows by default. „Törlés”
+  and „Végleges törlés” ask first, each with its own question, and the notice
+  of a delete offers „Visszavonás”. Never delete with the kit's button: it
+  asks nothing. `TrashFilter` shows only to an account that may restore, as
+  the server lists the trash only to it. Recipe 13 of the project skill has
+  the steps.
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the
   two pages save in the `pessimistic` mode (One sign-out, below), while
   ra-core's default for an edit reports success and leaves the form before
-  the server has answered. `ResourceEdit` shows no „Törlés” unless the
-  screen passes its own `actions`: the kit's button deletes without asking.
+  the server has answered. `ResourceEdit` shows „Törlés” (Trash, above) to an
+  account that may delete the record, unless the screen passes its own
+  `actions`.
   What the editor typed stays when the record is read again. Under the form
   it shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the
@@ -275,7 +289,7 @@ ADR 0005 (bindings) before changing anything here.
   and no notification from the page being left, and nothing of the old
   account cached behind it (ADR 0006 §2). `src/auth/sign-out-flows.test.tsx`
   counts these for every such way out; a slice that adds one (the forced
-  password change, say) adds its test there. Four rules keep it so:
+  password change, say) adds its test there. Five rules keep it so:
   - The navigation to the sign-in page, and only that one, is rendered
     before ra-core clears its caches: the router provider of
     `src/auth/sign-in-navigation.ts` gives it react-router's `flushSync`.
@@ -299,13 +313,19 @@ ADR 0005 (bindings) before changing anything here.
     because it has no page to keep; its cookie may still hold a session.
   - Every write is `pessimistic`, delete and bulk-delete buttons included;
     `ResourceCreate` and `ResourceEdit` set the mode for every form,
-    `CanAccessDeleteButton` and `CanAccessBulkDeleteButton` for every
-    delete. ra-core's default for an edit or a delete is `undoable`, and an
-    undoable write is sent only when its notification closes. After a
-    sign-out that can be under the next user's session. The
+    `CanAccessDeleteButton` and `CanAccessBulkDeleteButton` for the kit's
+    deletes, and `useTrashStep` waits for the server by itself. ra-core's
+    default for an edit or a delete is `undoable`, and an undoable write is
+    sent only when its notification closes. After a sign-out that can be
+    under the next user's session. The
     `local/no-undoable-writes` lint rule fails a write that is undoable by
     default and does not set `mutationMode="pessimistic"`, and any other
     `mutationMode`.
+  - The open notices close with the signed-in pages: the layout calls
+    sonner's `toast.dismiss()` when it unmounts (`src/layout/AppLayout.tsx`).
+    sonner would show them again on the sign-in page and in the next
+    account's admin, with the record they name and a button such as
+    „Visszavonás”.
 
   The unsaved-changes guard (`warnWhenUnsavedChanges`) never blocks a
   sign-out's navigation: the session has ended by then, so nothing could be
@@ -317,12 +337,12 @@ ADR 0005 (bindings) before changing anything here.
   caches stay, and Forward returns to the page. So every sign-in on that page
   starts afresh (`src/auth/SignInPage.tsx`): once the server has accepted it,
   and before ra-core opens a page, the old page's calls get no more answers,
-  and ra-core's store and query cache are emptied. A slice that keeps an
-  account's data anywhere else (a module variable, its own localStorage key)
-  empties that in the same place. The in-place sign-in of the session-expiry
-  dialog, for the same account, empties nothing. The sign-in page does not
-  send a visitor with a live session away: that would ask `/auth/me` on every
-  visit to it, and log its `401`.
+  ra-core's store and query cache are emptied, and the open notices close. A
+  slice that keeps an account's data anywhere else (a module variable, its own
+  localStorage key) empties that in the same place. The in-place sign-in of
+  the session-expiry dialog, for the same account, empties nothing. The
+  sign-in page does not send a visitor with a live session away: that would
+  ask `/auth/me` on every visit to it, and log its `401`.
 - **Access (ADR 0007 §7).** `authProvider.canAccess` answers from the
   access map of the last `/auth/me` answer, which the provider keeps, and
   never asks the server per question: `decideAccess` in
@@ -348,12 +368,14 @@ ADR 0005 (bindings) before changing anything here.
   `tests/domain/authz_cases.rs` both run; a rule that reads a field that
   can change also invalidates the cached answers after a save, since
   ra-core keys them by the record's id only.
-  No kit button asks `canAccess`, so the create, edit, delete and
-  bulk-delete buttons are the wrappers of `src/auth/access-buttons.tsx`
+  No kit button asks `canAccess`, so the create, edit and bulk-delete
+  buttons are the wrappers of `src/auth/access-buttons.tsx`
   (`CanAccessCreateButton`, `CanAccessEditButton`,
-  `CanAccessDeleteButton`, `CanAccessBulkDeleteButton`), and a restore or
-  permanent-delete button goes inside `CanAccessRestoreButton` or
-  `CanAccessPurgeButton`. Each renders only on a yes: not while the
+  `CanAccessBulkDeleteButton`), and a restore or permanent-delete button
+  goes inside `CanAccessRestoreButton` or `CanAccessPurgeButton`. A screen's
+  delete button is `MoveToTrashButton` (Trash, above), which has its gate
+  inside; `CanAccessDeleteButton`, which deletes without asking, is only for
+  the kit's own pages. Each renders only on a yes: not while the
   question is open, not when it failed. An action on a record asks about
   that record, so its record-level rule decides; a bulk delete asks about
   every selected record the list has loaded. The kit's own pages use them

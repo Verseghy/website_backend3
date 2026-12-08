@@ -8,11 +8,11 @@
  * the first pages, which those tests compare with each other, stay as they
  * are. A test never changes a seeded label.
  *
- * No test deletes a written label, so it stays in the E2E database. CI
- * starts with an empty one; a local one gains labels with every run of
- * `label-forms.spec.ts` and `label-history.spec.ts`, and the list's tests ask
- * to start it over once there are more than a page of 100.
+ * Each test moves its label to the trash at its end ({@link deleteOpenLabel}),
+ * so a local E2E database does not gain a listed label with every run: the
+ * list's tests ask to start it over once there are more than a page of 100.
  */
+import { expect, type Page } from "@playwright/test"
 
 /** What every written label's name starts with. */
 const WRITTEN = "Ω"
@@ -26,4 +26,21 @@ const WRITTEN = "Ω"
  */
 export function writtenLabelName(rest: string): string {
   return `${WRITTEN} ${rest}`
+}
+
+/**
+ * Deletes the label whose edit page is open, with „Törlés” and its question,
+ * and waits for the list that follows.
+ *
+ * @param page - the test's page.
+ */
+export async function deleteOpenLabel(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Törlés", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog).toContainText(
+    "Az elem a lomtárba kerül, onnan visszaállítható."
+  )
+  await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
+  await expect(page).toHaveURL(/\/admin\/labels(\?.*)?$/)
+  await expect(page.getByText("A lomtárba került:")).toBeVisible()
 }

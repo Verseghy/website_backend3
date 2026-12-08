@@ -3,24 +3,31 @@
 //! every check of the trash helper (`tests/support/trash.rs`) for a user and
 //! for the system; a restore is refused as `EntityAlreadyExists` while a
 //! live label has the name, whatever its case, and `find_live_by_name` names
-//! that label; and of two steps or saves of one label at the same time, the
-//! second waits for the first and then sees what it left. Every name is
+//! that label; of two steps or saves of one label at the same time, the
+//! second waits for the first and then sees what it left; and a page of the
+//! trash says when and by whom each label was deleted (§8). Every name is
 //! invented.
+
+use std::collections::BTreeSet;
 
 use backend3::{
     domain::{
         activity::{Action, Actor},
         authz::Role,
-        labels::LabelInput,
+        history::ShownActor,
+        labels::{LIST, LabelInput},
+        list_query,
     },
     models::{
+        history,
         labels::{ActiveModel, Model},
-        revisions,
+        revisions, users,
     },
 };
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
-    ActiveValue, DatabaseConnection, DatabaseTransaction, IntoActiveModel, TransactionTrait,
+    ActiveValue, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    IntoActiveModel, QueryFilter, TransactionTrait, sea_query::Expr,
 };
 
 use super::labels_write::{LabelSaves, create, input, totals};
@@ -127,6 +134,75 @@ async fn each_finder_reads_only_its_own_side_of_the_trash() {
             Model::find_live_by_id(db, id).await,
             Err(ModelError::EntityNotFound)
         ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_page_of_the_trash_says_when_and_by_whom_each_label_was_deleted() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let editor = account_with(&ctx, "cimkek@example.test", &[Role::Writer], &[], |_| {}).await;
+        let live = create(db, Actor::System, "Alma", "#123456").await.id;
+        let by_editor = create(db, Actor::System, "Barack", "#123456").await.id;
+        let by_system = create(db, Actor::System, "Citrom", "#123456").await.id;
+        run(db, async |txn| {
+            label(by_editor)
+                .move_to_trash(txn, Actor::User(editor.id), None)
+                .await
+        })
+        .await
+        .expect("trashed");
+        trash(db, by_system).await;
+        let trashed = async || {
+            let query = list_query::parse(&LIST, Some("trashed=true")).expect("valid");
+            let live = Model::list_live_page(db, &query).await.expect("a page");
+            assert_eq!(live.total, 0, "the live finder never shows the trash");
+            Model::list_trashed_page(db, &query).await.expect("a page")
+        };
+        let shown = |active| ShownActor::User {
+            name: editor.name.clone(),
+            active,
+        };
+
+        let page = trashed().await;
+        assert_eq!(page.total, 2);
+        let rows: Vec<_> = page
+            .rows
+            .iter()
+            .map(|(row, deletion)| (row.id, deletion.by.clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            [(by_editor, shown(true)), (by_system, ShownActor::System)]
+        );
+        for (row, deletion) in &page.rows {
+            assert_eq!(row.deleted_at, Some(deletion.at), "{}", row.name);
+        }
+        assert!(page.rows.iter().all(|(row, _)| row.id != live));
+
+        // A deactivated account keeps its name (ADR 0006 §7).
+        users::Entity::update_many()
+            .col_expr(users::Column::Active, Expr::value(false))
+            .filter(users::Column::Id.eq(editor.id))
+            .exec(db)
+            .await
+            .expect("deactivated");
+        assert_eq!(trashed().await.rows[0].1.by, shown(false));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_account_that_does_not_exist_is_an_error_and_no_id_reads_nothing() {
+    // The foreign keys rule the first out; a wrong name would be worse.
+    with_app(|_router, ctx| async move {
+        let error = history::shown_accounts(&ctx.db, &BTreeSet::from([404]))
+            .await
+            .expect_err("no such account");
+        assert!(error.to_string().contains("account 404"), "{error}");
+        let none = history::shown_accounts(&ctx.db, &BTreeSet::new()).await;
+        assert!(none.expect("nothing to read").is_empty());
     })
     .await;
 }

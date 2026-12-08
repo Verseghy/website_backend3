@@ -11,21 +11,15 @@
  * (SHR-05); the post's page shows it whole. The forms, publishing and the
  * trash come with their own slices.
  */
-import {
-  LinkBase,
-  useCreatePath,
-  useListContext,
-  type SortPayload,
-} from "ra-core"
+import { LinkBase, useCreatePath, type SortPayload } from "ra-core"
 import type { MouseEvent } from "react"
 
 import type { PostResponse } from "@/bindings/PostResponse"
 import { DataTable, SearchInput } from "@/components/admin"
-import { Button } from "@/components/ui/button"
 import { SEARCH_PARAM } from "@/data-provider/list-contract"
-import { useT } from "@/i18n/keys"
 import { LabelColorField } from "@/resources/labels/LabelColorField"
 import { ResourceList } from "@/resources/ResourceList"
+import { ToggleFilter } from "@/resources/ToggleFilter"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { PostDate, PostFeatured, PostState, PostThumbnail } from "./post-fields"
@@ -37,49 +31,17 @@ import { POSTS_RESOURCE, PUBLISHED_FILTER } from "./post-handlers"
  */
 const POST_LIST_SORT: SortPayload = { field: "date", order: "DESC" }
 
-/**
- * The „Piszkozat” filter: a button that lists only the drafts while it is
- * pressed (`published=false`), and every post when it is not.
- *
- * Not the kit's `ToggleFilterButton`: that is a submit button, so its click
- * would also submit the filter form that it stands in, with the filters of
- * before the click, and it does not tell a screen reader that it is pressed.
- *
- * @param props.source - the filter's name.
- * @param props.alwaysOn - read by the kit's filter form, from the element.
- * @returns the button.
- */
-function DraftFilter({
-  source,
-}: {
-  readonly source: typeof PUBLISHED_FILTER
-  readonly alwaysOn: true
-}) {
-  const t = useT()
-  const { filterValues, setFilters } = useListContext()
-  const { [source]: published, ...others } = filterValues as Record<
-    string,
-    unknown
-  >
-  const pressed = published === false
-  return (
-    <Button
-      type="button"
-      variant={pressed ? "default" : "outline"}
-      aria-pressed={pressed}
-      onClick={() => {
-        setFilters(pressed ? others : { ...others, [source]: false })
-      }}
-    >
-      {t("enums.post_state.draft")}
-    </Button>
-  )
-}
-
 /** The posts' filters, always in view. */
 const POST_LIST_FILTERS = [
   <SearchInput key={SEARCH_PARAM} source={SEARCH_PARAM} alwaysOn />,
-  <DraftFilter key={PUBLISHED_FILTER} source={PUBLISHED_FILTER} alwaysOn />,
+  // The drafts only (`published=false`) while pressed, else every post.
+  <ToggleFilter
+    key={PUBLISHED_FILTER}
+    source={PUBLISHED_FILTER}
+    value={false}
+    label="enums.post_state.draft"
+    alwaysOn
+  />,
 ]
 
 /**

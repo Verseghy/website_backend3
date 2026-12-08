@@ -212,6 +212,23 @@ export async function readJson(response: Response): Promise<unknown> {
 }
 
 /**
+ * The path of a record.
+ *
+ * @param path - the resource's path.
+ * @param id - ra-core's id of the record.
+ * @returns the path.
+ * @throws {HttpError} `404` for an id that cannot name a record, as the
+ *   server would answer.
+ */
+export function recordPath(path: string, id: Identifier): string {
+  const record = recordId(id)
+  if (record === undefined) {
+    throw new HttpError(errorCodeKey("not_found"), 404, null)
+  }
+  return `${path}/${record}`
+}
+
+/**
  * Splits `ids` into groups that one request may filter on.
  *
  * @param ids - the ids, each once.

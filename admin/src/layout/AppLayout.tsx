@@ -22,8 +22,16 @@
  * behind it. Its „Kilépés” signs out the confirmed way
  * (`useConfirmedSignOut`), which needs ra-core's context, so the layout
  * builds that one at render.
+ *
+ * When the signed-in pages are left, the layout closes every open notice.
+ * sonner keeps them in its module and shows them again in the next
+ * `Toaster`, the sign-in page's and then the next account's: a notice can
+ * name a record, or have a button that sends a request (`admin/CLAUDE.md`,
+ * "One sign-out").
  */
 import type { CoreLayoutProps } from "ra-core"
+import { useEffect } from "react"
+import { toast } from "sonner"
 
 import {
   SessionExpiryDialog,
@@ -64,6 +72,14 @@ export function createAppLayout(
 ) {
   function AppLayout({ children }: CoreLayoutProps) {
     const signOut = useConfirmedSignOut()
+    // React runs this cleanup before the effects of the next page, in which
+    // that page's `Toaster` would take the open notices over.
+    useEffect(
+      () => () => {
+        toast.dismiss()
+      },
+      []
+    )
     return (
       <>
         <SessionKeepAlive

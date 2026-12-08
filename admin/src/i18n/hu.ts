@@ -588,6 +588,29 @@ export const hu = {
       empty: "Ebben a mappában nincs választható fájl.",
     },
   },
+  // The trash of every resource (ADR 0011 §3, §6, §8). `name` is the list's
+  // filter, `deleted_at` and `deleted_by` the columns that it adds.
+  trash: {
+    name: "Lomtár",
+    deleted_at: "Törölve",
+    deleted_by: "Törölte",
+    delete: {
+      question: "Törlöd ezt: „%{name}”?",
+      consequence: "Az elem a lomtárba kerül, onnan visszaállítható.",
+      done: "A lomtárba került: „%{name}”.",
+    },
+    restore: {
+      action: "Visszaállítás",
+      done: "Visszaállítva: „%{name}”.",
+    },
+    purge: {
+      action: "Végleges törlés",
+      question: "Végleg törlöd ezt: „%{name}”?",
+      consequence:
+        "Az elem a korábbi változataival együtt törlődik. Ezt nem lehet visszavonni.",
+      done: "Véglegesen törölve: „%{name}”.",
+    },
+  },
   // The history panel of every edit page (ADR 0011 §8, ADR 0021 §6).
   history: {
     title: "Előzmények",

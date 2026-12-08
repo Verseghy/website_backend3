@@ -97,6 +97,15 @@ pub const ORDER_PARAM: &str = "order";
 /// SHR-04): the name of every [`FilterKind::Search`] filter, and of no other.
 pub const SEARCH_PARAM: &str = "q";
 
+/// The query parameter that asks for the trash instead of the live rows, the
+/// list's „Lomtár” filter (ADR 0011 §8): the name of every
+/// [`FilterKind::Trash`] filter, and of no other.
+pub const TRASH_PARAM: &str = "trashed";
+
+/// The column that is set on a trashed row and NULL on a live one, in every
+/// table with a trash (ADR 0011 §2).
+pub const DELETED_AT_COLUMN: &str = "deleted_at";
+
 /// The parameters that are not filters, which no [`ListSpec`] may use as a
 /// filter's name.
 pub const RESERVED_PARAMS: [&str; 4] = [PAGE_PARAM, PER_PAGE_PARAM, SORT_PARAM, ORDER_PARAM];
@@ -266,9 +275,6 @@ impl SortKey {
 
 /// What a filter's values are, and the columns it filters, each named as
 /// [`SortKey::column`] is.
-///
-/// The slice that adds the trash filter (ADR 0011 §8) adds its kind here
-/// with its checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilterKind {
     /// One or more record ids, the parameter repeated once per id
@@ -324,6 +330,15 @@ pub enum FilterKind {
         /// two values.
         column: &'static str,
     },
+    /// `true`, given once: the rows in the trash ([`DELETED_AT_COLUMN`] is
+    /// set) instead of the live ones. No other value: a list without the
+    /// filter shows the live rows, and none shows both (ADR 0011 §8). Its
+    /// parameter is [`TRASH_PARAM`].
+    ///
+    /// The kind only narrows the rows, so a finder of live rows answers it
+    /// with none. A list that offers it asks [`ListQuery::in_trash`], checks
+    /// that the account may see the trash, and reads its trashed rows.
+    Trash,
 }
 
 impl FilterKind {
@@ -338,6 +353,7 @@ impl FilterKind {
             | Self::BeforeDay { column }
             | Self::Flag { column } => std::slice::from_ref(column),
             Self::Search { columns } => columns,
+            Self::Trash => &[DELETED_AT_COLUMN],
         }
     }
 }
@@ -439,6 +455,16 @@ impl FilterKey {
             kind: FilterKind::Flag { column },
         }
     }
+
+    /// The list's „Lomtár” filter ([`FilterKind::Trash`]), under
+    /// [`TRASH_PARAM`].
+    #[must_use]
+    pub const fn trash() -> Self {
+        Self {
+            param: TRASH_PARAM,
+            kind: FilterKind::Trash,
+        }
+    }
 }
 
 /// What one admin list accepts: its sort fields, its default order and its
@@ -490,9 +516,10 @@ impl ListSpec {
     /// ([`Collation::Default`]); the default sort among the keys; no
     /// filter named like a [`RESERVED_PARAMS`] parameter or an empty name;
     /// a search, and nothing else, under [`SEARCH_PARAM`], with at least one
-    /// column and never [`ID_COLUMN`]; and every column a lower-case
-    /// `snake_case` identifier, or two of them as `<table>.<column>` for a
-    /// joined one, the only names the SQL may receive from a spec.
+    /// column and never [`ID_COLUMN`]; a trash filter, and nothing else,
+    /// under [`TRASH_PARAM`]; and every column a lower-case `snake_case`
+    /// identifier, or two of them as `<table>.<column>` for a joined one, the
+    /// only names the SQL may receive from a spec.
     #[must_use]
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
@@ -567,6 +594,13 @@ impl ListSpec {
                     key.param
                 ));
             }
+            if matches!(key.kind, FilterKind::Trash) != (key.param == TRASH_PARAM) {
+                problems.push(format!(
+                    "filter {:?}: a trash filter, and only a trash filter, is named \
+                     {TRASH_PARAM:?}",
+                    key.param
+                ));
+            }
             if search && key.kind.columns().is_empty() {
                 problems.push(format!("filter {:?} searches no column", key.param));
             }
@@ -601,6 +635,8 @@ pub enum FilterValue {
     Before(DateTime<Utc>),
     /// The value of a [`FilterKind::Flag`] filter.
     Flag(bool),
+    /// A [`FilterKind::Trash`] filter that is set: its one value is `true`.
+    Trashed,
 }
 
 /// One filter of a request: which filter, and its checked values.
@@ -652,6 +688,15 @@ impl ListQuery {
     #[must_use]
     pub fn limit(&self) -> u64 {
         u64::from(self.per_page)
+    }
+
+    /// Whether the request asks for the trash instead of the live rows
+    /// ([`FilterKind::Trash`]).
+    #[must_use]
+    pub fn in_trash(&self) -> bool {
+        self.filters
+            .iter()
+            .any(|filter| filter.value == FilterValue::Trashed)
     }
 
     /// The `ORDER BY` terms: the sort field in the requested direction, then
@@ -730,8 +775,8 @@ pub enum FilterError {
     /// A [`FilterKind::ExtraPermission`] value names no permission.
     #[error("takes one permission by its name, such as \"edit posts\"")]
     Permission,
-    /// A [`FilterKind::IsNull`] value is not `true`.
-    #[error("takes only the value true; leave it out to list every row")]
+    /// A [`FilterKind::IsNull`] or [`FilterKind::Trash`] value is not `true`.
+    #[error("takes only the value true; leave it out for the list without the filter")]
     True,
     /// A [`FilterKind::BeforeDay`] value is no calendar day, or a day that
     /// has no midnight in Europe/Budapest, which only a few days of the
@@ -922,6 +967,10 @@ fn filter_value(kind: FilterKind, values: &[&str]) -> Result<Option<FilterValue>
             "false" => Ok(Some(FilterValue::Flag(false))),
             _ => Err(FilterError::Flag),
         },
+        FilterKind::Trash => match only_value(values)? {
+            "true" => Ok(Some(FilterValue::Trashed)),
+            _ => Err(FilterError::True),
+        },
     }
 }
 
@@ -1024,6 +1073,7 @@ mod tests {
             FilterKey::is_null("unseen", "seen_at"),
             FilterKey::before_day("seenBefore", "seen_at"),
             FilterKey::flag("open", "is_open"),
+            FilterKey::trash(),
         ],
     };
 
@@ -1461,6 +1511,37 @@ mod tests {
     }
 
     #[test]
+    fn a_trash_filter_takes_only_true_and_asks_for_the_trash() {
+        assert_eq!(
+            filtered("trashed=true"),
+            Ok(vec![(TRASH_PARAM, FilterValue::Trashed)])
+        );
+        assert_eq!(FilterKind::Trash.columns(), ["deleted_at"]);
+        for (raw, in_trash) in [
+            ("trashed=true", true),
+            ("q=x&trashed=true&id=3", true),
+            ("", false),
+            // The other filter whose one value is `true`.
+            ("unseen=true", false),
+        ] {
+            assert_eq!(
+                probe(raw).map(|query| query.in_trash()),
+                Ok(in_trash),
+                "{raw}"
+            );
+        }
+        // `false` could ask for the live rows or for both kinds, and no list
+        // shows both.
+        for value in ["", "false", "True", "1", "only", "true+"] {
+            assert_eq!(
+                filtered(&format!("trashed={value}")),
+                Err(ListQueryError::Filter(TRASH_PARAM, FilterError::True)),
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_before_day_filter_reads_the_start_of_the_day_in_budapest() {
         for (day, start) in [
             // Winter time, summer time, and the two days of 2026 on which the
@@ -1504,6 +1585,7 @@ mod tests {
             ("unseen", "true"),
             ("seenBefore", "2026-01-15"),
             ("open", "false"),
+            ("trashed", "true"),
         ] {
             assert_eq!(
                 filtered(&format!("{name}={value}&{name}={value}")),
@@ -1836,6 +1918,36 @@ mod tests {
     }
 
     #[test]
+    fn the_spec_check_keeps_the_name_trashed_for_the_trash_filter() {
+        const ID: SortKey = SortKey::plain("id", "id");
+        const IS_NULL_NAMED_TRASHED: FilterKey = FilterKey::is_null("trashed", "deleted_at");
+        const TRASH_NAMED_X: FilterKey = FilterKey {
+            param: "x",
+            kind: FilterKind::Trash,
+        };
+        const TRASH: FilterKey = FilterKey::trash();
+        let problems = |filters: &'static [FilterKey]| {
+            ListSpec {
+                sort_keys: &[ID],
+                default_sort: "id",
+                default_direction: Direction::Asc,
+                filters,
+            }
+            .problems()
+        };
+        for misnamed in [&[IS_NULL_NAMED_TRASHED], &[TRASH_NAMED_X]] {
+            let found = problems(misnamed);
+            assert!(
+                found
+                    .iter()
+                    .any(|problem| problem.contains("only a trash filter, is named \"trashed\"")),
+                "{misnamed:?}: {found:?}"
+            );
+        }
+        assert_eq!(problems(&[TRASH]), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_spec_without_its_default_sort_refuses_a_request_without_sort() {
         // `problems` catches this before any request; the parser still
         // answers it without panicking.
@@ -1851,7 +1963,7 @@ mod tests {
 
     /// A parameter of the probe's filter `index` with the value it stands for:
     /// a role, an extra permission, `unseen=true`, a day from 1984 on, when
-    /// every day has a midnight, or a flag.
+    /// every day has a midnight, a flag, or the trash.
     fn single_filter() -> impl Strategy<Value = (usize, String, FilterValue)> {
         prop_oneof![
             proptest::sample::select(Role::ALL.to_vec()).prop_map(|role| (
@@ -1874,6 +1986,7 @@ mod tests {
                 )
             }),
             any::<bool>().prop_map(|flag| (7, format!("open={flag}"), FilterValue::Flag(flag))),
+            Just((8, "trashed=true".to_owned(), FilterValue::Trashed)),
         ]
     }
 
@@ -1892,7 +2005,7 @@ mod tests {
             // Any text, so that some are empty or white space and set none.
             proptest::option::of("[ \\PC]{0,12}"),
             // Some of the filters that take one value, each at most once.
-            proptest::collection::vec(single_filter(), 0..=5),
+            proptest::collection::vec(single_filter(), 0..=6),
         )
             .prop_map(
                 |(page, per_page, sort, direction, ids, author_ids, search, mut singles)| {
@@ -1966,12 +2079,13 @@ mod tests {
             .prop_map(|(params, query)| (params.join("&"), query))
     }
 
-    /// A lower-case `snake_case` identifier other than `id`, `q` and the names
-    /// of the paging and sort parameters, so that a generated spec stays
-    /// valid.
+    /// A lower-case `snake_case` identifier other than `id`, `q`, `trashed`
+    /// and the names of the paging and sort parameters, so that a generated
+    /// spec stays valid.
     fn identifier() -> impl Strategy<Value = String> {
         "[a-z_][a-z0-9_]{0,11}".prop_filter("no name with a meaning of its own", |name| {
-            name != ID_COLUMN && name != SEARCH_PARAM && !RESERVED_PARAMS.contains(&name.as_str())
+            ![ID_COLUMN, SEARCH_PARAM, TRASH_PARAM].contains(&name.as_str())
+                && !RESERVED_PARAMS.contains(&name.as_str())
         })
     }
 
@@ -2073,6 +2187,7 @@ mod tests {
             "unseen",
             "seenBefore",
             "open",
+            "trashed",
             "x",
             "",
         ];
@@ -2141,7 +2256,8 @@ mod tests {
                         | FilterValue::ExtraPermission(_)
                         | FilterValue::IsNull
                         | FilterValue::Before(_)
-                        | FilterValue::Flag(_) => {}
+                        | FilterValue::Flag(_)
+                        | FilterValue::Trashed => {}
                     }
                 }
             }

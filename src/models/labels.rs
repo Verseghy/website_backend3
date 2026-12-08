@@ -10,10 +10,10 @@
 //! finder built on it, has the word `live`: the architecture test lets the
 //! public API call only such finders, and fails on a finder of that name
 //! that does not filter the trash (`tests/architecture.rs`; recipe 2 step 4
-//! of the project skill). The admin list reads live rows too; its trash
-//! filter comes with the trash screens (ADR 0011 §8).
-//! [`Model::find_trashed`] is the opposite select, for the restore and the
-//! purge.
+//! of the project skill). The admin list reads live rows too, unless its
+//! trash filter asks for the trash ([`Model::list_trashed_page`], ADR 0011
+//! §8). [`Model::find_trashed`] is the opposite select, for the restore and
+//! the purge.
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked
@@ -68,7 +68,7 @@ pub use super::_entities::labels::{ActiveModel, Column, Entity, Model};
 use super::{
     list_page::{self, Page},
     revisions::{self, Save},
-    trash::{self, Trashable},
+    trash::{self, Deletion, Trashable},
     unique_index,
 };
 use crate::domain::{
@@ -241,6 +241,23 @@ impl Model {
         query: &ListQuery,
     ) -> ModelResult<Page<Self>> {
         list_page::fetch(db, Self::find_live(), query).await
+    }
+
+    /// One page of the labels in the trash and their total, each with when
+    /// and by whom it was deleted, as a checked list request with the trash
+    /// filter asks ([`trash::trashed_page`]).
+    ///
+    /// - `db`: the pool; the page and the total are read in one snapshot.
+    /// - `query`: the checked request.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &ListQuery,
+    ) -> ModelResult<Page<(Self, Deletion)>> {
+        trash::trashed_page::<Entity>(db, query).await
     }
 
     /// Creates the seed's labels that no live label names yet: the invented

@@ -122,8 +122,9 @@ impl RevisionSnapshot for LabelRevision {
 /// - Default order: by name, A to Zs (LBL-01, "ordered by name"; ADR 0020
 ///   §4), then by id descending (SHR-03).
 /// - Filters: `id`, the labels a post form refers to, read through ra-core's
-///   `getMany` for the label picker; and the search box, `q`, over the name
-///   (LBL-01, "search by name"; SHR-04).
+///   `getMany` for the label picker; the search box, `q`, over the name
+///   (LBL-01, "search by name"; SHR-04); and `trashed`, the labels in the
+///   trash instead of the live ones (ADR 0011 §8).
 ///
 /// The field names are those of the label DTO
 /// (`dtos::admin::labels::LabelResponse`), because ra-core sorts on a
@@ -136,7 +137,11 @@ pub const LIST: ListSpec = ListSpec {
     ],
     default_sort: "name",
     default_direction: Direction::Asc,
-    filters: &[FilterKey::ids("id", "id"), FilterKey::search(&["name"])],
+    filters: &[
+        FilterKey::ids("id", "id"),
+        FilterKey::search(&["name"]),
+        FilterKey::trash(),
+    ],
 };
 
 #[cfg(test)]
@@ -202,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_reads_labels_by_id_the_search_box_by_name_and_nothing_else_filters() {
+    fn the_ids_the_search_box_and_the_trash_filter_the_labels_and_nothing_else() {
         let query = parse(&LIST, Some("id=4&id=2")).expect("the picker's getMany");
         assert_eq!(query.filters.len(), 1);
         assert_eq!(query.filters[0].key.kind.columns(), ["id"]);
@@ -213,8 +218,10 @@ mod tests {
         let searched = parse(&LIST, Some("q=hirek")).expect("the search box");
         assert_eq!(searched.filters.len(), 1);
         assert_eq!(searched.filters[0].key.kind.columns(), ["name"]);
-        // The trash filter comes with the trash screens (ADR 0011 §8).
-        for param in ["name", "deleted", "trashed"] {
+        assert!(!query.in_trash() && !searched.in_trash());
+        let trashed = parse(&LIST, Some("trashed=true&q=hirek")).expect("the trash filter");
+        assert!(trashed.in_trash());
+        for param in ["name", "deleted", "deleted_at"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=x"))),
                 Err(ListQueryError::UnknownFilter(param.to_owned())),

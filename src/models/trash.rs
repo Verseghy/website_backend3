@@ -32,22 +32,31 @@
 //! - **The instants come from PostgreSQL's clock** (research: DECISIONS R15,
 //!   D90): `CURRENT_TIMESTAMP`, the start of the transaction, which the
 //!   entry's `occurred_at` gets too.
+//! - **A list of the trash says when and by whom** ([`trashed_page`],
+//!   ADR 0011 §8): „Törölve” and „Törölte” come from the row's own
+//!   `deleted_at` and `deleted_by`, which the delete set, not from its entry.
 //! - **Columns by name**, as `super::list_page` resolves them: the audit
 //!   columns of ADR 0011 §2 have the same names in every table. A table that
 //!   lacks one is an error (a `500`), which the trash helper of the tests
 //!   (`tests/support/trash.rs`) finds first.
 
-use std::str::FromStr;
+use std::{collections::BTreeSet, str::FromStr};
 
 use loco_rs::prelude::*;
-use sea_orm::{DatabaseTransaction, Value, sea_query::Expr};
+use sea_orm::{
+    DatabaseConnection, DatabaseTransaction, Value, prelude::DateTimeWithTimeZone, sea_query::Expr,
+};
 
 use super::{
     activity_log::{self, EntityRef, Entry},
+    history,
+    list_page::{self, Page},
     revisions,
 };
 use crate::domain::{
     activity::{Action, Actor},
+    history::ShownActor,
+    list_query::ListQuery,
     revision::RevisionSnapshot,
 };
 
@@ -82,6 +91,67 @@ pub enum TrashError {
         /// The record's table.
         entity_type: &'static str,
     },
+}
+
+/// When a record was moved to the trash, and by whom (ADR 0011 §8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deletion {
+    /// The record's `deleted_at`.
+    pub at: DateTimeWithTimeZone,
+    /// The account of `deleted_by`; the system when that is NULL.
+    pub by: ShownActor,
+}
+
+/// One page of the records of `E` in the trash and their total, each with
+/// its [`Deletion`], as a checked list request asks: what a resource's list
+/// answers for `trashed=true` ([`ListQuery::in_trash`]).
+///
+/// - `db`: the pool; the page and the total are read in one snapshot
+///   ([`list_page::fetch`]). The names of the accounts come from a second
+///   read ([`history::shown_accounts`]): an account is never deleted
+///   (ADR 0011 §6), so they are there.
+/// - `query`: the checked request.
+///
+/// The caller has checked that the account may see the trash of `E`
+/// (ADR 0011 §8).
+///
+/// # Errors
+///
+/// - [`ModelError::DbErr`] when a query fails;
+/// - [`ModelError::Message`] when the table lacks a column of the trash.
+pub async fn trashed_page<E>(
+    db: &DatabaseConnection,
+    query: &ListQuery,
+) -> ModelResult<Page<(E::Model, Deletion)>>
+where
+    E: Trashable,
+    E::Model: Sync,
+{
+    let deleted_at = column::<E>("deleted_at")?;
+    let deleted_by = column::<E>("deleted_by")?;
+    let page = list_page::fetch(db, E::find().filter(deleted_at.is_not_null()), query).await?;
+    let by = |row: &E::Model| match row.get(deleted_by) {
+        Value::BigInt(id) => id,
+        _ => None,
+    };
+    let ids: BTreeSet<i64> = page.rows.iter().filter_map(by).collect();
+    let accounts = history::shown_accounts(db, &ids).await?;
+    let rows = page.rows.into_iter().map(|row| {
+        let Value::ChronoDateTimeWithTimeZone(Some(at)) = row.get(deleted_at) else {
+            return Err(ModelError::Message(format!(
+                "{:?}.deleted_at is not the timestamptz that the trash needs (ADR 0011 §2)",
+                E::default().table_name()
+            )));
+        };
+        let by = by(&row)
+            .and_then(|id| accounts.get(&id).cloned())
+            .unwrap_or(ShownActor::System);
+        Ok((row, Deletion { at, by }))
+    });
+    Ok(Page {
+        total: page.total,
+        rows: rows.collect::<ModelResult<_>>()?,
+    })
 }
 
 /// Whether a live record of `E` has the id: one that exists and is not in the

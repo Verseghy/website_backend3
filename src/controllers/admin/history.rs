@@ -44,12 +44,24 @@ use crate::{
             ActivityEntryResponse, RevisionFieldResponse, RevisionFieldsResponse, RevisionResponse,
         },
         list::{ListResponse, list_query_error_envelope},
+        trash::DeletionResponse,
     },
     models::{
         history::{self, HistoryEntry, HistoryRevision},
-        trash::{Trashable, is_outside_trash},
+        trash::{Deletion, Trashable, is_outside_trash},
     },
 };
+
+/// The wire form of a trashed record's deletion, for the lists that offer the
+/// trash filter (ADR 0011 §8).
+///
+/// - `deletion`: when the record was deleted, and by whom.
+pub(super) fn deletion_response(deletion: Deletion) -> DeletionResponse {
+    DeletionResponse {
+        at: deletion.at.to_utc(),
+        by: deletion.by.into(),
+    }
+}
 
 /// The wire form of a listed revision.
 ///

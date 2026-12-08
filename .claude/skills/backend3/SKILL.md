@@ -413,8 +413,8 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
 8. **Admin API and UI**: the restore, purge and history routes of ADR 0011
    section 8 (recipe 13 for the first two, with the delete, and recipe 14
    for the history) behind the resource's permission (ADR 0007 section 4),
-   and the trash filter on the list. The „Előzmények” panel is already on
-   every edit page (recipe 14).
+   and the trash filter on the list (recipe 13 steps 6 and 7). The
+   „Előzmények” panel is already on every edit page (recipe 14).
 9. **Tests**: in the entity's model tests, implement
    `tests/support::safety_net::SafetyNetEntity` for the entity's own create
    and update methods and call `assert_safety_net`: it checks revision 1
@@ -1288,11 +1288,13 @@ outside the table; its documentation lists what a text check cannot see.
    (`checkError` signs out on `401` only) and makes the auth provider read
    `/auth/me` again, so the sidebar and the screens follow a role change
    (ADR 0007 §7). The screens show only the buttons the account may use:
-   the create, edit, delete and bulk-delete buttons are the wrappers of
+   the create, edit and bulk-delete buttons are the wrappers of
    `admin/src/auth/access-buttons.tsx` (`CanAccessCreateButton` and the
    rest; the restore and purge buttons go inside `CanAccessRestoreButton`
    and `CanAccessPurgeButton`), never the kit's own, which the lint rule
-   `local/no-ungated-buttons` refuses.
+   `local/no-ungated-buttons` refuses. The delete button is
+   `MoveToTrashButton` (recipe 13 step 7), never `CanAccessDeleteButton`,
+   which deletes without asking and is only for the kit's own pages.
 6. **The access row.** A route of an ra-core resource (the resource's
    list, record, write, trash and history routes) also gives the resource
    its row in `RESOURCE_ACCESS` of `src/domain/authz.rs` (ADR 0007 §4, §7),
@@ -1408,9 +1410,10 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    extra grant; `FilterKey::is_null`, which takes only `true`;
    `FilterKey::before_day`, an instant before a day's start in Budapest; and
    `FilterKey::flag`, a boolean column, which takes `true` or `false`.
-   Another kind of filter (the trash filter of ADR 0011 §8) is a
-   `FilterKind` variant with its checks and tests there, a `FilterValue`
-   variant, and its SQL in `models::list_page::filter`.
+   `FilterKey::trash()` is the „Lomtár” filter, `trashed=true` (recipe 13
+   step 6). Another kind of filter is a `FilterKind` variant with its checks
+   and tests there, a `FilterValue` variant, and its SQL in
+   `models::list_page::filter`.
 3. **The model** (`src/models/<resource>.rs`): `Model::find_live()`, the
    live-row helper (recipe 2 step 4), and `Model::list_live_page(db, &query)`,
    which hands it to `models::list_page::fetch`: that applies the filters,
@@ -1488,8 +1491,9 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `resources/DateInput.tsx` with its `filter` prop for a day, and for an
    `is_null` filter a badge with `defaultValue`, never a switch, whose "off"
    the server refuses. A filter of one click may stay in view beside the
-   search box instead, as a button that is `alwaysOn` and says whether it is
-   pressed (the posts' „Piszkozat”, `DraftFilter`).
+   search box instead, as a `resources/ToggleFilter.tsx` that is `alwaysOn`,
+   a button that says whether it is pressed (the posts' „Piszkozat” and the
+   „Lomtár” of recipe 13).
    Until the resource has a show or edit page, the table takes
    `rowClick={false}`; with one, each row also has a link to it, because the
    keyboard cannot reach a row click: a `CanAccessEditButton` as the last
@@ -1676,8 +1680,8 @@ updates, and both answer the saved record as the record route sends it.
    of the `<Resource>` in `src/App.tsx`. Test the screens through `AdminApp`
    (`resources/labels/LabelForm.test.tsx`), and in Playwright a create, an
    edit and a refusal at its input (`e2e/label-forms.spec.ts`); what such a
-   test writes must not disturb the tests beside it
-   (`e2e/written-labels.ts`).
+   test writes must not disturb the tests beside it, and is deleted at its
+   end (`e2e/written-labels.ts`).
 
 ---
 
@@ -1754,6 +1758,35 @@ anonymised instead of purged.
    route answers for a trashed record: `200` for the users, whose record
    route still answers a trashed account (recipe 11 step 4), and `404` for
    every other resource, which `assert_trash_routes` passes itself.
+6. **The trash filter of the list** (ADR 0011 §8; `trashed=true`, the trash
+   instead of the live rows, with the list's own paging, sorts and search):
+   `FilterKey::trash()` in the resource's `ListSpec`;
+   `Model::list_trashed_page`, which returns `models::trash::trashed_page`,
+   the rows with when and by whom each was deleted; and
+   `deleted: Option<DeletionResponse>` (`dtos::admin::trash`) in the
+   resource's DTO, left out of every other answer. When `query.in_trash()`,
+   the list handler first answers `403 forbidden` to an account that does not
+   meet the write requirement, because the list's route may also let a picker
+   in (the labels' `edit posts`), and a picker offers live rows only; then it
+   answers that page (`controllers::admin::labels::list`). A finder named
+   `live` filters the trash itself, so it never serves the filter.
+   `assert_trash_routes` checks the list before and after the purge; add the
+   picker's `403`, and the filter with a search and with paging.
+7. **The admin** (`admin/src/resources/trash/`): read `deleted` in the
+   resource's `parseRow` with `parseDeletion`, and spread
+   `createTrashHandlers({ path, parseRow })` of
+   `data-provider/trash-handlers.ts` beside its other handlers. The list gets
+   `<TrashFilter source={TRASH_PARAM} alwaysOn />` in its `filters`, and a
+   `TrashDataTable` instead of the kit's `DataTable`, with the live row's
+   other buttons as `rowButtons` (`LabelList`). „Törlés” on the edit page
+   comes with `ResourceEdit`. A delete asks „Az elem a lomtárba kerül, onnan
+   visszaállítható.”, and its notice offers „Visszavonás”; „Végleges törlés”
+   has its own question. The dialogs and notices name the record with ra-core's
+   `recordRepresentation`, by default its `name` or `title`. The shared parts
+   are tested in `resources/trash/trash.test.tsx`, over the labels; a resource
+   tests its row reader and that its list and edit page offer the buttons,
+   and in Playwright a delete, an undo, a restore and a purge, as an admin and
+   as an editor (`e2e/label-trash.spec.ts`).
 
 ---
 

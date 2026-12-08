@@ -1,0 +1,292 @@
+/**
+ * The trash buttons of a record (parity NEW-05, SHR-12; ADR 0011 §3, §6,
+ * §8): „Törlés” into the trash, „Visszaállítás” out of it, and „Végleges
+ * törlés”. Each shows only to an account that may take its step (ADR 0007
+ * §7).
+ *
+ * The delete asks first and says that the record can come back; its notice
+ * then offers „Visszavonás” (`UndoNotice.tsx`). The permanent delete has a
+ * question of its own, which names the record and says that nothing brings
+ * it back. A restore asks nothing: it can be undone with a delete.
+ *
+ * The kit's `DeleteButton` is not used: it deletes without asking.
+ */
+import { ArchiveRestore, Trash } from "lucide-react"
+import {
+  useCreatePath,
+  useNavigate,
+  useNotify,
+  useRecordContext,
+  useResourceContext,
+  type RaRecord,
+} from "ra-core"
+import { useState } from "react"
+
+import {
+  CanAccessPurgeButton,
+  CanAccessRestoreButton,
+  RecordAccessGate,
+} from "@/auth/access-buttons"
+import { Confirm } from "@/components/admin/confirm"
+import { Button } from "@/components/ui/button"
+import { useT, type MessageKey } from "@/i18n/keys"
+
+import { showUndoNotice } from "./UndoNotice"
+import { useRecordName } from "./use-record-name"
+import { useTrashStep, type TrashStepState } from "./use-trash-step"
+
+/** The look of a button that removes something, as the kit's delete has. */
+const DESTRUCTIVE =
+  "cursor-pointer hover:bg-destructive/10! text-destructive! border-destructive! focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40"
+
+/** A record and its resource. */
+interface RecordProps {
+  /** The ra-core resource. */
+  readonly resource: string
+  /** The record. */
+  readonly record: RaRecord
+}
+
+/**
+ * The record that a button stands beside.
+ *
+ * @returns the record and its resource.
+ * @throws {Error} outside a resource or a record context, a mistake in the
+ *   screen: the access gates around the buttons render nothing there.
+ */
+function useSurroundingRecord(): RecordProps {
+  const resource = useResourceContext()
+  const record = useRecordContext()
+  if (resource === undefined || record === undefined) {
+    throw new Error(
+      "A trash button needs a resource and a record context: use it in a list's row or on an edit page."
+    )
+  }
+  return { resource, record }
+}
+
+/** Props of {@link AskFirstButton}. */
+interface AskFirstButtonProps {
+  /** The text of the button, and of the dialog's confirming one. */
+  readonly label: MessageKey
+  /** The dialog's question, with a place for the record's `name`. */
+  readonly question: MessageKey
+  /** What the dialog says will happen. */
+  readonly consequence: MessageKey
+  /** The record's name. */
+  readonly name: string
+  /** The step that the confirmation takes. */
+  readonly step: TrashStepState
+  /** Called after the step, if the button is still on screen. */
+  readonly onDone?: () => void
+}
+
+/**
+ * A button that takes its step only after a dialog confirmed it.
+ *
+ * @param props - see {@link AskFirstButtonProps}.
+ * @returns the button and its dialog.
+ */
+function AskFirstButton({
+  label,
+  question,
+  consequence,
+  name,
+  step,
+  onDone,
+}: AskFirstButtonProps) {
+  const t = useT()
+  const [isOpen, setIsOpen] = useState(false)
+  const close = () => {
+    setIsOpen(false)
+  }
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        className={DESTRUCTIVE}
+        disabled={step.isPending}
+        onClick={() => {
+          setIsOpen(true)
+        }}
+      >
+        <Trash />
+        {t(label)}
+      </Button>
+      <Confirm
+        className="wrap-anywhere"
+        isOpen={isOpen}
+        title={question}
+        titleTranslateOptions={{ name }}
+        content={consequence}
+        confirm={label}
+        confirmColor="warning"
+        ConfirmIcon={Trash}
+        loading={step.isPending}
+        onClose={close}
+        onConfirm={() => {
+          step.take((done) => {
+            close()
+            if (done) {
+              onDone?.()
+            }
+          })
+        }}
+      />
+    </>
+  )
+}
+
+/** Props of {@link MoveToTrashButton}. */
+export interface MoveToTrashButtonProps {
+  /**
+   * Whether the delete leads to the resource's list, as on an edit page,
+   * whose record is gone then.
+   */
+  readonly leadsToList?: boolean
+}
+
+/**
+ * {@link MoveToTrashButton} for an account that may delete the record.
+ *
+ * @param props - see {@link MoveToTrashButtonProps}.
+ * @returns the button and its dialog.
+ */
+function MoveToTrash({ leadsToList = false }: MoveToTrashButtonProps) {
+  const { resource, record } = useSurroundingRecord()
+  const name = useRecordName(resource, record)
+  const navigate = useNavigate()
+  const createPath = useCreatePath()
+  const step = useTrashStep({
+    step: "delete",
+    resource,
+    record,
+    onDone: () => {
+      showUndoNotice(resource, record)
+    },
+  })
+  return (
+    <AskFirstButton
+      label="ra.action.delete"
+      question="trash.delete.question"
+      consequence="trash.delete.consequence"
+      name={name}
+      step={step}
+      onDone={() => {
+        if (leadsToList) {
+          // In place of the edit page, so that the Back button does not
+          // lead to the form of a record that is gone.
+          navigate(createPath({ resource, type: "list" }), { replace: true })
+        }
+      }}
+    />
+  )
+}
+
+/**
+ * „Törlés”: moves the surrounding record to the trash once the editor has
+ * confirmed it, and offers the way back in a notice.
+ *
+ * @param props - see {@link MoveToTrashButtonProps}.
+ * @returns the button, or nothing for an account that may not delete the
+ *   record.
+ */
+export function MoveToTrashButton(props: MoveToTrashButtonProps) {
+  return (
+    <RecordAccessGate action="delete">
+      <MoveToTrash {...props} />
+    </RecordAccessGate>
+  )
+}
+
+/**
+ * {@link RestoreButton} for an account that may restore the record.
+ *
+ * @returns the button.
+ */
+function Restore() {
+  const t = useT()
+  const notify = useNotify()
+  const { resource, record } = useSurroundingRecord()
+  const name = useRecordName(resource, record)
+  const { take, isPending } = useTrashStep({
+    step: "restore",
+    resource,
+    record,
+    onDone: () => {
+      notify("trash.restore.done", { type: "success", messageArgs: { name } })
+    },
+  })
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      className="cursor-pointer"
+      disabled={isPending}
+      onClick={() => {
+        take()
+      }}
+    >
+      <ArchiveRestore />
+      {t("trash.restore.action")}
+    </Button>
+  )
+}
+
+/**
+ * „Visszaállítás”: brings the surrounding trashed record back.
+ *
+ * @returns the button, or nothing for an account that may not restore the
+ *   record.
+ */
+export function RestoreButton() {
+  return (
+    <CanAccessRestoreButton>
+      <Restore />
+    </CanAccessRestoreButton>
+  )
+}
+
+/**
+ * {@link PurgeButton} for an account that may purge the record.
+ *
+ * @returns the button and its dialog.
+ */
+function Purge() {
+  const notify = useNotify()
+  const { resource, record } = useSurroundingRecord()
+  const name = useRecordName(resource, record)
+  const step = useTrashStep({
+    step: "purge",
+    resource,
+    record,
+    onDone: () => {
+      notify("trash.purge.done", { type: "success", messageArgs: { name } })
+    },
+  })
+  return (
+    <AskFirstButton
+      label="trash.purge.action"
+      question="trash.purge.question"
+      consequence="trash.purge.consequence"
+      name={name}
+      step={step}
+    />
+  )
+}
+
+/**
+ * „Végleges törlés”: deletes the surrounding trashed record for good, once
+ * the admin has confirmed it.
+ *
+ * @returns the button, or nothing for an account without the `admin` role
+ *   (ADR 0007 §2).
+ */
+export function PurgeButton() {
+  return (
+    <CanAccessPurgeButton>
+      <Purge />
+    </CanAccessPurgeButton>
+  )
+}

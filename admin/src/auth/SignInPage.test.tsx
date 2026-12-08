@@ -3,10 +3,11 @@
  * Hungarian strings, its required fields, and the message it shows for each
  * kind of failed sign-in (ADR 0006 §4, ADR 0021 §4).
  */
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QueryClient } from "@tanstack/react-query"
 import { CoreAdminContext, TestMemoryRouter, memoryStore } from "ra-core"
+import { toast } from "sonner"
 import { describe, expect, it, vi } from "vitest"
 
 import { createI18nProvider } from "@/i18n/provider"
@@ -131,14 +132,19 @@ describe("SignInPage", () => {
     })
   })
 
-  it("empties ra-core's store and query cache when the sign-in succeeds", async () => {
+  it("empties ra-core's store and query cache and closes the notices when the sign-in succeeds", async () => {
     const { store, queryClient } = renderSignInPage(async () =>
       json(200, { step: "done" })
     )
+    act(() => {
+      toast("A lomtárba került: „Próbacímke”.")
+    })
+    expect(await screen.findByText(/^A lomtárba került/)).toBeInTheDocument()
     await signIn("proba@example.test", "titkos jelszó")
     await waitFor(() =>
       expect(queryClient.getQueryData(["labels"])).toBeUndefined()
     )
+    expect(toast.getToasts()).toEqual([])
     expect(store.getItem("labels.selectedIds")).toBeUndefined()
   })
 

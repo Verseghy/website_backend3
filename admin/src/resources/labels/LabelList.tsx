@@ -19,16 +19,22 @@
  * title and the sidebar entry are `resources.labels.name`. A name longer
  * than 40 characters is cut (SHR-05). A click on a row opens the label's
  * edit page; so does the row's „Szerkesztés” link, which the keyboard
- * reaches too. The list selects no rows yet: the trash's screens come with
- * their own slice, which turns the bulk delete on.
+ * reaches too.
+ *
+ * „Törlés” moves the row's label to the trash, and the „Lomtár” filter lists
+ * the trash (`trashed=true`, ADR 0011 §8), where a row has „Visszaállítás”
+ * and, for an admin, „Végleges törlés” (`src/resources/trash/`). As in the
+ * old admin, the list has no bulk action, so it selects no rows.
  */
 import type { SortPayload } from "ra-core"
 
 import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import { DataTable, SearchInput } from "@/components/admin"
-import { SEARCH_PARAM } from "@/data-provider/list-contract"
+import { SEARCH_PARAM, TRASH_PARAM } from "@/data-provider/list-contract"
 import { ResourceList } from "@/resources/ResourceList"
+import { TrashDataTable } from "@/resources/trash/TrashDataTable"
+import { TrashFilter } from "@/resources/trash/TrashFilter"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { LabelColorField } from "./LabelColorField"
@@ -39,9 +45,10 @@ import { LabelColorField } from "./LabelColorField"
  */
 export const LABEL_LIST_SORT: SortPayload = { field: "name", order: "ASC" }
 
-/** The labels' filters: the search box, always in view. */
+/** The labels' filters, always in view. */
 const LABEL_LIST_FILTERS = [
   <SearchInput key={SEARCH_PARAM} source={SEARCH_PARAM} alwaysOn />,
+  <TrashFilter key={TRASH_PARAM} source={TRASH_PARAM} alwaysOn />,
 ]
 
 /**
@@ -55,15 +62,12 @@ export function LabelList() {
       sort={LABEL_LIST_SORT}
       filters={LABEL_LIST_FILTERS}
     >
-      <DataTable<LabelResponse> bulkActionButtons={false}>
+      <TrashDataTable rowButtons={<CanAccessEditButton />}>
         <DataTable.Col source="name" field={TruncatedTextField} />
         <DataTable.Col source="color">
           <LabelColorField />
         </DataTable.Col>
-        <DataTable.Col cellClassName="text-right">
-          <CanAccessEditButton />
-        </DataTable.Col>
-      </DataTable>
+      </TrashDataTable>
     </ResourceList>
   )
 }

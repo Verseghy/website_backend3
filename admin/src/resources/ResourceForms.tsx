@@ -19,28 +19,24 @@
  *   `params` filled in (ADR 0021 §4). ra-core's own leaves the placeholders.
  * - A record that cannot be read shows why, in the server's Hungarian
  *   message, and leads to the list. ra-core says that the element does not
- *   exist, also when the server cannot be reached.
+ *   exist, also when the server cannot be reached. A copy from the list of
+ *   the trash counts as no record: ra-core caches the rows of every list for
+ *   the edit pages, so the Back button can open the form of a deleted record.
  * - What the editor typed outlives a reading of the record: a failed one
  *   keeps the form, and one that brings a changed record updates only the
  *   inputs nobody typed into. ra-core leaves the form on the first and
  *   resets every input on the second.
  * - The edit page ends with the history panel, „Előzmények”, which ra-core
  *   does not have (ADR 0011 §8; `history/HistoryPanel.tsx`).
- * - The edit page has no „Törlés” button by default. The kit's deletes
- *   without asking.
+ * - The edit page's „Törlés” asks first, and its notice offers the way back
+ *   (`trash/TrashButtons.tsx`). The kit's deletes without asking. It shows
+ *   only to an account whose access map offers `delete` on the resource.
  *
  * `resource-forms-usage.test.ts` fails on a screen under `src/resources/` that
  * imports the kit's `Create` or `Edit`.
  */
-import {
-  HttpError,
-  useNotify,
-  useRedirect,
-  useResourceContext,
-  type RaRecord,
-} from "ra-core"
+import { HttpError, useRedirect, useResourceContext } from "ra-core"
 
-import { parseErrorEnvelope } from "@/api/error-envelope"
 import {
   Create,
   Edit,
@@ -53,26 +49,9 @@ import { cn } from "@/lib/utils"
 
 import { SaveToolbar } from "./SaveToolbar"
 import { HistoryPanel } from "./history/HistoryPanel"
-
-/**
- * A notification for a data-provider rejection.
- *
- * @returns a function that shows the rejection's message, filled with the
- *   `params` of the envelope that an `HttpError` of `refusalError` carries.
- */
-function useNotifyRejection(): (error: Error) => void {
-  const notify = useNotify()
-  return (error) => {
-    const envelope =
-      error instanceof HttpError ? parseErrorEnvelope(error.body) : undefined
-    notify(error.message, {
-      type: "error",
-      // `_` is what shows for a message that is no key of hu.ts: the
-      // server's own text for a code this build does not know.
-      messageArgs: { ...envelope?.params, _: error.message },
-    })
-  }
-}
+import { useNotifyRejection } from "./notify-rejection"
+import { MoveToTrashButton } from "./trash/TrashButtons"
+import type { TrashableRecord } from "./trash/TrashDataTable"
 
 /**
  * The `onError` of the pages' saves.
@@ -119,7 +98,8 @@ export function ResourceCreate({
  *   itself (`mutationMode`, `queryOptions`) or that would undo what it does
  *   with a record that cannot be read (`error`, `redirectOnError`).
  *   `redirect` defaults to the list, `mutationOptions.onError` to the
- *   notification of the refusal, and `actions`, beside the title, to none.
+ *   notification of the refusal, and `actions`, beside the title, to „Törlés”,
+ *   which leads to the list.
  * @returns the page: the `children`, then the history panel.
  */
 export function ResourceEdit({
@@ -137,7 +117,7 @@ export function ResourceEdit({
   return (
     <Edit
       redirect="list"
-      actions={false}
+      actions={<MoveToTrashButton leadsToList />}
       {...props}
       mutationMode="pessimistic"
       mutationOptions={{ onError, ...mutationOptions }}
@@ -146,12 +126,12 @@ export function ResourceEdit({
         // does its work, because only that is also given the record that
         // an earlier reading, or the list, has loaded.
         onError: () => undefined,
-        onSettled: (record?: RaRecord, error?: Error | null) => {
+        onSettled: (record?: TrashableRecord, error?: Error | null) => {
           if (error === undefined || error === null) {
             return
           }
           notifyRejection(error)
-          if (record === undefined) {
+          if (record === undefined || record.deleted !== undefined) {
             redirect("list", resource)
           }
         },

@@ -6,20 +6,25 @@
 //! `tests/support/trash.rs`'s: who may call them, the `404`s, a trashed
 //! label gone from the list and the record route, the entries, and the
 //! revisions gone after the purge. The rest is the labels' own: what the
-//! answers hold, and the `409` of a restore, which names the live label that
-//! has taken the name. Every account and label is invented.
+//! answers hold, the `409` of a restore, which names the live label that
+//! has taken the name, and the list of the trash, `trashed=true` (ADR 0011
+//! §8), which the label picker's accounts may not read. Every account and
+//! label is invented.
 
 use axum::http::{Method, StatusCode};
+use axum_test::TestServer;
 use backend3::{
     domain::{
         activity::{Action, Actor},
-        authz::Role,
+        authz::{Permission, Role},
         labels::{LabelInput, LabelRevision},
     },
     models::{activity_log, labels, revisions, users::Model as User},
 };
 use loco_rs::app::AppContext;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait,
+};
 use serde_json::{Value, json};
 
 use crate::support::{
@@ -154,6 +159,139 @@ async fn a_restore_into_a_taken_name_is_a_409_that_names_the_live_label() {
         assert_eq!(deleted.status_code(), StatusCode::OK);
         let restored = call(&server, &ctx, Method::POST, &restore, Some(&editor)).await;
         assert_eq!(restored.status_code(), StatusCode::OK);
+    })
+    .await;
+}
+
+/// `GET` of the label list with `query`, as `user`: the status and the body.
+async fn list(
+    server: &TestServer,
+    ctx: &AppContext,
+    user: &User,
+    query: &str,
+) -> (StatusCode, Value) {
+    let path = format!("{LIST}?{query}");
+    let response = call(server, ctx, Method::GET, &path, Some(user)).await;
+    (response.status_code(), response.json())
+}
+
+#[tokio::test]
+async fn the_trash_filter_lists_the_trashed_labels_with_when_and_by_whom() {
+    with_server(|server, ctx| async move {
+        let editor = writer(&ctx).await;
+        let mut ids = Vec::new();
+        for name in ["Zene", "Ünnepség", "Alma"] {
+            ids.push(create(&ctx, name).await);
+        }
+        let (by_editor, by_system, live) = (ids[0], ids[1], ids[2]);
+        let deleted = call(
+            &server,
+            &ctx,
+            Method::DELETE,
+            &format!("{LIST}/{by_editor}"),
+            Some(&editor),
+        )
+        .await;
+        assert_eq!(deleted.status_code(), StatusCode::OK);
+        // A trashed row without `deleted_by` is the system's; fixed instants.
+        ctx.db
+            .execute_unprepared(&format!(
+                "UPDATE labels SET deleted_at = '2026-11-15 09:30:00+01' WHERE id <> {live}"
+            ))
+            .await
+            .expect("set the instants");
+
+        // By name as the live list, whose rows have no `deleted`.
+        let (status, body) = list(&server, &ctx, &editor, "trashed=true").await;
+        assert_eq!(status, StatusCode::OK);
+        let at = "2026-11-15T08:30:00Z";
+        let user = json!({"kind": "user", "name": editor.name, "active": true});
+        assert_eq!(
+            body,
+            json!({
+                "data": [
+                    {
+                        "id": by_system, "name": "Ünnepség", "color": "#1E88E5",
+                        "deleted": {"at": at, "by": {"kind": "system"}},
+                    },
+                    {
+                        "id": by_editor, "name": "Zene", "color": "#1E88E5",
+                        "deleted": {"at": at, "by": user},
+                    },
+                ],
+                "total": 2,
+            })
+        );
+        let (_, body) = list(&server, &ctx, &editor, "").await;
+        assert_eq!(
+            body,
+            json!({"data": [{"id": live, "name": "Alma", "color": "#1E88E5"}], "total": 1})
+        );
+
+        // The rest of the list contract holds in the trash too.
+        for (query, expected, total) in [
+            ("trashed=true&q=unnep", vec![by_system], 1),
+            (
+                "trashed=true&sort=name&order=DESC&perPage=10",
+                vec![by_editor, by_system],
+                2,
+            ),
+            ("trashed=true&page=2", vec![], 2),
+            // A live label is not in the trash, whatever names it.
+            (
+                &format!("trashed=true&id={live}&id={by_editor}"),
+                vec![by_editor],
+                1,
+            ),
+        ] {
+            let (status, body) = list(&server, &ctx, &editor, query).await;
+            assert_eq!(status, StatusCode::OK, "{query}");
+            let rows = body["data"].as_array().expect("rows");
+            let listed: Vec<Option<i64>> = rows.iter().map(|row| row["id"].as_i64()).collect();
+            let expected: Vec<Option<i64>> = expected.into_iter().map(Some).collect();
+            assert_eq!(listed, expected, "{query}");
+            assert_eq!(body["total"], json!(total), "{query}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_trash_is_shown_to_edit_labels_only_and_never_to_a_picker() {
+    // ADR 0011 §8: the trash of a resource needs its own permission, and a
+    // picker offers live rows only. `edit posts` reads labels as a picker.
+    with_server(|server, ctx| async move {
+        let editor = account_with(
+            &ctx,
+            "cimkek@example.test",
+            &[],
+            &[Permission::EditLabels],
+            |_| {},
+        )
+        .await;
+        let picker = account_with(
+            &ctx,
+            "bejegyzesek@example.test",
+            &[],
+            &[Permission::EditPosts, Permission::PublishPosts],
+            |_| {},
+        )
+        .await;
+        for (user, trash) in [(&editor, StatusCode::OK), (&picker, StatusCode::FORBIDDEN)] {
+            assert_eq!(list(&server, &ctx, user, "").await.0, StatusCode::OK);
+            let (status, body) = list(&server, &ctx, user, "trashed=true").await;
+            assert_eq!(status, trash, "{body}");
+        }
+        let (_, refused) = list(&server, &ctx, &picker, "trashed=true").await;
+        assert_eq!(refused["error"], json!("forbidden"));
+        // No value but `true`, refused before the permission is asked.
+        for user in [&editor, &picker] {
+            for query in ["trashed=false", "trashed=", "trashed=true&trashed=true"] {
+                let (status, body) = list(&server, &ctx, user, query).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}");
+                assert_eq!(body["field"], json!("trashed"), "{query}: {body}");
+            }
+        }
     })
     .await;
 }

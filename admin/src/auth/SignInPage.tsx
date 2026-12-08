@@ -19,8 +19,10 @@
  * store (list sorts, filters, selected rows). After a sign-out they are
  * empty already; but the user can also come here with the browser's Back
  * button, which is no sign-out, and the next account would see the old one's
- * name, menu and records until its own arrived. The in-place sign-in of
- * `SessionExpiryDialog.tsx`, for the same account, keeps both.
+ * name, menu and records until its own arrived. It also closes every open
+ * notice: the layout closes those of the page that was left, but one that
+ * ra-core had not shown yet appears here. The in-place sign-in of
+ * `SessionExpiryDialog.tsx`, for the same account, keeps all of them.
  *
  * The form validates only that both fields are filled, with ra-core's
  * Hungarian message. The browser's own validation is off (`noValidate`): it
@@ -35,6 +37,7 @@ import { useState, type ComponentType } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Form, required, useLogin, useResetStore } from "ra-core"
 import type { FieldValues, SubmitHandler } from "react-hook-form"
+import { toast } from "sonner"
 
 import { keyMessage, type UiMessage } from "@/api/error-envelope"
 import { Notification } from "@/components/admin/notification"
@@ -103,6 +106,7 @@ export function createSignInPage(
           onSignedIn() {
             resetStore()
             queryClient.clear()
+            toast.dismiss()
           },
         } satisfies SignInParams)
       } catch (error) {

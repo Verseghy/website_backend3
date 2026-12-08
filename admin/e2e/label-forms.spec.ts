@@ -1,8 +1,8 @@
 /**
  * The label forms in a real browser against backend3 (parity LBL-02; SHR-05,
- * SHR-06, SHR-18): a label created with the colour picker and edited, its
- * long name cut in the list and whole in the form, and the server's
- * refusals at their inputs in Hungarian.
+ * SHR-06, SHR-18): a label created with the colour picker, edited and
+ * deleted, its long name cut in the list and whole in the form, and the
+ * server's refusals at their inputs in Hungarian.
  *
  * It needs the seed (`seed-labels.ts`), and writes a label of its own
  * (`written-labels.ts`).
@@ -13,7 +13,7 @@ import type { Locator, Page } from "@playwright/test"
 
 import { truncateText } from "../src/resources/truncate-text.ts"
 import { expect, signIn, test } from "./fixtures.ts"
-import { writtenLabelName } from "./written-labels.ts"
+import { deleteOpenLabel, writtenLabelName } from "./written-labels.ts"
 
 /** The labels' endpoint. */
 const LABELS_PATH = "/api/admin/labels"
@@ -82,7 +82,7 @@ async function rowInList(page: Page, shown: string): Promise<Locator> {
 }
 
 test.describe("the label forms", () => {
-  test("create a label, show its long name cut in the list, and edit it", async ({
+  test("create a label, show its long name cut in the list, edit and delete it", async ({
     page,
   }) => {
     const unique = randomUUID().slice(0, 8)
@@ -119,7 +119,12 @@ test.describe("the label forms", () => {
     await color.fill("#43A047")
     expect(await save(page, "Mentés és vissza", "PUT")).toBe(200)
 
-    await expect(await rowInList(page, shortName)).toContainText("#43A047")
+    const row = await rowInList(page, shortName)
+    await expect(row).toContainText("#43A047")
+    await row.getByRole("link", { name: "Szerkesztés" }).click()
+    await expect(name).toHaveValue(shortName)
+    await deleteOpenLabel(page)
+    await expect(await rowInList(page, shortName)).toHaveCount(0)
   })
 
   test("show the server's refusals at their inputs and keep the form", async ({

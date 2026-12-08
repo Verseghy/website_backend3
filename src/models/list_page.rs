@@ -7,8 +7,9 @@
 //! against the resource's allow-list and says what to read: the filters,
 //! the `ORDER BY` terms and the window. [`fetch`] applies them to the
 //! entity's select, which the caller has already narrowed to the rows the
-//! list shows (for every list so far, the live rows: the entity's live-row
-//! helper, ADR 0011 §3).
+//! list shows: the live rows, from the entity's live-row helper (ADR 0011
+//! §3), or the rows in the trash for a request that asks for them
+//! ([`ListQuery::in_trash`], §8).
 //!
 //! Four choices that a reader might not expect:
 //!
@@ -157,6 +158,7 @@ fn filter<E: EntityTrait>(select: Select<E>, query: &ListQuery) -> ModelResult<S
                         .into_query(),
                 ),
                 FilterValue::IsNull => column.is_null(),
+                FilterValue::Trashed => column.is_not_null(),
                 FilterValue::Before(start) => column.lt(*start),
                 FilterValue::Flag(flag) => column.eq(*flag),
             });
@@ -280,6 +282,7 @@ mod tests {
             FilterKey::before_day("before", "deleted_at"),
             FilterKey::search(&["name", "owners.name"]),
             FilterKey::flag("open", "id"),
+            FilterKey::trash(),
         ],
         ..LIST
     };
@@ -426,6 +429,16 @@ mod tests {
             let condition = format!(r#"WHERE "labels"."id" = {}"#, flag.to_uppercase());
             assert!(sql.contains(&condition), "{sql}");
         }
+    }
+
+    #[test]
+    fn the_trash_filter_lets_only_trashed_rows_through() {
+        // So a finder of live rows, given the filter by mistake, lists none.
+        let sql = sql_of(&OTHER_KINDS, "trashed=true");
+        assert!(
+            sql.contains(r#"WHERE "labels"."deleted_at" IS NOT NULL ORDER BY"#),
+            "{sql}"
+        );
     }
 
     #[test]
