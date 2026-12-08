@@ -264,8 +264,9 @@ which has no media server beside it here. `admin/e2e/authors.spec.ts` and
 `admin/e2e/storage.spec.ts` writes its files there too and opens them in
 Chromium, Firefox and WebKit (editor.md §13 P9, §16.1), so the browsers come
 first:
-`npx playwright install --with-deps chromium firefox webkit` (CI's E2E job
-does the same). Playwright's WebKit needs Ubuntu's libraries; on another
+`npx playwright install --with-deps chromium firefox webkit` (CI's jobs run it
+through `scripts/ci/install-browsers.sh`, which puts a time limit on a slow
+Ubuntu mirror). Playwright's WebKit needs Ubuntu's libraries; on another
 distribution, run the `storage-webkit` project inside the official Playwright
 image of the locked version (`mcr.microsoft.com/playwright:v<version>-noble`)
 with the host network.
