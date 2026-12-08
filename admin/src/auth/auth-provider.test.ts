@@ -13,6 +13,9 @@ import { hangingFetch } from "@/test/hanging-fetch"
 
 import { REFRESH_INTERVAL_MS } from "./activity-refresh"
 import {
+  ACCOUNT_ENDPOINT,
+  AccountError,
+  accountError,
   AuthProviderConfigError,
   CHANGE_PASSWORD_ENDPOINT,
   ChangePasswordError,
@@ -2032,40 +2035,42 @@ describe("resumeSession", () => {
   })
 })
 
+/** A wrong current password, as both forms that ask for it get it. */
+const WRONG = {
+  ...envelope("invalid_credentials"),
+  field: "current_password",
+}
+
+/**
+ * A provider whose retry queue has a dialog that counts how often it opens.
+ *
+ * @param answers - the answers to the requests, in order.
+ * @returns the provider, its `fetch` stub and queue, and the dialog.
+ */
+function providerWithDialog(...answers: Response[]) {
+  const sessionExpiry = createSessionExpiry()
+  sessionExpiry.attach()
+  const opened = vi.fn()
+  sessionExpiry.subscribe(() => {
+    if (sessionExpiry.isWaiting()) {
+      opened()
+    }
+  })
+  const fetch = vi.fn<typeof globalThis.fetch>(
+    async () => answers.shift() ?? json(404, {})
+  )
+  const provider = createAuthProvider({
+    apiBaseUrl: "/api/admin",
+    fetch,
+    sessionExpiry,
+  })
+  return { provider, fetch, sessionExpiry, opened }
+}
+
 describe("changePassword", () => {
   const REQUEST = {
     current_password: "régi jelszó",
     new_password: "új jelszó 2027",
-  }
-  const WRONG = {
-    ...envelope("invalid_credentials"),
-    field: "current_password",
-  }
-
-  /**
-   * A provider whose retry queue has a dialog that counts how often it opens.
-   *
-   * @param answers - the answers to the requests, in order.
-   * @returns the provider, its `fetch` stub and queue, and the dialog.
-   */
-  function providerWithDialog(...answers: Response[]) {
-    const sessionExpiry = createSessionExpiry()
-    sessionExpiry.attach()
-    const opened = vi.fn()
-    sessionExpiry.subscribe(() => {
-      if (sessionExpiry.isWaiting()) {
-        opened()
-      }
-    })
-    const fetch = vi.fn<typeof globalThis.fetch>(
-      async () => answers.shift() ?? json(404, {})
-    )
-    const provider = createAuthProvider({
-      apiBaseUrl: "/api/admin",
-      fetch,
-      sessionExpiry,
-    })
-    return { provider, fetch, sessionExpiry, opened }
   }
 
   it("posts both passwords and resolves on 204", async () => {
@@ -2156,6 +2161,121 @@ describe("changePasswordError", () => {
     // A field without an input here would show its message nowhere.
     expect(
       changePasswordError({ ...envelope("invalid_body"), field: "email" }).field
+    ).toBeNull()
+  })
+})
+
+describe("updateAccount", () => {
+  const REQUEST = {
+    name: "Minta Olga",
+    email: "uj@example.test",
+    current_password: "jó jelszó",
+  }
+  const SAVED: MeResponse = { ...ME, name: REQUEST.name, email: REQUEST.email }
+  const ACCOUNT = { pid: ME.pid, name: REQUEST.name, email: REQUEST.email }
+
+  it("puts the account and keeps the saved one for the in-place sign-in", async () => {
+    const { provider, fetch } = providerAnswering(json(200, SAVED))
+    await expect(provider.updateAccount(REQUEST)).resolves.toEqual(ACCOUNT)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe(`/api/admin${ACCOUNT_ENDPOINT}`)
+    expect(init).toMatchObject({ method: "PUT", credentials: "same-origin" })
+    expect(JSON.parse(String(init?.body))).toEqual(REQUEST)
+    expect(provider.sessionAccount()).toEqual(ACCOUNT)
+  })
+
+  it("rejects a wrong current password at its field and opens no sign-in dialog", async () => {
+    const { provider, fetch, opened } = providerWithDialog(json(401, WRONG))
+    const error = await rejection(provider.updateAccount(REQUEST))
+    expect(error).toBeInstanceOf(AccountError)
+    expect(error).toMatchObject({
+      field: "current_password",
+      message: "auth.change_password.current_wrong",
+    })
+    expect(opened).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits for the in-place sign-in when the session ended, then sends the save again", async () => {
+    const { provider, fetch, sessionExpiry, opened } = providerWithDialog(
+      json(401, envelope("unauthorized")),
+      json(200, SAVED)
+    )
+    const save = provider.updateAccount(REQUEST)
+    await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+    sessionExpiry.resume()
+    await expect(save).resolves.toEqual(ACCOUNT)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not let a read that was on its way bring the old account back", async () => {
+    let answerRead: (response: Response) => void = () => {}
+    const reads = [
+      new Promise<Response>((resolve) => {
+        answerRead = resolve
+      }),
+      Promise.resolve(json(200, SAVED)),
+    ]
+    const provider = createAuthProvider({
+      apiBaseUrl: "/api/admin",
+      fetch: (_, init) =>
+        init?.method === "PUT"
+          ? Promise.resolve(json(200, SAVED))
+          : (reads.shift() ?? Promise.reject(new Error("a third read"))),
+      sessionExpiry: createSessionExpiry(),
+    })
+    const old = provider.getIdentity?.()
+    await provider.updateAccount(REQUEST)
+    // A new read, not the one on its way.
+    await expect(provider.getIdentity?.()).resolves.toMatchObject({
+      email: REQUEST.email,
+    })
+    answerRead(json(200, ME))
+    await old
+    expect(provider.sessionAccount()).toEqual(ACCOUNT)
+  })
+
+  it("rejects without a field when the answer is not the saved account", async () => {
+    for (const answer of [
+      new TypeError("Failed to fetch"),
+      json(500, { error: "internal_server_error", description: "d" }),
+      json(200, {}),
+    ]) {
+      const { provider } = providerAnswering(answer)
+      expect(await rejection(provider.updateAccount(REQUEST))).toMatchObject({
+        field: null,
+        message: "auth.account.failed",
+      })
+      expect(provider.sessionAccount()).toBeUndefined()
+    }
+  })
+})
+
+describe("accountError", () => {
+  it("puts a refused field's message at its input, and any other above the form", () => {
+    for (const field of ["name", "email", "current_password"]) {
+      expect(
+        accountError({ ...envelope("field_required"), field })
+      ).toMatchObject({ field, message: "errors.field_required" })
+    }
+    expect(
+      accountError({
+        ...envelope("user.email_taken", { email: "uj@example.test" }),
+        field: "email",
+      }).display
+    ).toEqual({
+      kind: "key",
+      key: "errors.user.email_taken",
+      values: { email: "uj@example.test" },
+    })
+    for (const code of ["too_many_attempts", "server_busy", "unauthorized"]) {
+      expect(accountError(envelope(code))).toMatchObject({
+        field: null,
+        message: `errors.${code}`,
+      })
+    }
+    expect(
+      accountError({ ...envelope("invalid_body"), field: "roles" }).field
     ).toBeNull()
   })
 })

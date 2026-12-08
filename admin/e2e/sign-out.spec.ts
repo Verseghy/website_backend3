@@ -7,8 +7,10 @@
  * origin of the same site cannot sign the admin out: the server refuses its
  * cookie-authenticated write (ADR 0006 §3, ADR 0044), while the admin's own
  * sign-out carries the admin origin. The own password change (ADR 0006 §6) is
- * here too, because it ends the account's other sessions. Every test also passes the CSP and
- * console guard of `fixtures.ts`.
+ * here too, because it ends the account's other sessions, and so is the own
+ * account's save (§7), because the other tests sign in with the address that
+ * it changes. Every test also passes the CSP and console guard of
+ * `fixtures.ts`.
  *
  * Why its own Playwright project: logout ends every session of the account,
  * and the suite has one account, the seed account (ADR 0040), which every
@@ -287,5 +289,83 @@ test.describe("changing the own password", () => {
     } finally {
       await elsewhere.close()
     }
+  })
+})
+
+test.describe("changing the own account", () => {
+  /** The save's endpoint. */
+  const ACCOUNT = "/api/admin/account"
+  /** What the test changes the account to, the same on every run. */
+  const CHANGED = { name: "Minta Olga", email: "e2e-changed@example.org" }
+
+  // A wrong current password answers 401, which Chromium logs.
+  test.use({ expectedHttpErrors: [{ status: 401, path: ACCOUNT }] })
+
+  // Gives the seed account its name and address back, as the hook above does
+  // with the password. A login that answers 401 means that the address is
+  // still the seed's.
+  test.afterEach(async ({ playwright }) => {
+    const api = await playwright.request.newContext({
+      baseURL: ADMIN_ORIGIN,
+      extraHTTPHeaders: { Origin: ADMIN_ORIGIN },
+    })
+    const { name, email, password } = SEED_ACCOUNT
+    try {
+      const login = await api.post("/api/admin/auth/token", {
+        data: { email: CHANGED.email, password },
+      })
+      if (login.status() === 401) {
+        return
+      }
+      const { token } = (await login.json()) as { token: string }
+      const restored = await api.put(ACCOUNT, {
+        headers: { Authorization: `Bearer ${token}` },
+        data: { name, email, current_password: password },
+      })
+      expect(restored.status()).toBe(200)
+    } finally {
+      await api.dispose()
+    }
+  })
+
+  test("saves a new name and address with the current password, and signs in with the new address", async ({
+    page,
+  }) => {
+    await signIn(page)
+    const menu = page.getByRole("button", { name: "Profil" })
+    // „Próba Adminisztrátor”: initials, no image (parity AUTH-08).
+    await expect(menu).toHaveText("PA")
+    await menu.click()
+    await page.getByRole("menuitem", { name: "Fiókom" }).click()
+    const form = page.getByTestId("account-page")
+    const password = form.locator('input[name="current_password"]')
+    const save = form.getByRole("button", { name: "Mentés" })
+    await expect(form.locator('input[name="email"]')).toHaveValue(
+      SEED_ACCOUNT.email
+    )
+    await expect(password).toHaveCount(0)
+
+    await form.locator('input[name="name"]').fill(CHANGED.name)
+    await form.locator('input[name="email"]').fill(CHANGED.email)
+    await password.fill("not the password")
+    await save.click()
+    await expect(form.getByText("A jelenlegi jelszó hibás.")).toBeVisible()
+    await expect(password).toHaveAttribute("aria-invalid", "true")
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+
+    await password.fill(SEED_ACCOUNT.password)
+    await save.click()
+    await expect(page.getByText("A fiókod adatait elmentettük.")).toBeVisible()
+    await expect(menu).toHaveText("MO")
+    await expect(password).toHaveCount(0)
+
+    // This session holds, and the next sign-in takes the new address.
+    await page.goto("/admin/about")
+    await expect(page.getByTestId("about-page")).toBeVisible()
+    await page.goto("/admin/login")
+    await page.getByLabel("E-mail-cím").fill(CHANGED.email)
+    await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByTestId("dashboard")).toBeVisible()
   })
 })

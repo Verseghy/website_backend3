@@ -249,6 +249,33 @@ describe("the „Tevékenységnapló” screen", () => {
     })
   })
 
+  it("names every field of an account's change and links to its page, not to a diff", async () => {
+    const { queryClient } = mount(ADMIN, [
+      {
+        ...UPDATED,
+        entity_type: "users",
+        entity_id: 5,
+        label: null,
+        // Every field of `domain::users::UserRevision`.
+        changed_fields: ["active", "email", "grants", "name", "roles"],
+        revision_no: 2,
+      },
+    ])
+    expect(await screen.findByRole("link", { name: "#5" })).toHaveAttribute(
+      "href",
+      "/admin/users/5/show"
+    )
+    expect(
+      screen.getByRole("cell", {
+        name: "Aktív, E-mail-cím, Egyéni jogosultságok, Név, Szerepkörök",
+      })
+    ).toBeInTheDocument()
+    // The accounts have no edit page, so no history panel to open.
+    await accessChecksAnswered(queryClient)
+    expect(screen.getByRole("cell", { name: "2. változat" })).toBeVisible()
+    expect(screen.queryByRole("link", { name: "2. változat" })).toBeNull()
+  })
+
   it("shows the same texts without the links that the account may not follow", async () => {
     const { queryClient } = mount({ activity: ["list"] })
     await rows()

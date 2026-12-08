@@ -41,7 +41,10 @@
 //! columns) are not content updates: they write no revision and leave
 //! `updated_at` and `updated_by` alone (ADR 0011 §4). That is why the
 //! `before_save` hook below does not stamp `updated_at` the way Loco's
-//! generated model does; the content write paths set it explicitly.
+//! generated model does; the content write paths set it explicitly. The first
+//! of them is the own account's name and e-mail address
+//! ([`Model::edit_own_account`]), which writes the revision of the account
+//! ([`UserRevision`]) and the `update` entry.
 //!
 //! Revocation is [`ActiveModel::revoke_sessions`]: it increments
 //! `token_version` in one `UPDATE`, which ends every session of the account
@@ -97,7 +100,8 @@ use super::{
     activity_log::{self, EntityRef, Entry, RequestContext},
     login_throttle,
     password_hashing::{Busy, PasswordHashing},
-    user_roles,
+    revisions::{self, Save},
+    unique_index, user_roles,
 };
 use crate::domain::{
     activity::{Action, Actor},
@@ -106,11 +110,13 @@ use crate::domain::{
     password_hash::{
         self, DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH, PasswordHashKind, legacy_password_must_change,
     },
+    revision::Reason,
     seed::SeedAccount,
     session::{AUTH_TIME_CLAIM, AccountState, SCOPE_CLAIM, SessionScope, TOKEN_VERSION_CLAIM},
     throttle::{CountedFailure, Locked, ThrottleKey},
     totp::TotpSecret,
     totp_secret::{self, DecryptError, TotpEncryptionKey},
+    users::{OwnAccountInput, UserRevision},
 };
 use crate::settings::LoginThrottleSettings;
 
@@ -143,6 +149,10 @@ struct StoredGrant {
 /// The resource name of an account, the `entity_type` of the activity
 /// entries about one (ADR 0011 §4, §5).
 pub const ENTITY_TYPE: &str = "users";
+
+/// The unique index on `lower(email)` over every account, trashed ones
+/// included (ADR 0011 §3).
+pub const EMAIL_INDEX: &str = "users_lower_email_key";
 
 /// `lower(email) = lower($1)`: the e-mail comparison of sign-in, written as
 /// the expression of the unique index `users_lower_email_key`.
@@ -932,6 +942,22 @@ fn check_sign_in(
     })
 }
 
+/// Whether `current` is the password of `stored`, at the same cost either
+/// way: one bcrypt and one Argon2id hash. It blocks.
+///
+/// - `stored`: the account's `users.password_hash`.
+/// - `current`: the current password as typed.
+fn check_current_password(stored: Option<&str>, current: &str) -> bool {
+    let check = check_stored_password(stored, current);
+    // `Fails` has run both kinds; a match has run its own kind only.
+    match check {
+        PasswordCheck::Fails => {}
+        PasswordCheck::Matches => verify_dummy_legacy_password(current),
+        PasswordCheck::MatchesLegacy => verify_dummy_password(current),
+    }
+    check.matched()
+}
+
 /// The part of [`Model::check_password_change`] that hashes: checks the
 /// current password and hashes the new one. It blocks.
 ///
@@ -951,18 +977,7 @@ fn check_own_password(
     new: &str,
 ) -> ModelResult<Option<String>> {
     let new_hash = hash_password(new)?;
-    // `Fails` has run both kinds; a match has run its own kind only.
-    Ok(match check_stored_password(stored, current) {
-        PasswordCheck::Fails => None,
-        PasswordCheck::Matches => {
-            verify_dummy_legacy_password(current);
-            Some(new_hash)
-        }
-        PasswordCheck::MatchesLegacy => {
-            verify_dummy_password(current);
-            Some(new_hash)
-        }
-    })
+    Ok(check_current_password(stored, current).then_some(new_hash))
 }
 
 impl Model {
@@ -1234,13 +1249,7 @@ impl Model {
         password_hash: String,
         request: RequestContext,
     ) -> ModelResult<Option<Self>> {
-        // The lock that the `UPDATE` below takes anyway.
-        let stored = Entity::find_by_id(self.id)
-            .lock(LockType::NoKeyUpdate)
-            .one(txn)
-            .await?
-            .filter(|stored| stored.session_state() == self.session_state());
-        let Some(stored) = stored else {
+        let Some(stored) = self.lock_unless_session_ended(txn).await? else {
             return Ok(None);
         };
         let mut account = stored.into_active_model();
@@ -1253,6 +1262,133 @@ impl Model {
         )
         .await?;
         Ok(Some(user))
+    }
+
+    /// Locks this account's row on `txn` and returns it as stored, or `None`
+    /// when the account is no longer in the state that the request's session
+    /// was checked against.
+    ///
+    /// - `txn`: the transaction of a change that the account makes to itself.
+    ///   The lock is the one that its `UPDATE` takes anyway.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when the query fails.
+    async fn lock_unless_session_ended(
+        &self,
+        txn: &DatabaseTransaction,
+    ) -> ModelResult<Option<Self>> {
+        Ok(Entity::find_by_id(self.id)
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
+            .await?
+            .filter(|stored| stored.session_state() == self.session_state()))
+    }
+
+    /// Checks whether `current` is this account's password, for a change that
+    /// a signed-in person confirms with it (ADR 0006 §7, the own e-mail
+    /// address).
+    ///
+    /// - `hashing`: the process's hashing permits.
+    /// - `current`: the current password as typed.
+    ///
+    /// Returns [`Busy`] when no permit became free in time; nothing is known
+    /// about the password then. A right and a wrong password cost the same,
+    /// for the reason that [`Model::check_password_change`] gives, and like it
+    /// this writes nothing and belongs behind
+    /// [`login_throttle::throttle_check`].
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hashing panics.
+    pub async fn confirm_password(
+        &self,
+        hashing: &PasswordHashing,
+        current: String,
+    ) -> ModelResult<Result<bool, Busy>> {
+        let stored = self.password_hash.clone();
+        hashing
+            .run(move || check_current_password(stored.as_deref(), &current))
+            .await
+    }
+
+    /// Saves the account's own name and, when `input` has a new one, its
+    /// e-mail address on `txn`, with the next `users` revision and the
+    /// `update` entry (ADR 0006 §7; ADR 0011 §4, §5), and returns the stored
+    /// account with its roles and grants.
+    ///
+    /// - `txn`: the transaction of the save. The caller commits it, or rolls
+    ///   it back on any error.
+    /// - `input`: the checked fields. The caller has checked the current
+    ///   password for a new address ([`Model::confirm_password`]).
+    /// - `request_id`: Loco's request id, for the revision and the entry.
+    ///
+    /// Returns `None`, with nothing written, when the session ended since the
+    /// request began, as [`Model::change_password`] does.
+    ///
+    /// A content update, unlike the account events: the account itself becomes
+    /// `updated_by`, and the entry has no label and no client address. The
+    /// sessions hold, because ADR 0006 §2 ends them for neither field.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::EntityAlreadyExists`] when another account has the
+    ///   address ([`EMAIL_INDEX`]); `txn` is aborted then, and only a rollback
+    ///   is left to do;
+    /// - every error of [`revisions::record_save`] and [`Model::grants`];
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn edit_own_account(
+        &self,
+        txn: &DatabaseTransaction,
+        input: &OwnAccountInput,
+        request_id: Option<String>,
+    ) -> ModelResult<Option<(Self, AccountGrants)>> {
+        if self.lock_unless_session_ended(txn).await?.is_none() {
+            return Ok(None);
+        }
+        let email = input.new_email().map(|email| Some(email.to_owned()));
+        let changes = ActiveModel {
+            name: ActiveValue::Set(input.name().to_owned()),
+            email: email.map_or(ActiveValue::NotSet, ActiveValue::Set),
+            updated_by: ActiveValue::Set(Some(self.id)),
+            ..Default::default()
+        };
+        let user = Entity::update_many()
+            .set(changes)
+            .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+            .filter(Column::Id.eq(self.id))
+            .exec_with_returning(txn)
+            .await
+            .map_err(|error| unique_index::conflict_or_error(error, EMAIL_INDEX))?
+            .into_iter()
+            .next()
+            .ok_or(ModelError::EntityNotFound)?;
+        let grants = user.grants(txn).await?;
+        let snapshot = user.revision_snapshot(&grants);
+        let save = Save {
+            request_id,
+            ..Save::new(user.id, Reason::Update, &snapshot)
+        };
+        revisions::record_save(txn, Actor::User(user.id), save).await?;
+        Ok(Some((user, grants)))
+    }
+
+    /// The account's revision snapshot (ADR 0011 §4): the allow-list of
+    /// [`UserRevision`], from the stored row.
+    ///
+    /// - `grants`: the account's stored roles and extra grants, read on the
+    ///   transaction of the save ([`Model::grants`]).
+    #[must_use]
+    pub fn revision_snapshot(&self, grants: &AccountGrants) -> UserRevision {
+        let roles = grants.roles.iter().map(|role| role.name().to_owned());
+        let extra = grants.extra.iter().map(|grant| grant.name().to_owned());
+        UserRevision {
+            name: self.name.clone(),
+            email: self.email.clone(),
+            active: self.active,
+            roles: roles.collect(),
+            grants: extra.collect(),
+        }
     }
 
     /// Creates the seed account `account`, with its roles, unless an account

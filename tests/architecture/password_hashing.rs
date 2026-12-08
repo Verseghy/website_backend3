@@ -33,6 +33,7 @@ const HASHING_FUNCTIONS: &[&str] = &[
     "verify_dummy_legacy_password",
     "verify_both_dummies",
     "check_sign_in",
+    "check_current_password",
     "check_own_password",
 ];
 

@@ -48,11 +48,11 @@
 //! The shared write contract (the first writes, labels, parity SHR-10 and
 //! SHR-13) adds the refusals of a field that a create or an update cannot
 //! store: `field_required`, `field_too_long` (`params`: `max`),
-//! `field_invalid_character`, `field_invalid_color` and, with the first
-//! calendar day (the post's), `field_invalid_day` (`params`: `max_year`),
-//! each a `422` whose `field` is the request member (`dtos::admin::write`).
-//! Every resource's fields are refused by the same rules, so they are
-//! `snake_case`. So is
+//! `field_invalid_character`, `field_invalid_color`, with the first calendar
+//! day (the post's) `field_invalid_day` (`params`: `max_year`) and, since the
+//! own account page, `field_invalid_email`, each a `422` whose `field` is the
+//! request member (`dtos::admin::write`). Every resource's fields are refused
+//! by the same rules, so they are `snake_case`. So is
 //! `invalid_revert_of`, the `422` of an update that names, as the one it was
 //! loaded from, a revision that the record does not have (ADR 0011 §4). The label
 //! writes add the first resource rule, `label.name_taken`, the `409` of a
@@ -71,7 +71,9 @@
 //! (ADR 0006 §6), `password.too_short` and `password.too_long`
 //! (`dtos::admin::auth::password_rule_envelope`), for every path that sets a
 //! password. A wrong current password there is `invalid_credentials`, with
-//! the `field` `current_password`.
+//! the `field` `current_password`, and so it is in the own account's save
+//! (`dtos::admin::account`), which adds `user.email_taken`, the `409` of an
+//! e-mail address that another account has.
 //!
 //! The media library adds the refusals of its paths and new names (parity
 //! FILE-01, ADR 0015 §6): `media.invalid_path`, `media.invalid_name`,
@@ -114,8 +116,9 @@ pub enum ErrorCode {
     /// `401`: the sign-in failed. One code for every reason (a wrong
     /// password, an unknown e-mail address, a deactivated or trashed
     /// account), so the answer does not reveal which accounts exist.
-    /// The own password change answers it for a wrong current password, with
-    /// the `field` `current_password`; the session holds.
+    /// The own password change and the own e-mail address change answer it
+    /// for a wrong current password, with the `field` `current_password`; the
+    /// session holds.
     InvalidCredentials,
     /// `422`: the request body is not what the endpoint takes. For a JSON
     /// endpoint: not JSON, not sent as `application/json`, or with a field
@@ -244,6 +247,9 @@ pub enum ErrorCode {
     /// 1984 that had no midnight. `field`: the field; `params`: `max_year`,
     /// the last year.
     FieldInvalidDay,
+    /// `422`: an e-mail address field of a create or an update is no address
+    /// that the sign-in screen takes. `field`: the field.
+    FieldInvalidEmail,
     /// `422`: an update says that its values were loaded from a revision that
     /// the record does not have. `field`: `revert_of`.
     InvalidRevertOf,
@@ -263,6 +269,11 @@ pub enum ErrorCode {
     /// `403`: an edit of a published post, which cannot be edited yet.
     #[serde(rename = "post.published_locked")]
     PostPublishedLocked,
+    /// `409`: another account, one in the trash included, already has the
+    /// e-mail address, compared without regard to case. `field`: `email`;
+    /// `params`: `email`, the address as sent, trimmed.
+    #[serde(rename = "user.email_taken")]
+    UserEmailTaken,
     /// `422`: a path that is not one of the media library: outside
     /// `uploads/`, or not a plain relative path. `field`: `path` or `parent`.
     #[serde(rename = "media.invalid_path")]
@@ -311,7 +322,7 @@ impl ErrorCode {
         match self {
             Self::NotFound => 404,
             // ADR 0021 §4: 401 is "no valid session"; a failed sign-in is one.
-            // A wrong current password of the own password change counts as
+            // A wrong current password of a signed-in account counts as
             // one on the sign-in throttle (ADR 0023 §3), so it answers the
             // same; the admin tells it from an ended session by the code.
             Self::InvalidCredentials | Self::Unauthorized => 401,
@@ -370,6 +381,7 @@ impl ErrorCode {
             | Self::FieldInvalidCharacter
             | Self::FieldInvalidColor
             | Self::FieldInvalidDay
+            | Self::FieldInvalidEmail
             | Self::InvalidRevertOf
             | Self::PostDateRequired
             | Self::MediaInvalidPath
@@ -380,10 +392,11 @@ impl ErrorCode {
             | Self::PasswordTooShort
             | Self::PasswordTooLong => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
-            // labels, or the folder on the volume, decide, not the submitted
+            // rows, or the folder on the volume, decide, not the submitted
             // value alone.
             Self::LabelNameTaken
             | Self::LabelRestoreNameTaken
+            | Self::UserEmailTaken
             | Self::MediaNameTaken
             | Self::MediaFileExists => 409,
             // ADR 0021 §4 has no row for it, and ADR 0015 §6 asks only for
@@ -459,6 +472,7 @@ impl ErrorCode {
             Self::FieldInvalidCharacter => "The field holds a character that cannot be stored",
             Self::FieldInvalidColor => "The colour is not of the form #rrggbb",
             Self::FieldInvalidDay => "The day cannot be stored",
+            Self::FieldInvalidEmail => "The e-mail address is not valid",
             Self::InvalidRevertOf => "The record has no such revision to revert to",
             Self::LabelNameTaken => {
                 "A label that is not in the trash already has this name, compared without regard \
@@ -469,6 +483,9 @@ impl ErrorCode {
             }
             Self::PostDateRequired => "The post's date is required",
             Self::PostPublishedLocked => "A published post cannot be edited",
+            Self::UserEmailTaken => {
+                "Another account already has this e-mail address, compared without regard to case"
+            }
             Self::MediaInvalidPath => "The path is not one of the media library",
             Self::MediaInvalidName => {
                 "The name holds a slash, a backslash or a control character, or starts with a dot"
@@ -613,6 +630,7 @@ mod tests {
             ),
             (ErrorCode::FieldInvalidColor, 422, "field_invalid_color"),
             (ErrorCode::FieldInvalidDay, 422, "field_invalid_day"),
+            (ErrorCode::FieldInvalidEmail, 422, "field_invalid_email"),
             (ErrorCode::InvalidRevertOf, 422, "invalid_revert_of"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
             (
@@ -622,6 +640,7 @@ mod tests {
             ),
             (ErrorCode::PostDateRequired, 422, "post.date_required"),
             (ErrorCode::PostPublishedLocked, 403, "post.published_locked"),
+            (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
             (ErrorCode::MediaInvalidPath, 422, "media.invalid_path"),
             (ErrorCode::MediaInvalidName, 422, "media.invalid_name"),
             (ErrorCode::MediaNameTooLong, 422, "media.name_too_long"),
@@ -693,7 +712,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "user.email_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

@@ -56,11 +56,12 @@ const UPLOAD_REFUSAL_PARAMS = {
 /**
  * The `params` of each refusal of a create, an update or a restore (the
  * write contract and the trash convention), as src/dtos/admin/error.rs
- * documents them and src/dtos/admin/write.rs, src/dtos/admin/labels.rs and,
- * for the password rule, src/dtos/admin/auth.rs send them; the Rust tests of
- * those modules, tests/requests/admin_labels_write.rs,
- * tests/requests/admin_labels_trash.rs and
- * tests/requests/auth_change_password.rs pin the same names.
+ * documents them and src/dtos/admin/write.rs, src/dtos/admin/labels.rs,
+ * src/dtos/admin/account.rs and, for the password rule, src/dtos/admin/auth.rs
+ * send them; the Rust tests of those modules,
+ * tests/requests/admin_labels_write.rs, tests/requests/admin_labels_trash.rs,
+ * tests/requests/account.rs and tests/requests/auth_change_password.rs pin the
+ * same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
@@ -68,6 +69,7 @@ const WRITE_REFUSAL_PARAMS = {
   field_invalid_character: [],
   field_invalid_color: [],
   field_invalid_day: ["max_year"],
+  field_invalid_email: [],
   invalid_revert_of: [],
   "label.name_taken": ["name"],
   "label.restore_name_taken": ["name"],
@@ -81,6 +83,7 @@ const WRITE_REFUSAL_PARAMS = {
   "media.file_exists": ["name"],
   "password.too_short": ["min"],
   "password.too_long": ["max"],
+  "user.email_taken": ["email"],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {

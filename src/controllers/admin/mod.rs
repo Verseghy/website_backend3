@@ -52,6 +52,7 @@ use crate::{
     models::{password_hashing::PasswordHashing, sign_in_connections::SignInConnections},
 };
 
+pub mod account;
 pub mod activity;
 pub mod auth;
 pub mod authors;

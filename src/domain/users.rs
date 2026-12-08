@@ -1,11 +1,145 @@
 //! The pure rules of the admin accounts' screens, „Felhasználók” (parity
-//! RBAC-02, NEW-10; ADR 0006 §7, ADR 0007).
+//! RBAC-02, NEW-10; ADR 0006 §7, ADR 0007) and „Fiókom” (AUTH-07).
 //!
-//! So far the list contract of `GET /api/admin/users` ([`LIST`]): the fields a
-//! list of accounts may be sorted on and the filters it takes. The user
-//! editor's field rules join it with their slice.
+//! - The list contract of `GET /api/admin/users` ([`LIST`]): the fields a
+//!   list of accounts may be sorted on and the filters it takes.
+//! - The fields of the own account's save ([`OwnAccountInput::check`]): the
+//!   name and the e-mail address. The limits are every account's, so the
+//!   user editor's field rules, which come with their slice, use them too.
+//! - The revision snapshot of an account ([`UserRevision`], version 1), which
+//!   every content change of an account writes (ADR 0011 §4).
 
-use super::list_query::{Direction, FilterKey, ListSpec, SortKey};
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    input::{self, FieldError, FieldRule},
+    list_query::{Direction, FilterKey, ListSpec, SortKey},
+    revision::RevisionSnapshot,
+};
+
+/// The name field of an account, as the request DTOs spell it, and its
+/// column.
+pub const NAME_FIELD: &str = "name";
+
+/// The e-mail address field of an account, as the request DTOs spell it, and
+/// its column.
+pub const EMAIL_FIELD: &str = "email";
+
+/// The current password that a new e-mail address needs, as
+/// `dtos::admin::account::AccountRequest` spells it.
+pub const CURRENT_PASSWORD_FIELD: &str = "current_password";
+
+/// The most characters an account's name has, once trimmed: what the legacy
+/// column holds (`varchar(191)`), so every imported name can be saved again.
+pub const NAME_MAX_CHARS: usize = 191;
+
+/// The most characters of an e-mail address that an account may be given:
+/// RFC 5321's 254 bytes, which are characters here, because an address is
+/// ASCII ([`input::is_email`]). It is within
+/// `super::email_address::MAX_CHARS`, so the sign-in finds every one.
+pub const EMAIL_MAX_CHARS: usize = 254;
+
+/// The fields of the own account's save, checked and trimmed (parity
+/// AUTH-07, SHR-10). The only way to build one is
+/// [`OwnAccountInput::check`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnAccountInput {
+    /// The trimmed name, 1 to [`NAME_MAX_CHARS`] characters.
+    name: String,
+    /// The new e-mail address, or `None` when it stays.
+    new_email: Option<String>,
+}
+
+impl OwnAccountInput {
+    /// Checks the fields of the own account's save in the order the form
+    /// shows them, and returns the values to store.
+    ///
+    /// - `stored_email`: the account's e-mail address.
+    /// - `name`: the name as the request sent it.
+    /// - `email`: the e-mail address as the request sent it.
+    /// - `current_password`: the current password as the request sent it, if
+    ///   it did. Only whether there is one is looked at here.
+    ///
+    /// An address that differs from the stored one at all, in case only too,
+    /// is a new one, and needs the current password (ADR 0006 §7). The stored
+    /// address sent back is not checked: an imported one that breaks today's
+    /// rule must not keep its owner from changing the name.
+    ///
+    /// # Errors
+    ///
+    /// The [`FieldError`] of the first field that breaks a rule: the name
+    /// ([`input::required_text`]), a new address ([`input::email`]), and
+    /// [`FieldRule::Required`] on the current password when a new address
+    /// comes without one.
+    pub fn check(
+        stored_email: &str,
+        name: &str,
+        email: &str,
+        current_password: Option<&str>,
+    ) -> Result<Self, FieldError> {
+        let name = input::required_text(NAME_FIELD, name, NAME_MAX_CHARS)?;
+        if input::trim(email) == stored_email {
+            return Ok(Self {
+                name,
+                new_email: None,
+            });
+        }
+        let new_email = input::email(EMAIL_FIELD, email, EMAIL_MAX_CHARS)?;
+        // Never trimmed: white space is part of a password.
+        if current_password.is_none_or(str::is_empty) {
+            return Err(FieldError::new(CURRENT_PASSWORD_FIELD, FieldRule::Required));
+        }
+        Ok(Self {
+            name,
+            new_email: Some(new_email),
+        })
+    }
+
+    /// The checked name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The checked new e-mail address, or `None` when the address stays. The
+    /// caller checks the current password before it stores a new one.
+    #[must_use]
+    pub fn new_email(&self) -> Option<&str> {
+        self.new_email.as_deref()
+    }
+}
+
+/// The revision snapshot of an account (ADR 0011 §4): an explicit allow-list
+/// of what the account screens edit, and never a password hash, a two-factor
+/// value, a code or `token_version`.
+///
+/// Version 1. The model builds it from the stored row and the stored roles
+/// and grants (`models::users::Model::revision_snapshot`). Permanent delete
+/// anonymises an account and removes its revisions, because they hold the
+/// name and the address (§6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserRevision {
+    /// The account's name.
+    pub name: String,
+    /// The account's e-mail address; `null` only on an anonymised row.
+    pub email: Option<String>,
+    /// Whether the account may sign in.
+    pub active: bool,
+    /// The names of the account's roles (`super::authz::Role::name`). A set,
+    /// so the same roles always give the same snapshot.
+    pub roles: BTreeSet<String>,
+    /// The names of the account's extra grants
+    /// (`super::authz::Permission::name`), without what its roles give.
+    pub grants: BTreeSet<String>,
+}
+
+impl RevisionSnapshot for UserRevision {
+    const ENTITY_TYPE: &'static str = "users";
+    const SCHEMA_VERSION: i32 = 1;
+    const FIELDS: &'static [&'static str] = &[NAME_FIELD, EMAIL_FIELD, "active", "roles", "grants"];
+}
 
 /// What the admin list of accounts accepts (the shared list contract of
 /// `super::list_query`).
@@ -56,10 +190,16 @@ pub const LIST: ListSpec = ListSpec {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
     use super::*;
     use crate::domain::{
         authz::{Permission, Role},
+        email_address::can_be_an_accounts,
+        input::{char_count, is_email, trim},
         list_query::{Collation, FilterValue, ListQueryError, OrderTerm, TIE_BREAK, parse},
+        revision::{check_snapshot_type, read_snapshot, snapshot_object},
     };
 
     #[test]
@@ -143,5 +283,154 @@ mod tests {
             query.filters[3].value,
             FilterValue::ExtraPermission(Permission::ViewLogs)
         );
+    }
+
+    /// An invented stored address.
+    const STORED: &str = "Anna@example.test";
+
+    /// The checked save as its name and new address.
+    fn checked(
+        name: &str,
+        email: &str,
+        current_password: Option<&str>,
+    ) -> Result<(String, Option<String>), FieldError> {
+        let input = OwnAccountInput::check(STORED, name, email, current_password)?;
+        Ok((
+            input.name().to_owned(),
+            input.new_email().map(str::to_owned),
+        ))
+    }
+
+    #[test]
+    fn a_save_with_the_stored_address_needs_no_password() {
+        for email in [STORED, " Anna@example.test\n"] {
+            for password in [None, Some(""), Some("x")] {
+                assert_eq!(
+                    checked(" Próba Anna ", email, password),
+                    Ok(("Próba Anna".to_owned(), None))
+                );
+            }
+        }
+        // An imported address that today's rule refuses stays as it is.
+        let kept = OwnAccountInput::check("régi cím", "Anna", "régi cím", None).expect("kept");
+        assert_eq!(kept.new_email(), None);
+    }
+
+    #[test]
+    fn a_new_address_needs_the_form_of_one_and_the_current_password() {
+        for email in ["uj@example.test", "anna@example.test"] {
+            assert_eq!(
+                checked("Anna", email, Some(" ")),
+                Ok(("Anna".to_owned(), Some(email.to_owned())))
+            );
+            for missing in [None, Some("")] {
+                assert_eq!(
+                    checked("Anna", email, missing),
+                    Err(FieldError::new(CURRENT_PASSWORD_FIELD, FieldRule::Required))
+                );
+            }
+        }
+        let longest = format!("{}@{}.test", "a".repeat(185), "b".repeat(63));
+        assert_eq!(longest.len(), EMAIL_MAX_CHARS);
+        assert!(checked("Anna", &longest, Some("x")).is_ok());
+        let max = EMAIL_MAX_CHARS;
+        for (email, rule) in [
+            ("", FieldRule::Required),
+            ("anna", FieldRule::InvalidEmail),
+            ("a\0@example.test", FieldRule::InvalidCharacter),
+            (&format!("a{longest}"), FieldRule::TooLong { max }),
+        ] {
+            assert_eq!(
+                checked("Anna", email, None),
+                Err(FieldError::new(EMAIL_FIELD, rule)),
+                "{email:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_name_is_checked_first() {
+        let max = NAME_MAX_CHARS;
+        assert!(checked(&"ő".repeat(max), STORED, None).is_ok());
+        for (name, rule) in [
+            (" ", FieldRule::Required),
+            ("An\0na", FieldRule::InvalidCharacter),
+            (&"ő".repeat(max + 1), FieldRule::TooLong { max }),
+        ] {
+            assert_eq!(
+                checked(name, "anna", None),
+                Err(FieldError::new(NAME_FIELD, rule)),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_revision_snapshot_is_version_one_of_the_allow_list() {
+        check_snapshot_type::<UserRevision>().expect("a valid snapshot type");
+        assert_eq!(UserRevision::ENTITY_TYPE, "users");
+        assert_eq!(UserRevision::SCHEMA_VERSION, 1);
+        assert!(UserRevision::UPCASTS.is_empty());
+        let stored = snapshot_object(&UserRevision {
+            name: "Próba Anna".to_owned(),
+            email: Some(STORED.to_owned()),
+            active: true,
+            roles: ["writer", "secretary"].map(str::to_owned).into(),
+            grants: ["view logs"].map(str::to_owned).into(),
+        })
+        .expect("the allow-list");
+        assert_eq!(
+            Value::Object(stored),
+            json!({
+                "name": "Próba Anna",
+                "email": "Anna@example.test",
+                "active": true,
+                "roles": ["secretary", "writer"],
+                "grants": ["view logs"],
+            })
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn an_accepted_save_is_trimmed_and_storable(
+            name in any::<String>(),
+            email in prop_oneof![
+                any::<String>(),
+                "[ a-c]{1,3}@[a-c.]{1,4} ?",
+                Just(STORED.to_owned()),
+            ],
+            password in proptest::option::of(any::<String>()),
+        ) {
+            if let Ok((stored_name, new_email)) = checked(&name, &email, password.as_deref()) {
+                prop_assert_eq!(stored_name.as_str(), trim(&name));
+                prop_assert!(!stored_name.is_empty() && !stored_name.contains('\0'));
+                prop_assert!(char_count(&stored_name) <= NAME_MAX_CHARS);
+                if let Some(new_email) = new_email {
+                    prop_assert_eq!(new_email.as_str(), trim(&email));
+                    prop_assert_ne!(new_email.as_str(), STORED);
+                    prop_assert!(is_email(&new_email) && can_be_an_accounts(&new_email));
+                    prop_assert!(password.is_some_and(|password| !password.is_empty()));
+                } else {
+                    prop_assert_eq!(trim(&email), STORED);
+                }
+            }
+        }
+
+        #[test]
+        fn a_revision_of_any_account_reads_back_as_itself(
+            name in any::<String>(),
+            email in proptest::option::of(any::<String>()),
+            active in any::<bool>(),
+            roles in proptest::collection::btree_set("[a-z]{1,8}", 0..4),
+            grants in proptest::collection::btree_set("[a-z ]{1,8}", 0..4),
+        ) {
+            let revision = UserRevision { name, email, active, roles, grants };
+            let stored = snapshot_object(&revision).expect("the allow-list");
+            prop_assert_eq!(
+                read_snapshot::<UserRevision>(1, Value::Object(stored)),
+                Ok(revision)
+            );
+        }
     }
 }

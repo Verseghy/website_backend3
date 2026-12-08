@@ -2,7 +2,8 @@
 //! scripts' sign-in, `POST /api/admin/auth/token` (ADR 0006 §3), the
 //! signed-in account, `GET /api/admin/auth/me` (ADR 0007 §7), and logout,
 //! `POST /api/admin/auth/logout` (ADR 0006 §2). Below them, the explicit
-//! refresh and the own password change.
+//! refresh and the own password change. The own name and e-mail address are
+//! [`super::account`]'s.
 //!
 //! A correct e-mail address and password answer `200 {"step": "done"}` and
 //! set the `__Host-admin_session` cookie with a full `admin` session token
@@ -195,6 +196,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use loco_rs::{auth::jwt::JWT, config::JWT as JwtConfig, prelude::*};
+use sea_orm::DatabaseTransaction;
 
 use super::{
     client_context::ClientContext,
@@ -225,7 +227,7 @@ use crate::{
     models::{
         activity_log::RequestContext,
         login_throttle,
-        sign_in_connections::SignInConnections,
+        sign_in_connections::{NoConnection, SignInConnections},
         users::{self, AcceptedSignIn, SignInOutcome},
     },
     settings::{LoginThrottleSettings, Settings},
@@ -485,14 +487,15 @@ where
     })
 }
 
-/// One attempt at a password behind the sign-in throttle, a sign-in or an own
-/// password change: what its steps in the database need.
+/// One attempt at a password behind the sign-in throttle, a sign-in or the
+/// confirmation of an own password or e-mail address change
+/// ([`super::account`]): what its steps in the database need.
 ///
-/// A step owns a clone of it, because it outlives a request that is dropped
-/// ([`SignInConnections::step`]).
+/// A step of [`Attempt::step`] owns a clone of it, because it outlives a
+/// request that is dropped ([`SignInConnections::step`]).
 // No `Debug`, as for the `ThrottleKey` in it.
 #[derive(Clone)]
-struct Attempt {
+pub(super) struct Attempt {
     /// The application's pool (`ctx.db`).
     db: DatabaseConnection,
     /// The places under which the steps run.
@@ -524,7 +527,7 @@ impl Attempt {
     ///
     /// An internal error when the context has no sign-in rules, no sign-in
     /// connections, no sign-in metrics or no app clock.
-    fn new(ctx: &AppContext, email: &str, client: RequestContext) -> Result<Self> {
+    pub(super) fn new(ctx: &AppContext, email: &str, client: RequestContext) -> Result<Self> {
         Ok(Self {
             db: ctx.db.clone(),
             connections: sign_in_connections(ctx)?,
@@ -552,7 +555,36 @@ impl Attempt {
         F: Future<Output = ModelResult<Result<T, Locked>>> + Send + 'static,
         T: Send + 'static,
     {
-        Ok(match self.connections.step(step).await? {
+        self.unless_refused(self.connections.step(step).await)
+    }
+
+    /// [`Attempt::step`] for a step that ends with its request
+    /// ([`SignInConnections::attended_step`]).
+    ///
+    /// - `step`: one step of this attempt.
+    ///
+    /// # Errors
+    ///
+    /// The error of `step`.
+    pub(super) async fn attended_step<T>(
+        &self,
+        step: impl Future<Output = ModelResult<Result<T, Locked>>>,
+    ) -> Result<Result<T, Response>> {
+        self.unless_refused(self.connections.attended_step(step).await)
+    }
+
+    /// The result of a step, or the answer that refuses the attempt.
+    ///
+    /// - `done`: what the step returned, if it got a connection in time.
+    ///
+    /// # Errors
+    ///
+    /// The error in `done`.
+    fn unless_refused<T>(
+        &self,
+        done: ModelResult<Result<Result<T, Locked>, NoConnection>>,
+    ) -> Result<Result<T, Response>> {
+        Ok(match done? {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(locked)) => Err(too_many_attempts_response(&self.metrics, locked, self.now)),
             Err(refused) => Err(server_busy_response(refused.retry_after_secs)),
@@ -566,13 +598,35 @@ impl Attempt {
     /// # Errors
     ///
     /// [`ModelError`] when a query fails.
-    async fn check<T, F, Fut>(&self, next: F) -> ModelResult<Result<T, Locked>>
+    pub(super) async fn check<T, F, Fut>(&self, next: F) -> ModelResult<Result<T, Locked>>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = ModelResult<T>>,
     {
         let ip = self.client.ip;
         login_throttle::throttle_check(&self.db, self.throttle, self.now, &self.key, ip, next).await
+    }
+
+    /// Begins the transaction that records an attempt whose password was
+    /// right, with its throttle counter removed ([`login_throttle::reset`]).
+    ///
+    /// Returns [`Locked`], with nothing written, when other attempts locked
+    /// the e-mail or the client address while the password was being verified.
+    /// The throttle's rows come before the account's in every attempt, so
+    /// that two of them cannot deadlock.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError`] when a statement fails.
+    pub(super) async fn begin_accepted(&self) -> ModelResult<Result<DatabaseTransaction, Locked>> {
+        let txn = self.db.begin().await?;
+        let ip = self.client.ip;
+        let reset = login_throttle::reset(&txn, self.throttle, self.now, &self.key, ip).await?;
+        if let Err(locked) = reset {
+            txn.rollback().await?;
+            return Ok(Err(locked));
+        }
+        Ok(Ok(txn))
     }
 
     /// Records the outcome of a sign-in: the accepted one, or the failure.
@@ -625,13 +679,10 @@ impl Attempt {
     ///
     /// [`ModelError`] when a write fails; every write is rolled back.
     async fn complete(&self, sign_in: AcceptedSignIn) -> ModelResult<Result<bool, Locked>> {
-        let txn = self.db.begin().await?;
-        let ip = self.client.ip;
-        let reset = login_throttle::reset(&txn, self.throttle, self.now, &self.key, ip).await?;
-        if let Err(locked) = reset {
-            txn.rollback().await?;
-            return Ok(Err(locked));
-        }
+        let txn = match self.begin_accepted().await? {
+            Ok(txn) => txn,
+            Err(locked) => return Ok(Err(locked)),
+        };
         let account = sign_in.into_active_model();
         let recorded = account.record_sign_in(&txn, self.client.clone()).await?;
         let recorded = recorded.is_some();
@@ -658,7 +709,10 @@ impl Attempt {
     /// # Errors
     ///
     /// [`ModelError`] when the failure cannot be counted.
-    async fn record_failure(self, account_id: Option<i64>) -> ModelResult<Result<(), Locked>> {
+    pub(super) async fn record_failure(
+        self,
+        account_id: Option<i64>,
+    ) -> ModelResult<Result<(), Locked>> {
         let recorded = users::record_failed_sign_in(
             &self.db,
             self.throttle,
@@ -893,12 +947,7 @@ pub async fn change_password(
     }
     let hashing = password_hashing(&ctx)?;
     let user = &session.user;
-    let email = user.email.as_deref().ok_or_else(|| {
-        Error::string(
-            "the signed-in account has no e-mail address, which only an anonymised account may \
-             lack, and the session check refuses those (ADR 0006 §7)",
-        )
-    })?;
+    let email = signed_in_email(user)?;
     // On the sign-in's key, so both count on one counter.
     let attempt = Attempt::new(&ctx, email, client)?;
     // The session check has read the account, so there is nothing to look up.
@@ -941,6 +990,23 @@ pub async fn change_password(
         .empty()
 }
 
+/// The e-mail address of the signed-in account `user`.
+///
+/// - `user`: the account of an open admin session.
+///
+/// # Errors
+///
+/// An internal error for an account without one, which only an anonymised
+/// account may lack, and the session check refuses those (ADR 0006 §7).
+pub(super) fn signed_in_email(user: &users::Model) -> Result<&str> {
+    user.email.as_deref().ok_or_else(|| {
+        Error::string(
+            "the signed-in account has no e-mail address, which only an anonymised account may \
+             lack, and the session check refuses those (ADR 0006 §7)",
+        )
+    })
+}
+
 /// The step of [`change_password`] that writes: resets the throttle and
 /// stores the new password on one transaction.
 ///
@@ -966,21 +1032,11 @@ async fn store_new_password(
     session: AdminSession,
     password_hash: String,
 ) -> ModelResult<Result<Option<String>, Locked>> {
-    let Attempt {
-        db,
-        throttle,
-        now,
-        key,
-        client,
-        ..
-    } = attempt;
-    // The throttle's rows before the account's, as in a sign-in, so that the
-    // two cannot deadlock.
-    let txn = db.begin().await?;
-    if let Err(locked) = login_throttle::reset(&txn, throttle, now, &key, client.ip).await? {
-        txn.rollback().await?;
-        return Ok(Err(locked));
-    }
+    let txn = match attempt.begin_accepted().await? {
+        Ok(txn) => txn,
+        Err(locked) => return Ok(Err(locked)),
+    };
+    let Attempt { now, client, .. } = attempt;
     let changed = session.user.change_password(&txn, password_hash, client);
     let Some(changed) = changed.await? else {
         txn.rollback().await?;

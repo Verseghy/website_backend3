@@ -5,6 +5,7 @@
 //! a compile-checked TypeScript copy. 64-bit integer fields carry
 //! `#[ts(type = "number")]` (ADR 0005 §3).
 
+pub mod account;
 pub mod auth;
 pub mod authors;
 pub mod authz;

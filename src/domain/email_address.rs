@@ -13,8 +13,8 @@
 //! request body may carry one of 4 MiB, and PostgreSQL would fold all of it
 //! for every lookup. The limit only bounds that work and is far above any
 //! real address: RFC 5321 allows 254 bytes, and the legacy column that the
-//! import copies holds 255 characters. The rule for the addresses an account
-//! may be given belongs to account creation, and must stay within it.
+//! import copies holds 255 characters. The limit of the addresses an account
+//! may be given (`super::users::EMAIL_MAX_CHARS`) stays within it.
 
 /// The most characters that the address of an account can have (the module
 /// documentation says why there is a limit).

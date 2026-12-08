@@ -29,8 +29,8 @@
  * The sidebar lists only the resources whose list the account may open: the
  * kit's `app-sidebar.tsx` asks `canAccess` for `list`, which the auth
  * provider answers from the access map of `/auth/me` (ADR 0007 §7). The
- * dashboard and the custom routes (the about page and the own password
- * change) are not resources and ask nothing. A resource page that the map
+ * dashboard and the custom routes (the about page, the own account and the
+ * own password change) are not resources and ask nothing. A resource page that the map
  * refuses goes to the Hungarian access-denied page, and one whose question
  * could not be answered to the authentication-error page
  * (`src/auth/AccessPages.tsx`).
@@ -58,6 +58,7 @@ import { Route } from "react-router-dom"
 
 import { AboutPage } from "@/about/AboutPage"
 import { AccessDeniedPage, AuthenticationErrorPage } from "@/auth/AccessPages"
+import { ACCOUNT_PATH, AccountPage } from "@/auth/AccountPage"
 import type { ActivityEventTarget } from "@/auth/activity-refresh"
 import type { BackendAuthProvider } from "@/auth/auth-provider"
 import {
@@ -257,6 +258,14 @@ export function AdminApp({
         <Route
           path={ABOUT_PATH}
           element={<AboutPage sourceCommit={sourceCommit} />}
+        />
+        <Route
+          path={ACCOUNT_PATH}
+          element={
+            <AccountPage
+              updateAccount={(request) => authProvider.updateAccount(request)}
+            />
+          }
         />
         <Route
           path={CHANGE_PASSWORD_PATH}

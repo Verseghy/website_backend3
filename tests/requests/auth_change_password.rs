@@ -59,20 +59,20 @@ use crate::support::{
 };
 
 const CHANGE: &str = "/api/admin/auth/change-password";
-const LOGIN: &str = "/api/admin/auth/login";
-const ME: &str = "/api/admin/auth/me";
-const EMAIL: &str = "szerkeszto@example.test";
+pub(super) const LOGIN: &str = "/api/admin/auth/login";
+pub(super) const ME: &str = "/api/admin/auth/me";
+pub(super) const EMAIL: &str = "szerkeszto@example.test";
 /// The password of the account, and the one it changes to.
-const PASSWORD: &str = "helyes jelszó 2026";
+pub(super) const PASSWORD: &str = "helyes jelszó 2026";
 const NEW: &str = "új jelszó 2027";
-const WRONG: &str = "rossz jelszó";
+pub(super) const WRONG: &str = "rossz jelszó";
 /// The client, as the router names it in `X-Forwarded-For`.
-const CLIENT: &str = "203.0.113.9";
+pub(super) const CLIENT: &str = "203.0.113.9";
 /// Ends a test that would hang; no passing test waits this long.
 const HANG: Duration = Duration::from_secs(120);
 
 /// The app clock's start, and the account's `updated_at`.
-fn instant() -> DateTime<Utc> {
+pub(super) fn instant() -> DateTime<Utc> {
     "2026-12-07T08:00:00Z".parse().expect("RFC 3339")
 }
 
@@ -91,19 +91,19 @@ async fn account_with_hash(ctx: &AppContext, hash: String) -> Model {
 }
 
 /// Inserts the live, active account [`EMAIL`] with [`PASSWORD`].
-async fn account(ctx: &AppContext) -> Model {
+pub(super) async fn account(ctx: &AppContext) -> Model {
     account_with_hash(ctx, users::hash_password(PASSWORD).expect("hash")).await
 }
 
 /// The stored row of `user`.
-async fn stored(ctx: &AppContext, user: &Model) -> Model {
+pub(super) async fn stored(ctx: &AppContext, user: &Model) -> Model {
     Model::find_by_pid(&ctx.db, &user.pid.to_string())
         .await
         .expect("the stored account")
 }
 
 /// A full `admin` session token for `user`, signed in at [`instant`].
-fn token(ctx: &AppContext, user: &Model) -> String {
+pub(super) fn token(ctx: &AppContext, user: &Model) -> String {
     user.generate_session_token(&jwt_secret(ctx), 7200, instant())
         .expect("signed")
 }
@@ -135,7 +135,7 @@ async fn sign_in(server: &TestServer, password: &str) -> StatusCode {
 }
 
 /// The status of `GET /auth/me` with `token` in the session cookie.
-async fn me(server: &TestServer, token: &str) -> StatusCode {
+pub(super) async fn me(server: &TestServer, token: &str) -> StatusCode {
     server
         .get(ME)
         .add_header(COOKIE, cookie_header(token))
@@ -144,7 +144,7 @@ async fn me(server: &TestServer, token: &str) -> StatusCode {
 }
 
 /// Every activity entry's action, record and actor, oldest first.
-async fn entries(ctx: &AppContext) -> Vec<(String, Option<i64>, Actor)> {
+pub(super) async fn entries(ctx: &AppContext) -> Vec<(String, Option<i64>, Actor)> {
     activity_log::Entity::find()
         .order_by_asc(activity_log::Column::Id)
         .all(&ctx.db)
@@ -159,7 +159,7 @@ async fn entries(ctx: &AppContext) -> Vec<(String, Option<i64>, Actor)> {
 }
 
 /// Counts `count` failures of [`EMAIL`] at [`instant`] without a request.
-async fn earlier_failures(ctx: &AppContext, count: u32) {
+pub(super) async fn earlier_failures(ctx: &AppContext, count: u32) {
     let throttle = sign_in_rules(ctx).expect("rules").throttle;
     let txn = ctx.db.begin().await.expect("begin");
     for _ in 0..count {
@@ -174,7 +174,12 @@ async fn earlier_failures(ctx: &AppContext, count: u32) {
 
 /// Asserts that `response` refuses with `status` and `error` at `field`, and
 /// sets no cookie.
-fn assert_refused(response: &TestResponse, status: StatusCode, error: &str, field: Option<&str>) {
+pub(super) fn assert_refused(
+    response: &TestResponse,
+    status: StatusCode,
+    error: &str,
+    field: Option<&str>,
+) {
     assert_eq!(response.status_code(), status, "{error}");
     let body = response.json::<Value>();
     assert_eq!(
@@ -187,7 +192,10 @@ fn assert_refused(response: &TestResponse, status: StatusCode, error: &str, fiel
 
 /// Awaits `requests` while another hash holds the only hashing permit, so a
 /// request that gets as far as hashing answers `503 server_busy`.
-async fn while_nothing_can_be_hashed(ctx: &AppContext, requests: impl Future<Output = ()>) {
+pub(super) async fn while_nothing_can_be_hashed(
+    ctx: &AppContext,
+    requests: impl Future<Output = ()>,
+) {
     let hashing = PasswordHashing::new(NonZeroUsize::MIN, Duration::from_millis(20));
     ctx.shared_store.insert(hashing.clone());
     let (started, has_started) = oneshot::channel();
@@ -207,7 +215,10 @@ async fn while_nothing_can_be_hashed(ctx: &AppContext, requests: impl Future<Out
 /// Awaits `requests` while another sign-in has the only place in the
 /// database, so a request that gets as far as the throttle answers
 /// `503 server_busy`.
-async fn while_no_connection_is_free(ctx: &AppContext, requests: impl Future<Output = ()>) {
+pub(super) async fn while_no_connection_is_free(
+    ctx: &AppContext,
+    requests: impl Future<Output = ()>,
+) {
     let connections = SignInConnections::new(NonZeroUsize::MIN, Duration::from_millis(20));
     ctx.shared_store.insert(connections.clone());
     let (started, has_started) = oneshot::channel();
