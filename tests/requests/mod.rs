@@ -3,6 +3,7 @@
 
 mod admin_authors;
 mod admin_authz;
+mod admin_history;
 mod admin_labels;
 mod admin_labels_trash;
 mod admin_labels_write;

@@ -24,6 +24,8 @@
  *   keeps the form, and one that brings a changed record updates only the
  *   inputs nobody typed into. ra-core leaves the form on the first and
  *   resets every input on the second.
+ * - The edit page ends with the history panel, „Előzmények”, which ra-core
+ *   does not have (ADR 0011 §8; `history/HistoryPanel.tsx`).
  * - The edit page has no „Törlés” button by default. The kit's deletes
  *   without asking.
  *
@@ -50,6 +52,7 @@ import {
 import { cn } from "@/lib/utils"
 
 import { SaveToolbar } from "./SaveToolbar"
+import { HistoryPanel } from "./history/HistoryPanel"
 
 /**
  * A notification for a data-provider rejection.
@@ -117,10 +120,11 @@ export function ResourceCreate({
  *   with a record that cannot be read (`error`, `redirectOnError`).
  *   `redirect` defaults to the list, `mutationOptions.onError` to the
  *   notification of the refusal, and `actions`, beside the title, to none.
- * @returns the page.
+ * @returns the page: the `children`, then the history panel.
  */
 export function ResourceEdit({
   mutationOptions,
+  children,
   ...props
 }: Omit<
   EditProps,
@@ -152,7 +156,10 @@ export function ResourceEdit({
           }
         },
       }}
-    />
+    >
+      {children}
+      <HistoryPanel />
+    </Edit>
   )
 }
 

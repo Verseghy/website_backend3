@@ -1,0 +1,377 @@
+/**
+ * The history panel (parity NEW-06, NEW-07; ADR 0011 §8) on the label edit
+ * page, in the whole admin over the fake admin API of
+ * `src/test/labels-admin.tsx`. The comparison's pure parts are tested in
+ * `compare-revisions.test.ts`.
+ */
+import { act, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import type { ActivityEntryResponse } from "@/bindings/ActivityEntryResponse"
+import type { MeResponse } from "@/bindings/MeResponse"
+import { hu } from "@/i18n/hu"
+import { accessChecksAnswered } from "@/test/access-checks"
+import {
+  AFTER_NAVIGATION,
+  LABEL_EDITOR,
+  mountLabelsAdmin,
+  refusal,
+  type StoredRevision,
+} from "@/test/labels-admin"
+
+/** An editor who is also offered the history, as the server offers it. */
+const HISTORIAN: MeResponse = {
+  ...LABEL_EDITOR,
+  access: { labels: ["list", "show", "create", "edit", "history"] },
+}
+
+/**
+ * A revision of the label, an hour after the one before it.
+ *
+ * @param number - its number.
+ * @param name - the label's name then.
+ * @param change - other members.
+ * @returns the revision.
+ */
+function revision(
+  number: number,
+  name: string,
+  change: Partial<StoredRevision> = {}
+): StoredRevision {
+  return {
+    revision_no: number,
+    created_at: new Date(Date.UTC(2026, 9, 24, 8 + number)).toISOString(),
+    reason: "update",
+    actor: { kind: "user", name: "Próba Szerkesztő", active: true },
+    label: { name, color: "#1E88E5" },
+    ...change,
+  }
+}
+
+/** Three revisions; the second name would be markup if it were parsed. */
+const REVISIONS = [
+  revision(3, "Hírek"),
+  revision(2, "<img src=x onerror=alert(1)>", {
+    actor: { kind: "user", name: "Volt Író", active: false },
+  }),
+  revision(1, "Régi", { reason: "import", actor: { kind: "import" } }),
+]
+
+const ACTIVITY: ActivityEntryResponse = {
+  id: 9,
+  occurred_at: "2026-10-24T12:05:00Z",
+  action: "update",
+  actor: { kind: "system" },
+  changed_fields: ["name", "color"],
+  revision_no: 3,
+}
+
+/**
+ * Mounts the edit page of a label with a history.
+ *
+ * @param revisions - its revisions, newest first.
+ * @returns the fake API.
+ */
+function mount(revisions: readonly StoredRevision[]) {
+  const { api } = mountLabelsAdmin(
+    "/admin/labels/1",
+    [{ id: 1, name: "Hírek", color: "#1E88E5" }],
+    HISTORIAN
+  )
+  api.revisions.push(...revisions)
+  return api
+}
+
+/** Thirty revisions, so that the oldest five are on the second page. */
+const TWO_PAGES = Array.from({ length: 30 }, (_, index) =>
+  revision(30 - index, `Hírek ${30 - index}`)
+)
+
+/** Clicks the panel's heading. */
+async function toggle(): Promise<void> {
+  await userEvent.click(
+    await screen.findByRole("button", { name: hu.history.title })
+  )
+}
+
+/**
+ * The text of every cell of a table, row by row.
+ *
+ * @param name - the table's name.
+ * @returns the rows, the header first.
+ */
+async function table(name: string): Promise<string[][]> {
+  const rows = within(await screen.findByRole("table", { name })).getAllByRole(
+    "row"
+  )
+  return rows.map((row) =>
+    [...row.querySelectorAll("th, td")].map((cell) => cell.textContent)
+  )
+}
+
+/**
+ * A radio button of the revision list.
+ *
+ * @param column - `Előtte` or `Utána`.
+ * @param number - the revision's number.
+ * @returns the button.
+ */
+const radio = (column: string, number: number) =>
+  screen.getByRole("radio", { name: `${column}: ${number}. változat` })
+
+/** The requests to the history routes so far. */
+const historyRequests = (api: ReturnType<typeof mount>) =>
+  api.fetch.mock.calls
+    .map(([input]) => String(input))
+    .filter((url) => /revisions|activity/.test(url))
+
+beforeEach(() => {
+  localStorage.clear()
+})
+
+describe("HistoryPanel", () => {
+  it("asks for nothing until it is opened, and closes again", async () => {
+    const api = mount(REVISIONS)
+    const button = await screen.findByRole("button", {
+      name: hu.history.title,
+    })
+    expect(button).toHaveAttribute("aria-expanded", "false")
+    expect(button.closest("form")).toBeNull()
+    expect(historyRequests(api)).toEqual([])
+    await toggle()
+    expect(button).toHaveAttribute("aria-expanded", "true")
+    await screen.findByRole("table", { name: hu.history.revisions })
+    await toggle()
+    expect(screen.queryByRole("table")).toBeNull()
+  })
+
+  it("is not there for an account without the history", async () => {
+    const { queryClient } = mountLabelsAdmin(
+      "/admin/labels/1",
+      [{ id: 1, name: "Hírek", color: "#1E88E5" }],
+      LABEL_EDITOR
+    )
+    await screen.findByRole("textbox", { name: /^Név/ })
+    await accessChecksAnswered(queryClient)
+    expect(screen.queryByRole("button", { name: hu.history.title })).toBeNull()
+  })
+
+  it("lists the revisions with their time in Budapest, author and reason", async () => {
+    mount(REVISIONS)
+    await toggle()
+    expect(await table(hu.history.revisions)).toEqual([
+      ["Előtte", "Utána", "Változat", "Időpont", "Ki", "Miért készült"],
+      [
+        "",
+        "",
+        "3. változat",
+        "2026. 10. 24. 13:00",
+        "Próba Szerkesztő",
+        "Módosítás",
+      ],
+      [
+        "",
+        "",
+        "2. változat",
+        "2026. 10. 24. 12:00",
+        "Volt ÍróInaktív",
+        "Módosítás",
+      ],
+      [
+        "",
+        "",
+        "1. változat",
+        "2026. 10. 24. 11:00",
+        "Importálás",
+        "Importálás a régi adminból",
+      ],
+    ])
+  })
+
+  it("compares the last two revisions first, then any two, as text", async () => {
+    mount(REVISIONS)
+    await toggle()
+    const title = hu.history.compare.title
+    expect(await table(title)).toEqual([
+      ["Mező", "Előtte: 2. változat", "Utána: 3. változat"],
+      ["Névmódosult", "<img src=x onerror=alert(1)>", "Hírek"],
+      ["Szín", "#1E88E5", "#1E88E5"],
+    ])
+    expect(document.querySelector("img")).toBeNull()
+
+    // The older one stays the older one.
+    expect(radio("Előtte", 3)).toBeDisabled()
+    expect(radio("Utána", 2)).toBeDisabled()
+    await userEvent.click(radio("Előtte", 1))
+    expect((await table(title))[1]).toEqual(["Névmódosult", "Régi", "Hírek"])
+    await userEvent.click(radio("Utána", 2))
+    expect((await table(title))[1]).toEqual([
+      "Névmódosult",
+      "Régi",
+      "<img src=x onerror=alert(1)>",
+    ])
+  })
+
+  it("says that two revisions hold the same", async () => {
+    mount([revision(2, "Hírek"), revision(1, "Hírek")])
+    await toggle()
+    expect(await screen.findByText(hu.history.compare.same)).toBeVisible()
+  })
+
+  it("has nothing to compare for one revision, and names an empty history", async () => {
+    mount([revision(1, "Hírek")])
+    await toggle()
+    expect(await screen.findByText(hu.history.only_one)).toBeVisible()
+    expect(screen.queryByRole("radio")).toBeNull()
+    expect(await screen.findByText(hu.activity.none)).toBeVisible()
+  })
+
+  it("names a record without any revision", async () => {
+    mount([])
+    await toggle()
+    expect(await screen.findByText(hu.history.no_revisions)).toBeVisible()
+  })
+
+  it("lists the record's activity entries", async () => {
+    const api = mount(REVISIONS)
+    api.activity.push(ACTIVITY, {
+      ...ACTIVITY,
+      id: 8,
+      action: "restore",
+      changed_fields: [],
+      revision_no: null,
+    })
+    await toggle()
+    expect(await table(hu.activity.title)).toEqual([
+      ["Időpont", "Ki", "Művelet", "Módosult", "Változat"],
+      [
+        "2026. 10. 24. 14:05",
+        "Rendszer",
+        "Módosítás",
+        "Név, Szín",
+        "3. változat",
+      ],
+      ["2026. 10. 24. 14:05", "Rendszer", "Visszaállítás a lomtárból", "", ""],
+    ])
+  })
+
+  it("loads the older revisions on demand, each once", async () => {
+    const api = mount(TWO_PAGES)
+    await toggle()
+    await screen.findByRole("table", { name: hu.history.revisions })
+    expect(screen.queryByText("5. változat")).toBeNull()
+    // Saved elsewhere meanwhile: page 2 now starts with revision 6 again.
+    api.revisions.unshift(revision(31, "Hírek 31"))
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.history.older_revisions })
+    )
+    expect(await screen.findByText("1. változat")).toBeVisible()
+    expect(screen.getAllByText("6. változat")).toHaveLength(1)
+    expect(
+      screen.queryByRole("button", { name: hu.history.older_revisions })
+    ).toBeNull()
+    await userEvent.click(radio("Előtte", 1))
+    expect((await table(hu.history.compare.title))[1]).toEqual([
+      "Névmódosult",
+      "Hírek 1",
+      "Hírek 30",
+    ])
+  })
+
+  it("asks for the older revisions again after a failure, not for the first", async () => {
+    // ra-core logs the rejection.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const api = mount(TWO_PAGES)
+    await toggle()
+    const older = await screen.findByRole("button", {
+      name: hu.history.older_revisions,
+    })
+    expect(await screen.findByText(hu.activity.none)).toBeVisible()
+    await screen.findByRole("table", { name: hu.history.compare.title })
+    api.refuseNext(refusal(500, "internal_error"))
+    await userEvent.click(older)
+    const alert = await screen.findByRole("alert")
+    expect(screen.getByText("30. változat")).toBeVisible()
+    await userEvent.click(
+      within(alert).getByRole("button", { name: hu.ra.action.refresh })
+    )
+    expect(await screen.findByText("1. változat")).toBeVisible()
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("drops the picked pair when the page moves to another record", async () => {
+    const { api, router } = mountLabelsAdmin(
+      "/admin/labels/2",
+      [
+        { id: 1, name: "Hírek", color: "#1E88E5" },
+        { id: 2, name: "Sport", color: "#1E88E5" },
+      ],
+      HISTORIAN
+    )
+    api.revisions.push(...REVISIONS)
+    const name = await screen.findByRole("textbox", { name: /^Név/ })
+    expect(name).toHaveValue("Sport")
+    // Label 2 is cached now, so the page goes from 1 to 2 without a pause
+    // that would unmount the panel.
+    await act(() => router.navigate("/admin/labels/1"))
+    await waitFor(
+      () =>
+        expect(screen.getByRole("textbox", { name: /^Név/ })).toHaveValue(
+          "Hírek"
+        ),
+      AFTER_NAVIGATION
+    )
+    await toggle()
+    await screen.findByRole("table", { name: hu.history.compare.title })
+    await userEvent.click(radio("Előtte", 1))
+    expect(radio("Előtte", 1)).toBeChecked()
+
+    await act(() => router.navigate("/admin/labels/2"))
+    await waitFor(
+      () =>
+        expect(screen.getByRole("textbox", { name: /^Név/ })).toHaveValue(
+          "Sport"
+        ),
+      AFTER_NAVIGATION
+    )
+    // The panel itself stayed open.
+    await screen.findByRole("table", { name: hu.history.compare.title })
+    expect(radio("Előtte", 2)).toBeChecked()
+    expect(radio("Utána", 3)).toBeChecked()
+  })
+
+  it("shows the new revision after „Mentés és szerkesztés”", async () => {
+    mount(REVISIONS)
+    await toggle()
+    await screen.findByRole("table", { name: hu.history.compare.title })
+    const name = screen.getByRole("textbox", { name: /^Név/ })
+    await userEvent.clear(name)
+    await userEvent.type(name, "Friss hírek")
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.app.form.save_and_edit })
+    )
+    await screen.findByText("4. változat")
+    expect((await table(hu.history.compare.title))[1]).toEqual([
+      "Névmódosult",
+      "Hírek",
+      "Friss hírek",
+    ])
+  })
+
+  it("says that the history could not be read and asks again", async () => {
+    // ra-core logs the rejection.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const api = mount([])
+    await screen.findByRole("button", { name: hu.history.title })
+    api.refuseNext(refusal(500, "internal_error"))
+    await toggle()
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(hu.history.failed)
+    await userEvent.click(
+      within(alert).getByRole("button", { name: hu.ra.action.refresh })
+    )
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+    expect(await screen.findByText(hu.history.no_revisions)).toBeVisible()
+  })
+})

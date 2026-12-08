@@ -52,9 +52,11 @@
  * `enums.role` and `enums.permission` are held to their bindings the same
  * way.
  */
+import type { ActivityAction } from "../bindings/ActivityAction"
 import type { ErrorCode } from "../bindings/ErrorCode"
 import type { MediaKind } from "../bindings/MediaKind"
 import type { Permission } from "../bindings/Permission"
+import type { RevisionReason } from "../bindings/RevisionReason"
 import type { Role } from "../bindings/Role"
 
 export const hu = {
@@ -585,6 +587,95 @@ export const hu = {
       up: "Vissza a szülőmappába",
       empty: "Ebben a mappában nincs választható fájl.",
     },
+  },
+  // The history panel of every edit page (ADR 0011 §8, ADR 0021 §6).
+  history: {
+    title: "Előzmények",
+    failed: "Az előzmények betöltése nem sikerült.",
+    revisions: "Változatok",
+    revision: "%{number}. változat",
+    no_revisions: "Ennek az elemnek még nincs mentett változata.",
+    only_one: "Még csak egy változat van, ezért nincs mit összehasonlítani.",
+    older_revisions: "Korábbi változatok betöltése",
+    columns: {
+      revision: "Változat",
+      time: "Időpont",
+      actor: "Ki",
+      reason: "Miért készült",
+      field: "Mező",
+      changed: "Módosult",
+      action: "Művelet",
+    },
+    // Why a revision was written. The old site's own text is the only kind
+    // that no check has seen (editor.md §12.3).
+    reason: {
+      create: "Létrehozás",
+      update: "Módosítás",
+      revert: "Visszaállítás egy korábbi változatra",
+      import: "Importálás a régi adminból",
+      import_original: "A régi adminban tárolt eredeti (nem ellenőrzött)",
+    } satisfies Record<RevisionReason, string>,
+    compare: {
+      title: "Összehasonlítás",
+      // The two radio columns; each button's name says which revision it
+      // picks.
+      before: "Előtte",
+      after: "Utána",
+      pick_before: "Előtte: %{number}. változat",
+      pick_after: "Utána: %{number}. változat",
+      changed: "módosult",
+      // Only what the table shows: it has no rich text yet.
+      same: "Az itt látható mezők a két változatban megegyeznek.",
+      empty: "üres",
+    },
+    actor: {
+      system: "Rendszer",
+      import: "Importálás",
+      inactive: "Inaktív",
+    },
+  },
+  // The activity entries (ADR 0011 §5): in the history panel those of one
+  // record.
+  activity: {
+    title: "Tevékenységnapló",
+    none: "Ehhez az elemhez nincs bejegyzés a tevékenységnaplóban.",
+    older: "Korábbi tevékenységek betöltése",
+    action: {
+      create: "Létrehozás",
+      update: "Módosítás",
+      revert: "Visszaállítás egy korábbi változatra",
+      delete: "Lomtárba helyezés",
+      restore: "Visszaállítás a lomtárból",
+      purge: "Végleges törlés",
+      publish: "Közzététel",
+      unpublish: "Közzététel visszavonása",
+      reorder: "Átrendezés",
+      preview_link_regenerated: "Új előnézeti link",
+      import: "Importálás",
+      login: "Bejelentkezés",
+      login_failed: "Sikertelen bejelentkezés",
+      logout: "Kijelentkezés",
+      password_changed: "Jelszó módosítása",
+      reset_link_issued: "Új jelszó beállítására szolgáló link kiadása",
+      temporary_password_issued: "Ideiglenes jelszó kiadása",
+      totp_enabled: "Kétlépcsős azonosítás bekapcsolása",
+      totp_disabled: "Kétlépcsős azonosítás kikapcsolása",
+      totp_reset: "Kétlépcsős azonosítás alaphelyzetbe állítása",
+      recovery_code_used: "Belépés helyreállító kóddal",
+      recovery_codes_regenerated: "Új helyreállító kódok",
+      account_locked: "Bejelentkezési zárolás",
+      account_unlocked: "Bejelentkezési zárolás feloldása",
+      user_activated: "Aktiválás",
+      user_deactivated: "Deaktiválás",
+      roles_changed: "Szerepkörök módosítása",
+      grants_changed: "Egyéni jogosultságok módosítása",
+      media_upload: "Fájl feltöltése",
+      media_rename: "Fájl átnevezése",
+      media_move: "Fájl áthelyezése",
+      media_delete: "Fájl lomtárba helyezése",
+      media_restore: "Fájl visszaállítása a lomtárból",
+      media_purge: "Fájl végleges törlése",
+    } satisfies Record<ActivityAction, string>,
   },
   dashboard: {
     welcome: "Üdv a Verseghy-adminban!",

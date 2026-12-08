@@ -1,0 +1,62 @@
+/**
+ * The data provider's methods for a record's history, „Előzmények”
+ * (ADR 0011 §8): their names and types. ra-core has none, so these are
+ * backend3's own. `./history-handlers.ts` implements them; they are apart
+ * because `./data-provider.ts`, which that module needs, lists them.
+ */
+import type { Identifier } from "ra-core"
+
+import type { ActivityEntryResponse } from "@/bindings/ActivityEntryResponse"
+import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
+import type { RevisionResponse } from "@/bindings/RevisionResponse"
+
+import type { ListPage } from "./list-handlers"
+
+/** The names of the history methods. */
+export const HISTORY_METHODS = [
+  "getRevisions",
+  "getRevisionFields",
+  "getActivity",
+] as const
+
+/** What the two lists of a history take. */
+export interface HistoryPageParams {
+  /** The record. */
+  readonly id: Identifier
+  /** The page, from 1; the newest rows are on page 1. */
+  readonly page: number
+  /** Ends the request, and its wait for the sign-in. */
+  readonly signal?: AbortSignal
+}
+
+/** What {@link HistoryMethods.getRevisionFields} takes. */
+export interface RevisionFieldsParams {
+  /** The record. */
+  readonly id: Identifier
+  /** The number of one of its revisions. */
+  readonly revisionNo: number
+  /** Ends the request, and its wait for the sign-in. */
+  readonly signal?: AbortSignal
+}
+
+/**
+ * The history methods. Each takes the ra-core resource and its parameters,
+ * and rejects as every read of the provider does.
+ */
+export interface HistoryMethods {
+  /** One page of a record's revisions, newest first, without their fields. */
+  getRevisions: (
+    resource: string,
+    params: HistoryPageParams
+  ) => Promise<ListPage<RevisionResponse>>
+  /** The fields that the record had at one revision. */
+  getRevisionFields: (
+    resource: string,
+    params: RevisionFieldsParams
+  ) => Promise<{ data: RevisionFieldsResponse }>
+  /** One page of the activity entries about a record, newest first. */
+  getActivity: (
+    resource: string,
+    params: HistoryPageParams
+  ) => Promise<ListPage<ActivityEntryResponse>>
+}

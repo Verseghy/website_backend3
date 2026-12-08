@@ -39,6 +39,12 @@
  * sign-in, when the screen that asked unmounts. ra-core gives mutations
  * (`create`, `update`, `delete`) no signal.
  *
+ * Beside ra-core's methods the provider has backend3's own, the custom
+ * methods of ADR 0011 §8: a record's history, `HISTORY_METHODS`
+ * (`./history-handlers.ts`). They are registered and dispatched like the
+ * rest, so they share the sign-in wait, the sign-out rule and the signal. A
+ * screen calls them through `useDataProvider<AdminDataProvider>()`.
+ *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
  */
@@ -51,6 +57,8 @@ import {
   type SessionExpiry,
 } from "@/auth/session-expiry"
 import type { MessageKey } from "@/i18n/keys"
+
+import { HISTORY_METHODS, type HistoryMethods } from "./history-methods"
 
 /** The ra-core data provider methods backend3 implements, in ra-core's order. */
 export const DATA_PROVIDER_METHODS = [
@@ -65,8 +73,17 @@ export const DATA_PROVIDER_METHODS = [
   "deleteMany",
 ] as const
 
-/** One of {@link DATA_PROVIDER_METHODS}. */
-export type DataProviderMethod = (typeof DATA_PROVIDER_METHODS)[number]
+/** Every method of the provider: ra-core's, then backend3's own. */
+export const ALL_METHODS = [
+  ...DATA_PROVIDER_METHODS,
+  ...HISTORY_METHODS,
+] as const
+
+/** One of {@link ALL_METHODS}. */
+export type DataProviderMethod = (typeof ALL_METHODS)[number]
+
+/** ra-core's data provider with backend3's own methods. */
+export type AdminDataProvider = DataProvider & HistoryMethods
 
 /**
  * A request body that can be sent a second time, after the in-place
@@ -116,15 +133,15 @@ export interface DataProviderContext {
 }
 
 /**
- * The handlers a slice registers for one resource. Each takes ra-core's
- * parameters for that method plus the {@link DataProviderContext}, and returns
- * what ra-core expects from the method.
+ * The handlers a slice registers for one resource. Each takes the method's
+ * parameters plus the {@link DataProviderContext}, and returns what the method
+ * promises.
  */
 export type ResourceHandlers = {
   readonly [Method in DataProviderMethod]?: (
-    params: Parameters<DataProvider[Method]>[1],
+    params: Parameters<AdminDataProvider[Method]>[1],
     context: DataProviderContext
-  ) => ReturnType<DataProvider[Method]>
+  ) => ReturnType<AdminDataProvider[Method]>
 }
 
 /** Options of {@link createDataProvider}. */
@@ -170,11 +187,11 @@ export const NOT_AVAILABLE_MESSAGE_KEY =
 export class DataProviderNotImplementedError extends Error {
   /** The ra-core resource name of the failed call. */
   readonly resource: string
-  /** The ra-core method of the failed call. */
+  /** The method of the failed call. */
   readonly method: DataProviderMethod
 
   /**
-   * @param method - the ra-core method that was called.
+   * @param method - the method that was called.
    * @param resource - the ra-core resource it was called for.
    */
   constructor(method: DataProviderMethod, resource: string) {
@@ -199,7 +216,7 @@ export class DataProviderConfigError extends Error {
   }
 }
 
-const KNOWN_METHODS: ReadonlySet<string> = new Set(DATA_PROVIDER_METHODS)
+const KNOWN_METHODS: ReadonlySet<string> = new Set(ALL_METHODS)
 
 /**
  * Checks the provider options and throws an actionable error for the first
@@ -236,8 +253,8 @@ function validateOptions(options: DataProviderOptions): void {
     for (const method of Object.keys(handlers)) {
       if (!KNOWN_METHODS.has(method)) {
         throw new DataProviderConfigError(
-          `resources.${resource} has a handler "${method}", which is not an ra-core data provider ` +
-            `method. Use one of: ${DATA_PROVIDER_METHODS.join(", ")}.`
+          `resources.${resource} has a handler "${method}", which is not a data provider ` +
+            `method. Use one of: ${ALL_METHODS.join(", ")}.`
         )
       }
     }
@@ -250,13 +267,15 @@ function validateOptions(options: DataProviderOptions): void {
  * @param options - the API base path, the handlers per resource, the `fetch`
  *   to call and the in-place sign-in's retry queue; see
  *   {@link DataProviderOptions}.
- * @returns an ra-core `DataProvider` with `supportAbortSignal: true`. A
+ * @returns the {@link AdminDataProvider} with `supportAbortSignal: true`. A
  *   call whose resource or method has no handler returns a promise rejected
  *   with {@link DataProviderNotImplementedError}, and a call that began
  *   before a sign-out never settles after it.
  * @throws {DataProviderConfigError} when the options are invalid.
  */
-export function createDataProvider(options: DataProviderOptions): DataProvider {
+export function createDataProvider(
+  options: DataProviderOptions
+): AdminDataProvider {
   validateOptions(options)
   const { apiBaseUrl, fetch, sessionExpiry } = options
   const context: DataProviderContext = {
@@ -317,7 +336,7 @@ export function createDataProvider(options: DataProviderOptions): DataProvider {
 
   const provider = {
     ...Object.fromEntries(
-      DATA_PROVIDER_METHODS.map((method) => [
+      ALL_METHODS.map((method) => [
         method,
         (resource: string, params: unknown) =>
           dispatch(method, resource, params),
@@ -332,5 +351,5 @@ export function createDataProvider(options: DataProviderOptions): DataProvider {
   }
   // ra-core's DataProvider methods are generic over the record type; the
   // entries above satisfy every instantiation because they forward unchanged.
-  return provider as unknown as DataProvider
+  return provider as unknown as AdminDataProvider
 }

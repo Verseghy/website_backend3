@@ -40,6 +40,11 @@ ADR 0005 (bindings) before changing anything here.
   `src/resources/media/MediaLibraryPicker.tsx` with the kinds it takes, and
   stores the picked entry's `src`, never its `public_url` (ADR 0015 §3). Its
   `refuse` shows why a file of those kinds cannot be used.
+  Beside ra-core's methods the provider has backend3's own (ADR 0011 §8),
+  so far a record's history: `getRevisions`, `getRevisionFields` and
+  `getActivity` (`src/data-provider/history-methods.ts`), registered with
+  `createHistoryHandlers` and called through
+  `useDataProvider<AdminDataProvider>()`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -69,7 +74,10 @@ ADR 0005 (bindings) before changing anything here.
   ra-core's default for an edit reports success and leaves the form before
   the server has answered. `ResourceEdit` shows no „Törlés” unless the
   screen passes its own `actions`: the kit's button deletes without asking.
-  What the editor typed stays when the record is read again.
+  What the editor typed stays when the record is read again. Under the form
+  it shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
+  to an account that is offered the resource's `history`; recipe 14 of the
+  project skill has the steps.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
   access gates. A colour is a `ColorInput`. Every field the server requires

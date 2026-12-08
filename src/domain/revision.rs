@@ -25,6 +25,13 @@
 //! with. [`SECRET_FIELDS`] lists the names of the account secrets (their
 //! columns, side tables and likely field names) that no snapshot may list.
 //!
+//! **Rich text is named.** A snapshot holds rich text as stored, which the
+//! history may not send (ADR 0011 §4, "Display"), so a type also names its
+//! rich-text fields ([`RevisionSnapshot::RICH_TEXT_FIELDS`]) and
+//! `super::history::ordered_fields` leaves them out. [`check_snapshot_type`]
+//! refuses a type that lists one of [`RICH_TEXT_COLUMNS`] and does not name
+//! it.
+//!
 //! **Shape changes upcast, never rewrite.** Stored snapshots keep the
 //! version they were written with. When a snapshot type changes shape, its
 //! [`RevisionSnapshot::SCHEMA_VERSION`] goes up by one and the type adds one
@@ -173,6 +180,13 @@ pub const SECRET_FIELDS: &[&str] = &[
     "recovery_codes",
 ];
 
+/// The columns that hold rich text: the bodies of posts and pages
+/// (ADR 0013). [`check_snapshot_type`] refuses a snapshot type that lists one
+/// of them in [`RevisionSnapshot::FIELDS`] only, so a body added to a type
+/// whose history is already served cannot be sent by oversight. A new
+/// rich-text column of another name is added here.
+pub const RICH_TEXT_COLUMNS: &[&str] = &["content"];
+
 /// One step of a snapshot type's upcaster registry: it converts a stored
 /// snapshot of version [`UpcastStep::from`] into the shape of the next
 /// version.
@@ -284,6 +298,11 @@ pub trait RevisionSnapshot: Serialize + DeserializeOwned {
     /// is one of [`SECRET_FIELDS`].
     const FIELDS: &'static [&'static str];
 
+    /// Those of [`RevisionSnapshot::FIELDS`] that hold rich text, every
+    /// listed one of [`RICH_TEXT_COLUMNS`] among them. The history does not
+    /// send them as stored (ADR 0011 §4, "Display"; `super::history`).
+    const RICH_TEXT_FIELDS: &'static [&'static str] = &[];
+
     /// The upcaster registry: one step from each earlier version to the
     /// next, in order, so [`RevisionSnapshot::SCHEMA_VERSION`] `- 1` steps.
     /// A first version has none.
@@ -386,12 +405,36 @@ pub enum SnapshotTypeError {
         /// The refused field name, one of [`SECRET_FIELDS`].
         field: &'static str,
     },
+    /// A rich-text column is not named as rich text.
+    #[error(
+        "the revision snapshot of {entity_type} lists {field:?}, a rich-text column, without \
+         naming it in RICH_TEXT_FIELDS; the history would send its stored HTML (ADR 0011 §4, \
+         \"Display\")"
+    )]
+    UnnamedRichText {
+        /// The snapshot type's entity type.
+        entity_type: &'static str,
+        /// The field name, one of [`RICH_TEXT_COLUMNS`].
+        field: &'static str,
+    },
+    /// A rich-text field is not in the allow-list.
+    #[error(
+        "the revision snapshot of {entity_type} names {field:?} in RICH_TEXT_FIELDS, but its \
+         FIELDS do not list it"
+    )]
+    UnlistedRichText {
+        /// The snapshot type's entity type.
+        entity_type: &'static str,
+        /// The unlisted field name.
+        field: &'static str,
+    },
 }
 
 /// Checks the constants of the snapshot type `S` against the rules of
 /// [`RevisionSnapshot`]: a `snake_case` entity type, a version from 1, one
-/// upcaster step per version step in order, and a non-empty allow-list of
-/// distinct `snake_case` names without a secret.
+/// upcaster step per version step in order, a non-empty allow-list of
+/// distinct `snake_case` names without a secret, whose rich-text columns are
+/// all named as rich text, and no rich-text field outside that list.
 ///
 /// The model runs it before every write, and each snapshot type's unit test
 /// runs it, so a gap in a registry fails the type's own tests first.
@@ -449,6 +492,14 @@ pub fn check_snapshot_type<S: RevisionSnapshot>() -> Result<(), SnapshotTypeErro
         }
         if !seen.insert(field) {
             return Err(SnapshotTypeError::DuplicateField { entity_type, field });
+        }
+        if RICH_TEXT_COLUMNS.contains(&field) && !S::RICH_TEXT_FIELDS.contains(&field) {
+            return Err(SnapshotTypeError::UnnamedRichText { entity_type, field });
+        }
+    }
+    for &field in S::RICH_TEXT_FIELDS {
+        if !seen.contains(field) {
+            return Err(SnapshotTypeError::UnlistedRichText { entity_type, field });
         }
     }
     Ok(())
@@ -1082,6 +1133,22 @@ mod tests {
         &[]
     );
 
+    note_type!(UnnamedRichText, "notes", 1, &["title", "content"], &[]);
+
+    /// Names `content` as rich text, as it must, and `body`, which its
+    /// allow-list lacks.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct UnlistedRichText {
+        content: String,
+    }
+
+    impl RevisionSnapshot for UnlistedRichText {
+        const ENTITY_TYPE: &'static str = "notes";
+        const SCHEMA_VERSION: i32 = 1;
+        const FIELDS: &'static [&'static str] = &["content"];
+        const RICH_TEXT_FIELDS: &'static [&'static str] = &["content", "body"];
+    }
+
     /// A snapshot type whose value is not an object.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct Bare(String);
@@ -1294,6 +1361,20 @@ mod tests {
             Err(SnapshotTypeError::SecretField {
                 entity_type: "notes",
                 field: "password_hash"
+            })
+        );
+        assert_eq!(
+            check_snapshot_type::<UnnamedRichText>(),
+            Err(SnapshotTypeError::UnnamedRichText {
+                entity_type: "notes",
+                field: "content"
+            })
+        );
+        assert_eq!(
+            check_snapshot_type::<UnlistedRichText>(),
+            Err(SnapshotTypeError::UnlistedRichText {
+                entity_type: "notes",
+                field: "body"
             })
         );
     }

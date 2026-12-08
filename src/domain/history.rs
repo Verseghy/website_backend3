@@ -1,0 +1,312 @@
+//! The pure parts of a record's history, „Előzmények” (parity NEW-06,
+//! NEW-07; ADR 0011 §4, §5, §8): what its two lists accept, the number in a
+//! revision's path, who to show as a revision's author, and a snapshot's
+//! fields in the order an editor knows them.
+//!
+//! The revisions themselves are `super::revision`'s and the activity entries
+//! `super::activity`'s; this module only prepares them for the history
+//! panel. The reads are in `models::history`, the routes in
+//! `controllers::admin::history`.
+
+use serde_json::Value;
+
+use super::{
+    activity::{Actor, CHANGED_FIELDS_KEY},
+    list_query::{Direction, ListSpec, SortKey},
+    revision::{Reason, RevisionSnapshot, SnapshotObject},
+    v1_params,
+};
+
+/// What the revision list of one record accepts (the shared admin list
+/// contract, [`super::list_query`]): paging, newest first by default. It has
+/// no filter. `id` is there because the contract asks every spec for it.
+pub const REVISIONS: ListSpec = ListSpec {
+    sort_keys: &[
+        SortKey::plain("revision_no", "revision_no"),
+        SortKey::plain("id", "id"),
+    ],
+    default_sort: "revision_no",
+    default_direction: Direction::Desc,
+    filters: &[],
+};
+
+/// What the list of one record's activity entries accepts, as [`REVISIONS`]
+/// does: paging, newest first by default, no filter.
+pub const ACTIVITY: ListSpec = ListSpec {
+    sort_keys: &[
+        SortKey::plain("occurred_at", "occurred_at"),
+        SortKey::plain("id", "id"),
+    ],
+    default_sort: "occurred_at",
+    default_direction: Direction::Desc,
+    filters: &[],
+};
+
+/// The revision number in a path, or `None` when it can name no revision.
+///
+/// - `raw`: the path segment as axum decoded it. It follows the rule of a
+///   path id ([`v1_params::id`]) and fits the `integer` column.
+#[must_use]
+pub fn revision_no(raw: &str) -> Option<i32> {
+    v1_params::id(raw)
+        .ok()
+        .and_then(|number| i32::try_from(number).ok())
+}
+
+/// Who wrote a revision. A revision stores only `created_by` (ADR 0011 §4),
+/// which is NULL for the system and for the importer; its reason tells the
+/// two apart, because only the importer writes the import reasons.
+///
+/// - `reason`: the revision's reason.
+/// - `created_by`: its stored account id.
+#[must_use]
+pub const fn revision_actor(reason: Reason, created_by: Option<i64>) -> Actor {
+    match created_by {
+        Some(id) => Actor::User(id),
+        None if reason.is_import() => Actor::Import,
+        None => Actor::System,
+    }
+}
+
+/// Who acted, as the history shows it: never more of an account than its
+/// name and whether it is still in use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShownActor {
+    /// An account.
+    User {
+        /// Its name, also after it was deactivated or moved to the trash
+        /// (ADR 0006 §7); an anonymised account's name says that it was
+        /// deleted.
+        name: String,
+        /// Whether the account is active and not in the trash.
+        active: bool,
+    },
+    /// backend3 itself.
+    System,
+    /// The legacy importer.
+    Import,
+}
+
+/// The field names that an activity entry says were changed, in their stored
+/// order.
+///
+/// - `details`: the entry's stored `details`.
+///
+/// Empty for an entry without the list. Nothing else of `details` is read,
+/// so nothing else of it can reach the panel.
+#[must_use]
+pub fn changed_fields(details: Option<&Value>) -> Vec<String> {
+    details
+        .and_then(|details| details.get(CHANGED_FIELDS_KEY))
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A snapshot's fields in the order that `S` declares them
+/// ([`RevisionSnapshot::FIELDS`]), the order of the edit form, which `jsonb`
+/// does not keep.
+///
+/// - `snapshot`: the snapshot, in the shape of `S`
+///   (`super::revision::comparable_snapshot`).
+///
+/// The list is the allow-list that the snapshot was written under. Only a
+/// snapshot of a newer release, which this one was rolled back from, can hold
+/// another field or lack one: such a field is left out, so nothing that this
+/// release has not listed is ever sent.
+///
+/// The rich-text fields ([`RevisionSnapshot::RICH_TEXT_FIELDS`]) are left out
+/// too. The panel may show only the server's sanitised display copy of them
+/// (ADR 0011 §4; `docs/design/editor.md` §12.3), which nothing makes yet.
+#[must_use]
+pub fn ordered_fields<S: RevisionSnapshot>(
+    mut snapshot: SnapshotObject,
+) -> Vec<(&'static str, Value)> {
+    S::FIELDS
+        .iter()
+        .filter(|field| !S::RICH_TEXT_FIELDS.contains(field))
+        .filter_map(|field| snapshot.remove(*field).map(|value| (*field, value)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+
+    use super::*;
+    use crate::domain::{activity::changed_fields_details, revision::check_snapshot_type};
+
+    /// A snapshot type whose fields are not in alphabetical order.
+    #[derive(Serialize, Deserialize)]
+    struct Note {
+        title: String,
+        body: Option<String>,
+        label_ids: Vec<i64>,
+    }
+
+    impl RevisionSnapshot for Note {
+        const ENTITY_TYPE: &'static str = "notes";
+        const SCHEMA_VERSION: i32 = 1;
+        const FIELDS: &'static [&'static str] = &["title", "body", "label_ids"];
+    }
+
+    /// A snapshot type with rich text between its plain fields.
+    #[derive(Serialize, Deserialize)]
+    struct Article {
+        title: String,
+        content: String,
+        color: String,
+    }
+
+    impl RevisionSnapshot for Article {
+        const ENTITY_TYPE: &'static str = "articles";
+        const SCHEMA_VERSION: i32 = 1;
+        const FIELDS: &'static [&'static str] = &["title", "content", "color"];
+        const RICH_TEXT_FIELDS: &'static [&'static str] = &["content"];
+    }
+
+    /// The object of a JSON literal.
+    fn object(value: Value) -> SnapshotObject {
+        match value {
+            Value::Object(object) => object,
+            other => panic!("not an object: {other}"),
+        }
+    }
+
+    #[test]
+    fn both_lists_meet_the_list_contract_and_start_with_the_newest() {
+        for spec in [REVISIONS, ACTIVITY] {
+            assert_eq!(spec.problems(), Vec::<String>::new());
+            assert_eq!(spec.default_direction, Direction::Desc);
+            assert_eq!(spec.filters, []);
+        }
+    }
+
+    #[test]
+    fn a_path_names_a_revision_by_a_positive_integer() {
+        for (raw, expected) in [
+            ("1", Some(1)),
+            ("07", Some(7)),
+            ("2147483647", Some(i32::MAX)),
+            ("2147483648", None),
+            ("0", None),
+            ("-1", None),
+            ("+1", None),
+            ("1.0", None),
+            ("", None),
+            ("raw", None),
+        ] {
+            assert_eq!(revision_no(raw), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_revision_without_an_account_is_the_importers_only_for_an_import() {
+        for reason in Reason::ALL {
+            assert_eq!(revision_actor(reason, Some(4)), Actor::User(4), "{reason}");
+            let expected = if matches!(reason, Reason::Import | Reason::ImportOriginal) {
+                Actor::Import
+            } else {
+                Actor::System
+            };
+            assert_eq!(revision_actor(reason, None), expected, "{reason}");
+        }
+    }
+
+    #[test]
+    fn details_without_a_list_of_names_name_no_field() {
+        for details in [
+            None,
+            Some(json!(null)),
+            Some(json!({})),
+            Some(json!({"source_page_id": 3})),
+            Some(json!({"changed_fields": "name"})),
+            Some(json!(["name"])),
+        ] {
+            assert_eq!(
+                changed_fields(details.as_ref()),
+                Vec::<String>::new(),
+                "{details:?}"
+            );
+        }
+        // Only the names are read.
+        let details = json!({"changed_fields": ["name", 3, null, "color"], "note": "x"});
+        assert_eq!(changed_fields(Some(&details)), ["name", "color"]);
+    }
+
+    #[test]
+    fn the_fields_come_in_the_declared_order_and_no_other_is_sent() {
+        let snapshot = object(json!({
+            "body": null, "label_ids": [2, 1], "title": "Ünnepség",
+        }));
+        assert_eq!(
+            ordered_fields::<Note>(snapshot),
+            [
+                ("title", json!("Ünnepség")),
+                ("body", Value::Null),
+                ("label_ids", json!([2, 1])),
+            ]
+        );
+        // A newer release renamed `body`: neither name is sent.
+        let newer = object(json!({"title": "Ünnepség", "content": "x", "label_ids": []}));
+        assert_eq!(
+            ordered_fields::<Note>(newer),
+            [("title", json!("Ünnepség")), ("label_ids", json!([]))]
+        );
+    }
+
+    #[test]
+    fn stored_rich_text_is_never_sent() {
+        assert_eq!(check_snapshot_type::<Article>(), Ok(()));
+        let snapshot = object(json!({
+            "title": "Ünnepség", "content": "<script>alert(1)</script>", "color": "#123456",
+        }));
+        assert_eq!(
+            ordered_fields::<Article>(snapshot),
+            [("title", json!("Ünnepség")), ("color", json!("#123456"))]
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn every_revision_number_is_read_back(number in 1..=i32::MAX) {
+            prop_assert_eq!(revision_no(&number.to_string()), Some(number));
+        }
+
+        #[test]
+        fn no_text_names_a_revision_below_one(raw in ".{0,12}") {
+            prop_assert!(revision_no(&raw).is_none_or(|number| number >= 1));
+        }
+
+        #[test]
+        fn the_changed_fields_of_an_entry_are_read_back(
+            names in proptest::collection::vec("[a-z][a-z_]{0,8}", 0..6)
+        ) {
+            let details = Value::Object(changed_fields_details(&names));
+            prop_assert_eq!(changed_fields(Some(&details)), names);
+        }
+
+        #[test]
+        fn only_declared_fields_are_sent_each_once_with_its_value(
+            keys in proptest::collection::btree_map("title|body|label_ids|[a-z]{1,6}", any::<i64>(), 0..8)
+        ) {
+            let snapshot: SnapshotObject = keys
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::from(*value)))
+                .collect();
+            let expected: Vec<(&str, Value)> = Note::FIELDS
+                .iter()
+                .filter_map(|field| keys.get(*field).map(|value| (*field, Value::from(*value))))
+                .collect();
+            prop_assert_eq!(ordered_fields::<Note>(snapshot), expected);
+        }
+    }
+}

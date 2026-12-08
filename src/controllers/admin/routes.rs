@@ -122,8 +122,8 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, auth, authors, authz, error_response, labels, media_library, origin, pages,
-    posts,
+    JSON_BODY_LIMIT, auth, authors, authz, error_response, history, labels, media_library, origin,
+    pages, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -137,6 +137,7 @@ use crate::{
         session::SessionScope,
     },
     dtos::admin::error::ErrorCode,
+    models,
 };
 
 /// Every route of the admin API, in the order they are listed for review.
@@ -186,6 +187,27 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("labels", &[AccessAction::Restore]),
         AdminRoute::post("/labels/{id}/purge", labels::PURGE, labels::purge)
             .serving("labels", &[AccessAction::Purge]),
+        // A label's history (NEW-06, NEW-07; recipe 14 of the project skill):
+        // `edit labels` only, as the access map offers the label list
+        // (ADR 0007 §4). The post form's picker reads no history.
+        AdminRoute::get(
+            "/labels/{id}/revisions",
+            labels::HISTORY,
+            history::revisions::<models::labels::Entity>,
+        )
+        .serving("labels", &[AccessAction::History]),
+        AdminRoute::get(
+            "/labels/{id}/revisions/{no}",
+            labels::HISTORY,
+            history::revision::<models::labels::Entity>,
+        )
+        .serving("labels", &[AccessAction::History]),
+        AdminRoute::get(
+            "/labels/{id}/activity",
+            labels::HISTORY,
+            history::activity::<models::labels::Entity>,
+        )
+        .serving("labels", &[AccessAction::History]),
         // Authors (AUT-01): the list and the record, which `edit authors`
         // reads and `edit posts` reads for the post form's author picker
         // (ADR 0007 §4), with an access row for `edit authors` only, as for

@@ -84,6 +84,36 @@ pub enum TrashError {
     },
 }
 
+/// Whether a live record of `E` has the id: one that exists and is not in the
+/// trash.
+///
+/// - `db`: the connection or transaction to read with.
+/// - `id`: the record's id.
+///
+/// Its name has no `live`: that word promises the architecture test a filter
+/// it can read in the source (`tests/architecture.rs`), and here the column
+/// is looked up by its name. The public API calls only `live` finders.
+///
+/// # Errors
+///
+/// - [`ModelError::DbErr`] when the query fails;
+/// - [`ModelError::Message`] when the table lacks a column of the trash.
+pub async fn is_outside_trash<E: Trashable>(
+    db: &impl ConnectionTrait,
+    id: i64,
+) -> ModelResult<bool> {
+    let id_column = column::<E>("id")?;
+    let found = E::find()
+        .select_only()
+        .column(id_column)
+        .filter(id_column.eq(id))
+        .filter(column::<E>("deleted_at")?.is_null())
+        .into_tuple::<i64>()
+        .one(db)
+        .await?;
+    Ok(found.is_some())
+}
+
 /// Moves a live record to the trash as `actor`: sets `deleted_at` and
 /// `deleted_by`, writes the `delete` entry, and returns the stored row.
 ///

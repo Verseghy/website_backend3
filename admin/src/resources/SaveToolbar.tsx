@@ -9,6 +9,7 @@
  *   it, with the values as the server stored them (trimmed, for example).
  *   An input that the editor changed while the save was under way keeps the
  *   change, unsaved. On a create form such a change is lost with the form.
+ *   An open history panel shows the new revision.
  * - „Mentés és új” opens an empty create form.
  * - „Mégse” leads to the list. The kit's own goes one step back in the
  *   browser's history, which after a „Mentés és szerkesztés” is the create
@@ -36,6 +37,8 @@ import { useFormContext } from "react-hook-form"
 import { RecordAccessGate, ResourceAccessGate } from "@/auth/access-buttons"
 import { CancelButton, FormToolbar, SaveButton } from "@/components/admin"
 import type { MessageKey } from "@/i18n/keys"
+
+import { useRefreshHistory } from "./history/history-queries"
 
 /** Props of the internal {@link SaveAndGoOnButton}. */
 interface SaveAndGoOnButtonProps {
@@ -143,6 +146,7 @@ export function SaveToolbar() {
   const redirect = useRedirect()
   const { reset } = useFormContext()
   const showSaved = useShowSaved()
+  const refreshHistory = useRefreshHistory()
   return (
     <FormToolbar>
       <div className="flex flex-row flex-wrap justify-end gap-2">
@@ -170,6 +174,9 @@ export function SaveToolbar() {
                 onSaved={(saved, sent) => {
                   if (isEdit) {
                     showSaved(saved, sent)
+                    if (resource !== undefined) {
+                      refreshHistory({ resource, id: saved.id })
+                    }
                   } else {
                     redirect("edit", resource, saved.id)
                   }
