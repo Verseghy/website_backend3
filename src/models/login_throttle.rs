@@ -8,6 +8,9 @@
 //!   transaction.
 //! - [`reset`] forgets the failures of the key, on the transaction of the
 //!   success.
+//! - [`purge_expired`] removes the rows that no longer count, for the daily
+//!   `purge_login_throttle` task. Otherwise only a success removes a row: the
+//!   counter of its own key, never the row of a client network.
 //!
 //! The rules are `crate::domain::throttle`'s. The counters of the keys are
 //! rows of `login_throttle_accounts`, and the failures of the client
@@ -35,8 +38,10 @@
 //! secret like a wrong one. If only the failures failed, every guess would be
 //! answered and none counted.
 //!
-//! **Lock order.** A transaction locks at most one row of each table, the
-//! key's first, so two of them never wait for each other.
+//! **Lock order.** A transaction of an attempt locks at most one row of each
+//! table, the key's first, so two of them never wait for each other. The
+//! purge locks many rows, but of one table per transaction, so it can wait
+//! for an attempt and never in a circle with one.
 //!
 //! **The key is hashed by PostgreSQL.** A counter's key is the SHA-256 of
 //! the [`ThrottleKey`], folded with the same `lower()` as the account lookup
@@ -49,12 +54,14 @@ use std::net::IpAddr;
 use chrono::{DateTime, Utc};
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
-    ConnectionTrait, DatabaseTransaction, DbBackend, QueryResult, Statement, Value,
-    entity::prelude::IpNetwork,
+    ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, QueryResult, Statement,
+    Value, entity::prelude::IpNetwork,
 };
 
 use crate::{
-    domain::throttle::{Failures, Locked, ThrottleKey, client_network},
+    domain::throttle::{
+        CountedFailure, CountingSpan, Failures, Locked, ThrottleKey, client_network,
+    },
     settings::LoginThrottleSettings,
 };
 
@@ -116,6 +123,17 @@ const FIND_OR_INSERT_ADDRESS_LOCKED: &str = "INSERT INTO login_throttle_addresse
 /// Stores the failures `$2` of the client network `$1`.
 const STORE_ADDRESS: &str =
     "UPDATE login_throttle_addresses SET failed_at = $2 WHERE address = $1::inet";
+
+/// Removes the counters whose last failure is outside the span from `$1`,
+/// exclusive, to `$2`, inclusive.
+const PURGE_ACCOUNTS: &str = "DELETE FROM login_throttle_accounts \
+     WHERE NOT (last_failed_at > $1 AND last_failed_at <= $2)";
+
+/// Removes the client networks without a failure inside the same kind of
+/// span.
+const PURGE_ADDRESSES: &str = "DELETE FROM login_throttle_addresses \
+     WHERE NOT EXISTS (SELECT FROM unnest(failed_at) AS failure (at) \
+     WHERE failure.at > $1 AND failure.at <= $2)";
 
 /// The statement `sql` for `key`, followed by the other parameters.
 fn statement(sql: &str, key: &ThrottleKey, rest: impl IntoIterator<Item = Value>) -> Statement {
@@ -244,10 +262,11 @@ where
 /// - `address`: the client address that the attempt passed to
 ///   [`throttle_check`].
 ///
-/// Returns the key's counter as stored now. Returns [`Locked`], and counts
-/// nothing, when other attempts have locked the key or the address since
-/// [`throttle_check`]: the caller rolls `txn` back and answers
-/// `429 too_many_attempts` (the module documentation says why).
+/// Returns the key's counter as stored now, and what the failure locked.
+/// Returns [`Locked`], and counts nothing, when other attempts have locked
+/// the key or the address since [`throttle_check`]: the caller rolls `txn`
+/// back and answers `429 too_many_attempts` (the module documentation says
+/// why).
 ///
 /// # Errors
 ///
@@ -258,7 +277,7 @@ pub async fn record_failure(
     now: DateTime<Utc>,
     key: &ThrottleKey,
     address: Option<IpAddr>,
-) -> ModelResult<Result<Failures, Locked>> {
+) -> ModelResult<Result<CountedFailure, Locked>> {
     let network = network_of(address)?;
     let row = txn
         .query_one_raw(statement(FIND_OR_INSERT_LOCKED, key, [now.into()]))
@@ -288,8 +307,10 @@ pub async fn record_failure(
         [count.into(), after.last_failed_at.into()],
     ))
     .await?;
+    let mut locks_address = false;
     if let Some(network) = network {
         let failed_at = rules.address.after_failure(&failed_at, now);
+        locks_address = rules.address.locked(&failed_at, now).is_some();
         txn.execute_raw(address_statement(
             STORE_ADDRESS,
             network,
@@ -297,7 +318,11 @@ pub async fn record_failure(
         ))
         .await?;
     }
-    Ok(Ok(after))
+    Ok(Ok(CountedFailure {
+        failures: after,
+        locks_account: rules.account.lock_duration(after.count).is_some(),
+        locks_address,
+    }))
 }
 
 /// Forgets the failures of `key` on `txn`, because its secret was right. The
@@ -349,4 +374,49 @@ pub async fn reset(
         None => Vec::new(),
     };
     Ok(locked(rules, now, counter, &failed_at).map_or(Ok(()), Err))
+}
+
+/// How many rows [`purge_expired`] removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Purged {
+    /// Counters of `login_throttle_accounts`.
+    pub accounts: u64,
+    /// Client networks of `login_throttle_addresses`.
+    pub addresses: u64,
+}
+
+/// Removes every row of both tables that does not count at `now`
+/// (`crate::domain::throttle::CountingSpan`), so no answer changes at that
+/// instant. A row that a wrong clock stored too far ahead never counts again.
+///
+/// - `db`: the application's pool. Not a transaction, so that each table's
+///   rows are unlocked before the other table is read (the module
+///   documentation says why).
+/// - `rules`: `settings.login_throttle`.
+/// - `now`: the app clock's instant of the purge.
+///
+/// A row that an attempt is counting on at that moment is judged by what the
+/// attempt stores: PostgreSQL waits for its transaction and then checks the
+/// condition again.
+///
+/// # Errors
+///
+/// [`ModelError`] when a statement fails. What the first one removed stays
+/// removed, and the next run removes the rest.
+pub async fn purge_expired(
+    db: &DatabaseConnection,
+    rules: LoginThrottleSettings,
+    now: DateTime<Utc>,
+) -> ModelResult<Purged> {
+    let purge = async |sql, span: CountingSpan| {
+        let values = [span.after.into(), span.until.into()];
+        let statement = Statement::from_sql_and_values(DbBackend::Postgres, sql, values);
+        db.execute_raw(statement).await
+    };
+    let accounts = purge(PURGE_ACCOUNTS, rules.account.counting(now)).await?;
+    let addresses = purge(PURGE_ADDRESSES, rules.address.counting(now)).await?;
+    Ok(Purged {
+        accounts: accounts.rows_affected(),
+        addresses: addresses.rows_affected(),
+    })
 }

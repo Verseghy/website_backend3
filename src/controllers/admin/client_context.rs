@@ -66,15 +66,17 @@ where
     }
 }
 
-/// The address that an entry records and the sign-in throttle counts on for
-/// `remote`, or `None` when Loco resolved none.
+/// The address that an entry and the request log
+/// (`crate::controllers::request_log`) record and the sign-in throttle counts
+/// on for `remote`, or `None` when Loco resolved none.
 ///
 /// - `remote`: what Loco's `RemoteIP` extractor resolved.
 ///
 /// A forwarded and a socket address are both the client's as the configured
 /// source sees it (ADR 0023 §2), so both are kept; an IPv4-mapped IPv6
 /// address becomes its IPv4 address (the module documentation says why).
-fn client_address(remote: RemoteIP) -> Option<IpAddr> {
+#[must_use]
+pub fn client_address(remote: RemoteIP) -> Option<IpAddr> {
     match remote {
         RemoteIP::Forwarded(ip) | RemoteIP::Socket(ip) => Some(ip.to_canonical()),
         RemoteIP::None => None,

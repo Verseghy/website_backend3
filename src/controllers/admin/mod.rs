@@ -46,6 +46,7 @@ use chrono::{DateTime, Utc};
 use loco_rs::prelude::*;
 
 use crate::{
+    controllers::metrics::logins::LoginMetrics,
     domain::throttle::Locked,
     dtos::admin::error::{ErrorCode, ErrorEnvelope},
     models::password_hashing::{Busy, PasswordHashing},
@@ -99,13 +100,20 @@ pub fn envelope_response(envelope: ErrorEnvelope) -> Response {
     (status, Json(envelope)).into_response()
 }
 
-/// The answer to an attempt that the sign-in throttle refuses:
-/// `429 too_many_attempts` with `Retry-After` (ADR 0023 §3).
+/// Counts an attempt that the sign-in throttle refuses, and returns its
+/// answer: `429 too_many_attempts` with `Retry-After` (ADR 0023 §3).
 ///
+/// - `metrics`: the sign-in metrics, from [`login_metrics`]. An argument, so
+///   that no handler can answer the refusal without counting it.
 /// - `locked`: the running lock.
 /// - `now`: the app clock's instant of the attempt.
 #[must_use]
-pub fn too_many_attempts_response(locked: Locked, now: DateTime<Utc>) -> Response {
+pub fn too_many_attempts_response(
+    metrics: &LoginMetrics,
+    locked: Locked,
+    now: DateTime<Utc>,
+) -> Response {
+    metrics.throttled();
     let mut response = error_response(ErrorCode::TooManyAttempts);
     let seconds = HeaderValue::from(locked.retry_after_secs(now));
     response.headers_mut().insert(RETRY_AFTER, seconds);
@@ -123,6 +131,24 @@ pub fn server_busy_response(busy: Busy) -> Response {
     let seconds = HeaderValue::from(busy.retry_after_secs);
     response.headers_mut().insert(RETRY_AFTER, seconds);
     response
+}
+
+/// The sign-in metrics, which every handler that checks a secret behind the
+/// sign-in throttle records (ADR 0023 §9).
+///
+/// - `ctx`: the request's app context.
+///
+/// # Errors
+///
+/// [`Error::Message`] when the context carries none: every context Loco
+/// builds has them (`App::after_context`), one built by hand does not.
+pub fn login_metrics(ctx: &AppContext) -> Result<LoginMetrics> {
+    ctx.shared_store.get::<LoginMetrics>().ok_or_else(|| {
+        Error::string(
+            "the sign-in metrics are missing from the shared store; App::after_context registers \
+             them, so this context was not built by App::boot",
+        )
+    })
 }
 
 /// The permits under which this process hashes passwords, which every
@@ -181,6 +207,7 @@ mod tests {
         extract::DefaultBodyLimit,
         http::{Request, header::CONTENT_TYPE},
     };
+    use prometheus_client::{encoding::text::encode, registry::Registry};
     use serde::Deserialize;
     use tower::ServiceExt;
 
@@ -300,7 +327,15 @@ mod tests {
         let locked = Locked {
             until: now + chrono::TimeDelta::milliseconds(59_001),
         };
-        let response = too_many_attempts_response(locked, now);
+        let mut registry = Registry::default();
+        let metrics = LoginMetrics::register(&mut registry);
+        let response = too_many_attempts_response(&metrics, locked, now);
+        let mut exposition = String::new();
+        encode(&mut exposition, &registry).expect("encodes");
+        assert!(
+            exposition.contains("\nlogin_throttled_total 1\n"),
+            "{exposition}"
+        );
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(response.headers()[RETRY_AFTER], "60");
         let body = to_bytes(response.into_body(), 4096).await.expect("body");

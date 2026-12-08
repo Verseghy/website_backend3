@@ -115,6 +115,17 @@ server:
       overrides:
         Content-Security-Policy: "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         Referrer-Policy: "strict-origin-when-cross-origin"
+    # ADR 0023 §2: the client address is the rightmost X-Forwarded-For value,
+    # the one that the router in front of backend3 appends, so a client cannot
+    # choose it. A request without the header (the kubelet's probes, a caller
+    # inside the cluster) has its socket address. The sign-in throttle counts
+    # on this address, and the activity log and the request log record it. It
+    # holds only while the Routes leave
+    # haproxy.router.openshift.io/set-forwarded-headers unset or at `replace`.
+    # A proxy in front of the router needs another source in the same change.
+    remote_ip:
+      enable: true
+      source: RightmostXForwardedFor
 
 # ADR 0016 §3: durable jobs on the Postgres queue, processed inside the web
 # process (`start --server-and-worker`, the image's default command).

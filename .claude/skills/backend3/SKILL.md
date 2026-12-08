@@ -1062,7 +1062,9 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    counts as no account here (D149). A refused entry of a failed sign-in never
    changes its answer: it is logged, and the answer is the same `401` as for
    an unknown address. A failure that cannot be counted answers `500`, for
-   every address and for a right password too.
+   every address and for a right password too. The handler passes what the
+   function returned to `login_metrics(&ctx)?.failure(...)` (`AGENTS.md`,
+   "Metrics").
    `record` refuses an entry that breaks a rule of `check_entry` before it
    writes anything. Leave `occurred_at` alone: it comes from PostgreSQL's
    clock (recipe 7 step 6).
@@ -1183,7 +1185,8 @@ outside the table; its documentation lists what a text check cannot see.
    (`src/models/password_hashing.rs`): one `run` for everything the answer
    hashes, dummy hashes included, with no database connection or transaction
    held across it, and after the throttle check
-   (`login_throttle::throttle_check`). `Busy` is answered with
+   (`login_throttle::throttle_check`), whose refusal is answered with
+   `too_many_attempts_response`. `Busy` is answered with
    `server_busy_response` and counts as no failure.
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
    and on a new blocking helper in `src/models/users.rs` that hashes until its

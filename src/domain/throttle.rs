@@ -37,6 +37,12 @@
 //! An attempt that either throttle refuses is not a failure, because nothing
 //! was checked, so trying again too early makes nobody wait longer.
 //!
+//! **Which failures count** is one rule for both, a [`CountingSpan`] around
+//! "now". The throttles judge a stored failure by it, and the purge removes
+//! the rows that hold none inside it, so a purge changes no answer at its own
+//! instant. A failure stored too far ahead is gone for good after a purge.
+//! Without one, it would count once "now" came close enough to it.
+//!
 //! Every function takes "now" (ADR 0008 rule 1). `crate::models::login_throttle`
 //! reads and writes the stored counters and decides nothing itself.
 
@@ -97,6 +103,53 @@ pub struct Failures {
     pub count: u32,
     /// When the last of them failed, on the app clock.
     pub last_failed_at: DateTime<Utc>,
+}
+
+/// What one counted failure did, for the activity log and the metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountedFailure {
+    /// The counter of its key, this failure included.
+    pub failures: Failures,
+    /// Whether it locked its key. Every failure from the limit on does.
+    pub locks_account: bool,
+    /// Whether it filled the window of its client address. Always `false`
+    /// for an attempt without an address.
+    pub locks_address: bool,
+}
+
+/// The instants at which a stored failure counts, as seen from one "now".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountingSpan {
+    /// A failure at this instant or earlier is forgotten.
+    pub after: DateTime<Utc>,
+    /// The last instant that counts. It is ahead of "now": the module
+    /// documentation says why a failure further ahead does not count.
+    pub until: DateTime<Utc>,
+}
+
+impl CountingSpan {
+    /// The span around `now`.
+    ///
+    /// - `now`: the instant of the attempt or the purge.
+    /// - `age_secs`: the age at which a failure is forgotten.
+    /// - `ahead_secs`: how far ahead of `now` a failure still counts.
+    fn around(now: DateTime<Utc>, age_secs: NonZeroU32, ahead_secs: NonZeroU32) -> Self {
+        let age = TimeDelta::seconds(i64::from(age_secs.get()));
+        Self {
+            after: now
+                .checked_sub_signed(age)
+                .unwrap_or(DateTime::<Utc>::MIN_UTC),
+            until: later(now, TimeDelta::seconds(i64::from(ahead_secs.get()))),
+        }
+    }
+
+    /// Whether a failure at `at` counts.
+    ///
+    /// - `at`: the instant of the stored failure.
+    #[must_use]
+    pub fn contains(self, at: DateTime<Utc>) -> bool {
+        self.after < at && at <= self.until
+    }
 }
 
 /// The most failures a counter holds: the largest value of the `integer`
@@ -192,18 +245,24 @@ impl AccountThrottle {
         Some(TimeDelta::seconds(i64::from(secs)))
     }
 
-    /// `failures`, unless they no longer count at `now`: the last one is
-    /// `decay_secs` old or older, or more than `max_lock_secs` ahead of `now`
-    /// (the module documentation says why).
+    /// When the last failure of a counter must lie for the counter to count
+    /// at `now`: less than `decay_secs` ago, and at most `max_lock_secs`
+    /// ahead.
+    ///
+    /// - `now`: the instant of the attempt or the purge.
+    #[must_use]
+    pub fn counting(self, now: DateTime<Utc>) -> CountingSpan {
+        CountingSpan::around(now, self.decay_secs, self.max_lock_secs)
+    }
+
+    /// `failures`, unless they no longer count at `now`
+    /// ([`AccountThrottle::counting`]).
     ///
     /// - `failures`: the stored counter, or `None` when there is none.
     /// - `now`: the instant of the attempt.
     fn current(self, failures: Option<Failures>, now: DateTime<Utc>) -> Option<Failures> {
-        let secs = |value: NonZeroU32| TimeDelta::seconds(i64::from(value.get()));
-        failures.filter(|failures| {
-            now < later(failures.last_failed_at, secs(self.decay_secs))
-                && failures.last_failed_at <= later(now, secs(self.max_lock_secs))
-        })
+        let counting = self.counting(now);
+        failures.filter(|failures| counting.contains(failures.last_failed_at))
     }
 
     /// The lock that still runs at `now`, if any.
@@ -311,18 +370,26 @@ impl AddressThrottle {
         TimeDelta::seconds(i64::from(self.window_secs.get()))
     }
 
-    /// The failures that count at `now`, oldest first: those less than
-    /// `window_secs` old and at most `window_secs` ahead (the module
-    /// documentation says why).
+    /// When a failure must lie to count at `now`: less than `window_secs`
+    /// ago, and at most `window_secs` ahead.
+    ///
+    /// - `now`: the instant of the attempt or the purge.
+    #[must_use]
+    pub fn counting(self, now: DateTime<Utc>) -> CountingSpan {
+        CountingSpan::around(now, self.window_secs, self.window_secs)
+    }
+
+    /// The failures that count at `now` ([`AddressThrottle::counting`]),
+    /// oldest first.
     ///
     /// - `failed_at`: the stored failures, in any order.
     /// - `now`: the instant of the attempt.
     fn current(self, failed_at: &[DateTime<Utc>], now: DateTime<Utc>) -> Vec<DateTime<Utc>> {
-        let window = self.window();
+        let counting = self.counting(now);
         let mut current: Vec<_> = failed_at
             .iter()
             .copied()
-            .filter(|&at| now < later(at, window) && at <= later(now, window))
+            .filter(|&at| counting.contains(at))
             .collect();
         current.sort_unstable();
         current
@@ -353,9 +420,8 @@ impl AddressThrottle {
         if newest.len() < usize::from(self.max_failures.get()) {
             return None;
         }
-        newest.first().map(|&oldest| Locked {
-            until: later(oldest, self.window()),
-        })
+        let until = later(*newest.first()?, self.window());
+        (now < until).then_some(Locked { until })
     }
 
     /// The failures to store after one more at `now`, oldest first: those
@@ -566,6 +632,26 @@ mod tests {
                 ..slightly
             }
         );
+    }
+
+    #[test]
+    fn a_failure_counts_inside_its_span_only() {
+        let (nano, quarter) = (TimeDelta::nanoseconds(1), TimeDelta::minutes(15));
+        let account = adr().counting(start());
+        let address = window(20, 900).counting(start());
+        for (span, age) in [(account, TimeDelta::days(1)), (address, quarter)] {
+            let (after, until) = (start() - age, start() + quarter);
+            assert_eq!(span, CountingSpan { after, until });
+            for (at, counts) in [
+                (after, false),
+                (after + nano, true),
+                (start(), true),
+                (until, true),
+                (until + nano, false),
+            ] {
+                assert_eq!(span.contains(at), counts, "{at}, age {age}");
+            }
+        }
     }
 
     #[test]
@@ -885,6 +971,29 @@ mod tests {
             if let Some(locked) = rules.locked(failures, now) {
                 prop_assert!(locked.until > now);
                 prop_assert!(locked.retry_after_secs(now) >= 1);
+            }
+        }
+
+        #[test]
+        fn a_failure_outside_its_span_is_judged_like_none(
+            account in any_rules(),
+            (failures, now) in counter_and_attempt(),
+            max_failures in 1..=4_u16,
+            secs in 1..=u32::MAX,
+        ) {
+            // So removing it, as the purge does, changes no answer at `now`.
+            if !account.counting(now).contains(failures.last_failed_at) {
+                prop_assert_eq!(account.locked(Some(failures), now), None);
+                prop_assert_eq!(
+                    account.after_failure(Some(failures), now),
+                    account.after_failure(None, now)
+                );
+            }
+            let address = window(max_failures, secs);
+            let failed_at = vec![failures.last_failed_at; max_failures.into()];
+            if !address.counting(now).contains(failures.last_failed_at) {
+                prop_assert_eq!(address.locked(&failed_at, now), None);
+                prop_assert_eq!(address.after_failure(&failed_at, now), [now]);
             }
         }
 

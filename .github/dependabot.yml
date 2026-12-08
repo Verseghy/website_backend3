@@ -152,6 +152,12 @@ updates:
       # a compile error. A new 0.x minor line comes with Loco.
       - dependency-name: tracing
         update-types: ["version-update:semver-major"]
+      # The tests put the JSON layer and the filter that Loco builds into a
+      # tracing-subscriber registry (tests/requests/request_log.rs), so both
+      # must be the line that loco-rs 1.2.0 links. A new 0.x minor line comes
+      # with Loco.
+      - dependency-name: tracing-subscriber
+        update-types: ["version-update:semver-major"]
       # The database-target guard (src/domain/database_target.rs, ADR 0024
       # section 4) parses connection URIs with the url crate that sqlx 0.9
       # uses. The guard and the /admin path classifier

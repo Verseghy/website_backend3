@@ -129,7 +129,9 @@
 //!   guess passwords or look for accounts while nothing is counted
 //!   (ADR 0006 §4, "Same answer for every failure"; ADR 0023 §3);
 //! - an attempt that the throttle refuses, or that finds the server busy,
-//!   writes nothing;
+//!   writes nothing. The sign-in metrics count the refusals, and the failures
+//!   and locks of every address, with and without an account
+//!   ([`LoginMetrics`], ADR 0023 §9);
 //! - a logout writes `logout` on the transaction of its revocation
 //!   ([`users::ActiveModel::log_out`]), so a failed entry keeps every session
 //!   and the cookie.
@@ -184,7 +186,7 @@ use loco_rs::{auth::jwt::JWT, config::JWT as JwtConfig, prelude::*};
 
 use super::{
     client_context::ClientContext,
-    envelope_response, error_response, json_rejection_response, password_hashing,
+    envelope_response, error_response, json_rejection_response, login_metrics, password_hashing,
     server_busy_response,
     session::{
         AdminOrPasswordChange, AdminSession, renewed_session_cookie, session_limits, session_times,
@@ -193,6 +195,7 @@ use super::{
 };
 use crate::{
     app::clock,
+    controllers::metrics::logins::LoginMetrics,
     domain::{
         authz::RESOURCE_ACCESS,
         password_rule::check_new_password,
@@ -286,12 +289,13 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 ///
 /// An internal error (`500`) when the sign-in succeeds but its writes fail
 /// (a refused `login` entry included), when the account lookup fails, when
-/// the context has no app clock, no sign-in rules, no hashing permits or no
-/// `auth.jwt` section, when the rehash of a legacy password cannot be made,
-/// when the hashing panics, or when the token or its cookie cannot be built
-/// (a secret that is not base64). Also when the throttle counter cannot be
-/// read or written; a failed sign-in whose activity entry alone is refused
-/// still answers the one `401` (the module documentation says why).
+/// the context has no app clock, no sign-in rules, no hashing permits, no
+/// sign-in metrics or no `auth.jwt` section, when the rehash of a legacy
+/// password cannot be made, when the hashing panics, or when the token or its
+/// cookie cannot be built (a secret that is not base64). Also when the
+/// throttle counter cannot be read or written; a failed sign-in whose activity
+/// entry alone is refused still answers the one `401` (the module
+/// documentation says why).
 #[debug_handler]
 pub async fn login(
     State(ctx): State<AppContext>,
@@ -416,6 +420,7 @@ where
 {
     let rules = sign_in_rules(ctx)?;
     let hashing = password_hashing(ctx)?;
+    let metrics = login_metrics(ctx)?;
     // One reading of the app clock for the whole attempt (recipe 7 step 1 of
     // the project skill): the throttle's "now" and the token's `auth_time`.
     let now = clock(ctx)?.now();
@@ -432,17 +437,25 @@ where
     let checked =
         login_throttle::throttle_check(&ctx.db, rules.throttle, now, &key, client.ip, verify)
             .await?;
+    let refuse = |account_id, client| {
+        refuse_sign_in(
+            &ctx.db,
+            &metrics,
+            rules.throttle,
+            now,
+            &key,
+            account_id,
+            client,
+        )
+    };
     let sign_in = match checked {
-        Err(locked) => return Ok(too_many_attempts_response(locked, now)),
+        Err(locked) => return Ok(too_many_attempts_response(&metrics, locked, now)),
         Ok(SignInOutcome::Busy(busy)) => return Ok(server_busy_response(busy)),
         Ok(SignInOutcome::Accepted(sign_in)) => *sign_in,
         Ok(SignInOutcome::Refused { account_id }) => {
-            return refuse_sign_in(&ctx.db, rules.throttle, now, &key, Some(account_id), client)
-                .await;
+            return refuse(Some(account_id), client).await;
         }
-        Ok(SignInOutcome::UnknownAccount) => {
-            return refuse_sign_in(&ctx.db, rules.throttle, now, &key, None, client).await;
-        }
+        Ok(SignInOutcome::UnknownAccount) => return refuse(None, client).await,
     };
     let account_id = sign_in.user.id;
     // Loco's `exp` still reads the system time (recipe 7 step 4 of the
@@ -460,10 +473,8 @@ where
         complete_sign_in(&ctx.db, rules.throttle, now, &key, sign_in, client.clone()).await?;
     match completed {
         Ok(true) => Ok(response),
-        Err(locked) => Ok(too_many_attempts_response(locked, now)),
-        Ok(false) => {
-            refuse_sign_in(&ctx.db, rules.throttle, now, &key, Some(account_id), client).await
-        }
+        Err(locked) => Ok(too_many_attempts_response(&metrics, locked, now)),
+        Ok(false) => refuse(Some(account_id), client).await,
     }
 }
 
@@ -551,6 +562,8 @@ fn token_expiry(secret: &str, token: &str) -> Result<DateTime<Utc>> {
 /// - `db`: the application's pool (`ctx.db`). The failure commits on a
 ///   transaction of its own, outside any transaction of the request, which
 ///   [`users::record_failed_sign_in`] enforces by its type.
+/// - `metrics`: the sign-in metrics, which count the failure and its locks,
+///   or the refusal.
 /// - `throttle`: the rules of the sign-in throttle.
 /// - `now`: the instant of the attempt.
 /// - `key`: the throttle key of the typed address.
@@ -566,6 +579,7 @@ fn token_expiry(secret: &str, token: &str) -> Result<DateTime<Utc>> {
 /// unknown address alike (the module documentation says why).
 async fn refuse_sign_in(
     db: &DatabaseConnection,
+    metrics: &LoginMetrics,
     throttle: LoginThrottleSettings,
     now: DateTime<Utc>,
     key: &ThrottleKey,
@@ -574,8 +588,11 @@ async fn refuse_sign_in(
 ) -> Result<Response> {
     let recorded = users::record_failed_sign_in(db, throttle, now, key, account_id, client).await?;
     Ok(match recorded {
-        Ok(()) => error_response(ErrorCode::InvalidCredentials),
-        Err(locked) => too_many_attempts_response(locked, now),
+        Ok(counted) => {
+            metrics.failure(counted);
+            error_response(ErrorCode::InvalidCredentials)
+        }
+        Err(locked) => too_many_attempts_response(metrics, locked, now),
     })
 }
 
@@ -768,6 +785,7 @@ pub async fn change_password(
     }
     let throttle = sign_in_rules(&ctx)?.throttle;
     let hashing = password_hashing(&ctx)?;
+    let metrics = login_metrics(&ctx)?;
     let now = clock(&ctx)?.now();
     let user = &session.user;
     let email = user.email.as_deref().ok_or_else(|| {
@@ -782,7 +800,7 @@ pub async fn change_password(
     let checked =
         login_throttle::throttle_check(&ctx.db, throttle, now, &key, client.ip, verify).await?;
     let password_hash = match checked {
-        Err(locked) => return Ok(too_many_attempts_response(locked, now)),
+        Err(locked) => return Ok(too_many_attempts_response(&metrics, locked, now)),
         Ok(Err(busy)) => return Ok(server_busy_response(busy)),
         Ok(Ok(Some(password_hash))) => password_hash,
         Ok(Ok(None)) => {
@@ -791,8 +809,11 @@ pub async fn change_password(
                 users::record_failed_sign_in(&ctx.db, throttle, now, &key, account_id, client)
                     .await?;
             return Ok(match recorded {
-                Ok(()) => envelope_response(wrong_current_password_envelope()),
-                Err(locked) => too_many_attempts_response(locked, now),
+                Ok(counted) => {
+                    metrics.failure(counted);
+                    envelope_response(wrong_current_password_envelope())
+                }
+                Err(locked) => too_many_attempts_response(&metrics, locked, now),
             });
         }
     };
@@ -802,7 +823,7 @@ pub async fn change_password(
     let txn = ctx.db.begin().await?;
     if let Err(locked) = login_throttle::reset(&txn, throttle, now, &key, client.ip).await? {
         txn.rollback().await?;
-        return Ok(too_many_attempts_response(locked, now));
+        return Ok(too_many_attempts_response(&metrics, locked, now));
     }
     let Some(changed) = user.change_password(&txn, password_hash, client).await? else {
         txn.rollback().await?;

@@ -48,7 +48,9 @@
 //! - `middlewares` keeps Loco's default stack and puts
 //!   [`NotModifiedCors`] right outside its `etag` middleware, so a `304`
 //!   under `/api/v1` carries the CORS header that the `etag` middleware drops
-//!   (public-api.md §9, ADR 0014).
+//!   (public-api.md §9, ADR 0014), and [`RequestLog`] right outside its
+//!   `logger`, so that the log names the client address of every request
+//!   (ADR 0023 §2, §9).
 //! - `after_routes` wraps Loco's router, middleware stack included, in the
 //!   layer that drops a client's `x-request-id` header, so that Loco makes
 //!   the id of every request itself
@@ -126,8 +128,13 @@ use crate::{
             origin::set_admin_origin, password_hashing, session::SessionLimits,
         },
         admin_ui::{self, DistRequirement},
-        metrics::{self, HttpMetrics, Metrics, runtime::RuntimeMetrics, uploads::UploadMetrics},
-        not_found, storage,
+        metrics::{
+            self, HttpMetrics, Metrics, logins::LoginMetrics, runtime::RuntimeMetrics,
+            uploads::UploadMetrics,
+        },
+        not_found,
+        request_log::RequestLog,
+        storage,
         v1::caching::NotModifiedCors,
     },
     domain::{
@@ -449,6 +456,7 @@ impl Hooks for App {
     /// file-owner registry it checks, the session limits that the sliding
     /// refresh reads ([`SessionLimits`]), the rule of a short legacy
     /// password and the throttle that the sign-ins read ([`SignInRules`]),
+    /// the sign-in metrics that they record ([`LoginMetrics`]),
     /// the hashing permits ([`PasswordHashing`]), one set per process, and
     /// the admin origin of `settings.admin_auth.origin`
     /// ([`set_admin_origin`]).
@@ -461,8 +469,11 @@ impl Hooks for App {
         let runtime = RuntimeMetrics::register(&mut registry, ctx.db.clone());
         // The upload families, which every upload endpoint records.
         let uploads = UploadMetrics::register(&mut registry);
-        // Later families (logins) register here, on the same registry,
-        // before it is frozen.
+        // The sign-in families, which every check of a password records.
+        ctx.shared_store
+            .insert(LoginMetrics::register(&mut registry));
+        // Later families register here, on the same registry, before it is
+        // frozen.
         ctx.shared_store
             .insert(Metrics::new(registry, http, runtime));
         // The upload handles: the media settings, the one optimiser permit
@@ -570,7 +581,8 @@ impl Hooks for App {
     }
 
     /// Loco's default middleware stack, configured by `server.middlewares`,
-    /// with [`NotModifiedCors`] inserted right after `etag`.
+    /// with [`NotModifiedCors`] inserted right after `etag`, [`RequestLog`]
+    /// right after `logger`, and `remote_ip` moved behind `request_id`.
     ///
     /// Loco applies the stack in order and each entry wraps the router built
     /// so far, so the entry after `etag` is the layer just outside it and
@@ -579,9 +591,20 @@ impl Hooks for App {
     /// `304` from outside (loco-rs 1.2.0 `controller/app_routes.rs`,
     /// `controller/middleware/mod.rs`). `tests/requests/public_caching.rs`
     /// checks the order.
+    ///
+    /// [`RequestLog`] must be outside `logger`, whose span it wraps, and
+    /// inside `request_id` and `remote_ip`, whose values it reads. Loco's own
+    /// place for `remote_ip` is inside `logger`. Moving it out changes
+    /// nothing else, because it only tells later code which source to trust.
+    /// `tests/requests/request_log.rs` checks this order.
     fn middlewares(ctx: &AppContext) -> Vec<Box<dyn MiddlewareLayer>> {
         let mut stack = middleware::default_middleware_stack(ctx);
         stack.insert_after("etag", Box::new(NotModifiedCors));
+        stack.insert_after("logger", Box::new(RequestLog));
+        if let Some(at) = stack.iter().position(|layer| layer.name() == "remote_ip") {
+            let remote_ip = stack.remove(at);
+            stack.insert_after("request_id", remote_ip);
+        }
         stack
     }
 
@@ -653,6 +676,7 @@ impl Hooks for App {
         #[cfg(feature = "import-mysql")]
         tasks.register(tasks::import_mysql::ImportMysql);
         tasks.register(tasks::rich_text_manifest::RichTextManifest);
+        tasks.register(tasks::purge_login_throttle::PurgeLoginThrottle);
         // tasks-inject (do not remove)
     }
 

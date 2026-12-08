@@ -46,6 +46,9 @@ server:
       overrides:
         Content-Security-Policy: "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         Referrer-Policy: "strict-origin-when-cross-origin"
+    # No remote_ip here, unlike production: every failed sign-in of the suite
+    # comes from 127.0.0.1, and together they would fill the sign-in
+    # throttle's window of that one address (20 in 15 minutes, ADR 0023 §3).
 
 # Jobs run inline, so a test sees their effect without a worker process.
 workers:

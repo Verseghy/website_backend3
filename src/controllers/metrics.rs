@@ -18,8 +18,10 @@
 //! [`runtime`] adds the families that are read at scrape time instead: the
 //! database pool, the job queue and the process. Each scrape refreshes them
 //! first ([`Metrics::scrape`]). [`uploads`] has the upload families, which the
-//! upload endpoints record.
+//! upload endpoints record, and [`logins`] the sign-in families, which every
+//! check of a password records.
 
+pub mod logins;
 pub mod runtime;
 pub mod uploads;
 

@@ -20,4 +20,5 @@ mod import_row;
 mod import_writer;
 #[cfg(feature = "import-mysql")]
 mod legacy_rows;
+mod purge_login_throttle;
 pub mod rich_text_manifest;
