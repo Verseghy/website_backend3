@@ -30,12 +30,12 @@
  *   the envelope's `params`, or the `index` and `detail` of a rich-text
  *   finding (`ContentError`); `hu.test.ts` lists them per code.
  *
- * Namespaces (ADR 0021 §2, amended by ADR 0030): `ra.*` holds exactly the
- * keys of `ra-language-english` plus the three kit-only keys; `kit.*` holds the
- * other strings of the copied kit and shadcn/ui files, which upstream
- * hard-codes in English (ADR 0021 §3); `app.*` holds backend3's application
- * shell (title, footer, about page, update prompt, data-provider notice) and,
- * as ADR 0048 (Proposed) asks, the controls that every resource form shares;
+ * Namespaces (ADR 0021 §2, amended by ADR 0030 and ADR 0048): `ra.*` holds
+ * exactly the keys of `ra-language-english` plus the three kit-only keys;
+ * `kit.*` holds the other strings of the copied kit and shadcn/ui files, which
+ * upstream hard-codes in English (ADR 0021 §3); `app.*` holds backend3's
+ * application shell (title, footer, about page, update prompt, data-provider
+ * notice) and, under `app.form`, the controls that every resource form shares;
  * `dashboard.*` holds the dashboard; `auth.*` holds the sign-in screens and the
  * sign-out of ADR 0006; `recorder.*` holds the development-only clipboard
  * recorder (editor.md §13.1). ADR 0030 §3 says which namespace a new key
@@ -319,8 +319,7 @@ export const hu = {
       not_available: "Ez a funkció még nem érhető el.",
     },
     // The controls that the resource forms share (SHR-06, LBL-02): the save
-    // toolbar and the colour picker. ADR 0030 §3 has no row for them; ADR
-    // 0048 (Proposed) asks the maintainer to allow them here.
+    // toolbar and the colour picker. ADR 0048 adds them to `app.*`.
     form: {
       save_and_back: "Mentés és vissza",
       save_and_edit: "Mentés és szerkesztés",

@@ -139,11 +139,11 @@ ADR 0005 (bindings) before changing anything here.
   `LOCAL_CHANGES.md`. In backend3's own code, a new key goes in its resource,
   editor, screen, enum or error namespace; `app.*` is only the shell that no
   screen owns (title, footer, about page, update prompt, data-provider
-  notice); ADR 0030 §3 has the details. The controls that every resource
-  form shares are under `app.form`, as ADR 0048 (Proposed) asks the
-  maintainer to allow. A new top-level namespace needs an amending ADR and
-  an entry in `NAMESPACES` of `src/i18n/key-usage.test.ts`, which a test
-  there checks (ADR 0030 §4).
+  notice) and, under `app.form`, the controls that every resource form shares
+  (the save buttons, the colour picker's label); ADR 0030 §3 and ADR 0048
+  have the details. A new top-level namespace needs an amending ADR and an
+  entry in `NAMESPACES` of `src/i18n/key-usage.test.ts`, which a test there
+  checks (ADR 0030 §4).
 - **Authentication (ADR 0006).** The auth provider in
   `src/auth/auth-provider.ts` is the only code that talks to
   `/api/admin/auth`. The session is an `HttpOnly` cookie, so the admin never

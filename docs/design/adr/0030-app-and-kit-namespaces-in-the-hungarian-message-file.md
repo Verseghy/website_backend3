@@ -1,6 +1,6 @@
 # 0030. App and kit namespaces in the Hungarian message file
 
-- Status: Accepted (2026-10-25)
+- Status: Amended by [0048](0048-shared-form-controls-under-app-form-in-the-message-file.md) (2026-12-08)
 - Decision questions: none: amends [ADR 0021](0021-hungarian-only-admin-ui.md) §2, which records Q40. It records the maintainer's answer of 2026-10-25 to register item D24 (research: DECISIONS R9).
 
 ## Context
