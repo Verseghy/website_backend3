@@ -7,9 +7,10 @@
 //! Argon2id hash of the password in its place, and changes nothing else of
 //! the account but `last_login_at`: no revision, the same `updated_at`, the
 //! `login` entry only. The next sign-in verifies the Argon2id hash. A
-//! failed sign-in, and a legacy password shorter than 12 characters, which
-//! the committed configurations send to the password change, answer the one
-//! `401` of every failed sign-in and keep the bcrypt hash.
+//! failed sign-in answers the one `401` and keeps the bcrypt hash. A legacy
+//! password shorter than 12 characters, which the committed configurations
+//! send to the password change, is rehashed too and stays due
+//! (`auth_password_step.rs` has the rest of that flow).
 //!
 //! The sign-ins read that rule from the `SignInRules` in the shared store:
 //! with `force_change_short_legacy_password` off, the short password signs
@@ -264,47 +265,22 @@ async fn a_failed_legacy_sign_in_is_the_one_401_and_keeps_the_hash() {
     with_server(|server, ctx| async move {
         let legacy = legacy_hash(PASSWORD, 4, Version::TwoY);
         let user = legacy_account(&ctx, "regi@example.test", &legacy).await;
-        // Eleven characters: ADR 0006 §6 sends such a legacy password to
-        // the forced password change, which does not exist yet, so the
-        // sign-in refuses it like a wrong password (research: DECISIONS R15
-        // (D74)).
-        let short_password = "rovid jelsz";
-        let short_legacy = legacy_hash(short_password, 4, Version::TwoY);
-        let short = legacy_account(&ctx, "rovid@example.test", &short_legacy).await;
 
         let unknown = sign_in(&server, LOGIN, "nincs@example.test", PASSWORD).await;
         assert_eq!(unknown.status_code(), StatusCode::UNAUTHORIZED);
         for path in [LOGIN, TOKEN] {
-            for (case, email, password) in [
-                ("wrong password", "regi@example.test", "rossz jelszó 2026"),
-                (
-                    "short legacy password",
-                    "rovid@example.test",
-                    short_password,
-                ),
-            ] {
-                let response = sign_in(&server, path, email, password).await;
-                assert_eq!(
-                    observable(&response),
-                    observable(&unknown),
-                    "{path}: {case}"
-                );
-            }
+            let response = sign_in(&server, path, "regi@example.test", "rossz jelszó 2026").await;
+            assert_eq!(observable(&response), observable(&unknown), "{path}");
         }
-        // Both keep their bcrypt hash, so the right long password still
-        // signs in once and is rehashed then, and the short one stays
-        // under the rule.
+        // The account keeps its bcrypt hash, so the right password still
+        // signs in once and is rehashed then.
         assert_eq!(
             stored(&ctx, &user).await.password_hash.as_deref(),
             Some(legacy.as_str())
         );
-        assert_eq!(
-            stored(&ctx, &short).await.password_hash.as_deref(),
-            Some(short_legacy.as_str())
-        );
         // A failed sign-in of a known account writes `login_failed`
-        // (ADR 0011 §5), the short password's included.
-        assert_eq!(actions(&ctx).await, ["login_failed"; 4]);
+        // (ADR 0011 §5).
+        assert_eq!(actions(&ctx).await, ["login_failed"; 2]);
         assert_eq!(
             sign_in(&server, TOKEN, "regi@example.test", PASSWORD)
                 .await
@@ -367,14 +343,6 @@ async fn the_sign_ins_read_the_short_legacy_password_rule_from_the_shared_store(
             (TOKEN, "rovid-szkript@example.test", &script),
         ];
 
-        // On, as in every committed configuration: both are refused, and
-        // keep their bcrypt hash.
-        for (path, email, user) in cases {
-            let refused = sign_in(&server, path, email, short_password).await;
-            assert_eq!(refused.status_code(), StatusCode::UNAUTHORIZED, "{path}");
-            assert_eq!(stored(&ctx, user).await, *user, "{path}");
-        }
-
         ctx.shared_store.insert(SignInRules {
             force_change_short_legacy_password: false,
             ..sign_in_rules(&ctx).expect("stored")
@@ -389,10 +357,40 @@ async fn the_sign_ins_read_the_short_legacy_password_rule_from_the_shared_store(
             }
             assert_rehashed(&ctx, user, short_password, path).await;
         }
-        assert_eq!(
-            actions(&ctx).await,
-            ["login_failed", "login_failed", "login", "login"]
-        );
+        assert_eq!(actions(&ctx).await, ["login", "login"]);
+
+        // On again, as in every committed configuration: the password must
+        // change first, and its rehash is stored with the flag.
+        ctx.shared_store.insert(SignInRules {
+            force_change_short_legacy_password: true,
+            ..sign_in_rules(&ctx).expect("stored")
+        });
+        for (path, email, status) in [
+            (LOGIN, "kotelezo-bongeszo@example.test", StatusCode::OK),
+            (
+                TOKEN,
+                "kotelezo-szkript@example.test",
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let legacy = legacy_hash(short_password, 4, Version::TwoY);
+            let user = legacy_account(&ctx, email, &legacy).await;
+            let due = sign_in(&server, path, email, short_password).await;
+            assert_eq!(due.status_code(), status, "{path}");
+            let after = stored(&ctx, &user).await;
+            assert_eq!(
+                check_stored_password(after.password_hash.as_deref(), short_password),
+                PasswordCheck::Matches,
+                "{path}"
+            );
+            let expected = Model {
+                password_hash: after.password_hash.clone(),
+                must_change_password: true,
+                ..user
+            };
+            assert_eq!(after, expected, "{path}");
+        }
+        assert_eq!(actions(&ctx).await, ["login", "login"]);
         assert_eq!(revision_count(&ctx).await, 0);
     })
     .await;

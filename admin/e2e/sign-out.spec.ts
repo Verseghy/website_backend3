@@ -6,8 +6,9 @@
  * account's session in another browser ends with it. A page on another
  * origin of the same site cannot sign the admin out: the server refuses its
  * cookie-authenticated write (ADR 0006 §3, ADR 0044), while the admin's own
- * sign-out carries the admin origin. The own password change (ADR 0006 §6) is
- * here too, because it ends the account's other sessions, and so is the own
+ * sign-out carries the admin origin. The own password change (ADR 0006 §6),
+ * the forced one (§4) included, is here too, because it ends the account's
+ * other sessions, and so is the own
  * account's save (§7), because the other tests sign in with the address that
  * it changes. Every test also passes the CSP and console guard of
  * `fixtures.ts`.
@@ -19,9 +20,12 @@
  * finished, and the tests below run one after another.
  *
  * It needs the seed account: `LOCO_ENV=e2e cargo loco db seed` after the
- * server has migrated `backend3_e2e` (the E2E CI job does both).
+ * server has migrated `backend3_e2e` (the E2E CI job does both). The forced
+ * password change also needs `psql` on the PATH.
  */
+import { execFile } from "node:child_process"
 import { createServer } from "node:http"
+import { promisify } from "node:util"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
@@ -83,6 +87,34 @@ async function serveSiblingPage(): Promise<SiblingPage> {
         server.close((error) => (error ? reject(error) : resolve()))
       ),
   }
+}
+
+/**
+ * Sets the seed account's `must_change_password` in the E2E database
+ * (`config/e2e.yaml`): no admin route sets it on the own account.
+ *
+ * @param due - the new value.
+ * @throws {Error} when `psql` is missing or did not update one account.
+ */
+async function setPasswordChangeDue(due: boolean): Promise<void> {
+  const sql = `UPDATE users SET must_change_password = ${String(due)} WHERE email = '${SEED_ACCOUNT.email}'`
+  const { stdout } = await promisify(execFile)(
+    "psql",
+    [
+      "postgres://loco:loco@localhost:5432/backend3_e2e",
+      "--no-psqlrc",
+      "--command",
+      sql,
+    ],
+    // Only the PATH: a PGHOSTADDR of the shell would win over the URL's host.
+    { env: { PATH: process.env.PATH } }
+  ).catch((cause: unknown) => {
+    throw new Error(
+      "psql could not write backend3_e2e: this test needs the PostgreSQL client and the compose database on localhost:5432",
+      { cause }
+    )
+  })
+  expect(stdout.trim(), "the seed account's row").toBe("UPDATE 1")
 }
 
 test.describe.configure({ mode: "serial" })
@@ -220,6 +252,7 @@ test.describe("changing the own password", () => {
   // next run signs in with it. A login that answers 401 means that the test
   // failed before the change.
   test.afterEach(async ({ playwright }) => {
+    await setPasswordChangeDue(false)
     const api = await playwright.request.newContext({
       baseURL: ADMIN_ORIGIN,
       extraHTTPHeaders: { Origin: ADMIN_ORIGIN },
@@ -289,6 +322,33 @@ test.describe("changing the own password", () => {
     } finally {
       await elsewhere.close()
     }
+  })
+
+  test("comes before every page when the account must change it", async ({
+    page,
+  }) => {
+    await setPasswordChangeDue(true)
+    await page.goto("/admin/login")
+    await page.getByLabel("E-mail-cím").fill(SEED_ACCOUNT.email)
+    await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    const forced = page.getByTestId("forced-password-change")
+    await expect(forced).toBeVisible()
+    // Also after a page load, at any address.
+    await page.goto("/admin/labels")
+    await expect(forced).toBeVisible()
+    await expect(page.getByRole("table")).toHaveCount(0)
+
+    await forced
+      .locator('input[name="current_password"]')
+      .fill(SEED_ACCOUNT.password)
+    await forced.locator('input[name="new_password"]').fill(NEW_PASSWORD)
+    await forced.locator('input[name="repeated_password"]').fill(NEW_PASSWORD)
+    await forced.getByRole("button", { name: "Jelszó módosítása" }).click()
+    // The page that was asked for, in the same session.
+    await expect(page.getByRole("table")).toBeVisible()
+    await expect(page.getByText("A jelszavad megváltozott.")).toBeVisible()
+    await expect(forced).toHaveCount(0)
   })
 })
 

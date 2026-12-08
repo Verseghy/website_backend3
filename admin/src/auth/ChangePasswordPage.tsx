@@ -1,6 +1,7 @@
 /**
  * The own password change („Jelszó módosítása”, `/admin/change-password`),
- * which the user menu opens (ADR 0006 §6).
+ * which the user menu opens (ADR 0006 §6). Its card is also the forced
+ * change's (`ForcedPasswordChange.tsx`).
  *
  * The server decides everything: it checks the current password and the
  * length of the new one, and its refusal is shown at the input it names. The
@@ -15,7 +16,7 @@
  * its inputs from the location (`?source=` and `state.record`), so a link
  * could choose the new password, which the user would see only as dots.
  */
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { required, useNotify, useNotifyIsFormInvalid } from "ra-core"
 import { FormProvider, useForm, type FieldValues } from "react-hook-form"
 
@@ -86,6 +87,43 @@ export interface ChangePasswordPageProps {
 export function ChangePasswordPage({
   changePassword,
 }: ChangePasswordPageProps) {
+  return (
+    <div
+      className="flex flex-col gap-4 py-4"
+      data-testid="change-password-page"
+    >
+      <ChangePasswordCard
+        intro="auth.change_password.intro"
+        changePassword={changePassword}
+      />
+    </div>
+  )
+}
+
+/** Props of {@link ChangePasswordCard}. */
+export interface ChangePasswordCardProps extends ChangePasswordPageProps {
+  /** The text above the form. */
+  readonly intro: MessageKey
+  /**
+   * Called instead of showing a message when the session had ended; left out
+   * where the in-place sign-in renews it.
+   */
+  readonly onSessionEnded?: () => void
+  /** What follows the form in the card. */
+  readonly children?: ReactNode
+}
+
+/**
+ * The card with the title, the form and the message of a refusal.
+ *
+ * @param props - see {@link ChangePasswordCardProps}.
+ */
+export function ChangePasswordCard({
+  intro,
+  changePassword,
+  onSessionEnded,
+  children,
+}: ChangePasswordCardProps) {
   const t = useT()
   const notify = useNotify()
   const [failure, setFailure] = useState<UiMessage | null>(null)
@@ -112,6 +150,8 @@ export function ChangePasswordPage({
     } catch (error) {
       if (!(error instanceof ChangePasswordError)) {
         setFailure(keyMessage(CHANGE_PASSWORD_FAILED_KEY))
+      } else if (error.sessionEnded && onSessionEnded !== undefined) {
+        onSessionEnded()
       } else if (error.field === null) {
         setFailure(error.display)
       } else {
@@ -124,29 +164,23 @@ export function ChangePasswordPage({
   }
 
   return (
-    <div
-      className="flex flex-col gap-4 py-4"
-      data-testid="change-password-page"
-    >
-      <Card className="max-w-lg">
-        <CardHeader>
-          <CardTitle>
-            <h1>{t("auth.change_password.title")}</h1>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-6">
-          <p className="text-sm text-muted-foreground">
-            {t("auth.change_password.intro")}
-          </p>
-          {failure !== null && (
-            <Alert variant="destructive">
-              <AlertDescription>{text(failure)}</AlertDescription>
-            </Alert>
-          )}
-          <PasswordInputs key={changes} pending={pending} submit={submit} />
-        </CardContent>
-      </Card>
-    </div>
+    <Card className="max-w-lg">
+      <CardHeader>
+        <CardTitle>
+          <h1>{t("auth.change_password.title")}</h1>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-6">
+        <p className="text-sm text-muted-foreground">{t(intro)}</p>
+        {failure !== null && (
+          <Alert variant="destructive">
+            <AlertDescription>{text(failure)}</AlertDescription>
+          </Alert>
+        )}
+        <PasswordInputs key={changes} pending={pending} submit={submit} />
+        {children}
+      </CardContent>
+    </Card>
   )
 }
 
@@ -187,12 +221,14 @@ function PasswordInputs({ pending, submit }: PasswordInputsProps) {
           void save(event)
         }}
       >
+        {/* aria-required: the marker itself is hidden from screen readers. */}
         <TextInput
           label={CURRENT_LABEL}
           source="current_password"
           type="password"
           autoComplete="current-password"
           validate={REQUIRED}
+          aria-required
         />
         <TextInput
           label={NEW_LABEL}
@@ -203,6 +239,7 @@ function PasswordInputs({ pending, submit }: PasswordInputsProps) {
             ...PASSWORD_LIMITS,
           })}
           validate={REQUIRED}
+          aria-required
         />
         <TextInput
           label={REPEAT_LABEL}
@@ -210,6 +247,7 @@ function PasswordInputs({ pending, submit }: PasswordInputsProps) {
           type="password"
           autoComplete="new-password"
           validate={REPEATED}
+          aria-required
         />
         <Button
           type="submit"

@@ -864,11 +864,14 @@ export const hu = {
       failed:
         "Nem tudjuk, sikerült-e a mentés. Frissítsd az oldalt, és nézd meg, hogy az új adatok látszanak-e!",
     },
-    // The own password change, from the user menu (ADR 0006 §6).
+    // The own password change, from the user menu (ADR 0006 §6), and the
+    // forced one, which replaces every page (§4).
     change_password: {
       title: "Jelszó módosítása",
       intro:
         "A módosítás után a többi eszközön és böngészőben újra be kell jelentkezned, már az új jelszóval.",
+      forced_intro:
+        "A folytatáshoz új jelszót kell megadnod. Jelenlegi jelszóként azt írd be, amellyel most bejelentkeztél.",
       current: "Jelenlegi jelszó",
       new: "Új jelszó",
       new_hint:
@@ -972,6 +975,9 @@ export const hu = {
   errors: {
     not_found: "A keresett elem nem található.",
     invalid_credentials: "Hibás e-mail-cím vagy jelszó.",
+    // Only a script's sign-in gets it (ADR 0006 §3).
+    password_change_required:
+      "Előbb új jelszót kell megadnod. Jelentkezz be a szerkesztőfelületen!",
     invalid_body:
       "A kérés formátuma hibás. Frissítsd az oldalt, és próbáld újra!",
     body_too_large: "Az elküldött adat túl nagy.",

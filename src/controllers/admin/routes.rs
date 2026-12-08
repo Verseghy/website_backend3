@@ -167,13 +167,13 @@ pub fn table() -> Vec<AdminRoute> {
         // The explicit sliding refresh (ADR 0006 §1): a full session only,
         // so a `password_change` session cannot extend itself (§4).
         AdminRoute::post("/auth/refresh", Requirement::AnyActiveUser, auth::refresh),
-        // The own password change (ADR 0006 §6): a full session only, until
-        // the forced change opens it to a `password_change` session too (§4).
+        // The own password change (ADR 0006 §6), also the forced one (§4).
         AdminRoute::post(
             "/auth/change-password",
             Requirement::AnyActiveUser,
             auth::change_password,
-        ),
+        )
+        .accepting::<AdminOrPasswordChange>(),
         // The own account, „Fiókom” (AUTH-07): the account writes only itself,
         // so it needs no permission (ADR 0006 §7, ADR 0007 §4).
         AdminRoute::put("/account", Requirement::AnyActiveUser, account::update),
@@ -817,7 +817,7 @@ mod tests {
             ),
             own_post("/api/admin/auth/logout", own_account),
             own_post("/api/admin/auth/refresh", full),
-            own_post("/api/admin/auth/change-password", full),
+            own_post("/api/admin/auth/change-password", own_account),
             // ADR 0007 §4: labels are read with `edit labels`, or with
             // `edit posts` for the post form's picker.
             (

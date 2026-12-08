@@ -34,6 +34,7 @@ use super::{
 use crate::domain::{
     authz::{AccessMap, AccountGrants, ResourceAccess, session_access_map},
     password_rule::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, PasswordRuleError},
+    password_step::PasswordStep,
     session,
 };
 
@@ -256,14 +257,30 @@ pub fn wrong_current_password_envelope() -> ErrorEnvelope {
 
 /// The step the sign-in continues with after a correct password.
 ///
-/// `done`: the full session cookie is set. ADR 0006 §4 also defines the
-/// `totp` and `change_password` steps, which this version never sends.
+/// `done`: the full session cookie is set. `change_password`: the cookie
+/// opens only the forced password change. ADR 0006 §4 also defines the `totp`
+/// step, which this version never sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub enum LoginStep {
     /// Signed in: the session cookie is set.
     Done,
+    /// The account must set a new password first: the session cookie is a
+    /// `password_change` one.
+    ChangePassword,
+}
+
+impl From<PasswordStep> for LoginStep {
+    /// The wire spelling of how a sign-in goes on.
+    ///
+    /// - `step`: what the right password opened.
+    fn from(step: PasswordStep) -> Self {
+        match step {
+            PasswordStep::Done => Self::Done,
+            PasswordStep::ChangePassword => Self::ChangePassword,
+        }
+    }
 }
 
 /// The answer to a successful sign-in: the next step, and no token.
@@ -677,13 +694,17 @@ mod tests {
 
     #[test]
     fn the_response_names_the_step_only() {
-        assert_eq!(
-            serde_json::to_string(&LoginResponse {
-                step: LoginStep::Done
-            })
-            .expect("serializes"),
-            r#"{"step":"done"}"#
-        );
+        for (step, body) in [
+            (PasswordStep::Done, r#"{"step":"done"}"#),
+            (
+                PasswordStep::ChangePassword,
+                r#"{"step":"change_password"}"#,
+            ),
+        ] {
+            let response = LoginResponse { step: step.into() };
+            let json = serde_json::to_string(&response).expect("serializes");
+            assert_eq!(json, body);
+        }
     }
 
     /// An invented account's public id.
@@ -1000,7 +1021,10 @@ mod tests {
         ] {
             assert!(me.contains(field), "{field}: {me}");
         }
-        assert_eq!(LoginStep::decl(&config), r#"type LoginStep = "done";"#);
+        assert_eq!(
+            LoginStep::decl(&config),
+            r#"type LoginStep = "done" | "change_password";"#
+        );
         let response = LoginResponse::decl(&config);
         assert!(response.contains("step: LoginStep"), "{response}");
         let request = LoginRequest::decl(&config);

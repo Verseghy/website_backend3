@@ -64,6 +64,14 @@ const ME: MeResponse = {
   },
 }
 
+/** The same account in a session that can only change the password. */
+const DUE: MeResponse = {
+  ...ME,
+  scope: "password_change",
+  permissions: [],
+  access: {},
+}
+
 /** Another account, whose session a sign-in in another tab left behind. */
 const OTHER: MeResponse = {
   ...ME,
@@ -75,6 +83,7 @@ const OTHER: MeResponse = {
 const PASSWORD = "helyes jelszó"
 const ME_REQUEST = "GET /api/admin/auth/me"
 const LOGOUT_REQUEST = "POST /api/admin/auth/logout"
+const CHANGE_REQUEST = "POST /api/admin/auth/change-password"
 const SAVE_REQUEST = "PUT /api/admin/probes/1"
 const LABEL_SAVE_REQUEST = "PUT /api/admin/labels/1"
 
@@ -218,7 +227,9 @@ class FakeApi {
       }
       this.signedIn = true
       this.account = this.loginAs
-      return json(200, { step: "done" })
+      return json(200, {
+        step: this.account.scope === "admin" ? "done" : "change_password",
+      })
     }
     if (!this.signedIn) {
       return unauthorized()
@@ -646,6 +657,155 @@ describe("leaving the session-expiry dialog is one exit", () => {
       within(dialog).getByRole("button", { name: "Bejelentkezés" })
     )
     await expectOneExit(admin, watch)
+  })
+
+  it("when the sign-in in the dialog asks for a new password first (a restart)", async () => {
+    const admin = mountAdmin("/admin/")
+    await screen.findByTestId("dashboard")
+    admin.api.signedIn = false
+    admin.api.loginAs = DUE
+    returnToTab()
+    const dialog = await expiryDialog()
+    const watch = watchExit(admin)
+    await userEvent.type(within(dialog).getByLabelText("Jelszó"), PASSWORD)
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Bejelentkezés" })
+    )
+    await expectOneExit(admin, watch)
+
+    // The sign-in page is where that account goes on.
+    await signIn()
+    await screen.findByTestId("forced-password-change")
+  })
+})
+
+describe("leaving the forced password change is one exit", () => {
+  /** Mounts the admin in a session that can only change the password. */
+  async function mountForced(): Promise<MountedAdmin> {
+    const api = new FakeApi()
+    api.account = DUE
+    const admin = mountAdmin("/admin/labels", api)
+    await screen.findByTestId("forced-password-change")
+    return admin
+  }
+
+  /**
+   * Checks the one exit of a session that had ended: nothing is posted.
+   *
+   * @param admin - the mounted admin.
+   * @param watch - what {@link watchExit} recorded.
+   * @param lastRequest - the request that met the ended session.
+   */
+  async function expectEndedExit(
+    admin: MountedAdmin,
+    watch: ExitWatch,
+    lastRequest: string
+  ): Promise<void> {
+    await screen.findByTestId("sign-in-page")
+    await settle()
+    expect(watch).toEqual({
+      signInNavigations: 1,
+      clearedOver: ["the sign-in page"],
+      notifications: [],
+    })
+    expect(admin.api.log.at(-1)).toBe(lastRequest)
+  }
+
+  it("with „Kijelentkezés”, which closes the screen's notices too", async () => {
+    const admin = await mountForced()
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.auth.change_password.submit })
+    )
+    await screen.findByText(hu.ra.message.invalid_form)
+    const watch = watchExit(admin)
+    await userEvent.click(screen.getByRole("button", { name: "Kijelentkezés" }))
+    await expectOneExit(admin, watch)
+    expect(screen.queryByText(hu.ra.message.invalid_form)).toBeNull()
+  })
+
+  it("when the password change meets the ended session", async () => {
+    const admin = await mountForced()
+    const { current, new: next, repeat, submit } = hu.auth.change_password
+    for (const label of [current, next, repeat]) {
+      const input = screen.getByLabelText(`${label} *`)
+      await userEvent.type(input, "új jelszó 2027")
+    }
+    admin.api.signedIn = false
+    const watch = watchExit(admin)
+    await userEvent.click(screen.getByRole("button", { name: submit }))
+    await expectEndedExit(admin, watch, CHANGE_REQUEST)
+  })
+
+  it("when the user comes back to the tab after the session ended", async () => {
+    const admin = await mountForced()
+    admin.api.signedIn = false
+    const watch = watchExit(admin)
+    returnToTab()
+    await expectEndedExit(admin, watch, ME_REQUEST)
+  })
+})
+
+describe("a page that the forced password change replaces", () => {
+  /** Plays another tab's sign-in that can only change the password. */
+  function signInElsewhere({ api }: MountedAdmin): void {
+    api.signedIn = true
+    api.account = DUE
+  }
+
+  /**
+   * Checks that the forced change stays on screen, and that the replaced
+   * page's refused save neither signs out nor is reported as done.
+   *
+   * @param admin - the mounted admin.
+   * @param watch - what {@link watchExit} recorded.
+   */
+  async function expectForcedStays(
+    admin: MountedAdmin,
+    watch: ExitWatch
+  ): Promise<void> {
+    await settle()
+    expect(screen.getByTestId("forced-password-change")).toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(admin.router.state.location.pathname).toBe("/admin/probe")
+    expect(watch).toEqual({
+      signInNavigations: 0,
+      clearedOver: [],
+      notifications: [],
+    })
+    expect(admin.api.count(SAVE_REQUEST)).toBe(1)
+    expect(admin.api.count(LOGOUT_REQUEST)).toBe(0)
+  }
+
+  beforeEach(() => {
+    // ra-core logs the refused save.
+    vi.spyOn(console, "error").mockImplementation(() => {})
+  })
+
+  it("gives no answer to its save that waited for the in-place sign-in", async () => {
+    const admin = mountAdmin("/admin/probe")
+    await typeTitle()
+    admin.api.signedIn = false
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    await expiryDialog()
+    const watch = watchExit(admin)
+    signInElsewhere(admin)
+    returnToTab()
+    await screen.findByTestId("forced-password-change")
+    await expectForcedStays(admin, watch)
+  })
+
+  it("gives no answer to its save that is refused only afterwards", async () => {
+    const admin = mountAdmin("/admin/probe")
+    await typeTitle()
+    const save = admin.api.hold(SAVE_REQUEST)
+    await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+    await save.arrived
+    const watch = watchExit(admin)
+    signInElsewhere(admin)
+    returnToTab()
+    await screen.findByTestId("forced-password-change")
+    await save.answer(unauthorized())
+    await expectForcedStays(admin, watch)
   })
 })
 

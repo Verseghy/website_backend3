@@ -169,12 +169,9 @@ async fn the_seed_creates_the_invented_account_with_a_hash_made_at_seed_time() {
                 extra: [].into(),
             }
         );
-        assert!(
-            authenticate(&ctx.db, SEED_ACCOUNT.email, SEED_ACCOUNT.password, true)
-                .await
-                .accepted()
-                .is_some()
-        );
+        let (email, password) = (SEED_ACCOUNT.email, SEED_ACCOUNT.password);
+        let signed_in = authenticate(&ctx.db, email, password, true, user.created_at).await;
+        assert!(signed_in.accepted().is_some());
     })
     .await;
 }

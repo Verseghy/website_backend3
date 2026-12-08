@@ -97,7 +97,7 @@ fn secret(ctx: &AppContext) -> String {
 
 /// The full `admin` session token that sign-in issues for `user`.
 fn admin_token(ctx: &AppContext, user: &Model) -> String {
-    user.generate_session_token(&secret(ctx), 7200, instant())
+    user.generate_session_token(SessionScope::Admin, &secret(ctx), 7200, instant())
         .expect("signed")
 }
 

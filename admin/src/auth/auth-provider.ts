@@ -131,6 +131,15 @@
  *   sets the new session cookie, so the user stays signed in. A wrong current
  *   password answers `401 invalid_credentials`, which is no ended session:
  *   only a `401 unauthorized` waits for the in-place sign-in.
+ * - An account that must change its password first gets a session that can do
+ *   nothing else (ADR 0006 §4, the `change_password` step). `login` accepts
+ *   it like any other, and `passwordChangeDue` tells the layout's guard
+ *   (`ForcedPasswordChange.tsx`) from the scope of the last kept `/auth/me`
+ *   answer, so a reload and another tab's sign-in show the same screen. After
+ *   the change the same cookie holds a full session, and `changePassword`
+ *   reads `/auth/me` again. The in-place sign-in does not go on with such a
+ *   session: it is a `restart`. While the change is due, `checkError` does
+ *   not answer a `401`: it belongs to a page that the forced screen replaced.
  * - `updateAccount` saves the own name and e-mail address (ADR 0006 §7), with
  *   the same rule for a wrong current password. It keeps the saved account,
  *   so that the in-place sign-in signs in with the new address, and a read
@@ -162,6 +171,7 @@ import { readAccess, readPermissions, readRoles } from "./authz"
 import {
   answerUnlessLeft,
   isSessionEnded,
+  SESSION_ENDED_CODE,
   sendWithSignIn,
   type SessionExpiry,
   type SignInWait,
@@ -388,17 +398,25 @@ export class ChangePasswordError extends Error {
   readonly field: keyof ChangePasswordRequest | null
   /** What the password page shows, at the field's input if there is one. */
   readonly display: UiMessage
+  /** Whether the session had ended, so that only a new sign-in helps. */
+  readonly sessionEnded: boolean
 
   /**
    * @param field - the refused request member, or `null` for a failure of
    *   the whole request.
    * @param display - the message to show.
+   * @param sessionEnded - whether the answer was a `401 unauthorized`.
    */
-  constructor(field: keyof ChangePasswordRequest | null, display: UiMessage) {
+  constructor(
+    field: keyof ChangePasswordRequest | null,
+    display: UiMessage,
+    sessionEnded = false
+  ) {
     super(display.kind === "key" ? display.key : display.text)
     this.name = "ChangePasswordError"
     this.field = field
     this.display = display
+    this.sessionEnded = sessionEnded
   }
 }
 
@@ -498,7 +516,8 @@ export interface SessionAccount {
  *   waiting requests may be sent again;
  * - `restart`: `/auth/me` answered for another account (a sign-in in
  *   another tab overwrote the cookie in the meantime, or the address moved
- *   to another account) or for a session whose scope is not `admin`. The
+ *   to another account) or for a session whose scope is not `admin`, or the
+ *   sign-in itself answered the `change_password` step. The
  *   waiting requests, built under the old session, must not be sent; the
  *   dialog ends the session that the cookie now holds with the confirmed
  *   sign-out, and ra-core then shows the sign-in page.
@@ -506,9 +525,8 @@ export interface SessionAccount {
  * Only the account whose session ended may continue: the maintainer's
  * answer of 2026-11-15 (research: DECISIONS R37 (D158)).
  *
- * Today `/auth/login` answers only the `done` step; a `change_password` or
- * `totp` step is a failed sign-in until the slices that add those steps
- * teach `login` and `resumeSession` about them (see `KNOWN_LOGIN_STEPS`).
+ * A `totp` step is a failed sign-in until the slice that adds it teaches
+ * `login` and `resumeSession` about it (see `KNOWN_LOGIN_STEPS`).
  */
 export type ResumeOutcome = "resumed" | "restart"
 
@@ -563,13 +581,32 @@ export interface BackendAuthProvider extends AuthProvider {
    * Posts `/auth/change-password`: gives the signed-in account a new
    * password. The account's other sessions end; this one goes on with the
    * cookie that the answer sets. When this session has ended, the request
-   * waits for the in-place sign-in and is sent again.
+   * waits for the in-place sign-in and is sent again. After a forced change
+   * it resolves once {@link BackendAuthProvider.passwordChangeDue} is false.
    *
    * @param request - the current and the new password as typed.
    * @throws {ChangePasswordError} unless the server answered `204`, with
    *   the message to show and the input it belongs to.
    */
   changePassword(request: ChangePasswordRequest): Promise<void>
+  /**
+   * Whether the signed-in account must set a new password before it can do
+   * anything else; a snapshot for `useSyncExternalStore`.
+   *
+   * @returns `true` from an `/auth/me` answer with the scope
+   *   `password_change` on, until one with the scope `admin` or the password
+   *   change. A sign-out leaves it as it is, so that the page being left does
+   *   not change on the way out.
+   */
+  passwordChangeDue(): boolean
+  /**
+   * Calls `listener` whenever {@link BackendAuthProvider.passwordChangeDue}
+   * changes.
+   *
+   * @param listener - called with no arguments.
+   * @returns the function that stops the calls.
+   */
+  subscribePasswordChangeDue(listener: () => void): () => void
   /**
    * Puts `/account`: saves the signed-in account's name and e-mail address.
    * Every session goes on. When this one has ended, the request waits for the
@@ -633,13 +670,15 @@ function loginRequest(params: unknown): LoginRequest {
  * Every step of the generated `LoginStep` union that this build handles.
  *
  * Why a `Record` over the union: the Rust `LoginStep` is the contract
- * (ADR 0005), and ADR 0006 §4 plans two more steps, `totp` and
- * `change_password`. When the Rust enum gains one, the regenerated binding
- * makes this object incomplete, so `npm run typecheck` fails here until
- * `login` handles the new step, instead of the provider quietly treating it
- * as a failed sign-in.
+ * (ADR 0005), and ADR 0006 §4 plans one more step, `totp`. When the Rust
+ * enum gains it, the regenerated binding makes this object incomplete, so
+ * `npm run typecheck` fails here until `login` handles the new step, instead
+ * of the provider quietly treating it as a failed sign-in.
  */
-const KNOWN_LOGIN_STEPS: Readonly<Record<LoginStep, true>> = { done: true }
+const KNOWN_LOGIN_STEPS: Readonly<Record<LoginStep, true>> = {
+  done: true,
+  change_password: true,
+}
 
 /**
  * Reads a `200` answer of `/auth/login`.
@@ -770,7 +809,8 @@ export function changePasswordError(body: unknown): ChangePasswordError {
   }
   return new ChangePasswordError(
     envelope.field === "new_password" ? envelope.field : null,
-    envelopeMessage(envelope)
+    envelopeMessage(envelope),
+    envelope.error === SESSION_ENDED_CODE
   )
 }
 
@@ -864,7 +904,8 @@ function timeoutOption(
  * @returns an ra-core `AuthProvider` with `login`, `logout`, `checkAuth`,
  *   `checkError`, `getIdentity` and `canAccess`, and backend3's
  *   `refreshSession`, `sessionAccount`, `hadSession`, `resumeSession`,
- *   `changePassword` and `updateAccount`. It has no
+ *   `changePassword`, `passwordChangeDue`, `subscribePasswordChangeDue` and
+ *   `updateAccount`. It has no
  *   `getPermissions`: the access map of `/auth/me` answers every access
  *   question, and the admin API decides every request itself (ADR 0007).
  * @throws {AuthProviderConfigError} when the options are invalid.
@@ -949,6 +990,27 @@ export function createAuthProvider(
    */
   let hadSession = false
 
+  /** What `passwordChangeDue` answers. */
+  let passwordChangeDue = false
+  /** The listeners of `subscribePasswordChangeDue`. */
+  const dueListeners = new Set<() => void>()
+
+  /**
+   * Sets {@link passwordChangeDue} and tells the listeners of a change.
+   *
+   * @param due - the new value.
+   */
+  const setPasswordChangeDue = (due: boolean): void => {
+    if (due === passwordChangeDue) {
+      return
+    }
+    passwordChangeDue = due
+    // A copy: a listener may unsubscribe while the calls run.
+    for (const listener of [...dueListeners]) {
+      listener()
+    }
+  }
+
   /** Drops the kept answer: the session it belonged to is over. */
   const forget = () => {
     generation += 1
@@ -978,7 +1040,7 @@ export function createAuthProvider(
    * Keeps an `/auth/me` answer of this session: the access answer that
    * `canAccess` reads, and the account that the in-place sign-in names.
    * When it lets the account do something else than the kept answer,
-   * `onAccessChange` runs.
+   * `onAccessChange` runs. Its scope says whether a password change is due.
    *
    * @param me - the answer.
    */
@@ -991,6 +1053,17 @@ export function createAuthProvider(
     if (before !== undefined && !sameAccess(before, me)) {
       onAccessChange?.()
     }
+    setPasswordChangeDue(me.scope === "password_change")
+  }
+
+  /**
+   * Makes sure that no `/auth/me` read still on its way is kept or shared any
+   * more: it may carry what a save has just changed.
+   */
+  const dropReads = (): void => {
+    generation += 1
+    reading = undefined
+    queued = undefined
   }
 
   /**
@@ -1209,13 +1282,14 @@ export function createAuthProvider(
    * @param body - the request body.
    * @param signal - ends the request; the in-place sign-in's timeout. The
    *   sign-in screen passes none.
+   * @returns how the sign-in goes on.
    * @throws {SignInError} with the message the sign-in screen shows (see
    *   the module documentation).
    */
   const signIn = async (
     body: LoginRequest,
     signal?: AbortSignal
-  ): Promise<void> => {
+  ): Promise<LoginStep> => {
     let response: Response
     try {
       response = await fetch(`${apiBaseUrl}${LOGIN_PATH}`, {
@@ -1238,20 +1312,20 @@ export function createAuthProvider(
         signInFailureMessage(response.status, answer)
       )
     }
-    // `done` is the only step this build knows (`KNOWN_LOGIN_STEPS`); the
-    // two-factor and forced password-change steps (ADR 0006 §4) arrive
-    // with their own screens. Until then a `totp` or `change_password`
-    // answer is a failed sign-in here, on the sign-in screen and in the
-    // in-place sign-in alike; the slices that add the steps teach both
-    // about them. An answer this build cannot read is a failed sign-in,
-    // not a session.
-    if (parseLoginResponse(answer)?.step !== "done") {
+    // The two-factor step (ADR 0006 §4) arrives with its own screen. Until
+    // then a `totp` answer is a failed sign-in here, on the sign-in screen
+    // and in the in-place sign-in alike. An answer this build cannot read is
+    // a failed sign-in, not a session.
+    const step = parseLoginResponse(answer)?.step
+    if (step === undefined) {
       throw new SignInError(response.status, keyMessage(SIGN_IN_FAILED_KEY))
     }
+    return step
   }
 
   return {
     async login(params: unknown) {
+      // Either step opens a session, and `/auth/me` says which.
       await signIn(loginRequest(params))
       // A new session, perhaps of another account: nothing kept from before
       // may answer for it. The next checkAuth reads its /auth/me.
@@ -1312,11 +1386,14 @@ export function createAuthProvider(
     async checkError(error: unknown) {
       const status = errorStatus(error)
       if (status === 401) {
-        if (signedOutHere) {
+        if (signedOutHere || passwordChangeDue) {
           // A request that the left page sent on its way out: the user is
           // signed out already, and there is nobody to tell. Resolving
           // would show the error on the sign-in page; rejecting would sign
-          // out again.
+          // out again. Or a request of the page that the forced password
+          // change has replaced, whose screen sends nothing that comes here:
+          // rejecting would end a session that holds, and ra-core could
+          // report a refused save as done.
           return new Promise<void>(() => {})
         }
         throw new SessionCheckError(401, SESSION_ENDED_KEY)
@@ -1379,7 +1456,12 @@ export function createAuthProvider(
       // A sign-out while the sign-in is on its way ends this session's
       // claim on the kept answer.
       const sentIn = generation
-      await signIn({ email: expected.email, password }, signal)
+      const step = await signIn({ email: expected.email, password }, signal)
+      if (step !== "done") {
+        // The new session can only change the password: the open page cannot
+        // go on with it.
+        return "restart"
+      }
       let me: MeResponse
       try {
         // A read of its own, never the shared one: a read in flight was
@@ -1415,8 +1497,29 @@ export function createAuthProvider(
         if (response?.status !== 204) {
           throw changePasswordError(response && (await readJson(response)))
         }
+        if (passwordChangeDue && !sessionExpiry.leftSince(began)) {
+          dropReads()
+          try {
+            await readMe()
+          } catch {
+            // The password has changed all the same, so the forced screen is
+            // done. The pages ask `/auth/me` again by themselves.
+            current = undefined
+            onAccessChange?.()
+            setPasswordChangeDue(false)
+          }
+        }
       }
       await answerUnlessLeft(send(), sessionExpiry, began)
+    },
+
+    passwordChangeDue: () => passwordChangeDue,
+
+    subscribePasswordChangeDue(listener) {
+      dueListeners.add(listener)
+      return () => {
+        dueListeners.delete(listener)
+      }
     },
 
     async updateAccount(request: AccountRequest): Promise<SessionAccount> {
@@ -1430,11 +1533,8 @@ export function createAuthProvider(
           throw accountError(body)
         }
         if (sentIn === generation) {
-          // A read still on its way may carry the old name and address:
-          // nobody keeps or shares its answer any more.
-          generation += 1
-          reading = undefined
-          queued = undefined
+          // A read still on its way may carry the old name and address.
+          dropReads()
           keep(me)
         }
         return { pid: me.pid, name: me.name, email: me.email }

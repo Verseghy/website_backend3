@@ -99,7 +99,8 @@ use loco_rs::{
 };
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, Statement,
-    TransactionTrait, prelude::Uuid,
+    TransactionTrait,
+    prelude::{DateTimeWithTimeZone, Uuid},
 };
 use serde_json::{Value, json};
 
@@ -477,16 +478,25 @@ pub fn hashing() -> PasswordHashing {
 /// - `password`: the password as typed.
 /// - `force_change_short`: `force_change_short_legacy_password`, as
 ///   `Model::authenticate` takes it.
+/// - `now`: the instant of the sign-in. A temporary password has expired from
+///   its `temp_password_expires_at` on.
 pub async fn authenticate(
     db: &DatabaseConnection,
     email: &str,
     password: &str,
     force_change_short: bool,
+    now: DateTimeWithTimeZone,
 ) -> SignInOutcome {
     let account = Model::find_for_sign_in(db, email).await.expect("query");
-    Model::authenticate(account, &hashing(), password, force_change_short)
-        .await
-        .expect("hash")
+    Model::authenticate(
+        account,
+        &hashing(),
+        password,
+        force_change_short,
+        now.to_utc(),
+    )
+    .await
+    .expect("hash")
 }
 
 /// Takes the advisory lock of the task `task_name` on a transaction of its

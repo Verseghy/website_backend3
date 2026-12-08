@@ -21,7 +21,10 @@
 use axum_test::TestResponse;
 use backend3::{
     controllers::admin::session::session_times,
-    domain::{session::SessionTimes, session_cookie::SESSION_COOKIE_NAME},
+    domain::{
+        session::{SessionScope, SessionTimes},
+        session_cookie::SESSION_COOKIE_NAME,
+    },
     models::users::Model,
 };
 use chrono::{DateTime, TimeDelta, Utc};
@@ -132,11 +135,16 @@ pub fn place_session(
         .expect("left must be more than zero");
     let secret = jwt_secret(ctx);
     let probe = user
-        .generate_session_token(&secret, lifetime, at(0))
+        .generate_session_token(SessionScope::Admin, &secret, lifetime, at(0))
         .expect("signed");
     let now = token_times(ctx, &probe).expires_at - left_secs;
     let token = user
-        .generate_session_token(&secret, lifetime, at(now - whole_secs(signed_in)))
+        .generate_session_token(
+            SessionScope::Admin,
+            &secret,
+            lifetime,
+            at(now - whole_secs(signed_in)),
+        )
         .expect("signed");
     let times = token_times(ctx, &token);
     let now = at(times.expires_at - left_secs);

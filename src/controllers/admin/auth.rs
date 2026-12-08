@@ -7,8 +7,12 @@
 //!
 //! A correct e-mail address and password answer `200 {"step": "done"}` and
 //! set the `__Host-admin_session` cookie with a full `admin` session token
-//! ([`crate::domain::session_cookie`]). The token is never in the body
-//! (ADR 0006 §3). Every credential failure answers the same
+//! ([`crate::domain::session_cookie`]). An account that must change its
+//! password first ([`crate::domain::password_step`]) gets
+//! `{"step": "change_password"}` and a `password_change` session, which only
+//! `auth/me`, `auth/change-password` and `auth/logout` accept and nothing
+//! refreshes. The token is never in the body (ADR 0006 §3). Every credential
+//! failure answers the same
 //! `401 invalid_credentials` envelope, sets no cookie and costs the same
 //! password verifications ([`users::Model::authenticate`]): a wrong password,
 //! an unknown address, an account that may not sign in.
@@ -60,11 +64,11 @@
 //! failure, the `429`, the `503`, the `422` and the `413`. Requests with the
 //! Bearer token are exempt from the `Origin` check of cookie writes, as long
 //! as they carry no credential cookie (ADR 0044 §2 and its reading 1,
-//! research: DECISIONS R35 (D151)), so a script needs no `Origin` header. An
-//! account that has two-factor on or must change its password is refused like
-//! a wrong password until the token's TOTP code and the
-//! `password_change_required` answer of ADR 0006 §3 exist (research: DECISIONS
-//! R15 (D74)).
+//! research: DECISIONS R35 (D151)), so a script needs no `Origin` header. The
+//! right password of an account that must change it answers
+//! `403 password_change_required`, with no token (ADR 0006 §3). An account
+//! that has two-factor on is refused like a wrong password until the token's
+//! TOTP code exists (research: DECISIONS R15 (D74)).
 //!
 //! Both sign-ins check the password the same way. A legacy bcrypt hash
 //! (`$2y$`, `$2a$`, `$2b$`), which the importer copies unchanged, is
@@ -72,10 +76,11 @@
 //! by an Argon2id hash of the same password in the sign-in's own `UPDATE`:
 //! an account event, so no revision and no change of `updated_at`
 //! (ADR 0006 §4, ADR 0011 §4). The next sign-in verifies the Argon2id hash.
-//! A legacy password shorter than 12 characters opens no session while
-//! `admin_auth.force_change_short_legacy_password` is on, and keeps its
-//! hash (ADR 0006 §6; [`users::Model::authenticate`] says why). The setting
-//! comes from [`SignInRules`], which `App::after_context` stores.
+//! A legacy password shorter than 12 characters must change while
+//! `admin_auth.force_change_short_legacy_password` is on (ADR 0006 §6). Its
+//! hash is replaced too, with `must_change_password` in the same `UPDATE`
+//! ([`users::ActiveModel::require_password_change`]). The setting comes from
+//! [`SignInRules`], which `App::after_context` stores.
 //!
 //! A body that is not a JSON `{email, password}` is not a credential
 //! failure: it answers `422 invalid_body`, or `413 body_too_large` above the
@@ -125,6 +130,9 @@
 //!   account that was deactivated, trashed or had its sessions ended while
 //!   its password was being verified gets no session and no rehash: the
 //!   sign-in fails like any other;
+//! - a sign-in that goes on to the forced password change removes the throttle
+//!   counter too, since its password was right, but it is not complete: no
+//!   `last_login_at` and no entry. The password change completes it (below);
 //! - every failed sign-in commits one transaction of its own before its
 //!   `401`: the throttle counters and, for an account that the sign-in finds,
 //!   `login_failed`, with `account_locked` when the failure locks the account
@@ -186,8 +194,10 @@
 //! new session cookie, so only the browser that changed the password stays
 //! signed in (ADR 0006 §2). The cookie is the explicit refresh's: it keeps
 //! the `auth_time`, so the absolute limit still counts from the sign-in. A
-//! Bearer token, which is never refreshed (ADR 0006 §3), ends with the
-//! change, and the script signs in again.
+//! `password_change` session becomes a full one this way, which completes its
+//! sign-in: `last_login_at` and the `login` entry are written with the change
+//! (§4, "`last_login_at`"). A Bearer token, which is never refreshed
+//! (ADR 0006 §3), ends with the change, and the script signs in again.
 
 use axum::{
     Json,
@@ -213,14 +223,15 @@ use crate::{
     domain::{
         authz::RESOURCE_ACCESS,
         password_rule::check_new_password,
-        session::explicit_renewal,
+        password_step::PasswordStep,
+        session::{SessionScope, explicit_renewal},
         session_cookie::{cleared_session_cookie, session_cookie},
         throttle::{Locked, ThrottleKey},
     },
     dtos::admin::{
         auth::{
-            ChangePasswordRequest, LoginRequest, LoginResponse, LoginStep, MeResponse,
-            TokenRequest, TokenResponse, password_rule_envelope, wrong_current_password_envelope,
+            ChangePasswordRequest, LoginRequest, LoginResponse, MeResponse, TokenRequest,
+            TokenResponse, password_rule_envelope, wrong_current_password_envelope,
         },
         error::ErrorCode,
     },
@@ -299,7 +310,9 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 /// `401 invalid_credentials`, once it is counted ([`Attempt::record`]). A
 /// success sets `last_login_at`, replaces a legacy password hash and writes
 /// the `login` entry before it answers `{"step": "done"}` with the session
-/// cookie ([`sign_in_with_password`]).
+/// cookie ([`sign_in_with_password`]). The right password of an account that
+/// must change it answers `{"step": "change_password"}` with the cookie of a
+/// `password_change` session, without `last_login_at` and the entry.
 ///
 /// # Errors
 ///
@@ -323,22 +336,17 @@ pub async fn login(
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
-    sign_in_with_password(
-        &ctx,
-        client,
-        &request.email,
-        request.password,
-        |token, jwt| {
-            // The token travels only in the `HttpOnly` cookie, never in the
-            // body (ADR 0006 §3).
-            let cookie = session_cookie(token, jwt.expiration).map_err(Error::wrap)?;
-            format::render()
-                .header(SET_COOKIE, cookie)
-                .json(LoginResponse {
-                    step: LoginStep::Done,
-                })
-        },
-    )
+    sign_in_with_password(&ctx, client, &request.email, request.password, |right| {
+        // The token travels only in the `HttpOnly` cookie, never in the
+        // body (ADR 0006 §3).
+        let lifetime = right.jwt.expiration;
+        let cookie = session_cookie(&right.token()?, lifetime).map_err(Error::wrap)?;
+        format::render()
+            .header(SET_COOKIE, cookie)
+            .json(LoginResponse {
+                step: right.step.into(),
+            })
+    })
     .await
 }
 
@@ -355,7 +363,9 @@ pub async fn login(
 /// It checks and records the sign-in exactly as [`login`] does
 /// ([`sign_in_with_password`]), so every refusal is the browser sign-in's,
 /// byte for byte, and a success sets `last_login_at`, replaces a legacy
-/// password hash and writes the `login` entry. The answer is
+/// password hash and writes the `login` entry. Where [`login`] would open a
+/// `password_change` session, it answers `403 password_change_required` and
+/// signs no token. The answer is
 /// `200 {token, expires_at}` ([`TokenResponse`]) and sets no cookie: the
 /// token is for the script's `Authorization: Bearer` header, which the
 /// route table's guard never refreshes (ADR 0006 §3). `expires_at` is the
@@ -379,25 +389,52 @@ pub async fn token(
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
-    sign_in_with_password(
-        &ctx,
-        client,
-        &request.email,
-        request.password,
-        |token, jwt| {
-            let expires_at = token_expiry(&jwt.secret, token)?;
-            format::json(TokenResponse {
-                token: token.to_owned(),
-                expires_at,
-            })
-        },
-    )
+    sign_in_with_password(&ctx, client, &request.email, request.password, |right| {
+        if right.step != PasswordStep::Done {
+            return Ok(error_response(ErrorCode::PasswordChangeRequired));
+        }
+        let token = right.token()?;
+        let expires_at = token_expiry(&right.jwt.secret, &token)?;
+        format::json(TokenResponse { token, expires_at })
+    })
     .await
 }
 
-/// Checks a password sign-in, signs a full `admin` session token, builds the
-/// answer with `answer` and records the sign-in; the one path of [`login`]
-/// and [`token`] (ADR 0006 §3, §4).
+/// A right password, from which [`login`] and [`token`] build their answer.
+struct RightPassword<'a> {
+    /// The account, as the sign-in checked it.
+    user: &'a users::Model,
+    /// How the sign-in goes on.
+    step: PasswordStep,
+    /// The `auth.jwt` configuration, which signs the token.
+    jwt: &'a JwtConfig,
+    /// The instant of the attempt, the token's `auth_time`.
+    now: DateTime<Utc>,
+}
+
+impl RightPassword<'_> {
+    /// Signs the session token of this step's scope.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`users::Model::generate_session_token`].
+    fn token(&self) -> Result<String> {
+        // Loco's `exp` still reads the system time (recipe 7 step 4 of the
+        // project skill); in production the app clock is the system clock,
+        // so the two agree.
+        let JwtConfig {
+            secret, expiration, ..
+        } = self.jwt;
+        let scope = self.step.scope();
+        let token = self
+            .user
+            .generate_session_token(scope, secret, *expiration, self.now)?;
+        Ok(token)
+    }
+}
+
+/// Checks a password sign-in, builds the answer with `answer` and records the
+/// sign-in; the one path of [`login`] and [`token`] (ADR 0006 §3, §4).
 ///
 /// - `ctx`: the application context: the database, the app clock, the
 ///   sign-in rules and the `auth.jwt` configuration.
@@ -405,9 +442,9 @@ pub async fn token(
 ///   entry; the throttle counts on the address too.
 /// - `email`: the address as typed.
 /// - `password`: the password as typed; it moves to the thread that hashes it.
-/// - `answer`: builds the success answer from the signed token and the
-///   `auth.jwt` configuration it was signed with: the session cookie of the
-///   browser, or the token in the body for a script.
+/// - `answer`: builds the answer to a right password: the session cookie of
+///   the browser, or the token in the body for a script, which gets none when
+///   the account must change its password.
 ///
 /// A locked e-mail or client address answers `429 too_many_attempts` before
 /// anything is looked up or hashed ([`login_throttle::throttle_check`]), and
@@ -434,7 +471,7 @@ async fn sign_in_with_password<F>(
     answer: F,
 ) -> Result<Response>
 where
-    F: FnOnce(&str, &JwtConfig) -> Result<Response>,
+    F: FnOnce(RightPassword<'_>) -> Result<Response>,
 {
     let hashing = password_hashing(ctx)?;
     let force_change_short = sign_in_rules(ctx)?.force_change_short_legacy_password;
@@ -452,27 +489,28 @@ where
         Err(refusal) => return Ok(refusal),
     };
     let outcome =
-        users::Model::authenticate(account, &hashing, password, force_change_short).await?;
+        users::Model::authenticate(account, &hashing, password, force_change_short, now).await?;
     let (accepted, account_id) = match outcome {
         SignInOutcome::Busy(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
         SignInOutcome::Accepted(sign_in) => {
             let account_id = sign_in.user.id;
-            (Some(*sign_in), Some(account_id))
+            (Some((PasswordStep::Done, *sign_in)), Some(account_id))
+        }
+        SignInOutcome::MustChangePassword(sign_in) => {
+            let account_id = sign_in.user.id;
+            let accepted = (PasswordStep::ChangePassword, *sign_in);
+            (Some(accepted), Some(account_id))
         }
         SignInOutcome::Refused { account_id } => (None, Some(account_id)),
         SignInOutcome::UnknownAccount => (None, None),
     };
     let success = match &accepted {
-        Some(sign_in) => {
-            // Loco's `exp` still reads the system time (recipe 7 step 4 of the
-            // project skill); in production the app clock is the system clock,
-            // so the two agree.
-            let jwt = ctx.config.get_jwt_config()?;
-            let token = sign_in
-                .user
-                .generate_session_token(&jwt.secret, jwt.expiration, now)?;
-            Some(answer(&token, jwt)?)
-        }
+        Some((step, sign_in)) => Some(answer(RightPassword {
+            user: &sign_in.user,
+            step: *step,
+            jwt: ctx.config.get_jwt_config()?,
+            now,
+        })?),
         None => None,
     };
     // A sign-in that fails here after all, a failed write included, has
@@ -631,7 +669,8 @@ impl Attempt {
 
     /// Records the outcome of a sign-in: the accepted one, or the failure.
     ///
-    /// - `accepted`: the sign-in that the password check accepted, if it did.
+    /// - `accepted`: the sign-in whose password was right, if it was, and how
+    ///   it goes on.
     /// - `account_id`: the account that the sign-in found, if it found one.
     ///
     /// Returns whether the sign-in holds. An accepted one whose account
@@ -648,11 +687,11 @@ impl Attempt {
     /// why).
     async fn record(
         self,
-        accepted: Option<AcceptedSignIn>,
+        accepted: Option<(PasswordStep, AcceptedSignIn)>,
         account_id: Option<i64>,
     ) -> ModelResult<Result<bool, Locked>> {
-        if let Some(sign_in) = accepted {
-            let completed = self.complete(sign_in).await?;
+        if let Some((step, sign_in)) = accepted {
+            let completed = self.complete(step, sign_in).await?;
             if completed != Ok(false) {
                 return Ok(completed);
             }
@@ -663,10 +702,13 @@ impl Attempt {
     /// Records the accepted `sign_in` on one transaction: removes its throttle
     /// counter, sets `last_login_at`, stores the rehash of a legacy password
     /// and writes the `login` entry ([`users::ActiveModel::record_sign_in`]).
+    /// One that goes on to the forced password change writes neither
+    /// `last_login_at` nor the entry
+    /// ([`users::ActiveModel::require_password_change`]).
     ///
-    /// - `sign_in`: the sign-in that the password check accepted. Every token
-    ///   that a password sign-in issues is a full `admin` one, the only kind
-    ///   that sets `last_login_at` (ADR 0006 §4) and resets the throttle.
+    /// - `step`: how the sign-in goes on. Either way the password was right,
+    ///   which resets the throttle (ADR 0023 §3).
+    /// - `sign_in`: the sign-in whose password was right.
     ///
     /// Returns `true` once everything is committed. Returns [`Locked`] when
     /// other attempts locked the e-mail or the client address while the
@@ -678,13 +720,20 @@ impl Attempt {
     /// # Errors
     ///
     /// [`ModelError`] when a write fails; every write is rolled back.
-    async fn complete(&self, sign_in: AcceptedSignIn) -> ModelResult<Result<bool, Locked>> {
+    async fn complete(
+        &self,
+        step: PasswordStep,
+        sign_in: AcceptedSignIn,
+    ) -> ModelResult<Result<bool, Locked>> {
         let txn = match self.begin_accepted().await? {
             Ok(txn) => txn,
             Err(locked) => return Ok(Err(locked)),
         };
         let account = sign_in.into_active_model();
-        let recorded = account.record_sign_in(&txn, self.client.clone()).await?;
+        let recorded = match step {
+            PasswordStep::Done => account.record_sign_in(&txn, self.client.clone()).await?,
+            PasswordStep::ChangePassword => account.require_password_change(&txn).await?,
+        };
         let recorded = recorded.is_some();
         if recorded {
             txn.commit().await?;
@@ -892,8 +941,9 @@ pub async fn refresh(State(ctx): State<AppContext>, session: AdminSession) -> Re
 /// - `ctx`: the application context; the handler takes the database, the app
 ///   clock, the sign-in rules, the hashing permits, the session limits and
 ///   the `auth.jwt` configuration from it.
-/// - `session`: the checked admin session; a full `admin` one only. Without
-///   one the route table's guard has already answered `401 unauthorized`.
+/// - `session`: the checked admin session; an `admin` or a `password_change`
+///   one (ADR 0006 §4). Without one the route table's guard has already
+///   answered `401 unauthorized`.
 /// - `client`: the request id and the client address, for the throttle and
 ///   the activity entries.
 /// - `body`: the JSON body, or why it could not be read.
@@ -928,7 +978,7 @@ pub async fn refresh(State(ctx): State<AppContext>, session: AdminSession) -> Re
 #[debug_handler]
 pub async fn change_password(
     State(ctx): State<AppContext>,
-    session: AdminSession,
+    session: AdminSession<AdminOrPasswordChange>,
     ClientContext(client): ClientContext,
     body: Result<Json<ChangePasswordRequest>, JsonRejection>,
 ) -> Result<Response> {
@@ -1007,8 +1057,9 @@ pub(super) fn signed_in_email(user: &users::Model) -> Result<&str> {
     })
 }
 
-/// The step of [`change_password`] that writes: resets the throttle and
-/// stores the new password on one transaction.
+/// The step of [`change_password`] that writes: resets the throttle, stores
+/// the new password and, for a `password_change` session that becomes a full
+/// one, records the sign-in, on one transaction.
 ///
 /// - `ctx`: the application context; the step takes the session limits and
 ///   the `auth.jwt` configuration from it.
@@ -1029,7 +1080,7 @@ pub(super) fn signed_in_email(user: &users::Model) -> Result<&str> {
 async fn store_new_password(
     ctx: AppContext,
     attempt: Attempt,
-    session: AdminSession,
+    session: AdminSession<AdminOrPasswordChange>,
     password_hash: String,
 ) -> ModelResult<Result<Option<String>, Locked>> {
     let txn = match attempt.begin_accepted().await? {
@@ -1037,15 +1088,27 @@ async fn store_new_password(
         Err(locked) => return Ok(Err(locked)),
     };
     let Attempt { now, client, .. } = attempt;
-    let changed = session.user.change_password(&txn, password_hash, client);
-    let Some(changed) = changed.await? else {
+    let times = session_times(&session.claims).map_err(ModelError::wrap)?;
+    let limit = session_limits(&ctx).map_err(ModelError::wrap)?.absolute;
+    let renewal = explicit_renewal(session.carrier, now, times, limit);
+    let change = session
+        .user
+        .change_password(&txn, password_hash, client.clone());
+    let mut changed = change.await?;
+    if session.scope == SessionScope::PasswordChange && renewal.is_some() {
+        // The first full session since the sign-in, which is complete only
+        // now (ADR 0006 §4, "`last_login_at`").
+        if let Some(user) = changed {
+            let account = user.into_active_model();
+            changed = account.record_sign_in(&txn, client).await?;
+        }
+    }
+    let Some(changed) = changed else {
         txn.rollback().await?;
         return Ok(Ok(None));
     };
     // Built before the commit: a cookie that cannot be built changes nothing.
-    let times = session_times(&session.claims).map_err(ModelError::wrap)?;
-    let limit = session_limits(&ctx).map_err(ModelError::wrap)?.absolute;
-    let cookie = match explicit_renewal(session.carrier, now, times, limit) {
+    let cookie = match renewal {
         Some(renewed) => {
             renewed_session_cookie(&changed, times, renewed, &ctx).map_err(ModelError::wrap)?
         }

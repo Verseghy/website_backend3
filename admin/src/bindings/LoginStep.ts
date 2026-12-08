@@ -3,7 +3,8 @@
 /**
  * The step the sign-in continues with after a correct password.
  *
- * `done`: the full session cookie is set. ADR 0006 §4 also defines the
- * `totp` and `change_password` steps, which this version never sends.
+ * `done`: the full session cookie is set. `change_password`: the cookie
+ * opens only the forced password change. ADR 0006 §4 also defines the `totp`
+ * step, which this version never sends.
  */
-export type LoginStep = "done";
+export type LoginStep = "done" | "change_password";
