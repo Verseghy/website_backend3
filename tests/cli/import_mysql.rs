@@ -17,66 +17,19 @@
 use std::{fs, time::Duration};
 
 use backend3::domain::import_mysql::source_guard::COMPOSE_SOURCE_URL;
-use loco_rs::app::AppContext;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 use crate::{
     support::{
-        CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ScratchDir, cli_jwt_secret,
-        cli_totp_key, repository_root, run_cli, with_app,
+        CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, ScratchDir, child_database_url,
+        cli_jwt_secret, cli_totp_key, run_cli, wait_for_children_to_disconnect, with_app,
     },
     tasks::import_mysql_source::compose_source,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The `application_name` of the child processes' connections, so the test
-/// can wait for them to end.
-const CHILD_APPLICATION: &str = "backend3-import-cli-test";
-
-/// The test database's URL for a child process, with its connections
-/// tagged [`CHILD_APPLICATION`].
-fn child_database_url(ctx: &AppContext) -> String {
-    let mut url = url::Url::parse(&ctx.config.database.uri).expect("the test database URL");
-    url.query_pairs_mut()
-        .append_pair("application_name", CHILD_APPLICATION);
-    url.into()
-}
-
-/// Waits until the server has ended every session of the child processes.
-///
-/// A child closes its sockets when it exits, and PostgreSQL ends their
-/// sessions a moment later, on its own time. `with_app` drops the test's
-/// database when the test ends, and PostgreSQL refuses that while another
-/// session still uses it, so the test waits here first.
-async fn wait_for_children_to_disconnect(ctx: &AppContext) {
-    let sql = format!(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() 
-         AND application_name = '{CHILD_APPLICATION}'"
-    );
-    for _ in 0..500 {
-        let row = ctx
-            .db
-            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql.clone()))
-            .await
-            .expect("count the child sessions")
-            .expect("one row");
-        if row.try_get_by_index::<i64>(0).expect("a count") == 0 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("the child processes' database sessions did not end within 10 s");
-}
-
 /// The password of the source URL: no output may contain it.
 const PASSWORD: &str = "pw-cli-source-never-shown-c41d";
-
-/// The queue pool's acquire timeout of a child process. No variable sets
-/// it, and Loco's default of 500 ms, which the committed files keep, is too
-/// short for a debug build's connection on a slow or loaded machine ("pool
-/// timed out while waiting for an open connection").
-const QUEUE_OVERRIDE: &str = "queue:\n  connect_timeout: 30000\n";
 
 /// The scratch directories and the resolution file of one run.
 struct Run {
@@ -116,14 +69,11 @@ impl Run {
     /// `IMPORT_SOURCE_DATABASE_URL` set to `source` (unset for `None`).
     /// The variables that only config/production.yaml reads are set in
     /// every environment; the others ignore them.
-    /// The run reads the committed configuration, with [`QUEUE_OVERRIDE`].
     fn cli_in(&self, environment: &str, database_url: &str, source: Option<&str>) -> CliRun {
         let jwt_secret = cli_jwt_secret();
         let totp_key = cli_totp_key();
-        let config = self.config_folder(environment);
         let mut env = vec![
             ("LOCO_ENV", environment),
-            ("LOCO_CONFIG_FOLDER", config.as_str()),
             ("DATABASE_URL", database_url),
             ("HOST", "http://localhost"),
             ("MEDIA_PUBLIC_BASE_URL", CLI_MEDIA_PUBLIC_BASE_URL),
@@ -132,10 +82,11 @@ impl Run {
             ("TOTP_ENCRYPTION_KEY", totp_key.as_str()),
             // The child really connects to the test database, unlike the
             // other production CLI tests (300 ms, never meant to connect).
-            // production.yaml's 5000 ms default becomes the database pool's
-            // acquire timeout, which a loaded test machine can exceed ("pool
-            // timed out while waiting for an open connection"), so the run
-            // waits longer instead of failing; TIMEOUT still bounds the run.
+            // The 5000 ms default is the acquire timeout of the database
+            // pool and of the queue's pool, which a loaded test machine can
+            // exceed ("pool timed out while waiting for an open
+            // connection"), so the run waits longer instead of failing;
+            // TIMEOUT still bounds the run.
             ("DB_CONNECT_TIMEOUT", "30000"),
             // Every log line the process can write, to show that none of
             // them carries the source URL.
@@ -147,26 +98,6 @@ impl Run {
         let args = self.args();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         run_cli(&env, &args, TIMEOUT)
-    }
-
-    /// A configuration folder for the child process: the committed file of
-    /// `environment`, and [`QUEUE_OVERRIDE`] as the `.local.yaml` that Loco
-    /// merges over it.
-    fn config_folder(&self, environment: &str) -> String {
-        let folder = self.root.path().join("config");
-        let name = format!("{environment}.yaml");
-        fs::create_dir_all(&folder).expect("the configuration folder");
-        fs::copy(
-            repository_root().join("config").join(&name),
-            folder.join(&name),
-        )
-        .unwrap_or_else(|error| panic!("copy config/{name}: {error}"));
-        fs::write(
-            folder.join(format!("{environment}.local.yaml")),
-            QUEUE_OVERRIDE,
-        )
-        .expect("the queue override");
-        folder.to_string_lossy().into_owned()
     }
 
     /// Everything in the report directory, as text.
