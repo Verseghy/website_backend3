@@ -94,8 +94,14 @@ impl SafetyNetEntity for Broken {
         ProbeNotes.create(txn, actor).await
     }
 
-    async fn update(&self, txn: &DatabaseTransaction, actor: Actor, id: i64) -> ModelResult<()> {
-        ProbeNotes.update(txn, actor, id).await
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
+        ProbeNotes.update(txn, actor, id, revert_of).await
     }
 
     fn changed_fields(&self) -> Vec<String> {

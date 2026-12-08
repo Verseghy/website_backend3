@@ -161,9 +161,10 @@ pub async fn revision<E: Trashable>(
             revision_no,
             fields: fields
                 .into_iter()
-                .map(|(name, value)| RevisionFieldResponse {
-                    name: name.to_owned(),
-                    value,
+                .map(|field| RevisionFieldResponse {
+                    name: field.name.to_owned(),
+                    value: field.value,
+                    purged_ids: field.purged_ids,
                 })
                 .collect(),
         }),

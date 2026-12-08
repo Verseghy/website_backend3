@@ -27,7 +27,9 @@ import type { DeletionResponse } from "@/bindings/DeletionResponse"
 import type { LabelRequest } from "@/bindings/LabelRequest"
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
+import type { UpdateRequest } from "@/bindings/UpdateRequest"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
@@ -92,6 +94,8 @@ export const DELETION: DeletionResponse = {
 export interface StoredRevision extends RevisionResponse {
   /** The name and the colour that the label had. */
   readonly label: LabelRequest
+  /** The fields that the server sends, where they are not just those two. */
+  readonly fields?: readonly RevisionFieldResponse[]
 }
 
 /** The admin API as the label screens see it. */
@@ -101,7 +105,7 @@ export class FakeLabelsApi {
 
   /**
    * Every label's revisions, newest first; none at the start. A `PUT` adds
-   * one by {@link LABEL_EDITOR}.
+   * one by {@link LABEL_EDITOR}, a revert if it has a `revert_of`.
    */
   readonly revisions: StoredRevision[] = []
 
@@ -184,10 +188,12 @@ export class FakeLabelsApi {
       if (method === "PUT") {
         const { id } = this.labels[index]
         this.labels[index] = { id, ...this.lastRequest() }
+        const { revert_of } = this.saves.at(-1)
+          ?.body as UpdateRequest<LabelRequest>
         this.revisions.unshift({
           revision_no: this.revisions.length + 1,
           created_at: "2026-11-30T08:00:00Z",
-          reason: "update",
+          reason: revert_of === undefined ? "update" : "revert",
           actor: { kind: "user", name: LABEL_EDITOR.name, active: true },
           label: this.lastRequest(),
         })
@@ -293,14 +299,14 @@ export class FakeLabelsApi {
     query: URLSearchParams
   ): Response {
     if (number !== undefined) {
-      const { name, color } = this.revisions.find(
+      const { label, fields } = this.revisions.find(
         ({ revision_no }) => revision_no === Number(number)
-      )!.label
+      )!
       return json(200, {
         revision_no: Number(number),
-        fields: [
-          { name: "name", value: name },
-          { name: "color", value: color },
+        fields: fields ?? [
+          { name: "name", value: label.name, purged_ids: [] },
+          { name: "color", value: label.color, purged_ids: [] },
         ],
       })
     }

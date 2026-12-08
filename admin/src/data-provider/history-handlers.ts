@@ -97,14 +97,19 @@ export function parseRevisionFields(
   }
   const fields: RevisionFieldResponse[] = []
   for (const field of value.fields as unknown[]) {
+    if (!isRecord(field)) {
+      return undefined
+    }
+    const { name, value: stored, purged_ids } = field
     if (
-      !isRecord(field) ||
-      typeof field.name !== "string" ||
-      field.value === undefined
+      typeof name !== "string" ||
+      stored === undefined ||
+      !Array.isArray(purged_ids) ||
+      !purged_ids.every(isRecordId)
     ) {
       return undefined
     }
-    fields.push({ name: field.name, value: field.value })
+    fields.push({ name, value: stored, purged_ids })
   }
   return { revision_no: value.revision_no, fields }
 }

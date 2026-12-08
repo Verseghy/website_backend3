@@ -14,6 +14,9 @@ export interface RevisionPair {
   readonly after: number
 }
 
+/** What is compared of a revision's field. */
+export type ComparedField = Pick<RevisionFieldResponse, "name" | "value">
+
 /** One row of the before/after table. */
 export interface FieldChange {
   /** The field's name. */
@@ -52,8 +55,8 @@ export function latestPair(
  *   does.
  */
 export function compareFields(
-  before: readonly RevisionFieldResponse[],
-  after: readonly RevisionFieldResponse[]
+  before: readonly ComparedField[],
+  after: readonly ComparedField[]
 ): FieldChange[] {
   const old = new Map(before.map(({ name, value }) => [name, value]))
   const current = new Map(after.map(({ name, value }) => [name, value]))

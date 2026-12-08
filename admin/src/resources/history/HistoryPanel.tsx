@@ -10,7 +10,9 @@
  *
  * - It starts closed and asks the server nothing until it is opened.
  * - It sits outside the form, so its buttons and radio buttons never count
- *   as an edit and never save.
+ *   as an edit and never save. „Visszaállítás erre a változatra”, on every
+ *   revision but the newest, only fills the form (`./LoadedRevision.tsx`); it
+ *   shows to an account that may edit the record (ADR 0007).
  * - Every value is a React text node: a snapshot's text is never parsed as
  *   HTML (ADR 0011 §4). The server leaves the rich-text fields out of a
  *   revision until the sanitised view of `docs/design/editor.md` §12.3
@@ -19,6 +21,7 @@
  */
 import { ChevronDown, ChevronRight } from "lucide-react"
 import {
+  useCanAccess,
   useRecordContext,
   useResourceContext,
   useTranslateLabel,
@@ -26,6 +29,7 @@ import {
 import { useId, useState } from "react"
 
 import { RecordAccessGate } from "@/auth/access-buttons"
+import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -49,6 +53,7 @@ import {
 } from "./compare-revisions"
 import {
   useActivity,
+  useLoadRevision,
   useRevisionFields,
   useRevisions,
   type HistoryList,
@@ -57,6 +62,21 @@ import {
 
 /** A cell whose text may be long. */
 const WRAPPED = "wrap-anywhere whitespace-pre-wrap"
+
+/**
+ * A table whose columns do not fit a narrow window. Its texts wrap, and in a
+ * panel narrower than Tailwind's `2xl` container each row becomes a few lines
+ * of its cells, so that nothing is cut off. The column headers are for screen
+ * readers only then, and a cell that needs its header shows its `data-label`.
+ */
+const STACKED = [
+  "[&_td]:whitespace-normal",
+  "@max-2xl:block @max-2xl:[&_thead]:sr-only @max-2xl:[&_tbody]:block",
+  "@max-2xl:[&_tr]:flex @max-2xl:[&_tr]:flex-wrap @max-2xl:[&_tr]:items-center",
+  "@max-2xl:[&_td]:py-1 @max-2xl:[&_td:empty]:hidden",
+  "@max-2xl:[&_td[data-label]]:before:mr-1",
+  "@max-2xl:[&_td[data-label]]:before:content-[attr(data-label)_':']",
+].join(" ")
 
 /**
  * The panel of the surrounding edit page's record.
@@ -88,7 +108,7 @@ function RecordHistory() {
   }
   const Chevron = open ? ChevronDown : ChevronRight
   return (
-    <section className="mt-8 max-w-4xl">
+    <section className="@container mt-8 max-w-4xl">
       <h3>
         <Button
           type="button"
@@ -200,6 +220,7 @@ function Revisions({ record }: { readonly record: HistoryRecord }) {
         </p>
       ) : (
         <RevisionTable
+          record={record}
           labelledBy={heading}
           revisions={rows}
           pair={pair}
@@ -218,6 +239,8 @@ function Revisions({ record }: { readonly record: HistoryRecord }) {
 
 /** Props of the internal {@link RevisionTable}. */
 interface RevisionTableProps {
+  /** The record. */
+  readonly record: HistoryRecord
   /** The id of the table's heading. */
   readonly labelledBy: string
   /** The loaded revisions, newest first. */
@@ -229,13 +252,15 @@ interface RevisionTableProps {
 }
 
 /**
- * The list of revisions with the two radio columns that pick a pair. A
- * button that would put the newer revision first is disabled.
+ * The list of revisions with the two radio columns that pick a pair, and the
+ * buttons that load one into the form. A radio button that would put the newer
+ * revision first is disabled.
  *
  * @param props - see {@link RevisionTableProps}.
  * @returns the table.
  */
 function RevisionTable({
+  record,
   labelledBy,
   revisions,
   pair,
@@ -245,8 +270,16 @@ function RevisionTable({
   // Native radio buttons: the two groups share the rows, and a Base UI
   // group is one element around its own buttons.
   const group = useId()
+  const { canAccess } = useCanAccess({
+    action: "edit",
+    resource: record.resource,
+    record: useRecordContext(),
+  })
+  const { load, isPending } = useLoadRevision(record)
+  // The newest revision is what the record holds already.
+  const canRevert = canAccess === true && revisions.length > 1
   return (
-    <Table aria-labelledby={labelledBy}>
+    <Table aria-labelledby={labelledBy} className={STACKED}>
       <TableHeader>
         <TableRow>
           {pair === undefined ? null : (
@@ -259,14 +292,17 @@ function RevisionTable({
           <TableHead>{t("history.columns.time")}</TableHead>
           <TableHead>{t("history.columns.actor")}</TableHead>
           <TableHead>{t("history.columns.reason")}</TableHead>
+          {canRevert ? (
+            <TableHead>{t("history.columns.action")}</TableHead>
+          ) : null}
         </TableRow>
       </TableHeader>
       <TableBody>
-        {revisions.map(({ revision_no, created_at, actor, reason }) => (
+        {revisions.map(({ revision_no, created_at, actor, reason }, index) => (
           <TableRow key={revision_no}>
             {pair === undefined ? null : (
               <>
-                <TableCell>
+                <TableCell data-label={t("history.compare.before")}>
                   <input
                     type="radio"
                     name={`${group}-before`}
@@ -278,7 +314,7 @@ function RevisionTable({
                     onChange={() => onPick({ ...pair, before: revision_no })}
                   />
                 </TableCell>
-                <TableCell>
+                <TableCell data-label={t("history.compare.after")}>
                   <input
                     type="radio"
                     name={`${group}-after`}
@@ -302,6 +338,24 @@ function RevisionTable({
               <ActorName actor={actor} />
             </TableCell>
             <TableCell>{t(`history.reason.${reason}`)}</TableCell>
+            {canRevert ? (
+              <TableCell>
+                {index === 0 ? null : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={t("history.revert.action_for", {
+                      number: revision_no,
+                    })}
+                    disabled={isPending}
+                    onClick={() => load(revision_no)}
+                  >
+                    {t("history.revert.action")}
+                  </Button>
+                )}
+              </TableCell>
+            ) : null}
           </TableRow>
         ))}
       </TableBody>
@@ -317,12 +371,24 @@ interface ComparisonProps {
   readonly pair: RevisionPair
 }
 
+/** Two revisions whose fields are both there. */
+interface LoadedPair {
+  /** Their numbers. */
+  readonly pair: RevisionPair
+  /** The older one's fields. */
+  readonly before: readonly RevisionFieldResponse[]
+  /** The newer one's fields. */
+  readonly after: readonly RevisionFieldResponse[]
+}
+
 /**
  * The before/after table of two revisions: every field that the server
  * sends, the changed ones marked.
  *
  * @param props - see {@link ComparisonProps}.
- * @returns the table; nothing while a revision loads.
+ * @returns the table. While a newly picked revision loads, the last pair's
+ *   stays, under its own numbers, so that the page does not jump; nothing
+ *   before the first pair is there.
  */
 function Comparison({ record, pair }: ComparisonProps) {
   const t = useT()
@@ -330,16 +396,24 @@ function Comparison({ record, pair }: ComparisonProps) {
   const heading = useId()
   const before = useRevisionFields(record, pair.before)
   const after = useRevisionFields(record, pair.after)
+  const [shown, setShown] = useState<LoadedPair>()
+  if (
+    before.data !== undefined &&
+    after.data !== undefined &&
+    (shown?.pair.before !== pair.before || shown.pair.after !== pair.after)
+  ) {
+    setShown({ pair, before: before.data, after: after.data })
+  }
   const failed = [before, after].filter(({ isError }) => isError)
   if (failed.length > 0) {
     return (
       <Failure retry={() => failed.forEach((query) => void query.refetch())} />
     )
   }
-  if (before.data === undefined || after.data === undefined) {
+  if (shown === undefined) {
     return null
   }
-  const rows = compareFields(before.data, after.data)
+  const rows = compareFields(shown.before, shown.after)
   return (
     <section aria-labelledby={heading} className="space-y-3">
       <h4 id={heading} className="font-semibold">
@@ -355,10 +429,10 @@ function Comparison({ record, pair }: ComparisonProps) {
           <TableRow>
             <TableHead>{t("history.columns.field")}</TableHead>
             <TableHead>
-              {t("history.compare.pick_before", { number: pair.before })}
+              {t("history.compare.pick_before", { number: shown.pair.before })}
             </TableHead>
             <TableHead>
-              {t("history.compare.pick_after", { number: pair.after })}
+              {t("history.compare.pick_after", { number: shown.pair.after })}
             </TableHead>
           </TableRow>
         </TableHeader>
@@ -427,7 +501,7 @@ function Activity({ record }: { readonly record: HistoryRecord }) {
       {rows === undefined ? null : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("activity.none")}</p>
       ) : (
-        <Table aria-labelledby={heading}>
+        <Table aria-labelledby={heading} className={STACKED}>
           <TableHeader>
             <TableRow>
               <TableHead>{t("history.columns.time")}</TableHead>
@@ -447,7 +521,7 @@ function Activity({ record }: { readonly record: HistoryRecord }) {
                   <ActorName actor={entry.actor} />
                 </TableCell>
                 <TableCell>{t(`activity.action.${entry.action}`)}</TableCell>
-                <TableCell className={WRAPPED}>
+                <TableCell data-label={t("history.columns.changed")}>
                   {entry.changed_fields
                     .map((source) =>
                       translateLabel({ source, resource: record.resource })

@@ -67,7 +67,13 @@ describe("createHistoryHandlers", () => {
   })
 
   it("asks for the fields of one revision", async () => {
-    const body = { revision_no: 2, fields: [{ name: "name", value: null }] }
+    const body = {
+      revision_no: 2,
+      fields: [
+        { name: "name", value: null, purged_ids: [] },
+        { name: "label_ids", value: [3, 1], purged_ids: [1] },
+      ],
+    }
     const { provider: data, fetch } = provider(body)
     await expect(
       data.getRevisionFields("labels", { id: 7, revisionNo: 2 })
@@ -122,8 +128,10 @@ describe("createHistoryHandlers", () => {
     null,
     { revision_no: 3, fields: [] },
     { revision_no: 2, fields: {} },
-    { revision_no: 2, fields: [{ name: 1, value: 1 }] },
-    { revision_no: 2, fields: [{ name: "name" }] },
+    { revision_no: 2, fields: [{ name: 1, value: 1, purged_ids: [] }] },
+    { revision_no: 2, fields: [{ name: "name", purged_ids: [] }] },
+    { revision_no: 2, fields: [{ name: "name", value: 1 }] },
+    { revision_no: 2, fields: [{ name: "a", value: 1, purged_ids: ["1"] }] },
   ])("refuses the fields %j of revision 2", async (body) => {
     const { provider: data } = provider(body)
     await expect(

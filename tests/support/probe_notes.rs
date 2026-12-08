@@ -270,7 +270,7 @@ pub async fn create(
 /// - `txn`: the save's transaction.
 /// - `actor`: who saves it.
 /// - `id`: the note.
-/// - `reason`: [`Reason::Update`] or [`Reason::Revert`].
+/// - `revert_of`: the revision that the save was loaded from, for a revert.
 /// - `snapshot`: its fields after the save.
 ///
 /// # Errors
@@ -280,7 +280,7 @@ pub async fn update(
     txn: &DatabaseTransaction,
     actor: Actor,
     id: i64,
-    reason: Reason,
+    revert_of: Option<i32>,
     snapshot: &ProbeNoteRevision,
 ) -> ModelResult<Saved> {
     update_row(txn, actor, id, snapshot).await;
@@ -289,7 +289,8 @@ pub async fn update(
         actor,
         Save {
             label: Some(snapshot.title.clone()),
-            ..Save::new(id, reason, snapshot)
+            revert_of,
+            ..Save::new(id, Reason::of_edit(revert_of), snapshot)
         },
     )
     .await
@@ -334,11 +335,15 @@ impl SafetyNetEntity for ProbeNotes {
             .map(|(id, _)| id)
     }
 
-    async fn update(&self, txn: &DatabaseTransaction, actor: Actor, id: i64) -> ModelResult<()> {
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
         let next = next_note(&snapshot_of(txn, id).await);
-        update(txn, actor, id, Reason::Update, &next)
-            .await
-            .map(|_| ())
+        update(txn, actor, id, revert_of, &next).await.map(|_| ())
     }
 
     fn changed_fields(&self) -> Vec<String> {

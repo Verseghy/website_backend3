@@ -248,6 +248,10 @@ pub struct RevisionFieldResponse {
     /// Its value: any JSON value.
     #[ts(type = "unknown")]
     pub value: Value,
+    /// The ids in `value` whose rows were permanently deleted since, which a
+    /// revert leaves out (ADR 0011 §4). Empty for a field that holds no ids.
+    #[ts(type = "Array<number>")]
+    pub purged_ids: Vec<i64>,
 }
 
 /// An activity entry as a record's history lists it.
@@ -343,10 +347,12 @@ mod tests {
                 RevisionFieldResponse {
                     name: "name".to_owned(),
                     value: json!("Ünnepség"),
+                    purged_ids: vec![],
                 },
                 RevisionFieldResponse {
-                    name: "color".to_owned(),
-                    value: Value::Null,
+                    name: "label_ids".to_owned(),
+                    value: json!([3, 1]),
+                    purged_ids: vec![1],
                 },
             ],
         };
@@ -355,8 +361,8 @@ mod tests {
             json!({
                 "revision_no": 1,
                 "fields": [
-                    {"name": "name", "value": "Ünnepség"},
-                    {"name": "color", "value": null},
+                    {"name": "name", "value": "Ünnepség", "purged_ids": []},
+                    {"name": "label_ids", "value": [3, 1], "purged_ids": [1]},
                 ],
             })
         );

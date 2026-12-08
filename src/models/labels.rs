@@ -21,7 +21,8 @@
 //! save can set the name and the colour and nothing else (parity SHR-10).
 //! Each writes the row, then the label's next revision
 //! ([`LabelRevision`], built from the stored row) and the `create` or
-//! `update` entry that names it and, for an update, its changed fields,
+//! `update` entry (`revert` for an edit that was loaded from an earlier
+//! revision) that names it and, for an edit, its changed fields,
 //! through `revisions::record_save`, in the caller's transaction (ADR 0011
 //! §4, §5, §7): a failure of any part fails the save, and the caller's
 //! rollback leaves nothing behind.
@@ -362,7 +363,7 @@ impl Model {
         .insert(txn)
         .await
         .map_err(|error| unique_index::conflict_or_error(error, LIVE_NAME_INDEX))?;
-        record_save(txn, actor, &label, Reason::Create, request_id).await?;
+        record_save(txn, actor, &label, Reason::Create, None, request_id).await?;
         Ok(label)
     }
 
@@ -379,9 +380,10 @@ impl Model {
 
 impl ActiveModel {
     /// Saves `input` over this live label as `actor`: the row, then its
-    /// next revision and the `update` entry with the names of the fields
-    /// that changed since the latest revision, in `txn` (ADR 0011 §7), and
-    /// returns the stored row.
+    /// next revision and the `update` entry (`revert` for a save that was
+    /// loaded from an earlier revision) with the names of the fields that
+    /// changed since the latest revision, in `txn` (ADR 0011 §7), and returns
+    /// the stored row.
     ///
     /// - `self`: the label, from a stored row (`into_active_model`). Only
     ///   its `id` is read: the columns the edit writes come from `input`, so
@@ -391,6 +393,9 @@ impl ActiveModel {
     /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
     ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
     /// - `input`: the checked name and colour.
+    /// - `revert_of`: the number of the revision that the editor loaded into
+    ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
+    ///   request gave it.
     /// - `request_id`: Loco's request id, written on the revision and the
     ///   entry; `None` outside a request.
     ///
@@ -409,14 +414,16 @@ impl ActiveModel {
     /// - [`ModelError::EntityAlreadyExists`] when another live label already
     ///   has the name, compared without regard to case ([`LIVE_NAME_INDEX`]);
     ///   `txn` is aborted then, and only a rollback is left to do;
-    /// - every error of `revisions::record_save`, among them a refused
-    ///   activity entry;
+    /// - every error of `revisions::record_save`, among them a `revert_of`
+    ///   that names no revision of the label
+    ///   (`revisions::unknown_revert_of`) and a refused activity entry;
     /// - [`ModelError::DbErr`] when another statement fails.
     pub async fn edit(
         self,
         txn: &DatabaseTransaction,
         actor: Actor,
         input: &LabelInput,
+        revert_of: Option<i32>,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
         let id = match self.id {
@@ -441,7 +448,15 @@ impl ActiveModel {
             .into_iter()
             .next()
             .ok_or(ModelError::EntityNotFound)?;
-        record_save(txn, actor, &label, Reason::Update, request_id).await?;
+        record_save(
+            txn,
+            actor,
+            &label,
+            Reason::of_edit(revert_of),
+            revert_of,
+            request_id,
+        )
+        .await?;
         Ok(label)
     }
 
@@ -535,13 +550,15 @@ impl ActiveModel {
 /// - `actor`: who saved it.
 /// - `label`: the stored row after the write; the snapshot is built from
 ///   it, so the revision is the record as the database holds it.
-/// - `reason`: [`Reason::Create`] or [`Reason::Update`].
+/// - `reason`: [`Reason::Create`], or an edit's [`Reason::of_edit`].
+/// - `revert_of`: the revision that a revert was loaded from.
 /// - `request_id`: Loco's request id, if any.
 async fn record_save(
     txn: &DatabaseTransaction,
     actor: Actor,
     label: &Model,
     reason: Reason,
+    revert_of: Option<i32>,
     request_id: Option<String>,
 ) -> ModelResult<()> {
     let snapshot = label.revision_snapshot();
@@ -549,6 +566,7 @@ async fn record_save(
         txn,
         actor,
         Save {
+            revert_of,
             label: Some(label.name.clone()),
             request_id,
             ..Save::new(label.id, reason, &snapshot)

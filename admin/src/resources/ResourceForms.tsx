@@ -27,7 +27,9 @@
  *   inputs nobody typed into. ra-core leaves the form on the first and
  *   resets every input on the second.
  * - The edit page ends with the history panel, „Előzmények”, which ra-core
- *   does not have (ADR 0011 §8; `history/HistoryPanel.tsx`).
+ *   does not have (ADR 0011 §8; `history/HistoryPanel.tsx`). Its
+ *   „Visszaállítás erre a változatra” loads a revision into the page's form,
+ *   which says so above its inputs (`history/LoadedRevision.tsx`).
  * - The edit page's „Törlés” asks first, and its notice offers the way back
  *   (`trash/TrashButtons.tsx`). The kit's deletes without asking. It shows
  *   only to an account whose access map offers `delete` on the resource.
@@ -36,6 +38,7 @@
  * imports the kit's `Create` or `Edit`.
  */
 import { HttpError, useRedirect, useResourceContext } from "ra-core"
+import { useRef } from "react"
 
 import {
   Create,
@@ -49,6 +52,11 @@ import { cn } from "@/lib/utils"
 
 import { SaveToolbar } from "./SaveToolbar"
 import { HistoryPanel } from "./history/HistoryPanel"
+import {
+  LoadedRevisionNotice,
+  RevisionLoaderContext,
+  type RevisionLoader,
+} from "./history/LoadedRevision"
 import { useNotifyRejection } from "./notify-rejection"
 import { MoveToTrashButton } from "./trash/TrashButtons"
 import type { TrashableRecord } from "./trash/TrashDataTable"
@@ -114,6 +122,7 @@ export function ResourceEdit({
   const redirect = useRedirect()
   const notifyRejection = useNotifyRejection()
   const onError = useSaveRejected()
+  const revisionLoader = useRef<RevisionLoader>(null)
   return (
     <Edit
       redirect="list"
@@ -137,8 +146,10 @@ export function ResourceEdit({
         },
       }}
     >
-      {children}
-      <HistoryPanel />
+      <RevisionLoaderContext value={revisionLoader}>
+        {children}
+        <HistoryPanel />
+      </RevisionLoaderContext>
     </Edit>
   )
 }
@@ -155,10 +166,12 @@ const KEEP_TYPED_VALUES = { keepDirtyValues: true }
  *
  * @param props - the kit `SimpleForm`'s props, without `toolbar` and
  *   `resetOptions`.
- * @returns the form, wide enough for the toolbar's four buttons in a row.
+ * @returns the form, wide enough for the toolbar's four buttons in a row; on
+ *   an edit page it starts with the notice of a loaded revision.
  */
 export function ResourceForm({
   className,
+  children,
   ...props
 }: Omit<SimpleFormProps, "toolbar" | "resetOptions">) {
   return (
@@ -167,6 +180,9 @@ export function ResourceForm({
       {...props}
       resetOptions={KEEP_TYPED_VALUES}
       toolbar={<SaveToolbar />}
-    />
+    >
+      <LoadedRevisionNotice />
+      {children}
+    </SimpleForm>
   )
 }

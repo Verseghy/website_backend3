@@ -156,7 +156,7 @@ pub async fn assert_delete_and_restore<E: TrashEntity>(
     // Another record, whose row and revisions no step may touch.
     assert_create(db, entity, author).await;
     let id = assert_create(db, entity, author).await;
-    assert_update(db, entity, author, id).await;
+    assert_update(db, entity, author, id, None).await;
     let delete = async |txn: &DatabaseTransaction| entity.move_to_trash(txn, actor, id).await;
     let restore = async |txn: &DatabaseTransaction| entity.restore(txn, actor, id).await;
 

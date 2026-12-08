@@ -135,6 +135,21 @@ pub fn ordered_fields<S: RevisionSnapshot>(
         .collect()
 }
 
+/// The ids that a snapshot field holds ([`super::revision::Reference`]): one
+/// id, `null` or a list of ids, in the stored order.
+///
+/// - `value`: the field's value.
+///
+/// A value of another shape, which only a newer release can have written,
+/// holds none.
+#[must_use]
+pub fn reference_ids(value: &Value) -> Vec<i64> {
+    match value {
+        Value::Array(ids) => ids.iter().filter_map(Value::as_i64).collect(),
+        id => id.as_i64().into_iter().collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -142,7 +157,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::{activity::changed_fields_details, revision::check_snapshot_type};
+    use crate::domain::{
+        activity::changed_fields_details,
+        revision::{Reference, check_snapshot_type},
+    };
 
     /// A snapshot type whose fields are not in alphabetical order.
     #[derive(Serialize, Deserialize)]
@@ -156,6 +174,10 @@ mod tests {
         const ENTITY_TYPE: &'static str = "notes";
         const SCHEMA_VERSION: i32 = 1;
         const FIELDS: &'static [&'static str] = &["title", "body", "label_ids"];
+        const REFERENCES: &'static [Reference] = &[Reference {
+            field: "label_ids",
+            table: "labels",
+        }];
     }
 
     /// A snapshot type with rich text between its plain fields.
@@ -275,7 +297,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_reference_holds_one_id_none_or_a_list() {
+        for (value, expected) in [
+            (json!(4), vec![4]),
+            (json!(null), vec![]),
+            (json!([]), vec![]),
+            (json!([3, 1, 3]), vec![3, 1, 3]),
+            // Shapes that no snapshot type of this release has.
+            (json!("4"), vec![]),
+            (json!({"id": 4}), vec![]),
+            (json!([{"id": 4}, 5, 1.5]), vec![5]),
+        ] {
+            assert_eq!(reference_ids(&value), expected, "{value}");
+        }
+    }
+
     proptest! {
+        #[test]
+        fn every_id_of_a_list_is_read_in_its_order(
+            ids in proptest::collection::vec(any::<i64>(), 0..8)
+        ) {
+            prop_assert_eq!(reference_ids(&json!(ids)), ids);
+        }
+
         #[test]
         fn every_revision_number_is_read_back(number in 1..=i32::MAX) {
             prop_assert_eq!(revision_no(&number.to_string()), Some(number));

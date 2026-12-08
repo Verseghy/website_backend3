@@ -67,6 +67,7 @@ const WRITE_REFUSAL_PARAMS = {
   field_too_long: ["max"],
   field_invalid_character: [],
   field_invalid_color: [],
+  invalid_revert_of: [],
   "label.name_taken": ["name"],
   "label.restore_name_taken": ["name"],
   "media.invalid_path": [],

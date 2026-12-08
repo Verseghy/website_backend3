@@ -15,6 +15,7 @@ import { renderHungarian } from "@/test/render"
 
 import { DataProviderConfigError, createDataProvider } from "./data-provider"
 import { UnreadableAnswerError } from "./list-handlers"
+import { LOADED_REVISION } from "./loaded-revision"
 import { createWriteHandlers, saveRefusalError } from "./write-handlers"
 
 /** The probe resource's options: a record with an id and a title. */
@@ -104,6 +105,36 @@ describe("createWriteHandlers", () => {
       "/api/admin/probes/7",
       expect.objectContaining({ method: "PUT", body: '{"title":"Új"}' })
     )
+  })
+
+  it("sends the number of a loaded revision beside the request DTO", async () => {
+    const data = { ...UPDATE.data, [LOADED_REVISION]: 3 }
+    const { fetch, provider } = setUp(json(200, { id: 7, title: "Új" }))
+    await provider.update("probes", { ...UPDATE, data })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/probes/7",
+      expect.objectContaining({ body: '{"title":"Új","revert_of":3}' })
+    )
+  })
+
+  it("shows a refused revision number as a notification: it has no input", async () => {
+    const data = { ...UPDATE.data, [LOADED_REVISION]: 3 }
+    const { provider } = setUp(
+      json(422, {
+        error: "invalid_revert_of",
+        description: "the record has no revision 3 to revert to",
+        field: "revert_of",
+        params: {},
+      })
+    )
+    const error: unknown = await provider
+      .update("probes", { ...UPDATE, data })
+      .catch((reason: unknown) => reason)
+    expect(error).toMatchObject({
+      status: 422,
+      message: "errors.invalid_revert_of",
+    })
+    expect((error as HttpError).body).not.toHaveProperty("errors")
   })
 
   it("answers an id that cannot name a record with not_found, without a request", async () => {
