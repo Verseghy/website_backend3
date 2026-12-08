@@ -201,12 +201,17 @@ describe("an image input", () => {
     })
   })
 
-  it("waits for the first save of a new record", async () => {
+  it("takes and drops a file for a new record too", async () => {
     const onSubmit = mountForm({})
-    expect(button(TEXTS.choose)).toBeDisabled()
-    expect(button(TEXTS.choose)).toHaveAccessibleDescription(
-      "Képfeltöltés az első mentés után lehetséges."
+    await choose(png("rossz.png"))
+    await userEvent.click(button(TEXTS.undo))
+    expect(screen.queryByRole("img")).toBeNull()
+    await choose(new File(["x"], "a.pdf"))
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      hu.errors.image_not_allowed
     )
-    await expect(saved(onSubmit)).resolves.toBeUndefined()
+    const file = png("jo.png")
+    await choose(file)
+    await expect(saved(onSubmit)).resolves.toBe(file)
   })
 })

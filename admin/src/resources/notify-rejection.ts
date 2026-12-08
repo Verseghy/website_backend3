@@ -8,21 +8,31 @@ import { HttpError, useNotify } from "ra-core"
 import { parseErrorEnvelope } from "@/api/error-envelope"
 
 /**
+ * The values of a data-provider rejection's message.
+ *
+ * @param error - the rejection; its `message` is what they are for.
+ * @returns the `params` of the envelope that an `HttpError` of
+ *   `refusalError` carries, and `_`, what shows for a message that is no key
+ *   of `hu.ts`: the server's own text for a code this build does not know.
+ */
+export function rejectionValues(error: Error): Record<string, string | number> {
+  const envelope =
+    error instanceof HttpError ? parseErrorEnvelope(error.body) : undefined
+  return { ...envelope?.params, _: error.message }
+}
+
+/**
  * A notification for a data-provider rejection.
  *
- * @returns a function that shows the rejection's message, filled with the
- *   `params` of the envelope that an `HttpError` of `refusalError` carries.
+ * @returns a function that shows the rejection's message, filled with its
+ *   {@link rejectionValues}.
  */
 export function useNotifyRejection(): (error: Error) => void {
   const notify = useNotify()
   return (error) => {
-    const envelope =
-      error instanceof HttpError ? parseErrorEnvelope(error.body) : undefined
     notify(error.message, {
       type: "error",
-      // `_` is what shows for a message that is no key of hu.ts: the
-      // server's own text for a code this build does not know.
-      messageArgs: { ...envelope?.params, _: error.message },
+      messageArgs: rejectionValues(error),
     })
   }
 }

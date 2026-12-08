@@ -23,6 +23,12 @@
  * nothing is saved. When a text is refused after it, the image is saved
  * already, and the next save sends its address instead of the file.
  *
+ * A create cannot send the file first, because the upload needs the record's
+ * id. It saves the texts, then uploads (research: DECISIONS R47 (D205)). When
+ * only the upload fails, the record exists, and the create rejects with
+ * {@link SavedWithoutImageError}: the create page must not save again
+ * (`src/resources/ResourceForms.tsx`).
+ *
  * Each handler sends through its context's `request`, so a save whose
  * session ended waits for the in-place sign-in and is sent again after it
  * (ADR 0006, "Follow-up work"). A refusal rejects with
@@ -80,7 +86,9 @@ export interface WriteHandlersOptions<Row extends ListRow> {
   readonly toUpdateRequest?: WriteHandlersOptions<Row>["toRequest"]
   /**
    * The member of the record and of its update DTO that an `ImageInput`
-   * edits, for example `image`, if the resource has one.
+   * edits, for example `image`, if the resource has one. The create's DTO
+   * does not have it: a new record exists before its image, so an image that
+   * the create requires cannot be one.
    */
   readonly imageField?: string & keyof Row
 }
@@ -142,7 +150,36 @@ export function saveRefusalError(
 }
 
 /**
+ * The rejection of a create that saved the record but not its image. It has
+ * the upload's message and status, so `authProvider.checkError` treats it as
+ * the upload's own rejection. It never has a `body`, whose `errors` ra-core
+ * would show in the create form.
+ */
+export class SavedWithoutImageError extends Error {
+  /** The new record's id. */
+  readonly id: number
+  /** The HTTP status of a refused upload; none for any other failure. */
+  readonly status: number | undefined
+  /** Why the upload failed. */
+  declare readonly cause: Error
+
+  /**
+   * @param id - the new record's id.
+   * @param cause - the upload's rejection.
+   */
+  constructor(id: number, cause: Error) {
+    super(cause.message, { cause })
+    this.name = "SavedWithoutImageError"
+    this.id = id
+    this.status = cause instanceof HttpError ? cause.status : undefined
+  }
+}
+
+/**
  * Builds the `create` and `update` handlers of one resource.
+ *
+ * A `create` whose image alone fails rejects with
+ * {@link SavedWithoutImageError}.
  *
  * An `update` whose id cannot name a record (`recordId`) rejects with the
  * Hungarian `not_found` message and status `404`, as `getOne` does, without
@@ -290,7 +327,19 @@ export function createWriteHandlers<Row extends ListRow>(
   return {
     async create(params, context) {
       const request = toRequest(params.data)
-      return { data: await save(context, "POST", path, request) }
+      const created = await save(context, "POST", path, request)
+      const image =
+        imageField === undefined ? undefined : params.data[imageField]
+      if (imageField === undefined || !(image instanceof File)) {
+        return { data: created }
+      }
+      try {
+        return {
+          data: await uploadImage(context, created.id, imageField, image),
+        }
+      } catch (error) {
+        throw new SavedWithoutImageError(created.id, error as Error)
+      }
     },
 
     async update(params, context) {

@@ -7,13 +7,15 @@
  * is saved: the resource's `imageField`
  * (`src/data-provider/write-handlers.ts`) then uploads the file. So „Mégse”
  * drops a chosen image like any other change, and the history panel loads an
- * earlier image like any other value.
+ * earlier image like any other value. A create page works the same way: its
+ * save creates the record and then uploads the file.
  *
  * A file that the server would refuse for its type or size is refused here at
  * once, and the form keeps the value it had. The message goes with the next
  * save or the next change of the value. What only the content tells, a
  * corrupt image for example, is the server's refusal after the save, shown at
- * this input.
+ * this input, or, for a new record, in a notice on its edit page
+ * (`ResourceForms.tsx`).
  *
  * Why not the kit's `ImageInput`: it makes an object of the value, has no text
  * of its own for a refused file, and its remove button drops the saved image
@@ -52,8 +54,7 @@ export interface ImageInputProps extends Pick<InputProps, "label"> {
  * Renders the image field of the surrounding form.
  *
  * @param props - see {@link ImageInputProps}.
- * @returns the labelled image with its buttons. On a create page, whose record
- *   has no id to upload for, the button is disabled and a hint says why.
+ * @returns the labelled image with its buttons.
  */
 export function ImageInput({ source, label }: ImageInputProps) {
   const t = useT()
@@ -77,7 +78,6 @@ export function ImageInput({ source, label }: ImageInputProps) {
   // ra-core shows an input `""` for `null`.
   const value: string | File = held
   const isChosen = value instanceof File
-  const isNew = record?.id === undefined
 
   // Beside a saved form the message would read as the save's refusal. The
   // value also changes without this input, when the history loads a revision.
@@ -112,7 +112,6 @@ export function ImageInput({ source, label }: ImageInputProps) {
             type="button"
             variant="outline"
             size="sm"
-            disabled={isNew}
             // The field's label would be its whole name; the group has that.
             aria-labelledby={buttonTextId}
             onClick={() => fileInput.current?.click()}
@@ -158,11 +157,9 @@ export function ImageInput({ source, label }: ImageInputProps) {
           }}
         />
       </div>
-      {isNew || isChosen ? (
+      {isChosen ? (
         <FormDescription className="break-words">
-          {isChosen
-            ? t("app.form.image.pending", { name: value.name })
-            : t("app.form.image.after_first_save")}
+          {t("app.form.image.pending", { name: value.name })}
         </FormDescription>
       ) : null}
       {problem === undefined ? null : (

@@ -137,6 +137,14 @@ describe("creating a label", () => {
     const { api, router } = mount("/admin/labels/create")
     await fill("Sport", "#43A047")
     await click(save_and_back)
+    // Before the list: the notice is gone after four seconds.
+    expect(
+      await screen.findByText(
+        hu.ra.notification.created,
+        undefined,
+        AFTER_NAVIGATION
+      )
+    ).toBeInTheDocument()
     await arrivedAt(router, "/admin/labels")
     expect(
       await screen.findByText("Sport", undefined, AFTER_NAVIGATION)
@@ -144,9 +152,6 @@ describe("creating a label", () => {
     expect(api.saves).toEqual([
       { request: "POST /labels", body: { name: "Sport", color: "#43A047" } },
     ])
-    expect(
-      await screen.findByText(hu.ra.notification.created)
-    ).toBeInTheDocument()
   })
 
   it("saves on Enter like „Mentés és vissza”", async () => {
@@ -160,6 +165,14 @@ describe("creating a label", () => {
     const { router } = mount("/admin/labels/create")
     await fill("Sport", "#43A047")
     await click(save_and_edit)
+    // Before the next page: the notice is gone after four seconds.
+    expect(
+      await screen.findAllByText(
+        hu.ra.notification.created,
+        undefined,
+        AFTER_NAVIGATION
+      )
+    ).toHaveLength(1)
     expect(
       await screen.findByRole(
         "heading",
@@ -168,9 +181,6 @@ describe("creating a label", () => {
       )
     ).toBeInTheDocument()
     expect(router.state.location.pathname).toBe("/admin/labels/3")
-    expect(await screen.findAllByText(hu.ra.notification.created)).toHaveLength(
-      1
-    )
   })
 
   it("saves and starts another with an empty form", async () => {

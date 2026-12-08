@@ -15,8 +15,16 @@
  * - A plain save leads to the list from both pages. ra-core's create would
  *   lead to the edit page, which „Mentés és szerkesztés” of the
  *   `SaveToolbar` does.
+ * - A save leads nowhere once the editor has left the page: they may be
+ *   typing somewhere else, and an upload can take a while. ra-core's plain
+ *   save would still call them to the list.
  * - A refusal that no input shows is a notification with the envelope's
  *   `params` filled in (ADR 0021 §4). ra-core's own leaves the placeholders.
+ * - A new record whose image could not be uploaded exists, without it
+ *   (`SavedWithoutImageError`). The create page says so and leads to the edit
+ *   page, where the image can be chosen again. Its form is gone at once, so
+ *   that it cannot create the record a second time: React may take seconds to
+ *   show the next page on a busy computer.
  * - A record that cannot be read shows why, in the server's Hungarian
  *   message, and leads to the list. ra-core says that the element does not
  *   exist, also when the server cannot be reached. A copy from the list of
@@ -37,8 +45,17 @@
  * `resource-forms-usage.test.ts` fails on a screen under `src/resources/` that
  * imports the kit's `Create` or `Edit`.
  */
-import { HttpError, useRedirect, useResourceContext } from "ra-core"
-import { useRef } from "react"
+import {
+  HttpError,
+  useIsMounted,
+  useNotify,
+  useRedirect,
+  useResourceContext,
+  useTranslate,
+  type RaRecord,
+  type RedirectionSideEffect,
+} from "ra-core"
+import { useRef, useState } from "react"
 
 import {
   Create,
@@ -48,6 +65,8 @@ import {
   type EditProps,
   type SimpleFormProps,
 } from "@/components/admin"
+import { SavedWithoutImageError } from "@/data-provider/write-handlers"
+import type { MessageKey } from "@/i18n/keys"
 import { cn } from "@/lib/utils"
 
 import { SaveToolbar } from "./SaveToolbar"
@@ -57,7 +76,7 @@ import {
   RevisionLoaderContext,
   type RevisionLoader,
 } from "./history/LoadedRevision"
-import { useNotifyRejection } from "./notify-rejection"
+import { rejectionValues, useNotifyRejection } from "./notify-rejection"
 import { MoveToTrashButton } from "./trash/TrashButtons"
 import type { TrashableRecord } from "./trash/TrashDataTable"
 
@@ -77,25 +96,86 @@ function useSaveRejected(): (error: Error) => void {
 }
 
 /**
+ * The `onSuccess` of the pages' plain saves, in place of ra-core's, which
+ * also redirects an editor who has left the page.
+ *
+ * @param notice - the `hu.ts` key of the notice, which shows either way.
+ * @param to - where the save leads: the page's `redirect`.
+ * @param resource - the page's resource.
+ * @returns a function of the record as the server stored it.
+ */
+function useSaved(
+  notice: MessageKey,
+  to: RedirectionSideEffect,
+  resource: string | undefined
+): (saved: RaRecord) => void {
+  const notify = useNotify()
+  const redirect = useRedirect()
+  const isMounted = useIsMounted()
+  return (saved) => {
+    notify(notice, { type: "info", messageArgs: { smart_count: 1 } })
+    if (isMounted.current) {
+      redirect(to, resource, saved.id, saved)
+    }
+  }
+}
+
+/** The notice of a new record whose image could not be uploaded. */
+const SAVED_WITHOUT_IMAGE: MessageKey = "app.form.image.saved_without"
+
+/**
  * The create page of a resource.
  *
  * @param props - the kit `Create`'s props, without `mutationMode`, which the
- *   page sets itself; `redirect` defaults to the list, and
- *   `mutationOptions.onError` to the notification of the refusal.
- * @returns the page.
+ *   page sets itself; `redirect` defaults to the list,
+ *   `mutationOptions.onSuccess` to the notice and that redirect, and
+ *   `mutationOptions.onError` to the notification of the refusal, or, for a
+ *   {@link SavedWithoutImageError}, to the way on to the edit page.
+ * @returns the page; without the form once a record was saved without its
+ *   image.
  */
 export function ResourceCreate({
+  redirect: to = "list",
   mutationOptions,
+  children,
   ...props
 }: Omit<CreateProps, "mutationMode">) {
-  const onError = useSaveRejected()
+  const resource = useResourceContext(props)
+  const redirect = useRedirect()
+  const notify = useNotify()
+  const translate = useTranslate()
+  const isMounted = useIsMounted()
+  const onSuccess = useSaved("ra.notification.created", to, resource)
+  const saveRejected = useSaveRejected()
+  const [isSaved, setIsSaved] = useState(false)
+
+  const onError = (error: Error) => {
+    if (!(error instanceof SavedWithoutImageError)) {
+      saveRejected(error)
+      return
+    }
+    const { cause, id } = error
+    notify(SAVED_WITHOUT_IMAGE, {
+      type: "warning",
+      messageArgs: { reason: translate(cause.message, rejectionValues(cause)) },
+      // It is too long for the usual four seconds.
+      autoHideDuration: 15_000,
+    })
+    if (isMounted.current) {
+      setIsSaved(true)
+      redirect("edit", resource, id)
+    }
+  }
+
   return (
     <Create
-      redirect="list"
       {...props}
+      redirect={to}
       mutationMode="pessimistic"
-      mutationOptions={{ onError, ...mutationOptions }}
-    />
+      mutationOptions={{ onSuccess, onError, ...mutationOptions }}
+    >
+      {isSaved ? null : children}
+    </Create>
   )
 }
 
@@ -105,12 +185,14 @@ export function ResourceCreate({
  * @param props - the kit `Edit`'s props, without those that the page sets
  *   itself (`mutationMode`, `queryOptions`) or that would undo what it does
  *   with a record that cannot be read (`error`, `redirectOnError`).
- *   `redirect` defaults to the list, `mutationOptions.onError` to the
- *   notification of the refusal, and `actions`, beside the title, to „Törlés”,
- *   which leads to the list.
+ *   `redirect` defaults to the list, `mutationOptions.onSuccess` to the
+ *   notice and that redirect, `mutationOptions.onError` to the notification
+ *   of the refusal, and `actions`, beside the title, to „Törlés”, which leads
+ *   to the list.
  * @returns the page: the `children`, then the history panel.
  */
 export function ResourceEdit({
+  redirect: to = "list",
   mutationOptions,
   children,
   ...props
@@ -121,15 +203,16 @@ export function ResourceEdit({
   const resource = useResourceContext(props)
   const redirect = useRedirect()
   const notifyRejection = useNotifyRejection()
+  const onSuccess = useSaved("ra.notification.updated", to, resource)
   const onError = useSaveRejected()
   const revisionLoader = useRef<RevisionLoader>(null)
   return (
     <Edit
-      redirect="list"
       actions={<MoveToTrashButton leadsToList />}
       {...props}
+      redirect={to}
       mutationMode="pessimistic"
-      mutationOptions={{ onError, ...mutationOptions }}
+      mutationOptions={{ onSuccess, onError, ...mutationOptions }}
       queryOptions={{
         // Replaces ra-core's own, which always leaves the page. onSettled
         // does its work, because only that is also given the record that

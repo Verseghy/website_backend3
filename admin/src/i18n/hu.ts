@@ -343,8 +343,10 @@ export const hu = {
         chosen: "A kiválasztott kép",
         // `name` is the chosen file's.
         pending: "%{name}: a mentéssel töltődik fel.",
-        // On a create page (ADR 0015 §5).
-        after_first_save: "Képfeltöltés az első mentés után lehetséges.",
+        // After a create whose upload failed; `reason` is the upload's own
+        // message, whole sentences as a rule.
+        saved_without:
+          "A mentés sikerült, de a kép feltöltése nem. A képet a szerkesztőoldalon újra kiválaszthatod. %{reason}",
       },
       // The field that refers to other records, such as a post's labels
       // (`RecordPicker`). The first three are its button: for a field with

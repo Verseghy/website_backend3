@@ -1,12 +1,12 @@
 /**
  * The author forms in a real browser against backend3 (parity AUT-02, AUT-03;
  * SHR-09, SHR-18, NEW-06): an author created, its description emptied and
- * brought back from the history, its image uploaded, replaced, brought back
- * and cleared, and the server's refusals at their inputs in Hungarian. The
- * console guard fails on an image that does not load, a preview that the CSP
- * blocks included.
+ * brought back from the history, an author created with an image, which is
+ * replaced, brought back and cleared, one whose image the server refuses, and
+ * the server's refusals at their inputs in Hungarian. The console guard fails
+ * on an image that does not load, a preview that the CSP blocks included.
  *
- * It needs the seed account. Authors have no trash yet, so the two authors
+ * It needs the seed account. Authors have no trash yet, so the three authors
  * that a run writes stay in the local E2E database, without an image; their
  * names and descriptions hold none of the terms that `authors.spec.ts`
  * searches for. The list is only opened searched for that name: one seeded
@@ -14,20 +14,23 @@
  * guard fails on a missing one.
  */
 import { randomUUID } from "node:crypto"
-import { mkdir } from "node:fs/promises"
+import { mkdir, readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 
-import type { Page } from "@playwright/test"
+import type { FileChooser, Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 
 /** The authors' endpoint. */
 const AUTHORS_PATH = "/api/admin/authors"
 
-// The refusals that the second test provokes; the first one gets none.
+// The refusals that the last two tests provoke; the others get none.
 test.use({
   expectedHttpErrors: [
-    [{ status: 422, path: AUTHORS_PATH }],
+    [
+      { status: 422, path: AUTHORS_PATH },
+      { status: 422, path: /^\/api\/admin\/authors\/\d+\/image$/ },
+    ],
     { scope: "test" },
   ],
 })
@@ -46,7 +49,9 @@ function inputs(page: Page) {
 }
 
 /**
- * Clicks a save button and waits for the server's answer.
+ * Presses a save button and waits for the server's answer. With the keyboard,
+ * as in `post-forms.spec.ts`: the notice of a refused save lies over the
+ * buttons, and stays while the mouse is on it.
  *
  * @param page - the test's page.
  * @param button - the button's label.
@@ -59,7 +64,7 @@ async function save(page: Page, button: string, method: "POST" | "PUT") {
       new URL(response.url()).pathname.startsWith(AUTHORS_PATH) &&
       response.request().method() === method
   )
-  await page.getByRole("button", { name: button, exact: true }).click()
+  await page.getByRole("button", { name: button, exact: true }).press("Enter")
   const response = await answer
   return { status: response.status(), body: (await response.json()) as unknown }
 }
@@ -74,6 +79,31 @@ function fixture(name: string): string {
   return fileURLToPath(
     new URL(`../../tests/fixtures/images/${name}`, import.meta.url)
   )
+}
+
+/**
+ * The form's image field.
+ *
+ * @param page - the test's page.
+ * @returns the field, its choose button, the saved image, and `chooseFile`,
+ *   which chooses a file through the button, as an editor does.
+ */
+function imageField(page: Page) {
+  const field = page.getByRole("group", { name: "Kép", exact: true })
+  const choose = field.getByRole("button", { name: /^Kép (kiv|cser)/ })
+  const shown = field.getByRole("img", { name: "A jelenlegi kép" })
+  const chosen = field.getByRole("img", { name: "A kiválasztott kép" })
+  const chooseFile = async (
+    file: Parameters<FileChooser["setFiles"]>[0]
+  ): Promise<void> => {
+    const dialog = page.waitForEvent("filechooser")
+    await choose.click()
+    await (await dialog).setFiles(file)
+    await expect(chosen).toBeVisible()
+    // The preview is a `blob:` address, which the CSP allows.
+    await expect(chosen).not.toHaveJSProperty("naturalWidth", 0)
+  }
+  return { field, choose, shown, chooseFile }
 }
 
 /**
@@ -169,53 +199,38 @@ test.describe("the author forms", () => {
     await expect(description).toHaveValue(text)
   })
 
-  test("upload an author's image, replace it, bring the first one back and clear it", async ({
+  test("create an author with an image, replace it, bring the first one back and clear it", async ({
     page,
   }) => {
     const unique = `E2E próbaszerző ${randomUUID().slice(0, 8)}`
-    const field = page.getByRole("group", { name: "Kép", exact: true })
-    const choose = field.getByRole("button", { name: /^Kép (kiv|cser)/ })
-    const shown = field.getByRole("img", { name: "A jelenlegi kép" })
-    const chosen = field.getByRole("img", { name: "A kiválasztott kép" })
+    const { field, choose, shown, chooseFile } = imageField(page)
     const goOn = "Mentés és szerkesztés"
-
-    /** Chooses a file through the button, as an editor does. */
-    const chooseFile = async (path: string) => {
-      const dialog = page.waitForEvent("filechooser")
-      await choose.click()
-      await (await dialog).setFiles(path)
-      await expect(chosen).toBeVisible()
-      // The preview is a `blob:` address, which the CSP allows.
-      await expect(chosen).not.toHaveJSProperty("naturalWidth", 0)
-    }
-    /** Saves the chosen file and returns the new image's address. */
-    const upload = async () => {
-      const { status, body } = await save(page, goOn, "POST")
-      expect(status).toBe(200)
-      const { image } = body as { image: string }
-      await expect(shown).toHaveAttribute("src", image)
-      await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
-      return image
-    }
 
     await signIn(page)
     await page.goto("/admin/authors/create")
-    await expect(choose).toBeDisabled()
-    await expect(choose).toHaveAccessibleDescription(
-      "Képfeltöltés az első mentés után lehetséges."
-    )
     await inputs(page).name.fill(unique)
-    const created = await save(page, goOn, "POST")
-    expect(created.status).toBe(201)
-    await expect(page).toHaveURL(/\/admin\/authors\/\d+$/)
-
-    withImage = created.body as { id: number; name: string }
     await chooseFile(fixture("jpeg/camera.jpg"))
-    const first = await upload()
-    expect(first).toMatch(/^\/storage\/authors_images\/[0-9a-f]{32}\.jpg$/)
+    // One save creates the author and then uploads the image.
+    const created = await save(page, goOn, "POST")
+    expect(created).toMatchObject({ status: 201, body: { image: null } })
+    withImage = created.body as { id: number; name: string }
+    // Not `expect`, whose five seconds the upload may need for itself.
+    await page.waitForURL(`/admin/authors/${withImage.id}`)
+    await expect(shown).toHaveAttribute(
+      "src",
+      /^\/storage\/authors_images\/[0-9a-f]{32}\.jpg$/
+    )
+    await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
+    const first = (await shown.getAttribute("src")) ?? ""
+
     // A GIF, because the debug build needs seconds to optimise a PNG.
     await chooseFile(fixture("gif/still.gif"))
-    expect(await upload()).toMatch(/\.gif$/)
+    expect(await save(page, goOn, "POST")).toMatchObject({
+      status: 200,
+      body: { image: expect.stringMatching(/\.gif$/) },
+    })
+    await expect(shown).toHaveAttribute("src", /\.gif$/)
+    await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
 
     // The first image is still there for a revert.
     await page.getByRole("button", { name: "Előzmények", exact: true }).click()
@@ -241,6 +256,48 @@ test.describe("the author forms", () => {
     withImage = undefined
     await expect(choose).toHaveText("Kép kiválasztása")
     await expect(field.getByRole("img")).toHaveCount(0)
+  })
+
+  test("go on to a new author whose image the server refuses, and take another there", async ({
+    page,
+  }) => {
+    const unique = `E2E próbaszerző ${randomUUID().slice(0, 8)}`
+    const { choose, shown, chooseFile } = imageField(page)
+    const still = fixture("gif/still.gif")
+
+    await signIn(page)
+    await page.goto("/admin/authors/create")
+    await inputs(page).name.fill(unique)
+    // Only the server reads the content, which is not what the name says.
+    await chooseFile({
+      name: "kep.png",
+      mimeType: "image/png",
+      buffer: await readFile(still),
+    })
+    const created = await save(page, "Mentés és vissza", "POST")
+    expect(created.status).toBe(201)
+    withImage = created.body as { id: number; name: string }
+    const editPage = `/admin/authors/${withImage.id}`
+    await page.waitForURL(editPage)
+    await expect(
+      page.getByText(
+        /^A mentés sikerült, de a kép feltöltése nem\..* A fájl kiterjesztése \(\.png\)/
+      )
+    ).toBeVisible()
+    await expect(inputs(page).name).toHaveValue(unique)
+    await expect(choose).toHaveText("Kép kiválasztása")
+
+    await chooseFile(still)
+    expect(await save(page, "Mentés és szerkesztés", "POST")).toMatchObject({
+      status: 200,
+      body: { id: withImage.id },
+    })
+    await expect(shown).toHaveAttribute("src", /\.gif$/)
+    await expect(page).toHaveURL(editPage)
+    // The saves wrote one author.
+    const query = new URLSearchParams({ q: unique })
+    const found = await page.request.get(`${AUTHORS_PATH}?${query}`)
+    expect(await found.json()).toMatchObject({ total: 1 })
   })
 
   test("show the server's refusals at their inputs and keep the form", async ({

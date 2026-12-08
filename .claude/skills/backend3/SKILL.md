@@ -1802,9 +1802,9 @@ updates, and both answer the saved record as the record route sends it.
    `POST /api/admin/<resource>/{id}/<field>` with the update's permission
    (recipe 1 step 7), which saves it with a model method of its own
    (`ActiveModel::set_image`) and answers the record. That route needs the
-   record's id, so an author is created without an image, and its update has a
-   DTO of its own (`AuthorEditRequest`). An image that the create requires, as
-   a post's index image (parity POS-H13), cannot come this way: its slice
+   record's id, so the create's DTO has no image, and the update has a DTO of
+   its own (`AuthorEditRequest`). An image that the create requires, as a
+   post's index image (parity POS-H13), cannot come this way: its slice
    designs the create. In the update's DTO the image is a required nullable
    member (`deserialize_with = "Option::deserialize"`): a client that leaves
    it out must not clear it. It is the address that the record route sends, or
@@ -1814,8 +1814,13 @@ updates, and both answer the saved record as the record route sends it.
    update's own lock (`LockType::NoKeyUpdate`); the handler answers the
    refusal like any other of the model (`refusal_envelope`, step 4). In the
    admin the input is `resources/ImageInput.tsx`, and `createWriteHandlers`
-   gets `toUpdateRequest` and `imageField`: a save uploads a newly chosen file
-   first, then sends the rest.
+   gets `toUpdateRequest` and `imageField`: an edit uploads a newly chosen
+   file first, then sends the rest, and a create sends the rest first, then
+   uploads to the new record (research: DECISIONS R47 (D205)). When only that
+   upload fails, the record exists without an image: the create rejects with
+   `SavedWithoutImageError`, and `ResourceCreate` says why and goes on to the
+   edit page. Nothing of this is the screen's work, unless it passes
+   `ResourceCreate` an `onError` of its own, which must then do the same.
 
 ---
 

@@ -115,8 +115,9 @@ ADR 0005 (bindings) before changing anything here.
   the server has answered. `ResourceEdit` shows „Törlés” (Trash, above) to an
   account that may delete the record, unless the screen passes its own
   `actions`.
-  What the editor typed stays when the record is read again. Under the form
-  it shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
+  What the editor typed stays when the record is read again, and no save
+  calls back an editor who has left the page. Under the form `ResourceEdit`
+  shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the
   project skill has the steps. Its „Visszaállítás erre a változatra” only
   fills the form; the loaded revision's number is a value of the form
@@ -135,9 +136,13 @@ ADR 0005 (bindings) before changing anything here.
   replaces and clears the image, and refuses a wrong type or size at once.
   The form holds the chosen `File` until the save, when `createWriteHandlers`
   (`imageField`) uploads it and then sends the rest. The upload needs the
-  record's id, so a new author takes an image after its first save; a field
-  that the create requires (POS-H13) needs another way. Every field the server requires
-  has `required()`, which shows the marker (SHR-07); the other rules are the
+  record's id, so a create page's save creates the record first and then
+  uploads (research: DECISIONS R47 (D205)). When only the upload fails, the
+  create rejects with `SavedWithoutImageError`, and `ResourceCreate` says so
+  and goes on to the new record's edit page; nothing may send that create
+  again, because the record exists. An image that the create requires
+  (POS-H13) needs another way. Every field the server requires has
+  `required()`, which shows the marker (SHR-07); the other rules are the
   server's, whose refusal appears at its input in Hungarian through
   `createWriteHandlers` of `src/data-provider/write-handlers.ts`, or as a
   notification when the form has no input for it. Recipe 12 of the project
