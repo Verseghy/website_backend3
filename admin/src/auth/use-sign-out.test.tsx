@@ -228,7 +228,7 @@ function ConfirmedProbe() {
 }
 
 describe("useConfirmedSignOut", () => {
-  it("asks the provider to end the session, resolves, and returns to the page after the next sign-in", async () => {
+  it("asks the provider to end the session, resolves, and does not return to the page after the next sign-in", async () => {
     delete document.body.dataset.outcome
     const logout = vi.fn<AuthProvider["logout"]>(async () => undefined)
     const location = renderProbe(logout, <ConfirmedProbe />)
@@ -242,12 +242,7 @@ describe("useConfirmedSignOut", () => {
     await waitForSignOut(() =>
       expect(location()?.pathname).toBe("/admin/login")
     )
-    // As ra-core's own sign-out after an ended session, which runs at the
-    // same time, has it: back to this page after the next sign-in.
-    expect(location()?.state).toEqual({
-      nextPathname: "/admin/about",
-      nextSearch: "",
-    })
+    expect(location()?.state).toBeNull()
   })
 
   it("rejects with the provider's error, keeps the user on the page and notifies nothing", async () => {

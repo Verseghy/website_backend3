@@ -15,7 +15,10 @@
  * the page this user left: on a shared computer it may be someone else's.
  *
  * The in-place sign-in dialog signs out the same confirmed way through
- * {@link useConfirmedSignOut}, which leaves the failure to the dialog.
+ * {@link useConfirmedSignOut}, which leaves the failure to the dialog. Its
+ * „Kilépés” starts the next sign-in at the dashboard too: the maintainer's
+ * answer of 2026-12-08, "Start at the dashboard, like the user menu"
+ * (research: DECISIONS R41 (D180)).
  */
 import { useCallback } from "react"
 import { useLogout, useNotify } from "ra-core"
@@ -49,10 +52,6 @@ export function signOutErrorMessage(error: unknown): UiMessage {
  * instead of notifying, because the dialog shows the failure itself, over
  * the page that ra-core's notifications sit behind.
  *
- * Unlike the user menu's, it lets ra-core return to the current page after
- * the next sign-in, as ra-core's own `logout({})` does after a session that
- * ended.
- *
  * @returns a function that resolves once the server confirmed that no
  *   session is left (`204`, or `401` for one that had ended already) and
  *   ra-core is on its way to the sign-in page, and rejects with the auth
@@ -63,7 +62,9 @@ export function signOutErrorMessage(error: unknown): UiMessage {
 export function useConfirmedSignOut(): () => Promise<void> {
   const logout = useLogout()
   return useCallback(async () => {
-    await logout(SIGN_OUT_PARAMS)
+    // `undefined`: the provider's default target, the sign-in page.
+    // `false`: no return to the current page after the next sign-in.
+    await logout(SIGN_OUT_PARAMS, undefined, false)
   }, [logout])
 }
 
@@ -75,13 +76,11 @@ export function useConfirmedSignOut(): () => Promise<void> {
  *   signed in and notifies why. It never rejects.
  */
 export function useSignOut(): () => Promise<void> {
-  const logout = useLogout()
+  const signOut = useConfirmedSignOut()
   const notify = useNotify()
   return useCallback(async () => {
     try {
-      // `undefined`: the provider's default target, the sign-in page.
-      // `false`: no return to the current page after the next sign-in.
-      await logout(SIGN_OUT_PARAMS, undefined, false)
+      await signOut()
     } catch (error) {
       const message = signOutErrorMessage(error)
       if (message.kind === "key") {
@@ -96,5 +95,5 @@ export function useSignOut(): () => Promise<void> {
         })
       }
     }
-  }, [logout, notify])
+  }, [signOut, notify])
 }

@@ -5,7 +5,8 @@
  */
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { CoreAdminContext, TestMemoryRouter } from "ra-core"
+import { QueryClient } from "@tanstack/react-query"
+import { CoreAdminContext, TestMemoryRouter, memoryStore } from "ra-core"
 import { describe, expect, it, vi } from "vitest"
 
 import { createI18nProvider } from "@/i18n/provider"
@@ -35,9 +36,13 @@ function json(status: number, body: unknown): Response {
  * provider calling `fetch`.
  *
  * @param fetch - the stub that answers the sign-in.
+ * @returns ra-core's store and query client, each with something in it.
  */
 function renderSignInPage(fetch: typeof globalThis.fetch) {
   const SignInPage = createSignInPage(SHA)
+  const store = memoryStore({ "labels.selectedIds": [1] })
+  const queryClient = new QueryClient()
+  queryClient.setQueryData(["labels"], "Próbacímke")
   render(
     <TestMemoryRouter initialEntries={["/admin/login"]}>
       <CoreAdminContext
@@ -48,11 +53,14 @@ function renderSignInPage(fetch: typeof globalThis.fetch) {
           sessionExpiry: createSessionExpiry(),
         })}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+        store={store}
+        queryClient={queryClient}
       >
         <SignInPage />
       </CoreAdminContext>
     </TestMemoryRouter>
   )
+  return { store, queryClient }
 }
 
 /**
@@ -123,8 +131,19 @@ describe("SignInPage", () => {
     })
   })
 
-  it("shows the one generic message for a wrong address or password", async () => {
-    renderSignInPage(async () =>
+  it("empties ra-core's store and query cache when the sign-in succeeds", async () => {
+    const { store, queryClient } = renderSignInPage(async () =>
+      json(200, { step: "done" })
+    )
+    await signIn("proba@example.test", "titkos jelszó")
+    await waitFor(() =>
+      expect(queryClient.getQueryData(["labels"])).toBeUndefined()
+    )
+    expect(store.getItem("labels.selectedIds")).toBeUndefined()
+  })
+
+  it("shows the one generic message for a wrong address or password, and empties nothing", async () => {
+    const { store, queryClient } = renderSignInPage(async () =>
       json(401, {
         error: "invalid_credentials",
         description: "The e-mail address or the password is wrong.",
@@ -136,6 +155,8 @@ describe("SignInPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Hibás e-mail-cím vagy jelszó."
     )
+    expect(store.getItem("labels.selectedIds")).toEqual([1])
+    expect(queryClient.getQueryData(["labels"])).toBe("Próbacímke")
     // The form keeps what was typed, so the user can correct it.
     expect(screen.getByLabelText(/E-mail-cím/)).toHaveValue(
       "proba@example.test"

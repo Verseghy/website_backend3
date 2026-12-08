@@ -24,8 +24,8 @@
  *   keeps the form, and one that brings a changed record updates only the
  *   inputs nobody typed into. ra-core leaves the form on the first and
  *   resets every input on the second.
- * - The edit page has no „Törlés” button by default. The kit's deletes in
- *   the `undoable` mode, so it would report success before the request.
+ * - The edit page has no „Törlés” button by default. The kit's deletes
+ *   without asking.
  *
  * `resource-forms-usage.test.ts` fails on a screen under `src/resources/` that
  * imports the kit's `Create` or `Edit`.

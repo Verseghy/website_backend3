@@ -3,7 +3,9 @@
  * sign-out is one navigation to the sign-in page, the page being left asks
  * `/auth/me` nothing more and notifies nothing, and nothing of the old
  * account stays behind the sign-in page (ADR 0006 §2;
- * `sign-in-navigation.ts`, `session-expiry.ts`).
+ * `sign-in-navigation.ts`, `session-expiry.ts`). And the way in: a sign-in
+ * on that page starts without the previous account's data, also when nobody
+ * signed out (`SignInPage.tsx`).
  *
  * The admin is mounted as `main.tsx` mounts it, on a memory router built
  * from the same route table, with both real providers over one `fetch` stub
@@ -334,10 +336,11 @@ interface ExitWatch {
   /** How many navigations led to the sign-in page. */
   signInNavigations: number
   /**
-   * What was on screen each time ra-core cleared its query cache, which it
-   * does in the task in which it navigates.
+   * Where the admin was each time the query cache was cleared. ra-core clears
+   * it in the task in which it navigates to the sign-in page; a sign-in
+   * clears it before the navigation away from that page.
    */
-  readonly clearedOver: ("the sign-in page" | "the page being left")[]
+  readonly clearedOver: ("the sign-in page" | "another page")[]
   /** The text of every notification that appeared. */
   readonly notifications: string[]
 }
@@ -369,10 +372,13 @@ function watchExit({ router, queryClient }: MountedAdmin): ExitWatch {
   })
   const clear = queryClient.clear.bind(queryClient)
   vi.spyOn(queryClient, "clear").mockImplementation(() => {
+    // The screen follows the router: on the way out the sign-in page must be
+    // on screen already, on the way in the router must not have left it yet.
     watch.clearedOver.push(
-      screen.queryByTestId("sign-in-page") === null
-        ? "the page being left"
-        : "the sign-in page"
+      screen.queryByTestId("sign-in-page") !== null &&
+        router.state.location.pathname === "/admin/login"
+        ? "the sign-in page"
+        : "another page"
     )
     clear()
   })
@@ -450,10 +456,33 @@ async function signOutFromMenu(): Promise<void> {
   )
 }
 
+/**
+ * What ra-core's store keeps, such as a list's sort and selected rows.
+ *
+ * @returns the keys in localStorage.
+ */
+function storedPreferences(): string[] {
+  return Object.keys(localStorage).filter((key) => key.startsWith("RaStore"))
+}
+
 /** Brings the tab back into view: react-query asks the session check again. */
 function returnToTab(): void {
   act(() => {
     window.dispatchEvent(new Event("visibilitychange"))
+  })
+}
+
+/**
+ * Reads the labels on screen again. `act` lasts until the answer has come:
+ * the first update of the refetch comes in a timer, which on a busy machine
+ * ran just after a shorter `act`, and React warned.
+ *
+ * @param admin - the mounted admin.
+ */
+async function refetchLabels({ queryClient }: MountedAdmin): Promise<void> {
+  await act(async () => {
+    void queryClient.invalidateQueries({ queryKey: ["labels"] })
+    await new Promise<void>((resolve) => setTimeout(resolve, 100))
   })
 }
 
@@ -530,9 +559,7 @@ describe("leaving the session-expiry dialog is one exit", () => {
     const admin = mountAdmin("/admin/labels")
     await screen.findByText("Próbacímke")
     admin.api.signedIn = false
-    await act(async () => {
-      void admin.queryClient.invalidateQueries({ queryKey: ["labels"] })
-    })
+    await refetchLabels(admin)
     await expiryDialog()
     const watch = watchExit(admin)
     await leaveDialog()
@@ -564,6 +591,20 @@ describe("leaving the session-expiry dialog is one exit", () => {
       within(dialog).getByRole("button", { name: "Bejelentkezés" })
     )
     await expectOneExit(admin, watch)
+  })
+})
+
+describe("the sign-in after „Kilépés”", () => {
+  it("starts at the dashboard, not at the page that was left", async () => {
+    const admin = mountAdmin("/admin/labels/1")
+    await typeLabelName()
+    admin.api.signedIn = false
+    returnToTab()
+    await leaveDialog()
+    await screen.findByTestId("sign-in-page")
+    await signIn()
+    expect(await screen.findByTestId("dashboard")).toBeInTheDocument()
+    expect(admin.router.state.location.pathname).toBe("/admin/")
   })
 })
 
@@ -674,9 +715,7 @@ describe("the label form with unsaved changes", () => {
     const admin = mountAdmin("/admin/labels/1")
     await typeLabelName()
     admin.api.signedIn = false
-    await act(async () => {
-      void admin.queryClient.invalidateQueries({ queryKey: ["labels"] })
-    })
+    await refetchLabels(admin)
     await expiryDialog()
     const watch = watchExit(admin)
     await leaveDialog()
@@ -823,6 +862,88 @@ describe("the browser's Back button", () => {
     expect(admin.router.state.location.pathname).toBe("/admin/probe")
     expect(screen.getByDisplayValue("Új cím")).toBeInTheDocument()
   })
+})
+
+describe("a sign-in on the sign-in page", () => {
+  /** Goes back, step by step, to the sign-in page that the visit began at. */
+  async function backToSignIn({ router }: MountedAdmin): Promise<void> {
+    while (router.state.location.pathname !== "/admin/login") {
+      await act(() => router.navigate(-1))
+    }
+    await screen.findByTestId("sign-in-page")
+  }
+
+  it("shows nothing of the account that went back to it without signing out", async () => {
+    const admin = mountAdmin("/admin/labels", new FakeApi(false))
+    await screen.findByTestId("sign-in-page")
+    await signIn()
+    await screen.findByText("Próbacímke")
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.resources.labels.fields.color })
+    )
+    await waitFor(() =>
+      expect(admin.router.state.location.search).toContain("sort=color")
+    )
+    await settle()
+    expect(storedPreferences()).not.toEqual([])
+    await backToSignIn(admin)
+
+    admin.api.loginAs = OTHER
+    admin.api.label = { ...admin.api.label, name: "Másik címke" }
+    const me = admin.api.hold(ME_REQUEST)
+    const list = admin.api.hold("GET /api/admin/labels")
+    const watch = watchExit(admin)
+    await signIn()
+    await me.arrived
+    await settle()
+    // Not even the layout: it would show the old account's name and menu.
+    expect(screen.queryByRole("button", { name: "Profil" })).toBeNull()
+    expect(storedPreferences()).toEqual([])
+    expect(watch.clearedOver).toEqual(["the sign-in page"])
+
+    await me.answer()
+    await list.arrived
+    await settle()
+    expect(screen.queryByText("Próbacímke")).toBeNull()
+    await list.answer()
+    expect(await screen.findByText("Másik címke")).toBeInTheDocument()
+    expect(admin.router.state.location.search).not.toContain("sort=color")
+    await userEvent.click(screen.getByRole("button", { name: "Profil" }))
+    expect(await screen.findByRole("menu")).toHaveTextContent(OTHER.name)
+  })
+
+  it.each([
+    ["stored", () => json(200, { id: 1, title: "Új cím" })],
+    ["refused for its ended session", unauthorized],
+  ])(
+    "gives the old account's save no answer when it was %s after that",
+    async (_, answer) => {
+      vi.spyOn(window, "confirm").mockReturnValue(true)
+      const admin = mountAdmin("/admin/probe", new FakeApi(false))
+      await screen.findByTestId("sign-in-page")
+      await signIn()
+      await typeTitle()
+      const save = admin.api.hold(SAVE_REQUEST)
+      await userEvent.click(screen.getByRole("button", { name: "Mentés" }))
+      await save.arrived
+      await backToSignIn(admin)
+      admin.api.loginAs = OTHER
+      await signIn()
+      await screen.findByDisplayValue("Régi cím")
+
+      const watch = watchExit(admin)
+      await save.answer(answer())
+      await settle()
+      expect(screen.getByDisplayValue("Régi cím")).toBeInTheDocument()
+      expect(screen.queryByRole("dialog")).toBeNull()
+      expect(watch).toEqual({
+        signInNavigations: 0,
+        clearedOver: [],
+        notifications: [],
+      })
+      expect(admin.api.count(SAVE_REQUEST)).toBe(1)
+    }
+  )
 })
 
 describe("a visit without a session", () => {

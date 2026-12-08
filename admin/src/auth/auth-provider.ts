@@ -109,6 +109,14 @@
  *   session. The server checks every request itself, and the next check asks
  *   again. Without a kept answer (the first check of a page load or after a
  *   sign-in) there is no page to keep, and the check rejects.
+ * - A sign-in on the sign-in page starts afresh, also when nobody signed
+ *   out before it: going Back to that page is no sign-out, so the session,
+ *   the caches and the requests of the old page are still there. `login`
+ *   therefore leaves the old session as a sign-out does (nothing that began
+ *   before gets an answer any more), and calls
+ *   {@link SignInParams.onSignedIn}, where the page empties ra-core's
+ *   caches, before ra-core opens a page. A refused sign-in changes nothing.
+ *   `resumeSession` does none of this: the same account goes on.
  * - The kept answer belongs to one session: a sign-in, a sign-out and a
  *   `401` that `checkAuth` or `checkError` rejects with drop it, so the next
  *   account never sees the previous one's access. A `401` that waits for the
@@ -182,6 +190,18 @@ export const SIGN_OUT_FAILED_KEY = "auth.sign_out.failed" satisfies MessageKey
  * `{}` (see the module documentation).
  */
 export const SIGN_OUT_PARAMS = Object.freeze({ endSession: true } as const)
+
+/**
+ * What the sign-in page passes to `login` through ra-core's `useLogin`,
+ * which hands it to `authProvider.login` unchanged.
+ */
+export interface SignInParams extends LoginRequest {
+  /**
+   * Called once the server accepted the sign-in, before `login` resolves and
+   * so before ra-core opens a page. Never sent to the server.
+   */
+  readonly onSignedIn?: () => void
+}
 
 /**
  * Whether ra-core's `logout` call is the user's sign-out.
@@ -734,7 +754,7 @@ export function createAuthProvider(
    * The account of the last `/auth/me` answer that the provider kept: what
    * the in-place sign-in shows and signs in again. Unlike {@link current},
    * a `401` never clears it, since it names the account whose session
-   * ended; every sign-out does.
+   * ended; every sign-out and every sign-in on the sign-in page does.
    */
   let account: SessionAccount | undefined
   /** The `/auth/me` read in flight, which every caller shares. */
@@ -776,11 +796,14 @@ export function createAuthProvider(
    * and nothing that began before gets an answer any more ("One sign-out is
    * enough" in the module documentation). The next layout's dialog attaches
    * again.
+   *
+   * @param signedOut - the new {@link signedOutHere}: `true` after a
+   *   sign-out, `false` after a sign-in on the sign-in page.
    */
-  const signedOut = (): void => {
+  const leaveSession = (signedOut: boolean): void => {
     forget()
     account = undefined
-    signedOutHere = true
+    signedOutHere = signedOut
     sessionExpiry.leave()
   }
 
@@ -1031,8 +1054,9 @@ export function createAuthProvider(
       await signIn(loginRequest(params))
       // A new session, perhaps of another account: nothing kept from before
       // may answer for it. The next checkAuth reads its /auth/me.
-      forget()
-      signedOutHere = false
+      leaveSession(false)
+      // After it: a late answer could fill the emptied cache again.
+      ;(params as SignInParams).onSignedIn?.()
       // Resolving without `redirectTo` lets ra-core go back to the page that
       // sent the user here, or to the dashboard.
       return undefined
@@ -1042,7 +1066,7 @@ export function createAuthProvider(
       // ra-core's own calls come after it found no session: nothing to end
       // on the server (see the module documentation), and nothing to keep.
       if (!isSignOutRequest(params)) {
-        signedOut()
+        leaveSession(true)
         return undefined
       }
       let response: Response
@@ -1059,7 +1083,7 @@ export function createAuthProvider(
       // 401: there was no session left to end. Either way the user is
       // signed out, and ra-core shows the sign-in page.
       if (response.status === 204 || response.status === 401) {
-        signedOut()
+        leaveSession(true)
         return undefined
       }
       // Anything else, a 2xx other than 204 included, is not the server's

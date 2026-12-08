@@ -516,6 +516,32 @@ describe("login", () => {
     })
   })
 
+  it("leaves the old session, then calls onSignedIn, and does neither for a refused sign-in", async () => {
+    for (const [answer, steps] of [
+      [json(200, { step: "done" }), ["leave", "onSignedIn"]],
+      [json(401, envelope("invalid_credentials")), []],
+    ] as const) {
+      const called: string[] = []
+      const sessionExpiry = createSessionExpiry()
+      vi.spyOn(sessionExpiry, "leave").mockImplementation(() => {
+        called.push("leave")
+      })
+      const provider = createAuthProvider({
+        apiBaseUrl: "/api/admin",
+        fetch: async () => answer,
+        sessionExpiry,
+      })
+      await provider
+        .login({
+          email: "a@example.test",
+          password: "p",
+          onSignedIn: () => called.push("onSignedIn"),
+        })
+        .catch(() => undefined)
+      expect(called).toEqual(steps)
+    }
+  })
+
   it("shows the generic invalid_credentials for every 401, whatever its body", async () => {
     for (const body of [
       envelope("invalid_credentials"),

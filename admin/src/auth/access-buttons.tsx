@@ -36,6 +36,12 @@
  *   `/authentication-error` on a failure, which suits a page, not one of its
  *   buttons; the page itself asks its own question and goes there.
  *
+ * The two delete buttons also set ra-core's `pessimistic` mode: an undoable
+ * delete could be sent under the next user's session (`admin/CLAUDE.md`, "One
+ * sign-out"). They take no `mutationMode`, and the lint rule
+ * `local/no-undoable-writes` fails one inside `mutationOptions`, which
+ * ra-core would prefer.
+ *
  * Every screen takes these instead of the kit's `CreateButton`,
  * `EditButton`, `DeleteButton` and `BulkDeleteButton`, the kit's own pages
  * included (`src/components/admin/LOCAL_CHANGES.md`); the lint rule
@@ -261,8 +267,14 @@ export function CanAccessEditButton(props: EditButtonProps) {
   )
 }
 
-/** Props of {@link CanAccessDeleteButton}: the kit button's, and a record. */
-export type CanAccessDeleteButtonProps = DeleteButtonProps & {
+/**
+ * Props of {@link CanAccessDeleteButton}: the kit button's without
+ * `mutationMode`, and a record.
+ */
+export type CanAccessDeleteButtonProps = Omit<
+  DeleteButtonProps,
+  "mutationMode"
+> & {
   /** The record to delete; by default the record context's. */
   readonly record?: RaRecord
 }
@@ -281,7 +293,7 @@ export function CanAccessDeleteButton({
 }: CanAccessDeleteButtonProps) {
   return (
     <RecordAccessGate action="delete" resource={props.resource} record={record}>
-      <DeleteButton {...props} />
+      <DeleteButton {...props} mutationMode="pessimistic" />
     </RecordAccessGate>
   )
 }
@@ -290,17 +302,23 @@ export function CanAccessDeleteButton({
  * The kit's `BulkDeleteButton`, shown only when the account may delete
  * records of the resource and every selected record the list has loaded.
  *
- * @param props - the kit button's props, passed on unchanged.
+ * @param props - the kit button's props without `mutationMode`, passed on
+ *   unchanged.
  * @returns the button, or nothing.
  */
 export function CanAccessBulkDeleteButton<
   RecordType extends RaRecord = RaRecord,
   MutationOptionsError = unknown,
->(props: BulkDeleteButtonProps<RecordType, MutationOptionsError>) {
+>(
+  props: Omit<
+    BulkDeleteButtonProps<RecordType, MutationOptionsError>,
+    "mutationMode"
+  >
+) {
   return (
     <ResourceAccessGate action="delete" resource={props.resource}>
       <SelectedRecordsAccessGate action="delete" resource={props.resource}>
-        <BulkDeleteButton {...props} />
+        <BulkDeleteButton {...props} mutationMode="pessimistic" />
       </SelectedRecordsAccessGate>
     </ResourceAccessGate>
   )

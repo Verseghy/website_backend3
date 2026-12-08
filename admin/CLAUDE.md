@@ -68,8 +68,8 @@ ADR 0005 (bindings) before changing anything here.
   two pages save in the `pessimistic` mode (One sign-out, below), while
   ra-core's default for an edit reports success and leaves the form before
   the server has answered. `ResourceEdit` shows no „Törlés” unless the
-  screen passes its own `actions`: the kit's button reports success the same
-  way. What the editor typed stays when the record is read again.
+  screen passes its own `actions`: the kit's button deletes without asking.
+  What the editor typed stays when the record is read again.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
   access gates. A colour is a `ColorInput`. Every field the server requires
@@ -225,6 +225,10 @@ ADR 0005 (bindings) before changing anything here.
   /auth/logout`, whose `401` for the ended session counts as done); so is
   a `restart`, a sign-in after which `/auth/me` names another account or a
   scope other than `admin`; the waiting requests are not sent under it.
+  After „Kilépés” the next sign-in starts at the dashboard, as after the
+  user menu's sign-out ("Start at the dashboard, like the user menu", the
+  maintainer's answer of 2026-12-08; research: DECISIONS R41 (D180)). So it
+  does after a `restart`, which leaves through the same function.
   Only after the server's word does the dialog close and drop the waiting
   requests (One sign-out, below); like the user menu's, the dialog never
   shows the sign-in page while the cookie may still hold a session. These
@@ -267,20 +271,25 @@ ADR 0005 (bindings) before changing anything here.
     `useTransitions={false}` on `<RouterProvider>` instead: it blanks the
     content area while a lazy page loads.
   - A page that was left gets no more answers: a data-provider call or a
-    session check that began before a sign-out never settles after it
-    (`answerUnlessLeft` of `src/auth/session-expiry.ts`). Its `401` would
-    sign out again, or sign out the next user, and its `200` would put the
-    old account's record back into the cache. So nothing may wait for such a
-    call to finish before a sign-out can go on.
+    session check that began before a sign-out, or before a sign-in on the
+    sign-in page (below), never settles after it (`answerUnlessLeft` of
+    `src/auth/session-expiry.ts`). Its `401` would sign out again, or sign
+    out the next user, and its `200` would put the old account's record back
+    into the cache. So nothing may wait for such a call to finish before a
+    sign-out can go on.
   - Only a `401` ends a session. A session check that fails in any other way
     (a `503` while backend3 restarts, no network) keeps the open page and its
     form. Only a visit whose first check fails so goes to the sign-in page,
     because it has no page to keep; its cookie may still hold a session.
-  - Every write sets `mutationMode="pessimistic"`, delete and bulk-delete
-    buttons included; `ResourceCreate` and `ResourceEdit` set it for every
-    form. ra-core's default for an edit or a delete is `undoable`, and an
+  - Every write is `pessimistic`, delete and bulk-delete buttons included;
+    `ResourceCreate` and `ResourceEdit` set the mode for every form,
+    `CanAccessDeleteButton` and `CanAccessBulkDeleteButton` for every
+    delete. ra-core's default for an edit or a delete is `undoable`, and an
     undoable write is sent only when its notification closes. After a
-    sign-out that can be under the next user's session.
+    sign-out that can be under the next user's session. The
+    `local/no-undoable-writes` lint rule fails a write that is undoable by
+    default and does not set `mutationMode="pessimistic"`, and any other
+    `mutationMode`.
 
   The unsaved-changes guard (`warnWhenUnsavedChanges`) never blocks a
   sign-out's navigation: the session has ended by then, so nothing could be
@@ -288,9 +297,16 @@ ADR 0005 (bindings) before changing anything here.
   `/auth/logout` is posted. The guard does ask on the browser's Back button,
   also when the sign-in page is the step behind the form.
 
-  Going Back to the sign-in page is not a sign-out: the session and the cache
-  stay, and an account that signs in there can see the old one's data until
-  its own arrives. That gap is older than these rules and still open.
+  Going Back to the sign-in page is not a sign-out: the session and the
+  caches stay, and Forward returns to the page. So every sign-in on that page
+  starts afresh (`src/auth/SignInPage.tsx`): once the server has accepted it,
+  and before ra-core opens a page, the old page's calls get no more answers,
+  and ra-core's store and query cache are emptied. A slice that keeps an
+  account's data anywhere else (a module variable, its own localStorage key)
+  empties that in the same place. The in-place sign-in of the session-expiry
+  dialog, for the same account, empties nothing. The sign-in page does not
+  send a visitor with a live session away: that would ask `/auth/me` on every
+  visit to it, and log its `401`.
 - **Access (ADR 0007 §7).** `authProvider.canAccess` answers from the
   access map of the last `/auth/me` answer, which the provider keeps, and
   never asks the server per question: `decideAccess` in
@@ -428,7 +444,7 @@ Run from `admin/`, with the Node.js major in `.node-version`:
 
 ```sh
 npm ci
-npm run lint        # ESLint, including local/no-ui-literals and local/no-ungated-buttons
+npm run lint        # ESLint, including the local/ rules of eslint-rules/
 npm run typecheck   # tsc -b --noEmit over the app, the scripts and the E2E suite
 npm test            # Vitest: unit tests, i18n completeness checks, licence-policy tests
 npm run test:browser  # the paste tests in Chromium, Firefox and WebKit (below)
