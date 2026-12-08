@@ -90,7 +90,7 @@ describe("isKnownErrorCode", () => {
     expect(isKnownErrorCode(code)).toBe(true)
   })
 
-  it.each(["no_such_code", "post.published_locked", "toString", ""])(
+  it.each(["no_such_code", "post.no_such_code", "toString", ""])(
     "does not know %j",
     (code) => {
       expect(isKnownErrorCode(code)).toBe(false)
@@ -166,11 +166,11 @@ describe("refusalError", () => {
   it("shows the server's description for a code this build does not know", () => {
     const envelope = {
       ...FORBIDDEN,
-      error: "post.published_locked",
-      description: "Publishing needs the publish posts permission",
+      error: "post.no_such_code",
+      description: "A refusal of a newer server",
     }
     const error = refusalError(403, envelope)
-    expect(error.message).toBe("Publishing needs the publish posts permission")
+    expect(error.message).toBe("A refusal of a newer server")
     expect(error.body).toEqual(envelope)
   })
 

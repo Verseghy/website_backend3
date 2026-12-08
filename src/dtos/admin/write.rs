@@ -223,8 +223,8 @@ pub fn revert_of_envelope(error: UnknownRevertOf) -> ErrorEnvelope {
 /// The status is `422`. `field` is the member as the request DTO spells it,
 /// so the form shows the message at that input; the English `description`
 /// names the field and the rule; `params` holds what the Hungarian message
-/// needs, `max` (in characters) for a text that is too long and nothing for
-/// the other rules.
+/// needs, `max` (in characters) for a text that is too long, `max_year` for a
+/// day that cannot be stored, and nothing for the other rules.
 #[must_use]
 pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
     let (code, params) = match error.rule {
@@ -240,6 +240,13 @@ pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
         ),
         FieldRule::InvalidCharacter => (ErrorCode::FieldInvalidCharacter, BTreeMap::new()),
         FieldRule::InvalidColor => (ErrorCode::FieldInvalidColor, BTreeMap::new()),
+        FieldRule::InvalidDay { max_year } => (
+            ErrorCode::FieldInvalidDay,
+            BTreeMap::from([(
+                "max_year".to_owned(),
+                ErrorParam::Number(i64::from(max_year)),
+            )]),
+        ),
     };
     ErrorEnvelope {
         description: error.to_string(),
@@ -446,6 +453,11 @@ mod tests {
                 json!({}),
             ),
             (FieldRule::InvalidColor, "field_invalid_color", json!({})),
+            (
+                FieldRule::InvalidDay { max_year: 2099 },
+                "field_invalid_day",
+                json!({"max_year": 2099}),
+            ),
         ] {
             let error = FieldError::new("name", rule);
             let envelope = field_error_envelope(&error);

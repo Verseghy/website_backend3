@@ -1,0 +1,486 @@
+/**
+ * The post forms (parity POS-F01, POS-H14; SHR-06, SHR-07, SHR-08, SHR-18,
+ * NEW-06) in the whole admin over one `fetch` stub: the tabs, the server's
+ * today on a new post and on an undated draft, what each save sends, the
+ * refusals at their inputs, the history with a revert, and a
+ * published post, which is read only. What every resource form shares is
+ * tested with the labels (`labels/LabelForm.test.tsx`, `history/`), and the
+ * tabs in `FormTabs.test.tsx`. The rules are the server's
+ * (`tests/requests/admin_posts_write.rs`, and `e2e/post-forms.spec.ts`
+ * against backend3).
+ */
+import { QueryClient } from "@tanstack/react-query"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { RouterProvider, createMemoryRouter } from "react-router-dom"
+import { toast } from "sonner"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { AdminApp } from "@/App"
+import { createAuthProvider } from "@/auth/auth-provider"
+import { createSessionExpiry } from "@/auth/session-expiry"
+import type { MeResponse } from "@/bindings/MeResponse"
+import type { PostResponse } from "@/bindings/PostResponse"
+import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
+import type { RevisionResponse } from "@/bindings/RevisionResponse"
+import { createDataProvider } from "@/data-provider/data-provider"
+import { hu } from "@/i18n/hu"
+import { createI18nProvider } from "@/i18n/provider"
+import { createResourceHandlers } from "@/resources/handlers"
+import { adminRoutes } from "@/router"
+import { accessChecksAnswered } from "@/test/access-checks"
+import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
+
+/** The server's today, which is never the test machine's. */
+const TODAY = "2026-07-15"
+
+/** An invented draft with every property. */
+const DRAFT: PostResponse = {
+  id: 7,
+  title: "Őszi hír",
+  description: "Első sor\nMásodik sor",
+  color: "#1E88E5",
+  index_image: null,
+  author_name: "Alma szakkör",
+  featured: false,
+  date: "2026-10-24",
+  published: false,
+}
+
+/** An invented account with every post action that has a route. */
+const ME: MeResponse = {
+  pid: "8e4b1c27-6d95-4f3a-a0c8-2b7f9d1e5c46",
+  name: "Próba Szerkesztő",
+  email: "proba@example.test",
+  scope: "admin",
+  roles: [],
+  permissions: ["edit posts"],
+  is_admin: false,
+  access: { posts: ["list", "show", "create", "edit", "history"] },
+}
+
+/** The post's two revisions, newest first. */
+const REVISIONS: readonly RevisionResponse[] = [2, 1].map((revision_no) => ({
+  revision_no,
+  created_at: "2026-07-01T08:00:00Z",
+  reason: revision_no === 1 ? "create" : "update",
+  actor: { kind: "user", name: ME.name, active: true },
+}))
+
+/** The fields of revision 1, every one that the server sends. */
+const REVISION_FIELDS: RevisionFieldsResponse = {
+  revision_no: 1,
+  fields: Object.entries({
+    // A title that reads as a day: the history shows it as it was written.
+    title: "2026-01-05",
+    description: null,
+    date: "2026-01-05",
+    label_ids: [2, 5],
+    author_id: 3,
+    color: "#FDD835",
+    index_image: "index/0f1e.jpg",
+    images: ["2a3b.jpg"],
+    featured: true,
+    published: false,
+  }).map(([name, value]) => ({ name, value, purged_ids: [] })),
+}
+
+const { save_and_back, save_and_edit, save_and_new } = hu.app.form
+const { tabs, help } = hu.resources.posts
+
+/**
+ * Mounts the admin at `entry` over a stub that answers `post` to every read
+ * and save of a post.
+ *
+ * @param entry - the initial path.
+ * @param options - `post`: the post, {@link DRAFT} by default; `refuse`: the
+ *   answer to the first save, if it is refused; `defaults`: the answer to the
+ *   question for today's date, {@link TODAY} by default.
+ * @returns the memory router, the query client, the saves received so far,
+ *   each as its method and path and its parsed body, and the paths read.
+ */
+function mount(
+  entry: string,
+  {
+    post = DRAFT,
+    refuse,
+    defaults = () => Response.json({ date: TODAY }),
+  }: {
+    readonly post?: PostResponse
+    readonly refuse?: () => Response
+    readonly defaults?: () => Response
+  } = {}
+) {
+  const saves: [string, unknown][] = []
+  const reads: string[] = []
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const { pathname } = new URL(String(input), "https://backend3.example")
+    const path = pathname.replace(/^\/api\/admin/, "")
+    const method = init?.method ?? "GET"
+    if (method !== "GET") {
+      saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
+      return saves.length === 1 && refuse !== undefined
+        ? refuse()
+        : Response.json(post, { status: method === "POST" ? 201 : 200 })
+    }
+    reads.push(path)
+    switch (path) {
+      case "/auth/me":
+        return Response.json(ME)
+      case "/posts/defaults":
+        return defaults()
+      case "/posts":
+        return Response.json({ data: [post], total: 1 })
+      case "/posts/7":
+        return Response.json(post)
+      case "/posts/7/revisions":
+        return Response.json({ data: REVISIONS, total: REVISIONS.length })
+      case "/posts/7/revisions/1":
+      case "/posts/7/revisions/2":
+        // The same fields for both: the comparison is the panel's own test's.
+        return Response.json({
+          ...REVISION_FIELDS,
+          revision_no: Number(path.at(-1)),
+        })
+      case "/posts/7/activity":
+        return Response.json({ data: [], total: 0 })
+      default:
+        throw new Error(`unexpected request: ${method} ${path}`)
+    }
+  })
+  // One retry queue for both providers and the app, as main.tsx has it.
+  const sessionExpiry = createSessionExpiry()
+  const queryClient = new QueryClient()
+  const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const router = createMemoryRouter(
+    adminRoutes(
+      <AdminApp
+        dataProvider={createDataProvider({
+          ...providers,
+          resources: createResourceHandlers(),
+        })}
+        authProvider={createAuthProvider(providers)}
+        i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+        queryClient={queryClient}
+        sourceCommit={undefined}
+        activityTarget={new EventTarget()}
+        now={() => 0}
+        sessionExpiry={sessionExpiry}
+      />
+    ),
+    { initialEntries: [entry] }
+  )
+  render(<RouterProvider router={router} />)
+  return { router, queryClient, saves, reads }
+}
+
+/** The title's input, once the form is on screen. */
+const titleInput = () => screen.findByRole("textbox", { name: /^Cím/ })
+
+/** The description's textarea. */
+const descriptionInput = () =>
+  screen.getByRole("textbox", { name: /^Rövid leírás/ })
+
+/** The date's text field. */
+const dateInput = () => screen.getByRole("textbox", { name: /^Dátum/ })
+
+/** The colour's text field. */
+const colorInput = () => screen.getByRole("textbox", { name: /^Szín/ })
+
+/**
+ * Clicks a button of the page.
+ *
+ * @param name - its label.
+ */
+async function click(name: string): Promise<void> {
+  await userEvent.click(await screen.findByRole("button", { name }))
+}
+
+beforeEach(() => {
+  // Both outlive a test: ra-core's list parameters in localStorage, and
+  // sonner's toasts in its module.
+  localStorage.clear()
+  toast.dismiss()
+})
+
+describe("creating a post", () => {
+  it("has the four tabs, and the properties with their help texts on the first", async () => {
+    mount("/admin/posts/create")
+    expect(
+      await screen.findByRole("heading", { name: "Bejegyzés létrehozása" })
+    ).toBeInTheDocument()
+    expect(
+      (await screen.findAllByRole("tab")).map((tab) => tab.textContent)
+    ).toEqual([tabs.properties, tabs.content, tabs.images, tabs.publishing])
+
+    expect(await titleInput()).toBeRequired()
+    // A textarea keeps the line breaks of a stored description.
+    expect(descriptionInput().tagName).toBe("TEXTAREA")
+    expect(descriptionInput()).not.toBeRequired()
+    expect(descriptionInput()).toHaveAccessibleDescription(help.description)
+    expect(dateInput()).toBeRequired()
+    expect(dateInput()).toHaveAccessibleDescription(help.date)
+    expect(colorInput()).toBeRequired()
+    expect(colorInput()).toHaveAccessibleDescription(help.color)
+
+    for (const name of [tabs.content, tabs.images, tabs.publishing]) {
+      await userEvent.click(screen.getByRole("tab", { name }))
+      expect(
+        await within(screen.getByRole("tabpanel", { name })).findByText(
+          tabs.coming
+        )
+      ).toBeVisible()
+    }
+  })
+
+  it("opens with the server's today and saves it, without a write before", async () => {
+    const { router, saves } = mount("/admin/posts/create")
+    await userEvent.type(await titleInput(), "Nyári hír")
+    expect(dateInput()).toHaveValue("2026. 07. 15.")
+    await userEvent.type(colorInput(), "#1E88E5")
+    expect(saves).toEqual([])
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/posts")
+    }, AFTER_NAVIGATION)
+    expect(saves).toEqual([
+      [
+        "POST /posts",
+        {
+          title: "Nyári hír",
+          description: null,
+          date: "2026-07-15",
+          color: "#1E88E5",
+        },
+      ],
+    ])
+  })
+
+  it.each([
+    ["is refused", refusal(503, "server_busy")],
+    ["is no day", () => Response.json({ date: "ma" })],
+  ])(
+    "opens without a date when the answer %s, and keeps what is typed",
+    async (_what, defaults) => {
+      // ra-core logs the rejected call, which the test setup would fail for.
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      const { queryClient, saves, reads } = mount("/admin/posts/create", {
+        defaults,
+      })
+      await userEvent.type(await titleInput(), "Nyári hír")
+      expect(dateInput()).toHaveValue("")
+      // What react-query does when the window gets the focus again.
+      await act(() => queryClient.refetchQueries({ stale: true }))
+      expect(await titleInput()).toHaveValue("Nyári hír")
+      expect(reads.filter((path) => path === "/posts/defaults")).toHaveLength(1)
+      await userEvent.type(dateInput(), "2026. 8. 1.")
+      await userEvent.type(colorInput(), "#1E88E5")
+      await click(save_and_back)
+      await waitFor(() => {
+        expect(saves).toEqual([
+          ["POST /posts", expect.objectContaining({ date: "2026-08-01" })],
+        ])
+      })
+    }
+  )
+
+  it("fills the date in again for the next post of „Mentés és új”", async () => {
+    const { saves } = mount("/admin/posts/create")
+    await userEvent.type(await titleInput(), "Nyári hír")
+    await userEvent.clear(dateInput())
+    await userEvent.type(dateInput(), "2026. 8. 1.")
+    await userEvent.type(colorInput(), "#1E88E5")
+    await click(save_and_new)
+    await waitFor(async () => {
+      expect(await titleInput()).toHaveValue("")
+    })
+    expect(saves).toEqual([
+      ["POST /posts", expect.objectContaining({ date: "2026-08-01" })],
+    ])
+    expect(dateInput()).toHaveValue("2026. 07. 15.")
+  })
+
+  it("refuses an empty title, date and colour without a request, from any tab", async () => {
+    const { saves } = mount("/admin/posts/create")
+    await titleInput()
+    await userEvent.clear(dateInput())
+    await userEvent.click(screen.getByRole("tab", { name: tabs.content }))
+    await click(save_and_back)
+    expect(await screen.findAllByText(hu.ra.validation.required)).toHaveLength(
+      3
+    )
+    await waitFor(async () => {
+      expect(await titleInput()).toHaveFocus()
+    })
+    expect(saves).toEqual([])
+  })
+
+  it("refuses a text that is no day", async () => {
+    const { saves } = mount("/admin/posts/create")
+    await userEvent.type(await titleInput(), "Nyári hír")
+    await userEvent.clear(dateInput())
+    await userEvent.type(dateInput(), "holnap")
+    await userEvent.type(colorInput(), "#1E88E5")
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(dateInput()).toHaveAccessibleDescription(
+        `${help.date} ${hu.app.form.invalid_day}`
+      )
+    })
+    expect(saves).toEqual([])
+  })
+})
+
+describe("editing a draft", () => {
+  it("shows its properties, and saves them without the rest of the record", async () => {
+    const { saves, reads } = mount("/admin/posts/7")
+    expect(await titleInput()).toHaveValue(DRAFT.title)
+    // It has its date, so nobody asks for today's.
+    expect(reads).not.toContain("/posts/defaults")
+    expect(descriptionInput()).toHaveValue(DRAFT.description)
+    expect(dateInput()).toHaveValue("2026. 10. 24.")
+    expect(colorInput()).toHaveValue(DRAFT.color)
+    await userEvent.clear(descriptionInput())
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          {
+            title: DRAFT.title,
+            description: null,
+            date: "2026-10-24",
+            color: DRAFT.color,
+          },
+        ],
+      ])
+    })
+  })
+
+  it("opens one without a date with today's, and writes it only with a save", async () => {
+    // ADR 0018 §1.3: an imported draft may have no date.
+    const { queryClient, saves } = mount("/admin/posts/7", {
+      post: { ...DRAFT, date: null },
+    })
+    await titleInput()
+    await accessChecksAnswered(queryClient)
+    expect(dateInput()).toHaveValue("2026. 07. 15.")
+    expect(saves).toEqual([])
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["PUT /posts/7", expect.objectContaining({ date: "2026-07-15" })],
+      ])
+    })
+  })
+
+  it("loads a revision from the history and saves it as a revert", async () => {
+    const { saves } = mount("/admin/posts/7")
+    await click(hu.history.title)
+    // The days of both revisions, in the Hungarian form, and their titles.
+    expect(
+      await screen.findAllByRole("cell", { name: "2026. 01. 05." })
+    ).toHaveLength(2)
+    expect(screen.getAllByRole("cell", { name: "2026-01-05" })).toHaveLength(2)
+    await click("Visszaállítás erre a változatra: 1. változat")
+    await waitFor(async () => {
+      expect(await titleInput()).toHaveValue("2026-01-05")
+    })
+    expect(dateInput()).toHaveValue("2026. 01. 05.")
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          {
+            title: "2026-01-05",
+            description: null,
+            date: "2026-01-05",
+            color: "#FDD835",
+            revert_of: 1,
+          },
+        ],
+      ])
+    })
+  })
+})
+
+describe("a published post", () => {
+  it("is read only at its form's address, with its history", async () => {
+    const { queryClient } = mount("/admin/posts/7", {
+      post: { ...DRAFT, published: true },
+    })
+    expect(
+      await screen.findByText(hu.errors["post.published_locked"])
+    ).toBeVisible()
+    for (const input of [
+      await titleInput(),
+      descriptionInput(),
+      dateInput(),
+      colorInput(),
+    ]) {
+      expect(input).toBeDisabled()
+    }
+    await accessChecksAnswered(queryClient)
+    for (const name of [save_and_back, save_and_edit, save_and_new]) {
+      expect(screen.queryByRole("button", { name })).toBeNull()
+    }
+    await click(hu.history.title)
+    expect(await screen.findAllByText("2. változat")).not.toHaveLength(0)
+    expect(
+      screen.queryByRole("button", { name: /^Visszaállítás erre/ })
+    ).toBeNull()
+  })
+})
+
+describe("a refused post", () => {
+  it.each([
+    [
+      "post.date_required",
+      "date",
+      {},
+      dateInput,
+      `${help.date} A dátum megadása kötelező.`,
+    ],
+    [
+      "field_invalid_day",
+      "date",
+      { max_year: 2099 },
+      dateInput,
+      `${help.date} Ezt a napot nem lehet menteni. Adj meg egy 1984 és 2099 közötti napot!`,
+    ],
+    [
+      "field_too_long",
+      "title",
+      { max: 255 },
+      titleInput,
+      "Legfeljebb 255 karakter lehet.",
+    ],
+  ])("shows %s at its input", async (code, field, params, input, message) => {
+    const { router, saves } = mount("/admin/posts/7", {
+      refuse: refusal(422, code, field, params),
+    })
+    await titleInput()
+    // ra-core logs the rejected save, which the test setup would fail for.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_back)
+    await waitFor(async () => {
+      expect(await input()).toHaveAccessibleDescription(message)
+    })
+    expect(router.state.location.pathname).toBe("/admin/posts/7")
+    expect(saves).toHaveLength(1)
+  })
+
+  it("says that a post was published meanwhile", async () => {
+    mount("/admin/posts/7", {
+      refuse: refusal(403, "post.published_locked", null),
+    })
+    await titleInput()
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_back)
+    expect(
+      await screen.findByText(hu.errors["post.published_locked"])
+    ).toBeInTheDocument()
+    expect(await titleInput()).toHaveValue(DRAFT.title)
+  })
+})

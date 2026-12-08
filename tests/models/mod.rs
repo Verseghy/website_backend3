@@ -18,6 +18,7 @@ mod media_library_upload;
 mod owned_files;
 mod pages;
 mod posts;
+mod posts_write;
 mod revisions;
 mod roles;
 mod safety_net;

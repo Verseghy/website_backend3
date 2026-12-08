@@ -46,15 +46,21 @@
 //! the parameter.
 //!
 //! The shared write contract (the first writes, labels, parity SHR-10 and
-//! SHR-13) adds the four refusals of a field that a create or an update
-//! cannot store: `field_required`, `field_too_long` (`params`: `max`),
-//! `field_invalid_character` and `field_invalid_color`, each a `422` whose
-//! `field` is the request member (`dtos::admin::write`). Every resource's
-//! fields are refused by the same rules, so they are `snake_case`. So is
+//! SHR-13) adds the refusals of a field that a create or an update cannot
+//! store: `field_required`, `field_too_long` (`params`: `max`),
+//! `field_invalid_character`, `field_invalid_color` and, with the first
+//! calendar day (the post's), `field_invalid_day` (`params`: `max_year`),
+//! each a `422` whose `field` is the request member (`dtos::admin::write`).
+//! Every resource's fields are refused by the same rules, so they are
+//! `snake_case`. So is
 //! `invalid_revert_of`, the `422` of an update that names, as the one it was
 //! loaded from, a revision that the record does not have (ADR 0011 §4). The label
 //! writes add the first resource rule, `label.name_taken`, the `409` of a
 //! name that a live label already has (ADR 0021 §4's 409 row).
+//!
+//! The post writes add `post.date_required`, the `422` of a save without a
+//! date (ADR 0018 §1.3), and `post.published_locked`, the first `403` of a
+//! record-level rule: a published post is not edited yet (ADR 0018 §1.2).
 //!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
@@ -233,6 +239,11 @@ pub enum ErrorCode {
     /// `422`: a colour field of a create or an update is not `#rrggbb`, a
     /// `#` and six hexadecimal digits. `field`: the field.
     FieldInvalidColor,
+    /// `422`: a calendar day of a create or an update cannot be stored: it
+    /// lies after the last year that can be, or is one of the few days before
+    /// 1984 that had no midnight. `field`: the field; `params`: `max_year`,
+    /// the last year.
+    FieldInvalidDay,
     /// `422`: an update says that its values were loaded from a revision that
     /// the record does not have. `field`: `revert_of`.
     InvalidRevertOf,
@@ -246,6 +257,12 @@ pub enum ErrorCode {
     /// `name`, the live label's name.
     #[serde(rename = "label.restore_name_taken")]
     LabelRestoreNameTaken,
+    /// `422`: a post save without a date. `field`: `date`.
+    #[serde(rename = "post.date_required")]
+    PostDateRequired,
+    /// `403`: an edit of a published post, which cannot be edited yet.
+    #[serde(rename = "post.published_locked")]
+    PostPublishedLocked,
     /// `422`: a path that is not one of the media library: outside
     /// `uploads/`, or not a plain relative path. `field`: `path` or `parent`.
     #[serde(rename = "media.invalid_path")]
@@ -302,7 +319,7 @@ impl ErrorCode {
             // (ADR 0007 §5). ADR 0006 §3 answers a write from a foreign
             // origin with 403 as well (ADR 0044): the session is valid or
             // not looked at, so it is no 401, which would sign the admin out.
-            Self::Forbidden | Self::OriginMismatch => 403,
+            Self::Forbidden | Self::OriginMismatch | Self::PostPublishedLocked => 403,
             // ADR 0021 §4's 429 row.
             Self::TooManyAttempts => 429,
             // ADR 0021 §4 has no row for it. 503 Service Unavailable with
@@ -352,7 +369,9 @@ impl ErrorCode {
             | Self::FieldTooLong
             | Self::FieldInvalidCharacter
             | Self::FieldInvalidColor
+            | Self::FieldInvalidDay
             | Self::InvalidRevertOf
+            | Self::PostDateRequired
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
@@ -439,6 +458,7 @@ impl ErrorCode {
             Self::FieldTooLong => "The field is longer than its limit",
             Self::FieldInvalidCharacter => "The field holds a character that cannot be stored",
             Self::FieldInvalidColor => "The colour is not of the form #rrggbb",
+            Self::FieldInvalidDay => "The day cannot be stored",
             Self::InvalidRevertOf => "The record has no such revision to revert to",
             Self::LabelNameTaken => {
                 "A label that is not in the trash already has this name, compared without regard \
@@ -447,6 +467,8 @@ impl ErrorCode {
             Self::LabelRestoreNameTaken => {
                 "The label cannot be restored: a live label has its name (compared without case)"
             }
+            Self::PostDateRequired => "The post's date is required",
+            Self::PostPublishedLocked => "A published post cannot be edited",
             Self::MediaInvalidPath => "The path is not one of the media library",
             Self::MediaInvalidName => {
                 "The name holds a slash, a backslash or a control character, or starts with a dot"
@@ -590,6 +612,7 @@ mod tests {
                 "field_invalid_character",
             ),
             (ErrorCode::FieldInvalidColor, 422, "field_invalid_color"),
+            (ErrorCode::FieldInvalidDay, 422, "field_invalid_day"),
             (ErrorCode::InvalidRevertOf, 422, "invalid_revert_of"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
             (
@@ -597,6 +620,8 @@ mod tests {
                 409,
                 "label.restore_name_taken",
             ),
+            (ErrorCode::PostDateRequired, 422, "post.date_required"),
+            (ErrorCode::PostPublishedLocked, 403, "post.published_locked"),
             (ErrorCode::MediaInvalidPath, 422, "media.invalid_path"),
             (ErrorCode::MediaInvalidName, 422, "media.invalid_name"),
             (ErrorCode::MediaNameTooLong, 422, "media.name_too_long"),
@@ -668,7 +693,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

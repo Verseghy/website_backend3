@@ -270,6 +270,33 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::get("/posts", posts::READ, posts::list).serving("posts", &[AccessAction::List]),
         AdminRoute::get("/posts/{id}", posts::READ, posts::show)
             .serving("posts", &[AccessAction::Show]),
+        // Today's date, which the post form fills in (ADR 0018 §1.3).
+        AdminRoute::get("/posts/defaults", posts::WRITE, posts::defaults)
+            .serving("posts", &[AccessAction::Create, AccessAction::Edit]),
+        // The post writes (POS-F01) and a post's history: `edit posts` too.
+        // The update's handler refuses a published post (ADR 0018 §1.2).
+        AdminRoute::post("/posts", posts::WRITE, posts::create)
+            .serving("posts", &[AccessAction::Create]),
+        AdminRoute::put("/posts/{id}", posts::WRITE, posts::update)
+            .serving("posts", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/posts/{id}/revisions",
+            posts::HISTORY,
+            history::revisions::<models::posts::Entity>,
+        )
+        .serving("posts", &[AccessAction::History]),
+        AdminRoute::get(
+            "/posts/{id}/revisions/{no}",
+            posts::HISTORY,
+            history::revision::<models::posts::Entity>,
+        )
+        .serving("posts", &[AccessAction::History]),
+        AdminRoute::get(
+            "/posts/{id}/activity",
+            posts::HISTORY,
+            history::activity::<models::posts::Entity>,
+        )
+        .serving("posts", &[AccessAction::History]),
         // Pages (PAGE-01): the list and the record. `edit pages` reads, and so
         // does `edit menu` for the menu form's page picker (ADR 0007 §4).
         AdminRoute::get("/pages", pages::READ, pages::list).serving("pages", &[AccessAction::List]),
@@ -933,8 +960,9 @@ mod tests {
     }
 
     #[test]
-    fn posts_are_only_read_with_edit_posts() {
-        // ADR 0007 §4. The writes come with their own slices.
+    fn every_post_route_asks_for_edit_posts() {
+        // ADR 0007 §4. The publishing and the trash come with their own
+        // slices.
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -944,14 +972,21 @@ mod tests {
                 (route.method().clone(), route.path(), route.requirement())
             })
             .collect();
-        let read = Requirement::Permission(Permission::EditPosts);
-        assert_eq!(
-            declared,
-            [
-                (Method::GET, "/api/admin/posts".to_owned(), read),
-                (Method::GET, "/api/admin/posts/{id}".to_owned(), read),
-            ]
-        );
+        let expected = [
+            (Method::GET, ""),
+            (Method::GET, "/{id}"),
+            (Method::GET, "/defaults"),
+            (Method::POST, ""),
+            (Method::PUT, "/{id}"),
+            (Method::GET, "/{id}/revisions"),
+            (Method::GET, "/{id}/revisions/{no}"),
+            (Method::GET, "/{id}/activity"),
+        ]
+        .map(|(method, path)| {
+            let edit = Requirement::Permission(Permission::EditPosts);
+            (method, format!("/api/admin/posts{path}"), edit)
+        });
+        assert_eq!(declared, expected);
     }
 
     #[test]

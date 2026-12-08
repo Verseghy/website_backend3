@@ -7,13 +7,15 @@
  * button beside it lists the drafts only.
  *
  * A row opens the post's page; so does its title, a link that the keyboard
- * reaches. A title or author's name longer than 40 characters is cut
- * (SHR-05); the post's page shows it whole. The forms, publishing and the
- * trash come with their own slices.
+ * reaches. A draft's row ends with „Szerkesztés”, which opens its form. A
+ * title or author's name longer than 40 characters is cut (SHR-05); the
+ * post's page shows it whole. Publishing and the trash come with their own
+ * slices.
  */
 import { LinkBase, useCreatePath, type SortPayload } from "ra-core"
 import type { MouseEvent } from "react"
 
+import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { PostResponse } from "@/bindings/PostResponse"
 import { DataTable, SearchInput } from "@/components/admin"
 import { SEARCH_PARAM } from "@/data-provider/list-contract"
@@ -105,6 +107,10 @@ export function PostList() {
           source="published"
           render={(post) => <PostState post={post} />}
         />
+        {/* Nothing on a published post (`RECORD_RULES`). */}
+        <DataTable.Col cellClassName="text-right">
+          <CanAccessEditButton />
+        </DataTable.Col>
       </DataTable>
     </ResourceList>
   )

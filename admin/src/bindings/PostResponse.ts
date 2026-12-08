@@ -2,7 +2,8 @@
 import type { CalendarDate } from "./CalendarDate";
 
 /**
- * A post as the post list and the post's page show it: without its body.
+ * A post as the post list, the post's page and its form show it: without
+ * its body.
  *
  * Its field names are the ones the post list sorts on (`sort=date`,
  * `sort=author_name`).
@@ -16,6 +17,10 @@ id: number,
  * The post's title, as the editors wrote it.
  */
 title: string, 
+/**
+ * The post's short description, or `null` for none.
+ */
+description: string | null, 
 /**
  * The post's colour, `#rrggbb`.
  */

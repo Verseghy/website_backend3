@@ -1,7 +1,9 @@
 /**
- * A post's page (parity POS-L01): what the list shows of it, read only. Its
- * address, `/admin/posts/{id}/show`, can be reloaded and shared (ADR 0004).
- * The post's content comes with the form.
+ * A post's page (parity POS-L01): what the list shows of it and its short
+ * description, read only. Its address, `/admin/posts/{id}/show`, can be
+ * reloaded and shared (ADR 0004). A draft's page has „Szerkesztés”, which the
+ * kit's `Show` puts beside the title. The post's content comes with the
+ * content tab of the form.
  */
 import type { PostResponse } from "@/bindings/PostResponse"
 import { RecordField, Show } from "@/components/admin"
@@ -19,6 +21,10 @@ export function PostShow() {
     <Show>
       <div className="flex flex-col gap-4">
         <RecordField<PostResponse> source="title" />
+        <RecordField<PostResponse>
+          source="description"
+          className="whitespace-pre-line"
+        />
         <RecordField<PostResponse> source="color">
           <LabelColorField />
         </RecordField>

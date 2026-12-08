@@ -1,0 +1,204 @@
+/**
+ * The post forms in a real browser against backend3 (parity POS-F01, POS-H14;
+ * SHR-06, SHR-08, SHR-18, NEW-06): the tabs, a draft created with the server's
+ * today, whatever the browser's clock says, edited from the list and brought
+ * back from the history, and the server's refusals at their inputs in
+ * Hungarian.
+ *
+ * It needs the seed account. Posts have no trash yet, so the draft that a run
+ * writes stays in the local E2E database; its title holds none of the terms
+ * that `posts.spec.ts` searches for. The list is only opened searched for
+ * that title: the seeded posts have an image that only `posts.spec.ts`
+ * writes, and the console guard fails on a missing one.
+ */
+import { randomUUID } from "node:crypto"
+
+import type { Page } from "@playwright/test"
+
+import { expect, signIn, test } from "./fixtures.ts"
+
+/** The posts' endpoint. */
+const POSTS_PATH = "/api/admin/posts"
+
+test.use({
+  // The refusals that the second test provokes; the first one gets none.
+  expectedHttpErrors: [[{ status: 422, path: POSTS_PATH }], { scope: "test" }],
+})
+
+/**
+ * The inputs of the „Tulajdonságok” tab.
+ *
+ * @param page - the test's page.
+ * @returns their text fields.
+ */
+function inputs(page: Page) {
+  return {
+    title: page.getByRole("textbox", { name: /^Cím/ }),
+    description: page.getByRole("textbox", { name: /^Rövid leírás/ }),
+    date: page.getByRole("textbox", { name: /^Dátum/ }),
+    // Exact: the colour picker beside it is „Szín kiválasztása”.
+    color: page.getByRole("textbox", { name: "Szín", exact: true }),
+  }
+}
+
+/**
+ * Today in Budapest, by this machine's clock, which the local backend3 reads
+ * too.
+ *
+ * @returns the day as the date input shows it.
+ */
+function todayInBudapest(): string {
+  return new Date().toLocaleDateString("hu-HU", {
+    timeZone: "Europe/Budapest",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  })
+}
+
+/**
+ * Presses a save button and waits for the server's answer. With the keyboard:
+ * the notice of a refused save lies over the buttons of this long form for a
+ * few seconds.
+ *
+ * @param page - the test's page.
+ * @param button - the button's label.
+ * @param method - `POST` for a create, `PUT` for an edit.
+ * @returns the answer's status and body.
+ */
+async function save(page: Page, button: string, method: "POST" | "PUT") {
+  const answer = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname.startsWith(POSTS_PATH) &&
+      response.request().method() === method
+  )
+  await page.getByRole("button", { name: button, exact: true }).press("Enter")
+  const response = await answer
+  return { status: response.status(), body: (await response.json()) as unknown }
+}
+
+test.describe("the post forms", () => {
+  test("create a draft with today's date, edit it and bring it back from the history", async ({
+    page,
+  }) => {
+    const unique = `E2E piszkozat ${randomUUID().slice(0, 8)}`
+    const text = "Első sor\nMásodik sor"
+    const { title, description, date, color } = inputs(page)
+
+    await signIn(page)
+    // A PC with a wrong clock: today is the server's (ADR 0018 §1.3).
+    await page.clock.setFixedTime("2020-02-03T12:00:00Z")
+    const filter = encodeURIComponent(JSON.stringify({ q: unique }))
+    await page.goto(`/admin/posts?filter=${filter}`)
+    // Read on both sides of the form's opening: midnight may pass between.
+    const before = todayInBudapest()
+    await page.getByRole("link", { name: "Új", exact: true }).click()
+    await expect(
+      page.getByRole("heading", { name: "Bejegyzés létrehozása" })
+    ).toBeVisible()
+    await expect(page.getByRole("tab")).toHaveText([
+      "Tulajdonságok",
+      "Tartalom",
+      "Képek",
+      "Közzététel",
+    ])
+    await expect(date).toHaveValue(/^\d{4}\. \d{2}\. \d{2}\.$/)
+    const today = await date.inputValue()
+    expect([before, todayInBudapest()]).toContain(today)
+    const todayIso = today.slice(0, -1).replaceAll(". ", "-")
+    await description.fill(text)
+    await color.fill("#1e88e5")
+
+    // A save from another tab without a title leads back to it.
+    await page.getByRole("tab", { name: "Tartalom", exact: true }).click()
+    await expect(title).toBeHidden()
+    await page
+      .getByRole("button", { name: "Mentés és vissza", exact: true })
+      .click()
+    await expect(title).toBeFocused()
+    await title.fill(`  ${unique} `)
+    expect(await save(page, "Mentés és vissza", "POST")).toMatchObject({
+      status: 201,
+      body: {
+        title: unique,
+        description: text,
+        date: todayIso,
+        published: false,
+      },
+    })
+
+    // The list is still searched for the new draft.
+    await expect(page).toHaveURL(/\/admin\/posts(\?.*)?$/)
+    const rows = page.locator("tbody tr")
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText(today)
+    await rows.getByRole("link", { name: "Szerkesztés", exact: true }).click()
+    await expect(page).toHaveURL(/\/admin\/posts\/\d+$/)
+    await expect(description).toHaveValue(text)
+
+    await description.fill("")
+    await date.fill("2031. 8. 20.")
+    expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
+      status: 200,
+      body: { title: unique, description: null, date: "2031-08-20" },
+    })
+
+    await page.getByRole("button", { name: "Előzmények", exact: true }).click()
+    await page
+      .getByRole("button", {
+        name: "Visszaállítás erre a változatra: 1. változat",
+      })
+      .click()
+    await expect(description).toHaveValue(text)
+    await expect(date).toHaveValue(today)
+    expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
+      status: 200,
+      body: { title: unique, description: text, date: todayIso },
+    })
+    const entry = page
+      .getByRole("table", { name: "Tevékenységnapló", exact: true })
+      .locator("tbody tr")
+      .first()
+    await expect(entry).toContainText("Visszaállítás egy korábbi változatra")
+    await page.reload()
+    await expect(description).toHaveValue(text)
+  })
+
+  test("show the server's refusals at their inputs and keep the form", async ({
+    page,
+  }) => {
+    const { title, description, date, color } = inputs(page)
+    await signIn(page)
+    await page.goto("/admin/posts/create")
+
+    // Every input wrong: the server names the first one only.
+    await title.fill("a".repeat(256))
+    await description.fill("b".repeat(1025))
+    await date.fill("2226. 10. 24.")
+    await color.fill("kék")
+    const refused = async () => {
+      expect((await save(page, "Mentés és vissza", "POST")).status).toBe(422)
+    }
+    await refused()
+    await expect(title).toHaveAccessibleDescription(
+      "Legfeljebb 255 karakter lehet."
+    )
+    await title.fill("E2E piszkozat")
+    await refused()
+    await expect(description).toHaveAccessibleDescription(
+      /Legfeljebb 1024 karakter lehet\.$/
+    )
+    await description.fill("")
+    await refused()
+    await expect(date).toHaveAccessibleDescription(
+      /Ezt a napot nem lehet menteni\. Adj meg egy 1984 és \d{4} közötti napot!$/
+    )
+    await date.fill("2026. 10. 24.")
+    await refused()
+    await expect(color).toHaveAccessibleDescription(
+      /A színt #rrggbb formában kell megadni, például #1E88E5\.$/
+    )
+    await expect(page).toHaveURL(/\/admin\/posts\/create$/)
+    await expect(title).toHaveValue("E2E piszkozat")
+  })
+})

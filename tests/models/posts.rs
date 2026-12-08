@@ -1,10 +1,13 @@
 //! The `posts` and `post_labels` models (ADR 0009, ADR 0011 §3; parity
 //! POS-H11): the live finders leave trashed posts out and keep drafts, an
 //! admin list orders, searches and filters them (POS-L01 to POS-L03), an
-//! insert through the entities leaves the rest to the database's defaults,
+//! insert through the entities makes the preview token (POS-H09) and leaves
+//! the rest to the database's defaults,
 //! the file-owner registry finds a post's files in the column that stores them
 //! (ADR 0011 §6), and `App::truncate` empties both tables before the authors
 //! and labels they refer to. Every name is invented.
+
+use std::collections::BTreeSet;
 
 use backend3::{
     app::App,
@@ -21,8 +24,9 @@ use backend3::{
 };
 use loco_rs::{app::Hooks, model::ModelError};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait,
+    ActiveModelTrait,
+    ActiveValue::{self, Set},
+    ConnectionTrait, DatabaseConnection, EntityTrait, IntoActiveModel, PaginatorTrait,
 };
 
 use crate::support::{
@@ -214,7 +218,6 @@ async fn an_insert_leaves_the_unset_columns_to_the_database() {
         let post = posts::ActiveModel {
             title: Set("Próba".to_owned()),
             color: Set("#123456".to_owned()),
-            preview_token: Set("egy".to_owned()),
             ..Default::default()
         }
         .insert(db)
@@ -238,6 +241,58 @@ async fn an_insert_leaves_the_unset_columns_to_the_database() {
         .await
         .expect("a link");
         assert_eq!((link.post_id, link.label_id), (post.id, label.id));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_insert_makes_a_preview_token_of_letters_and_digits_and_nothing_changes_it() {
+    // POS-H09, ADR 0018 §1.5: a `+` or a `%` in a token would not survive the
+    // decoding of a query string.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let insert = async |token: ActiveValue<String>| {
+            posts::ActiveModel {
+                title: Set("Próba".to_owned()),
+                color: Set("#123456".to_owned()),
+                preview_token: token,
+                ..Default::default()
+            }
+            .insert(db)
+            .await
+            .expect("a draft")
+        };
+        let mut tokens = BTreeSet::new();
+        for _ in 0..50 {
+            let token = insert(ActiveValue::NotSet).await.preview_token;
+            assert_eq!(token.len(), 32, "{token}");
+            assert!(
+                token.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+                "{token}"
+            );
+            assert!(tokens.insert(token), "a repeated token");
+        }
+
+        // POS-H05: the import's own token stays, also one of 80 characters.
+        let legacy = "Aa1".repeat(26) + "Zz";
+        let imported = insert(Set(legacy.clone())).await;
+        assert_eq!(imported.preview_token, legacy);
+        let mut renamed = imported.into_active_model();
+        renamed.title = Set("Más".to_owned());
+        let renamed = renamed.update(db).await.expect("an update");
+        assert_eq!(renamed.preview_token, legacy);
+        // An update without the stored row leaves the token unset, as an
+        // insert does, and still makes none.
+        let partial = posts::ActiveModel {
+            id: ActiveValue::Unchanged(renamed.id),
+            title: Set("Harmadik".to_owned()),
+            ..Default::default()
+        };
+        let partial = partial.update(db).await.expect("a partial update");
+        assert_eq!(
+            (partial.title.as_str(), partial.preview_token),
+            ("Harmadik", legacy)
+        );
     })
     .await;
 }

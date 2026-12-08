@@ -9,9 +9,11 @@
 //! brings it back (ADR 0011 §3). A read of a post's labels therefore also
 //! filters the labels with `labels::Model::find_live`'s condition. Only a
 //! permanent delete of the post or the label removes the link, through
-//! `ON DELETE CASCADE`.
+//! `ON DELETE CASCADE`. [`Model::label_ids`], for the post's revision, is the
+//! one read without that filter: the revision holds what is stored.
 
-use sea_orm::entity::prelude::*;
+use loco_rs::model::ModelResult;
+use sea_orm::{QueryOrder, QuerySelect, entity::prelude::*};
 
 pub use super::_entities::post_labels::{ActiveModel, Column, Entity, Model};
 
@@ -29,5 +31,31 @@ impl ActiveModelBehavior for ActiveModel {
         C: ConnectionTrait,
     {
         Ok(self)
+    }
+}
+
+impl Model {
+    /// The ids of the labels on the post `post_id`, ascending, those of
+    /// trashed labels included: what a revision of the post holds (ADR 0011
+    /// §4).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `post_id`: the post's id.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn label_ids<C>(db: &C, post_id: i64) -> ModelResult<Vec<i64>>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(Entity::find()
+            .select_only()
+            .column(Column::LabelId)
+            .filter(Column::PostId.eq(post_id))
+            .order_by_asc(Column::LabelId)
+            .into_tuple()
+            .all(db)
+            .await?)
     }
 }

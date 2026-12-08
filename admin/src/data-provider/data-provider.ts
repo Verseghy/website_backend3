@@ -47,7 +47,9 @@
  * `src/resources/trash/global-trash-handlers.ts`).
  * They are registered and dispatched like the rest, so they share the sign-in
  * wait, the sign-out rule and the signal. A screen calls them through
- * `useDataProvider<AdminDataProvider>()`.
+ * `useDataProvider<AdminDataProvider>()`. The values that a form fills in and
+ * only the server knows are a method like these too, `DEFAULTS_METHODS`
+ * (`./defaults-methods.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -62,6 +64,7 @@ import {
 } from "@/auth/session-expiry"
 import type { MessageKey } from "@/i18n/keys"
 
+import { DEFAULTS_METHODS, type DefaultsMethods } from "./defaults-methods"
 import { HISTORY_METHODS, type HistoryMethods } from "./history-methods"
 import {
   BULK_TRASH_METHODS,
@@ -86,6 +89,7 @@ export const DATA_PROVIDER_METHODS = [
 /** Every method of the provider: ra-core's, then backend3's own. */
 export const ALL_METHODS = [
   ...DATA_PROVIDER_METHODS,
+  ...DEFAULTS_METHODS,
   ...HISTORY_METHODS,
   ...TRASH_METHODS,
   ...BULK_TRASH_METHODS,
@@ -96,6 +100,7 @@ export type DataProviderMethod = (typeof ALL_METHODS)[number]
 
 /** ra-core's data provider with backend3's own methods. */
 export type AdminDataProvider = DataProvider &
+  DefaultsMethods &
   HistoryMethods &
   TrashMethods &
   BulkTrashMethods

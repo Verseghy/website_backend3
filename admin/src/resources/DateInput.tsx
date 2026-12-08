@@ -35,6 +35,7 @@ import {
 import { useId, useRef, useState } from "react"
 
 import { FormField, FormLabel } from "@/components/admin"
+import { InputHelperText } from "@/components/admin/input-helper-text"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { formatDay, parseDay } from "@/i18n/dates"
@@ -47,6 +48,8 @@ export interface DateInputProps extends Pick<
 > {
   /** The `hu.ts` key of the error shown for a text that names no day. */
   readonly invalidMessage: MessageKey
+  /** The `hu.ts` key of the help text under the field. */
+  readonly helperText?: MessageKey
   /** Further validators, such as ra-core's `required()`. */
   readonly validate?: Validator | Validator[]
   /**
@@ -105,6 +108,7 @@ export function DateInput({
   defaultValue,
   disabled,
   invalidMessage,
+  helperText,
   validate = [],
   filter = false,
 }: DateInputProps) {
@@ -152,6 +156,13 @@ export function DateInput({
       : shown.left && readText(shown.text) === undefined
   const error = formError?.message ?? (isWrong ? invalidMessage : undefined)
   const errorId = `${id}-message`
+  // The id that the kit's InputHelperText gives its text.
+  const describedBy = [
+    helperText === undefined ? "" : `${id}-description`,
+    error === undefined ? "" : errorId,
+  ]
+    .join(" ")
+    .trim()
 
   // An unchanged value is not given again: a list's filter form would send the
   // same filters once more, which leads back to the first page. Only a shown
@@ -217,7 +228,7 @@ export function DateInput({
           autoComplete="off"
           aria-required={isRequired}
           aria-invalid={error !== undefined}
-          aria-describedby={error === undefined ? undefined : errorId}
+          aria-describedby={describedBy === "" ? undefined : describedBy}
           value={text}
           onChange={(event) => {
             type(event.target.value)
@@ -249,6 +260,7 @@ export function DateInput({
           <CalendarIcon />
         </Button>
       </div>
+      <InputHelperText helperText={helperText} />
       {error !== undefined && (
         <p id={errorId} className="text-sm text-destructive">
           <ValidationError error={error} />

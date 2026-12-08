@@ -127,14 +127,15 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    event's start or end an `EventWallTime`, in both APIs (ADR 0005 §3): build
    one from the stored instant with `CalendarDate::from_midnight` or
    `EventWallTime::from_instant`, whose error is a defect in the stored data
-   (a server error), and turn a received one into an instant with
-   `to_midnight` or `to_instant`, whose error (a spring-gap time, a day
-   without a midnight, a day after `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`:
-   `NonexistentWallTime`, `NoMidnight`, `AfterTzTable`) is a validation error
-   on the field (ADR 0010 point 6, ADR 0041 §2). `to_midnight` refuses every
-   day after that year because backend3 stores none (chrono-tz's table ends
-   there); the public month and grid bounds, which are never stored, use
-   `budapest::date_to_midnight`, which converts every year.
+   (a server error). Turn a received wall time into an instant with
+   `to_instant`, whose error (a spring-gap time, `NonexistentWallTime`) is a
+   validation error on the field (ADR 0010 point 6). An admin write of a day
+   passes `CalendarDate::date` to `domain::input::stored_day` (recipe 12
+   step 1), which refuses a day without a midnight and every day after
+   `budapest::CHRONO_TZ_LAST_CHANGE_YEAR` on the field: backend3 stores none
+   of them (chrono-tz's table ends there, ADR 0041 §2). The public month
+   and grid bounds, which are never stored, use `budapest::date_to_midnight`,
+   which converts every year.
    Never format or parse these forms in a handler. `src/domain/date_text.rs`
    holds the strict text forms, which other pure code may reuse; whether the
    date part of the public keyset cursor reads them, or backend2's
@@ -1605,9 +1606,11 @@ updates, and both answer the saved record as the record route sends it.
    `dtos::admin::write::field_error_envelope`, and a Hungarian message; the
    codes of these shared rules are `snake_case` (`field_required`,
    `field_too_long` with `max`, `field_invalid_character`,
-   `field_invalid_color`). A rule of one resource only (`post.date_required`)
-   is a dotted code of its own. Unit tests and proptests, as recipe 1 step 4;
-   the revision snapshot type (recipe 2 step 6) goes in the same module.
+   `field_invalid_color`, `field_invalid_day` with `max_year`, for a day whose
+   midnight `input::stored_day` cannot store). A rule of one resource only
+   (`post.date_required`) is a dotted code of its own. Unit tests and
+   proptests, as recipe 1 step 4; the revision snapshot type (recipe 2 step 6)
+   goes in the same module.
 2. **The request DTO** in `src/dtos/admin/<resource>.rs`: a struct of the
    writable fields only, with `ts_rs::TS` and a hand-written `Deserialize`
    that reads a private derived struct with `#[serde(deny_unknown_fields)]`
@@ -1722,12 +1725,16 @@ updates, and both answer the saved record as the record route sends it.
    first). Give every field the server requires `validate={required()}` for
    its marker, and `aria-required` on a kit input, whose marker screen
    readers do not read; leave every other rule to the server. A colour is a
-   `resources/ColorInput.tsx`. Register the pages as the `create` and `edit`
-   of the `<Resource>` in `src/App.tsx`. Test the screens through `AdminApp`
-   (`resources/labels/LabelForm.test.tsx`), and in Playwright a create, an
-   edit and a refusal at its input (`e2e/label-forms.spec.ts`); what such a
-   test writes must not disturb the tests beside it, and is deleted at its
-   end (`e2e/written-labels.ts`).
+   `resources/ColorInput.tsx`, a day a `resources/DateInput.tsx`, and a form
+   with tabs has a `resources/FormTabs.tsx` in its `ResourceForm`
+   (`resources/posts/PostForm.tsx`). A default that depends on today comes
+   from the server (`controllers::admin::posts::defaults`, ADR 0018 §1.3),
+   never from the browser's clock. Register the pages as the `create` and
+   `edit` of the `<Resource>` in `src/App.tsx`. Test the screens through
+   `AdminApp` (`resources/labels/LabelForm.test.tsx`), and in Playwright a
+   create, an edit and a refusal at its input (`e2e/label-forms.spec.ts`);
+   what such a test writes must not disturb the tests beside it, and is
+   deleted at its end (`e2e/written-labels.ts`).
 
 ---
 

@@ -12,9 +12,9 @@
  *
  * The record-level rules of ADR 0007 §5 (a published post, the user guards of
  * §6) are the one part the admin has to compute itself, because they read
- * the record. {@link RECORD_RULES} mirrors them, one function per resource;
- * none exists yet, and the posts and users slices add theirs next to the
- * Rust rule they mirror. The case table that the Rust and the Vitest tests
+ * the record. {@link RECORD_RULES} mirrors them, one function per resource,
+ * each beside the Rust rule it mirrors; the users slice adds its own. The
+ * case table that the Rust and the Vitest tests
  * both run (`tests/fixtures/authz_cases.json`; `./authz-cases.test.ts`)
  * keeps the two sides from drifting apart.
  *
@@ -67,20 +67,25 @@ export type RecordRule = (
  * The record-level rules, by ra-core resource name: the admin's mirror of
  * the rules in `src/domain/authz.rs` (ADR 0007 §5, §7).
  *
- * Empty until the slices that add the rules: posts (`publish posts` for a
- * published post and for „kiemelt”) and users (the guards of ADR 0007 §6).
- * Each adds its function here, the same rule in Rust, and the cases with a
- * record to `tests/fixtures/authz_cases.json`; `./authz-cases.test.ts` fails
- * for a rule without such a case.
+ * - `posts`: a published post is not edited (`may_edit_post`). The publishing
+ *   slice lets `publish posts` edit it.
+ *
+ * The users slice adds the guards of ADR 0007 §6. A rule comes with the same
+ * rule in Rust and the cases with a record in
+ * `tests/fixtures/authz_cases.json`; `./authz-cases.test.ts` fails for a rule
+ * without such a case.
  *
  * ra-core caches each answer under the record's id only (`useCanAccess`'s
  * query key holds `recordId`, not the record), so a rule that reads a field
  * that can change, such as a post's `published`, keeps its old answer for
- * that record until the question is asked again. The slice that adds such
- * a rule calls `invalidateAccessChecks` (`./access-checks.ts`) after the
- * record changed, for example in the save's `onSuccess`, and tests it.
+ * that record until the question is asked again. The slice whose screens
+ * change such a field (publishing) calls `invalidateAccessChecks`
+ * (`./access-checks.ts`) after the record changed, for example in the save's
+ * `onSuccess`, and tests it.
  */
-export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {}
+export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
+  posts: (action, record) => action !== "edit" || record.published !== true,
+}
 
 /**
  * Whether `value` is a record that a rule can read: a plain object, not
