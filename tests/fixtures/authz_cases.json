@@ -806,6 +806,100 @@
       "record": { "id": 7 },
       "access": ["list", "show"],
       "expected": false
+    },
+    {
+      "name": "view logs alone lists the global trash",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "trash",
+      "action": "list",
+      "record": null,
+      "access": ["list", "restore"],
+      "expected": true
+    },
+    {
+      "name": "edit labels does not list the global trash",
+      "permissions": ["edit labels"],
+      "is_admin": false,
+      "resource": "trash",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "view logs alone restores from the global trash, where the record's own resource is asked too",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "trash",
+      "action": "restore",
+      "record": null,
+      "access": ["list", "restore"],
+      "expected": true
+    },
+    {
+      "name": "edit labels alone does not restore from the global trash",
+      "permissions": ["edit labels"],
+      "is_admin": false,
+      "resource": "trash",
+      "action": "restore",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "every permission without the admin role does not purge from the global trash",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "trash",
+      "action": "purge",
+      "record": null,
+      "access": ["list", "restore"],
+      "expected": false
+    },
+    {
+      "name": "the admin role purges from the global trash",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "trash",
+      "action": "purge",
+      "record": null,
+      "access": ["list", "restore", "purge"],
+      "expected": true
     }
   ]
 }

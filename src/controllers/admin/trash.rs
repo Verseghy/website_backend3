@@ -1,0 +1,352 @@
+//! The global trash, „Lomtár” across all types (parity NEW-05; ADR 0011 §6,
+//! §8): its list, `GET /api/admin/trash`, and the two bulk steps,
+//! `POST /api/admin/trash/restore` and `POST /api/admin/trash/purge`, which
+//! the screen uses for a single record too.
+//!
+//! **The registry.** [`REGISTRY`] lists every type with a trash. A resource
+//! joins with one line there and implements [`TrashedType`] in its own
+//! controller (recipe 13 of the project skill); `assert_trash_routes` of
+//! `tests/support/trash.rs`, which every resource with a trash runs, fails
+//! until it has.
+//!
+//! **The steps are the resource's own.** [`TrashedType::restore`] and
+//! [`TrashedType::purge`] are the functions behind the resource's own restore
+//! and purge routes, so a record is refused here for the same reasons and
+//! with the same envelope.
+//!
+//! **Who may do what** (ADR 0011 §6). The list and the restore ask for `view
+//! logs` ([`VIEW`]), the purge for the `admin` role ([`PURGE`]); the route
+//! table checks both. A restore also asks, record by record, for what the
+//! record's own restore route asks ([`TrashedType::restore_requires`]), and a
+//! record that the account may not restore is refused as `forbidden`. The
+//! list shows the records of every type to every account with `view logs`.
+//!
+//! **One transaction per record.** The records are taken one after the other,
+//! each in a transaction of its own: a purge marks its transaction as a
+//! permanent delete, which must be the outermost one, and a refused record
+//! must not undo the others. So the answer is `200` with one result per
+//! record, refused ones included. All entries carry the request's id, which
+//! groups them in the activity log (ADR 0011 §5). A database failure ends the
+//! request with a `500`; the records before it keep their step.
+
+use axum::{
+    Extension, Json,
+    extract::{RawQuery, rejection::JsonRejection},
+};
+use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
+use sea_orm::sea_query::SelectStatement;
+
+use super::{
+    envelope_response, history::deletion_response, json_rejection_response, labels, request_id_of,
+    session::AdminSession,
+};
+use crate::{
+    domain::{
+        activity::Actor,
+        authz::{Permission, Requirement},
+        list_query,
+        trash::LIST,
+    },
+    dtos::admin::{
+        error::{ErrorCode, ErrorEnvelope},
+        list::{ListResponse, list_query_error_envelope},
+        trash::{
+            TrashRecordRef, TrashRecordResponse, TrashStepRequest, TrashStepResponse,
+            TrashStepResult,
+        },
+    },
+    models::global_trash,
+};
+
+/// What the list and the restore ask of the account: `view logs` (ADR 0007
+/// §4, ADR 0011 §6).
+pub const VIEW: Requirement = Requirement::Permission(Permission::ViewLogs);
+
+/// What the permanent delete asks of the account: the `admin` role (ADR 0007
+/// §2).
+pub const PURGE: Requirement = Requirement::AdminRole;
+
+/// Every type of record that the global trash lists, restores and purges, in
+/// the order the resources joined.
+pub const REGISTRY: &[&dyn TrashedType] = &[&labels::LabelTrash];
+
+/// What a step did with one record: `T`, or the envelope that says why the
+/// record was left as it was.
+pub type StepOutcome<T> = std::result::Result<T, ErrorEnvelope>;
+
+/// Who takes a step, and with what.
+pub struct StepCaller<'a> {
+    /// The application context.
+    pub ctx: &'a AppContext,
+    /// The checked session. Its grants decide the record-level rules, such as
+    /// `publish posts` for a published post (ADR 0007 §5).
+    pub session: &'a AdminSession,
+    /// Loco's request id, which every entry of the request records.
+    pub request_id: Option<String>,
+}
+
+impl StepCaller<'_> {
+    /// The signed-in account as the actor of the step.
+    #[must_use]
+    pub const fn actor(&self) -> Actor {
+        Actor::User(self.session.user.id)
+    }
+}
+
+/// A type of record with a trash, as the global trash sees it: a resource
+/// implements it on a unit struct in its controller and joins [`REGISTRY`].
+#[async_trait::async_trait]
+pub trait TrashedType: Sync {
+    /// The type's ra-core resource name, the key of its access row
+    /// (`domain::authz::RESOURCE_ACCESS`).
+    fn resource(&self) -> &'static str;
+
+    /// What a restore of one of its records asks of the account: the
+    /// requirement of the resource's own restore route.
+    fn restore_requires(&self) -> Requirement;
+
+    /// The select of its records in the trash, from
+    /// [`global_trash::trashed_rows`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`global_trash::trashed_rows`].
+    fn rows(&self) -> ModelResult<SelectStatement>;
+
+    /// Restores one record in a transaction of its own, as the resource's own
+    /// route does. The caller has checked [`TrashedType::restore_requires`].
+    ///
+    /// - `caller`: who restores it.
+    /// - `id`: the record's id, unchecked.
+    ///
+    /// # Errors
+    ///
+    /// An internal error when the database fails.
+    async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>>;
+
+    /// Deletes one record for good in a transaction of its own, as the
+    /// resource's own route does. The account has the `admin` role.
+    ///
+    /// A type without a purge route (the users, who are anonymised instead)
+    /// refuses every record as `not_found`. That is not a default body, so
+    /// that a resource with a purge cannot forget to join it.
+    ///
+    /// - `caller`: who deletes it.
+    /// - `id`: the record's id, unchecked.
+    ///
+    /// # Errors
+    ///
+    /// An internal error when the database fails.
+    async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>>;
+}
+
+/// The two bulk steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// „Visszaállítás”.
+    Restore,
+    /// „Végleges törlés”.
+    Purge,
+}
+
+/// `GET /api/admin/trash`: one page of the records in the trash, of every
+/// type, and their total, the latest deletion first.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `query`: the raw query string, read by the list contract
+///   ([`crate::domain::trash::LIST`]). A refused one is a `422` that names the
+///   parameter.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+#[debug_handler]
+pub async fn list(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> Result<Response> {
+    let query = match list_query::parse(&LIST, query.as_deref()) {
+        Ok(query) => query,
+        Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
+    };
+    let types = REGISTRY
+        .iter()
+        .map(|kind| kind.rows())
+        .collect::<ModelResult<_>>()?;
+    let page = global_trash::page(&ctx.db, types, &query).await?;
+    format::json(ListResponse {
+        total: page.total,
+        data: page
+            .rows
+            .into_iter()
+            .map(|record| TrashRecordResponse {
+                resource: record.resource,
+                id: record.id,
+                label: record.label,
+                deleted: deletion_response(record.deletion),
+            })
+            .collect(),
+    })
+}
+
+/// `POST /api/admin/trash/restore`: brings records back from the trash, each
+/// as its resource's own restore does, and answers `200` with one result per
+/// record.
+///
+/// - `ctx`: the application context.
+/// - `session`: the checked admin session; its account is the actor, and its
+///   grants decide which records it may restore.
+/// - `request_id`: Loco's request id, which every entry records.
+/// - `body`: the records, a [`TrashStepRequest`]; anything else is
+///   `422 invalid_body`.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+#[debug_handler]
+pub async fn restore(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<TrashStepRequest>, JsonRejection>,
+) -> Result<Response> {
+    let caller = StepCaller {
+        ctx: &ctx,
+        session: &session,
+        request_id: request_id_of(request_id),
+    };
+    take_all(Step::Restore, &caller, body).await
+}
+
+/// `POST /api/admin/trash/purge`, „Végleges törlés”: deletes records in the
+/// trash for good, each as its resource's own purge does, and answers `200`
+/// with one result per record.
+///
+/// - `ctx`: the application context.
+/// - `session`: the checked admin session, of an account with the `admin`
+///   role ([`PURGE`]); its account is the actor.
+/// - `request_id`: Loco's request id, which every entry records.
+/// - `body`: the records, a [`TrashStepRequest`]; anything else is
+///   `422 invalid_body`.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+#[debug_handler]
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<TrashStepRequest>, JsonRejection>,
+) -> Result<Response> {
+    let caller = StepCaller {
+        ctx: &ctx,
+        session: &session,
+        request_id: request_id_of(request_id),
+    };
+    take_all(Step::Purge, &caller, body).await
+}
+
+/// Takes `step` with every record of the request, in its order, and answers
+/// the results.
+///
+/// - `step`: the step.
+/// - `caller`: who takes it.
+/// - `body`: the request's records, or why axum could not read them.
+async fn take_all(
+    step: Step,
+    caller: &StepCaller<'_>,
+    body: std::result::Result<Json<TrashStepRequest>, JsonRejection>,
+) -> Result<Response> {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let mut results = Vec::with_capacity(request.records.len());
+    for TrashRecordRef { resource, id } in request.records {
+        let refusal = take(step, caller, &resource, id).await?.err();
+        results.push(TrashStepResult {
+            resource,
+            id,
+            refusal,
+        });
+    }
+    format::json(TrashStepResponse { results })
+}
+
+/// Takes `step` with one record. A type that has not joined [`REGISTRY`] has
+/// no record, so it is `not_found`, like an id that names none.
+///
+/// - `step`: the step.
+/// - `caller`: who takes it.
+/// - `resource`: the record's type, as the request named it.
+/// - `id`: the record's id.
+async fn take(
+    step: Step,
+    caller: &StepCaller<'_>,
+    resource: &str,
+    id: i64,
+) -> Result<StepOutcome<()>> {
+    let Some(kind) = REGISTRY.iter().find(|kind| kind.resource() == resource) else {
+        return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)));
+    };
+    match step {
+        // Before the record is looked up, as the resource's own route does:
+        // the refusal says nothing about the record.
+        Step::Restore if !kind.restore_requires().is_met_by(&caller.session.grants) => {
+            Ok(Err(ErrorEnvelope::new(ErrorCode::Forbidden)))
+        }
+        Step::Restore => kind.restore(caller, id).await,
+        Step::Purge => kind.purge(caller, id).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::{
+        controllers::admin::routes::table,
+        domain::authz::{AccessAction, RESOURCE_ACCESS},
+    };
+
+    #[test]
+    fn every_type_joins_once_under_the_name_of_its_access_row() {
+        let names: BTreeSet<_> = REGISTRY.iter().map(|kind| kind.resource()).collect();
+        assert_eq!(names.len(), REGISTRY.len(), "a type joined twice");
+        for name in names {
+            // The screen asks the access map about the record's resource.
+            let offers_restore = RESOURCE_ACCESS
+                .iter()
+                .find(|row| row.resource == name)
+                .is_some_and(|row| {
+                    row.rules
+                        .iter()
+                        .any(|rule| rule.action == AccessAction::Restore)
+                });
+            assert!(offers_restore, "{name} has no access row with `restore`");
+        }
+    }
+
+    #[test]
+    fn a_restore_asks_for_what_the_type_s_own_restore_route_asks() {
+        for kind in REGISTRY {
+            let own: Vec<_> = table()
+                .iter()
+                .filter(|route| {
+                    route.serves().iter().any(|served| {
+                        served.resource == kind.resource()
+                            && served.actions.contains(&AccessAction::Restore)
+                    })
+                })
+                .map(crate::controllers::admin::routes::AdminRoute::requirement)
+                .collect();
+            assert_eq!(own, [kind.restore_requires()], "{}", kind.resource());
+        }
+    }
+
+    #[test]
+    fn every_type_gives_its_rows() {
+        for kind in REGISTRY {
+            assert!(kind.rows().is_ok(), "{}", kind.resource());
+        }
+    }
+}

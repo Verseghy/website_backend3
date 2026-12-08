@@ -65,6 +65,7 @@ pub mod pages;
 pub mod posts;
 pub mod routes;
 pub mod session;
+pub mod trash;
 pub mod users;
 
 /// The largest JSON request body an admin endpoint reads: 4 MiB (4,194,304

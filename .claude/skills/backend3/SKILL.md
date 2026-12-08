@@ -1295,9 +1295,11 @@ outside the table; its documentation lists what a text check cannot see.
    record, and nothing outside the database. Every write route under
    `/api/admin/users` must also refuse the account that holds every
    permission but `edit users` (ADR 0007 §5); a slice that mounts a user,
-   role or extra-grant write anywhere else (such as a restore of the
-   global trash, ADR 0011 §8) extends `is_user_editor_write` of the
-   harness to that route in the same PR, with a probe test. The matrix
+   role or extra-grant write anywhere else extends `is_user_editor_write`
+   of the harness to that route in the same PR, with a probe test. The
+   global trash's restore is the exception: it refuses each record inside a
+   `200`, which the trash helper checks as an account with every permission
+   but the resource's own (recipe 13 step 5). The matrix
    compares each answer with the route's declaration only: the
    record-level rules, and whether the declared requirement is the one
    ADR 0007 §4 names, are this step's request tests and step 6's access-row
@@ -1733,8 +1735,9 @@ anonymised instead of purged.
 
 1. **Join the convention**: `impl Trashable for Entity` in
    `src/models/<name>.rs`, with the entity's revision snapshot type (recipe 2
-   step 6) and `entry_label`, the label of its entries: a content record's
-   title or name, `None` for people (ADR 0011 §5).
+   step 6), `entry_label`, the label of its entries: a content record's title
+   or name, `None` for people (ADR 0011 §5), and `label_expr`, the same label
+   as an SQL expression, which the global trash reads.
 2. **The model methods** on `impl ActiveModel`: `move_to_trash`, `restore`
    and `purge`, each `(self, txn, actor, request_id)`, reading only the
    record's `id` and calling the function of the same name in
@@ -1759,12 +1762,22 @@ anonymised instead of purged.
    `find_trashed_by_id(&txn, id)` for the other two, then the step. Delete
    and restore answer `200` with the record's DTO, and purge `204 No
    Content`. A missing record, and one in the other state, is `404
-   not_found`. A restore whose unique value a live row has taken is a `409`
-   with a code of its own, `<resource>.restore_<value>_taken`, whose
-   `params` name the live row (`dtos::admin::labels::restore_name_taken_envelope`)
-   and whose `field` is `null`: the create's `409` asks for another value at
-   a field, and a restore has no field. The index's refusal aborts the
-   transaction, so roll it back first and look the live row up on the pool.
+   not_found`. The transaction of the restore and of the purge is a function
+   of its own, which returns the refusal's envelope for a refused record
+   (`controllers::admin::labels::restore_label`, `purge_label`), because the
+   global trash calls it too: `impl TrashedType` on a unit struct in the
+   resource's controller (`LabelTrash`), with the requirement of the restore
+   route, and one line in `REGISTRY` of `controllers::admin::trash`. A
+   record-level rule (ADR 0007 §5) goes inside that function, so that both
+   callers keep it. Users have no purge route, so their `TrashedType::purge`
+   refuses every record as `not_found`.
+
+   A restore whose unique value a live row has taken is a `409` with a code of
+   its own, `<resource>.restore_<value>_taken`, whose `params` name the live
+   row (`dtos::admin::labels::restore_name_taken_envelope`) and whose `field`
+   is `null`: the create's `409` asks for another value at a field, and a
+   restore has no field. The index's refusal aborts the transaction, so roll
+   it back first and look the live row up on the pool.
 4. **The routes** (recipe 10): delete and restore with the resource's write
    permission, purge with `Requirement::AdminRole`, marked
    `.serving("<resource>", &[AccessAction::Delete])`, `Restore` and `Purge`.
@@ -1785,9 +1798,12 @@ anonymised instead of purged.
    the value in an uncommitted row. In the request tests
    (`tests/requests/admin_labels_trash.rs`) call `assert_trash_routes`,
    which checks who may call the three routes, their `404`s and answers, the
-   list and the record route without the trashed record, and the entries'
-   request id; then test each `409` and that it writes nothing. Users, who
-   have no purge, implement only `TrashEntity` and call
+   list and the record route without the trashed record, the entries' request
+   id, and the global trash: it lists the deleted record first, under its
+   entry's label, and refuses its restore to an account with every
+   permission but the resource's own, so the helper fails for a resource that
+   has not joined `REGISTRY`. Then test each `409` and that it writes nothing.
+   Users, who have no purge, implement only `TrashEntity` and call
    `assert_delete_and_restore` and `assert_delete_and_restore_routes`, the
    first part of each helper. The latter takes the status that the record
    route answers for a trashed record: `200` for the users, whose record
@@ -1821,7 +1837,10 @@ anonymised instead of purged.
    are tested in `resources/trash/trash.test.tsx`, over the labels; a resource
    tests its row reader and that its list and edit page offer the buttons,
    and in Playwright a delete, an undo, a restore and a purge, as an admin and
-   as an editor (`e2e/label-trash.spec.ts`).
+   as an editor (`e2e/label-trash.spec.ts`). The „Lomtár” screen of every
+   type (`GlobalTrashList`) needs nothing more: it names a type with
+   `resources.<name>.name`, and offers a row the steps that the access map has
+   for its resource.
 
 ---
 

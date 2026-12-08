@@ -41,9 +41,9 @@
  * („Bejegyzések”), the list and the create and edit forms of the labels
  * („Címkék”) and of the authors („Szerzők”), the lists of the pages
  * („Oldalak”), the roles („Szerepkörök”) and the permissions
- * („Jogosultságok”), the list
- * and the record page of the accounts („Felhasználók”), and the media
- * library („Médiatár”).
+ * („Jogosultságok”), the list and the record page of the accounts
+ * („Felhasználók”), the media library („Médiatár”), and the global trash
+ * („Lomtár”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -87,6 +87,8 @@ import { PostList } from "@/resources/posts/PostList"
 import { PostShow } from "@/resources/posts/PostShow"
 import { ROLES_RESOURCE } from "@/resources/roles/role-handlers"
 import { RoleList } from "@/resources/roles/RoleList"
+import { TRASH_RESOURCE } from "@/resources/trash/global-trash-handlers"
+import { GlobalTrashList } from "@/resources/trash/GlobalTrashList"
 import { USERS_RESOURCE } from "@/resources/users/user-handlers"
 import { UserList } from "@/resources/users/UserList"
 import { UserShow } from "@/resources/users/UserShow"
@@ -243,6 +245,7 @@ export function AdminApp({
         recordRepresentation="name"
       />
       <Resource name={MEDIA_RESOURCE} list={MediaLibrary} />
+      <Resource name={TRASH_RESOURCE} list={GlobalTrashList} />
       <CustomRoutes>
         <Route
           path={ABOUT_PATH}

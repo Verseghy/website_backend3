@@ -9,7 +9,8 @@
  * question of its own, which names the record and says that nothing brings
  * it back. A restore asks nothing: it can be undone with a delete.
  *
- * The kit's `DeleteButton` is not used: it deletes without asking.
+ * The kit's `DeleteButton` is not used: it deletes without asking. The global
+ * trash has its own buttons (`GlobalTrashButtons.tsx`).
  */
 import { ArchiveRestore, Trash } from "lucide-react"
 import {
@@ -20,7 +21,7 @@ import {
   useResourceContext,
   type RaRecord,
 } from "ra-core"
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 
 import {
   CanAccessPurgeButton,
@@ -29,7 +30,8 @@ import {
 } from "@/auth/access-buttons"
 import { Confirm } from "@/components/admin/confirm"
 import { Button } from "@/components/ui/button"
-import { useT, type MessageKey } from "@/i18n/keys"
+import { DialogDescription } from "@/components/ui/dialog"
+import { useT, type MessageKey, type MessageValues } from "@/i18n/keys"
 
 import { showUndoNotice } from "./UndoNotice"
 import { useRecordName } from "./use-record-name"
@@ -66,15 +68,17 @@ function useSurroundingRecord(): RecordProps {
 }
 
 /** Props of {@link AskFirstButton}. */
-interface AskFirstButtonProps {
+export interface AskFirstButtonProps {
   /** The text of the button, and of the dialog's confirming one. */
   readonly label: MessageKey
-  /** The dialog's question, with a place for the record's `name`. */
+  /** The dialog's question. */
   readonly question: MessageKey
+  /** The question's values: a record's `name`, or the `count` of several. */
+  readonly values: MessageValues
   /** What the dialog says will happen. */
   readonly consequence: MessageKey
-  /** The record's name. */
-  readonly name: string
+  /** What the dialog shows below that, such as the names of several records. */
+  readonly children?: ReactNode
   /** The step that the confirmation takes. */
   readonly step: TrashStepState
   /** Called after the step, if the button is still on screen. */
@@ -82,16 +86,18 @@ interface AskFirstButtonProps {
 }
 
 /**
- * A button that takes its step only after a dialog confirmed it.
+ * A button that takes its step only after a dialog confirmed it: a delete, of
+ * one record or, in the global trash, of several.
  *
  * @param props - see {@link AskFirstButtonProps}.
  * @returns the button and its dialog.
  */
-function AskFirstButton({
+export function AskFirstButton({
   label,
   question,
+  values,
   consequence,
-  name,
+  children,
   step,
   onDone,
 }: AskFirstButtonProps) {
@@ -118,8 +124,13 @@ function AskFirstButton({
         className="wrap-anywhere"
         isOpen={isOpen}
         title={question}
-        titleTranslateOptions={{ name }}
-        content={consequence}
+        titleTranslateOptions={values}
+        content={
+          <>
+            <DialogDescription>{t(consequence)}</DialogDescription>
+            {children}
+          </>
+        }
         confirm={label}
         confirmColor="warning"
         ConfirmIcon={Trash}
@@ -170,8 +181,8 @@ function MoveToTrash({ leadsToList = false }: MoveToTrashButtonProps) {
     <AskFirstButton
       label="ra.action.delete"
       question="trash.delete.question"
+      values={{ name }}
       consequence="trash.delete.consequence"
-      name={name}
       step={step}
       onDone={() => {
         if (leadsToList) {
@@ -269,8 +280,8 @@ function Purge() {
     <AskFirstButton
       label="trash.purge.action"
       question="trash.purge.question"
+      values={{ name }}
       consequence="trash.purge.consequence"
-      name={name}
       step={step}
     />
   )

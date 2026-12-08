@@ -62,7 +62,8 @@
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, Select, TransactionSession, sea_query::Func,
+    DatabaseConnection, DatabaseTransaction, IntoSimpleExpr, Select, TransactionSession,
+    sea_query::Func,
 };
 
 pub use super::_entities::labels::{ActiveModel, Column, Entity, Model};
@@ -111,6 +112,10 @@ impl Trashable for Entity {
     /// - `record`: the stored label.
     fn entry_label(record: &Model) -> Option<String> {
         Some(record.name.clone())
+    }
+
+    fn label_expr() -> Option<Expr> {
+        Some(Column::Name.into_simple_expr())
     }
 }
 

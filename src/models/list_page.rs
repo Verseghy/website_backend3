@@ -40,9 +40,9 @@ use std::str::FromStr;
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    AccessMode, Condition, DatabaseConnection, ExprTrait, FromQueryResult, IntoSimpleExpr,
-    IsolationLevel, Order, PaginatorTrait, QueryOrder, QuerySelect, QueryTrait, Select,
-    TransactionTrait,
+    AccessMode, Condition, DatabaseConnection, DatabaseTransaction, ExprTrait, FromQueryResult,
+    IntoSimpleExpr, IsolationLevel, Order, PaginatorTrait, QueryOrder, QuerySelect, QueryTrait,
+    Select, TransactionTrait,
     sea_query::{Alias, Expr, NullOrdering},
 };
 
@@ -115,18 +115,31 @@ where
         .offset(query.offset())
         .limit(query.limit());
 
-    let txn = db
-        .begin_with_config(
-            Some(IsolationLevel::RepeatableRead),
-            Some(AccessMode::ReadOnly),
-        )
-        .await?;
+    let txn = begin_snapshot(db).await?;
     let total = filtered.count(&txn).await?;
     let rows = window.into_model::<R>().all(&txn).await?;
     // A read-only transaction has nothing to keep; committing ends it
     // without the warning a dropped transaction logs.
     txn.commit().await?;
     Ok(Page { rows, total })
+}
+
+/// Begins the read-only `REPEATABLE READ` transaction in which a list reads
+/// its total and its page (the module documentation says why).
+///
+/// - `db`: the pool.
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the transaction cannot begin.
+pub(super) async fn begin_snapshot(db: &DatabaseConnection) -> ModelResult<DatabaseTransaction> {
+    let txn = db
+        .begin_with_config(
+            Some(IsolationLevel::RepeatableRead),
+            Some(AccessMode::ReadOnly),
+        )
+        .await?;
+    Ok(txn)
 }
 
 /// `select` with every filter of `query`: the rows must match all of them,
@@ -216,7 +229,7 @@ pub fn order_expr<E: EntityTrait>(term: &OrderTerm) -> ModelResult<Expr> {
 }
 
 /// sea-orm's order for a direction of the list contract.
-const fn order(direction: Direction) -> Order {
+pub(super) const fn order(direction: Direction) -> Order {
     match direction {
         Direction::Asc => Order::Asc,
         Direction::Desc => Order::Desc,

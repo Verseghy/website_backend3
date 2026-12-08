@@ -76,6 +76,11 @@ pub trait Trashable: EntityTrait {
     ///
     /// - `record`: the stored row.
     fn entry_label(record: &Self::Model) -> Option<String>;
+
+    /// [`Trashable::entry_label`] in SQL, over the entity's own columns, for
+    /// the global trash, which lists the records of every type without
+    /// reading whole rows (`super::global_trash`); `None` for people.
+    fn label_expr() -> Option<Expr>;
 }
 
 /// Why a trash step was refused before it wrote anything. A programming
@@ -373,7 +378,7 @@ fn record_id<E: Trashable>(record: &E::ActiveModel) -> ModelResult<i64> {
 ///
 /// [`ModelError::Message`], naming the column and the table, when the table
 /// has none of that name.
-fn column<E: Trashable>(name: &str) -> ModelResult<E::Column> {
+pub(super) fn column<E: Trashable>(name: &str) -> ModelResult<E::Column> {
     E::Column::from_str(name).map_err(|_| {
         ModelError::Message(format!(
             "the table {:?} has no column {name:?}, which the trash needs (ADR 0011 §2); add it \
@@ -393,6 +398,10 @@ mod tests {
         type Snapshot = crate::domain::labels::LabelRevision;
 
         fn entry_label(_record: &roles::Model) -> Option<String> {
+            None
+        }
+
+        fn label_expr() -> Option<Expr> {
             None
         }
     }
