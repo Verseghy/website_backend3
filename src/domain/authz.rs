@@ -713,7 +713,8 @@ pub struct ResourceAccess {
 ///   `create` and `edit`, the label writes, and `delete` and `restore`, the
 ///   way into the trash and back, ask for `edit labels` as their routes do;
 ///   `purge`, the permanent delete, asks for the `admin` role (ADR 0007 §2).
-///   The history adds its action with its route.
+///   `history`, the history panel, asks for what `list` asks for, and so do
+///   its routes, which no picker calls.
 /// - `roles` and `permissions`: `list` only, for `edit users`. Both lists are
 ///   read-only, because roles and permissions are defined in this module
 ///   (ADR 0007 §3), and neither has a record page.
@@ -775,6 +776,10 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 &[Requirement::Permission(Permission::EditLabels)],
             ),
             ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditLabels)],
+            ),
         ],
     },
     ResourceAccess {
@@ -1244,8 +1249,8 @@ mod tests {
     #[test]
     fn the_labels_row_offers_purge_to_the_admin_role_and_the_rest_to_edit_labels_only() {
         // ADR 0007 §4: `edit labels` lists, shows, creates, edits, deletes
-        // and restores labels; only the admin role deletes one for good, so
-        // no set of grants does.
+        // and restores labels and reads their history; only the admin role
+        // deletes one for good, so no set of grants does.
         // `edit posts` reads them for the post form's picker, which is no
         // screen, so the access map offers it none of the labels' actions
         // (the read routes still let it in, the write routes do not).
@@ -1255,7 +1260,9 @@ mod tests {
                 .map(|actions| actions.iter().map(|action| action.name()).collect())
                 .unwrap_or_default()
         };
-        let editor = ["list", "show", "create", "edit", "delete", "restore"];
+        let editor = [
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
         for grants in [
             account(&[Role::Writer], &[]),
             account(&[Role::Supervisor], &[]),
@@ -1266,7 +1273,9 @@ mod tests {
         }
         assert_eq!(
             labels(&account(&[Role::Admin], &[])),
-            [&editor[..], &["purge"]].concat()
+            [
+                "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+            ]
         );
         for grants in [
             account(&[], &[Permission::EditPosts]),

@@ -3,16 +3,17 @@
  * LBL-02): the generic list reads of `src/data-provider/list-handlers.ts`
  * and saves of `src/data-provider/write-handlers.ts` over
  * `/api/admin/labels`, with the reader of one label and the writer of its
- * request.
+ * request, and the history of `src/data-provider/history-handlers.ts`.
  *
  * The server answers a label as the `LabelResponse` binding; the list and
  * the record routes let in `edit labels`, and `edit posts` for the post
  * form's label picker (ADR 0007 §4). A save sends the `LabelRequest`
- * binding and needs `edit labels`.
+ * binding and needs `edit labels`, as the history does.
  */
 import type { LabelRequest } from "@/bindings/LabelRequest"
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
+import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
@@ -66,13 +67,14 @@ export function labelRequest(
  * Builds the labels' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create` and `update` for
- *   `labels`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the
+ *   history methods for `labels`.
  */
 export function createLabelHandlers(): ResourceHandlers {
   const resource = { path: LABELS_PATH, parseRow: parseLabel }
   return {
     ...createListHandlers(resource),
     ...createWriteHandlers({ ...resource, toRequest: labelRequest }),
+    ...createHistoryHandlers(LABELS_PATH),
   }
 }

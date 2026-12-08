@@ -200,7 +200,9 @@ async fn the_access_map_offers_the_label_screens_to_edit_labels_only() {
         let body = get(&server, &ctx, me, Some(&writer)).await.json::<Value>();
         assert_eq!(
             body["access"]["labels"],
-            json!(["list", "show", "create", "edit", "delete", "restore"])
+            json!([
+                "list", "show", "create", "edit", "delete", "restore", "history"
+            ])
         );
         let picker_only = account_with(
             &ctx,

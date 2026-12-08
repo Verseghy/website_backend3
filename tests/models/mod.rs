@@ -3,6 +3,7 @@
 mod activity_log;
 mod authors;
 mod grants;
+mod history;
 mod job_queue;
 mod labels;
 mod labels_trash;

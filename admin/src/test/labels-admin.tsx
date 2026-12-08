@@ -21,9 +21,11 @@ import { vi } from "vitest"
 import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
+import type { ActivityEntryResponse } from "@/bindings/ActivityEntryResponse"
 import type { LabelRequest } from "@/bindings/LabelRequest"
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { RevisionResponse } from "@/bindings/RevisionResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
@@ -72,10 +74,25 @@ export interface ReceivedSave {
   readonly body: unknown
 }
 
+/** A stored revision: what the list answers, and the label's fields. */
+export interface StoredRevision extends RevisionResponse {
+  /** The name and the colour that the label had. */
+  readonly label: LabelRequest
+}
+
 /** The admin API as the label screens see it. */
 export class FakeLabelsApi {
   /** Every save received, the refused ones included, in order. */
   readonly saves: ReceivedSave[] = []
+
+  /**
+   * Every label's revisions, newest first; none at the start. A `PUT` adds
+   * one by {@link LABEL_EDITOR}.
+   */
+  readonly revisions: StoredRevision[] = []
+
+  /** Every label's activity entries, newest first; none at the start. */
+  readonly activity: ActivityEntryResponse[] = []
 
   /** The answer to the next label record or save request, if refused. */
   private refusal: (() => Response) | undefined
@@ -122,11 +139,24 @@ export class FakeLabelsApi {
       this.labels.push(label)
       return json(201, label)
     }
+    const history = /^\/labels\/\d+\/(revisions|activity)(?:\/(\d+))?$/.exec(
+      path
+    )
+    if (history !== null) {
+      return this.historyAnswer(history[1], history[2], url.searchParams)
+    }
     const index = this.labels.findIndex(({ id }) => path === `/labels/${id}`)
     if (index !== -1) {
       if (method === "PUT") {
         const { id } = this.labels[index]
         this.labels[index] = { id, ...this.lastRequest() }
+        this.revisions.unshift({
+          revision_no: this.revisions.length + 1,
+          created_at: "2026-11-30T08:00:00Z",
+          reason: "update",
+          actor: { kind: "user", name: LABEL_EDITOR.name, active: true },
+          label: this.lastRequest(),
+        })
       }
       return json(200, this.labels[index])
     }
@@ -190,6 +220,39 @@ export class FakeLabelsApi {
       .map(([input]) => new URL(String(input), "https://backend3.example"))
       .filter((url) => url.pathname === "/api/admin/labels")
       .map((url) => url.search.replace(/^\?/, ""))
+  }
+
+  /**
+   * The answer of a history route.
+   *
+   * @param list - `revisions` or `activity`.
+   * @param number - the revision number of `revisions/{no}`, if any.
+   * @param query - the request's query.
+   * @returns one page of 25 rows, or the revision's fields.
+   */
+  private historyAnswer(
+    list: string,
+    number: string | undefined,
+    query: URLSearchParams
+  ): Response {
+    if (number !== undefined) {
+      const { name, color } = this.revisions.find(
+        ({ revision_no }) => revision_no === Number(number)
+      )!.label
+      return json(200, {
+        revision_no: Number(number),
+        fields: [
+          { name: "name", value: name },
+          { name: "color", value: color },
+        ],
+      })
+    }
+    const rows = list === "revisions" ? this.revisions : this.activity
+    const start = (Number(query.get("page")) - 1) * 25
+    return json(200, {
+      data: rows.slice(start, start + 25),
+      total: rows.length,
+    })
   }
 
   /**

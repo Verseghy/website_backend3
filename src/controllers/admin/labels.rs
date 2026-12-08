@@ -53,12 +53,13 @@
 //!
 //! Who may call them: the reads ([`READ`]) an account with `edit labels`, or
 //! with `edit posts`, whose post form picks labels from this list (ADR 0007
-//! §4); the writes, the delete and the restore ([`WRITE`]) `edit labels`
-//! only; the purge ([`PURGE`]) the `admin` role only. The admin route table
-//! checks that before any handler runs, so a refused account's body is
-//! never read. The access map offers every other label action to `edit
-//! labels` alone (`crate::domain::authz::RESOURCE_ACCESS`): `edit posts`
-//! reads labels only through the picker.
+//! §4); the writes, the delete and the restore ([`WRITE`]) and the history
+//! ([`HISTORY`], served by `super::history`) `edit labels` only; the purge
+//! ([`PURGE`]) the `admin` role only. The admin route table checks that
+//! before any handler runs, so a refused account's body is never read. The
+//! access map offers every other label action to `edit labels` alone
+//! (`crate::domain::authz::RESOURCE_ACCESS`): `edit posts` reads labels only
+//! through the picker.
 //!
 //! The record routes read their id as text and answer `404 not_found` for
 //! one that cannot name a label (not ASCII digits, 0, or above 2^53 − 1, the
@@ -100,6 +101,11 @@ pub const READ: Requirement =
 /// What the label writes ask of the account: `edit labels` (ADR 0007 §4,
 /// "create, update, delete, restore").
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditLabels);
+
+/// What a label's history asks of the account: `edit labels`, which the
+/// access map offers the label list to (ADR 0007 §4, „Előzmények”). Its
+/// routes are the generic ones of `super::history`.
+pub const HISTORY: Requirement = Requirement::Permission(Permission::EditLabels);
 
 /// What the permanent delete of a label asks of the account: the `admin`
 /// role, which no permission stands in for (ADR 0007 §2, ADR 0011 §6).

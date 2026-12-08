@@ -1,11 +1,11 @@
 ---
 name: backend3
-description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering, searching), an admin create or update (the write contract: request DTOs, field errors, conflicts), or an entity's trash (delete, restore and permanent delete, the purge). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
+description: Use when adding a feature to website_backend3 — a vertical slice, a new admin-editable entity (soft delete, revisions, activity log), a public /api/v1 endpoint with its test fixtures, a step of the legacy MySQL importer, a Rust dependency, a Loco task, code that needs the current time, an activity-log entry, a queue worker, an admin API route with its requirement, an admin list endpoint and its list screen (paging, sorting, filtering, searching), an admin create or update (the write contract: request DTOs, field errors, conflicts), an entity's trash (delete, restore and permanent delete, the purge), or an entity's history (the revisions and activity routes, the „Előzmények” panel). Gives backend3's own recipes on top of the vendored Loco skill, with the ADRs and file paths each step follows.
 ---
 
 # backend3 recipes
 
-These recipes are backend3's way of doing its thirteen repeated tasks. They sit on
+These recipes are backend3's way of doing its fourteen repeated tasks. They sit on
 top of the vendored Loco skill (`.claude/skills/loco/`, which says how Loco
 works) and under the project rules in `CLAUDE.md` (which win where the two
 disagree). The ADRs in `docs/design/adr/` are the source of truth: each step
@@ -370,7 +370,9 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    table name, `FIELDS` the explicit allow-list of the editable fields plus
    relation id lists (every one serialised, `null` for no value, never a
    `skip_serializing_if`), `SCHEMA_VERSION` from 1; never secrets
-   (`SECRET_FIELDS`), never the entity model (ADR 0011 section 4). It
+   (`SECRET_FIELDS`), never the entity model (ADR 0011 section 4). A field
+   that holds rich text is also named in `RICH_TEXT_FIELDS`, so that the
+   history never sends it as stored (recipe 14 step 2). The type
    derives serde only, no ts-rs or utoipa (ADR 0008 rule 6). A shape change
    bumps `SCHEMA_VERSION` and appends one `UpcastStep` from the old version
    to `UPCASTS`, a pure function over the JSON members with a unit test of
@@ -408,10 +410,11 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    job runs while the purge may still roll back. After the commit it
    never fails; `AfterCommit::NotEnqueued` means the files stay as harmless
    orphans, which the log names.
-8. **Admin API and UI**: the restore, purge and revisions routes of ADR 0011
-   section 8 (recipe 13 for the first two, with the delete) behind the
-   resource's permission (ADR 0007 section 4), the
-   trash filter on the list, and the „Előzmények” panel on the edit page.
+8. **Admin API and UI**: the restore, purge and history routes of ADR 0011
+   section 8 (recipe 13 for the first two, with the delete, and recipe 14
+   for the history) behind the resource's permission (ADR 0007 section 4),
+   and the trash filter on the list. The „Előzmények” panel is already on
+   every edit page (recipe 14).
 9. **Tests**: in the entity's model tests, implement
    `tests/support::safety_net::SafetyNetEntity` for the entity's own create
    and update methods and call `assert_safety_net`: it checks revision 1
@@ -1306,8 +1309,8 @@ outside the table; its documentation lists what a text check cannot see.
    `edit posts` alone still gets the post form's picker (ra-core's
    reference inputs never ask `canAccess`), but not the „Címkék” sidebar
    entry, the labels list (its address opens the access-denied page) or
-   the labels' `history`, which, added later, asks for what `list` asks
-   for. The module's
+   the labels' `history`, which asks for what `list` asks for, as its
+   routes do: no picker calls them. The module's
    tests refuse a row that names a resource twice, lists an action twice
    or without a requirement, makes an action public, lets anything but the
    `admin` role purge, or gives `history` other requirements than `list`.
@@ -1744,3 +1747,48 @@ anonymised instead of purged.
    route answers for a trashed record: `200` for the users, whose record
    route still answers a trashed account (recipe 11 step 4), and `404` for
    every other resource, which `assert_trash_routes` passes itself.
+
+---
+
+## 14. Add an entity's history (the „Előzmények” panel)
+
+Every record's history is read the same way, which the labels settled first
+(parity NEW-06, NEW-07; ADR 0007 §4, ADR 0011 §4, §5, §8): its revisions and
+its activity entries, newest first and a page at a time, and the fields of
+one revision. The handlers are generic over the entity
+(`src/controllers/admin/history.rs`), so a slice writes none.
+
+1. **The routes** (recipe 10), for an entity that joined the trash convention
+   (recipe 13 step 1): `/<resource>/{id}/revisions` with
+   `history::revisions::<models::<name>::Entity>`, `.../revisions/{no}` with
+   `history::revision` and `.../activity` with `history::activity`. All three
+   ask for the requirement of the resource's `list` in `RESOURCE_ACCESS`,
+   never for a picker's "or" (D153), and are marked
+   `.serving("<resource>", &[AccessAction::History])`. Add the `history` rule
+   to the access row and its cases (recipe 10 step 6). Two entities do not
+   fit the handlers' check that a record exists outside the trash
+   (`models::trash::is_outside_trash`), and their slices settle the rule and
+   give the handlers and `assert_history_routes` what it needs. The site
+   settings have no trash, so no `Trashable` entity (ADR 0011 section 1). The
+   users' record route still answers a trashed account (recipe 11 step 4),
+   whose history would answer `404`.
+2. **A rich-text field** may not leave the server as stored: the panel shows
+   only the server's sanitised display copy (ADR 0011 §4;
+   `docs/design/editor.md` §12.3). Nothing makes that copy yet, so
+   `domain::history::ordered_fields` leaves out the fields that the snapshot
+   type names in `RICH_TEXT_FIELDS`; all three routes are mounted and the
+   plain fields compare. This holds as well for a slice that adds rich text
+   to a type whose history is already served. `check_snapshot_type` refuses a
+   type that lists a column of `RICH_TEXT_COLUMNS` (`content`) without naming
+   it; a rich-text column of another name joins that list.
+3. **The admin**: add `...createHistoryHandlers(<PATH>)` of
+   `admin/src/data-provider/history-handlers.ts` to the resource's handlers.
+   `ResourceEdit` already shows the panel to whoever is offered `history`.
+   Give every field of the revision snapshot type its label,
+   `resources.<resource>.fields.<field>` in `hu.ts`, also one that no form
+   shows: the panel names the fields by it. A new `Reason` or `Action` does
+   not compile until `hu.ts` names it.
+4. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
+   the resource's request tests. It checks who may read the three routes,
+   their `404`s and the list contract's `422`s. What the answers hold is
+   tested once, over the labels (`tests/requests/admin_history.rs`).

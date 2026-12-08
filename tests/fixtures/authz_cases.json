@@ -274,7 +274,7 @@
       "resource": "labels",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -284,7 +284,7 @@
       "resource": "labels",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -319,7 +319,7 @@
       "resource": "labels",
       "action": "edit",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -329,7 +329,7 @@
       "resource": "labels",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -364,7 +364,7 @@
       "resource": "labels",
       "action": "delete",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -374,7 +374,7 @@
       "resource": "labels",
       "action": "restore",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -428,7 +428,8 @@
         "edit",
         "delete",
         "restore",
-        "purge"
+        "purge",
+        "history"
       ],
       "expected": true
     },
@@ -456,7 +457,27 @@
       "resource": "labels",
       "action": "purge",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "delete", "restore"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "edit labels alone may read a label's history",
+      "permissions": ["edit labels"],
+      "is_admin": false,
+      "resource": "labels",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone, the picker's permission, may not read a label's history",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "labels",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": [],
       "expected": false
     },
     {

@@ -87,7 +87,7 @@ export interface ListRow extends AnyRow {
 }
 
 /** One page of a list as the handlers return it to ra-core. */
-export interface ListPage<Row extends AnyRow> {
+export interface ListPage<Row> {
   /** The page's rows, in the server's order. */
   readonly data: Row[]
   /** How many rows the whole list has with its filters. */
@@ -98,7 +98,7 @@ export interface ListPage<Row extends AnyRow> {
  * Options of {@link createListHandlers} and
  * {@link createFixedListHandlers}.
  */
-export interface ListHandlersOptions<Row extends AnyRow> {
+export interface ListHandlersOptions<Row> {
   /**
    * The resource's path below the admin API, for example `/labels`: one or
    * more `/segment` parts, with the same characters as the API base path
@@ -148,7 +148,7 @@ export class UnreadableAnswerError extends Error {
  * @param value - any JSON value.
  * @returns `true` for an object that can hold named members.
  */
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
@@ -161,7 +161,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  *   and `total` is a whole number of rows, at least as many as `data` holds;
  *   otherwise `undefined`.
  */
-export function parseListPage<Row extends AnyRow>(
+export function parseListPage<Row>(
   body: unknown,
   parseRow: (value: unknown) => Row | undefined
 ): ListPage<Row> | undefined {
@@ -232,9 +232,7 @@ function chunks(ids: readonly number[]): number[][] {
  * @throws {DataProviderConfigError} when `path` is not a root-relative
  *   path, or `parseRow` is not a function.
  */
-function validateOptions<Row extends AnyRow>(
-  options: ListHandlersOptions<Row>
-): void {
+function validateOptions<Row>(options: ListHandlersOptions<Row>): void {
   // The same rule as the API base path's: the resource path is appended to
   // it, so it must not be able to leave the admin's origin either.
   const problem = basePathProblem("path", options.path)
@@ -325,7 +323,7 @@ export async function requestJson(
  * @throws as {@link requestJson} does, and {@link UnreadableAnswerError}
  *   for a body that is not a page.
  */
-export async function getPage<Row extends AnyRow>(
+export async function getPage<Row>(
   { path, parseRow }: ListHandlersOptions<Row>,
   context: DataProviderContext,
   search: URLSearchParams,

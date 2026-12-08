@@ -4,7 +4,7 @@ import { createSessionExpiry, type SessionExpiry } from "@/auth/session-expiry"
 import { createI18nProvider } from "@/i18n/provider"
 
 import {
-  DATA_PROVIDER_METHODS,
+  ALL_METHODS,
   DataProviderConfigError,
   DataProviderNotImplementedError,
   NOT_AVAILABLE_MESSAGE_KEY,
@@ -39,18 +39,18 @@ describe("createDataProvider", () => {
     expect(provider.supportAbortSignal).toBe(true)
   })
 
-  it("implements every ra-core data provider method", () => {
+  it("implements every ra-core data provider method and the history methods", () => {
     const provider = createDataProvider({
       ...stubs(),
       apiBaseUrl: "/api/admin",
       resources: {},
     })
-    for (const method of DATA_PROVIDER_METHODS) {
+    for (const method of ALL_METHODS) {
       expect(typeof provider[method], method).toBe("function")
     }
   })
 
-  it.each(DATA_PROVIDER_METHODS)(
+  it.each(ALL_METHODS)(
     "rejects %s with a typed error until a slice adds a handler",
     async (method) => {
       const provider = createDataProvider({

@@ -10,6 +10,7 @@ pub mod authors;
 pub mod authz;
 pub mod content;
 pub mod error;
+pub mod history;
 pub mod labels;
 pub mod list;
 pub mod media;
