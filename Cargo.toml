@@ -251,8 +251,8 @@ base64 = "0.23"
 # `zeroize` wipes the copy of the password that bcrypt pads.
 bcrypt = "0.19.3"
 # Unicode normalisation, for the length of a password as ADR 0006 §6 counts
-# it: Unicode scalar values after NFC (src/domain/password_hash.rs). The
-# sign-in measures a legacy password with it. The media library normalises new
+# it: Unicode scalar values after NFC (src/domain/password_rule.rs), for a new
+# password and for a legacy one at sign-in. The media library normalises new
 # folder names with it (src/domain/media_paths.rs, ADR 0015 §6). A page's
 # slug drops the accents of its title with it (src/domain/slug.rs, ADR 0018
 # §2.3).

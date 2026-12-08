@@ -155,7 +155,7 @@ pub fn cleared_session_cookie() -> String {
 /// The admin route table's guard asks it before it adds the passive
 /// refresh's cookie to an answer (ADR 0006 §1): an answer whose handler
 /// already set the session cookie (the logout's deletion, the explicit
-/// refresh, later a password change) keeps that cookie alone, because a
+/// refresh, the own password change) keeps that cookie alone, because a
 /// browser keeps the last of two cookies with one name.
 #[must_use]
 pub fn names_session_cookie(set_cookie: &[u8]) -> bool {

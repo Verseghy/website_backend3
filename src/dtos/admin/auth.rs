@@ -1,7 +1,8 @@
 //! Wire types of the browser sign-in, `POST /api/admin/auth/login`
 //! (ADR 0006 §4), of the scripts' sign-in, `POST /api/admin/auth/token`
-//! (ADR 0006 §3), and of the signed-in account, `GET /api/admin/auth/me`
-//! (ADR 0007 §7).
+//! (ADR 0006 §3), of the signed-in account, `GET /api/admin/auth/me`
+//! (ADR 0007 §7), and of the own password change,
+//! `POST /api/admin/auth/change-password` (ADR 0006 §6).
 //!
 //! The sign-in response names the next step of the sign-in and never carries
 //! the session token: the token travels only in the `HttpOnly` session cookie
@@ -25,9 +26,14 @@ use ts_rs::TS;
 // The domain's scope and grants only: DTOs depend on `domain/` and on no
 // model (ADR 0008, "Allowed dependencies"). The handler takes the account's
 // columns apart and passes them in.
-use super::authz::{AccessAction, Permission, Role};
+use super::{
+    authz::{AccessAction, Permission, Role},
+    error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    write::deserialize_object,
+};
 use crate::domain::{
     authz::{AccessMap, AccountGrants, ResourceAccess, session_access_map},
+    password_rule::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, PasswordRuleError},
     session,
 };
 
@@ -148,6 +154,104 @@ pub struct TokenResponse {
     /// When the token expires, as an RFC 3339 instant in UTC.
     #[ts(type = "string")]
     pub expires_at: DateTime<Utc>,
+}
+
+/// The body of the own password change: the current password and the new
+/// one.
+///
+/// Read only from a JSON object with exactly these two string members.
+// No `Debug` on purpose, as on `LoginRequest`: it would print the passwords.
+#[derive(Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct ChangePasswordRequest {
+    /// The password the account has now, as typed.
+    pub current_password: String,
+    /// The password it gets, as typed, with a length in `PasswordLimits`.
+    pub new_password: String,
+}
+
+/// The members of a [`ChangePasswordRequest`], read by serde's derive, which
+/// refuses any other member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangePasswordFields {
+    current_password: String,
+    new_password: String,
+}
+
+impl<'de> Deserialize<'de> for ChangePasswordRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let ChangePasswordFields {
+            current_password,
+            new_password,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members current_password and new_password",
+        )?;
+        Ok(Self {
+            current_password,
+            new_password,
+        })
+    }
+}
+
+/// How many characters a new password may have, counted as Unicode
+/// characters after NFC normalisation.
+///
+/// Never sent. Each field's type is the limit itself, so the admin's own
+/// constant, which its password forms show, compiles only with the server's
+/// numbers.
+// ADR 0006 §6: "The admin UI shows the same limit, read from the generated
+// types". `#[ts(type)]` takes only a literal, so the test
+// `the_password_limits_are_those_of_the_rule` holds the two to the rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct PasswordLimits {
+    /// The fewest characters.
+    #[ts(type = "12")]
+    pub min: usize,
+    /// The most characters.
+    #[ts(type = "128")]
+    pub max: usize,
+}
+
+/// The `422` envelope of a new password that the password rule refuses
+/// (ADR 0006 §6, ADR 0021 §4).
+///
+/// - `error`: what the rule found.
+/// - `field`: the request member that holds the new password.
+#[must_use]
+pub fn password_rule_envelope(error: PasswordRuleError, field: &str) -> ErrorEnvelope {
+    let (code, name, limit) = match error {
+        PasswordRuleError::TooShort => (ErrorCode::PasswordTooShort, "min", MIN_PASSWORD_CHARS),
+        PasswordRuleError::TooLong => (ErrorCode::PasswordTooLong, "max", MAX_PASSWORD_CHARS),
+    };
+    // Both limits are small constants; the fallback only keeps the conversion
+    // total.
+    let limit = ErrorParam::Number(i64::try_from(limit).unwrap_or(i64::MAX));
+    ErrorEnvelope {
+        field: Some(field.to_owned()),
+        params: BTreeMap::from([(name.to_owned(), limit)]),
+        ..ErrorEnvelope::new(code)
+    }
+}
+
+/// The `401 invalid_credentials` envelope of an own password change whose
+/// current password is wrong, on the field `current_password`.
+///
+/// The code is the sign-in's, not `unauthorized`: the session holds, so the
+/// admin shows the error at the input and asks nobody to sign in again.
+#[must_use]
+pub fn wrong_current_password_envelope() -> ErrorEnvelope {
+    ErrorEnvelope {
+        description: "The current password is wrong".to_owned(),
+        field: Some("current_password".to_owned()),
+        ..ErrorEnvelope::new(ErrorCode::InvalidCredentials)
+    }
 }
 
 /// The step the sign-in continues with after a correct password.
@@ -496,6 +600,82 @@ mod tests {
     }
 
     #[test]
+    fn a_password_change_request_has_exactly_the_two_passwords() {
+        let request: ChangePasswordRequest =
+            serde_json::from_value(json!({ "current_password": "régi", "new_password": "új" }))
+                .expect("valid");
+        assert_eq!(
+            (
+                request.current_password.as_str(),
+                request.new_password.as_str()
+            ),
+            ("régi", "új")
+        );
+        for invalid in [
+            r#"{"current_password":"a"}"#,
+            r#"{"new_password":"b"}"#,
+            r#"{"current_password":"a","new_password":null}"#,
+            r#"{"current_password":"a","new_password":"b","email":"c"}"#,
+            r#"{"current_password":"a","new_password":"b","new_password":"c"}"#,
+            r#"["a","b"]"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ChangePasswordRequest>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_password_envelopes_name_the_field_and_the_limit() {
+        for (error, code, params, description) in [
+            (
+                PasswordRuleError::TooShort,
+                "password.too_short",
+                json!({ "min": 12 }),
+                "The new password has fewer than 12 characters",
+            ),
+            (
+                PasswordRuleError::TooLong,
+                "password.too_long",
+                json!({ "max": 128 }),
+                "The new password has more than 128 characters",
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(password_rule_envelope(error, "new_password"))
+                    .expect("serializes"),
+                json!({
+                    "error": code,
+                    "description": description,
+                    "field": "new_password",
+                    "params": params
+                })
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(wrong_current_password_envelope()).expect("serializes"),
+            json!({
+                "error": "invalid_credentials",
+                "description": "The current password is wrong",
+                "field": "current_password",
+                "params": {}
+            })
+        );
+    }
+
+    #[test]
+    fn the_password_limits_are_those_of_the_rule() {
+        let limits = PasswordLimits::decl(&ts_rs::Config::default());
+        for field in [
+            format!("min: {MIN_PASSWORD_CHARS},"),
+            format!("max: {MAX_PASSWORD_CHARS},"),
+        ] {
+            assert!(limits.contains(&field), "{field}: {limits}");
+        }
+    }
+
+    #[test]
     fn the_response_names_the_step_only() {
         assert_eq!(
             serde_json::to_string(&LoginResponse {
@@ -832,6 +1012,11 @@ mod tests {
         assert!(
             token_request.contains("email: string") && token_request.contains("password: string"),
             "{token_request}"
+        );
+        let change = ChangePasswordRequest::decl(&config);
+        assert!(
+            change.contains("current_password: string") && change.contains("new_password: string"),
+            "{change}"
         );
         // The instant is a string on the wire (ADR 0005 §3).
         let token = TokenResponse::decl(&config);

@@ -27,13 +27,12 @@
 //!
 //! [`legacy_password_must_change`] decides what a legacy password that has
 //! just verified may open: ADR 0006 §6 lets one shorter than 12 characters
-//! (`MIN_PASSWORD_CHARS`, counted by [`password_length`]) sign in only to a
-//! `password_change` session while
-//! `admin_auth.force_change_short_legacy_password` is on (§8). The length is
-//! the one every password rule of ADR 0006 §6 counts: Unicode scalar values
-//! after NFC normalisation, so `á` counts once however it was typed.
+//! sign in only to a `password_change` session while
+//! `admin_auth.force_change_short_legacy_password` is on (§8). The minimum
+//! and the way to count are those of every new password
+//! ([`super::password_rule`]).
 
-use unicode_normalization::UnicodeNormalization as _;
+use super::password_rule::{MIN_PASSWORD_CHARS, password_length};
 
 /// The kind of a stored password hash, decided by its prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,25 +100,6 @@ pub fn classify(stored: &str) -> PasswordHashKind {
     }
 }
 
-/// The fewest characters a password may have (ADR 0006 §6), counted by
-/// [`password_length`]. A legacy password below it still verifies, but
-/// [`legacy_password_must_change`] keeps it from opening a full session.
-pub const MIN_PASSWORD_CHARS: usize = 12;
-
-/// The length of `password` as ADR 0006 §6 counts it: the number of Unicode
-/// scalar values after NFC normalisation.
-///
-/// - `password`: the password as typed.
-///
-/// NFC composes a letter and its combining accents where Unicode has one
-/// code point for them, so `á` typed as `a` and U+0301 counts once, as the
-/// precomposed U+00E1 does. Bytes are never counted: `á` is two bytes in
-/// UTF-8 and still one character.
-#[must_use]
-pub fn password_length(password: &str) -> usize {
-    password.nfc().count()
-}
-
 /// Whether a legacy password that has just verified against its bcrypt hash
 /// must be changed before its account may have a full `admin` session
 /// (ADR 0006 §6, §8).
@@ -144,32 +124,6 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-
-    #[test]
-    fn a_password_is_as_long_as_its_characters_after_nfc() {
-        for (password, length) in [
-            ("", 0),
-            ("abc", 3),
-            // Eleven and twelve characters, the edge of the rule.
-            ("jelszo12345", 11),
-            ("jelszo123456", 12),
-            // Precomposed: 12 characters, 24 bytes.
-            ("áááááááááááá", 12),
-            // Decomposed (`a` and U+0301): 24 scalar values, 12 after NFC.
-            (
-                "a\u{301}a\u{301}a\u{301}a\u{301}a\u{301}a\u{301}a\u{301}a\u{301}a\u{301}a\u{301}a\u{301}a\u{301}",
-                12,
-            ),
-            ("árvíztűrő tükörfúrógép", 22),
-            // Spaces and symbols count like letters.
-            ("            ", 12),
-            ("🔑🔑", 2),
-        ] {
-            assert_eq!(password_length(password), length, "{password:?}");
-        }
-        // Bytes would count the precomposed form twice.
-        assert_eq!("áááááááááááá".len(), 24);
-    }
 
     #[test]
     fn a_short_legacy_password_must_change_only_while_the_setting_is_on() {
@@ -326,31 +280,6 @@ mod tests {
     }
 
     proptest! {
-        #[test]
-        fn the_length_of_ascii_text_is_its_byte_count(password in "[ -~]{0,64}") {
-            prop_assert_eq!(password_length(&password), password.len());
-        }
-
-        #[test]
-        fn the_length_does_not_depend_on_how_the_accents_were_typed(
-            password in hungarian_text(),
-        ) {
-            // NFD splits every accented letter into its base letter and a
-            // combining accent; NFC joins them again, so the decomposed
-            // spelling counts as the precomposed one does.
-            let decomposed: String = password.nfd().collect();
-            prop_assert_eq!(password_length(&decomposed), password_length(&password));
-            prop_assert_eq!(password_length(&password), password.chars().count());
-        }
-
-        #[test]
-        fn the_length_is_that_of_the_normalised_text(password in any::<String>()) {
-            let normalised: String = password.nfc().collect();
-            prop_assert_eq!(password_length(&password), normalised.chars().count());
-            // Normalising again changes nothing (NFC is idempotent).
-            prop_assert_eq!(password_length(&normalised), password_length(&password));
-        }
-
         #[test]
         fn a_legacy_password_must_change_exactly_when_the_setting_is_on_and_it_is_short(
             password in any::<String>(),

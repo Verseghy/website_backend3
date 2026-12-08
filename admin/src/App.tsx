@@ -29,10 +29,11 @@
  * The sidebar lists only the resources whose list the account may open: the
  * kit's `app-sidebar.tsx` asks `canAccess` for `list`, which the auth
  * provider answers from the access map of `/auth/me` (ADR 0007 §7). The
- * dashboard and the custom routes (the about page) are not resources and
- * ask nothing. A resource page that the map refuses goes to the Hungarian
- * access-denied page, and one whose question could not be answered to the
- * authentication-error page (`src/auth/AccessPages.tsx`).
+ * dashboard and the custom routes (the about page and the own password
+ * change) are not resources and ask nothing. A resource page that the map
+ * refuses goes to the Hungarian access-denied page, and one whose question
+ * could not be answered to the authentication-error page
+ * (`src/auth/AccessPages.tsx`).
  *
  * The resources are registered here, each with its screens from
  * `src/resources/<resource>/`; their data-provider handlers come from
@@ -57,6 +58,10 @@ import { AboutPage } from "@/about/AboutPage"
 import { AccessDeniedPage, AuthenticationErrorPage } from "@/auth/AccessPages"
 import type { ActivityEventTarget } from "@/auth/activity-refresh"
 import type { BackendAuthProvider } from "@/auth/auth-provider"
+import {
+  CHANGE_PASSWORD_PATH,
+  ChangePasswordPage,
+} from "@/auth/ChangePasswordPage"
 import type { SessionExpiry } from "@/auth/session-expiry"
 import { useAdminRouterProvider } from "@/auth/sign-in-navigation"
 import { createSignInPage } from "@/auth/SignInPage"
@@ -238,6 +243,14 @@ export function AdminApp({
         <Route
           path={ABOUT_PATH}
           element={<AboutPage sourceCommit={sourceCommit} />}
+        />
+        <Route
+          path={CHANGE_PASSWORD_PATH}
+          element={
+            <ChangePasswordPage
+              changePassword={(request) => authProvider.changePassword(request)}
+            />
+          }
         />
         {developmentRoutes}
       </CustomRoutes>

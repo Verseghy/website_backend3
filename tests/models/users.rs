@@ -4,7 +4,8 @@
 //! the two finders, the `pid`
 //! hook, a hash that round-trips through the table, `App::truncate`, which
 //! leaves the accounts and their roles and grants alone, sign-in and its
-//! cost, the session token, the session state the admin session check reads,
+//! cost, the cost of checking an own password change, the session token, the
+//! session state the admin session check reads,
 //! the `Authenticable` impl, the seed account, which the seed creates once
 //! with its roles, in one transaction, and never changes, the
 //! stored TOTP secret, which decrypts only for its own row (ADR 0006
@@ -572,36 +573,57 @@ impl CpuInstant {
     }
 }
 
-/// The CPU time of the cheapest run so far of each of `paths`, after one more
-/// round of them all; what load still does to a run (a shared cache, a busy
-/// sibling of the CPU core) only ever makes it dearer.
-async fn fastest_runs(
-    db: &DatabaseConnection,
-    paths: &[(&'static str, &'static str)],
-    so_far: &[Duration],
-) -> Vec<Duration> {
-    let hashing = hashing();
-    let mut fastest = Vec::new();
-    for (index, (email, password)) in paths.iter().enumerate() {
-        let start = CpuInstant::now();
-        let outcome = Model::authenticate(db, &hashing, email, *password, true).await;
-        let run = start.elapsed();
-        assert_eq!(outcome.expect("query").accepted(), None, "{email:?}");
-        fastest.push(so_far.get(index).map_or(run, |earlier| run.min(*earlier)));
+/// Asserts that every one of `paths` costs the same, up to half of one hash.
+///
+/// - `paths`: the paths to compare.
+/// - `run`: takes one of them once.
+///
+/// A path that skipped a bcrypt or an Argon2id hash which the others compute
+/// would be cheaper by at least the cheaper of the two, so the dearest path may
+/// cost at most half of that more than the cheapest. The cost is CPU time,
+/// because the time that passes depends on how busy the machine is. A hash is
+/// computation, so it shows a skipped one; it does not show a path that only
+/// waits longer, for example for the database.
+///
+/// What counts is the cheapest run of each path: what load still does to a run
+/// (a shared cache, a busy sibling of the CPU core) only ever makes it dearer.
+async fn assert_same_hashing_cost<P: Copy>(paths: &[P], run: impl AsyncFn(P)) {
+    let mut fastest = vec![Duration::MAX; paths.len()];
+    let mut cheaper_check = Duration::MAX;
+    // Even in CPU time, a busy machine can make every run of one path dearer
+    // in the first rounds, which can hide a skipped check as well as look like
+    // one. So no result counts before the fifth; a path that skips a check
+    // stays apart in all the later ones.
+    for round in 1..=30 {
+        for (path, fastest) in paths.iter().zip(&mut fastest) {
+            let start = CpuInstant::now();
+            run(*path).await;
+            *fastest = start.elapsed().min(*fastest);
+        }
+        for dummy in [
+            users::verify_dummy_password,
+            users::verify_dummy_legacy_password,
+        ] {
+            let start = CpuInstant::now();
+            dummy(PASSWORD);
+            cheaper_check = cheaper_check.min(start.elapsed());
+        }
+        let spread = fastest
+            .iter()
+            .max()
+            .expect("paths")
+            .abs_diff(*fastest.iter().min().expect("paths"));
+        if round >= 5 && spread < cheaper_check / 2 {
+            return;
+        }
     }
-    fastest
+    panic!("the paths differ by more than half of {cheaper_check:?}: {fastest:?}");
 }
 
 #[tokio::test]
 async fn no_failed_sign_in_costs_much_more_than_another() {
     // Research: DECISIONS R39 (D171): every failure verifies one bcrypt and
-    // one Argon2id hash, refusals of a right password included. A path that
-    // skipped either would be cheaper than the others by at least the cheaper
-    // of the two, so the dearest path may cost at most half of that more
-    // than the cheapest. The cost is CPU time, because the time that passes
-    // depends on how busy the machine is. Both checks are computation, so it
-    // shows a skipped one; it does not show a path that only waits longer,
-    // for example for the database.
+    // one Argon2id hash, refusals of a right password included.
     with_app(|_router, ctx| async move {
         /// How an account below differs from a live, active one.
         type Change = fn(&mut ActiveModel);
@@ -638,33 +660,51 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
             ("nincs@example.test", PASSWORD),
             ("uj\0@example.test", PASSWORD),
         ];
+        let hashing = hashing();
+        assert_same_hashing_cost(&paths, async |(email, password)| {
+            let outcome = Model::authenticate(&ctx.db, &hashing, email, password, true).await;
+            assert_eq!(outcome.expect("query").accepted(), None, "{email:?}");
+        })
+        .await;
+    })
+    .await;
+}
 
-        let mut fastest = Vec::new();
-        let mut cheaper_check = Duration::MAX;
-        // Even in CPU time, a busy machine can make every run of one path
-        // dearer in the first rounds, which can hide a skipped check as well
-        // as look like one. So no result counts before the fifth; a path that
-        // skips a check stays apart in all the later ones.
-        for round in 1..=30 {
-            fastest = fastest_runs(&ctx.db, &paths, &fastest).await;
-            for dummy in [
-                users::verify_dummy_password,
-                users::verify_dummy_legacy_password,
-            ] {
-                let start = CpuInstant::now();
-                dummy(PASSWORD);
-                cheaper_check = cheaper_check.min(start.elapsed());
-            }
-            let spread = fastest
-                .iter()
-                .max()
-                .expect("paths")
-                .abs_diff(*fastest.iter().min().expect("paths"));
-            if round >= 5 && spread < cheaper_check / 2 {
-                return;
-            }
-        }
-        panic!("the failures differ by more than half of {cheaper_check:?}: {fastest:?}");
+#[tokio::test]
+async fn a_right_current_password_costs_what_a_wrong_one_costs() {
+    // The own password change can still be refused after its hashing, when
+    // others locked the address meanwhile, and the time of that answer must
+    // not tell that the current password was right: every path computes one
+    // bcrypt and two Argon2id hashes (`Model::check_password_change`).
+    with_app(|_router, ctx| async move {
+        let argon2id = users::hash_password(PASSWORD).expect("hash");
+        // The shape of every imported hash ($2y$, cost 10), made here.
+        let legacy = bcrypt::hash_with_result(PASSWORD, 10)
+            .expect("bcrypt hash")
+            .format_for_version(bcrypt::Version::TwoY);
+        let current = insert(&ctx.db, "uj@example.test", |new| {
+            new.password_hash = ActiveValue::Set(Some(argon2id));
+        })
+        .await;
+        let imported = insert(&ctx.db, "regi@example.test", |new| {
+            new.password_hash = ActiveValue::Set(Some(legacy));
+        })
+        .await;
+        let paths = [
+            (&current, PASSWORD, true),
+            (&current, "wrong password", false),
+            (&imported, PASSWORD, true),
+            (&imported, "wrong password", false),
+        ];
+        let hashing = hashing();
+        assert_same_hashing_cost(&paths, async |(user, password, right)| {
+            let checked = user
+                .check_password_change(&hashing, password.to_owned(), "new password".to_owned())
+                .await;
+            let new_hash = checked.expect("hashed").expect("a free permit");
+            assert_eq!(new_hash.is_some(), right, "{:?}, {password}", user.email);
+        })
+        .await;
     })
     .await;
 }

@@ -38,6 +38,7 @@ import { Layout } from "@/components/admin/layout"
 
 import { AppFooter } from "./AppFooter"
 import { AppUserMenu } from "./AppUserMenu"
+import { ChangePasswordMenuItem } from "./ChangePasswordMenuItem"
 
 /**
  * Builds the layout component for one build's source commit, the session's
@@ -78,7 +79,11 @@ export function createAppLayout(
         />
         <Layout
           footer={<AppFooter sourceCommit={sourceCommit} />}
-          userMenu={<AppUserMenu />}
+          userMenu={
+            <AppUserMenu>
+              <ChangePasswordMenuItem />
+            </AppUserMenu>
+          }
         >
           {children}
         </Layout>

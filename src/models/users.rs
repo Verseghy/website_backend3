@@ -46,7 +46,8 @@
 //! Revocation is [`ActiveModel::revoke_sessions`]: it increments
 //! `token_version` in one `UPDATE`, which ends every session of the account
 //! on its next request (ADR 0006 §2). Logout ([`ActiveModel::log_out`]) uses
-//! it, and so will the other events of that section.
+//! it, the own password change too ([`Model::change_password`]), and so will
+//! the other events of that section.
 //!
 //! Sign-in ([`Model::authenticate`]) and the session token
 //! ([`Model::generate_session_token`]) live here too, with the activity
@@ -58,11 +59,13 @@
 //! the sign-in throttle, and one of a known account writes `login_failed`
 //! with it, and `account_locked` when it locks the account
 //! ([`record_failed_sign_in`]); a logout writes `logout`
-//! ([`ActiveModel::log_out`]). Each entry is about the account (`entity`
-//! `users/<id>`, never a label: ADR 0011 §5 keeps names of people out of the
-//! log) and holds the request id and the client address of the request
-//! ([`RequestContext`]). The entries of a completed sign-in and of a logout
-//! record a change of the account and are written on its transaction; a
+//! ([`ActiveModel::log_out`]), and the own password change
+//! `password_changed` ([`Model::change_password`]). Each entry is about the
+//! account (`entity` `users/<id>`, never a label: ADR 0011 §5 keeps names of
+//! people out of the log) and holds the request id and the client address of
+//! the request ([`RequestContext`]). The entries of a completed sign-in, a
+//! logout and a password change record a change of the account and are
+//! written on its transaction; a
 //! failed sign-in changes nothing but its throttle counters, and its entries
 //! commit with them, on a transaction of their own (ADR 0011 §5). The
 //! [`Authenticable`] impl lets Loco's `JWTWithUser` extractor load the
@@ -84,7 +87,10 @@
 
 use chrono::{DateTime, Utc};
 use loco_rs::{auth::jwt::JWT, hash, prelude::*};
-use sea_orm::{DatabaseTransaction, DbBackend, FromQueryResult, Statement, sea_query::Func};
+use sea_orm::{
+    DatabaseTransaction, DbBackend, FromQueryResult, Statement,
+    sea_query::{Func, LockType},
+};
 
 pub use super::_entities::users::{self, ActiveModel, Column, Entity, Model};
 use super::{
@@ -523,6 +529,10 @@ const NO_ACCOUNT_ID: i64 = 0;
 /// account", to which ADR 0050 adds the `account_locked` ones), beside the
 /// entries whose actor the account is.
 ///
+/// The own password change records a wrong current password with it too
+/// (ADR 0023 §3). The actor stays the system there: whoever guesses with a
+/// session is not known to be the account's owner.
+///
 /// A transaction does not compile:
 ///
 /// ```compile_fail,E0308
@@ -918,6 +928,39 @@ fn check_sign_in(
     })
 }
 
+/// The part of [`Model::check_password_change`] that hashes: checks the
+/// current password and hashes the new one. It blocks.
+///
+/// - `stored`: the account's `users.password_hash`.
+/// - `current`: the current password as typed.
+/// - `new`: the new password, which met the password rule.
+///
+/// Returns the new password's hash, or `None` when `current` is wrong. Every
+/// path computes one bcrypt and two Argon2id hashes.
+///
+/// # Errors
+///
+/// The error of [`hash_password`].
+fn check_own_password(
+    stored: Option<&str>,
+    current: &str,
+    new: &str,
+) -> ModelResult<Option<String>> {
+    let new_hash = hash_password(new)?;
+    // `Fails` has run both kinds; a match has run its own kind only.
+    Ok(match check_stored_password(stored, current) {
+        PasswordCheck::Fails => None,
+        PasswordCheck::Matches => {
+            verify_dummy_legacy_password(current);
+            Some(new_hash)
+        }
+        PasswordCheck::MatchesLegacy => {
+            verify_dummy_password(current);
+            Some(new_hash)
+        }
+    })
+}
+
 impl Model {
     /// Finds the live account whose e-mail address is `email`, ignoring case,
     /// for sign-in.
@@ -1096,6 +1139,104 @@ impl Model {
             .run(move || check_sign_in(user, &password, force_change_short_legacy_password))
             .await?;
         checked.unwrap_or_else(|busy| Ok(SignInOutcome::Busy(busy)))
+    }
+
+    /// Checks an own password change: whether `current` is this account's
+    /// password, and if so the hash of the new one (ADR 0006 §6).
+    ///
+    /// - `hashing`: the process's hashing permits.
+    /// - `current`: the current password as typed.
+    /// - `new`: the new password as typed, which the caller has checked
+    ///   against the password rule
+    ///   ([`crate::domain::password_rule::check_new_password`]).
+    ///
+    /// Returns the Argon2id hash for [`Model::change_password`], `None` when
+    /// the current password is wrong, or [`Busy`] when no permit became free
+    /// in time; nothing is known about the password then.
+    ///
+    /// The new password is hashed whether or not the current one is right,
+    /// and a right one pays for the dummy of the other kind, in one
+    /// [`PasswordHashing::run`]. An attempt can still be refused after this,
+    /// because others locked the address meanwhile, and the time of that
+    /// answer must not tell that the password was right, as at the sign-in
+    /// ([`Model::authenticate`]; research: DECISIONS R39 (D171), R41 (D182)).
+    ///
+    /// It writes nothing. Call it through [`login_throttle::throttle_check`],
+    /// like every check of a password (ADR 0023 §3).
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hashing panics or fails, which with the
+    /// hasher's default parameters only happens if the system random number
+    /// generator fails.
+    pub async fn check_password_change(
+        &self,
+        hashing: &PasswordHashing,
+        current: String,
+        new: String,
+    ) -> ModelResult<Result<Option<String>, Busy>> {
+        let stored = self.password_hash.clone();
+        let checked = hashing
+            .run(move || check_own_password(stored.as_deref(), &current, &new))
+            .await?;
+        checked.map_or_else(|busy| Ok(Err(busy)), |hash| hash.map(Ok))
+    }
+
+    /// Gives this account a new password on `txn`, ends every session of the
+    /// account ([`ActiveModel::revoke_sessions`]) and writes the
+    /// `password_changed` entry, and returns the account as stored
+    /// afterwards, from which the caller issues the new session cookie
+    /// (ADR 0006 §2; ADR 0011 §5).
+    ///
+    /// - `txn`: the transaction of the change, so that the password, the
+    ///   revocation and the entry commit or roll back together. The caller
+    ///   commits it.
+    /// - `password_hash`: the new password's hash, from
+    ///   [`Model::check_password_change`] on this same row.
+    /// - `request`: the request id and the client address of the change.
+    ///
+    /// Returns `None`, with nothing written, when the account is no longer
+    /// in the state that the request's session was checked against: it was
+    /// deactivated or trashed, or its sessions ended, while the passwords
+    /// were being hashed. The row is locked for the comparison. Every event
+    /// that sets a password ends the sessions too (ADR 0006 §2), so a
+    /// password that an `edit users` holder has just issued is never
+    /// overwritten by a session that it ended.
+    ///
+    /// An account event: no revision, and `updated_at` and `updated_by` stay
+    /// as they are (ADR 0011 §4). The entry's actor is the account itself,
+    /// and its record is the account (`users/<id>`).
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when a statement fails, and the error of
+    /// [`activity_log::record`] when the entry is refused; the caller then
+    /// drops `txn`, which rolls everything back.
+    pub async fn change_password(
+        &self,
+        txn: &DatabaseTransaction,
+        password_hash: String,
+        request: RequestContext,
+    ) -> ModelResult<Option<Self>> {
+        // The lock that the `UPDATE` below takes anyway.
+        let stored = Entity::find_by_id(self.id)
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
+            .await?
+            .filter(|stored| stored.session_state() == self.session_state());
+        let Some(stored) = stored else {
+            return Ok(None);
+        };
+        let mut account = stored.into_active_model();
+        account.password_hash = ActiveValue::Set(Some(password_hash));
+        let user = account.revoke_sessions(txn).await?;
+        activity_log::record(
+            txn,
+            Actor::User(user.id),
+            account_entry(Action::PasswordChanged, user.id, request),
+        )
+        .await?;
+        Ok(Some(user))
     }
 
     /// Creates the seed account `account`, with its roles, unless an account

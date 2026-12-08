@@ -57,6 +57,12 @@
 //! It is a code of its own, because its message names the live label and
 //! cannot ask for another name at a field, as `label.name_taken` does.
 //!
+//! The own password change adds the two refusals of the password rule
+//! (ADR 0006 §6), `password.too_short` and `password.too_long`
+//! (`dtos::admin::auth::password_rule_envelope`), for every path that sets a
+//! password. A wrong current password there is `invalid_credentials`, with
+//! the `field` `current_password`.
+//!
 //! The media library adds the refusals of its paths and new names (parity
 //! FILE-01, ADR 0015 §6): `media.invalid_path`, `media.invalid_name`,
 //! `media.name_too_long` and the `409` `media.name_taken`
@@ -98,6 +104,8 @@ pub enum ErrorCode {
     /// `401`: the sign-in failed. One code for every reason (a wrong
     /// password, an unknown e-mail address, a deactivated or trashed
     /// account), so the answer does not reveal which accounts exist.
+    /// The own password change answers it for a wrong current password, with
+    /// the `field` `current_password`; the session holds.
     InvalidCredentials,
     /// `422`: the request body is not what the endpoint takes. For a JSON
     /// endpoint: not JSON, not sent as `application/json`, or with a field
@@ -260,6 +268,15 @@ pub enum ErrorCode {
     /// `file`; `params`: `name`, the name of the file that is there.
     #[serde(rename = "media.file_exists")]
     MediaFileExists,
+    /// `422`: a new password has fewer than 12 characters, counted as Unicode
+    /// characters after NFC normalisation. `field`: the new password;
+    /// `params`: `min`, the limit.
+    #[serde(rename = "password.too_short")]
+    PasswordTooShort,
+    /// `422`: a new password has more than 128 characters, counted the same
+    /// way. `field`: the new password; `params`: `max`, the limit.
+    #[serde(rename = "password.too_long")]
+    PasswordTooLong,
 }
 
 impl ErrorCode {
@@ -269,6 +286,9 @@ impl ErrorCode {
         match self {
             Self::NotFound => 404,
             // ADR 0021 §4: 401 is "no valid session"; a failed sign-in is one.
+            // A wrong current password of the own password change counts as
+            // one on the sign-in throttle (ADR 0023 §3), so it answers the
+            // same; the admin tells it from an ended session by the code.
             Self::InvalidCredentials | Self::Unauthorized => 401,
             // ADR 0021 §4: 403 is a permission or record-level refusal
             // (ADR 0007 §5). ADR 0006 §3 answers a write from a foreign
@@ -327,7 +347,10 @@ impl ErrorCode {
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
-            | Self::MediaTypeNotAllowed => 422,
+            | Self::MediaTypeNotAllowed
+            // The password rule (ADR 0006 §6).
+            | Self::PasswordTooShort
+            | Self::PasswordTooLong => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
             // labels, or the folder on the volume, decide, not the submitted
             // value alone.
@@ -424,6 +447,8 @@ impl ErrorCode {
             Self::MediaFileExists => {
                 "The folder already has a file with this name; choose to replace it or to keep both"
             }
+            Self::PasswordTooShort => "The new password has fewer than 12 characters",
+            Self::PasswordTooLong => "The new password has more than 128 characters",
         }
     }
 }
@@ -571,6 +596,8 @@ mod tests {
                 "media.type_not_allowed",
             ),
             (ErrorCode::MediaFileExists, 409, "media.file_exists"),
+            (ErrorCode::PasswordTooShort, 422, "password.too_short"),
+            (ErrorCode::PasswordTooLong, 422, "password.too_long"),
         ] {
             assert_eq!(code.status(), status, "{code:?}");
             assert_eq!(serde_json::to_value(code).expect("serializes"), json!(wire));
@@ -630,7 +657,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken" | "label.restore_name_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken" | "label.restore_name_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

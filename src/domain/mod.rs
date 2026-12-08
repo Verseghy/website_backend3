@@ -50,6 +50,7 @@ pub mod origin;
 pub mod owned_files;
 pub mod pages;
 pub mod password_hash;
+pub mod password_rule;
 pub mod posts;
 pub mod proc_stat;
 pub mod public_urls;

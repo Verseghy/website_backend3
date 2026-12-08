@@ -125,6 +125,11 @@
  *   the page to the authentication-error page), and a resumed session
  *   replaces it with the answer that `resumeSession` read.
  *
+ * - `changePassword` posts the own password change (ADR 0006 §6). Its answer
+ *   sets the new session cookie, so the user stays signed in. A wrong current
+ *   password answers `401 invalid_credentials`, which is no ended session:
+ *   only a `401 unauthorized` waits for the in-place sign-in.
+ *
  * Configuration arrives as explicit options ({@link AuthProviderOptions}),
  * the `fetch` function included, so tests drive the provider against a stub
  * and nothing here reads `window`.
@@ -138,6 +143,7 @@ import {
   parseErrorEnvelope,
   type UiMessage,
 } from "@/api/error-envelope"
+import type { ChangePasswordRequest } from "@/bindings/ChangePasswordRequest"
 import type { LoginRequest } from "@/bindings/LoginRequest"
 import type { LoginResponse } from "@/bindings/LoginResponse"
 import type { LoginStep } from "@/bindings/LoginStep"
@@ -149,6 +155,7 @@ import { readAccess, readPermissions, readRoles } from "./authz"
 import {
   answerUnlessLeft,
   isSessionEnded,
+  sendWithSignIn,
   type SessionExpiry,
   type SignInWait,
 } from "./session-expiry"
@@ -161,6 +168,8 @@ export const ME_PATH = "/auth/me"
 export const LOGOUT_PATH = "/auth/logout"
 /** The sliding session refresh, relative to the API base path. */
 export const REFRESH_PATH = "/auth/refresh"
+/** The own password change, relative to the API base path. */
+export const CHANGE_PASSWORD_ENDPOINT = "/auth/change-password"
 
 /** The message of a sign-in that failed for any reason but a refusal. */
 export const SIGN_IN_FAILED_KEY = "auth.sign_in.failed" satisfies MessageKey
@@ -182,6 +191,15 @@ export const SESSION_ENDED_KEY = "errors.unauthorized" satisfies MessageKey
  * carries no readable error envelope.
  */
 export const SIGN_OUT_FAILED_KEY = "auth.sign_out.failed" satisfies MessageKey
+/**
+ * The message of a password change that the server neither confirmed nor
+ * refused with a readable error envelope.
+ */
+export const CHANGE_PASSWORD_FAILED_KEY =
+  "auth.change_password.failed" satisfies MessageKey
+/** The message of a wrong current password in a password change. */
+export const CURRENT_PASSWORD_WRONG_KEY =
+  "auth.change_password.current_wrong" satisfies MessageKey
 
 /**
  * The `params` that ask `logout` to end the session on the server: what the
@@ -350,6 +368,26 @@ export class SignOutError extends Error {
   }
 }
 
+/** The rejection of a password change that the server did not confirm. */
+export class ChangePasswordError extends Error {
+  /** The request member that the message belongs to, or `null`. */
+  readonly field: keyof ChangePasswordRequest | null
+  /** What the password page shows, at the field's input if there is one. */
+  readonly display: UiMessage
+
+  /**
+   * @param field - the refused request member, or `null` for a failure of
+   *   the whole request.
+   * @param display - the message to show.
+   */
+  constructor(field: keyof ChangePasswordRequest | null, display: UiMessage) {
+    super(display.kind === "key" ? display.key : display.text)
+    this.name = "ChangePasswordError"
+    this.field = field
+    this.display = display
+  }
+}
+
 /**
  * The rejection of `checkAuth`, `checkError` and `getIdentity` when there is
  * no usable session or the server could not be asked. ra-core translates its
@@ -477,6 +515,17 @@ export interface BackendAuthProvider extends AuthProvider {
    * @throws {TypeError} when `password` is not a string.
    */
   resumeSession(password: string): Promise<ResumeOutcome>
+  /**
+   * Posts `/auth/change-password`: gives the signed-in account a new
+   * password. The account's other sessions end; this one goes on with the
+   * cookie that the answer sets. When this session has ended, the request
+   * waits for the in-place sign-in and is sent again.
+   *
+   * @param request - the current and the new password as typed.
+   * @throws {ChangePasswordError} unless the server answered `204`, with
+   *   the message to show and the input it belongs to.
+   */
+  changePassword(request: ChangePasswordRequest): Promise<void>
 }
 
 /**
@@ -644,6 +693,32 @@ export function signOutFailureMessage(body: unknown): UiMessage {
 }
 
 /**
+ * The rejection for an answer of `/auth/change-password` that was not `204`.
+ *
+ * @param body - the parsed JSON body, or `undefined` when it was not JSON.
+ * @returns `auth.change_password.current_wrong` at `current_password` for an
+ *   `invalid_credentials`; the envelope's message for any other envelope, at
+ *   `new_password` when it names that field; otherwise
+ *   `auth.change_password.failed`.
+ */
+export function changePasswordError(body: unknown): ChangePasswordError {
+  const envelope = parseErrorEnvelope(body)
+  if (envelope === undefined) {
+    return new ChangePasswordError(null, keyMessage(CHANGE_PASSWORD_FAILED_KEY))
+  }
+  if (envelope.error === "invalid_credentials") {
+    return new ChangePasswordError(
+      "current_password",
+      keyMessage(CURRENT_PASSWORD_WRONG_KEY)
+    )
+  }
+  return new ChangePasswordError(
+    envelope.field === "new_password" ? envelope.field : null,
+    envelopeMessage(envelope)
+  )
+}
+
+/**
  * The status of an error that ra-core hands to `checkError`: the data
  * provider's `HttpError` carries it as `status`.
  *
@@ -704,7 +779,8 @@ function timeoutOption(
  *   access-change callback; see {@link AuthProviderOptions}.
  * @returns an ra-core `AuthProvider` with `login`, `logout`, `checkAuth`,
  *   `checkError`, `getIdentity` and `canAccess`, and backend3's
- *   `refreshSession`, `sessionAccount` and `resumeSession`. It has no
+ *   `refreshSession`, `sessionAccount`, `resumeSession` and
+ *   `changePassword`. It has no
  *   `getPermissions`: the access map of `/auth/me` answers every access
  *   question, and the admin API decides every request itself (ADR 0007).
  * @throws {AuthProviderConfigError} when the options are invalid.
@@ -1199,6 +1275,34 @@ export function createAuthProvider(
         keep(me)
       }
       return "resumed"
+    },
+
+    async changePassword(request: ChangePasswordRequest): Promise<void> {
+      const began = sessionExpiry.round()
+      const send = async () => {
+        let response: Response
+        try {
+          response = await sendWithSignIn(
+            () =>
+              fetch(`${apiBaseUrl}${CHANGE_PASSWORD_ENDPOINT}`, {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                  Accept: "application/json",
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify(request),
+              }),
+            sessionExpiry
+          )
+        } catch {
+          throw changePasswordError(undefined)
+        }
+        if (response.status !== 204) {
+          throw changePasswordError(await readJson(response))
+        }
+      }
+      await answerUnlessLeft(send(), sessionExpiry, began)
     },
 
     async refreshSession(): Promise<RefreshOutcome> {

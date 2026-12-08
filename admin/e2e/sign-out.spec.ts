@@ -6,7 +6,8 @@
  * account's session in another browser ends with it. A page on another
  * origin of the same site cannot sign the admin out: the server refuses its
  * cookie-authenticated write (ADR 0006 §3, ADR 0044), while the admin's own
- * sign-out carries the admin origin. Every test also passes the CSP and
+ * sign-out carries the admin origin. The own password change (ADR 0006 §6) is
+ * here too, because it ends the account's other sessions. Every test also passes the CSP and
  * console guard of `fixtures.ts`.
  *
  * Why its own Playwright project: logout ends every session of the account,
@@ -195,6 +196,94 @@ test.describe("signing out", () => {
       await otherPage.reload()
       await expect(otherPage.getByTestId("sign-in-page")).toBeVisible()
       await expect(otherPage.getByTestId("dashboard")).toHaveCount(0)
+    } finally {
+      await elsewhere.close()
+    }
+  })
+})
+
+test.describe("changing the own password", () => {
+  /** The change's endpoint. */
+  const CHANGE = "/api/admin/auth/change-password"
+  /**
+   * What the test changes the password to: the same on every run, so that
+   * the hook below can undo the change.
+   */
+  const NEW_PASSWORD = `${SEED_ACCOUNT.password}-changed`
+
+  // A wrong current password answers 401, which Chromium logs.
+  test.use({ expectedHttpErrors: [{ status: 401, path: CHANGE }] })
+
+  // Gives the seed account its password back, also after a failed test: the
+  // next run signs in with it. A login that answers 401 means that the test
+  // failed before the change.
+  test.afterEach(async ({ playwright }) => {
+    const api = await playwright.request.newContext({
+      baseURL: ADMIN_ORIGIN,
+      extraHTTPHeaders: { Origin: ADMIN_ORIGIN },
+    })
+    try {
+      const login = await api.post("/api/admin/auth/token", {
+        data: { email: SEED_ACCOUNT.email, password: NEW_PASSWORD },
+      })
+      if (login.status() === 401) {
+        return
+      }
+      const { token } = (await login.json()) as { token: string }
+      const restored = await api.post(CHANGE, {
+        headers: { Authorization: `Bearer ${token}` },
+        data: {
+          current_password: NEW_PASSWORD,
+          new_password: SEED_ACCOUNT.password,
+        },
+      })
+      expect(restored.status()).toBe(204)
+    } finally {
+      await api.dispose()
+    }
+  })
+
+  test("refuses a wrong current password at its input, then keeps only this browser signed in", async ({
+    page,
+    browser,
+    baseURL,
+  }) => {
+    const elsewhere = await browser.newContext({ baseURL })
+    try {
+      const otherPage = await elsewhere.newPage()
+      await signIn(otherPage)
+      await signIn(page)
+      await page.getByRole("button", { name: "Profil" }).click()
+      await page.getByRole("menuitem", { name: "Jelszó módosítása" }).click()
+      const form = page.getByTestId("change-password-page")
+      const current = form.locator('input[name="current_password"]')
+      const submit = form.getByRole("button", { name: "Jelszó módosítása" })
+
+      await current.fill("not the password")
+      await form.locator('input[name="new_password"]').fill(NEW_PASSWORD)
+      await form.locator('input[name="repeated_password"]').fill(NEW_PASSWORD)
+      await submit.click()
+      await expect(form.getByText("A jelenlegi jelszó hibás.")).toBeVisible()
+      await expect(current).toHaveAttribute("aria-invalid", "true")
+      await expect(page.getByRole("dialog")).toHaveCount(0)
+
+      const changed = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === CHANGE &&
+          response.status() === 204
+      )
+      await current.fill(SEED_ACCOUNT.password)
+      await submit.click()
+      expect(await (await changed).headerValue("set-cookie")).toMatch(
+        /^__Host-admin_session=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=7200$/
+      )
+      await expect(page.getByText("A jelszavad megváltozott.")).toBeVisible()
+
+      // The new cookie opens the next page; the other browser's is void.
+      await page.goto("/admin/about")
+      await expect(page.getByTestId("about-page")).toBeVisible()
+      await otherPage.reload()
+      await expect(otherPage.getByTestId("sign-in-page")).toBeVisible()
     } finally {
       await elsewhere.close()
     }

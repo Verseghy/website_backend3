@@ -265,8 +265,9 @@ async fn a_failed_legacy_sign_in_is_the_one_401_and_keeps_the_hash() {
         let legacy = legacy_hash(PASSWORD, 4, Version::TwoY);
         let user = legacy_account(&ctx, "regi@example.test", &legacy).await;
         // Eleven characters: ADR 0006 §6 sends such a legacy password to
-        // the password change, which does not exist yet, so the sign-in
-        // refuses it like a wrong password (research: DECISIONS R15 (D74)).
+        // the forced password change, which does not exist yet, so the
+        // sign-in refuses it like a wrong password (research: DECISIONS R15
+        // (D74)).
         let short_password = "rovid jelsz";
         let short_legacy = legacy_hash(short_password, 4, Version::TwoY);
         let short = legacy_account(&ctx, "rovid@example.test", &short_legacy).await;

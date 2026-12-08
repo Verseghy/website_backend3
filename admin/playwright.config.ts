@@ -15,7 +15,7 @@ import { defineConfig, devices } from "@playwright/test"
  *
  * The admin runs in Chromium, in two projects. Every admin test signs in with
  * the one seed account (ADR 0040), in parallel, and a sign-out ends every
- * session of that account (ADR 0006 §2). A sign-out among the other tests
+ * session of that account (ADR 0006 §2), as a password change does. A sign-out among the other tests
  * would therefore end their sessions mid-test. So the files that sign out
  * (`SIGN_OUT_SPECS`) run in the `sign-out` project, which Playwright starts
  * only after every test of the `chromium` project has passed, and each of them
