@@ -8,7 +8,7 @@
  * the first pages, which those tests compare with each other, stay as they
  * are. A test never changes a seeded label.
  *
- * Until labels can be deleted, a written label stays in the E2E database. CI
+ * No test deletes a written label, so it stays in the E2E database. CI
  * starts with an empty one; a local one gains a label with every run of
  * `label-forms.spec.ts`, and the list's tests ask to start it over once
  * there are more than a page of 100.

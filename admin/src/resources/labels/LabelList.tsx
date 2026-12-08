@@ -19,8 +19,8 @@
  * title and the sidebar entry are `resources.labels.name`. A name longer
  * than 40 characters is cut (SHR-05). A click on a row opens the label's
  * edit page; so does the row's „Szerkesztés” link, which the keyboard
- * reaches too. The list selects no rows yet: the trash comes with its own
- * slice, which turns the bulk delete on.
+ * reaches too. The list selects no rows yet: the trash's screens come with
+ * their own slice, which turns the bulk delete on.
  */
 import type { SortPayload } from "ra-core"
 
