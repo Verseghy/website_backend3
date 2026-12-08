@@ -1,16 +1,18 @@
 /**
- * The data-provider handlers of the authors, „szerzők” (parity AUT-01,
- * AUT-02): the generic list reads of `src/data-provider/list-handlers.ts` and
+ * The data-provider handlers of the authors, „szerzők” (parity AUT-01 to
+ * AUT-03): the generic list reads of `src/data-provider/list-handlers.ts` and
  * saves of `src/data-provider/write-handlers.ts` over `/api/admin/authors`,
  * with the reader of one author and the writer of its request, and the
  * history of `src/data-provider/history-handlers.ts`.
  *
  * The server answers an author as the `AuthorResponse` binding; the list and
  * the record routes let in `edit authors`, and `edit posts` for the post
- * form's author picker (ADR 0007 §4). A save sends the `AuthorRequest`
- * binding and needs `edit authors`, as the history does. The trash comes with
- * its own slice.
+ * form's author picker (ADR 0007 §4). A create sends the `AuthorRequest`
+ * binding and an update the `AuthorEditRequest`, after the upload of a newly
+ * chosen image. They need `edit authors`, as the history does. The trash
+ * comes with its own slice.
  */
+import type { AuthorEditRequest } from "@/bindings/AuthorEditRequest"
 import type { AuthorRequest } from "@/bindings/AuthorRequest"
 import type { AuthorResponse } from "@/bindings/AuthorResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
@@ -58,10 +60,9 @@ export function parseAuthor(value: unknown): AuthorResponse | undefined {
 }
 
 /**
- * The request that saves an author, from the author form's values.
+ * The request that creates an author, from the author form's values.
  *
- * @param data - ra-core's form values: the two fields and, on an edit, the
- *   rest of the record, whose image the server would refuse (SHR-10).
+ * @param data - ra-core's form values.
  * @returns the DTO's two members and nothing else, as typed: the server
  *   trims and checks them. An emptied name (`null`) is sent as `""`, which
  *   the server refuses at that field, and an emptied description as `null`.
@@ -77,6 +78,25 @@ export function authorRequest(
 }
 
 /**
+ * The request that updates an author, from the author form's values.
+ *
+ * @param data - ra-core's form values: the fields and the rest of the record,
+ *   whose `id` the server would refuse (SHR-10). A newly chosen image is
+ *   uploaded first, so `image` is its address by now.
+ * @returns the members of {@link authorRequest}, and the address of the image
+ *   to keep or to bring back, or `null` to clear it.
+ */
+export function authorEditRequest(
+  data: Readonly<Record<string, unknown>>
+): AuthorEditRequest {
+  const { image } = data
+  return {
+    ...authorRequest(data),
+    image: typeof image === "string" ? image : null,
+  }
+}
+
+/**
  * Builds the authors' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
@@ -87,7 +107,12 @@ export function createAuthorHandlers(): ResourceHandlers {
   const resource = { path: AUTHORS_PATH, parseRow: parseAuthor }
   return {
     ...createListHandlers(resource),
-    ...createWriteHandlers({ ...resource, toRequest: authorRequest }),
+    ...createWriteHandlers({
+      ...resource,
+      toRequest: authorRequest,
+      toUpdateRequest: authorEditRequest,
+      imageField: "image",
+    }),
     ...createHistoryHandlers(AUTHORS_PATH),
   }
 }

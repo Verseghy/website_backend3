@@ -331,6 +331,20 @@ export const hu = {
       invalid_day: "Ez nem dátum. Így add meg: 2026. 10. 24.",
       // The mark on the tab of a form whose panel has a refused input.
       tab_has_error: "hibás mezővel",
+      // The image of a record: its current one, or a chosen file.
+      image: {
+        choose: "Kép kiválasztása",
+        replace: "Kép cseréje",
+        remove: "Kép eltávolítása",
+        undo: "Kiválasztás visszavonása",
+        // Alternative texts.
+        current: "A jelenlegi kép",
+        chosen: "A kiválasztott kép",
+        // `name` is the chosen file's.
+        pending: "%{name}: a mentéssel töltődik fel.",
+        // On a create page (ADR 0015 §5).
+        after_first_save: "Képfeltöltés az első mentés után lehetséges.",
+      },
     },
   },
   // Strings of the copied shadcn-admin-kit and shadcn/ui files that ra-core
@@ -1059,6 +1073,10 @@ export const hu = {
     field_invalid_day:
       "Ezt a napot nem lehet menteni. Adj meg egy 1984 és %{max_year} közötti napot!",
     field_invalid_email: "Ez nem érvényes e-mail-cím.",
+    // An image address that is neither the record's own nor one of its
+    // revisions', for example after another editor's save.
+    field_unknown_image:
+      "Ez a kép nem szerepel ennek az elemnek az előzményei között, ezért nem menthető. Válassz ki egy képet, vagy frissítsd az oldalt!",
     // A save that was loaded from a revision which the record does not have.
     // It belongs to no input, so it is a notification; the button that it
     // names is in the notice above the form (`history.revert.undo`).

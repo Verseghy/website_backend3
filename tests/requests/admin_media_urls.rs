@@ -1,0 +1,162 @@
+//! Every media address that the admin API sends is root-relative (ADR 0015
+//! §3, "Media URLs in the admin API").
+//!
+//! The admin loads images from its own host, which its CSP allows and which
+//! works in every environment, so no answer may be built from
+//! `media.public_base_url`; that is the public API's. The test calls every
+//! `GET` route of the admin route table, and the two uploads, on records that
+//! have images, and reads every text of every answer. The one absolute
+//! address is the media library's `public_url`, which an editor copies; it is
+//! built from `public_site_url`. Every account and record is invented.
+
+use std::collections::BTreeSet;
+
+use axum::http::{
+    Method,
+    header::{COOKIE, ORIGIN},
+};
+use backend3::{
+    controllers::admin::{media::MediaUploads, media_library::MediaLibrary, routes::table},
+    domain::{authz::Role, base_url::BaseUrl},
+};
+use sea_orm::ConnectionTrait as _;
+use serde_json::{Value, json};
+
+use super::admin_media_upload::{FILES, part, post_parts, session_cookie, use_volume};
+use crate::support::{
+    ADMIN_ORIGIN, CLI_PUBLIC_SITE_URL, admin_probe::account_with, image_fixture,
+    owned_file_probes::insert_raw_revision, with_server,
+};
+
+/// A `media.public_base_url` that no other setting shares a host with.
+const PUBLIC_BASE_URL: &str = "https://media.example.test/storage";
+
+/// The media addresses in `value`: every text that names `/storage/` or the
+/// host of [`PUBLIC_BASE_URL`], with the name of its member.
+fn addresses(member: &str, value: &Value, found: &mut Vec<(String, String)>) {
+    match value {
+        Value::String(text) if text.contains("/storage/") || text.contains("media.example") => {
+            found.push((member.to_owned(), text.clone()));
+        }
+        Value::Array(items) => {
+            for item in items {
+                addresses(member, item, found);
+            }
+        }
+        Value::Object(members) => {
+            for (name, value) in members {
+                addresses(name, value, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn every_media_address_of_the_admin_api_is_root_relative() {
+    with_server(|server, ctx| async move {
+        let _volume = use_volume(&ctx, 0);
+        let public_base_url = BaseUrl::parse(PUBLIC_BASE_URL).expect("a base URL");
+        let mut uploads = ctx.shared_store.get::<MediaUploads>().expect("registered");
+        uploads.media.public_base_url = public_base_url;
+        ctx.shared_store.insert(MediaLibrary {
+            media: uploads.media.clone(),
+            public_site_url: BaseUrl::parse(CLI_PUBLIC_SITE_URL).expect("a base URL"),
+        });
+        ctx.shared_store.insert(uploads);
+        ctx.db
+            .execute_unprepared(
+                "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek', '#123456'); \
+                 INSERT INTO authors (id, name) VALUES (1, 'Alma szakkör'); \
+                 INSERT INTO posts (id, title, color, content_text, preview_token, published, \
+                 featured, index_image) VALUES \
+                 (1, 'Terv', '#FDD835', '', 'a', false, false, 'index/a.jpg'); \
+                 INSERT INTO pages (id, title, slug) VALUES (1, 'Rólunk', 'rolunk')",
+            )
+            .await
+            .expect("the records");
+        // Revision 1 of the author is its upload's.
+        for (entity, snapshot) in [
+            ("labels", json!({"name": "Hírek", "color": "#123456"})),
+            (
+                "posts",
+                json!({
+                    "title": "Terv",
+                    "description": null,
+                    "date": null,
+                    "label_ids": [],
+                    "author_id": null,
+                    "color": "#FDD835",
+                    "index_image": "index/a.jpg",
+                    "images": ["b.jpg"],
+                    "featured": false,
+                    "published": false,
+                }),
+            ),
+        ] {
+            insert_raw_revision(&ctx.db, entity, 1, 1, snapshot).await;
+        }
+        let admin = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
+
+        // The uploads come first, so the reads below find their files.
+        let mut answers = Vec::new();
+        let png = [part("file", "kep.png", &image_fixture("png/rgb.png"))];
+        for (route, path) in [
+            (
+                "POST /api/admin/authors/{id}/image",
+                "/api/admin/authors/1/image".to_owned(),
+            ),
+            (
+                "POST /api/admin/media/files",
+                format!("{FILES}?path=uploads"),
+            ),
+        ] {
+            let response = post_parts((&server, &ctx), Some(&admin), &path, &png).await;
+            assert!(response.status_code().is_success(), "{route}");
+            answers.push((route.to_owned(), response.json::<Value>()));
+        }
+        for route in table().iter().filter(|route| route.method() == Method::GET) {
+            let path = route.path().replace("{id}", "1").replace("{no}", "1");
+            let response = server
+                .get(&path)
+                .add_header(ORIGIN, ADMIN_ORIGIN)
+                .add_header(COOKIE, session_cookie(&ctx, &admin))
+                .await;
+            // A new route needs its record above: a refusal has no address.
+            assert_eq!(response.status_code(), 200, "{path}: {}", response.text());
+            answers.push((format!("GET {}", route.path()), response.json::<Value>()));
+        }
+
+        let mut with_address = BTreeSet::new();
+        for (route, body) in &answers {
+            let mut found = Vec::new();
+            addresses("", body, &mut found);
+            for (member, address) in found {
+                let start = if member == "public_url" {
+                    format!("{CLI_PUBLIC_SITE_URL}/storage/")
+                } else {
+                    "/storage/".to_owned()
+                };
+                assert!(address.starts_with(&start), "{route}, {member}: {address}");
+                with_address.insert(route.as_str());
+            }
+        }
+        // A slice whose records have images adds its routes here, with a
+        // record above.
+        assert_eq!(
+            with_address.into_iter().collect::<Vec<_>>(),
+            [
+                "GET /api/admin/authors",
+                "GET /api/admin/authors/{id}",
+                "GET /api/admin/authors/{id}/revisions/{no}",
+                "GET /api/admin/media",
+                "GET /api/admin/posts",
+                "GET /api/admin/posts/{id}",
+                "GET /api/admin/posts/{id}/revisions/{no}",
+                "POST /api/admin/authors/{id}/image",
+                "POST /api/admin/media/files",
+            ]
+        );
+    })
+    .await;
+}

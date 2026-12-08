@@ -459,7 +459,13 @@ fn only_the_upload_routes_read_more_than_a_json_body() {
         .filter(|route| route.body() != RequestBody::Json)
         .map(|route| format!("{} {}", route.method(), route.path()))
         .collect();
-    assert_eq!(uploads, ["POST /api/admin/media/files"]);
+    assert_eq!(
+        uploads,
+        [
+            "POST /api/admin/authors/{id}/image",
+            "POST /api/admin/media/files"
+        ]
+    );
 }
 
 // --- The guard, on a probe table ---

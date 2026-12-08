@@ -183,6 +183,181 @@ describe("createWriteHandlers", () => {
   })
 })
 
+describe("an update with an image", () => {
+  /** A record whose image has an address. */
+  interface Pictured {
+    readonly id: number
+    readonly title: string
+    readonly image: string | null
+  }
+
+  /** The record before the save, and as the upload answers it. */
+  const OLD: Pictured = { id: 7, title: "Régi", image: "/storage/a.png" }
+  const UPLOADED: Pictured = { ...OLD, image: "/storage/b.png" }
+
+  const FILE = new File(["x"], "kep.png", { type: "image/png" })
+
+  /**
+   * Saves `data` over {@link OLD}.
+   *
+   * @param data - the form's changed values.
+   * @param answers - the answers, in the order of the requests.
+   * @returns the update's promise, the `fetch` stub, and `save`, which sends
+   *   another update through the same handlers.
+   */
+  function update(
+    data: Readonly<Record<string, unknown>>,
+    ...answers: readonly (() => Response)[]
+  ) {
+    const left = [...answers]
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+      const answer = left.shift()
+      if (answer === undefined) {
+        throw new Error("one request too many")
+      }
+      return answer()
+    })
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: {
+        pictured: createWriteHandlers<Pictured>({
+          path: "/pictured",
+          parseRow: (value) => value as Pictured,
+          toRequest: ({ title }) => ({ title }),
+          toUpdateRequest: ({ title, image }) => ({ title, image }),
+          imageField: "image",
+        }),
+      },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    const save = (next: Readonly<Record<string, unknown>>, id = OLD.id) =>
+      provider.update("pictured", {
+        id,
+        data: { ...OLD, ...next },
+        previousData: OLD,
+      })
+    return { fetch, saved: save(data), save }
+  }
+
+  it("sends an image's address in the update's own DTO, without an upload", async () => {
+    const { fetch, saved } = update({ image: null }, json(200, OLD))
+    await saved
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/pictured/7",
+      expect.objectContaining({ body: '{"title":"Régi","image":null}' })
+    )
+  })
+
+  it("uploads a chosen file, and nothing else when nothing else changed", async () => {
+    const { fetch, saved } = update({ image: FILE }, json(200, UPLOADED))
+    await expect(saved).resolves.toEqual({ data: UPLOADED })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/pictured/7/image",
+      {
+        method: "POST",
+        credentials: "same-origin",
+        // No content type: the browser writes it, with the boundary.
+        headers: { Accept: "application/json" },
+        body: expect.any(FormData),
+      }
+    )
+    const form = fetch.mock.calls[0]?.[1]?.body as FormData
+    expect([...form.keys()]).toEqual(["file"])
+    expect(form.get("file")).toMatchObject({ name: "kep.png" })
+  })
+
+  it.each([
+    ["another change", { title: "Új" }, { title: "Új" }],
+    [
+      "a loaded revision",
+      { [LOADED_REVISION]: 3 },
+      { title: "Régi", revert_of: 3 },
+    ],
+  ])(
+    "saves %s after the upload, with the new address",
+    async (_what, change, sent) => {
+      const last = { ...UPLOADED, title: "Új" }
+      const { fetch, saved } = update(
+        { image: FILE, ...change },
+        json(200, UPLOADED),
+        json(200, last)
+      )
+      await expect(saved).resolves.toEqual({ data: last })
+      const [url, init] = fetch.mock.calls[1] ?? []
+      expect([init?.method, url]).toEqual(["PUT", "/api/admin/pictured/7"])
+      expect(JSON.parse(String(init?.body))).toEqual({
+        ...sent,
+        image: UPLOADED.image,
+      })
+    }
+  )
+
+  it("shows a refused file at the image's input, and saves nothing", async () => {
+    const { fetch, saved } = update(
+      { image: FILE, title: "Új" },
+      json(422, {
+        error: "image_corrupt",
+        description: "d",
+        field: "file",
+        params: { format: "PNG" },
+      })
+    )
+    const error: HttpError = await saved.then(
+      () => Promise.reject(new Error("saved")),
+      (reason: HttpError) => reason
+    )
+    expect(Object.keys(error.body.errors)).toEqual(["image"])
+    renderHungarian(<ValidationError error={error.body.errors.image} />)
+    expect(screen.getByText(/^A PNG kép sérült/)).toBeInTheDocument()
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
+  it("does not upload a file again after a refused text, except for another record", async () => {
+    const { fetch, saved, save } = update(
+      { image: FILE, title: "" },
+      json(200, UPLOADED),
+      json(422, {
+        error: "field_required",
+        description: "d",
+        field: "title",
+        params: {},
+      }),
+      json(200, UPLOADED),
+      json(200, { ...UPLOADED, id: 8 })
+    )
+    await expect(saved).rejects.toMatchObject({ status: 422 })
+    await save({ image: FILE, title: "Új" })
+    await save({ image: FILE }, 8)
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["POST", "/api/admin/pictured/7/image"],
+      ["PUT", "/api/admin/pictured/7"],
+      ["PUT", "/api/admin/pictured/7"],
+      ["POST", "/api/admin/pictured/8/image"],
+    ])
+    expect(fetch.mock.calls[2]?.[1]?.body).toBe(
+      JSON.stringify({ title: "Új", image: UPLOADED.image })
+    )
+  })
+
+  it("leaves a refusal that is not the file's to the notification", async () => {
+    const { saved } = update(
+      { image: FILE },
+      json(507, {
+        error: "insufficient_storage",
+        description: "d",
+        field: null,
+        params: {},
+      })
+    )
+    await expect(saved).rejects.toMatchObject({
+      status: 507,
+      message: "errors.insufficient_storage",
+      body: expect.not.objectContaining({ errors: expect.anything() }),
+    })
+  })
+})
+
 describe("saveRefusalError", () => {
   /** An envelope on the request's `title`. */
   const ENVELOPE = {

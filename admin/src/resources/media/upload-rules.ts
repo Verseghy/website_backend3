@@ -1,19 +1,33 @@
 /**
- * What the media library refuses before it sends a file (ADR 0015 §6).
+ * What the media library and the image inputs of the forms
+ * (`src/resources/ImageInput.tsx`) refuse before they send a file (ADR 0015
+ * §6).
  *
- * The server decides; it also looks at the content and the name. These two
- * checks are here because a browser that is still sending a large file can
- * lose the refusal that the server answers early, and would show a network
- * error in its place.
+ * The server decides; it also looks at the content and the name. The checks
+ * of the type and the size are here because a browser that is still sending a
+ * large file can lose the refusal that the server answers early, and would
+ * show a network error in its place.
  */
 import { keyMessage, type UiMessage } from "@/api/error-envelope"
+import type { MessageKey } from "@/i18n/keys"
 
 import { formatSize } from "./media-format"
 
 /**
- * The extensions that the media library takes; `tests/domain/library_types.rs`
- * holds the list to the server's.
+ * The extensions that an image of a record may have;
+ * `tests/domain/library_types.rs` holds this list and the next one to the
+ * server's.
  */
+export const IMAGE_EXTENSIONS = [
+  "jpg",
+  "jpeg",
+  "jfif",
+  "png",
+  "gif",
+  "webp",
+] as const
+
+/** The extensions that the media library takes. */
 export const UPLOAD_EXTENSIONS = [
   "jpg",
   "jpeg",
@@ -30,10 +44,21 @@ export const UPLOAD_EXTENSIONS = [
   "pptx",
 ] as const
 
-/** The same list for a file input's `accept`. */
-export const UPLOAD_ACCEPT = UPLOAD_EXTENSIONS.map(
-  (extension) => `.${extension}`
-).join(",")
+/** {@link IMAGE_EXTENSIONS} for a file input's `accept`. */
+export const IMAGE_ACCEPT = accept(IMAGE_EXTENSIONS)
+
+/** {@link UPLOAD_EXTENSIONS} for a file input's `accept`. */
+export const UPLOAD_ACCEPT = accept(UPLOAD_EXTENSIONS)
+
+/**
+ * A list of extensions as a file input's `accept`.
+ *
+ * @param extensions - the extensions, without their dots.
+ * @returns for example `.jpg,.png`.
+ */
+function accept(extensions: readonly string[]): string {
+  return extensions.map((extension) => `.${extension}`).join(",")
+}
 
 /** The largest request body, `server.middlewares.limit_payload`. */
 const MAX_BODY_BYTES = 128 * 1024 * 1024
@@ -45,7 +70,8 @@ const MAX_BODY_BYTES = 128 * 1024 * 1024
 const FORM_BYTES = 4096
 
 /**
- * Why `file` cannot be uploaded, as far as its name and size tell.
+ * Why `file` cannot be uploaded to the media library, as far as its name and
+ * size tell.
  *
  * @param file - a file that the editor chose or dropped. A dropped folder
  *   looks like a file, usually one without an extension.
@@ -54,10 +80,39 @@ const FORM_BYTES = 4096
 export function uploadProblem(
   file: Pick<File, "name" | "size">
 ): UiMessage | undefined {
+  return fileProblem(file, UPLOAD_EXTENSIONS, "errors.media.type_not_allowed")
+}
+
+/**
+ * Why `file` cannot be the image of a record, as far as its name and size
+ * tell.
+ *
+ * @param file - the file that the editor chose.
+ * @returns the message, or `undefined` when the server may decide.
+ */
+export function imageProblem(
+  file: Pick<File, "name" | "size">
+): UiMessage | undefined {
+  return fileProblem(file, IMAGE_EXTENSIONS, "errors.image_not_allowed")
+}
+
+/**
+ * The check of {@link uploadProblem} and {@link imageProblem}.
+ *
+ * @param file - the file.
+ * @param extensions - the extensions that it may have.
+ * @param notAllowed - the message for any other.
+ * @returns the message, or `undefined`.
+ */
+function fileProblem(
+  file: Pick<File, "name" | "size">,
+  extensions: readonly string[],
+  notAllowed: MessageKey
+): UiMessage | undefined {
   // The server trims the name before it reads the extension.
   const extension = /\.([^.]*)$/.exec(file.name.trim())?.[1]?.toLowerCase()
-  if (!UPLOAD_EXTENSIONS.some((allowed) => allowed === extension)) {
-    return keyMessage("errors.media.type_not_allowed")
+  if (extension === undefined || !extensions.includes(extension)) {
+    return keyMessage(notAllowed)
   }
   return file.size > MAX_BODY_BYTES - FORM_BYTES
     ? keyMessage("media.upload.too_large", { max: formatSize(MAX_BODY_BYTES) })

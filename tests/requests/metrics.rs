@@ -177,7 +177,10 @@ fn shape(exposition: &str) -> String {
 /// and `process_resident_memory_bytes`. That answer does not cover a family
 /// a later slice adds. The `backend3_` prefix of the sign-in families is the
 /// answer of 2026-12-08 (research: DECISIONS R43 (D195)), and a new family
-/// that only backend3 has takes it too (`AGENTS.md`, "Metrics").
+/// that only backend3 has takes it too (`AGENTS.md`, "Metrics"). The three
+/// `media_` upload families came between the two answers, with the media
+/// library's upload: the first does not cover them, and the second did not
+/// rename them, so they keep the names that slice gave them.
 #[tokio::test]
 async fn the_exposed_metric_families_match_the_snapshot() {
     with_server(|request, ctx| async move {
@@ -250,6 +253,77 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              process_cpu_seconds_total{}\n\
              process_resident_memory_bytes{}"
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_exposition_has_the_whole_minimum_set_of_adr_0023() {
+    // ADR 0023 §9, "The minimum metric set" (PLT-24), item by item. The
+    // snapshot above pins the names; this says which of them the ADR needs,
+    // each from the first scrape on, before any sign-in, job or upload.
+    with_server(|request, ctx| async move {
+        create_queue_table(&ctx).await;
+        request.get("/_ping").await.assert_status_ok();
+        let exposition = scrape_now(&ctx).await;
+        for (item, series) in [
+            (
+                "HTTP requests by route template, method and status, with a latency histogram",
+                &[
+                    r#"http_server_request_duration_seconds_count{method="GET",route="/_ping",status="200"}"#,
+                    r#"http_server_request_duration_seconds_bucket{le="+Inf",method="GET",route="/_ping",status="200"}"#,
+                ][..],
+            ),
+            (
+                "the database pool, in use and idle",
+                &[
+                    r#"db_client_connections{state="used"}"#,
+                    r#"db_client_connections{state="idle"}"#,
+                ],
+            ),
+            (
+                "login failures, locks and 429 responses",
+                &[
+                    "backend3_login_failures_total",
+                    r#"backend3_login_locks_total{target="account"}"#,
+                    r#"backend3_login_locks_total{target="address"}"#,
+                    "backend3_login_throttled_total",
+                ],
+            ),
+            (
+                "queue jobs by state, and the age of the oldest queued job",
+                &[
+                    r#"loco_queue_jobs{state="queued"}"#,
+                    r#"loco_queue_jobs{state="processing"}"#,
+                    r#"loco_queue_jobs{state="failed"}"#,
+                    "loco_queue_oldest_queued_job_age_seconds",
+                ],
+            ),
+            (
+                "uploads: count, bytes, optimisation time and outcome",
+                &[
+                    r#"media_uploads_total{outcome="stored"}"#,
+                    r#"media_uploads_total{outcome="refused"}"#,
+                    r#"media_uploads_total{outcome="no_space"}"#,
+                    r#"media_uploads_total{outcome="failed"}"#,
+                    r#"media_upload_bytes_total{stage="received"}"#,
+                    r#"media_upload_bytes_total{stage="stored"}"#,
+                    "media_image_optimisation_seconds_count",
+                    "media_image_optimisation_seconds_sum",
+                ],
+            ),
+            (
+                "process CPU and resident memory",
+                &["process_cpu_seconds_total", "process_resident_memory_bytes"],
+            ),
+        ] {
+            for series in series {
+                assert!(
+                    sample(&exposition, series).is_some(),
+                    "{item}: no {series} in\n{exposition}"
+                );
+            }
+        }
     })
     .await;
 }

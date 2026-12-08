@@ -4,6 +4,7 @@
 mod account;
 mod admin_activity;
 mod admin_authors;
+mod admin_authors_image;
 mod admin_authors_write;
 mod admin_authz;
 mod admin_history;
@@ -12,6 +13,7 @@ mod admin_labels_trash;
 mod admin_labels_write;
 mod admin_media;
 mod admin_media_upload;
+mod admin_media_urls;
 mod admin_origin;
 mod admin_pages;
 mod admin_posts;

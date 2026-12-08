@@ -7,31 +7,22 @@
 //! the 128 MiB request limit of `server.middlewares.limit_payload` applies to
 //! it instead of the JSON routes' 4 MiB, and declared with the permission of
 //! the entity it uploads for (ADR 0007 §4). It takes
-//! `Result<Multipart, MultipartRejection>` last among its arguments and runs:
+//! `Result<Multipart, MultipartRejection>` last among its arguments, and
+//! records every request in the upload metrics, [`MediaUploads::metrics`].
+//! This module has no route of its own.
 //!
-//! ```text
-//! let uploads = media_uploads(&ctx)?;
-//! let received = match receive_image_part(multipart, &uploads.media, &uploads.images).await {
-//!     Ok(received) => received,
-//!     Err(error) => return upload_error_response(&error),
-//! };
-//! let stored = models::media::store_entity_image(
-//!     received, EntityImageFolder::AuthorImages, models::media::random_name_bytes()?,
-//!     &uploads.media, &uploads.images, &uploads.gate,
-//! ).await;
-//! // on error: return upload_error_response(&error)
-//! ```
+//! **An entity's image**, such as an author's
+//! (`super::authors::upload_image`): the handler checks that the record
+//! exists, has [`store_image_part`] store the file, and then stores
+//! `stored.stored_value` on its entity in its own transaction: the value in
+//! the shape of the legacy rows (`<32 hex>.<ext>`, or `index/<32 hex>.<ext>`
+//! for a post's index image), not the path below the root. [`ImageFailure`]
+//! counts and answers what goes wrong on the way. The admin's URL of the image
+//! is `/storage/` and `stored.path` (ADR 0015 §3).
 //!
-//! and then stores `stored.stored_value` on its entity in its own
-//! transaction: the value in the shape of the legacy rows (`<32 hex>.<ext>`,
-//! or `index/<32 hex>.<ext>` for a post's index image), not the path below
-//! the root. The admin's URL of the image is `/storage/` and `stored.path`
-//! (ADR 0015 §3). This module has no route of its own.
-//!
-//! The first endpoint is the media library's (`super::media_library::upload`).
-//! Its files are no entity's, so it takes the same steps through
-//! `crate::models::media_library::upload`. Every endpoint records its requests
-//! in the upload metrics, [`MediaUploads::metrics`].
+//! **The media library's files** (`super::media_library::upload`) are no
+//! entity's, so that endpoint takes the same steps through
+//! `crate::models::media_library::upload`.
 //!
 //! The request is one multipart part named `file` ([`FILE_PART`]), with the
 //! client's file name, which gives the extension. A request that is not
@@ -51,14 +42,17 @@ use axum::{
 use futures_util::{Stream, StreamExt as _};
 use loco_rs::prelude::*;
 
+use super::error_response;
 use crate::{
-    controllers::metrics::uploads::UploadMetrics,
+    controllers::metrics::uploads::{UploadMetrics, UploadOutcome},
     domain::{
         image_optimise::{ImageError, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS},
-        media_rules::MediaRuleError,
+        media_rules::{EntityImageFolder, MediaRuleError},
     },
     dtos::admin::error::{ErrorCode, ErrorEnvelope, ErrorParam},
-    models::media::{self, BodyError, ReceivedImage, UploadError, UploadGate, UploadRefusal},
+    models::media::{
+        self, BodyError, ReceivedImage, StoredImage, UploadError, UploadGate, UploadRefusal,
+    },
     settings::{ImageOptimisationSettings, MediaSettings, Settings},
 };
 
@@ -153,6 +147,92 @@ pub async fn receive_image_part(
     // Dropping `received` on an error removes its staging file.
     end_of_parts(multipart).await?;
     Ok(received)
+}
+
+/// Receives the one file part of an entity's image upload
+/// ([`receive_image_part`]), optimises it and puts it into place under a new
+/// random name (`models::media::store_entity_image`).
+///
+/// - `multipart`: as [`receive_image_part`] takes it.
+/// - `folder`: the entity's image folder.
+/// - `uploads`: the upload handles.
+///
+/// # Errors
+///
+/// Those of the two steps and of `models::media::random_name_bytes`. No new
+/// file is in the folder then, but for the one case that
+/// `store_entity_image` names.
+pub async fn store_image_part(
+    multipart: Result<Multipart, MultipartRejection>,
+    folder: EntityImageFolder,
+    uploads: &MediaUploads,
+) -> Result<StoredImage, UploadError> {
+    let MediaUploads {
+        media,
+        images,
+        gate,
+        ..
+    } = uploads;
+    let received = receive_image_part(multipart, media, images).await?;
+    let name = media::random_name_bytes()?;
+    media::store_entity_image(received, folder, name, media, images, gate).await
+}
+
+/// Why an entity's image upload did not end with a saved record.
+#[derive(Debug)]
+pub enum ImageFailure {
+    /// The file was not stored.
+    Upload(UploadError),
+    /// The record could not be read or saved: [`ModelError::EntityNotFound`]
+    /// when no live one has the id, otherwise a failure inside backend3. A
+    /// file that was stored before it stays, named by nothing, which ADR 0011
+    /// §6 counts as harmless.
+    Record(ModelError),
+}
+
+impl From<UploadError> for ImageFailure {
+    fn from(error: UploadError) -> Self {
+        Self::Upload(error)
+    }
+}
+
+impl From<ModelError> for ImageFailure {
+    fn from(error: ModelError) -> Self {
+        Self::Record(error)
+    }
+}
+
+impl From<DbErr> for ImageFailure {
+    fn from(error: DbErr) -> Self {
+        Self::Record(error.into())
+    }
+}
+
+impl ImageFailure {
+    /// How the upload metrics count it.
+    #[must_use]
+    pub fn outcome(&self) -> UploadOutcome {
+        match self {
+            Self::Upload(error) => error.into(),
+            Self::Record(ModelError::EntityNotFound) => UploadOutcome::Refused,
+            Self::Record(_) => UploadOutcome::Failed,
+        }
+    }
+
+    /// The answer: [`upload_error_response`], or `404 not_found` for a record
+    /// that is missing or in the trash.
+    ///
+    /// # Errors
+    ///
+    /// An internal error (`500`) for a failure inside backend3 or on the
+    /// volume.
+    pub fn response(self) -> Result<Response> {
+        match self {
+            Self::Upload(error) => upload_error_response(&error),
+            Self::Record(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
+            Self::Record(error) => Err(error.into()),
+        }
+    }
 }
 
 /// The multipart reader of an upload request.
@@ -435,6 +515,36 @@ mod tests {
     /// The envelope of `error` as JSON.
     fn envelope_json(error: &UploadError) -> Option<Value> {
         upload_error_envelope(error).map(|envelope| serde_json::to_value(envelope).expect("JSON"))
+    }
+
+    #[test]
+    fn an_image_failure_is_counted_and_answered_by_what_failed() {
+        let failed = || ModelError::Message("no connection".to_owned());
+        for (failure, outcome, status) in [
+            (
+                ImageFailure::from(ModelError::EntityNotFound),
+                UploadOutcome::Refused,
+                Some(404),
+            ),
+            (failed().into(), UploadOutcome::Failed, None),
+            (
+                DbErr::Custom("no connection".to_owned()).into(),
+                UploadOutcome::Failed,
+                None,
+            ),
+            (
+                UploadError::BodyTooLarge.into(),
+                UploadOutcome::Refused,
+                Some(413),
+            ),
+        ] {
+            let case = format!("{failure:?}");
+            assert_eq!(failure.outcome(), outcome, "{case}");
+            let answered = failure
+                .response()
+                .map(|response| response.status().as_u16());
+            assert_eq!(answered.ok(), status, "{case}");
+        }
     }
 
     fn refused(refusal: UploadRefusal) -> UploadError {

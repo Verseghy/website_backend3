@@ -1,11 +1,13 @@
 /**
- * The author forms (parity AUT-02; SHR-07, SHR-09, SHR-18, NEW-06) in the
- * whole admin over one `fetch` stub: the fields, what each save sends, the
- * refusals at their inputs, and the history with a revert. What every
+ * The author forms (parity AUT-02, AUT-03; SHR-07, SHR-09, SHR-18, NEW-06)
+ * in the whole admin over one `fetch` stub: the fields, what each save sends,
+ * the refusals at their inputs, and the history with a revert. The image
+ * input has its own tests (`../ImageInput.test.tsx`). What every
  * resource form shares, such as the rest of the save toolbar, is tested with
  * the labels (`labels/LabelForm.test.tsx`, `history/`). The rules are the
- * server's (`tests/requests/admin_authors_write.rs`, and
- * `e2e/author-forms.spec.ts` against backend3).
+ * server's (`tests/requests/admin_authors_write.rs` and
+ * `tests/requests/admin_authors_image.rs`, and `e2e/author-forms.spec.ts`
+ * against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor } from "@testing-library/react"
@@ -49,6 +51,9 @@ const ME: MeResponse = {
   access: { authors: ["list", "show", "create", "edit", "history"] },
 }
 
+/** The image that the author had at revision 1. */
+const OLD_IMAGE = "/storage/authors_images/regi.png"
+
 /** The author's two revisions, newest first. */
 const REVISIONS: readonly RevisionResponse[] = [2, 1].map((revision_no) => ({
   revision_no,
@@ -57,16 +62,13 @@ const REVISIONS: readonly RevisionResponse[] = [2, 1].map((revision_no) => ({
   actor: { kind: "user", name: ME.name, active: true },
 }))
 
-/**
- * The fields of revision 1. The image is the bare file name that the column
- * stores, not the address that the record route sends.
- */
+/** The fields of revision 1, the image as its address. */
 const REVISION_FIELDS: RevisionFieldsResponse = {
   revision_no: 1,
   fields: [
     { name: "name", value: "Régi szakkör", purged_ids: [] },
     { name: "description", value: null, purged_ids: [] },
-    { name: "image", value: "regi.png", purged_ids: [] },
+    { name: "image", value: OLD_IMAGE, purged_ids: [] },
   ],
 }
 
@@ -77,9 +79,10 @@ const { save_and_back, save_and_edit } = hu.app.form
  * every read and save of an author.
  *
  * @param entry - the initial path.
- * @param refuse - the answer to the first save, if it is refused.
+ * @param refuse - the answer to the first save that is no upload, if it is
+ *   refused.
  * @returns the memory router, the query client and the saves received so far,
- *   each as its method and path and its parsed body.
+ *   each as its method and path and its body, parsed, or the uploaded file.
  */
 function mount(entry: string, refuse?: () => Response) {
   const saves: [string, unknown][] = []
@@ -87,9 +90,14 @@ function mount(entry: string, refuse?: () => Response) {
     const { pathname } = new URL(String(input), "https://backend3.example")
     const path = pathname.replace(/^\/api\/admin/, "")
     const method = init?.method ?? "GET"
+    if (init?.body instanceof FormData) {
+      saves.push([`${method} ${path}`, init.body.get("file")])
+      return Response.json(AUTHOR)
+    }
     if (method !== "GET") {
+      const isFirst = saves.every(([, sent]) => sent instanceof File)
       saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
-      return saves.length === 1 && refuse !== undefined
+      return isFirst && refuse !== undefined
         ? refuse()
         : Response.json(AUTHOR, { status: method === "POST" ? 201 : 200 })
     }
@@ -147,6 +155,9 @@ const nameInput = () => screen.findByRole("textbox", { name: /^Név/ })
 /** The description's textarea. */
 const descriptionInput = () =>
   screen.getByRole("textbox", { name: /^Rövid leírás/ })
+
+/** The image's hidden file input. */
+const fileInput = () => screen.getByLabelText("Kép", { selector: "input" })
 
 /**
  * Clicks a button of the page.
@@ -210,7 +221,7 @@ describe("creating an author", () => {
 })
 
 describe("editing an author", () => {
-  it("sends an emptied description as none, and neither the id nor the image", async () => {
+  it("sends an emptied description as none, the image's address, and not the id", async () => {
     const { saves } = mount("/admin/authors/7")
     expect(await nameInput()).toHaveValue(AUTHOR.name)
     expect(descriptionInput()).toHaveValue(AUTHOR.description)
@@ -218,9 +229,44 @@ describe("editing an author", () => {
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
-        ["PUT /authors/7", { name: AUTHOR.name, description: null }],
+        [
+          "PUT /authors/7",
+          { name: AUTHOR.name, description: null, image: AUTHOR.image },
+        ],
       ])
     })
+  })
+
+  it("clears the image with the save", async () => {
+    const { saves } = mount("/admin/authors/7")
+    await nameInput()
+    await click(hu.app.form.image.remove)
+    expect(saves).toEqual([])
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /authors/7",
+          { name: AUTHOR.name, description: AUTHOR.description, image: null },
+        ],
+      ])
+    })
+  })
+
+  it("uploads a chosen image with the save, then shows the saved one", async () => {
+    const { saves } = mount("/admin/authors/7")
+    await nameInput()
+    const file = new File(["x"], "kep.png", { type: "image/png" })
+    await userEvent.upload(fileInput(), file)
+    expect(
+      await screen.findByRole("img", { name: hu.app.form.image.chosen })
+    ).toBeInTheDocument()
+    expect(saves).toEqual([])
+    await click(save_and_edit)
+    expect(
+      await screen.findByRole("img", { name: hu.app.form.image.current })
+    ).toHaveAttribute("src", AUTHOR.image)
+    expect(saves).toEqual([["POST /authors/7/image", expect.any(File)]])
   })
 
   it("offers no „Törlés” before authors have a trash", async () => {
@@ -232,20 +278,35 @@ describe("editing an author", () => {
     ).toBeNull()
   })
 
-  it("loads a revision from the history and saves it as a revert, without its image", async () => {
+  it("loads a revision from the history, with its image, and saves it as a revert", async () => {
     const { saves } = mount("/admin/authors/7")
+    await nameInput()
+    await userEvent.upload(fileInput(), new File(["x"], "a.pdf"), {
+      applyAccept: false,
+    })
+    expect(screen.getByText(hu.errors.image_not_allowed)).toBeInTheDocument()
     await click(hu.history.title)
     await click("Visszaállítás erre a változatra: 1. változat")
     await waitFor(async () => {
       expect(await nameInput()).toHaveValue("Régi szakkör")
     })
     expect(descriptionInput()).toHaveValue("")
+    expect(
+      screen.getByRole("img", { name: hu.app.form.image.current })
+    ).toHaveAttribute("src", OLD_IMAGE)
+    // The refusal was of a file that the loaded image has nothing to do with.
+    expect(screen.queryByText(hu.errors.image_not_allowed)).toBeNull()
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
         [
           "PUT /authors/7",
-          { name: "Régi szakkör", description: null, revert_of: 1 },
+          {
+            name: "Régi szakkör",
+            description: null,
+            image: OLD_IMAGE,
+            revert_of: 1,
+          },
         ],
       ])
     })
@@ -276,4 +337,31 @@ describe("a refused author", () => {
       expect(saves).toHaveLength(1)
     }
   )
+
+  it("has its new image already, which the next save does not upload again", async () => {
+    const { saves } = mount(
+      "/admin/authors/7",
+      refusal(422, "field_too_long", "name", { max: 255 })
+    )
+    await userEvent.type(await nameInput(), "!")
+    const file = new File(["x"], "kep.png", { type: "image/png" })
+    await userEvent.upload(fileInput(), file)
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    await waitFor(async () => {
+      expect(await nameInput()).toHaveAccessibleDescription(
+        "Legfeljebb 255 karakter lehet."
+      )
+    })
+    await click(save_and_edit)
+    const { description, image } = AUTHOR
+    const sent = { name: `${AUTHOR.name}!`, description, image }
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["POST /authors/7/image", expect.any(File)],
+        ["PUT /authors/7", sent],
+        ["PUT /authors/7", sent],
+      ])
+    })
+  })
 })

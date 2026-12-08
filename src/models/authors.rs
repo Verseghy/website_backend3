@@ -1,7 +1,7 @@
-//! Authors, „szerzők”, the by-lines of posts (parity AUT-01, AUT-02), on top
+//! Authors, „szerzők”, the by-lines of posts (parity AUT-01 to AUT-03), on top
 //! of the generated `authors` entity: the live-row finders that every read of
-//! authors goes through (ADR 0011 §3), and the create and the edit, which
-//! write an author under the safety net (ADR 0011 §7).
+//! authors goes through (ADR 0011 §3), and the create, the edit and the new
+//! image, which write an author under the safety net (ADR 0011 §7).
 //!
 //! An author in the trash has `deleted_at` set. [`Model::find_live`] is the
 //! one place that leaves such rows out, and every other finder here starts
@@ -9,15 +9,20 @@
 //! `live` in their names is what lets the public API call them
 //! (`tests/architecture.rs`; recipe 2 step 4 of the project skill).
 //!
-//! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
-//! transaction, the actor and a checked [`AuthorInput`], the only value they
-//! write (parity SHR-10), as the labels' do (`super::labels`). Each writes the
-//! row, then the author's next revision ([`AuthorRevision`], built from the
-//! stored row) and its activity entry through `revisions::record_save`. An
-//! author is a person, so the entry has no label and keeps only the id
-//! (ADR 0011 §5). Two authors may share a name (ADR 0009 sets no rule), so no
-//! index refuses a save. An edit leaves the image as it is: the upload and the
-//! clearing come with their own slice.
+//! **The writes** ([`Model::create`], [`ActiveModel::edit`],
+//! [`ActiveModel::set_image`]) take the transaction, the actor and the checked
+//! values, the only ones they write (parity SHR-10), as the labels' do
+//! (`super::labels`). Each writes the row, then the author's next revision
+//! ([`AuthorRevision`], built from the stored row) and its activity entry
+//! through `revisions::record_save`. An author is a person, so the entry has
+//! no label and keeps only the id (ADR 0011 §5). Two authors may share a name
+//! (ADR 0009 sets no rule), so no index refuses a save.
+//!
+//! **The image** is an owned file (`super::owned_files`). An upload stores a
+//! new file first, and [`ActiveModel::set_image`] then names it on the author;
+//! an edit keeps the image, clears it or brings an earlier one back. Neither
+//! removes the file of the image it replaces: the author's revisions still
+//! show it, and a revert needs it (ADR 0011 §6; parity SHR-15).
 //!
 //! **The history** reads an author through [`Trashable`], which names its
 //! snapshot type. The steps of the trash come with their own slice.
@@ -34,18 +39,19 @@
 use loco_rs::prelude::*;
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, PaginatorTrait, Select, TransactionSession,
-    sea_query::Expr,
+    sea_query::{Expr, LockType},
 };
 
 pub use super::_entities::authors::{ActiveModel, Column, Entity, Model};
 use super::{
     list_page::{self, Page},
+    owned_files::kept_image,
     revisions::{self, Save},
     trash::Trashable,
 };
 use crate::domain::{
     activity::Actor,
-    authors::{AuthorInput, AuthorRevision},
+    authors::{AuthorInput, AuthorRevision, IMAGE_OWNER},
     list_query::ListQuery,
     revision::Reason,
     seed::SeedAuthor,
@@ -70,13 +76,14 @@ impl Trashable for Entity {
     }
 }
 
-/// Why [`ActiveModel::edit`] refused an author before it wrote anything. A
-/// programming error of the caller, never of the request.
+/// Why [`ActiveModel::edit`] or [`ActiveModel::set_image`] refused an author
+/// before it read or wrote anything. A programming error of the caller, never
+/// of the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EditAuthorError {
     /// The active model has no `id`, so no row can be addressed.
     #[error(
-        "edit needs the author's id: build the active model from a stored row \
+        "the write needs the author's id: build the active model from a stored row \
          (`into_active_model`)"
     )]
     NoId,
@@ -254,21 +261,27 @@ impl ActiveModel {
     /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
     ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
     /// - `input`: the checked name and description.
+    /// - `image`: the address of the image to keep or to bring back, as the
+    ///   request sent it; `None` clears it ([`kept_image`]).
     /// - `revert_of`: the number of the revision that the editor loaded into
     ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
     ///   request gave it.
     /// - `request_id`: Loco's request id, written on the revision and the
     ///   entry; `None` outside a request.
     ///
-    /// The one `UPDATE` matches only a live row, so an author that was moved
-    /// to the trash after the caller read it is not found. `updated_at`
-    /// becomes `CURRENT_TIMESTAMP`, the start of `txn`.
+    /// Only a live row is read and written, so an author that was moved to the
+    /// trash after the caller read it is not found. The row is locked from the
+    /// read on, so the image that the address is compared with is the one that
+    /// this save replaces. `updated_at` becomes `CURRENT_TIMESTAMP`, the start
+    /// of `txn`.
     ///
     /// # Errors
     ///
     /// - [`ModelError::Any`] with [`EditAuthorError::NoId`] when `self` has
     ///   no `id`, before any query;
     /// - [`ModelError::EntityNotFound`] when no live author has the id;
+    /// - the errors of [`kept_image`], among them an address that is no image
+    ///   of the author (`super::owned_files::refused_field`);
     /// - every error of `revisions::record_save`, among them a `revert_of`
     ///   that names no revision of the author
     ///   (`revisions::unknown_revert_of`) and a refused activity entry;
@@ -278,23 +291,27 @@ impl ActiveModel {
         txn: &DatabaseTransaction,
         actor: Actor,
         input: &AuthorInput,
+        image: Option<&str>,
         revert_of: Option<i32>,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
-        let id = match self.id {
-            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
-            ActiveValue::NotSet => return Err(ModelError::wrap(EditAuthorError::NoId)),
-        };
-        let author = Entity::update_many()
-            .set(saved_columns(actor, input))
-            .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+        let id = self.stored_id()?;
+        let current = Model::find_live()
             .filter(Column::Id.eq(id))
-            .filter(Column::DeletedAt.is_null())
-            .exec_with_returning(txn)
+            // The lock that the UPDATE takes: a stronger one would hold up the
+            // posts that are being given this author.
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
             .await?
-            .into_iter()
-            .next()
             .ok_or(ModelError::EntityNotFound)?;
+        let stored =
+            kept_image::<AuthorRevision>(txn, IMAGE_OWNER, id, current.image.as_deref(), image)
+                .await?;
+        let columns = ActiveModel {
+            image: ActiveValue::Set(stored),
+            ..saved_columns(actor, input)
+        };
+        let author = update_live(txn, id, columns).await?;
         record_save(
             txn,
             actor,
@@ -306,9 +323,79 @@ impl ActiveModel {
         .await?;
         Ok(author)
     }
+
+    /// Gives this live author a new image as `actor`: the row, then its next
+    /// revision and an `update` entry, in `txn`, as [`Self::edit`] writes
+    /// them, and returns the stored row. The other fields stay as they are.
+    ///
+    /// - `self`, `txn`, `actor`, `request_id`: as for [`Self::edit`].
+    /// - `stored_value`: the value of the new file
+    ///   (`super::media::StoredImage::stored_value`), which must be in place
+    ///   already: never a value from a request.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::edit`], without the refusals of its `image` and
+    /// `revert_of`.
+    pub async fn set_image(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        stored_value: String,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let columns = ActiveModel {
+            image: ActiveValue::Set(Some(stored_value)),
+            updated_by: ActiveValue::Set(actor.user_id()),
+            ..Default::default()
+        };
+        let author = update_live(txn, self.stored_id()?, columns).await?;
+        record_save(txn, actor, &author, Reason::Update, None, request_id).await?;
+        Ok(author)
+    }
+
+    /// The id of the stored row that this active model was built from.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] with [`EditAuthorError::NoId`] when it has none.
+    fn stored_id(&self) -> ModelResult<i64> {
+        match self.id {
+            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => Ok(id),
+            ActiveValue::NotSet => Err(ModelError::wrap(EditAuthorError::NoId)),
+        }
+    }
 }
 
-/// The columns that every author save writes; the others stay unset.
+/// Writes `columns` and the save's instant on the live author `id`, and
+/// returns the stored row.
+///
+/// - `txn`: the save's transaction.
+/// - `id`: the author's id.
+/// - `columns`: the columns to write; an unset one stays as it is.
+///
+/// # Errors
+///
+/// [`ModelError::EntityNotFound`] when no live author has the id, and
+/// [`ModelError::DbErr`].
+async fn update_live(
+    txn: &DatabaseTransaction,
+    id: i64,
+    columns: ActiveModel,
+) -> ModelResult<Model> {
+    Entity::update_many()
+        .set(columns)
+        .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+        .filter(Column::Id.eq(id))
+        .filter(Column::DeletedAt.is_null())
+        .exec_with_returning(txn)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(ModelError::EntityNotFound)
+}
+
+/// The columns that a create and an edit both write; the others stay unset.
 ///
 /// - `actor`: who saves the author.
 /// - `input`: the checked name and description; no description is NULL
@@ -323,8 +410,7 @@ fn saved_columns(actor: Actor, input: &AuthorInput) -> ActiveModel {
 }
 
 /// Writes the revision of a save of `author` and its activity entry, without
-/// a label (ADR 0011 §4, §5): the second half of [`Model::create`] and
-/// [`ActiveModel::edit`].
+/// a label (ADR 0011 §4, §5): the second half of every write here.
 ///
 /// - `txn`: the save's transaction, which wrote `author`.
 /// - `actor`: who saved it.

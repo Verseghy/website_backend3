@@ -49,10 +49,11 @@
 //! SHR-13) adds the refusals of a field that a create or an update cannot
 //! store: `field_required`, `field_too_long` (`params`: `max`),
 //! `field_invalid_character`, `field_invalid_color`, with the first calendar
-//! day (the post's) `field_invalid_day` (`params`: `max_year`) and, since the
-//! own account page, `field_invalid_email`, each a `422` whose `field` is the
-//! request member (`dtos::admin::write`). Every resource's fields are refused
-//! by the same rules, so they are `snake_case`. So is
+//! day (the post's) `field_invalid_day` (`params`: `max_year`), since the own
+//! account page `field_invalid_email` and, with the first entity image (the
+//! authors'), `field_unknown_image`, each a `422` whose `field` is the request
+//! member (`dtos::admin::write`). Every resource's fields are refused by the
+//! same rules, so they are `snake_case`. So is
 //! `invalid_revert_of`, the `422` of an update that names, as the one it was
 //! loaded from, a revision that the record does not have (ADR 0011 §4). The label
 //! writes add the first resource rule, `label.name_taken`, the `409` of a
@@ -250,6 +251,10 @@ pub enum ErrorCode {
     /// `422`: an e-mail address field of a create or an update is no address
     /// that the sign-in screen takes. `field`: the field.
     FieldInvalidEmail,
+    /// `422`: an update names an image that is neither the record's own nor
+    /// one of its revisions'. A new image is uploaded first. `field`: the
+    /// field.
+    FieldUnknownImage,
     /// `422`: an update says that its values were loaded from a revision that
     /// the record does not have. `field`: `revert_of`.
     InvalidRevertOf,
@@ -382,6 +387,7 @@ impl ErrorCode {
             | Self::FieldInvalidColor
             | Self::FieldInvalidDay
             | Self::FieldInvalidEmail
+            | Self::FieldUnknownImage
             | Self::InvalidRevertOf
             | Self::PostDateRequired
             | Self::MediaInvalidPath
@@ -473,6 +479,7 @@ impl ErrorCode {
             Self::FieldInvalidColor => "The colour is not of the form #rrggbb",
             Self::FieldInvalidDay => "The day cannot be stored",
             Self::FieldInvalidEmail => "The e-mail address is not valid",
+            Self::FieldUnknownImage => "The record never had this image",
             Self::InvalidRevertOf => "The record has no such revision to revert to",
             Self::LabelNameTaken => {
                 "A label that is not in the trash already has this name, compared without regard \
@@ -631,6 +638,7 @@ mod tests {
             (ErrorCode::FieldInvalidColor, 422, "field_invalid_color"),
             (ErrorCode::FieldInvalidDay, 422, "field_invalid_day"),
             (ErrorCode::FieldInvalidEmail, 422, "field_invalid_email"),
+            (ErrorCode::FieldUnknownImage, 422, "field_unknown_image"),
             (ErrorCode::InvalidRevertOf, 422, "invalid_revert_of"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
             (
@@ -712,7 +720,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "user.email_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "user.email_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

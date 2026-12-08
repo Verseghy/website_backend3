@@ -1,11 +1,12 @@
-//! Wire types of the authors, „szerzők” (parity AUT-01, AUT-02).
+//! Wire types of the authors, „szerzők” (parity AUT-01 to AUT-03).
 //!
 //! `GET /api/admin/authors` answers a `ListResponse<AuthorResponse>`
 //! (`super::list`), and `GET /api/admin/authors/{id}` one
-//! [`AuthorResponse`]. `POST /api/admin/authors` and
-//! `PUT /api/admin/authors/{id}` read an [`AuthorRequest`] through the write
-//! contract of `super::write` and answer the saved author as an
-//! [`AuthorResponse`].
+//! [`AuthorResponse`]. `POST /api/admin/authors` reads an [`AuthorRequest`]
+//! and `PUT /api/admin/authors/{id}` an [`AuthorEditRequest`], through the
+//! write contract of `super::write`. Both answer the saved author as an
+//! [`AuthorResponse`], and so does the image upload,
+//! `POST /api/admin/authors/{id}/image`, whose body is no JSON.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -37,8 +38,7 @@ pub struct AuthorResponse {
     pub image: Option<String>,
 }
 
-/// The body of an author create and of an author update: the fields that a
-/// save writes, and no other.
+/// The body of an author create: the fields that it writes, and no other.
 ///
 /// Read only from a JSON object with these members: any other member, such
 /// as the record's `id` or `image`, is refused, so send only these. The
@@ -55,7 +55,7 @@ pub struct AuthorRequest {
     pub name: String,
     /// The author's short description, or `null` for none.
     // A body may also leave the member out, which counts as `null`, as
-    // `domain::input::optional_text` says: an update replaces both fields.
+    // `domain::input::optional_text` says.
     pub description: Option<String>,
 }
 
@@ -83,12 +83,67 @@ impl<'de> Deserialize<'de> for AuthorRequest {
     }
 }
 
+/// The body of an author update: the fields of `AuthorRequest`, under the
+/// same rules, and the image.
+///
+/// The image is always sent: the address that the author's `image` has keeps
+/// it, `null` clears it, and the address that one of the author's revisions
+/// shows brings that image back. Any other address is refused with
+/// `field_unknown_image`. A new image is uploaded on its own,
+/// `POST /api/admin/authors/{id}/image`.
+// The doc comment above is exported into the TypeScript binding.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct AuthorEditRequest {
+    /// The author's name.
+    pub name: String,
+    /// The author's short description, or `null` for none.
+    pub description: Option<String>,
+    /// The address of the image to keep or to bring back, or `null` for none.
+    pub image: Option<String>,
+}
+
+/// The members of an [`AuthorEditRequest`], read as [`AuthorFields`] are.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthorEditFields {
+    name: String,
+    description: Option<String>,
+    // `deserialize_with` makes the member required, where serde reads a
+    // missing `Option` as `None`: a client that does not know the member, such
+    // as a tab that was open before this release, must not clear the image.
+    #[serde(deserialize_with = "Option::deserialize")]
+    image: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for AuthorEditRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let AuthorEditFields {
+            name,
+            description,
+            image,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members name, description and image",
+        )?;
+        Ok(Self {
+            name,
+            description,
+            image,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::authors::{DESCRIPTION_FIELD, NAME_FIELD};
+    use crate::domain::authors::{DESCRIPTION_FIELD, IMAGE_FIELD, NAME_FIELD};
 
     #[test]
     fn a_request_has_exactly_the_name_and_the_description() {
@@ -156,6 +211,48 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn an_update_also_has_the_image_which_it_must_send() {
+        for image in [None, Some("/storage/authors_images/a.png")] {
+            let body = json!({ NAME_FIELD: "Alma", IMAGE_FIELD: image });
+            assert_eq!(
+                serde_json::from_value::<AuthorEditRequest>(body).expect("valid"),
+                AuthorEditRequest {
+                    name: "Alma".to_owned(),
+                    description: None,
+                    image: image.map(str::to_owned),
+                }
+            );
+        }
+        for (body, reason) in [
+            // An older client's body, which must not clear the image.
+            (
+                r#"{"name":"Alma","description":null}"#,
+                "missing field `image`",
+            ),
+            (r#"{"name":"Alma","image":5}"#, "invalid type"),
+            (r#"{"name":"Alma","image":{}}"#, "invalid type"),
+            (
+                r#"{"name":"Alma","image":null,"image":null}"#,
+                "duplicate field `image`",
+            ),
+            (
+                r#"{"name":"Alma","image":null,"id":1}"#,
+                "unknown field `id`",
+            ),
+            (r#"{"image":null}"#, "missing field `name`"),
+            (r#"["Alma",null,null]"#, "a JSON object"),
+        ] {
+            let error = serde_json::from_str::<AuthorEditRequest>(body).expect_err(body);
+            assert!(error.to_string().contains(reason), "{body}: {error}");
+        }
+        let declaration = AuthorEditRequest::decl(&ts_rs::Config::default());
+        assert!(
+            declaration.contains("image: string | null"),
+            "{declaration}"
+        );
     }
 
     #[test]

@@ -1,0 +1,212 @@
+/**
+ * The image input in ra-core's form (ADR 0015 §6): what it shows, what it
+ * gives the form, and what it refuses before anything is sent. The save
+ * itself is tested with the write handlers
+ * (`src/data-provider/write-handlers.test.tsx`) and the first form that has
+ * the input (`authors/AuthorForm.test.tsx`).
+ */
+import { render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import {
+  CoreAdminContext,
+  Form,
+  RecordContextProvider,
+  ResourceContextProvider,
+} from "ra-core"
+import { describe, expect, it, vi } from "vitest"
+
+import { hu } from "@/i18n/hu"
+import { createI18nProvider } from "@/i18n/provider"
+
+import { ImageInput } from "./ImageInput"
+
+const TEXTS = hu.app.form.image
+
+/** The address of a saved image. */
+const SAVED = "/storage/authors_images/0f1e.png"
+
+/**
+ * Mounts a form with one image input and a save button.
+ *
+ * @param record - the form's record; without an `id` it is a create page's.
+ * @param refuse - whether the save is refused at the image.
+ * @returns the form's `onSubmit` stub.
+ */
+function mountForm(
+  record: { readonly id?: number; readonly image?: string | null },
+  refuse = false
+) {
+  const onSubmit = vi.fn(async () =>
+    refuse ? { image: "errors.image_not_allowed" } : undefined
+  )
+  render(
+    <CoreAdminContext
+      i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+    >
+      <ResourceContextProvider value="authors">
+        <RecordContextProvider value={record}>
+          <Form record={record} onSubmit={onSubmit}>
+            <ImageInput source="image" />
+            <button type="submit">{hu.ra.action.save}</button>
+          </Form>
+        </RecordContextProvider>
+      </ResourceContextProvider>
+    </CoreAdminContext>
+  )
+  return onSubmit
+}
+
+/**
+ * An invented PNG.
+ *
+ * @param name - the file's name.
+ * @returns the file.
+ */
+const png = (name: string) => new File(["x"], name, { type: "image/png" })
+
+/**
+ * Chooses a file in the browser's dialog, whose filter an editor can switch
+ * off.
+ *
+ * @param file - the file.
+ */
+const choose = (file: File) =>
+  userEvent.upload(screen.getByLabelText("Kép", { selector: "input" }), file, {
+    applyAccept: false,
+  })
+
+/** A button of the input. */
+const button = (name: string) => screen.getByRole("button", { name })
+
+/**
+ * Saves the form.
+ *
+ * @param onSubmit - the form's stub.
+ * @returns the saved image.
+ */
+async function saved(onSubmit: ReturnType<typeof mountForm>): Promise<unknown> {
+  await userEvent.click(button(hu.ra.action.save))
+  await waitFor(() => {
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+  const [values] = onSubmit.mock.calls[0] as unknown as [{ image: unknown }]
+  return values.image
+}
+
+describe("an image input", () => {
+  it("shows the saved image and keeps its address", async () => {
+    const onSubmit = mountForm({ id: 7, image: SAVED })
+    expect(screen.getByRole("group", { name: "Kép" })).toBeInTheDocument()
+    expect(screen.getByRole("img", { name: TEXTS.current })).toHaveAttribute(
+      "src",
+      SAVED
+    )
+    expect(button(TEXTS.replace)).toBeEnabled()
+    await expect(saved(onSubmit)).resolves.toBe(SAVED)
+  })
+
+  it("clears the image, and keeps the focus in the field", async () => {
+    const onSubmit = mountForm({ id: 7, image: SAVED })
+    await userEvent.click(button(TEXTS.remove))
+    expect(screen.queryByRole("img")).toBeNull()
+    expect(button(TEXTS.choose)).toHaveFocus()
+    expect(screen.queryByRole("button", { name: TEXTS.remove })).toBeNull()
+    await expect(saved(onSubmit)).resolves.toBeNull()
+  })
+
+  it("shows each chosen file until another takes its place", async () => {
+    vi.spyOn(URL, "createObjectURL").mockImplementation(
+      (file) => `blob:${(file as File).name}`
+    )
+    const revoke = vi.spyOn(URL, "revokeObjectURL")
+    const onSubmit = mountForm({ id: 7, image: null })
+    const [first, second] = [png("elso.png"), png("masodik.png")]
+    await choose(first)
+    const chosen = screen.getByRole("img", { name: TEXTS.chosen })
+    expect(chosen).toHaveAttribute("src", "blob:elso.png")
+    expect(button(TEXTS.replace)).toHaveAccessibleDescription(
+      "elso.png: a mentéssel töltődik fel."
+    )
+    expect(revoke).not.toHaveBeenCalled()
+    await choose(second)
+    expect(chosen).toHaveAttribute("src", "blob:masodik.png")
+    expect(revoke.mock.calls).toEqual([["blob:elso.png"]])
+    await expect(saved(onSubmit)).resolves.toBe(second)
+  })
+
+  it.each([
+    ["the saved image", SAVED],
+    ["no image", null],
+  ])("goes back from a chosen file to %s", async (_what, image) => {
+    const onSubmit = mountForm({ id: 7, image })
+    await choose(png("rossz.png"))
+    await userEvent.click(button(TEXTS.undo))
+    expect(screen.queryByText(/rossz\.png/)).toBeNull()
+    await expect(saved(onSubmit)).resolves.toBe(image)
+  })
+
+  it("takes the same file again after it was undone", async () => {
+    const onSubmit = mountForm({ id: 7, image: null })
+    const file = png("megis.png")
+    await choose(file)
+    await userEvent.click(button(TEXTS.undo))
+    // Like a browser, user-event reports no change when the input still holds
+    // the file.
+    await choose(file)
+    await expect(saved(onSubmit)).resolves.toBe(file)
+  })
+
+  it("refuses a file of another type, or too large a one, at once", async () => {
+    const onSubmit = mountForm({ id: 7, image: SAVED })
+    await choose(new File(["x"], "a.pdf"))
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      hu.errors.image_not_allowed
+    )
+    const large = png("nagy.png")
+    Object.defineProperty(large, "size", { value: 128 * 1024 * 1024 })
+    await choose(large)
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "A fájl túl nagy: legfeljebb 128 MB lehet."
+    )
+    // The field keeps what it had.
+    expect(screen.getByRole("img", { name: TEXTS.current })).toHaveAttribute(
+      "src",
+      SAVED
+    )
+    const good = png("jo.png")
+    await choose(good)
+    expect(screen.queryByRole("alert")).toBeNull()
+    await expect(saved(onSubmit)).resolves.toBe(good)
+  })
+
+  it("drops the refusal of a file with the next save", async () => {
+    const onSubmit = mountForm({ id: 7, image: SAVED })
+    await choose(new File(["x"], "a.pdf"))
+    expect(screen.getByRole("alert")).toBeInTheDocument()
+    await expect(saved(onSubmit)).resolves.toBe(SAVED)
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("shows the server's refusal until another file is chosen", async () => {
+    const onSubmit = mountForm({ id: 7, image: null }, true)
+    await choose(png("serult.png"))
+    await saved(onSubmit)
+    const message = await screen.findByText(hu.errors.image_not_allowed)
+    expect(button(TEXTS.replace)).toHaveAccessibleDescription(
+      new RegExp(hu.errors.image_not_allowed)
+    )
+    await choose(png("jo.png"))
+    await waitFor(() => {
+      expect(message).not.toBeInTheDocument()
+    })
+  })
+
+  it("waits for the first save of a new record", async () => {
+    const onSubmit = mountForm({})
+    expect(button(TEXTS.choose)).toBeDisabled()
+    expect(button(TEXTS.choose)).toHaveAccessibleDescription(
+      "Képfeltöltés az első mentés után lehetséges."
+    )
+    await expect(saved(onSubmit)).resolves.toBeUndefined()
+  })
+})

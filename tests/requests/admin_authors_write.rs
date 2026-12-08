@@ -8,12 +8,16 @@
 //! write answers: the saved author, trimmed (`201` for a create, `200` for an
 //! edit), with its audit columns, its revision and its one activity entry,
 //! without a label, written in one transaction; `422 invalid_body` for a body
-//! with any member but `name` and `description`; a `422` on the first field
+//! with any member but `name` and `description`, and for an edit `image`,
+//! which it must have; a `422` on the first field
 //! that cannot be stored, with its `params`; and `404` for an edit of an
 //! author that is missing or in the trash. A refused write writes nothing.
 //!
 //! **SHR-09 is pinned here, on the first optional text column**: text is
 //! stored trimmed, and an empty description as SQL NULL, never as `''`.
+//!
+//! What an edit does with the image is in `admin_authors_image.rs`, with the
+//! upload.
 //!
 //! Every request carries the admin origin in `Origin`, as the admin UI's does
 //! (ADR 0044). Every account and author is invented.
@@ -48,11 +52,11 @@ use crate::support::{
 };
 
 /// The list route, where a create posts.
-const LIST: &str = "/api/admin/authors";
+pub(super) const LIST: &str = "/api/admin/authors";
 
 /// `method path` with `body` as it is, sent as `application/json` from the
 /// admin origin, with a full session of `user` or without a session.
-async fn send_raw(
+pub(super) async fn send_raw(
     server: &TestServer,
     ctx: &AppContext,
     method: &Method,
@@ -74,7 +78,7 @@ async fn send_raw(
 }
 
 /// `method path` with the JSON `body` and a full session of `user`.
-async fn send(
+pub(super) async fn send(
     server: &TestServer,
     ctx: &AppContext,
     method: &Method,
@@ -86,17 +90,17 @@ async fn send(
 }
 
 /// A writer, who holds `edit authors` through the role (ADR 0007 §2).
-async fn writer(ctx: &AppContext) -> User {
+pub(super) async fn writer(ctx: &AppContext) -> User {
     account_with(ctx, "iro@example.test", &[Role::Writer], &[], |_| {}).await
 }
 
 /// An account whose only grants are `extra`.
-async fn granted(ctx: &AppContext, email: &str, extra: &[Permission]) -> User {
+pub(super) async fn granted(ctx: &AppContext, email: &str, extra: &[Permission]) -> User {
     account_with(ctx, email, &[], extra, |_| {}).await
 }
 
 /// Creates an author through the API as `user` and returns its id.
-async fn create(
+pub(super) async fn create(
     server: &TestServer,
     ctx: &AppContext,
     user: &User,
@@ -110,7 +114,7 @@ async fn create(
 }
 
 /// Runs `sql`, for the rows that no route writes yet.
-async fn write(ctx: &AppContext, sql: &str) {
+pub(super) async fn write(ctx: &AppContext, sql: &str) {
     ctx.db
         .execute_unprepared(sql)
         .await
@@ -129,7 +133,7 @@ async fn count(ctx: &AppContext, sql: &str) -> i64 {
 }
 
 /// The number of authors, revisions and activity entries.
-async fn totals(ctx: &AppContext) -> [i64; 3] {
+pub(super) async fn totals(ctx: &AppContext) -> [i64; 3] {
     let mut counts = [0; 3];
     for (total, table) in counts
         .iter_mut()
@@ -141,7 +145,7 @@ async fn totals(ctx: &AppContext) -> [i64; 3] {
 }
 
 /// The stored author `id`.
-async fn stored(ctx: &AppContext, id: i64) -> authors::Model {
+pub(super) async fn stored(ctx: &AppContext, id: i64) -> authors::Model {
     authors::Entity::find_by_id(id)
         .one(&ctx.db)
         .await
@@ -151,7 +155,10 @@ async fn stored(ctx: &AppContext, id: i64) -> authors::Model {
 
 /// The revisions of author `id`, oldest first, and its activity entries,
 /// oldest first.
-async fn history(ctx: &AppContext, id: i64) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
+pub(super) async fn history(
+    ctx: &AppContext,
+    id: i64,
+) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
     let entries = activity_log::Entity::find()
         .filter(activity_log::Column::EntityType.eq("authors"))
         .filter(activity_log::Column::EntityId.eq(id))
@@ -165,15 +172,24 @@ async fn history(ctx: &AppContext, id: i64) -> (Vec<revisions::Model>, Vec<activ
     (revisions, entries)
 }
 
+/// `body` as `method` sends it: an edit also has an image, here none.
+fn for_method(method: &Method, body: &Value) -> Value {
+    let mut body = body.clone();
+    if method == Method::PUT {
+        body["image"] = Value::Null;
+    }
+    body
+}
+
 /// The response's request id, which Loco made.
-fn request_id(response: &TestResponse) -> String {
+pub(super) fn request_id(response: &TestResponse) -> String {
     let id = response.header("x-request-id");
     id.to_str().expect("ASCII").to_owned()
 }
 
 /// Asserts an admin error envelope of `code` on `field` with `params`,
 /// `no-store`.
-fn assert_envelope(
+pub(super) fn assert_envelope(
     response: &TestResponse,
     status: StatusCode,
     code: &str,
@@ -203,7 +219,7 @@ async fn every_account_with_edit_authors_may_create_and_edit_authors() {
             // Two authors may share a name: ADR 0009 sets no rule.
             let id = create(&server, &ctx, user, "Alma szakkör", None).await;
             let path = format!("{LIST}/{id}");
-            let body = json!({"name": "Körte szakkör", "description": "Diákok"});
+            let body = json!({"name": "Körte szakkör", "description": "Diákok", "image": null});
             let edited = send(&server, &ctx, &Method::PUT, &path, user, &body).await;
             assert_eq!(edited.status_code(), StatusCode::OK, "{:?}", user.email);
         }
@@ -320,7 +336,11 @@ async fn an_edit_answers_200_keeps_the_image_and_writes_the_next_revision() {
         write(&ctx, "UPDATE authors SET image = '0f1e.png'").await;
         let created = stored(&ctx, id).await;
         let path = format!("{LIST}/{id}");
-        let body = json!({"name": " Körte szakkör ", "description": "Diákok"});
+        let body = json!({
+            "name": " Körte szakkör ",
+            "description": "Diákok",
+            "image": "/storage/authors_images/0f1e.png",
+        });
         let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
@@ -386,6 +406,7 @@ async fn an_empty_description_is_stored_as_null_by_both_writes() {
                 (Method::POST, LIST.to_owned(), StatusCode::CREATED),
                 (Method::PUT, format!("{LIST}/{edited}"), StatusCode::OK),
             ] {
+                let body = for_method(&method, &body);
                 let response = send(&server, &ctx, &method, &path, &user, &body).await;
                 assert_eq!(response.status_code(), status, "{method} {body}");
                 let saved = response.json::<Value>();
@@ -415,6 +436,7 @@ async fn both_fields_are_accepted_up_to_their_limit_counted_in_characters() {
             (Method::POST, LIST.to_owned(), StatusCode::CREATED),
             (Method::PUT, format!("{LIST}/{id}"), StatusCode::OK),
         ] {
+            let body = for_method(&method, &body);
             let response = send(&server, &ctx, &method, &path, &user, &body).await;
             assert_eq!(response.status_code(), status, "{method}");
             let saved = response.json::<Value>();
@@ -473,6 +495,7 @@ async fn every_field_rule_is_a_422_on_its_field_and_writes_nothing() {
                 // Checked before the author is looked up.
                 (Method::PUT, format!("{LIST}/999999")),
             ] {
+                let body = for_method(&method, &body);
                 assert_envelope(
                     &send(&server, &ctx, &method, &path, &user, &body).await,
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -491,8 +514,8 @@ async fn every_field_rule_is_a_422_on_its_field_and_writes_nothing() {
 
 #[tokio::test]
 async fn a_body_that_is_not_the_author_request_is_refused_whole() {
-    // SHR-10: the image is not writable here, and neither are the id and the
-    // audit and trash columns.
+    // SHR-10: the id and the audit and trash columns are not writable, and
+    // neither is a create's image.
     with_server(|server, ctx| async move {
         let user = writer(&ctx).await;
         let id = create(&server, &ctx, &user, "Alma szakkör", None).await;
@@ -505,10 +528,6 @@ async fn a_body_that_is_not_the_author_request_is_refused_whole() {
         for (body, (status, code)) in [
             (
                 json!({"id": id, "name": "Alma", "description": null}).to_string(),
-                invalid,
-            ),
-            (
-                json!({"name": "Alma", "description": null, "image": null}).to_string(),
                 invalid,
             ),
             (
@@ -531,9 +550,15 @@ async fn a_body_that_is_not_the_author_request_is_refused_whole() {
                 (Method::POST, LIST.to_owned()),
                 (Method::PUT, format!("{LIST}/{id}")),
             ] {
+                // With its image, an edit is refused for what the case says.
+                let body = if method == Method::PUT {
+                    body.replacen('{', r#"{"image":null,"#, 1)
+                } else {
+                    body.clone()
+                };
                 let start: String = body.chars().take(60).collect();
                 assert_envelope(
-                    &send_raw(&server, &ctx, &method, &path, Some(&user), body.clone()).await,
+                    &send_raw(&server, &ctx, &method, &path, Some(&user), body).await,
                     status,
                     code,
                     &Value::Null,
@@ -541,6 +566,26 @@ async fn a_body_that_is_not_the_author_request_is_refused_whole() {
                     &format!("{method} {start}"),
                 );
             }
+        }
+        // A create has no image yet. An edit must send it: a client that does
+        // not know the member must not clear the image by leaving it out.
+        let text = json!({"name": "Alma", "description": null});
+        for (method, path, body) in [
+            (
+                Method::POST,
+                LIST.to_owned(),
+                for_method(&Method::PUT, &text),
+            ),
+            (Method::PUT, format!("{LIST}/{id}"), text),
+        ] {
+            assert_envelope(
+                &send(&server, &ctx, &method, &path, &user, &body).await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                &Value::Null,
+                &json!({}),
+                &format!("{method} {body}"),
+            );
         }
         assert_eq!(totals(&ctx).await, before, "a refused body writes nothing");
     })
@@ -555,7 +600,7 @@ async fn an_edit_of_an_author_that_is_missing_trashed_or_unnamable_is_404() {
         write(&ctx, "UPDATE authors SET deleted_at = CURRENT_TIMESTAMP").await;
         let before = totals(&ctx).await;
         let trashed = trashed.to_string();
-        let valid = r#"{"name":"Új név","description":null}"#;
+        let valid = r#"{"name":"Új név","description":null,"image":null}"#;
         for (id, body) in [
             (trashed.as_str(), valid),
             ("999999", valid),
@@ -592,7 +637,7 @@ async fn an_edit_with_revert_of_is_a_revert_to_a_revision_the_author_has() {
         // Another author's revisions do not count.
         let other = create(&server, &ctx, &user, "Körte szakkör", None).await;
         let path = format!("{LIST}/{id}");
-        let edit = json!({"name": "Szilva szakkör", "description": null});
+        let edit = json!({"name": "Szilva szakkör", "description": null, "image": null});
         for path in [format!("{LIST}/{other}"), path.clone()] {
             let response = send(&server, &ctx, &Method::PUT, &path, &user, &edit).await;
             assert_eq!(response.status_code(), StatusCode::OK, "{path}");
@@ -600,7 +645,8 @@ async fn an_edit_with_revert_of_is_a_revert_to_a_revision_the_author_has() {
         let body = |revert_of: Value| {
             json!({"name": "Alma szakkör", "description": "Diákok", "revert_of": revert_of})
         };
-        let response = send(&server, &ctx, &Method::PUT, &path, &user, &body(json!(1))).await;
+        let revert = for_method(&Method::PUT, &body(json!(1)));
+        let response = send(&server, &ctx, &Method::PUT, &path, &user, &revert).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         let (revisions, entries) = history(&ctx, id).await;
         let reasons: Vec<_> = revisions.iter().map(revisions::Model::reason).collect();
@@ -629,7 +675,7 @@ async fn an_edit_with_revert_of_is_a_revert_to_a_revision_the_author_has() {
             // A new author has nothing to go back to.
             (Method::POST, LIST, json!(1), &invalid),
         ] {
-            let body = body(revert_of);
+            let body = for_method(&method, &body(revert_of));
             assert_envelope(
                 &send(&server, &ctx, &method, path, &user, &body).await,
                 StatusCode::UNPROCESSABLE_ENTITY,

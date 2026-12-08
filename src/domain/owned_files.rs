@@ -29,6 +29,8 @@
 //! - **A column's values.** [`column_values`] reads the stored values from
 //!   a column's JSON form, a row's or a revision's: a string, or an array
 //!   of strings, with anything else set apart for the caller to warn about.
+//!   [`column_addresses`] gives them as the admin API sends them, as
+//!   addresses below `/storage`.
 //! - **The job's paths.** A `DeleteOwnedFiles` job takes paths only, each the
 //!   path of one file below `media.root` (`<disk>/<stored value>`, as
 //!   `media_rules::stored_image_path` writes it): never row ids, which a
@@ -49,7 +51,9 @@ use serde_json::Value;
 
 use super::{
     activity::is_snake_case,
+    authors,
     media_rules::{EntityImageFolder, PathRuleError, relative_segments},
+    storage_rules::entity_image_url,
 };
 
 /// One column that stores the value of an owned file (the module
@@ -80,11 +84,7 @@ pub struct FileOwner {
 /// A folder without a line here has no owner yet, and the worker refuses its
 /// paths ([`require_owners`]).
 pub const FILE_OWNERS: &[FileOwner] = &[
-    FileOwner {
-        entity: "authors",
-        column: "image",
-        folder: EntityImageFolder::AuthorImages,
-    },
+    authors::IMAGE_OWNER,
     FileOwner {
         entity: "posts",
         column: "index_image",
@@ -263,6 +263,31 @@ pub fn column_values(json: &Value) -> ColumnValues<'_> {
         other => found.unusable.push(other),
     }
     found
+}
+
+/// An owned column in its JSON form with each stored value as the address
+/// that the admin loads the file from
+/// (`super::storage_rules::entity_image_url`), as the record's own route
+/// sends it.
+///
+/// - `folder`: the column's folder, [`FileOwner::folder`].
+/// - `json`: the column's value, as [`column_values`] reads it.
+///
+/// A string gives its address and an array its items' addresses, in order.
+/// What names no file has no address: `null` for a single value, and left
+/// out of an array.
+#[must_use]
+pub fn column_addresses(folder: EntityImageFolder, json: &Value) -> Value {
+    let mut addresses = column_values(json)
+        .values
+        .into_iter()
+        .filter_map(|value| entity_image_url(folder, value).ok())
+        .map(Value::String);
+    if json.is_array() {
+        addresses.collect()
+    } else {
+        addresses.next().unwrap_or(Value::Null)
+    }
 }
 
 /// One file that a `DeleteOwnedFiles` job may name: exactly one file
@@ -661,6 +686,37 @@ mod tests {
             error.to_string().contains("RevisionSnapshot::FIELDS"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_column_is_sent_as_the_addresses_of_its_files() {
+        for (folder, stored, sent) in [
+            (
+                EntityImageFolder::AuthorImages,
+                json!("régi kép.png"),
+                json!("/storage/authors_images/r%C3%A9gi%20k%C3%A9p.png"),
+            ),
+            (
+                EntityImageFolder::PostIndexImages,
+                json!("index/a.jpg"),
+                json!("/storage/posts_images/index/a.jpg"),
+            ),
+            (
+                EntityImageFolder::PostImages,
+                json!(["b.jpg", "../c.jpg", null, "a.jpg"]),
+                json!(["/storage/posts_images/b.jpg", "/storage/posts_images/a.jpg"]),
+            ),
+            (EntityImageFolder::PostImages, json!([]), json!([])),
+            (EntityImageFolder::AuthorImages, json!(null), json!(null)),
+            (
+                EntityImageFolder::AuthorImages,
+                json!("../a.png"),
+                json!(null),
+            ),
+            (EntityImageFolder::AuthorImages, json!(5), json!(null)),
+        ] {
+            assert_eq!(column_addresses(folder, &stored), sent, "{stored}");
+        }
     }
 
     #[test]
@@ -1121,6 +1177,25 @@ mod tests {
                 }
                 Err(other) => prop_assert!(false, "unexpected {other:?}"),
             }
+        }
+
+        #[test]
+        fn every_address_of_a_column_is_below_its_disk_on_the_admins_host(
+            folder in select(EntityImageFolder::ALL.to_vec()),
+            values in vec(any::<String>(), 0..6),
+        ) {
+            let prefix = format!("/storage/{}/", folder.disk());
+            let sent = column_addresses(folder, &json!(values));
+            for address in column_values(&sent).values {
+                prop_assert!(address.starts_with(&prefix), "{address}");
+            }
+            // An array sends what each of its values sends alone.
+            let alone: Value = values
+                .iter()
+                .map(|value| column_addresses(folder, &json!(value)))
+                .filter(|address| !address.is_null())
+                .collect();
+            prop_assert_eq!(sent, alone);
         }
 
         #[test]

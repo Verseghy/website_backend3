@@ -14,6 +14,15 @@
  * form holds a loaded revision (`./loaded-revision.ts`) also sends its number
  * as `revert_of`, which every update takes beside its DTO (ADR 0011 §4).
  *
+ * A record with an image of its own (`src/resources/ImageInput.tsx`) names
+ * the member in `imageField`. A newly chosen file cannot go into the JSON
+ * body, so the update uploads it first, to `<resource>/{id}/<imageField>`
+ * (ADR 0015 §6), and then saves the other values with the address that the
+ * upload answered, unless the upload already saved all there was to save.
+ * The file goes first because it is the likeliest to be refused, and then
+ * nothing is saved. When a text is refused after it, the image is saved
+ * already, and the next save sends its address instead of the file.
+ *
  * Each handler sends through its context's `request`, so a save whose
  * session ended waits for the in-place sign-in and is sent again after it
  * (ADR 0006, "Follow-up work"). A refusal rejects with
@@ -22,6 +31,7 @@
  * answer that cannot be read reject with `ra.notification.http_error`, as
  * the reads do. ra-core gives a mutation no abort signal.
  */
+import isEqual from "lodash/isEqual"
 import { HttpError } from "ra-core"
 
 import { basePathProblem } from "@/api/base-path"
@@ -36,6 +46,7 @@ import type { UpdateRequest } from "@/bindings/UpdateRequest"
 
 import {
   DataProviderConfigError,
+  type ApiRequestInit,
   type DataProviderContext,
   type ResourceHandlers,
 } from "./data-provider"
@@ -62,7 +73,20 @@ export interface WriteHandlersOptions<Row extends ListRow> {
    * that names the member is shown there and nowhere else.
    */
   readonly toRequest: (data: Readonly<Record<string, unknown>>) => object
+  /**
+   * The same for an update, when its DTO has other members than the create's;
+   * `toRequest` by default.
+   */
+  readonly toUpdateRequest?: WriteHandlersOptions<Row>["toRequest"]
+  /**
+   * The member of the record and of its update DTO that an `ImageInput`
+   * edits, for example `image`, if the resource has one.
+   */
+  readonly imageField?: string & keyof Row
 }
+
+/** The multipart part of an upload, which names the file's refusals too. */
+const FILE_PART = "file"
 
 /**
  * The prefix of an ra-core form error that carries a message key with its
@@ -133,7 +157,13 @@ export function saveRefusalError(
 export function createWriteHandlers<Row extends ListRow>(
   options: WriteHandlersOptions<Row>
 ): Required<Pick<ResourceHandlers, "create" | "update">> {
-  const { path, parseRow, toRequest } = options
+  const {
+    path,
+    parseRow,
+    toRequest,
+    toUpdateRequest = toRequest,
+    imageField,
+  } = options
   const problem = basePathProblem("path", path)
   if (problem !== undefined) {
     throw new DataProviderConfigError(problem)
@@ -143,45 +173,33 @@ export function createWriteHandlers<Row extends ListRow>(
    * Sends one save and reads the saved record.
    *
    * @param context - the provider's context, whose `request` sends it.
-   * @param method - `POST` for a create, `PUT` for an update.
    * @param target - the path below the API base path.
-   * @param data - the form's values.
+   * @param init - the method, the body and its content type.
+   * @param refused - the rejection of a refused save, from its status and
+   *   parsed body.
    * @param id - the record an update saves; a create has none yet.
    * @returns the saved record.
    * @throws {Error} with `ra.notification.http_error` on a network failure.
-   * @throws {HttpError} from {@link saveRefusalError} for a refused save.
+   * @throws {HttpError} from `refused` for a refused save.
    * @throws {UnreadableAnswerError} for an answer that is not a record,
    *   or is another record than `id`.
    */
-  const save = async (
+  const send = async (
     context: DataProviderContext,
-    method: "POST" | "PUT",
     target: string,
-    data: Readonly<Record<string, unknown>>,
+    init: ApiRequestInit,
+    refused: (status: number, body: unknown) => HttpError,
     id?: number
   ): Promise<Row> => {
-    const request = toRequest(data)
-    // A create form never holds one.
-    const revert_of = loadedRevision(data)
-    const sent: UpdateRequest<object> =
-      revert_of === undefined ? request : { ...request, revert_of }
     let response: Response
     try {
-      response = await context.request(target, {
-        method,
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(sent),
-      })
+      response = await context.request(target, init)
     } catch (error) {
       throw new Error(REFUSED_WITHOUT_ENVELOPE_KEY, { cause: error })
     }
     const body = await readJson(response)
     if (!response.ok) {
-      // Without `revert_of`, which has no input.
-      throw saveRefusalError(response.status, body, request)
+      throw refused(response.status, body)
     }
     const record = parseRow(body)
     if (record === undefined || (id !== undefined && record.id !== id)) {
@@ -193,9 +211,86 @@ export function createWriteHandlers<Row extends ListRow>(
     return record
   }
 
+  /**
+   * Sends a request DTO, as {@link send} does.
+   *
+   * @param context - the provider's context.
+   * @param method - `POST` for a create, `PUT` for an update.
+   * @param target - the path below the API base path.
+   * @param request - the DTO.
+   * @param revert_of - the number of the loaded revision, if any.
+   * @param id - the record an update saves.
+   * @returns the saved record.
+   */
+  const save = (
+    context: DataProviderContext,
+    method: "POST" | "PUT",
+    target: string,
+    request: object,
+    revert_of?: number,
+    id?: number
+  ): Promise<Row> => {
+    const sent: UpdateRequest<object> =
+      revert_of === undefined ? request : { ...request, revert_of }
+    return send(
+      context,
+      target,
+      {
+        method,
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(sent),
+      },
+      // Without `revert_of`, which has no input.
+      (status, body) => saveRefusalError(status, body, request),
+      id
+    )
+  }
+
+  /**
+   * Uploads a record's new image, as {@link send} does. A refusal of the file
+   * is shown at the image's input.
+   *
+   * @param context - the provider's context.
+   * @param id - the record.
+   * @param field - the image's member.
+   * @param file - the chosen file.
+   * @returns the record with its new image saved.
+   */
+  const uploadImage = (
+    context: DataProviderContext,
+    id: number,
+    field: string,
+    file: File
+  ): Promise<Row> => {
+    const body = new FormData()
+    body.set(FILE_PART, file)
+    return send(
+      context,
+      `${path}/${id}/${field}`,
+      // The browser writes the content type, with the boundary.
+      { method: "POST", headers: { Accept: "application/json" }, body },
+      (status, answer) => {
+        const envelope = parseErrorEnvelope(answer)
+        return saveRefusalError(
+          status,
+          envelope?.field === FILE_PART ? { ...envelope, field } : answer,
+          { [field]: file }
+        )
+      },
+      id
+    )
+  }
+
+  /** Where the server stored each uploaded file, and for which record. */
+  const stored = new WeakMap<File, { id: number; address: unknown }>()
+
   return {
     async create(params, context) {
-      return { data: await save(context, "POST", path, params.data) }
+      const request = toRequest(params.data)
+      return { data: await save(context, "POST", path, request) }
     },
 
     async update(params, context) {
@@ -203,8 +298,41 @@ export function createWriteHandlers<Row extends ListRow>(
       if (id === undefined) {
         throw new HttpError(errorCodeKey("not_found"), 404, null)
       }
+      let data: Readonly<Record<string, unknown>> = params.data
+      const revertOf = loadedRevision(data)
+      const image = imageField === undefined ? undefined : data[imageField]
+      if (imageField !== undefined && image instanceof File) {
+        const earlier = stored.get(image)
+        if (earlier?.id === id) {
+          // The form still holds the file after a save whose text was
+          // refused. The record's revisions have its address by now.
+          data = { ...data, [imageField]: earlier.address }
+        } else {
+          const saved = await uploadImage(context, id, imageField, image)
+          const address = saved[imageField]
+          stored.set(image, { id, address })
+          data = { ...data, [imageField]: address }
+          if (
+            revertOf === undefined &&
+            isEqual(
+              toUpdateRequest(data),
+              toUpdateRequest(saved as Readonly<Record<string, unknown>>)
+            )
+          ) {
+            return { data: saved }
+          }
+        }
+      }
+      const request = toUpdateRequest(data)
       return {
-        data: await save(context, "PUT", `${path}/${id}`, params.data, id),
+        data: await save(
+          context,
+          "PUT",
+          `${path}/${id}`,
+          request,
+          revertOf,
+          id
+        ),
       }
     },
   }
