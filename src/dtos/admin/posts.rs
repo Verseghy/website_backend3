@@ -26,11 +26,11 @@ use crate::{
 /// Its field names are the ones the post list sorts on (`sort=date`,
 /// `sort=author_name`).
 // The doc comment above is exported into the TypeScript binding. The
-// description is in the list too, although no column shows it: ra-core opens
-// a record's page with the list's row, so the two have one shape. The
-// content, the gallery and the labels come with their own slices. The preview
-// token stays out of the list: whoever holds it can read the draft without
-// signing in (ADR 0018).
+// description and the ids of the labels and the author are in the list too,
+// although no column shows them: ra-core opens a record's page with the
+// list's row, so the two have one shape. The content and the gallery come
+// with their own slices. The preview token stays out of the list: whoever
+// holds it can read the draft without signing in (ADR 0018).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct PostResponse {
@@ -48,6 +48,14 @@ pub struct PostResponse {
     /// without one.
     // Root-relative, as an author's image is (ADR 0015 §3).
     pub index_image: Option<String>,
+    /// The ids of the post's labels, ascending, with those of labels in the
+    /// trash: the labels' list does not answer them, and a restored label is
+    /// back on its posts. Send them back as they are to keep them.
+    #[ts(type = "Array<number>")]
+    pub label_ids: Vec<i64>,
+    /// The id of the post's author, or `null` for a draft without one.
+    #[ts(type = "number | null")]
+    pub author_id: Option<i64>,
     /// The name of the post's author, or `null` for a draft without one.
     pub author_name: Option<String>,
     /// Whether the public site features the post („kiemelt”).
@@ -76,6 +84,12 @@ pub struct PostDefaultsResponse {
 /// description at most 1024, and a description that is `null`, empty or only
 /// white space is stored as none. The date is required: a `null` is refused
 /// on its field, `post.date_required`.
+///
+/// The labels are all that the post has after the save, in any order. They
+/// and the author are always sent, `[]` and `null` for none. A label or an
+/// author that does not exist or is in the trash is refused on its field,
+/// `field_unavailable_record`. A label that the post already has stays
+/// accepted while it is in the trash.
 // The doc comment above is exported into the TypeScript binding. The members
 // are spelt as the `*_FIELD` constants of `domain::posts`, the `field` of a
 // refusal; the tests below hold the two together.
@@ -93,20 +107,32 @@ pub struct PostRequest {
     // answered at its input and not as `invalid_body`. A body may leave the
     // member out, which counts as `null`.
     pub date: Option<CalendarDate>,
+    /// The ids of the post's labels; `[]` for none.
+    #[ts(type = "Array<number>")]
+    pub label_ids: Vec<i64>,
+    /// The id of the post's author, or `null` for none.
+    #[ts(type = "number | null")]
+    pub author_id: Option<i64>,
     /// The post's colour, `#rrggbb`.
     pub color: String,
 }
 
 /// The members of a [`PostRequest`], read by serde's derive, which refuses a
-/// repeated or wrongly typed member, a missing `title` or `color`, a date
-/// that is not `YYYY-MM-DD`, and, through `deny_unknown_fields`, an unknown
-/// member (parity SHR-10).
+/// repeated or wrongly typed member, a missing `title`, `label_ids`,
+/// `author_id` or `color`, a date that is not `YYYY-MM-DD`, and, through
+/// `deny_unknown_fields`, an unknown member (parity SHR-10).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PostFields {
     title: String,
     description: Option<String>,
     date: Option<CalendarDate>,
+    // The labels and the author are required: a script that does not know them
+    // must not take them off the post. `deserialize_with` does it for the
+    // author, where serde reads a missing `Option` as `None`.
+    label_ids: Vec<i64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    author_id: Option<i64>,
     color: String,
 }
 
@@ -120,15 +146,20 @@ impl<'de> Deserialize<'de> for PostRequest {
             title,
             description,
             date,
+            label_ids,
+            author_id,
             color,
         } = deserialize_object(
             deserializer,
-            "a JSON object with the members title, description, date and color",
+            "a JSON object with the members title, description, date, label_ids, author_id and \
+             color",
         )?;
         Ok(Self {
             title,
             description,
             date,
+            label_ids,
+            author_id,
             color,
         })
     }
@@ -160,31 +191,50 @@ mod tests {
     use super::*;
     use crate::domain::{
         input::{FieldError, FieldRule},
-        posts::{COLOR_FIELD, DESCRIPTION_FIELD, TITLE_FIELD},
+        posts::{AUTHOR_ID_FIELD, COLOR_FIELD, DESCRIPTION_FIELD, LABEL_IDS_FIELD, TITLE_FIELD},
     };
 
     #[test]
-    fn a_request_has_exactly_the_four_properties() {
+    fn a_request_has_exactly_the_six_properties() {
         // Read as sent: trimming and checking are the domain's
         // (`PostInput::check`).
         let day = || "2026-10-24".parse::<CalendarDate>().expect("a day");
-        for (body, description, date) in [
+        for (body, description, date, label_ids, author_id) in [
             (
                 json!({
                     TITLE_FIELD: " Hír ",
                     DESCRIPTION_FIELD: " Rövid",
                     DATE_FIELD: "2026-10-24",
+                    LABEL_IDS_FIELD: [5, 2, 5],
+                    AUTHOR_ID_FIELD: 7,
                     COLOR_FIELD: "kék",
                 }),
                 Some(" Rövid"),
                 Some(day()),
+                vec![5, 2, 5],
+                Some(7),
             ),
             (
-                json!({"title": " Hír ", "description": null, "date": null, "color": "kék"}),
+                json!({
+                    "title": " Hír ",
+                    "description": null,
+                    "date": null,
+                    "label_ids": [],
+                    "author_id": null,
+                    "color": "kék",
+                }),
                 None,
+                None,
+                vec![],
                 None,
             ),
-            (json!({"title": " Hír ", "color": "kék"}), None, None),
+            (
+                json!({"title": " Hír ", "label_ids": [], "author_id": null, "color": "kék"}),
+                None,
+                None,
+                vec![],
+                None,
+            ),
         ] {
             assert_eq!(
                 serde_json::from_value::<PostRequest>(body).expect("valid"),
@@ -192,6 +242,8 @@ mod tests {
                     title: " Hír ".to_owned(),
                     description: description.map(str::to_owned),
                     date,
+                    label_ids,
+                    author_id,
                     color: "kék".to_owned(),
                 }
             );
@@ -200,14 +252,13 @@ mod tests {
 
     #[test]
     fn a_request_refuses_every_member_it_does_not_declare() {
-        // SHR-10: what ra-core's record holds besides the four properties,
+        // SHR-10: what ra-core's record holds besides the six properties,
         // the columns of other slices, the audit and trash columns, and a
         // typo.
         for extra in [
             "id",
             "author_name",
-            "author_id",
-            "label_ids",
+            "labels",
             "content",
             "index_image",
             "featured",
@@ -217,7 +268,13 @@ mod tests {
             "deleted_at",
             "Title",
         ] {
-            let mut body = json!({"title": "Hír", "date": "2026-10-24", "color": "#1E88E5"});
+            let mut body = json!({
+                "title": "Hír",
+                "date": "2026-10-24",
+                "label_ids": [],
+                "author_id": null,
+                "color": "#1E88E5",
+            });
             body[extra] = json!(null);
             let error = serde_json::from_value::<PostRequest>(body).expect_err(extra);
             assert!(
@@ -231,20 +288,43 @@ mod tests {
 
     #[test]
     fn a_request_refuses_a_missing_repeated_or_mistyped_member_and_non_objects() {
+        const VALID: &str = r##"{"title":"Hír","date":"2026-10-24","label_ids":[2],"author_id":7,"color":"#1E88E5"}"##;
+        serde_json::from_str::<PostRequest>(VALID).expect("valid");
+        // One member of the valid body replaced at a time.
+        for (member, replacement) in [
+            (r#""title":"Hír","#, ""),
+            (r#""title":"Hír""#, r#""title":null"#),
+            (r#""title":"Hír""#, r#""title":"Hír","title":"Más""#),
+            (r#""title":"Hír""#, r#""title":"Hír","description":5"#),
+            // A day has one form.
+            (r#""2026-10-24""#, r#""""#),
+            (r#""2026-10-24""#, r#""2026. 10. 24.""#),
+            (r#""2026-10-24""#, r#""2026-10-24T00:00:00Z""#),
+            (r#""2026-10-24""#, r#""2026-02-30""#),
+            (r#""2026-10-24""#, "20261024"),
+            // Left out, they would come off the post.
+            (r#""label_ids":[2],"#, ""),
+            (r#""author_id":7,"#, ""),
+            ("[2]", "null"),
+            ("[2]", "2"),
+            ("[2]", r#"["2"]"#),
+            ("[2]", "[null]"),
+            ("[2]", "[2.5]"),
+            ("[2]", "[9223372036854775808]"),
+            (r#""author_id":7"#, r#""author_id":"7""#),
+            (r#""author_id":7"#, r#""author_id":[7]"#),
+            (r##","color":"#1E88E5""##, ""),
+        ] {
+            let body = VALID.replacen(member, replacement, 1);
+            assert_ne!(body, VALID, "{member}");
+            assert!(
+                serde_json::from_str::<PostRequest>(&body).is_err(),
+                "{body}"
+            );
+        }
         for body in [
             "{}",
-            r#"{"title":"Hír","date":"2026-10-24"}"#,
-            r##"{"date":"2026-10-24","color":"#1E88E5"}"##,
-            r##"{"title":null,"color":"#1E88E5"}"##,
-            r##"{"title":"Hír","description":5,"color":"#1E88E5"}"##,
-            // A day has one form.
-            r##"{"title":"Hír","date":"","color":"#1E88E5"}"##,
-            r##"{"title":"Hír","date":"2026. 10. 24.","color":"#1E88E5"}"##,
-            r##"{"title":"Hír","date":"2026-10-24T00:00:00Z","color":"#1E88E5"}"##,
-            r##"{"title":"Hír","date":"2026-02-30","color":"#1E88E5"}"##,
-            r##"{"title":"Hír","date":20261024,"color":"#1E88E5"}"##,
-            r##"{"title":"Hír","title":"Más","color":"#1E88E5"}"##,
-            r##"["Hír",null,"2026-10-24","#1E88E5"]"##,
+            r##"["Hír",null,"2026-10-24",[2],null,"#1E88E5"]"##,
             "null",
         ] {
             assert!(serde_json::from_str::<PostRequest>(body).is_err(), "{body}");
@@ -272,12 +352,14 @@ mod tests {
     }
 
     #[test]
-    fn the_request_binding_takes_a_null_description_and_date() {
+    fn the_request_binding_takes_a_null_description_date_and_author() {
         let declaration = PostRequest::decl(&ts_rs::Config::default());
         for member in [
             "title: string",
             "description: string | null",
             "date: CalendarDate | null",
+            "label_ids: Array<number>",
+            "author_id: number | null",
             "color: string",
         ] {
             assert!(declaration.contains(member), "{member}: {declaration}");

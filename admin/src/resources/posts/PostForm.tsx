@@ -1,9 +1,10 @@
 /**
  * The create and edit pages of the posts, „bejegyzések” (parity POS-F01,
- * POS-H14, SHR-06, SHR-08; ADR 0018 §1): one form with the old admin's tabs,
- * „Tulajdonságok”, „Tartalom”, „Képek” and „Közzététel”. Only the first one
- * has its inputs: the title, the short description, the date and the colour.
- * The labels and the author, and the other tabs, come with their own slices.
+ * POS-H11, POS-H14, SHR-06, SHR-08; ADR 0018 §1): one form with the old
+ * admin's tabs, „Tulajdonságok”, „Tartalom”, „Képek” and „Közzététel”. Only
+ * the first one has its inputs: the title, the short description, the date,
+ * the labels, the author and the colour. The other tabs come with their own
+ * slices.
  *
  * - The date is required on every save. A new post, and a draft without a
  *   date, open with today's date in Europe/Budapest filled in (ADR 0018
@@ -11,6 +12,9 @@
  *   That writes nothing: the date is stored with the first save.
  * - Only a draft can be edited yet. Every way here is hidden on a published
  *   post, and one opened by its address is shown read only.
+ * - The labels and the author are picked among the live ones. A draft may
+ *   have neither. A label that went to the trash stays on the post until the
+ *   editor takes it off, so a restore brings it back (ADR 0011 §3).
  *
  * Every other rule is the server's alone, shown at its input in Hungarian
  * (SHR-18), as on the label form.
@@ -27,9 +31,12 @@ import type { PostResponse } from "@/bindings/PostResponse"
 import { TextInput } from "@/components/admin"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT } from "@/i18n/keys"
+import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
 import { ColorInput } from "@/resources/ColorInput"
 import { DateInput } from "@/resources/DateInput"
 import { FormTabs, type FormTabsProps } from "@/resources/FormTabs"
+import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
+import { RecordPicker } from "@/resources/RecordPicker"
 import {
   ResourceCreate,
   ResourceEdit,
@@ -94,6 +101,19 @@ function PostProperties() {
           validate={REQUIRED}
           invalidMessage="app.form.invalid_day"
           helperText="resources.posts.help.date"
+        />
+        <RecordPicker
+          source="label_ids"
+          reference={LABELS_RESOURCE}
+          multiple
+          label="resources.posts.fields.labels"
+          helperText="resources.posts.help.labels"
+        />
+        <RecordPicker
+          source="author_id"
+          reference={AUTHORS_RESOURCE}
+          label="resources.posts.fields.author_name"
+          helperText="resources.posts.help.author"
         />
         <ColorInput
           source="color"
@@ -201,7 +221,7 @@ function PostForm() {
   }
   return (
     <ResourceForm
-      defaultValues={{ date }}
+      defaultValues={{ date, label_ids: [], author_id: null }}
       // ra-core's default values fill in a missing field, not a `null` one, so
       // an undated draft goes into the form as a record with the date.
       record={post?.date === null ? { ...post, date: date ?? null } : post}

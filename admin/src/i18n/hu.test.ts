@@ -71,6 +71,7 @@ const WRITE_REFUSAL_PARAMS = {
   field_invalid_day: ["max_year"],
   field_invalid_email: [],
   field_unknown_image: [],
+  field_unavailable_record: [],
   invalid_revert_of: [],
   "label.name_taken": ["name"],
   "label.restore_name_taken": ["name"],

@@ -51,7 +51,7 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use super::{
     envelope_response, error_response, json_rejection_response,
     media::{ImageFailure, MediaUploads, media_uploads, store_image_part},
-    request_id_of,
+    refusal_envelope, request_id_of,
     session::AdminSession,
 };
 use crate::{
@@ -67,11 +67,9 @@ use crate::{
         authors::{AuthorEditRequest, AuthorRequest, AuthorResponse},
         error::ErrorCode,
         list::{ListResponse, list_query_error_envelope},
-        write::{UpdateRequest, field_error_envelope, revert_of_envelope},
+        write::{UpdateRequest, field_error_envelope},
     },
-    models::{
-        authors, media::StoredImage, owned_files::refused_field, revisions::unknown_revert_of,
-    },
+    models::{authors, media::StoredImage},
 };
 
 /// What the author reads ask of the account: `edit authors`, or `edit posts`
@@ -287,18 +285,13 @@ pub async fn update(
             txn.rollback().await?;
             Ok(error_response(ErrorCode::NotFound))
         }
-        Err(error) => {
-            let refusal = refused_field(&error)
-                .map(|refused| field_error_envelope(&refused))
-                .or_else(|| unknown_revert_of(&error).map(revert_of_envelope));
-            match refusal {
-                Some(envelope) => {
-                    txn.rollback().await?;
-                    Ok(envelope_response(envelope))
-                }
-                None => Err(error.into()),
+        Err(error) => match refusal_envelope(&error) {
+            Some(envelope) => {
+                txn.rollback().await?;
+                Ok(envelope_response(envelope))
             }
-        }
+            None => Err(error.into()),
+        },
     }
 }
 

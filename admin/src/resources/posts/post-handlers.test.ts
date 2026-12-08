@@ -10,6 +10,8 @@ const POST = {
   description: "Rövid leírás",
   color: "#1E88E5",
   index_image: "/storage/posts_images/index/0f1e.png",
+  label_ids: [2, 5],
+  author_id: 3,
   author_name: "Próba szakkör",
   featured: true,
   date: "2026-10-24",
@@ -21,6 +23,8 @@ const DRAFT = {
   ...POST,
   description: null,
   index_image: null,
+  label_ids: [],
+  author_id: null,
   author_name: null,
   featured: false,
   date: null,
@@ -51,6 +55,10 @@ describe("parsePost", () => {
       "an image of another folder",
       { ...POST, index_image: "/storage/uploads/a.png" },
     ],
+    ["no labels member", { ...POST, label_ids: undefined }],
+    ["a label's id as text", { ...POST, label_ids: [2, "5"] }],
+    ["no author id member", { ...POST, author_id: undefined }],
+    ["an author id as text", { ...POST, author_id: "3" }],
     ["an author that is not text", { ...POST, author_name: 1 }],
     ["a featured that is no boolean", { ...POST, featured: 1 }],
     ["a date that is not text", { ...POST, date: 20261024 }],
@@ -82,11 +90,13 @@ describe("parsePostDefaults", () => {
 })
 
 describe("postRequest", () => {
-  it("sends the four properties as typed, and nothing else of the record", () => {
+  it("sends the six properties as typed, and nothing else of the record", () => {
     expect(postRequest({ ...POST, title: " Hír " })).toEqual({
       title: " Hír ",
       description: "Rövid leírás",
       date: "2026-10-24",
+      label_ids: [2, 5],
+      author_id: 3,
       color: "#1E88E5",
     })
   })
@@ -94,11 +104,26 @@ describe("postRequest", () => {
   it.each([{}, { title: null, description: null, date: null, color: null }])(
     "sends emptied inputs so that the server refuses them at their fields: %j",
     (data) => {
-      expect(postRequest(data)).toEqual({
+      expect(postRequest({ ...data, label_ids: [], author_id: null })).toEqual({
         title: "",
         description: null,
         date: null,
+        label_ids: [],
+        author_id: null,
         color: "",
+      })
+    }
+  )
+
+  it.each([
+    [undefined, undefined],
+    [[2, "5"], "3"],
+  ])(
+    "leaves labels %j and an author %j to the server instead of taking them off",
+    (label_ids, author_id) => {
+      expect(postRequest({ ...POST, label_ids, author_id })).toMatchObject({
+        label_ids,
+        author_id,
       })
     }
   )

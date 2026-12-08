@@ -249,6 +249,7 @@ pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
         ),
         FieldRule::InvalidEmail => (ErrorCode::FieldInvalidEmail, BTreeMap::new()),
         FieldRule::UnknownImage => (ErrorCode::FieldUnknownImage, BTreeMap::new()),
+        FieldRule::UnavailableRecord => (ErrorCode::FieldUnavailableRecord, BTreeMap::new()),
     };
     ErrorEnvelope {
         description: error.to_string(),
@@ -462,6 +463,11 @@ mod tests {
             ),
             (FieldRule::InvalidEmail, "field_invalid_email", json!({})),
             (FieldRule::UnknownImage, "field_unknown_image", json!({})),
+            (
+                FieldRule::UnavailableRecord,
+                "field_unavailable_record",
+                json!({}),
+            ),
         ] {
             let error = FieldError::new("name", rule);
             let envelope = field_error_envelope(&error);

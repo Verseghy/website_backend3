@@ -54,6 +54,16 @@ function isTextOrNull(value: unknown): value is string | null {
 }
 
 /**
+ * Whether `value` is a list of record ids.
+ *
+ * @param value - a member of a JSON answer.
+ * @returns `true` for an array of ids, an empty one too.
+ */
+function isIdList(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every(isRecordId)
+}
+
+/**
  * Reads one post of an answer.
  *
  * @param value - one row of the list's `data`, or the record route's body.
@@ -71,6 +81,8 @@ export function parsePost(value: unknown): PostResponse | undefined {
     description,
     color,
     index_image,
+    label_ids,
+    author_id,
     author_name,
     featured,
     date,
@@ -83,6 +95,8 @@ export function parsePost(value: unknown): PostResponse | undefined {
     typeof color !== "string" ||
     !isTextOrNull(index_image) ||
     (index_image !== null && !index_image.startsWith(POST_IMAGES)) ||
+    !isIdList(label_ids) ||
+    (author_id !== null && !isRecordId(author_id)) ||
     !isTextOrNull(author_name) ||
     typeof featured !== "boolean" ||
     !isTextOrNull(date) ||
@@ -96,6 +110,8 @@ export function parsePost(value: unknown): PostResponse | undefined {
     description,
     color,
     index_image,
+    label_ids,
+    author_id,
     author_name,
     featured,
     date,
@@ -122,21 +138,26 @@ export function parsePostDefaults(
 /**
  * The request that saves a post, from the post form's values.
  *
- * @param data - ra-core's form values: the four properties and, on an edit,
+ * @param data - ra-core's form values: the six properties and, on an edit,
  *   the rest of the record, which the server would refuse (SHR-10).
- * @returns the DTO's four members and nothing else, the texts as typed: the
+ * @returns the DTO's six members and nothing else, the texts as typed: the
  *   server trims and checks them. An emptied title or colour (`null`) is sent
  *   as `""`, and an emptied date as `null`, which the server refuses at that
- *   field; an emptied description as `null` too, which stores none.
+ *   field; an emptied description as `null` too, which stores none. The labels
+ *   and the author are sent as the form holds them, `[]` and `null` for none:
+ *   the server refuses a value that is missing or no id (`invalid_body`), where
+ *   `[]` or `null` in its place would take them off the post.
  */
 export function postRequest(
   data: Readonly<Record<string, unknown>>
 ): PostRequest {
-  const { title, description, date, color } = data
+  const { title, description, date, label_ids, author_id, color } = data
   return {
     title: typeof title === "string" ? title : "",
     description: typeof description === "string" ? description : null,
     date: typeof date === "string" && date !== "" ? date : null,
+    label_ids: label_ids as PostRequest["label_ids"],
+    author_id: author_id as PostRequest["author_id"],
     color: typeof color === "string" ? color : "",
   }
 }

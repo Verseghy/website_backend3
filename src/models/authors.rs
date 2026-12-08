@@ -281,7 +281,7 @@ impl ActiveModel {
     ///   no `id`, before any query;
     /// - [`ModelError::EntityNotFound`] when no live author has the id;
     /// - the errors of [`kept_image`], among them an address that is no image
-    ///   of the author (`super::owned_files::refused_field`);
+    ///   of the author (`super::revisions::refused_field`);
     /// - every error of `revisions::record_save`, among them a `revert_of`
     ///   that names no revision of the author
     ///   (`revisions::unknown_revert_of`) and a refused activity entry;

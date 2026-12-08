@@ -1653,10 +1653,10 @@ updates, and both answer the saved record as the record route sends it.
    `field_too_long` with `max`, `field_invalid_character`,
    `field_invalid_color`, `field_invalid_day` with `max_year`, for a day whose
    midnight `input::stored_day` cannot store, `field_invalid_email`,
-   `field_unknown_image`, step 9). A rule of one resource only
-   (`post.date_required`) is a dotted code of its own. Unit tests and proptests,
-   as recipe 1 step 4; the revision snapshot type (recipe 2 step 6) goes in the
-   same module.
+   `field_unknown_image`, step 9, and `field_unavailable_record`, step 3, which
+   the model answers). A rule of one resource only (`post.date_required`) is a
+   dotted code of its own. Unit tests and proptests, as recipe 1 step 4; the
+   revision snapshot type (recipe 2 step 6) goes in the same module.
 2. **The request DTO** in `src/dtos/admin/<resource>.rs`: a struct of the
    writable fields only, with `ts_rs::TS` and a hand-written `Deserialize`
    that reads a private derived struct with `#[serde(deny_unknown_fields)]`
@@ -1670,9 +1670,11 @@ updates, and both answer the saved record as the record route sends it.
    only, never ra-core's whole `data` (step 8). An optional text is an
    `Option<String>`, and leaving it out counts as `null`, so an update that
    leaves it out clears the column (`AuthorEditRequest`'s `description`; its
-   image is the exception, step 9). Test that it
-   reads exactly its members and refuses each of those, and that its member
-   names are the domain's field constants. The DTO never declares
+   image is the exception, step 9). The ids of other records are required
+   members too, `[]` or `null` for none (`PostRequest`'s `label_ids` and
+   `author_id`): a client that leaves them out must not take the links off.
+   Test that it reads exactly its members and refuses each of those, and that
+   its member names are the domain's field constants. The DTO never declares
    `revert_of`: an update's body is a `dtos::admin::write::UpdateRequest` of
    the DTO, which takes it beside the DTO's members (ADR 0011 §4, "Revert").
 3. **The model** (recipe 2 step 3): the create on `impl Model`
@@ -1694,6 +1696,17 @@ updates, and both answer the saved record as the record route sends it.
    INDEX)`, which turns that index's refusal, and only that one, into
    `ModelError::EntityAlreadyExists` (the labels: `LIVE_NAME_INDEX`). The
    transaction is aborted then, and the caller only rolls it back.
+   A field that names other records (a post's `label_ids` and `author_id`)
+   names live ones (POS-H11): before any write the model locks the named live
+   rows `FOR SHARE` until the save ends, and a missing one is a `FieldError`
+   with `FieldRule::UnavailableRecord` (`models::posts`, `check_references`).
+   The ids are one array parameter (`eq_any`). The rows of a join table are
+   written in the same transaction (SHR-11), after an `UPDATE` of the record
+   that also runs when only they changed (POS-H16). Before it reads the stored
+   links, the update locks the record's row itself, so a second save waits.
+   A link to a trashed record stays until an editor takes it off (ADR 0011
+   §3), so the DTO holds the stored ids, trashed ones included, and an update
+   checks only the ids that it adds.
 4. **The handlers** take `AdminSession` (the actor,
    `Actor::User(session.user.id)`), Loco's request id as
    `Option<Extension<LocoRequestId>>` (it goes to the revision and the
@@ -1711,11 +1724,13 @@ updates, and both answer the saved record as the record route sends it.
    `EntityAlreadyExists` the resource's `409` code
    (`<resource>.<value>_taken`, with `field` and the value as sent, trimmed,
    in `params`, as `dtos::admin::labels::name_taken_envelope`), and an error
-   that `revisions::unknown_revert_of` recognises `422 invalid_revert_of`
-   (`revert_of_envelope`), each after `txn.rollback()`. A success commits
-   and answers the record's DTO: `201 Created` for a create, `200` for an
-   update. Any other error is the `500` of `?`, and the dropped transaction
-   rolls the row, the revision and the entry back together.
+   that `controllers::admin::refusal_envelope` recognises its `422`: a field
+   that only the model could refuse (`revisions::refused_field`), or `422
+   invalid_revert_of` (`revisions::unknown_revert_of`), each after
+   `txn.rollback()`. A success commits and answers the record's DTO: `201
+   Created` for a create, `200` for an update. Any other error is the `500` of
+   `?`, and the dropped transaction rolls the row, the revision and the entry
+   back together.
 5. **The routes** (recipe 10): both with the resource's own write
    permission (`labels::WRITE`), never the read routes' picker "or", marked
    `.serving("<resource>", &[AccessAction::Create])` and
@@ -1797,10 +1812,10 @@ updates, and both answer the saved record as the record route sends it.
    `models::owned_files::kept_image`, which takes only the row's own image or
    one of the record's revisions', after it has read the row under the
    update's own lock (`LockType::NoKeyUpdate`); the handler answers the
-   refusal that `owned_files::refused_field` recognises like any refused
-   field. In the admin the input is `resources/ImageInput.tsx`, and
-   `createWriteHandlers` gets `toUpdateRequest` and `imageField`: a save
-   uploads a newly chosen file first, then sends the rest.
+   refusal like any other of the model (`refusal_envelope`, step 4). In the
+   admin the input is `resources/ImageInput.tsx`, and `createWriteHandlers`
+   gets `toUpdateRequest` and `imageField`: a save uploads a newly chosen file
+   first, then sends the rest.
 
 ---
 

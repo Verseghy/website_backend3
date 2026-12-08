@@ -1,15 +1,16 @@
 /**
- * The post forms in a real browser against backend3 (parity POS-F01, POS-H14;
- * SHR-06, SHR-08, SHR-18, NEW-06): the tabs, a draft created with the server's
- * today, whatever the browser's clock says, edited from the list and brought
- * back from the history, and the server's refusals at their inputs in
- * Hungarian.
+ * The post forms in a real browser against backend3 (parity POS-F01, POS-H14,
+ * POS-H16; SHR-06, SHR-08, SHR-11, SHR-18, NEW-06): the tabs, a draft created
+ * with the server's today, whatever the browser's clock says, edited from the
+ * list and brought back from the history, a draft saved together with its
+ * labels and author, whose labels alone change and come back, and the server's
+ * refusals at their inputs in Hungarian.
  *
- * It needs the seed account. Posts have no trash yet, so the draft that a run
- * writes stays in the local E2E database; its title holds none of the terms
- * that `posts.spec.ts` searches for. The list is only opened searched for
- * that title: the seeded posts have an image that only `posts.spec.ts`
- * writes, and the console guard fails on a missing one.
+ * It needs the seed account, labels and authors. Posts have no trash yet, so
+ * the two drafts that a run writes stay in the local E2E database; their titles
+ * hold none of the terms that `posts.spec.ts` searches for. The list is only
+ * opened searched for such a title: the seeded posts have an image that only
+ * `posts.spec.ts` writes, and the console guard fails on a missing one.
  */
 import { randomUUID } from "node:crypto"
 
@@ -39,6 +40,39 @@ function inputs(page: Page) {
     // Exact: the colour picker beside it is „Szín kiválasztása”.
     color: page.getByRole("textbox", { name: "Szín", exact: true }),
   }
+}
+
+/** The buttons of the two pickers: the field's label and what they say. */
+const ADD_LABEL = "Címkék Hozzáadás"
+const CHOOSE_AUTHOR = "Szerző Kiválasztás"
+
+/**
+ * Searches a picker's popup for a seeded record and chooses it with the
+ * keyboard. The popup is closed afterwards.
+ *
+ * @param page - the test's page.
+ * @param button - the name of the picker's button.
+ * @param name - the record's name, which no other record's holds.
+ */
+async function pick(
+  page: Page,
+  button: typeof ADD_LABEL | typeof CHOOSE_AUTHOR,
+  name: string
+): Promise<void> {
+  await page.getByRole("button", { name: button, exact: true }).click()
+  const search = page.getByRole("combobox", { name: "Keresés név szerint" })
+  await search.fill(name)
+  await expect(page.getByRole("option")).toHaveText([name])
+  await search.press("Enter")
+  await expect(
+    page.getByRole("button", { name: `„${name}” levétele`, exact: true })
+  ).toBeVisible()
+  // The author's popup closes by itself. Whether it is open is not asked: it
+  // is still visible while it fades out.
+  if (button === ADD_LABEL) {
+    await search.press("Escape")
+  }
+  await expect(search).toBeHidden()
 }
 
 /**
@@ -75,6 +109,30 @@ async function save(page: Page, button: string, method: "POST" | "PUT") {
   await page.getByRole("button", { name: button, exact: true }).press("Enter")
   const response = await answer
   return { status: response.status(), body: (await response.json()) as unknown }
+}
+
+/**
+ * Opens the history of a post with two revisions and loads the first one into
+ * the form.
+ *
+ * @param page - the test's page.
+ * @returns the newest row of the activity log.
+ */
+async function openFirstRevision(page: Page) {
+  await page.getByRole("button", { name: "Előzmények", exact: true }).click()
+  const entry = page
+    .getByRole("table", { name: "Tevékenységnapló", exact: true })
+    .locator("tbody tr")
+    .first()
+  // Loaded before the next save: react-query does not ask again after a save
+  // that ends while the first answer is still under way.
+  await expect(entry).toContainText("2. változat")
+  await page
+    .getByRole("button", {
+      name: "Visszaállítás erre a változatra: 1. változat",
+    })
+    .click()
+  return entry
 }
 
 test.describe("the post forms", () => {
@@ -143,25 +201,57 @@ test.describe("the post forms", () => {
       body: { title: unique, description: null, date: "2031-08-20" },
     })
 
-    await page.getByRole("button", { name: "Előzmények", exact: true }).click()
-    await page
-      .getByRole("button", {
-        name: "Visszaállítás erre a változatra: 1. változat",
-      })
-      .click()
+    const entry = await openFirstRevision(page)
     await expect(description).toHaveValue(text)
     await expect(date).toHaveValue(today)
     expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
       status: 200,
       body: { title: unique, description: text, date: todayIso },
     })
-    const entry = page
-      .getByRole("table", { name: "Tevékenységnapló", exact: true })
-      .locator("tbody tr")
-      .first()
     await expect(entry).toContainText("Visszaállítás egy korábbi változatra")
     await page.reload()
     await expect(description).toHaveValue(text)
+  })
+
+  test("save the labels and the author with the post, and the labels alone", async ({
+    page,
+  }) => {
+    const { title, color } = inputs(page)
+    const labels = page
+      .getByRole("list", { name: "Címkék", exact: true })
+      .getByRole("listitem")
+    await signIn(page)
+    await page.goto("/admin/posts/create")
+    await title.fill(`E2E piszkozat ${randomUUID().slice(0, 8)}`)
+    await color.fill("#1e88e5")
+    await pick(page, ADD_LABEL, "zsák")
+    await pick(page, ADD_LABEL, "cukor")
+    await pick(page, CHOOSE_AUTHOR, "Őz szakkör")
+    await expect(labels).toHaveText(["cukor", "zsák"])
+    const both = [expect.any(Number), expect.any(Number)]
+    expect(await save(page, "Mentés és szerkesztés", "POST")).toMatchObject({
+      status: 201,
+      body: { label_ids: both, author_name: "Őz szakkör" },
+    })
+    await expect(page).toHaveURL(/\/admin\/posts\/\d+$/)
+
+    // Only a label changes, and the history has the save (POS-H16).
+    await page
+      .getByRole("button", { name: "„zsák” levétele", exact: true })
+      .click()
+    expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
+      status: 200,
+      body: { label_ids: [expect.any(Number)], author_name: "Őz szakkör" },
+    })
+    await expect(labels).toHaveText(["cukor"])
+
+    const entry = await openFirstRevision(page)
+    await expect(labels).toHaveText(["cukor", "zsák"])
+    expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
+      status: 200,
+      body: { label_ids: both, author_name: "Őz szakkör" },
+    })
+    await expect(entry).toContainText("Visszaállítás egy korábbi változatra")
   })
 
   test("show the server's refusals at their inputs and keep the form", async ({

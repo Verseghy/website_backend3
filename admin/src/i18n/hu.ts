@@ -321,7 +321,8 @@ export const hu = {
       not_available: "Ez a funkció még nem érhető el.",
     },
     // The controls that the resource forms share (SHR-06, LBL-02): the save
-    // toolbar and the colour picker. ADR 0048 adds them to `app.*`.
+    // toolbar, the colour picker and the record picker. ADR 0048 adds them to
+    // `app.*`.
     form: {
       save_and_back: "Mentés és vissza",
       save_and_edit: "Mentés és szerkesztés",
@@ -344,6 +345,24 @@ export const hu = {
         pending: "%{name}: a mentéssel töltődik fel.",
         // On a create page (ADR 0015 §5).
         after_first_save: "Képfeltöltés az első mentés után lehetséges.",
+      },
+      // The field that refers to other records, such as a post's labels
+      // (`RecordPicker`). The first three are its button: for a field with
+      // several records, and for one that holds none or one.
+      picker: {
+        add: "Hozzáadás",
+        choose: "Kiválasztás",
+        replace: "Csere",
+        // What a screen reader calls the search box and the list under it.
+        search: "Keresés név szerint",
+        offered: "Választható elemek",
+        no_match: "Nincs találat.",
+        more: "Több találat is van. Írj be többet a névből!",
+        failed: "A lista betöltése nem sikerült. Zárd be, és nyisd meg újra!",
+        remove: "„%{name}” levétele",
+        // A chosen record that the list does not answer; `name` is `#` and
+        // its id when the name is not known.
+        unavailable: "%{name} (lomtárban vagy törölve)",
       },
     },
   },
@@ -423,6 +442,7 @@ export const hu = {
         date: "Dátum",
         // Draft or published, shown as `enums.post_state`.
         published: "Állapot",
+        labels: "Címkék",
         // Only in the history, which shows ids.
         label_ids: "Címkék azonosítói",
         author_id: "Szerző azonosítója",
@@ -434,6 +454,9 @@ export const hu = {
         description:
           "A hírek listájában a cím alatt jelenik meg, és a megosztott hivatkozásoknál is ez látszik.",
         date: "A bejegyzésnél látszik, és a hírek sorrendjét is ez adja.",
+        labels:
+          "A honlapon a bejegyzésnél látszanak, és rájuk kattintva a többi ilyen bejegyzés is megjelenik.",
+        author: "A honlapon a bejegyzésnél látszik. A közzétételhez kötelező.",
         color: "A bejegyzés kártyájának színe a honlapon.",
       },
       tabs: {
@@ -1084,6 +1107,10 @@ export const hu = {
     // revisions', for example after another editor's save.
     field_unknown_image:
       "Ez a kép nem szerepel ennek az elemnek az előzményei között, ezért nem menthető. Válassz ki egy képet, vagy frissítsd az oldalt!",
+    // A label or an author that went to the trash while the form was open, or
+    // that a loaded revision brought back.
+    field_unavailable_record:
+      "Olyan elem is ki van választva, amely a lomtárban van, vagy már törölték. Vedd le, vagy válassz helyette másikat!",
     // A save that was loaded from a revision which the record does not have.
     // It belongs to no input, so it is a notification; the button that it
     // names is in the notice above the form (`history.revert.undo`).

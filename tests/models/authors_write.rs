@@ -19,8 +19,7 @@ use backend3::{
     models::{
         activity_log,
         authors::{ActiveModel, EditAuthorError, Entity, Model},
-        owned_files::refused_field,
-        revisions,
+        revisions::{self, refused_field},
     },
 };
 use loco_rs::model::{ModelError, ModelResult};

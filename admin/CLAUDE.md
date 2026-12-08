@@ -124,11 +124,13 @@ ADR 0005 (bindings) before changing anything here.
   as `revert_of` with the next save.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
-  access gates. A colour is a `ColorInput`. A long form puts its inputs into
-  the tabs of `src/resources/FormTabs.tsx`, whose closed panels stay mounted,
-  so every save sends all of them, and a refused save opens the tab of the
-  refused input. A help text is the `helperText` of an input, a
-  `resources.<resource>.help.*` key. A record's own image is an
+  access gates. A colour is a `ColorInput`. A field that names other records
+  by id is a `RecordPicker` (`src/resources/RecordPicker.tsx`), not the kit's
+  autocomplete inputs, which hide an id whose record is in the trash. A long
+  form puts its inputs into the tabs of `src/resources/FormTabs.tsx`, whose
+  closed panels stay mounted, so every save sends all of them, and a refused
+  save opens the tab of the refused input. A help text is the `helperText` of
+  an input, a `resources.<resource>.help.*` key. A record's own image is an
   `ImageInput` (`src/resources/ImageInput.tsx`), never the kit's: it shows,
   replaces and clears the image, and refuses a wrong type or size at once.
   The form holds the chosen `File` until the save, when `createWriteHandlers`
@@ -215,10 +217,10 @@ ADR 0005 (bindings) before changing anything here.
   editor, screen, enum or error namespace; `app.*` is only the shell that no
   screen owns (title, footer, about page, update prompt, data-provider
   notice) and, under `app.form`, the controls that every resource form shares
-  (the save buttons, the colour picker's label); ADR 0030 §3 and ADR 0048
-  have the details. A new top-level namespace needs an amending ADR and an
-  entry in `NAMESPACES` of `src/i18n/key-usage.test.ts`, which a test there
-  checks (ADR 0030 §4).
+  (the save buttons, the colour picker's label, the record picker); ADR 0030
+  §3 and ADR 0048 have the details. A new top-level namespace needs an
+  amending ADR and an entry in `NAMESPACES` of `src/i18n/key-usage.test.ts`,
+  which a test there checks (ADR 0030 §4).
 - **Authentication (ADR 0006).** The auth provider in
   `src/auth/auth-provider.ts` is the only code that talks to
   `/api/admin/auth`. The session is an `HttpOnly` cookie, so the admin never

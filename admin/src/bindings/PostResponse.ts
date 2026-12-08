@@ -32,6 +32,16 @@ color: string,
  */
 index_image: string | null, 
 /**
+ * The ids of the post's labels, ascending, with those of labels in the
+ * trash: the labels' list does not answer them, and a restored label is
+ * back on its posts. Send them back as they are to keep them.
+ */
+label_ids: Array<number>, 
+/**
+ * The id of the post's author, or `null` for a draft without one.
+ */
+author_id: number | null, 
+/**
  * The name of the post's author, or `null` for a draft without one.
  */
 author_name: string | null, 
