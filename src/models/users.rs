@@ -532,8 +532,10 @@ const NO_ACCOUNT_ID: i64 = 0;
 /// entries whose actor the account is.
 ///
 /// The own password change records a wrong current password with it too
-/// (ADR 0023 §3). The actor stays the system there: whoever guesses with a
-/// session is not known to be the account's owner.
+/// (ADR 0023 §3), with the same entries and the system as their actor: whoever
+/// guesses with a session is not known to be the account's owner. The
+/// maintainer decided so, also for the own e-mail change and for turning
+/// two-factor sign-in off (research: DECISIONS R43 (D192)).
 ///
 /// A transaction does not compile:
 ///

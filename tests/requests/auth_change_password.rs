@@ -21,6 +21,7 @@ use axum_test::{TestResponse, TestServer};
 use backend3::{
     controllers::admin::auth::sign_in_rules,
     domain::{
+        activity::Actor,
         password_hash::{PasswordHashKind, classify},
         session::SessionScope,
         session_cookie::cleared_session_cookie,
@@ -137,14 +138,17 @@ async fn me(server: &TestServer, token: &str) -> StatusCode {
 }
 
 /// Every activity entry's action, record and actor, oldest first.
-async fn entries(ctx: &AppContext) -> Vec<(String, Option<i64>, Option<i64>)> {
+async fn entries(ctx: &AppContext) -> Vec<(String, Option<i64>, Actor)> {
     activity_log::Entity::find()
         .order_by_asc(activity_log::Column::Id)
         .all(&ctx.db)
         .await
         .expect("read the log")
         .into_iter()
-        .map(|entry| (entry.action, entry.entity_id, entry.actor_id))
+        .map(|entry| {
+            let actor = entry.actor().expect("a known actor");
+            (entry.action, entry.entity_id, actor)
+        })
         .collect()
 }
 
@@ -328,11 +332,12 @@ async fn a_wrong_current_password_counts_as_a_failed_sign_in() {
         // Two failures, the lock of the second, and both refusals.
         assert_eq!(login_samples(&ctx), ["2", "1", "0", "2"]);
 
-        // The session holds, the account is untouched, and no failure is put
-        // on its owner (recipe 8 of the project skill).
+        // The session holds, the account is untouched, and the entries are a
+        // failed sign-in's, with the system as the actor, never the account's
+        // owner (research: DECISIONS R43 (D192)).
         assert_eq!(me(&server, &session).await, StatusCode::OK);
         assert_eq!(stored(&ctx, &user).await, user);
-        let of_the_system = |action: &str| (action.to_owned(), Some(user.id), None);
+        let of_the_system = |action: &str| (action.to_owned(), Some(user.id), Actor::System);
         assert_eq!(
             entries(&ctx).await,
             [

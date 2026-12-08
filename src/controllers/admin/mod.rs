@@ -333,7 +333,7 @@ mod tests {
         let mut exposition = String::new();
         encode(&mut exposition, &registry).expect("encodes");
         assert!(
-            exposition.contains("\nlogin_throttled_total 1\n"),
+            exposition.contains("\nbackend3_login_throttled_total 1\n"),
             "{exposition}"
         );
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
