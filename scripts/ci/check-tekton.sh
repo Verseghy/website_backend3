@@ -15,7 +15,8 @@
 #      pull-request.yaml: PR builds would queue with master builds behind
 #      `concurrency_limit: 1`).
 #   2. push.yaml is a tekton.dev/v1 PipelineRun named build-backend3 that runs
-#      only on push events to master.
+#      only on push events to master, and whose pods the hub's descheduler
+#      leaves alone (annotation prefer-no-eviction).
 #   3. Its single task's SCRIPT creates a Shipwright BuildRun with
 #      generateName backend3-pac-, source revision {{ revision }} of
 #      https://github.com/Verseghy/website_backend3, strategy buildah-ubi9 of
@@ -175,6 +176,8 @@ check_push_yaml() {
     problem "push.yaml: annotation pipelinesascode.tekton.dev/on-event must be '[push]' (master builds only)."
   [[ $(yq_get "$file" '.metadata.annotations["pipelinesascode.tekton.dev/on-target-branch"]') == '[master]' ]] ||
     problem "push.yaml: annotation pipelinesascode.tekton.dev/on-target-branch must be '[master]'."
+  [[ $(yq_get "$file" '.metadata.annotations["descheduler.alpha.kubernetes.io/prefer-no-eviction"]') == true ]] ||
+    problem "push.yaml: annotation descheduler.alpha.kubernetes.io/prefer-no-eviction must be 'true' (the hub's descheduler would evict the pod that waits for the build)."
 
   local tasks
   tasks=$(yq '.spec.pipelineSpec.tasks | length' "$file")

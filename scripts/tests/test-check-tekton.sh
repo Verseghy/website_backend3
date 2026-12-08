@@ -158,6 +158,8 @@ run_case "a pull_request event fails" 1 --contains "on-event must be '[push]'" -
   bash "$SCRIPT" --root "$(variant pr-event "s/on-event: '\[push\]'/on-event: '[pull_request]'/")"
 run_case "a renamed PipelineRun fails" 1 --contains "build-backend3" -- \
   bash "$SCRIPT" --root "$(variant name 's/name: build-backend3/name: build-backend2/')"
+run_case "a missing no-eviction annotation fails" 1 --contains "prefer-no-eviction must be 'true'" -- \
+  bash "$SCRIPT" --root "$(variant evictable '/^    descheduler\.alpha\.kubernetes\.io\/prefer-no-eviction:/d')"
 
 # Rule 1: only push.yaml.
 dir=$(variant with-pr 's/^$//')
