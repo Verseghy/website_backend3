@@ -6,7 +6,11 @@
 //! command text, so they can be bypassed. This guard cannot: `App` calls it
 //! from `Hooks::load_config`, which every Loco entry point runs (the test boot
 //! helpers, `cargo loco` and the `backend3-cli` binary) before any connection
-//! is made.
+//! is made. It covers the connections that this process opens. The
+//! `sea-orm-cli` that `db entities` starts gets the checked URI and the same
+//! environment, but also loads a `.env` file from the working directory or one
+//! above it, which the guard does not see: a `PGHOSTADDR` in that file counts
+//! there when the environment has none.
 //!
 //! The rules (ADR 0024 §4, layer 3):
 //!
@@ -18,20 +22,50 @@
 //!    connection it acts on is local.
 //! 3. In `production`, a destructive start-up flag is never allowed.
 //!
+//! A connection is local when every host in its URI is local and the
+//! `PGHOSTADDR` environment variable names no other address (below). ADR 0024
+//! names only the URI's host; ADR 0051 adds the variable, because the driver may
+//! connect to it instead.
+//!
 //! "Local" means `localhost`, `127.0.0.1`, `::1` or a Unix socket (a host
 //! that starts with `/`). Anything else is not local, including other
 //! loopback spellings such as `127.0.0.2` or `0.0.0.0`: the list is short on
 //! purpose, so nobody has to reason about which aliases are safe.
 //!
-//! The host is read the way the PostgreSQL driver (sqlx 0.9) reads it: from
-//! the URI authority and from every `host` and `hostaddr` query parameter,
-//! because sqlx lets those parameters override the authority. All of them
-//! must be local. A URI without any host is refused in local-only
-//! environments, because sqlx would then take the host from the `PGHOST` or
-//! `PGHOSTADDR` environment variables, which this pure function cannot see.
+//! The guard does not work out which of several hosts the PostgreSQL driver
+//! would dial, because sqlx 0.9.0 and 0.9.1 choose differently. Everything
+//! that can name the server must be local instead. These are all the inputs
+//! from which sqlx-postgres 0.9.0 and 0.9.1 take it; Sea-ORM and Loco's
+//! Postgres queue parse their URI with the driver and add none:
 //!
-//! Error messages name the environment, the configuration key and the host,
-//! never the URI itself: it may contain a password.
+//! - **The URI's authority and its `host` and `hostaddr` parameters.** The
+//!   parameters can override the authority.
+//! - **`PGHOSTADDR`.** In sqlx 0.9.0 it is only the default host, which any
+//!   host in the URI replaces. sqlx 0.9.1 keeps it apart from the host and
+//!   dials it first, so `PGHOSTADDR=192.0.2.1` with a `localhost` URI
+//!   connects to 192.0.2.1; only a Unix socket or the URI's own `hostaddr`
+//!   goes before it. The guard refuses an address that is not local with
+//!   every URI, those two included: the rule then needs no knowledge of the
+//!   driver's order. A value that is not an IP address is ignored, as
+//!   sqlx 0.9.1 ignores it; sqlx 0.9.0 would use it only for a URI without a
+//!   host, which is refused anyway. `App::load_config` reads the variable and
+//!   passes it in, because this module reads no environment (ADR 0008).
+//! - **`PGHOST`, and without it a default socket directory or `localhost`.**
+//!   sqlx uses them only when the URI has neither an authority host nor a
+//!   `host` parameter. Without a `hostaddr` parameter either, the URI is not
+//!   local, whatever `PGHOST` says. With only a local `hostaddr`, sqlx 0.9.0
+//!   connects to that address; sqlx 0.9.1 does too, unless these defaults give
+//!   a socket directory, which it then uses and which is local as well. So the
+//!   guard needs no value for `PGHOST`.
+//!
+//! `PGPORT`, `PGDATABASE` and `PGUSER` fill in what the URI leaves out, but
+//! choose no other machine. `PGPASSFILE` and `~/.pgpass` only give a password.
+//! sqlx reads no `PGSERVICE` and no `pg_service.conf`. A local port or socket
+//! that a tunnel forwards to another machine looks local here, and so does a
+//! `localhost` that the system's resolver points elsewhere.
+//!
+//! Error messages name the environment, the configuration key and the host or
+//! address, never the URI itself: it may contain a password.
 
 // `core::net` holds the same address types as `std::net`, without any of the
 // socket APIs; `src/domain/` must not name `std::net` (ADR 0008).
@@ -45,6 +79,10 @@ pub const PRODUCTION: &str = "production";
 
 /// The environments in which every database URI must be local.
 pub const LOCAL_ONLY_ENVIRONMENTS: &[&str] = &["development", "test", "e2e"];
+
+/// The environment variable that gives the PostgreSQL driver an address to
+/// connect to. `App::load_config` reads it and passes its value to [`check`].
+pub const HOSTADDR_VARIABLE: &str = "PGHOSTADDR";
 
 /// The URI schemes that sqlx accepts for PostgreSQL.
 pub const POSTGRES_SCHEMES: &[&str] = &["postgres", "postgresql"];
@@ -192,12 +230,31 @@ pub fn is_local_tcp_host(host: &str) -> bool {
             .parse::<Ipv6Addr>()
             .is_ok_and(|address| address == Ipv6Addr::LOCALHOST);
     }
-    host.eq_ignore_ascii_case("localhost")
-        || match host.parse::<IpAddr>() {
-            Ok(IpAddr::V4(address)) => address == Ipv4Addr::LOCALHOST,
-            Ok(IpAddr::V6(address)) => address == Ipv6Addr::LOCALHOST,
-            Err(_) => false,
-        }
+    host.eq_ignore_ascii_case("localhost") || host.parse().is_ok_and(is_local_address)
+}
+
+/// Whether an IP address is one of the two local ones, `127.0.0.1` and `::1`.
+///
+/// - `address`: the address a driver would connect to.
+fn is_local_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => address == Ipv4Addr::LOCALHOST,
+        IpAddr::V6(address) => address == Ipv6Addr::LOCALHOST,
+    }
+}
+
+/// The address in `PGHOSTADDR` when it is one the guard must refuse: an IP
+/// address that is not local. `None` when the variable is unset, names a local
+/// address, or holds anything else, which the driver ignores (see the module
+/// documentation).
+///
+/// - `pghostaddr`: the variable's value. It is parsed as sqlx parses it, with
+///   the standard library's `IpAddr`: no brackets, blanks or zone.
+fn non_local_hostaddr(pghostaddr: Option<&str>) -> Option<IpAddr> {
+    pghostaddr?
+        .parse()
+        .ok()
+        .filter(|address| !is_local_address(*address))
 }
 
 /// One database connection that the configuration asks for.
@@ -247,6 +304,22 @@ pub enum Refusal {
         /// The configuration key of the URI.
         uri_key: String,
     },
+    /// Rule 1: a non-local `PGHOSTADDR` in a local-only environment.
+    #[error(
+        "Refusing to start: LOCO_ENV={environment}, but the environment variable \
+         {HOSTADDR_VARIABLE} is '{address}', and the PostgreSQL driver may connect to that \
+         address instead of the host in {uri_key}. Tests and development may only use a local \
+         database (localhost, 127.0.0.1, ::1 or a Unix socket). Unset {HOSTADDR_VARIABLE}, or \
+         set it to 127.0.0.1 or ::1."
+    )]
+    NonLocalHostaddr {
+        /// The environment name.
+        environment: String,
+        /// The configuration key of the first URI it would redirect.
+        uri_key: String,
+        /// The address in the variable.
+        address: IpAddr,
+    },
     /// Rule 1: a URI that is not a PostgreSQL URI in a local-only environment.
     #[error(
         "Refusing to start: LOCO_ENV={environment}, but {uri_key} is not a valid PostgreSQL \
@@ -286,6 +359,24 @@ pub enum Refusal {
         /// A description of the host that was found.
         target: String,
     },
+    /// Rule 2: a destructive start-up flag while `PGHOSTADDR` is not local.
+    #[error(
+        "Refusing to start: LOCO_ENV={environment} sets {flag} to true, but the environment \
+         variable {HOSTADDR_VARIABLE} is '{address}', and the PostgreSQL driver may connect to \
+         that address instead of the host in {uri_key}. Destructive start-up flags may only act \
+         on a local database (localhost, 127.0.0.1, ::1 or a Unix socket). Set the flag to \
+         false, or unset {HOSTADDR_VARIABLE}."
+    )]
+    DestructiveFlagWithNonLocalHostaddr {
+        /// The environment name.
+        environment: String,
+        /// The configuration key of the flag.
+        flag: String,
+        /// The configuration key of the URI.
+        uri_key: String,
+        /// The address in the variable.
+        address: IpAddr,
+    },
 }
 
 /// Checks the database connections of one configuration against the rules of
@@ -295,14 +386,22 @@ pub enum Refusal {
 ///   for.
 /// - `connections`: every database connection the configuration describes,
 ///   with the destructive flags that act on each.
+/// - `pghostaddr`: the value of the `PGHOSTADDR` environment variable
+///   ([`HOSTADDR_VARIABLE`]) of the process that will connect, `None` when it
+///   is unset. It applies to every connection.
 ///
 /// # Errors
 ///
 /// Returns a [`Refusal`] that names the environment, the configuration key
-/// and the host involved. Production flags are checked first, then each
-/// connection in the given order.
-pub fn check(environment: &str, connections: &[Connection<'_>]) -> Result<(), Refusal> {
+/// and the host or address involved. Production flags are checked first, then
+/// each connection in the given order, its URI before `pghostaddr`.
+pub fn check(
+    environment: &str,
+    connections: &[Connection<'_>],
+    pghostaddr: Option<&str>,
+) -> Result<(), Refusal> {
     let class = classify_environment(environment);
+    let hostaddr = non_local_hostaddr(pghostaddr);
 
     if class == EnvironmentClass::Production
         && let Some(flag) = connections
@@ -349,9 +448,27 @@ pub fn check(environment: &str, connections: &[Connection<'_>]) -> Result<(), Re
                 target: found.describe(),
             });
         }
+        if let Some(address) = hostaddr {
+            if class == EnvironmentClass::LocalOnly {
+                return Err(Refusal::NonLocalHostaddr {
+                    environment: environment.to_owned(),
+                    uri_key: connection.uri_key.to_owned(),
+                    address,
+                });
+            }
+            if let Some(flag) = connection.enabled_destructive_flags.first() {
+                return Err(Refusal::DestructiveFlagWithNonLocalHostaddr {
+                    environment: environment.to_owned(),
+                    flag: (*flag).to_owned(),
+                    uri_key: connection.uri_key.to_owned(),
+                    address,
+                });
+            }
+        }
     }
     Ok(())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,6 +483,12 @@ mod tests {
             uri,
             enabled_destructive_flags: flags.to_vec(),
         }
+    }
+
+    /// The guard with `PGHOSTADDR` unset, for the tests of the URI and flag
+    /// rules. The tests of `PGHOSTADDR` call `super::check`.
+    fn check(environment: &str, connections: &[Connection<'_>]) -> Result<(), Refusal> {
+        super::check(environment, connections, None)
     }
 
     #[test]
@@ -397,6 +520,7 @@ mod tests {
             "postgres://%2Frun%2Fpostgresql/db",
             "postgres:///db?host=/run/postgresql",
             "postgres://localhost/db?host=/tmp&hostaddr=127.0.0.1",
+            "postgres:///db?hostaddr=127.0.0.1",
             "postgres://localhost/db?host=[::1]",
             "  postgres://localhost/db  ",
         ] {
@@ -641,6 +765,175 @@ mod tests {
     fn no_connections_is_fine() {
         assert_eq!(check("test", &[]), Ok(()));
         assert_eq!(check("production", &[]), Ok(()));
+        // Nothing connects, so PGHOSTADDR redirects nothing.
+        assert_eq!(super::check("test", &[], Some("192.0.2.1")), Ok(()));
+    }
+
+    #[test]
+    fn only_a_non_local_ip_address_in_pghostaddr_counts() {
+        for (value, address) in [
+            ("192.0.2.1", "192.0.2.1"),
+            ("10.0.0.5", "10.0.0.5"),
+            ("2001:db8::1", "2001:db8::1"),
+            // The short list of local addresses holds here too.
+            ("127.0.0.2", "127.0.0.2"),
+            ("0.0.0.0", "0.0.0.0"),
+            ("::", "::"),
+            ("::ffff:127.0.0.1", "::ffff:127.0.0.1"),
+        ] {
+            assert_eq!(
+                non_local_hostaddr(Some(value)).map(|address| address.to_string()),
+                Some(address.to_owned()),
+                "{value}"
+            );
+        }
+        for value in [
+            "127.0.0.1",
+            "::1",
+            "0:0:0:0:0:0:0:1",
+            // No IP address for the driver's parser, so the driver ignores it.
+            "",
+            "localhost",
+            "db.example.org",
+            " 192.0.2.1",
+            "192.0.2.1:5432",
+            "192.0.2.1,192.0.2.2",
+            "192.0.2.01",
+            "192.0.513",
+            "[2001:db8::1]",
+            "fe80::1%eth0",
+        ] {
+            assert_eq!(non_local_hostaddr(Some(value)), None, "{value}");
+        }
+        assert_eq!(non_local_hostaddr(None), None);
+    }
+
+    /// URIs that pass the host rule by every route: a TCP host, a Unix socket
+    /// and a `hostaddr` of their own.
+    const LOCAL_URIS: &[&str] = &[
+        "postgres://loco:secret@localhost:5432/x",
+        "postgres://loco:secret@127.0.0.1:5432/x",
+        "postgres://loco:secret@%2Frun%2Fpostgresql/x",
+        "postgres:///x?host=/run/postgresql",
+        "postgres://loco:secret@localhost/x?hostaddr=127.0.0.1",
+        "postgres:///x?hostaddr=127.0.0.1",
+    ];
+
+    #[test]
+    fn local_only_environments_refuse_a_non_local_pghostaddr_with_every_uri() {
+        for environment in LOCAL_ONLY_ENVIRONMENTS {
+            for uri in LOCAL_URIS {
+                let refusal = super::check(environment, &[connection(uri, &[])], Some("192.0.2.1"))
+                    .expect_err("a non-local PGHOSTADDR must be refused");
+                assert_eq!(
+                    refusal,
+                    Refusal::NonLocalHostaddr {
+                        environment: (*environment).to_owned(),
+                        uri_key: "database.uri".to_owned(),
+                        address: IpAddr::from([192, 0, 2, 1]),
+                    },
+                    "{uri}"
+                );
+                let message = refusal.to_string();
+                assert!(
+                    message.starts_with(&format!(
+                        "Refusing to start: LOCO_ENV={environment}, but the environment variable \
+                         PGHOSTADDR is '192.0.2.1'"
+                    )),
+                    "{message}"
+                );
+                assert!(
+                    message.ends_with("Unset PGHOSTADDR, or set it to 127.0.0.1 or ::1."),
+                    "{message}"
+                );
+                assert!(!message.contains("secret"), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_local_pghostaddr_never_excuses_the_uri() {
+        assert!(matches!(
+            super::check(
+                "test",
+                &[connection("postgres://db.example.org/x", &[])],
+                Some("127.0.0.1")
+            ),
+            Err(Refusal::NonLocalHost { .. })
+        ));
+        assert!(matches!(
+            super::check("test", &[connection("postgres:///x", &[])], Some("::1")),
+            Err(Refusal::NoHost { .. })
+        ));
+        assert!(matches!(
+            super::check(
+                "staging",
+                &[connection("postgres://postgres/x", &[TRUNCATE])],
+                Some("127.0.0.1")
+            ),
+            Err(Refusal::DestructiveFlagOnNonLocalDatabase { .. })
+        ));
+    }
+
+    #[test]
+    fn a_non_local_uri_is_reported_before_pghostaddr() {
+        assert!(matches!(
+            super::check(
+                "test",
+                &[connection("postgres://db.example.org/x", &[])],
+                Some("192.0.2.1")
+            ),
+            Err(Refusal::NonLocalHost { .. })
+        ));
+    }
+
+    #[test]
+    fn other_environments_refuse_a_non_local_pghostaddr_only_with_a_flag() {
+        for environment in ["production", "staging"] {
+            for uri in ["postgres://localhost/x", "postgres://postgres/x"] {
+                assert_eq!(
+                    super::check(environment, &[connection(uri, &[])], Some("192.0.2.1")),
+                    Ok(()),
+                    "{environment}: {uri}"
+                );
+            }
+        }
+        // The flag may be on any connection, not only the first.
+        let connections = [
+            connection("postgres://localhost/x", &[]),
+            Connection {
+                uri_key: "queue.uri",
+                uri: "postgres://localhost/x",
+                enabled_destructive_flags: vec!["queue.dangerously_flush"],
+            },
+        ];
+        let refusal = super::check("staging", &connections, Some("2001:db8::1"))
+            .expect_err("a flag with a non-local PGHOSTADDR must be refused");
+        assert_eq!(
+            refusal,
+            Refusal::DestructiveFlagWithNonLocalHostaddr {
+                environment: "staging".to_owned(),
+                flag: "queue.dangerously_flush".to_owned(),
+                uri_key: "queue.uri".to_owned(),
+                address: "2001:db8::1".parse().expect("an IPv6 address"),
+            }
+        );
+        let message = refusal.to_string();
+        assert!(
+            message.contains("sets queue.dangerously_flush to true")
+                && message.contains("PGHOSTADDR is '2001:db8::1'")
+                && message.ends_with("Set the flag to false, or unset PGHOSTADDR."),
+            "{message}"
+        );
+        // Production refuses the flag itself, whatever the address.
+        assert!(matches!(
+            super::check(
+                "production",
+                &[connection("postgres://localhost/x", &[TRUNCATE])],
+                Some("192.0.2.1")
+            ),
+            Err(Refusal::DestructiveFlagInProduction { .. })
+        ));
     }
 
     /// A DNS-style host name that is never `localhost`.
@@ -794,6 +1087,47 @@ mod tests {
         }
 
         #[test]
+        fn every_other_address_in_pghostaddr_is_refused_where_only_local_is_allowed(
+            address in any::<IpAddr>(),
+            uri in proptest::sample::select(LOCAL_URIS),
+            environment in prop_oneof![Just("test"), Just("development"), Just("e2e")],
+            flags in proptest::sample::subsequence(vec![TRUNCATE, RECREATE], 0..=2),
+        ) {
+            prop_assume!(address != Ipv4Addr::LOCALHOST && address != Ipv6Addr::LOCALHOST);
+            let value = address.to_string();
+            prop_assert_eq!(
+                super::check(environment, &[connection(uri, &flags)], Some(&value)),
+                Err(Refusal::NonLocalHostaddr {
+                    environment: environment.to_owned(),
+                    uri_key: "database.uri".to_owned(),
+                    address,
+                })
+            );
+            let elsewhere = super::check("staging", &[connection(uri, &flags)], Some(&value));
+            prop_assert_eq!(elsewhere.is_err(), !flags.is_empty());
+        }
+
+        #[test]
+        fn a_pghostaddr_that_is_local_or_no_address_changes_nothing(
+            value in prop_oneof![
+                Just("127.0.0.1".to_owned()),
+                Just("::1".to_owned()),
+                remote_host(),
+                any::<String>().prop_filter("no address", |value| value.parse::<IpAddr>().is_err()),
+            ],
+            host in prop_oneof![local_host(), remote_host(), Just(String::new())],
+            environment in prop_oneof![Just("test"), Just("staging"), Just("production")],
+            flags in proptest::sample::subsequence(vec![TRUNCATE, RECREATE], 0..=2),
+        ) {
+            let uri = format!("postgres://{host}/db");
+            let connections = [connection(&uri, &flags)];
+            prop_assert_eq!(
+                super::check(environment, &connections, Some(&value)),
+                check(environment, &connections)
+            );
+        }
+
+        #[test]
         fn production_refuses_any_destructive_flag(
             host in prop_oneof![local_host(), remote_host()],
             flags in proptest::sample::subsequence(vec![TRUNCATE, RECREATE], 1..=2),
@@ -812,8 +1146,11 @@ mod tests {
             host in remote_host(),
             environment in prop_oneof![Just("test"), Just("staging"), Just("production")],
         ) {
-            let uri = format!("postgres://user:{password}@{host}/db");
-            if let Err(refusal) = check(environment, &[connection(&uri, &[TRUNCATE])]) {
+            for (host, pghostaddr) in [(host.as_str(), None), ("localhost", Some("192.0.2.1"))] {
+                let uri = format!("postgres://user:{password}@{host}/db");
+                let refusal =
+                    super::check(environment, &[connection(&uri, &[TRUNCATE])], pghostaddr)
+                        .expect_err("a flag on a database that is not local is refused");
                 prop_assert!(!refusal.to_string().contains(&password));
             }
         }

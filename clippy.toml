@@ -6,7 +6,9 @@ msrv = "1.94"
 disallowed-methods = [
   # Configuration comes from `config/<env>.yaml` through `ctx.config`; only
   # config/production.yaml reads the environment, with `get_env` (ADR 0008,
-  # ADR 0023 §11). Modules receive values as explicit arguments.
+  # ADR 0023 §11). Modules receive values as explicit arguments. The one
+  # exception is PGHOSTADDR, which the PostgreSQL driver itself reads from the
+  # environment: `App::load_config` hands it to the database guard (ADR 0051).
   { path = "std::env::var", reason = "read configuration from ctx.config and pass it down explicitly (ADR 0008)" },
   { path = "std::env::var_os", reason = "read configuration from ctx.config and pass it down explicitly (ADR 0008)" },
   { path = "std::env::vars", reason = "read configuration from ctx.config and pass it down explicitly (ADR 0008)" },

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # guard-bash.sh: the PreToolUse hook that screens every Bash command an agent
 # runs in this repository (layer 2 of the guardrails, ADR 0024 section 4 as
-# amended by ADR 0028, ADR 0035 and ADR 0036).
+# amended by ADR 0028, ADR 0035, ADR 0036 and ADR 0051).
 #
 # Why it exists
 #   Layer 1, the deny rules in .claude/settings.json, matches command text as
@@ -123,6 +123,13 @@
 #   and spellings these readings miss (a cat here-string inside a group,
 #   a heredoc in a group that does not close on the line after its body).
 #   ADR 0035's and ADR 0036's "Negative and risks" list these paths.
+#   Not in those lists, and not read either: the command string of `env -S`
+#   (--split-string), for every check; and for check 2 a percent-encoded
+#   parameter name in a URI (`?host%61ddr=`), and a variable that is set
+#   without a NAME=value word (`read`, `printf -v`, `NAME+=`). An assignment
+#   that the shell gives only to an earlier command hides the environment's
+#   value from check 2 in the later ones too (see scoped_segments). Layer 3
+#   still checks the target of the cargo commands in all of these.
 #
 # Contract with Claude Code (verified against the "Hooks reference" of the
 # Claude Code docs, 2026-10-25)
@@ -199,8 +206,10 @@
 #         because psql prefers -h over PGHOST; an environment variable is
 #         checked unless the command does not use it (see db_targets), so a
 #         local inline PGHOST cannot hide a remote DATABASE_URL;
-#       - it also reads PGHOSTADDR (libpq and sqlx use it) and treats a
-#         PGSERVICE or service= entry as not checkable;
+#       - it also reads PGHOSTADDR (libpq and sqlx connect to it, sqlx 0.9.1
+#         and later even when the URI names a host, so the environment's value
+#         counts beside every URI, ADR 0051) and treats a PGSERVICE or
+#         service= entry as not checkable;
 #       - a true --force on oc delete or oc replace is blocked even without
 #         --grace-period=0, because kubectl then sets the grace period to 0;
 #       - an ApplicationSet counts like an Application, because deleting one
@@ -260,11 +269,12 @@ IFS= read -r -d '' GUARD_JQ <<'JQ' || true
 #   $check - the check number of ADR 0024 section 4 (1 or 2);
 #   $text  - what was refused and what to do instead.
 def msg($check; $text):
-  "Blocked by .claude/hooks/guard-bash.sh (ADR 0024 section 4 as amended by ADR 0028, ADR 0035 and ADR 0036, check \($check)): \($text)\n"
+  "Blocked by .claude/hooks/guard-bash.sh (ADR 0024 section 4 as amended by ADR 0028, ADR 0035, ADR 0036 and ADR 0051, check \($check)): \($text)\n"
   + "The guardrails are described in docs/design/adr/0024-ai-maintainability-instruction-files-the-loco-skill-guardrai.md, section 4, "
   + "docs/design/adr/0028-guardrails-as-built-wider-checks-and-a-fail-closed-hook.md, "
-  + "docs/design/adr/0035-guardrails-for-in-cluster-redis-argo-cd-patches-and-deletion.md "
-  + "and docs/design/adr/0036-guardrails-for-redis-clients-in-new-pods-argocd-app-patch-an.md.";
+  + "docs/design/adr/0035-guardrails-for-in-cluster-redis-argo-cd-patches-and-deletion.md, "
+  + "docs/design/adr/0036-guardrails-for-redis-clients-in-new-pods-argocd-app-patch-an.md "
+  + "and docs/design/adr/0051-pghostaddr-counted-as-a-database-target-beside-every-uri.md.";
 
 # Advice for a block that may be a false positive caused by text that only
 # mentions a command, for example in a commit message.
@@ -2425,10 +2435,15 @@ def redis_client_in_text:
 # one. The environment's value of a variable is checked unless the command
 # does not use it:
 #   - an inline value of the same variable replaces it;
-#   - cargo commands (and sea-orm-cli without -u) connect to DATABASE_URL;
-#     sqlx falls back to PGHOSTADDR or PGHOST only when that URI names no
-#     host, or when no URI is known (the configuration then decides, and
-#     layer 3 checks it, so a remote PGHOST is refused to be safe);
+#   - cargo commands (and sea-orm-cli without -u) connect to DATABASE_URL.
+#     sqlx falls back to PGHOST only when that URI names no host, or when no
+#     URI is known (the configuration then decides, and layer 3 checks it, so
+#     a remote PGHOST is refused to be safe). PGHOSTADDR counts beside every
+#     URI (ADR 0051), unless an inline value replaces it: sqlx 0.9.1 connects
+#     to it even when the URI names a host, and the hook cannot tell which
+#     sqlx a command runs (0.9.0 lets a host in the URI replace it). Layer 3
+#     checks it again for the cargo commands, but nothing else does for
+#     sea-orm-cli;
 #   - psql and pg_restore use PGHOST unless -h, a host= key or a URI host is
 #     given, but libpq connects to PGHOSTADDR even then, and a PGSERVICE entry
 #     cannot be checked at all; they do not read DATABASE_URL, which is
@@ -2455,8 +2470,8 @@ def db_targets($c; $vars):
        else [env_var_targets($vars; "DATABASE_URL")] end) as $uri
       | (if ($options | length) == 0 then $uri[] else empty end
          | select($vars.DATABASE_URL == null)),
-        (if any($uri[]; .host != "") then empty
-         else env_var_targets($vars; "PGHOSTADDR"), env_var_targets($vars; "PGHOST") end)
+        env_var_targets($vars; "PGHOSTADDR"),
+        (if any($uri[]; .host != "") then empty else env_var_targets($vars; "PGHOST") end)
     elif $k == "mysql" then
       (if any($options[]; .host != "") then empty else env_var_targets($vars; "MYSQL_HOST") end),
       (if $explicit then empty
@@ -2473,6 +2488,19 @@ def local_db_advice:
   " Agents only touch local databases: localhost, 127.0.0.1, ::1 or a Unix socket. "
   + "Use the throwaway compose database (`podman-compose up -d postgres`, "
   + "postgres://loco:loco@localhost:5432/backend3_development); any other database is operated by a human.";
+
+# What to do about the environment's PGHOSTADDR: the URI may already name the
+# compose database then, so local_db_advice alone does not help. libpq and
+# sqlx both ignore an empty value, and the hook reads one as "unset", but it
+# does not read `unset` or `env -u`, which stay blocked. Nothing for any other
+# source.
+#   . - the target, from db_targets.
+def hostaddr_advice:
+  if .from == "the environment's PGHOSTADDR" then
+    " PostgreSQL clients may connect to PGHOSTADDR whatever host the URI or -h names. "
+    + "Put an empty `PGHOSTADDR=` before each such command (`PGHOSTADDR= cargo test`), or start the session without the variable; "
+    + "this hook does not read `unset PGHOSTADDR` or `env -u PGHOSTADDR`."
+  else "" end;
 
 # Whether a word of an in-cluster command part can name the program that
 # runs. A path under /etc, /var, /run, /proc, /sys, /dev or /usr/share counts
@@ -2665,7 +2693,7 @@ def check_db_target($vars):
   first(db_commands as $c
     | [db_targets($c; $vars)] | map(select(.local | not)) | .[0] // empty
     | msg(2; "`\($c.name)` would use the database target '\(.host)' (from \(.from)), which is not local or cannot be checked."
-             + local_db_advice));
+             + local_db_advice + hostaddr_advice));
 
 #   $vars - the inline values of the watched variables, by name.
 def check_import_source($vars):
@@ -2684,6 +2712,10 @@ def check_import_source($vars):
 # (nested command strings come after the text they came from), the latest per
 # name. A fixed number of names per segment keeps the work linear in the
 # number of segments, however many assignments the command holds.
+# This does not follow the shell's scoping: a prefix of an earlier command
+# (`PGHOSTADDR=127.0.0.1 true; psql`) or an argument (`echo PGHOST=x; psql`)
+# counts for the later segments too, although they keep the environment's
+# value.
 def scoped_segments:
   reduce .[] as $s ({vars: {}, out: []};
     .vars += ([$s[] | capture("^(?<name>DATABASE_URL|PGHOST|PGHOSTADDR|PGSERVICE|MYSQL_HOST|IMPORT_SOURCE_DATABASE_URL)=(?<value>[\\s\\S]*)$")]
