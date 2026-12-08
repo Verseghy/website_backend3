@@ -34,8 +34,9 @@ export const ADMIN_BASENAME = "/admin"
  * ra-core, which declares its own resource routes relative to it.
  *
  * Give it no `loader`, `middleware` or `lazy`: react-router would then finish
- * a navigation later, and a sign-out relies on the sign-in page being on
- * screen at once (`src/auth/sign-in-navigation.ts`).
+ * a navigation later. A sign-out relies on the sign-in page being on screen at
+ * once (`src/auth/sign-in-navigation.ts`), and a list's search on its own
+ * address being so (`src/resources/ListFilterForm.tsx`).
  *
  * @param adminElement - the admin root (`<AdminApp>`).
  * @returns the route objects, shared by the browser router and test routers.

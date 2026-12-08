@@ -62,11 +62,10 @@ ADR 0005 (bindings) before changing anything here.
   `alwaysOn` (parity SHR-04); the server does the matching, so a screen
   never filters or folds accents itself. The kit's `FilterForm` renders
   `src/resources/ListFilterForm.tsx` around ra-core's `FilterLiveForm`, which
-  on its own can send a removed filter again, or lead back to a list that was
-  just left; never use `FilterLiveForm` directly. One case remains: an edit
-  whose half-second wait ends in the milliseconds between a change of the
-  address (the filter menu, a saved query, the Back button, an opened row) and
-  the next render is still sent over the old filters.
+  on its own can send a removed filter again, lead back to a list that was
+  just left, or undo a sort clicked just before it sends and be undone by one
+  clicked just after; never use `FilterLiveForm` directly. Its module
+  documentation says what remains.
   A text column shows its value through `TruncatedTextField`
   (`<DataTable.Col source="name" field={TruncatedTextField} />`), which
   cuts it to 40 characters; the edit page shows it whole (parity SHR-05).
@@ -295,16 +294,17 @@ ADR 0005 (bindings) before changing anything here.
   account cached behind it (ADR 0006 §2). `src/auth/sign-out-flows.test.tsx`
   counts these for every such way out; a slice that adds one (the forced
   password change, say) adds its test there. Five rules keep it so:
-  - The navigation to the sign-in page, and only that one, is rendered
-    before ra-core clears its caches: the router provider of
-    `src/auth/sign-in-navigation.ts` gives it react-router's `flushSync`.
-    As the React transition that react-router makes of every navigation, it
-    came after the clear, and the old page signed out again and again. It
-    works only while `AdminApp` builds the provider in the data route's own
-    element, the route of `src/router.tsx` has no loader, middleware or lazy
-    part, and the sign-in page is not lazy. Never put
-    `useTransitions={false}` on `<RouterProvider>` instead: it blanks the
-    content area while a lazy page loads.
+  - The navigation to the sign-in page is rendered before ra-core clears its
+    caches: the router provider of `src/auth/sign-in-navigation.ts` gives it
+    react-router's `flushSync`. As the React transition that react-router
+    makes of every navigation, it came after the clear, and the old page
+    signed out again and again. It works only while `AdminApp` builds the
+    provider in the data route's own element, the route of `src/router.tsx`
+    has no loader, middleware or lazy part, and the sign-in page is not lazy.
+    Never put `useTransitions={false}` on `<RouterProvider>` instead: it
+    blanks the content area while a lazy page loads. Only `ListFilterForm`
+    (List screens, above) uses `flushSync` as well, for an address of the
+    list that is on screen.
   - A page that was left gets no more answers: a data-provider call or a
     session check that began before a sign-out, or before a sign-in on the
     sign-in page (below), never settles after it (`answerUnlessLeft` of

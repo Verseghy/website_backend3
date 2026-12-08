@@ -16,10 +16,13 @@
  * replaced the old page before ra-core clears anything, so nothing is left
  * to ask. One sign-out is one navigation (`sign-out-flows.test.tsx`).
  *
- * Why only that navigation: every other one stays a transition, which keeps
- * the old page on screen while a lazy page loads. `useTransitions={false}`
- * on `<RouterProvider>` would end the loop too, but it blanks the content
- * area whenever a lazy page opens.
+ * Why only that one of ra-core's navigations: the others stay transitions,
+ * which keep the old page on screen while a lazy page loads.
+ * `useTransitions={false}` on `<RouterProvider>` would end the loop too, but it
+ * blanks the content area whenever a lazy page opens. The lists' filter form
+ * (`src/resources/ListFilterForm.tsx`) also uses `flushSync`, in navigations
+ * of its own, but only for an address of the list that is on screen, so no
+ * lazy page opens.
  *
  * What it relies on:
  *
