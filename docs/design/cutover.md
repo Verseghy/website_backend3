@@ -96,10 +96,12 @@ Staging is a namespace on the LAN-only hub cluster (Q42). Only developers use it
 
 - PostgreSQL and backend3 with the same images as production;
 - a throwaway MySQL loaded from the newest production dump;
-- a copy of the uploads, for the media server and for the images the import extracts;
+- a copy of the uploads, for the media server, for the images the import extracts and for the import's check that every file its rows name exists ([data-migration.md](data-migration.md) V7);
 - the media server;
 - the Angular REST build, configured for the staging API (see open items);
 - for the dress rehearsal, backend2 and, if it can run there, backend1.
+
+**The copy of the uploads** is brought up to date after the dump is taken, or a file uploaded in between fails V7. The update only adds files. The old admin deletes the files of a deleted record, which the dump may still hold, and the copy keeps the extracted images of earlier nights ([data-migration.md](data-migration.md) §11.1).
 
 **Data rules.** The dumps contain the 40 admin accounts with e-mail addresses and password hashes. Production data stays on staging. It is never committed, attached to an issue, pasted into a PR or used in CI. CI uses synthetic fixtures with the production-only shapes (Q25b). Only pass/fail results and aggregate counts leave staging.
 
@@ -107,7 +109,7 @@ Staging is a namespace on the LAN-only hub cluster (Q42). Only developers use it
 
 A scheduled job on staging (a Kubernetes CronJob, as in [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md)) runs every night:
 
-1. Load the newest dump into the throwaway MySQL. The dump is taken with `--lock-all-tables`. How it reaches staging is in the private runbook.
+1. Load the newest dump into the throwaway MySQL. The dump is taken with `--lock-all-tables`. The copy of the uploads must be at least as new as the dump (section 5.1), or the import fails on V7. How both reach staging is in the private runbook.
 2. Drop and recreate staging's PostgreSQL database, then run the migrations.
 3. Run the import task against the throwaway MySQL, then the release-1 seed (P14).
 4. Save the import report.

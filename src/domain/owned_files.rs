@@ -23,7 +23,9 @@
 //!   revision snapshot under the same name, as `RevisionSnapshot::FIELDS`
 //!   names every column: a purge reads the column's files from every
 //!   revision by that name, and [`snapshot_owners`] refuses a snapshot type
-//!   that lacks it.
+//!   that lacks it. The legacy import checks with the same list that every
+//!   file an imported row names exists (data-migration.md §10, V7;
+//!   `super::import_mysql::files`).
 //! - **A column's values.** [`column_values`] reads the stored values from
 //!   a column's JSON form, a row's or a revision's: a string, or an array
 //!   of strings, with anything else set apart for the caller to warn about.

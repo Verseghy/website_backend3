@@ -21,44 +21,36 @@ use backend3::{
     models::{activity_log, labels, revisions},
 };
 use loco_rs::{app::AppContext, model::ModelError};
-use sea_orm::{EntityTrait, QueryOrder, TransactionTrait};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait};
 use serde_json::{Value, json};
 
 use super::{
-    import_mysql::{Paths, run, start, target_row_counts, with_source},
+    import_mysql::{Paths, Run, run_reported, start, target_row_counts, with_source},
     legacy_rows::with_legacy_rows,
 };
 use crate::support::with_app_at;
-
-/// What a run left behind: its error, if any, and its report files.
-struct Run {
-    error: Option<String>,
-    summary: Value,
-    markdown: String,
-    sheet: String,
-}
 
 /// Runs the task in `mode` with the resolution entries `entries`.
 async fn import_with(ctx: &AppContext, mode: &str, entries: &str) -> Run {
     let paths = Paths::new();
     fs::write(paths.resolutions(), format!("version = 1\n{entries}")).expect("resolutions");
-    let mut arguments = paths.arguments();
-    arguments.insert("mode".to_owned(), mode.to_owned());
-    let error = run(ctx, arguments).await.err();
-    let read = |file: &str| fs::read_to_string(paths.report().join(file)).expect(file);
-    Run {
-        error: error.map(|error| error.to_string()),
-        summary: serde_json::from_str(&read("summary.json")).expect("JSON"),
-        markdown: read("report.md"),
-        sheet: read("signoff.md"),
-    }
+    run_reported(ctx, mode, &paths).await
 }
 
-/// Runs the task in `mode` with the empty resolution list, and returns its
-/// error, if any, with the run's `summary.json` and `report.md`.
-async fn import(ctx: &AppContext, mode: &str) -> (Option<String>, Value, String) {
-    let run = import_with(ctx, mode, "").await;
-    (run.error, run.summary, run.markdown)
+/// Runs the task in `mode` with the empty resolution list.
+async fn import(ctx: &AppContext, mode: &str) -> Run {
+    import_with(ctx, mode, "").await
+}
+
+/// The details of the one `import` activity entry of `labels`.
+async fn labels_entry(ctx: &AppContext) -> Value {
+    let mut entries = activity_log::Entity::find()
+        .filter(activity_log::Column::EntityType.eq("labels"))
+        .all(&ctx.db)
+        .await
+        .expect("entries");
+    assert_eq!(entries.len(), 1, "one entry per table");
+    entries.remove(0).details.expect("details")
 }
 
 #[tokio::test]
@@ -80,13 +72,13 @@ async fn apply_imports_the_labels_verbatim_with_the_snapshot_instant() {
     with_legacy_rows(&rows, |url| async move {
         with_app_at(start(), |_router, ctx, _clock| async move {
             let ctx = with_source(&ctx, &url);
-            let (error, dry_run, _) = import(&ctx, "dry-run").await;
-            assert_eq!(error, None);
+            let dry_run = import(&ctx, "dry-run").await;
+            assert_eq!(dry_run.error, None);
             for (table, rows) in target_row_counts(&ctx.db).await {
                 assert_eq!(rows, 0, "the dry run left a row in {table}");
             }
-            let (error, summary, markdown) = import(&ctx, "apply").await;
-            assert_eq!(error, None);
+            let run = import(&ctx, "apply").await;
+            assert_eq!(run.error, None);
 
             let imported = labels::Entity::find()
                 .order_by_asc(labels::Column::Id)
@@ -123,12 +115,7 @@ async fn apply_imports_the_labels_verbatim_with_the_snapshot_instant() {
                 );
             }
 
-            let entries = activity_log::Entity::find()
-                .all(&ctx.db)
-                .await
-                .expect("entries");
-            assert_eq!(entries.len(), 1);
-            let details = entries[0].details.as_ref().expect("details");
+            let details = labels_entry(&ctx).await;
             assert_eq!(
                 (&details["source_rows"], &details["rows"]),
                 (&json!(3), &json!(3))
@@ -139,10 +126,10 @@ async fn apply_imports_the_labels_verbatim_with_the_snapshot_instant() {
             );
 
             // Both runs report the same tables (data-migration.md §11.2).
-            assert_eq!(summary["tables"], dry_run["tables"]);
+            assert_eq!(run.summary["tables"], dry_run.summary["tables"]);
             assert_eq!(
-                summary["tables"],
-                json!([{
+                run.table("labels"),
+                json!({
                     "table": "labels", "source_table": "posts_labels", "source_rows": 3,
                     "rows": 3, "dropped": [], "merged": [], "refused": [], "next_id": 42,
                     "exempted": [{
@@ -150,17 +137,18 @@ async fn apply_imports_the_labels_verbatim_with_the_snapshot_instant() {
                         "detail": "91 characters, over the limit of 64",
                     }],
                     "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-                }])
+                    "files": null,
+                })
             );
             assert!(
-                markdown.contains(
-                    "| labels | posts\\_labels | 3 | 3 | 0 | 0 | 42 | passed | passed | passed |"
+                run.markdown.contains(
+                    "| labels | posts\\_labels | 3 | 3 | 0 | 0 | 42 | passed | passed | passed | - |"
                 ),
-                "{markdown}"
+                "{}",
+                run.markdown
             );
 
-            let (error, _, _) = import(&ctx, "apply").await;
-            let message = error.expect("a second run");
+            let message = import(&ctx, "apply").await.error.expect("a second run");
             assert!(
                 message.starts_with(
                     "refusing to import: the target table `labels` already holds a row."
@@ -187,8 +175,8 @@ async fn a_dry_run_names_both_refused_labels_and_apply_stops_at_the_first() {
     with_legacy_rows(rows, |url| async move {
         with_app_at(start(), |_router, ctx, _clock| async move {
             let ctx = with_source(&ctx, &url);
-            let (error, summary, markdown) = import(&ctx, "dry-run").await;
-            let message = error.expect("a dry run with refused rows fails");
+            let run = import(&ctx, "dry-run").await;
+            let message = run.error.clone().expect("a dry run with refused rows fails");
             assert_eq!(
                 message,
                 "a rule of the target refuses 2 rows (data-migration.md §4.2, §11.1). An apply \
@@ -198,10 +186,10 @@ async fn a_dry_run_names_both_refused_labels_and_apply_stops_at_the_first() {
                  #rrggbb\n\
                  - `labels` id 3 is refused by UNIQUE labels_live_lower_name_key"
             );
-            assert_eq!(summary["defects"]["records"], json!([]));
-            assert_eq!(summary["outcome"], "failed");
-            assert_eq!(summary["error"], message.as_str());
-            let table = &summary["tables"][0];
+            assert_eq!(run.summary["defects"]["records"], json!([]));
+            assert_eq!(run.summary["outcome"], "failed");
+            assert_eq!(run.summary["error"], message.as_str());
+            let table = run.table("labels");
             assert_eq!((&table["source_rows"], &table["rows"]), (&json!(4), &json!(2)));
             assert_eq!(
                 table["refused"],
@@ -211,18 +199,20 @@ async fn a_dry_run_names_both_refused_labels_and_apply_stops_at_the_first() {
                 ])
             );
             assert!(
-                markdown.contains("| labels | id 3 | UNIQUE labels\\_live\\_lower\\_name\\_key |"),
-                "{markdown}"
+                run.markdown
+                    .contains("| labels | id 3 | UNIQUE labels\\_live\\_lower\\_name\\_key |"),
+                "{}",
+                run.markdown
             );
 
-            let (error, summary, _) = import(&ctx, "apply").await;
-            let message = error.expect("apply stops");
+            let run = import(&ctx, "apply").await;
+            let message = run.error.clone().expect("apply stops");
             assert!(
                 message.starts_with("refusing to import: `labels` id 2 is refused by field rule"),
                 "{message}"
             );
             assert!(!message.contains("id 3"), "{message}");
-            assert_eq!(summary["tables"][0]["checks"]["V1"], "not_run");
+            assert_eq!(run.table("labels")["checks"]["V1"], "not_run");
             for (table, rows) in target_row_counts(&ctx.db).await {
                 assert_eq!(rows, 0, "{table}");
             }
@@ -279,17 +269,17 @@ async fn apply_merges_the_duplicate_names_as_signed() {
             );
 
             assert_eq!(
-                run.summary["tables"],
-                json!([{
+                run.table("labels"),
+                json!({
                     "table": "labels", "source_table": "posts_labels", "source_rows": 6,
                     "rows": 3, "dropped": [5, 9, 31],
                     "merged": [
                         { "id": 5, "into": 22 }, { "id": 9, "into": 4 },
                         { "id": 31, "into": 22 },
                     ],
-                    "refused": [], "exempted": [], "next_id": 32,
+                    "refused": [], "exempted": [], "next_id": 32, "files": null,
                     "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-                }])
+                })
             );
             assert!(
                 run.markdown.contains(
@@ -311,13 +301,10 @@ async fn apply_merges_the_duplicate_names_as_signed() {
                 run.summary["defects"]["records"][0]["paths"],
                 json!(["/search/label/4", "/search/label/9"])
             );
-            let entry = activity_log::Entity::find()
-                .one(&ctx.db)
-                .await
-                .expect("the entry")
-                .expect("one entry");
-            let details = entry.details.expect("details");
-            assert_eq!(details["resolved"], json!({ "D8": [4, 5, 9, 22, 31] }));
+            assert_eq!(
+                labels_entry(&ctx).await["resolved"],
+                json!({ "D8": [4, 5, 9, 22, 31] })
+            );
 
             // The sheet shows the groups, the public page of each label (ADR
             // 0052) and the kept labels, never a name.
@@ -365,7 +352,7 @@ async fn an_uncovered_and_a_changed_group_fail_a_dry_run_and_stop_apply() {
         with_app_at(start(), |_router, ctx, _clock| async move {
             let ctx = with_source(&ctx, &url);
             let run = import_with(&ctx, "dry-run", changed).await;
-            let message = run.error.expect("the dry run fails at its end");
+            let message = run.error.clone().expect("the dry run fails at its end");
             assert!(
                 message.starts_with("the run found 2 defect problems"),
                 "{message}"
@@ -374,7 +361,7 @@ async fn an_uncovered_and_a_changed_group_fail_a_dry_run_and_stop_apply() {
                 message.ends_with(&format!("\n- {uncovered}\n- {mismatch}")),
                 "{message}"
             );
-            let table = &run.summary["tables"][0];
+            let table = run.table("labels");
             assert_eq!((&table["rows"], &table["refused"]), (&json!(3), &json!([])));
             assert_eq!(
                 table["merged"],
@@ -402,7 +389,7 @@ async fn an_uncovered_and_a_changed_group_fail_a_dry_run_and_stop_apply() {
             ] {
                 let run = import_with(&ctx, "apply", &entries).await;
                 assert_eq!(run.error, Some(format!("refusing to import: {problem}")));
-                assert_eq!(run.summary["tables"], json!([]));
+                assert_eq!(run.table("labels"), Value::Null);
             }
             for (table, rows) in target_row_counts(&ctx.db).await {
                 assert_eq!(rows, 0, "{table}");
@@ -423,8 +410,8 @@ async fn a_label_with_u0000_in_its_name_stops_both_modes() {
         with_app_at(start(), |_router, ctx, _clock| async move {
             let ctx = with_source(&ctx, &url);
             for mode in ["dry-run", "apply"] {
-                let (error, summary, markdown) = import(&ctx, mode).await;
-                let message = error.expect(mode);
+                let run = import(&ctx, mode).await;
+                let message = run.error.expect(mode);
                 assert!(
                     message.starts_with(
                         "refusing to import: the legacy table `posts_labels`, id 5, column \
@@ -434,11 +421,13 @@ async fn a_label_with_u0000_in_its_name_stops_both_modes() {
                 );
                 assert!(!message.contains("Titok"), "{message}");
                 // The session ended, and no table was written.
-                assert_eq!(summary["source"]["fingerprint"], "matched", "{mode}");
-                assert_eq!(summary["tables"], json!([]), "{mode}");
+                assert_eq!(run.summary["source"]["fingerprint"], "matched", "{mode}");
+                assert_eq!(run.summary["tables"], json!([]), "{mode}");
                 assert!(
-                    markdown.contains("The run stopped before it wrote a table"),
-                    "{markdown}"
+                    run.markdown
+                        .contains("The run stopped before it wrote a table"),
+                    "{}",
+                    run.markdown
                 );
             }
         })

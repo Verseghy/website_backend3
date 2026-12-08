@@ -11,7 +11,16 @@
 //!    (`models::revisions::append_imported`);
 //! 3. the table's one `import` activity entry;
 //! 4. the identity sequence, above every id that MySQL issued;
-//! 5. the checks V1, V2 and V3, on what is read back from the table.
+//! 5. the checks V1, V2 and V3, on what is read back from the table;
+//! 6. V7, for a table with a column of the file-owner registry
+//!    (`domain::owned_files::FILE_OWNERS`): every file that a written row
+//!    names exists below `storage_root`.
+//!
+//! **A missing file does not stop the writer.** V1 to V3 fail at once,
+//! because their failure is a mistake of the import. A missing file is a fact
+//! about the volume, so it goes into the table's report, and the run fails in
+//! both modes after its last table (`ReportParts::conclude`), which names
+//! every missing file of every table.
 //!
 //! **A row that a rule of the target refuses** (a constraint, or a rule that
 //! the step checked) stops `apply`, and a dry run leaves it out and goes
@@ -31,6 +40,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,
+    path::Path,
 };
 
 use chrono::{DateTime, Utc};
@@ -40,10 +50,12 @@ use sea_orm::{
     IdenStatic, Iterable, RuntimeErr, SqlxPostgresError, Statement, TransactionTrait,
 };
 
+use super::files;
 use crate::{
     domain::{
         activity::{Action, Actor},
         import_mysql::{
+            files::{FileProblem, MissingFile, TableFiles, stored_files},
             options::Mode,
             resolutions::FileDigest,
             source_session::SourceFacts,
@@ -54,7 +66,8 @@ use crate::{
             },
             values::RowKey,
         },
-        revision::RevisionSnapshot,
+        owned_files::{FILE_OWNERS, FileOwner, snapshot_owners},
+        revision::{RevisionSnapshot, snapshot_object},
     },
     models::{
         activity_log::{self, EntityRef, Entry},
@@ -173,6 +186,9 @@ pub struct TableWriter<'a> {
     pub resolutions: FileDigest,
     /// What the source session established: the `AUTO_INCREMENT` values.
     pub source: &'a SourceFacts,
+    /// The run's `storage_root`, where V7 looks for the files that the rows
+    /// name.
+    pub storage_root: &'a Path,
 }
 
 impl TableWriter<'_> {
@@ -188,7 +204,9 @@ impl TableWriter<'_> {
     /// In `apply`, the first row that a rule of the target refuses, naming
     /// the table, the row and the rule. In both modes: a column that the step
     /// left unset, a legacy table without an `AUTO_INCREMENT`, a failed check
-    /// (V1, V2, V3), and any other failed statement.
+    /// (V1, V2, V3), a registered file column that the snapshot type lacks,
+    /// and any other failed statement. A file that V7 misses is no error
+    /// here: the run fails on it at its end.
     pub async fn write<A, S>(
         &self,
         table: EntityTable<A, S>,
@@ -225,6 +243,8 @@ impl TableWriter<'_> {
             resolved,
         } = table;
         let target = S::ENTITY_TYPE;
+        let owners = snapshot_owners(FILE_OWNERS, target, S::FIELDS).map_err(Error::msg)?;
+        report.files = (!owners.is_empty()).then(TableFiles::default);
         report.dropped.clone_from(&dropped);
         report.merged = merged;
         let mut left_out = BTreeSet::new();
@@ -301,15 +321,46 @@ impl TableWriter<'_> {
             next_id: read_back,
         });
         match checked {
-            Ok(checks) => {
-                report.checks = checks;
-                Ok(())
-            }
+            Ok(checks) => report.checks = checks,
             Err(failure) => {
                 report.checks = failure.checks;
-                Err(Error::msg(failure))
+                return Err(Error::msg(failure));
             }
         }
+        if !owners.is_empty() {
+            report.files = Some(self.check_files(&owners, &written)?);
+        }
+        Ok(())
+    }
+
+    /// V7: looks up every file that the `written` rows name in the columns
+    /// `owners`. The look-ups block the thread, as the path checks before the
+    /// run do: the task's process serves nothing else.
+    fn check_files<S: RevisionSnapshot>(
+        &self,
+        owners: &[FileOwner],
+        written: &[(i64, &S)],
+    ) -> Result<TableFiles> {
+        let mut checked = 0;
+        let mut missing = Vec::new();
+        for (id, snapshot) in written {
+            let snapshot = snapshot_object(*snapshot).map_err(Error::msg)?;
+            for file in stored_files(owners, &snapshot) {
+                checked += 1;
+                let found = file
+                    .path
+                    .map_err(FileProblem::NoFileName)
+                    .and_then(|path| files::look_up(self.storage_root, &path));
+                if let Err(problem) = found {
+                    missing.push(MissingFile {
+                        key: RowKey::id(*id),
+                        owner: file.owner,
+                        problem,
+                    });
+                }
+            }
+        }
+        Ok(TableFiles::new(checked, missing))
     }
 
     /// Records the refusal of row `id` of `table` by `rule` in `report`, and

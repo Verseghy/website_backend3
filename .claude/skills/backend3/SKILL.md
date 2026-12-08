@@ -624,7 +624,8 @@ is its specification; each slice adds the step for its own tables.
    precondition mismatch, and each exemption flag of section 4.3; proptests cover
    round trips and idempotence.
 3. **The step** in `src/tasks/import_mysql/<table>.rs` (code that only the
-   task uses, ADR 0008 rule 5; `labels.rs` is the model), called from
+   task uses, ADR 0008 rule 5; `authors.rs` is the model, and `labels.rs`
+   for a step with a defect), called from
    `run(&source_db, &target_db, &ImportOptions, &LoadedResolutions, &mut
    ReportParts)` in `src/tasks/import_mysql/mod.rs`, inside the one
    target transaction that `run` opens (`target::in_import_transaction`,
@@ -659,7 +660,8 @@ is its specification; each slice adds the step for its own tables.
    (section 4.2), and the insert order of section 4.3 names it in the same
    place (`tests/domain/import_target_tables.rs` compares the two).
 
-   The step decodes the rows after the session with a `LegacyRow`
+   The step decodes the rows after the session, and `run` decodes those of
+   every step before the first table is written, with a `LegacyRow`
    (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`, `text`,
    `optional_text` and `boolean` apply the global rules of section 5.3
    (`domain::import_mysql::values`) and stop the run, naming table, row and
@@ -685,10 +687,15 @@ is its specification; each slice adds the step for its own tables.
    step repeats it: the bulk inserts without save hooks, the `import`
    revisions, the one `import` activity entry with the resolution file's
    digest (`LoadedResolutions::digest`, never a second read of the path;
-   section 5.4), the sequence of section 5.1, the checks V1 to V3 and the
-   table's part of the report. A body that the normaliser changed also needs
-   its `import_original` revision first, and a join table has neither an id
-   nor revisions: the first step that needs one of them extends the writer.
+   section 5.4), the sequence of section 5.1, the checks V1 to V3, V7 and the
+   table's part of the report. V7 looks below `storage_root` for every file
+   that a written row names in a column of the file-owner registry
+   (`FILE_OWNERS`, read from the row's revision snapshot), so a table whose
+   columns are registered needs no code for it; a missing file fails the run
+   in both modes, after its last table (section 10). A body that the
+   normaliser changed also needs its `import_original` revision first, and a
+   join table has neither an id nor revisions: the first step that needs one
+   of them extends the writer.
 4. **Refusals** (section 4.2): in `apply`, an uncovered defect instance
    (where the defect needs an entry), a precondition mismatch (a changed
    row, or an entry for a row that the rule no longer finds, except a D3
@@ -699,14 +706,14 @@ is its specification; each slice adds the step for its own tables.
    the writer for the rows, by retrying a failing batch row by row inside
    savepoints, so each refused row is reported and left out. `run` ends with
    `ReportParts::conclude`, which fails a dry run that collected a problem,
-   so it still exits non-zero. A refusal never shows a value of the row: it
-   may be an account. A legacy calendar day
-   converts through `budapest::date_to_stored_midnight`, never
+   so it still exits non-zero, and either mode when a file is missing (V7).
+   A refusal never shows a value of the row: it may be an account. A legacy
+   calendar day converts through `budapest::date_to_stored_midnight`, never
    `date_to_midnight`, and its `NoMidnight` or `AfterTzTable` (a day after
    `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`) stops the import and reports the
    row (ADR 0010 point 6, ADR 0041 §2).
-5. **Verification and report**: the writer runs V1 to V3 and reports the
-   table; add the table to the digests and the other checks of section 10
+5. **Verification and report**: the writer runs V1 to V3 and V7 and reports
+   the table; add the table to the digests and the other checks of section 10
    that touch it, and the step's further data to the run report of section
    11.3: it joins `ReportParts` in `src/domain/import_mysql/report.rs`, as
    the source session's `source` does, and the step fills it through the `parts` that

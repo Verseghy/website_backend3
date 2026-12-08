@@ -10,7 +10,7 @@
 //!
 //! - nothing is trimmed, so the colour must be `#rrggbb` as it stands;
 //! - a name over the length limit is imported and reported, not refused
-//!   (§4.3, §5.3: [`Exemption::LengthLimit`]). The next save in the admin
+//!   (§4.3, §5.3: `Exemption::LengthLimit`). The next save in the admin
 //!   asks for a shorter one.
 //!
 //! **D8.** Labels whose names are equal under the legacy collation become
@@ -44,8 +44,7 @@ use std::{
 use super::{
     defects::{Decisions, DefectId, DefectRule, Instance, Proposal, PublicPath, Subject, Value},
     resolutions::LabelDuplicate,
-    tables::{ExemptedRow, Exemption},
-    values::RowKey,
+    tables::ExemptedRow,
 };
 use crate::domain::{
     input::{self, FieldError, FieldRule},
@@ -80,19 +79,16 @@ impl LegacyLabel {
     /// is not `#rrggbb`.
     pub fn check(&self) -> Result<Option<ExemptedRow>, FieldError> {
         // No limit here: the length is the one rule that is only reported.
-        let name = input::required_text(NAME_FIELD, &self.name, usize::MAX)?;
+        input::required_text(NAME_FIELD, &self.name, usize::MAX)?;
         if !input::is_color(&self.color) {
             return Err(FieldError::new(COLOR_FIELD, FieldRule::InvalidColor));
         }
-        let chars = input::char_count(&name);
-        Ok((chars > NAME_MAX_CHARS).then(|| ExemptedRow {
-            key: RowKey::id(self.id.get().into()),
-            field: NAME_FIELD,
-            exemption: Exemption::LengthLimit {
-                chars,
-                max: NAME_MAX_CHARS,
-            },
-        }))
+        Ok(ExemptedRow::over_length(
+            self.id,
+            NAME_FIELD,
+            &self.name,
+            NAME_MAX_CHARS,
+        ))
     }
 
     /// The snapshot of the label's `import` revision: the imported state,
@@ -291,6 +287,8 @@ mod tests {
             defects::{DefectDetector, DefectOutcome, DefectsPart},
             options::Mode,
             resolutions::parse,
+            tables::Exemption,
+            values::RowKey,
         },
         labels::LabelInput,
     };

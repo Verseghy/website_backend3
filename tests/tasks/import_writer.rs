@@ -7,7 +7,7 @@
 //! made here, so that a row can break a rule that the labels step itself
 //! would have checked; no MySQL source is read. Every name is invented.
 
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, path::Path};
 
 use backend3::{
     domain::{
@@ -113,6 +113,8 @@ async fn write(
             snapshot_at: snapshot_at(),
             resolutions: FileDigest::of(b"version = 1\n"),
             source: &source,
+            // No column of `labels` names a file, so V7 looks for none.
+            storage_root: Path::new("no-such-storage-root"),
         }
         .write(table, &mut reports)
         .await

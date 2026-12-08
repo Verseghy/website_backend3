@@ -45,16 +45,21 @@
 //!    every table's `AUTO_INCREMENT` and the latest timestamp, which
 //!    `snapshot_at` must not precede, and every row of the tables that the
 //!    steps import ([`session`]);
-//! 4. runs the table steps in the insert order of data-migration.md §4.3, so
-//!    far the labels ([`labels`], with D8's merge of duplicate names). A step
-//!    decodes its rows ([`row`]: a value that breaks a global rule of §5.3
-//!    stops the run), builds the target rows with pure functions and hands
+//! 4. decodes the rows of every step, before any is written ([`row`]: a value
+//!    that breaks a global rule of §5.3 stops the run), and runs the table
+//!    steps in the insert order of data-migration.md §4.3, so far the authors
+//!    ([`authors`]) and the labels ([`labels`], with D8's merge of duplicate
+//!    names). A step builds the target rows with pure functions and hands
 //!    them to the shared [`writer`], which writes them with their revisions
-//!    and activity entry, sets the sequence and runs the checks V1 to V3;
-//! 5. concludes the run, last: a run that collected a defect problem or a row
-//!    that a rule of the target refuses fails here, naming every one
-//!    (`ReportParts::conclude`). Only a dry run can collect one, because
-//!    `apply` stops at the first (ADR 0047, data-migration.md §4.2, §11.1).
+//!    and activity entry, sets the sequence, runs the checks V1 to V3 and
+//!    looks for the files that the rows name below `storage_root` (V7,
+//!    [`files`]);
+//! 5. concludes the run, last: a run that collected a defect problem, a row
+//!    that a rule of the target refuses or a missing file fails here, naming
+//!    every one (`ReportParts::conclude`). Only a dry run can collect the
+//!    first two, because `apply` stops at the first (ADR 0047,
+//!    data-migration.md §4.2, §11.1); a missing file fails both modes here
+//!    (§10).
 //!
 //! The other table steps follow. Each brings the defect rules of its tables,
 //! as the labels step brings D8, and runs them through the run's one
@@ -71,7 +76,9 @@
 //! The whole module, and the MySQL driver, exist only with the default Cargo
 //! feature `import-mysql` (data-migration.md §3.3).
 
+pub mod authors;
 pub mod expected_schema;
+pub mod files;
 pub mod labels;
 mod paths;
 pub mod report;
@@ -191,10 +198,11 @@ impl Task for ImportMysql {
 /// checks of the code tables, the refusal of a target that holds data, the
 /// source session ([`session::read`]), the table steps, and, last, the
 /// conclusion of the run, which fails a dry run that collected a problem
-/// (ADR 0047). `apply` commits it, `dry-run` rolls it back, and a failed
-/// run always rolls back. The other table steps come in the slices that
-/// follow (ADR 0025 class d), run their defect rules through the same
-/// [`DefectDetector`], and each adds its part of the report.
+/// (ADR 0047) and any run that misses a file (V7). `apply` commits it,
+/// `dry-run` rolls it back, and a failed run always rolls back. The other
+/// table steps come in the slices that follow (ADR 0025 class d), run their
+/// defect rules through the same [`DefectDetector`], and each adds its part
+/// of the report.
 ///
 /// # Errors
 ///
@@ -204,8 +212,8 @@ impl Task for ImportMysql {
 /// expected DDL, a `snapshot_at` earlier than the latest timestamp in the
 /// source, a legacy value that breaks a global rule (§5.3), a defect problem
 /// or a row that a rule of the target refuses (`apply`), a failed check of
-/// §10, and the problems a dry run collected (`RunProblems`); and any failed
-/// exchange with either database.
+/// §10, and the problems that the run collected (`RunProblems`); and any
+/// failed exchange with either database.
 pub async fn run(
     source_db: &MySqlPool,
     target_db: &DatabaseConnection,
@@ -226,13 +234,20 @@ pub async fn run(
             snapshot_at: options.snapshot_at,
             resolutions: resolutions.digest,
             source: &read.facts,
+            storage_root: &options.storage_root,
         };
         let detector = DefectDetector::new(options.mode, &resolutions.file);
+        // Decoded before the first table is written, so that a legacy value
+        // which no mode can import stops the run at once.
+        let legacy_authors = authors::decode(&read)?;
+        let legacy_labels = labels::decode(&read)?;
         // In the insert order of data-migration.md §4.3. The labels step
         // returns D8's merge map, which the `post_labels` step will take.
-        labels::import(&writer, &detector, &labels::decode(&read)?, parts).await?;
+        authors::import(&writer, &legacy_authors, parts).await?;
+        labels::import(&writer, &detector, &legacy_labels, parts).await?;
         // Last, so that a dry run has gone through every step before it
-        // fails on the problems it collected; `apply` stopped at the first.
+        // fails on the problems it collected (`apply` stopped at the first),
+        // and V7 over every table before a missing file fails either mode.
         parts.conclude().map_err(Error::msg)
     })
     .await

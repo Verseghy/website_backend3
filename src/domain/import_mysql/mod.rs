@@ -51,6 +51,9 @@
 //!   that a rule of the target refuses, the exemptions from save-time rules,
 //!   the next id of a sequence, the activity entry's details and the checks
 //!   V1 to V3 (§4.2, §4.3, §5.1, §5.4, §10);
+//! - [`files`]: V7, the files that the rows of a table name and what the
+//!   report says about a missing one (§10);
+//! - [`authors`]: the authors step's row (§6.4);
 //! - [`labels`]: the labels step's row (§6.2);
 //! - [`report`]: the run report's `summary.json` and its Markdown skeleton
 //!   (data-migration.md §11.3), from the instants the task read from the app
@@ -68,7 +71,9 @@
 //! removes the importer (data-migration.md §13 item 9) removes them with the
 //! task.
 
+pub mod authors;
 pub mod defects;
+pub mod files;
 pub mod fingerprint;
 pub mod labels;
 pub mod n7_review;
