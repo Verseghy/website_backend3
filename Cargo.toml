@@ -304,9 +304,9 @@ chrono-tz = "=0.10.4"
 # `metrics-exporter-prometheus` 0.18 and `metrics-process` 2.4 would bring 14
 # and a process-global recorder. Process CPU and memory come from a small
 # `/proc/self` reader, with its parser in `src/domain/`. The crate's default
-# features are empty in 0.25.1; `default-features = false` keeps them off
+# features are empty in 0.26.0; `default-features = false` keeps them off
 # should a release turn on the protobuf encoders, which would add prost.
-prometheus-client = { version = "0.25.1", default-features = false }
+prometheus-client = { version = "0.26.0", default-features = false }
 # JPEG decode check and re-encode of image uploads (ADR 0015 §7): MozJPEG,
 # a fork of libjpeg-turbo, chosen by the measurement in
 # docs/design/image-encoders.md. The crate builds MozJPEG's C code with
@@ -422,7 +422,7 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 # schema uses. MIT, like most of the 21 crates it adds to Cargo.lock; each
 # has a licence that deny.toml allows. Test-only: none of it is built into
 # backend3-cli or the image.
-jsonschema = { version = "0.60", default-features = false }
+jsonschema = { version = "0.61", default-features = false }
 
 [package]
 name = "backend3"
