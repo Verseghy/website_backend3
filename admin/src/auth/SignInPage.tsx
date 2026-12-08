@@ -15,6 +15,13 @@
  * carries no readable envelope. The provider decides which; this screen
  * renders {@link SignInError.display}.
  *
+ * Every sign-in here starts with an empty query cache and an empty ra-core
+ * store (list sorts, filters, selected rows). After a sign-out they are
+ * empty already; but the user can also come here with the browser's Back
+ * button, which is no sign-out, and the next account would see the old one's
+ * name, menu and records until its own arrived. The in-place sign-in of
+ * `SessionExpiryDialog.tsx`, for the same account, keeps both.
+ *
  * The form validates only that both fields are filled, with ra-core's
  * Hungarian message. The browser's own validation is off (`noValidate`): it
  * would show the browser's language, not Hungarian, and the server, not the
@@ -25,7 +32,8 @@
  * needs a session.
  */
 import { useState, type ComponentType } from "react"
-import { Form, required, useLogin } from "ra-core"
+import { useQueryClient } from "@tanstack/react-query"
+import { Form, required, useLogin, useResetStore } from "ra-core"
 import type { FieldValues, SubmitHandler } from "react-hook-form"
 
 import { keyMessage, type UiMessage } from "@/api/error-envelope"
@@ -36,7 +44,11 @@ import { Button } from "@/components/ui/button"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { SourceLink } from "@/source-link/SourceLink"
 
-import { SIGN_IN_FAILED_KEY, SignInError } from "./auth-provider"
+import {
+  SIGN_IN_FAILED_KEY,
+  SignInError,
+  type SignInParams,
+} from "./auth-provider"
 
 /** The label keys of the two inputs; ra-core's `FieldTitle` translates them. */
 const EMAIL_LABEL = "auth.sign_in.email" satisfies MessageKey
@@ -75,6 +87,8 @@ export function createSignInPage(
   function SignInPage() {
     const t = useT()
     const login = useLogin()
+    const queryClient = useQueryClient()
+    const resetStore = useResetStore()
     const [failure, setFailure] = useState<UiMessage | null>(null)
     const [pending, setPending] = useState(false)
 
@@ -82,7 +96,15 @@ export function createSignInPage(
       setPending(true)
       setFailure(null)
       try {
-        await login({ email: values.email, password: values.password })
+        await login({
+          email: values.email,
+          password: values.password,
+          // Not after `login`, which has opened the next page by then.
+          onSignedIn() {
+            resetStore()
+            queryClient.clear()
+          },
+        } satisfies SignInParams)
       } catch (error) {
         setFailure(signInErrorMessage(error))
       } finally {

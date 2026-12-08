@@ -5,9 +5,11 @@
  * a wrong password shows the one generic message, and after five failures
  * the address has to wait (ADR 0023 §3). The session cookie is
  * checked as the browser stores it, and the account the admin reads holds
- * the seed's `admin` role with every permission (ADR 0007 §2, §7). Every
- * test also passes the CSP and console guard of `fixtures.ts`; the
- * signed-out tests list the `401` answers they expect, and nothing else.
+ * the seed's `admin` role with every permission (ADR 0007 §2, §7). An
+ * account that signs in after another one, without a sign-out between them,
+ * sees nothing of it. Every test also passes the CSP and console guard of
+ * `fixtures.ts`; the signed-out tests list the `401` answers they expect,
+ * and nothing else.
  *
  * It needs the seed account: `LOCO_ENV=e2e cargo loco db seed` after the
  * server has migrated `backend3_e2e` (the E2E CI job does both).
@@ -17,6 +19,19 @@ import { SEED_ACCOUNT } from "./seed-account.ts"
 
 /** The cookie that carries the admin session (ADR 0006 §1). */
 const SESSION_COOKIE = "__Host-admin_session"
+
+/**
+ * An answer that a test holds back.
+ *
+ * @returns `sent`, which resolves once the test calls `send`.
+ */
+function heldAnswer() {
+  let send = () => {}
+  const sent = new Promise<void>((resolve) => {
+    send = resolve
+  })
+  return { sent, send: () => send() }
+}
 
 test.describe("the sign-in screen", () => {
   test("signs the seed account in and opens the dashboard", async ({
@@ -109,6 +124,80 @@ test.describe("the sign-in screen", () => {
     expect(await page.evaluate(() => document.cookie)).not.toContain(
       SESSION_COOKIE
     )
+  })
+
+  test("shows the next account nothing of one that went back here without signing out", async ({
+    page,
+  }) => {
+    // The seed creates one account (ADR 0040 §2), so the test plays the
+    // second one: it answers its sign-in, its /auth/me and its label list.
+    const other = {
+      pid: crypto.randomUUID(),
+      name: "Másik Próbafiók",
+      email: "masik@example.org",
+    }
+    const otherLabel = { id: 1, name: "A másik fiók címkéje", color: "#1E88E5" }
+    const menu = page.getByRole("button", { name: "Profil" })
+    const labels = page
+      .locator('[data-sidebar="content"]')
+      .getByRole("link", { name: "Címkék", exact: true })
+    const cell = (name: string) => page.getByRole("cell", { name, exact: true })
+    const byColour = page
+      .locator("table thead")
+      .getByRole("button", { name: "Szín" })
+
+    await signIn(page)
+    await labels.click()
+    await byColour.click()
+    await expect(page).toHaveURL(/sort=color/)
+    const oldLabel = await page
+      .locator("tbody tr")
+      .first()
+      .getByRole("cell")
+      .first()
+      .innerText()
+    while (new URL(page.url()).pathname !== "/admin/login") {
+      await page.goBack()
+    }
+
+    const me = heldAnswer()
+    const list = heldAnswer()
+    await page.route("**/api/admin/auth/login", (route) =>
+      route.fulfill({ json: { step: "done" } })
+    )
+    await page.route("**/api/admin/auth/me", async (route) => {
+      await me.sent
+      const response = await route.fetch()
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), ...other },
+      })
+    })
+    await page.route("**/api/admin/labels?*", async (route) => {
+      await list.sent
+      await route.fulfill({ json: { data: [otherLabel], total: 1 } })
+    })
+    const meAsked = page.waitForRequest("**/api/admin/auth/me")
+    await page.getByLabel("E-mail-cím").fill(other.email)
+    await page.getByLabel("Jelszó").fill("a másik fiók jelszava")
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+
+    // Until the new account's answers arrive, nothing stands in for them.
+    await meAsked
+    await expect(page.getByTestId("sign-in-page")).toHaveCount(0)
+    expect(await menu.count()).toBe(0)
+    me.send()
+    const listAsked = page.waitForRequest("**/api/admin/labels?*")
+    await labels.click()
+    const query = new URL((await listAsked).url()).searchParams
+    expect(query.get("sort")).toBe("name")
+    await expect(page).toHaveURL(/\/admin\/labels/)
+    expect(await cell(oldLabel).count()).toBe(0)
+    list.send()
+    await expect(cell(otherLabel.name)).toBeVisible()
+    await menu.click()
+    await expect(page.getByRole("menu")).toContainText(other.name)
+    await expect(page.getByRole("menu")).not.toContainText(SEED_ACCOUNT.name)
   })
 
   test("offers the source of the running build to visitors without a session", async ({

@@ -16,6 +16,7 @@
  */
 import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import {
   CoreAdminContext,
   ListContextProvider,
@@ -152,13 +153,15 @@ function newQueryClient(): QueryClient {
  * @param authProvider - the provider ra-core asks.
  * @param queryClient - the client ra-core caches the answers in; a new
  *   one by default.
+ * @param dataProvider - the data provider; by default one that rejects.
  * @returns the query client, the missing keys reported, the current path
  *   and a rerender that keeps the providers.
  */
 function mount(
   ui: ReactNode,
   authProvider: AuthProvider,
-  queryClient: QueryClient = newQueryClient()
+  queryClient: QueryClient = newQueryClient(),
+  dataProvider = testDataProvider()
 ) {
   const missingKeys: string[] = []
   const i18nProvider = createI18nProvider({
@@ -176,7 +179,7 @@ function mount(
     >
       <CoreAdminContext
         authProvider={authProvider}
-        dataProvider={testDataProvider()}
+        dataProvider={dataProvider}
         i18nProvider={i18nProvider}
         queryClient={queryClient}
       >
@@ -462,6 +465,35 @@ describe("CanAccessBulkDeleteButton", () => {
     expect(
       queryClient.getQueryCache().findAll({ queryKey: CAN_ACCESS_QUERY_KEY })
     ).toEqual([])
+  })
+})
+
+describe("the delete buttons", () => {
+  // An undoable delete would wait for its notification to close, and after a
+  // sign-out it would be sent under the next user's session.
+  it.each([
+    ["one record", <CanAccessDeleteButton record={DRAFT} />],
+    [
+      "the selected records",
+      <ProbeList selected={[1, 2]}>
+        <CanAccessBulkDeleteButton />
+      </ProbeList>,
+    ],
+  ])("delete %s at once, and wait for the answer", async (_, button) => {
+    const unanswered = vi.fn(() => new Promise<never>(() => {}))
+    const { authProvider } = probeProvider(WRITER)
+    const { queryClient, path } = mount(
+      button,
+      authProvider,
+      newQueryClient(),
+      testDataProvider({ delete: unanswered, deleteMany: unanswered })
+    )
+    const before = path()
+    await accessChecksAnswered(queryClient)
+    await userEvent.click(screen.getByRole("button"))
+    expect(unanswered).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.getByRole("button")).toBeDisabled())
+    expect(path()).toBe(before)
   })
 })
 

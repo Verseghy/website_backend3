@@ -9,6 +9,7 @@ import tseslint from "typescript-eslint"
 import { defineConfig, globalIgnores } from "eslint/config"
 
 import noUiLiterals from "./eslint-rules/no-ui-literals.mjs"
+import noUndoableWrites from "./eslint-rules/no-undoable-writes.mjs"
 import noUngatedButtons from "./eslint-rules/no-ungated-buttons.mjs"
 
 // backend3's own rules, under one plugin object: flat config refuses one
@@ -16,6 +17,7 @@ import noUngatedButtons from "./eslint-rules/no-ungated-buttons.mjs"
 const local = {
   rules: {
     "no-ui-literals": noUiLiterals,
+    "no-undoable-writes": noUndoableWrites,
     "no-ungated-buttons": noUngatedButtons,
   },
 }
@@ -143,6 +145,17 @@ export default defineConfig([
     plugins: { local },
     rules: {
       "local/no-ungated-buttons": "error",
+    },
+  },
+  {
+    // admin/CLAUDE.md, "One sign-out": an undoable write could be sent under
+    // the next user's session. The kit's components pass their caller's
+    // mode on, so the rule checks the callers.
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/components/admin/**", "src/**/*.test.{ts,tsx}"],
+    plugins: { local },
+    rules: {
+      "local/no-undoable-writes": "error",
     },
   },
 ])

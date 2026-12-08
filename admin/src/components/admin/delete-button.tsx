@@ -2,9 +2,13 @@ import * as React from "react";
 import { Trash } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { humanize, singularize } from "inflection";
-import type { UseDeleteOptions, RedirectionSideEffect } from "ra-core";
+import type {
+  MutationMode,
+  UseDeleteOptions,
+  RedirectionSideEffect,
+} from "ra-core";
 import {
-  useDeleteWithUndoController,
+  useDeleteController,
   useGetRecordRepresentation,
   useResourceTranslation,
   useRecordContext,
@@ -16,6 +20,7 @@ export type DeleteButtonProps = {
   label?: string;
   size?: "default" | "sm" | "lg" | "icon";
   onClick?: React.ReactEventHandler<HTMLButtonElement>;
+  mutationMode?: MutationMode;
   mutationOptions?: UseDeleteOptions;
   redirect?: RedirectionSideEffect;
   resource?: string;
@@ -52,6 +57,7 @@ export const DeleteButton = (props: DeleteButtonProps) => {
     label: labelProp,
     onClick,
     size,
+    mutationMode,
     mutationOptions,
     redirect = "list",
     successMessage,
@@ -61,11 +67,11 @@ export const DeleteButton = (props: DeleteButtonProps) => {
   const record = useRecordContext(props);
   const resource = useResourceContext(props);
 
-  const { isPending, handleDelete } = useDeleteWithUndoController({
+  const { isPending, handleDelete } = useDeleteController({
     record,
     resource,
     redirect,
-    onClick,
+    mutationMode,
     mutationOptions,
     successMessage,
   });
@@ -100,7 +106,11 @@ export const DeleteButton = (props: DeleteButtonProps) => {
     <Button
       variant={variant}
       type="button"
-      onClick={handleDelete}
+      onClick={(event) => {
+        event.stopPropagation();
+        handleDelete();
+        onClick?.(event);
+      }}
       disabled={isPending}
       aria-label={typeof label === "string" ? label : undefined}
       size={size}

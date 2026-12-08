@@ -32,9 +32,11 @@
  *   `refusalError`, `checkError` signs out on it, and ra-core shows the
  *   sign-in page, as it did before this queue existed.
  * - **A page that was left gets no more answers.** Every sign-out
- *   (`leave`), „Kilépés” in the dialog included, also ends the round, and
- *   from then on a data-provider call or session check that began before it
- *   never settles ({@link answerUnlessLeft}). Its page is gone, and any
+ *   (`leave`), „Kilépés” in the dialog included, also ends the round, and so
+ *   does a sign-in on the sign-in page, which the user can reach with the
+ *   Back button without a sign-out. From then on a data-provider call or
+ *   session check that began before it never settles
+ *   ({@link answerUnlessLeft}). Its page is gone, and any
  *   answer would do harm: a `401` makes ra-core sign out a second time, or
  *   sign out whoever signed in meanwhile, and report a refused save as done;
  *   a `200` puts the old account's record back into the query cache, behind
@@ -114,9 +116,9 @@ export interface SessionExpiry {
    * @returns `resumed` when the request should be sent again, `abandoned`
    *   when its `401` should be handed back. A request that left before the
    *   last round ended gets that round's outcome at once, or `abandoned`
-   *   when a sign-out came after it ({@link SessionExpiry.leave}), and every
-   *   request gets `abandoned` at once while no dialog is mounted or after a
-   *   give-up (see {@link SessionExpiry.abandon}).
+   *   when a {@link SessionExpiry.leave} came after it, and every request
+   *   gets `abandoned` at once while no dialog is mounted or after a give-up
+   *   (see {@link SessionExpiry.abandon}).
    * @throws {RangeError} when `sentIn` is not a round that has begun: a
    *   programming error in the caller.
    * Rejects with the signal's reason when the signal fires first.
@@ -161,12 +163,14 @@ export interface SessionExpiry {
    * {@link SessionExpiry.abandon} does, and from now on
    * {@link SessionExpiry.leftSince} is true for everything that began
    * before. The auth provider calls it on every sign-out, and the router
-   * provider again once the sign-in page has replaced the old page.
+   * provider again once the sign-in page has replaced the old page. A
+   * sign-in on the sign-in page calls it too: the user may have gone Back
+   * there without signing out.
    */
   leave(): void
   /**
-   * Whether the page that began something has been left by a sign-out
-   * since.
+   * Whether the page that began something has been left since, by a
+   * sign-out or by a sign-in on the sign-in page.
    *
    * @param round - the {@link SessionExpiry.round} in which it began.
    * @returns `true` when a {@link SessionExpiry.leave} came after it.
@@ -195,8 +199,8 @@ export function createSessionExpiry(): SessionExpiry {
   // read only once `round` is above 0.
   let lastOutcome: SignInWait = "abandoned"
   let dialogs = 0
-  // The round that the last sign-out began: whatever began in an earlier
-  // one belongs to a page that was left.
+  // The round that the last `leave` began: whatever began in an earlier one
+  // belongs to a page that was left.
   let leftAt = 0
   // Set by a give-up, cleared by a newly attached dialog or a sign-in.
   let givenUp = false
@@ -318,17 +322,17 @@ export function createSessionExpiry(): SessionExpiry {
 }
 
 /**
- * Passes an answer on, unless the page that waits for it has been left by a
- * sign-out meanwhile (the module documentation says why it must not get
- * one).
+ * Passes an answer on, unless the page that waits for it has been left
+ * meanwhile, by a sign-out or by a sign-in on the sign-in page (the module
+ * documentation says why it must not get one).
  *
  * @param answer - the work whose answer the page waits for.
  * @param expiry - the retry queue.
  * @param began - {@link SessionExpiry.round}, read before the work began.
  * @returns a promise that settles as `answer` does, or never, once
  *   {@link SessionExpiry.leftSince} is true for `began`. A promise that
- *   never settles holds nothing up: ra-core drops its queries and mutations
- *   when it signs out, and the promise is garbage-collected with them.
+ *   never settles holds nothing up: ra-core's queries and mutations are
+ *   dropped with the page, and the promise is garbage-collected with them.
  */
 export function answerUnlessLeft<Answer>(
   answer: Promise<Answer>,
