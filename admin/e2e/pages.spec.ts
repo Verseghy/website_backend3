@@ -2,7 +2,8 @@
  * The „Oldalak” list in a real browser against backend3 (parity PAGE-01;
  * ADR 0018 §2.3, §2.5): the newest page first with the slug that the server
  * made from its title, a sort by title in the Hungarian alphabet (ADR 0020
- * §4), the search by title, internal note and slug, and the state filter.
+ * §4), the search by title, internal note and slug, the state filter, and a
+ * sort clicked just before the list searches.
  * Every test also passes the CSP and console guard of `fixtures.ts`. The
  * paging is the label list's (`labels.spec.ts`).
  *
@@ -81,6 +82,33 @@ test.describe("the „Oldalak” list", () => {
       "Őszi próbaoldal",
       "Őszi próbaoldal?",
     ])
+  })
+
+  test("keeps both the search and a sort clicked just before the search starts", async ({
+    page,
+  }) => {
+    const box = await openPages(page, "")
+    const sort = page.getByRole("button", { name: "Cím", exact: true })
+    const button = await sort.elementHandle()
+    await expect(titleCells(page).first()).toBeVisible()
+    // In the page, because Playwright's own click cannot be timed this closely:
+    // the list searches 500 ms after the edit (`ListFilterForm.tsx`), before
+    // React has shown the sort.
+    await box.evaluate((input: HTMLInputElement, header) => {
+      setTimeout(() => {
+        ;(header as HTMLElement).click()
+      }, 495)
+      input.focus()
+      document.execCommand("insertText", false, "próbaoldal")
+    }, button)
+    await expect(page).toHaveURL(/[?&]filter=[^&]*q/)
+    await expect(titleCells(page)).toHaveText([
+      "Cukros próbaoldal",
+      "Csengős próbaoldal",
+      "Őszi próbaoldal",
+      "Őszi próbaoldal?",
+    ])
+    await expect(page).toHaveURL(/[?&]sort=title(&|$)/)
   })
 
   test("searches the titles, the internal notes and the slugs, and filters by state", async ({
