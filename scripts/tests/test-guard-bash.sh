@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # test-guard-bash.sh: tests for .claude/hooks/guard-bash.sh, the PreToolUse
 # hook of the guardrails (ADR 0024 section 4, layer 2, as amended by ADR
-# 0028, ADR 0035 and ADR 0036).
+# 0028, ADR 0035, ADR 0036 and ADR 0051).
 #
 # Why it exists
 #   The hook runs before every Bash command an agent runs in this repository.
 #   A bug in it either lets a destructive command through or blocks legitimate
-#   work, so every rule of ADR 0024 section 4, ADR 0028, ADR 0035 and ADR 0036
-#   is pinned here:
+#   work, so every rule of ADR 0024 section 4, ADR 0028, ADR 0035, ADR 0036
+#   and, for the hook, ADR 0051 is pinned here:
 #   each check 1 command in the cargo loco, app-binary, oc exec, oc rsh and
 #   oc debug forms; each check 2 target source (inline variables, -h, -d URIs,
 #   host= strings, positional URIs, -u, the environment,
@@ -1883,6 +1883,7 @@ allows "sea-orm-cli migrate status -u $local_pg" 'PGHOST=db.example.org'
 allows "DATABASE_URL=$local_pg cargo test" 'PGHOST=db.example.org' 'PGHOSTADDR=127.0.0.1'
 allows 'cargo build --release --locked' 'PGHOSTADDR=192.0.2.1'
 reason_mentions_env "DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=192.0.2.1' "the environment's PGHOSTADDR"
+reason_mentions_env "DATABASE_URL=$local_pg cargo test" 'PGHOSTADDR=192.0.2.1' 'docs/design/adr/0051-pghostaddr-counted-as-a-database-target-beside-every-uri.md'
 # Known false positives: the hook does not read `unset` or `env -u`. The
 # reason gives the spelling that works, for each kind of command, and only
 # when the environment's PGHOSTADDR is the target.

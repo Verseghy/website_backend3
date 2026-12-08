@@ -269,11 +269,12 @@ IFS= read -r -d '' GUARD_JQ <<'JQ' || true
 #   $check - the check number of ADR 0024 section 4 (1 or 2);
 #   $text  - what was refused and what to do instead.
 def msg($check; $text):
-  "Blocked by .claude/hooks/guard-bash.sh (ADR 0024 section 4 as amended by ADR 0028, ADR 0035 and ADR 0036, check \($check)): \($text)\n"
+  "Blocked by .claude/hooks/guard-bash.sh (ADR 0024 section 4 as amended by ADR 0028, ADR 0035, ADR 0036 and ADR 0051, check \($check)): \($text)\n"
   + "The guardrails are described in docs/design/adr/0024-ai-maintainability-instruction-files-the-loco-skill-guardrai.md, section 4, "
   + "docs/design/adr/0028-guardrails-as-built-wider-checks-and-a-fail-closed-hook.md, "
-  + "docs/design/adr/0035-guardrails-for-in-cluster-redis-argo-cd-patches-and-deletion.md "
-  + "and docs/design/adr/0036-guardrails-for-redis-clients-in-new-pods-argocd-app-patch-an.md.";
+  + "docs/design/adr/0035-guardrails-for-in-cluster-redis-argo-cd-patches-and-deletion.md, "
+  + "docs/design/adr/0036-guardrails-for-redis-clients-in-new-pods-argocd-app-patch-an.md "
+  + "and docs/design/adr/0051-pghostaddr-counted-as-a-database-target-beside-every-uri.md.";
 
 # Advice for a block that may be a false positive caused by text that only
 # mentions a command, for example in a commit message.
