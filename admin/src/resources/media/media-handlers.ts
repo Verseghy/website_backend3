@@ -7,8 +7,10 @@
  * names, whole: the server does not page or sort a folder, and refuses any
  * other query parameter. The rows come back folders first, each group by name
  * in the Hungarian order of the server's lists (ADR 0021 §5).
- * `create` makes a folder from a `MediaFolderRequest`.
+ * `create` makes a folder from a `MediaFolderRequest`, or uploads the file of
+ * a {@link MediaUpload}.
  */
+import type { MediaConflict } from "@/bindings/MediaConflict"
 import type { MediaEntryResponse } from "@/bindings/MediaEntryResponse"
 import type { MediaFolderRequest } from "@/bindings/MediaFolderRequest"
 import type { MediaKind } from "@/bindings/MediaKind"
@@ -31,8 +33,21 @@ export const MEDIA_PATH = "/media"
 /** The new folder's path below the admin API. */
 export const MEDIA_FOLDERS_PATH = "/media/folders"
 
+/** The upload's path below the admin API. */
+export const MEDIA_FILES_PATH = "/media/files"
+
 /** The library's top folder. */
 export const UPLOADS = "uploads"
+
+/** The `data` of a `create` that uploads a file. */
+export interface MediaUpload {
+  /** The file, sent under its own name. */
+  readonly file: File
+  /** The path of the folder that gets it. */
+  readonly folder: string
+  /** What to do with a file of that name; without it the server refuses. */
+  readonly conflict: MediaConflict | undefined
+}
 
 /** The order of names, the same as in every other admin list (ADR 0020 §4). */
 const BY_NAME = new Intl.Collator("hu")
@@ -52,8 +67,8 @@ function isMediaKind(value: unknown): value is MediaKind {
  *
  * @param value - one row of the list's `data`, or the new folder.
  * @returns the entry, with exactly the binding's fields, when each has its
- *   type, and the size and the public URL are there for a file and only for
- *   a file; otherwise `undefined`.
+ *   type, and the size and the two addresses are there for a file and only
+ *   for a file; otherwise `undefined`.
  */
 export function parseMediaEntry(
   value: unknown
@@ -61,10 +76,8 @@ export function parseMediaEntry(
   if (typeof value !== "object" || value === null) {
     return undefined
   }
-  const { id, name, kind, size, modified_at, public_url } = value as Record<
-    string,
-    unknown
-  >
+  const { id, name, kind, size, modified_at, src, public_url } =
+    value as Record<string, unknown>
   if (
     typeof id !== "string" ||
     typeof name !== "string" ||
@@ -74,12 +87,14 @@ export function parseMediaEntry(
     return undefined
   }
   if (kind === "folder") {
-    return size === null && public_url === null
-      ? { id, name, kind, size, modified_at, public_url }
+    return size === null && src === null && public_url === null
+      ? { id, name, kind, size, modified_at, src, public_url }
       : undefined
   }
-  return isCount(size) && typeof public_url === "string"
-    ? { id, name, kind, size, modified_at, public_url }
+  return isCount(size) &&
+    typeof src === "string" &&
+    typeof public_url === "string"
+    ? { id, name, kind, size, modified_at, src, public_url }
     : undefined
 }
 
@@ -101,6 +116,30 @@ export function compareEntries(
 }
 
 /**
+ * The request of a `create`.
+ *
+ * @param data - the `create`'s `data`.
+ * @returns the path below the admin API, with any query, and the payload.
+ */
+function createRequest(data: MediaFolderRequest | MediaUpload): {
+  target: string
+  payload: MediaFolderRequest | FormData
+} {
+  if (!("file" in data)) {
+    const { parent, name } = data
+    return { target: MEDIA_FOLDERS_PATH, payload: { parent, name } }
+  }
+  const { file, folder, conflict } = data
+  const query = new URLSearchParams({ path: folder })
+  if (conflict !== undefined) {
+    query.set("conflict", conflict)
+  }
+  const payload = new FormData()
+  payload.set("file", file)
+  return { target: `${MEDIA_FILES_PATH}?${query}`, payload }
+}
+
+/**
  * Builds the media library's handlers.
  *
  * @returns `getList` and `create` for `media`.
@@ -119,21 +158,25 @@ export function createMediaHandlers(): ResourceHandlers {
     },
 
     async create(params, context) {
-      const { parent, name } = params.data as MediaFolderRequest
+      const { target, payload } = createRequest(
+        params.data as MediaFolderRequest | MediaUpload
+      )
+      // The upload dialog's „Megszakítás”; ra-core passes a create no signal.
+      const { signal } = (params.meta ?? {}) as { signal?: AbortSignal }
       const { status, body } = await requestJson(
         context,
-        MEDIA_FOLDERS_PATH,
-        undefined,
-        { parent, name } satisfies MediaFolderRequest
+        target,
+        signal,
+        payload
       )
-      const folder = parseMediaEntry(body)
-      if (folder === undefined) {
+      const entry = parseMediaEntry(body)
+      if (entry === undefined) {
         throw new UnreadableAnswerError(
-          `${context.apiBaseUrl}${MEDIA_FOLDERS_PATH}`,
+          `${context.apiBaseUrl}${target}`,
           status
         )
       }
-      return { data: folder }
+      return { data: entry }
     },
   }
 }

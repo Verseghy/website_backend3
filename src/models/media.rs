@@ -79,6 +79,10 @@
 //! returned [`StoredImage::stored_value`] on its entity, in its own
 //! transaction, together with the entity's activity entry (ADR 0011). Files
 //! are removed only by the owned-files worker, never here.
+//!
+//! The media library's uploads (`super::media_library::upload`) take the same
+//! steps with human names in `uploads/`: they share the arrival of the body
+//! and the optimisation, and have their own way into place.
 
 use std::{
     fs::File,
@@ -105,6 +109,7 @@ use crate::{
             EarlyHeader, ImageError, ImageFormat, ImageHeader, NotReencoded, Treatment,
             inspect_start, optimise_image, sniff,
         },
+        library_types::LibraryTypeError,
         media_rules::{
             ENTITY_IMAGE_NAME_BYTES, EntityImageFolder, ImageExtension, MediaRuleError,
             SpaceShortfall, SpaceWatch, check_sniffed_type, entity_image_name, leaves_min_free,
@@ -138,7 +143,7 @@ const STAGED_UPLOAD_MODE: u32 = 0o600;
 /// keeps it: readable by the media server, which runs with backend3's
 /// namespace user id and the volume's group (ADR 0015 §3), and by nobody's
 /// write but backend3's.
-const STORED_FILE_MODE: u32 = 0o644;
+pub(super) const STORED_FILE_MODE: u32 = 0o644;
 
 /// The mode of a folder that an upload or the media library creates below
 /// the root, for the same reason.
@@ -198,9 +203,12 @@ pub enum BodyError {
     /// limit_payload`, 128 MiB).
     #[error("the request body is larger than the limit")]
     TooLarge,
-    /// The body ended early or is not well-formed.
+    /// The body arrived and is not well-formed.
     #[error("the request body could not be read: {0}")]
     Unreadable(String),
+    /// The connection closed before the whole body had arrived.
+    #[error("the connection closed while the request body arrived: {0}")]
+    Disconnected(String),
 }
 
 /// Why an upload is refused because of the file itself. The endpoint shows
@@ -211,6 +219,9 @@ pub enum UploadRefusal {
     /// The name or the first bytes break a rule of the allow-list.
     #[error(transparent)]
     Rule(MediaRuleError),
+    /// The media library does not accept the file's type.
+    #[error(transparent)]
+    Type(LibraryTypeError),
     /// The optimiser refused the image: corrupt, above the pixel budget, or
     /// above one of the CPU limits of ADR 0033 §4.
     #[error("{error}")]
@@ -234,6 +245,10 @@ pub enum UploadError {
     /// The request is not one readable file part; the text says why.
     #[error("the request is not one file upload: {0}")]
     InvalidBody(String),
+    /// The client went away while it sent the body: the editor cancelled the
+    /// upload, closed the page or lost the network.
+    #[error("the connection closed while the upload arrived: {0}")]
+    Disconnected(String),
     /// Writing would leave less than `media.min_free_bytes` free.
     #[error(
         "storing the upload needs {needed} more bytes, and {available} are free; \
@@ -274,6 +289,7 @@ impl From<BodyError> for UploadError {
         match error {
             BodyError::TooLarge => Self::BodyTooLarge,
             BodyError::Unreadable(reason) => Self::InvalidBody(reason),
+            BodyError::Disconnected(reason) => Self::Disconnected(reason),
         }
     }
 }
@@ -291,25 +307,25 @@ impl From<SpaceShortfall> for UploadError {
 /// The full key of [`MediaSettings::root`], for messages.
 pub(super) const ROOT_KEY: &str = "settings.media.root";
 /// The full key of [`MediaSettings::tmp_dir`], for messages.
-const TMP_DIR_KEY: &str = "settings.media.tmp_dir";
+pub(super) const TMP_DIR_KEY: &str = "settings.media.tmp_dir";
 
 /// A file in the staging directory that is removed when this guard is
 /// dropped, unless it was renamed into place first.
 #[derive(Debug)]
-struct Staged {
+pub(super) struct Staged {
     /// The staging directory, opened once per upload.
-    dir: Arc<OwnedFd>,
+    pub(super) dir: Arc<OwnedFd>,
     /// The file's name in it.
-    name: String,
+    pub(super) name: String,
     /// The file's path, for messages only.
-    path: PathBuf,
+    pub(super) path: PathBuf,
     /// Whether the file still has to be removed.
     armed: bool,
 }
 
 impl Staged {
     /// Marks the file as moved away, so the guard leaves its name alone.
-    fn disarm(&mut self) {
+    pub(super) fn disarm(&mut self) {
         self.armed = false;
     }
 }
@@ -334,24 +350,31 @@ impl Drop for Staged {
 }
 
 /// An upload that has arrived completely and was flushed to the staging
-/// directory. Its name and first bytes passed the allow-list, and its header
-/// is within the pixel budget, or ends beyond [`HEADER_WINDOW`] and is left
-/// to the optimiser. Dropping it removes the staging file.
+/// directory. Dropping it removes the staging file.
+#[derive(Debug)]
+pub(super) struct Received {
+    /// The media root, opened before the body was read.
+    pub(super) root: Arc<OwnedFd>,
+    /// The staging file's guard.
+    pub(super) staged: Staged,
+    /// The staging file, open for reading and writing.
+    pub(super) file: File,
+    /// How many bytes arrived.
+    pub(super) bytes: u64,
+}
+
+/// An image upload that has arrived ([`receive_image`]). Its name and first
+/// bytes passed the allow-list, and its header is within the pixel budget, or
+/// ends beyond [`HEADER_WINDOW`] and is left to the optimiser. Dropping it
+/// removes the staging file.
 #[derive(Debug)]
 pub struct ReceivedImage {
-    /// The media root, opened before the body was read; the store step
-    /// writes below this directory.
-    root: Arc<OwnedFd>,
-    /// The staging file's guard.
-    staged: Staged,
-    /// The staging file, open for reading.
-    file: File,
+    /// The staged upload; the store step writes below its `root`.
+    upload: Received,
     /// The extension of the client's file name.
     extension: ImageExtension,
     /// The format the first bytes name, which agrees with `extension`.
     format: ImageFormat,
-    /// How many bytes arrived.
-    received_bytes: u64,
 }
 
 impl ReceivedImage {
@@ -371,7 +394,7 @@ impl ReceivedImage {
     /// How many bytes the upload has.
     #[must_use]
     pub const fn received_bytes(&self) -> u64 {
-        self.received_bytes
+        self.upload.bytes
     }
 }
 
@@ -460,6 +483,61 @@ where
 {
     let extension = ImageExtension::from_file_name(file_name.unwrap_or(""))
         .map_err(|rule| UploadError::Refused(UploadRefusal::Rule(rule)))?;
+    let budget = images.pixel_budget;
+    let mut format = None;
+    let upload = receive(media, body, |head, ended| {
+        if format.is_none() && (ended || head.len() >= SNIFF_BYTES) {
+            // A file shorter than 12 bytes is judged by all of it.
+            let prefix = &head[..head.len().min(SNIFF_BYTES)];
+            format = Some(sniffed(extension, prefix)?);
+        }
+        if format.is_none() {
+            return Ok(false);
+        }
+        match inspect_start(head, budget) {
+            EarlyHeader::OverBudget(error) => Err(UploadError::Refused(UploadRefusal::Image {
+                extension,
+                error,
+            })),
+            // A header that is still incomplete at the end was checked with
+            // every byte, and is the optimiser's to refuse as cut short.
+            EarlyHeader::Incomplete => Ok(ended || head.len() >= HEADER_WINDOW),
+            EarlyHeader::Undecided => Ok(true),
+        }
+    })
+    .await?;
+    Ok(ReceivedImage {
+        upload,
+        extension,
+        // The closure above names the format before it lets an upload pass.
+        format: format.unwrap_or(extension.format()),
+    })
+}
+
+/// Streams one request body into a new staging file, keeping the free-space
+/// reserve, once its start has passed the caller's check.
+///
+/// - `media`: the media settings, as for [`receive_image`].
+/// - `body`: the file's bytes, chunk by chunk.
+/// - `passes`: judges the start of the upload. It gets every byte that has
+///   arrived so far, held in memory until it answers `true`, and whether the
+///   body has ended, when it has to decide. Its error refuses the upload,
+///   and nothing has been written then.
+///
+/// # Errors
+///
+/// Those of `passes`, and the storage, space and body errors of
+/// [`receive_image`].
+pub(super) async fn receive<S, B, P>(
+    media: &MediaSettings,
+    body: S,
+    mut passes: P,
+) -> Result<Received, UploadError>
+where
+    S: Stream<Item = Result<B, BodyError>>,
+    B: AsRef<[u8]>,
+    P: FnMut(&[u8], bool) -> Result<bool, UploadError>,
+{
     // The root first: while the volume is not mounted, the upload is
     // refused before its body is read, and nothing is created where the
     // volume belongs (ADR 0015 §3). Its file system is the staging
@@ -474,10 +552,9 @@ where
     .await?;
     let mut space = SpaceWatch::new(available, media.min_free_bytes)?;
 
-    // The start of the body stays in memory until the header decides, so
-    // an upload refused from it writes nothing (`HEADER_WINDOW`).
+    // The start of the body stays in memory until `passes` decides, so an
+    // upload refused from it writes nothing (`HEADER_WINDOW`).
     let mut head: Vec<u8> = Vec::new();
-    let mut format = None;
     let mut staging: Option<Staging> = None;
     let mut body = std::pin::pin!(body);
     while let Some(chunk) = body.next().await {
@@ -495,44 +572,23 @@ where
             continue;
         }
         head.extend_from_slice(bytes);
-        if format.is_none() && head.len() >= SNIFF_BYTES {
-            format = Some(sniffed(extension, &head[..SNIFF_BYTES])?);
-        }
-        if format.is_some() {
-            match inspect_start(&head, images.pixel_budget) {
-                EarlyHeader::OverBudget(error) => {
-                    return Err(UploadError::Refused(UploadRefusal::Image {
-                        extension,
-                        error,
-                    }));
-                }
-                EarlyHeader::Incomplete if head.len() < HEADER_WINDOW => {}
-                EarlyHeader::Incomplete | EarlyHeader::Undecided => {
-                    staging = Some(Staging::start(media, &head).await?);
-                    head = Vec::new();
-                }
-            }
+        if passes(&head, false)? {
+            staging = Some(Staging::start(media, &head).await?);
+            head = Vec::new();
         }
     }
-    // The body has ended. A file shorter than 12 bytes is judged by all of
-    // it. A header that is still incomplete was checked with every byte
-    // that arrived, and is the optimiser's to refuse as cut short.
-    let format = match format {
-        Some(format) => format,
-        None => sniffed(extension, &head)?,
-    };
-    let staging = match staging {
-        Some(staging) => staging,
-        None => Staging::start(media, &head).await?,
+    let staging = if let Some(staging) = staging {
+        staging
+    } else {
+        passes(&head, true)?;
+        Staging::start(media, &head).await?
     };
     let (file, staged) = staging.finish().await?;
-    Ok(ReceivedImage {
+    Ok(Received {
         root,
         staged,
         file,
-        extension,
-        format,
-        received_bytes: space.received(),
+        bytes: space.received(),
     })
 }
 
@@ -665,36 +721,103 @@ pub async fn store_entity_image(
 /// permit held. The parameters are those of [`store_entity_image`], with
 /// the new file's `name` and its `path` below the root.
 fn store_blocking(
-    mut received: ReceivedImage,
+    received: ReceivedImage,
     folder: EntityImageFolder,
     name: &str,
     path: String,
     media: &MediaSettings,
     images: &ImageOptimisationSettings,
 ) -> Result<StoredImage, UploadError> {
-    let root = Arc::clone(&received.root);
-    let folder_dir = open_folder(&root, folder, media)?;
+    let received_bytes = received.received_bytes();
+    let folder_dir = open_folder(&received.upload.root, folder, media)?;
+    let mut optimised = optimise_staged(received, format!("store-{name}"), media, images)?;
 
+    let target = media.root.join(&path);
+    at::renameat_with(
+        &*optimised.staged.dir,
+        optimised.staged.name.as_str(),
+        &folder_dir,
+        name,
+        RenameFlags::NOREPLACE,
+    )
+    .map_err(|errno| UploadError::Storage {
+        action: rename_failure(errno),
+        key: ROOT_KEY,
+        path: target.clone(),
+        source: errno.into(),
+    })?;
+    optimised.staged.disarm();
+    at::fsync(&folder_dir).map_err(|errno| UploadError::Storage {
+        action: "the image is in place, but its folder could not be flushed",
+        key: ROOT_KEY,
+        path: target,
+        source: errno.into(),
+    })?;
+
+    Ok(StoredImage {
+        stored_value: stored_value(folder, name),
+        path,
+        header: optimised.header,
+        received_bytes,
+        stored_bytes: optimised.bytes,
+        treatment: optimised.treatment,
+        optimise_time: optimised.time,
+    })
+}
+
+/// An optimised image in a staging file of its own, flushed and with the
+/// mode of a stored file, ready to be renamed into place.
+#[derive(Debug)]
+pub(super) struct OptimisedFile {
+    /// The staging file's guard.
+    pub(super) staged: Staged,
+    /// The image's format and dimensions.
+    pub(super) header: ImageHeader,
+    /// How many bytes the file has.
+    pub(super) bytes: u64,
+    /// What the optimiser did.
+    pub(super) treatment: Treatment,
+    /// How long the optimisation took, without the writes.
+    pub(super) time: Duration,
+}
+
+/// Optimises a received image into a second staging file. Blocking; the
+/// caller holds the permit of the [`UploadGate`].
+///
+/// - `received`: the upload, whose own staging file is removed.
+/// - `staging_name`: the second staging file's name, unique per upload.
+/// - `media`, `images`: as for [`store_entity_image`].
+///
+/// # Errors
+///
+/// Those of [`store_entity_image`] up to the rename.
+pub(super) fn optimise_staged(
+    received: ReceivedImage,
+    staging_name: String,
+    media: &MediaSettings,
+    images: &ImageOptimisationSettings,
+) -> Result<OptimisedFile, UploadError> {
+    let ReceivedImage {
+        mut upload,
+        extension,
+        ..
+    } = received;
     // The optimisers take the whole image in memory; ADR 0015 §7 bounds
     // that by holding one at a time.
     let read_error = |source| UploadError::Storage {
         action: "cannot read the staged upload back",
         key: TMP_DIR_KEY,
-        path: received.staged.path.clone(),
+        path: upload.staged.path.clone(),
         source,
     };
-    let mut bytes = Vec::with_capacity(usize::try_from(received.received_bytes).unwrap_or(0));
-    received.file.seek(SeekFrom::Start(0)).map_err(read_error)?;
-    received.file.read_to_end(&mut bytes).map_err(read_error)?;
+    let mut bytes = Vec::with_capacity(usize::try_from(upload.bytes).unwrap_or(0));
+    upload.file.seek(SeekFrom::Start(0)).map_err(read_error)?;
+    upload.file.read_to_end(&mut bytes).map_err(read_error)?;
 
     let started = Instant::now();
-    let optimised = optimise_image(&bytes, images.pixel_budget, images.png).map_err(|error| {
-        UploadError::Refused(UploadRefusal::Image {
-            extension: received.extension,
-            error,
-        })
-    })?;
-    let optimise_time = started.elapsed();
+    let optimised = optimise_image(&bytes, images.pixel_budget, images.png)
+        .map_err(|error| UploadError::Refused(UploadRefusal::Image { extension, error }))?;
+    let time = started.elapsed();
     drop(bytes);
     if optimised.treatment == Treatment::ReEncodeDiscarded(NotReencoded::EncoderFailed) {
         // The stripped original is stored, which is a correct result
@@ -708,74 +831,47 @@ fn store_blocking(
     }
 
     let stored_bytes = u64::try_from(optimised.bytes.len()).unwrap_or(u64::MAX);
-    let available = available_bytes(&folder_dir, ROOT_KEY, &media.root)?;
+    let available = available_bytes(&upload.root, ROOT_KEY, &media.root)?;
     check_space(available, stored_bytes, media.min_free_bytes)?;
 
-    let staging_dir = Arc::clone(&received.staged.dir);
-    let (mut out, mut out_staged) = create_staging_file(
-        &staging_dir,
+    let (mut out, staged) = create_staging_file(
+        &upload.staged.dir,
         &media.tmp_dir,
-        format!("store-{name}"),
+        staging_name,
         STORED_FILE_MODE,
     )?;
     let write_error = |source| UploadError::Storage {
         action: "cannot write the optimised image to the staging directory",
         key: TMP_DIR_KEY,
-        path: out_staged.path.clone(),
+        path: staged.path.clone(),
         source,
     };
     out.write_all(&optimised.bytes).map_err(write_error)?;
     out.sync_all().map_err(write_error)?;
-    drop(out);
-
-    let target = media.root.join(&path);
-    at::renameat_with(
-        &*staging_dir,
-        out_staged.name.as_str(),
-        &folder_dir,
-        name,
-        RenameFlags::NOREPLACE,
-    )
-    .map_err(|errno| UploadError::Storage {
-        action: rename_failure(errno),
-        key: ROOT_KEY,
-        path: target.clone(),
-        source: errno.into(),
-    })?;
-    out_staged.disarm();
-    at::fsync(&folder_dir).map_err(|errno| UploadError::Storage {
-        action: "the image is in place, but its folder could not be flushed",
-        key: ROOT_KEY,
-        path: target,
-        source: errno.into(),
-    })?;
-
-    Ok(StoredImage {
-        stored_value: stored_value(folder, name),
-        path,
+    Ok(OptimisedFile {
+        staged,
         header: optimised.header,
-        received_bytes: received.received_bytes,
-        stored_bytes,
+        bytes: stored_bytes,
         treatment: optimised.treatment,
-        optimise_time,
+        time,
     })
 }
 
 /// What a failed rename into place means, for the operator.
 ///
 /// - `errno`: the error of `renameat2`.
-fn rename_failure(errno: Errno) -> &'static str {
+pub(super) fn rename_failure(errno: Errno) -> &'static str {
     match errno {
         Errno::EXIST => "a file of the new name exists already, and an upload never replaces one",
         Errno::XDEV => {
             "settings.media.tmp_dir is on another file system than settings.media.root, so the \
-             image cannot be renamed into place atomically; put both on the volume"
+             upload cannot be renamed into place atomically; put both on the volume"
         }
         Errno::INVAL => {
             "the media file system does not support renaming without replacing \
              (RENAME_NOREPLACE)"
         }
-        _ => "cannot rename the optimised image into place",
+        _ => "cannot rename the upload into place",
     }
 }
 
@@ -789,7 +885,7 @@ fn rename_failure(errno: Errno) -> &'static str {
 /// # Errors
 ///
 /// The error of `work`, or [`UploadError::Optimiser`] when it panicked.
-async fn blocking<T, F>(work: F) -> Result<T, UploadError>
+pub(super) async fn blocking<T, F>(work: F) -> Result<T, UploadError>
 where
     F: FnOnce() -> Result<T, UploadError> + Send + 'static,
     T: Send + 'static,
@@ -1036,7 +1132,7 @@ fn create_staging_file(
 /// The bytes as lower-case hex digits.
 ///
 /// - `bytes`: the bytes to write.
-fn hex(bytes: [u8; ENTITY_IMAGE_NAME_BYTES]) -> String {
+pub(super) fn hex(bytes: [u8; ENTITY_IMAGE_NAME_BYTES]) -> String {
     use std::fmt::Write as _;
     bytes
         .iter()
@@ -1069,6 +1165,10 @@ mod tests {
             UploadError::from(BodyError::Unreadable("cut".to_owned())),
             UploadError::InvalidBody(reason) if reason == "cut"
         ));
+        assert!(matches!(
+            UploadError::from(BodyError::Disconnected("reset".to_owned())),
+            UploadError::Disconnected(reason) if reason == "reset"
+        ));
     }
 
     #[test]
@@ -1095,7 +1195,7 @@ mod tests {
         assert!(rename_failure(Errno::INVAL).contains("RENAME_NOREPLACE"));
         assert_eq!(
             rename_failure(Errno::IO),
-            "cannot rename the optimised image into place"
+            "cannot rename the upload into place"
         );
     }
 

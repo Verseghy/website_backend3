@@ -1,6 +1,7 @@
 /**
  * The „Médiatár” screen (ADR 0015 §5; parity FILE-01): the folder tree of
- * `uploads/`, the entries of one folder, „Új mappa” and „URL másolása”.
+ * `uploads/`, the entries of one folder, „Feltöltés” by button or drag and
+ * drop, „Új mappa” and „URL másolása”.
  *
  * The folder is in the address, `/admin/media?path=uploads/posts`, so a
  * reload, a bookmark and the Back button keep it (ADR 0004). The path is the
@@ -22,9 +23,12 @@ import { ResourceList } from "@/resources/ResourceList"
 import { CopyUrlButton } from "./CopyUrlButton"
 import { FolderTree } from "./FolderTree"
 import { NewFolderButton } from "./NewFolderButton"
+import { UploadButton, UploadDropTarget } from "./UploadButton"
+import { UploadDialog } from "./UploadDialog"
 import { FOLDER_SORT } from "./folder-query"
 import { folderSearch, formatSize } from "./media-format"
 import { UPLOADS } from "./media-handlers"
+import { useUploads } from "./use-uploads"
 
 /**
  * The list screen of the `media` resource.
@@ -35,6 +39,8 @@ export function MediaLibrary() {
   const t = useT()
   const [search] = useSearchParams()
   const path = search.get("path") ?? UPLOADS
+  const { start, ...uploads } = useUploads()
+  const upload = (files: readonly File[]) => start(path, files)
   return (
     <ResourceList<MediaEntryResponse>
       filter={{ path }}
@@ -42,8 +48,19 @@ export function MediaLibrary() {
       pagination={false}
       disableSyncWithLocation
       storeKey={false}
-      actions={<NewFolderButton parent={path} />}
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <ResourceAccessGate action="create">
+            <UploadButton onFiles={upload} />
+          </ResourceAccessGate>
+          <NewFolderButton parent={path} />
+        </div>
+      }
     >
+      <ResourceAccessGate action="create">
+        <UploadDropTarget onFiles={upload} />
+      </ResourceAccessGate>
+      <UploadDialog {...uploads} />
       <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-[16rem_minmax(0,1fr)]">
         {/* Once canAccess has answered, as the table asks, so that both share
             one request; the kit renders a list's children before that. */}

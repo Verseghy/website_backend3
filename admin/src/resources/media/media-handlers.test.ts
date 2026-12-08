@@ -9,6 +9,7 @@ import {
   MEDIA_RESOURCE,
   createMediaHandlers,
   parseMediaEntry,
+  type MediaUpload,
 } from "./media-handlers"
 
 const FOLDER: MediaEntryResponse = {
@@ -17,6 +18,7 @@ const FOLDER: MediaEntryResponse = {
   kind: "folder",
   size: null,
   modified_at: "2026-10-24T12:05:00Z",
+  src: null,
   public_url: null,
 }
 
@@ -28,6 +30,7 @@ function file(name: string): MediaEntryResponse {
     name,
     kind: "pdf",
     size: 5,
+    src: `/storage/uploads/${name}`,
     public_url: `https://example.org/storage/uploads/${name}`,
   }
 }
@@ -71,6 +74,8 @@ describe("parseMediaEntry", () => {
     ["no time", { ...FOLDER, modified_at: "tegnap" }],
     ["a folder with a size", { ...FOLDER, size: 5 }],
     ["a folder with a URL", { ...FOLDER, public_url: "https://example.org" }],
+    ["a folder with a source", { ...FOLDER, src: "/storage/uploads/a" }],
+    ["a file without a source", { ...file("a.pdf"), src: null }],
     ["a file without a size", { ...file("a.pdf"), size: null }],
     ["a file without a URL", { ...file("a.pdf"), public_url: null }],
   ])("refuses %s", (_what, value) => {
@@ -128,6 +133,37 @@ describe("the media library's handlers", () => {
       name: "posts",
     })
   })
+
+  it.each([
+    [undefined, "/api/admin/media/files?path=uploads%2Fa+b"],
+    [
+      "keep_both",
+      "/api/admin/media/files?path=uploads%2Fa+b&conflict=keep_both",
+    ],
+  ] as const)(
+    "post a file as a form, with the choice %s",
+    async (conflict, url) => {
+      const { fetch, dataProvider } = provider(201, file("a.pdf"))
+      const { signal } = new AbortController()
+      const data: MediaUpload = {
+        file: new File(["invented"], "a.pdf"),
+        folder: "uploads/a b",
+        conflict,
+      }
+      await expect(
+        dataProvider.create(MEDIA_RESOURCE, { data, meta: { signal } })
+      ).resolves.toEqual({ data: file("a.pdf") })
+      const [target, init] = fetch.mock.calls[0] ?? []
+      expect(String(target)).toBe(url)
+      expect(init?.method).toBe("POST")
+      expect(init?.signal).toBe(signal)
+      // The browser writes it, with the boundary.
+      expect(new Headers(init?.headers).has("Content-Type")).toBe(false)
+      const form = init?.body as FormData
+      expect([...form.keys()]).toEqual(["file"])
+      expect(form.get("file")).toMatchObject({ name: "a.pdf", size: 8 })
+    }
+  )
 
   it("reject a refused folder with its envelope, and an unreadable answer", async () => {
     const envelope = {

@@ -463,6 +463,30 @@ pub fn changed_fields_details(names: &[String]) -> Map<String, Value> {
         .collect()
 }
 
+/// The `details` of a media operation: `{"old_path": ..., "new_path": ...,
+/// "size": ...}` (ADR 0011 §5). An upload that replaced a file has the same
+/// path twice, and any other upload has no old one.
+///
+/// - `old_path`: where the file was, below `media.root`; `None` (`null`) for
+///   a new file.
+/// - `new_path`: where it is now; `None` for a file that is gone.
+/// - `size`: its size in bytes.
+#[must_use]
+pub fn media_details(
+    old_path: Option<&str>,
+    new_path: Option<&str>,
+    size: u64,
+) -> Map<String, Value> {
+    [
+        ("old_path", Value::from(old_path)),
+        ("new_path", Value::from(new_path)),
+        ("size", Value::from(size)),
+    ]
+    .map(|(key, value)| (key.to_owned(), value))
+    .into_iter()
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -471,6 +495,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn media_details_hold_the_paths_and_the_size() {
+        assert_eq!(
+            Value::Object(media_details(None, Some("uploads/a.pdf"), 12)),
+            json!({"old_path": null, "new_path": "uploads/a.pdf", "size": 12})
+        );
+        assert_eq!(
+            Value::Object(media_details(Some("uploads/a.pdf"), None, 0)),
+            json!({"old_path": "uploads/a.pdf", "new_path": null, "size": 0})
+        );
+    }
 
     /// ADR 0011 §5's action table, group by group, as written there.
     const CONTENT: &[&str] = &[
@@ -966,6 +1002,18 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn media_details_keep_every_path_and_size(
+            old in proptest::option::of("\\PC{0,20}"),
+            new in proptest::option::of("\\PC{0,20}"),
+            size in any::<u64>(),
+        ) {
+            prop_assert_eq!(
+                Value::Object(media_details(old.as_deref(), new.as_deref(), size)),
+                json!({"old_path": old, "new_path": new, "size": size})
+            );
+        }
+
         #[test]
         fn a_field_is_named_exactly_when_it_differs(before in snapshot(), after in snapshot()) {
             let names = changed_field_names(&before, &after);

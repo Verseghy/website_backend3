@@ -12,12 +12,6 @@ import { FolderPlus } from "lucide-react"
 import { useCreate, useNotify } from "ra-core"
 import { useId, useState, type FormEvent } from "react"
 
-import {
-  REFUSED_WITHOUT_ENVELOPE_KEY,
-  envelopeMessage,
-  keyMessage,
-  parseErrorEnvelope,
-} from "@/api/error-envelope"
 import { ResourceAccessGate } from "@/auth/access-buttons"
 import type { MediaFolderRequest } from "@/bindings/MediaFolderRequest"
 import { Button } from "@/components/ui/button"
@@ -34,6 +28,7 @@ import { Label } from "@/components/ui/label"
 import { useT, type MessageKey } from "@/i18n/keys"
 
 import { MEDIA_RESOURCE } from "./media-handlers"
+import { refusalMessage } from "./refusal-message"
 
 /** What the dialog says once the folder exists. */
 const CREATED = "media.new_folder.created" satisfies MessageKey
@@ -42,20 +37,6 @@ const CREATED = "media.new_folder.created" satisfies MessageKey
 export interface NewFolderButtonProps {
   /** The path of the folder that gets the new one. */
   readonly parent: string
-}
-
-/**
- * The message of a refused create.
- *
- * @param error - what the data provider rejected with.
- * @returns the envelope's message, or the general one without an envelope.
- */
-function refusalMessage(error: unknown) {
-  const body = error instanceof Object && "body" in error ? error.body : null
-  const envelope = parseErrorEnvelope(body)
-  return envelope === undefined
-    ? keyMessage(REFUSED_WITHOUT_ENVELOPE_KEY)
-    : envelopeMessage(envelope)
 }
 
 /**

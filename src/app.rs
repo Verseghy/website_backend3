@@ -125,7 +125,7 @@ use crate::{
             origin::set_admin_origin, password_hashing, session::SessionLimits,
         },
         admin_ui::{self, DistRequirement},
-        metrics::{self, HttpMetrics, Metrics, runtime::RuntimeMetrics},
+        metrics::{self, HttpMetrics, Metrics, runtime::RuntimeMetrics, uploads::UploadMetrics},
         not_found, storage,
         v1::caching::NotModifiedCors,
     },
@@ -451,15 +451,19 @@ impl Hooks for App {
         // The pool, queue and process families: read at scrape time, from
         // the application's pool and its database (ADR 0016 §3).
         let runtime = RuntimeMetrics::register(&mut registry, ctx.db.clone());
-        // Later families (logins, uploads) register here, on the same
-        // registry, before it is frozen.
+        // The upload families, which every upload endpoint records.
+        let uploads = UploadMetrics::register(&mut registry);
+        // Later families (logins) register here, on the same registry,
+        // before it is frozen.
         ctx.shared_store
             .insert(Metrics::new(registry, http, runtime));
-        // The upload handles: the media settings and the one optimiser
-        // permit of this process (ADR 0015 §7). `load_config` has already
-        // validated the settings, so this parse cannot fail on them.
+        // The upload handles: the media settings, the one optimiser permit
+        // of this process (ADR 0015 §7) and the upload metrics. `load_config`
+        // has already validated the settings, so this parse cannot fail on
+        // them.
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
-        ctx.shared_store.insert(MediaUploads::new(&settings));
+        ctx.shared_store
+            .insert(MediaUploads::new(&settings, uploads));
         // The media library's volume and the public site address of its
         // copied URLs (ADR 0015 §5).
         ctx.shared_store.insert(MediaLibrary::new(&settings));

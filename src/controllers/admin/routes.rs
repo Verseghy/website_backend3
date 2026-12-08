@@ -225,6 +225,9 @@ pub fn table() -> Vec<AdminRoute> {
             media_library::create_folder,
         )
         .serving("media", &[AccessAction::Create]),
+        AdminRoute::post("/media/files", media_library::MANAGE, media_library::upload)
+            .upload()
+            .serving("media", &[AccessAction::Create]),
     ]
 }
 

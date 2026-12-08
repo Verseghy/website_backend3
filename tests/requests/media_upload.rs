@@ -1,7 +1,8 @@
 //! The admin upload path over HTTP, as every upload endpoint runs it
 //! (ADR 0015 §6 and §7, ADR 0021 §4, ADR 0023 §5).
 //!
-//! No upload endpoint exists yet (the first is the author image), so these
+//! No entity image endpoint exists yet (the first is the author image; the
+//! media library's upload has its own tests, `admin_media_upload.rs`), so these
 //! tests mount a probe route that does exactly what `controllers::admin::
 //! media` tells an endpoint to do: read the one file part with
 //! `receive_image_part`, store it with `models::media::store_entity_image`,
@@ -44,7 +45,7 @@ use tower::ServiceExt as _;
 use crate::support::{TempMedia, image_fixture, with_app};
 
 /// The multipart boundary of every request below.
-const BOUNDARY: &str = "backend3-test-boundary";
+pub(super) const BOUNDARY: &str = "backend3-test-boundary";
 
 /// What the probe route needs: the settings and the gate that an endpoint
 /// takes from `MediaUploads`.
@@ -89,7 +90,7 @@ async fn upload(
 }
 
 /// The request body limit that `config/test.yaml` gives the server.
-fn configured_body_limit() -> usize {
+pub(super) fn configured_body_limit() -> usize {
     let config = Environment::Test.load().expect("config/test.yaml");
     match config
         .server
@@ -366,17 +367,18 @@ async fn a_request_that_is_not_one_file_part_is_an_invalid_body() {
 /// A megabyte of zeros, the filler of the large bodies below.
 static ZEROS: [u8; 1 << 20] = [0; 1 << 20];
 
-/// A streamed multipart body of exactly `total` bytes: one `file` part named
-/// `big.png` that starts with the PNG signature and is zeros after it. The
-/// zeros come from [`ZEROS`], so the test holds no copy of the body.
-fn png_body_of(total: usize) -> Body {
+/// A streamed multipart body of exactly `total` bytes, with the boundary
+/// [`BOUNDARY`]: one `file` part named `file_name` that starts with `start`
+/// and is zeros after it. The zeros come from [`ZEROS`], so the test holds no
+/// copy of the body.
+pub(super) fn body_of(file_name: &str, start: &[u8], total: usize) -> Body {
     let head = [
         format!(
             "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{FILE_PART}\"; \
-             filename=\"big.png\"\r\n\r\n"
+             filename=\"{file_name}\"\r\n\r\n"
         )
-        .into_bytes(),
-        b"\x89PNG\r\n\x1a\n".to_vec(),
+        .as_bytes(),
+        start,
     ]
     .concat();
     let tail = format!("\r\n--{BOUNDARY}--\r\n").into_bytes();
@@ -398,6 +400,7 @@ async fn a_body_above_128_mib_gets_the_json_413_and_leaves_nothing() {
     let volume = TempMedia::new();
     let router = router(&volume);
     let multipart_type = format!("multipart/form-data; boundary={BOUNDARY}");
+    let png_body_of = |total| body_of("big.png", b"\x89PNG\r\n\x1a\n", total);
 
     // At the limit the whole body is read and staged; the image is then
     // refused for what it is, a PNG signature and no image.

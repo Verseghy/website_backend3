@@ -3,8 +3,9 @@
 //!
 //! Who may call them (`manage media`, `401`, `403`), what a folder and a new
 //! folder answer, that no path leaves `uploads/`, and every refusal. The
-//! file-system side has its own tests (`tests/models/media_library.rs`).
-//! Every account is invented and every test has a media volume of its own.
+//! upload is in `admin_media_upload.rs`. The file-system side has its own
+//! tests (`tests/models/media_library.rs`). Every account is invented and
+//! every test has a media volume of its own.
 
 use std::{fs, os::unix::fs::symlink};
 
@@ -156,6 +157,7 @@ async fn a_folder_is_listed_with_public_urls() {
                 "kind": "folder",
                 "size": null,
                 "modified_at": null,
+                "src": null,
                 "public_url": null
             }],
             "total": 1
@@ -171,6 +173,8 @@ async fn a_folder_is_listed_with_public_urls() {
                     "kind": "image",
                     "size": 8,
                     "modified_at": null,
+                    // ADR 0015 §3: what the admin loads is root-relative.
+                    "src": "/storage/uploads/posts/K%C3%A9p%201.jpg",
                     "public_url":
                         "https://verseghy-gimnazium.net/storage/uploads/posts/K%C3%A9p%201.jpg"
                 }],
@@ -314,6 +318,7 @@ async fn a_new_folder_is_trimmed_normalised_and_answered() {
                 "kind": "folder",
                 "size": null,
                 "modified_at": null,
+                "src": null,
                 "public_url": null
             })
         );
