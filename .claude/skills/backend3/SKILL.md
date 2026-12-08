@@ -1305,10 +1305,11 @@ outside the table; its documentation lists what a text check cannot see.
    of the harness to that route in the same PR, with a probe test. The
    global trash's restore is the exception: it refuses each record inside a
    `200`, which the trash helper checks as an account with every permission
-   but the resource's own (recipe 13 step 5). The matrix
-   compares each answer with the route's declaration only: the
-   record-level rules, and whether the declared requirement is the one
-   ADR 0007 §4 names, are this step's request tests and step 6's access-row
+   but the resource's own (recipe 13 step 5). A resource's own bulk delete
+   and restore are no exception: the guard asks for the resource's
+   permission. The matrix compares each answer with the route's declaration
+   only: the record-level rules, and whether the declared requirement is the
+   one ADR 0007 §4 names, are this step's request tests and step 6's access-row
    tests. A layer added in front of the guard that reads more than the
    session and the origin adds what it needs to the harness's one request
    builder (`send`), so the matrix still reaches the guard.
@@ -1324,8 +1325,10 @@ outside the table; its documentation lists what a text check cannot see.
    rest; the restore and purge buttons go inside `CanAccessRestoreButton`
    and `CanAccessPurgeButton`), never the kit's own, which the lint rule
    `local/no-ungated-buttons` refuses. The delete button is
-   `MoveToTrashButton` (recipe 13 step 7), never `CanAccessDeleteButton`,
-   which deletes without asking and is only for the kit's own pages.
+   `MoveToTrashButton`, and for selected rows `DeleteSelectedButton`
+   (recipe 13 step 7), never `CanAccessDeleteButton` or
+   `CanAccessBulkDeleteButton`, which delete without asking and are only for
+   the kit's own pages.
 6. **The access row.** A route of an ra-core resource (the resource's
    list, record, write, trash and history routes) also gives the resource
    its row in `RESOURCE_ACCESS` of `src/domain/authz.rs` (ADR 0007 §4, §7),
@@ -1734,7 +1737,9 @@ Every entity with a trash is deleted, restored and purged the same way, which
 the labels settled first (parity NEW-05, SHR-12; ADR 0007 §4, ADR 0011 §2 to
 §6): `DELETE /api/admin/<resource>/{id}` moves a live record to the trash,
 `POST .../{id}/restore` brings it back, and `POST .../{id}/purge`, „Végleges
-törlés”, deletes a trashed record for good. The ADR 0011 §6 table says what
+törlés”, deletes a trashed record for good. The list's selected rows go with
+`POST /api/admin/<resource>/delete`, and their „Visszavonás” is
+`POST /api/admin/<resource>/restore` (ADR 0056). The ADR 0011 §6 table says what
 each entity's purge removes besides the row and its revisions: a post's, for
 example, its `post_labels` rows and then its owned files. Only accounts are
 anonymised instead of purged.
@@ -1768,15 +1773,16 @@ anonymised instead of purged.
    `find_trashed_by_id(&txn, id)` for the other two, then the step. Delete
    and restore answer `200` with the record's DTO, and purge `204 No
    Content`. A missing record, and one in the other state, is `404
-   not_found`. The transaction of the restore and of the purge is a function
-   of its own, which returns the refusal's envelope for a refused record
-   (`controllers::admin::labels::restore_label`, `purge_label`), because the
-   global trash calls it too: `impl TrashedType` on a unit struct in the
-   resource's controller (`LabelTrash`), with the requirement of the restore
-   route, and one line in `REGISTRY` of `controllers::admin::trash`. A
-   record-level rule (ADR 0007 §5) goes inside that function, so that both
-   callers keep it. Users have no purge route, so their `TrashedType::purge`
-   refuses every record as `not_found`.
+   not_found`. The transaction of each step is a function of its own, which
+   returns the refusal's envelope for a refused record
+   (`controllers::admin::labels::delete_label`, `restore_label`,
+   `purge_label`), because the bulk steps call it too: `impl TrashedType` on a
+   unit struct in the resource's controller that derives `Default`
+   (`LabelTrash`), with the requirement of the restore route, and one line in
+   `REGISTRY` of `controllers::admin::trash`. A record-level rule (ADR 0007
+   §5) goes inside that function, so that every caller keeps it. Users have no
+   purge route, so their `TrashedType::purge` refuses every record as
+   `not_found`.
 
    A restore whose unique value a live row has taken is a `409` with a code of
    its own, `<resource>.restore_<value>_taken`, whose `params` name the live
@@ -1787,6 +1793,11 @@ anonymised instead of purged.
 4. **The routes** (recipe 10): delete and restore with the resource's write
    permission, purge with `Requirement::AdminRole`, marked
    `.serving("<resource>", &[AccessAction::Delete])`, `Restore` and `Purge`.
+   After them `POST /<resource>/delete` and `/restore`, the shared handlers
+   `trash::delete_ids::<LabelTrash>` and `trash::restore_ids::<LabelTrash>`
+   with the resource's own unit struct, with the requirement and the marking
+   of the single delete and restore; a unit test of
+   `controllers::admin::trash` fails for a type of `REGISTRY` without them.
    Add the three rules to the resource's access row, update the `access` of
    its cases in `tests/fixtures/authz_cases.json`, and add a case that
    allows and one that refuses each action, with every permission but no
@@ -1808,7 +1819,9 @@ anonymised instead of purged.
    id, and the global trash: it lists the deleted record first, under its
    entry's label, and refuses its restore to an account with every
    permission but the resource's own, so the helper fails for a resource that
-   has not joined `REGISTRY`. Then test each `409` and that it writes nothing.
+   has not joined `REGISTRY`. It also calls the two bulk routes: who may, one
+   result per id, and one entry per record that moved. Then test each `409`
+   and that it writes nothing.
    Users, who have no purge, implement only `TrashEntity` and call
    `assert_delete_and_restore` and `assert_delete_and_restore_routes`, the
    first part of each helper. The latter takes the status that the record
@@ -1835,18 +1848,21 @@ anonymised instead of purged.
    `data-provider/trash-handlers.ts` beside its other handlers. The list gets
    `<TrashFilter source={TRASH_PARAM} alwaysOn />` in its `filters`, and a
    `TrashDataTable` instead of the kit's `DataTable`, with the live row's
-   other buttons as `rowButtons` (`LabelList`). „Törlés” on the edit page
-   comes with `ResourceEdit`. A delete asks „Az elem a lomtárba kerül, onnan
-   visszaállítható.”, and its notice offers „Visszavonás”; „Végleges törlés”
-   has its own question. The dialogs and notices name the record with ra-core's
-   `recordRepresentation`, by default its `name` or `title`. The shared parts
-   are tested in `resources/trash/trash.test.tsx`, over the labels; a resource
-   tests its row reader and that its list and edit page offer the buttons,
-   and in Playwright a delete, an undo, a restore and a purge, as an admin and
-   as an editor (`e2e/label-trash.spec.ts`). The „Lomtár” screen of every
-   type (`GlobalTrashList`) needs nothing more: it names a type with
-   `resources.<name>.name`, and offers a row the steps that the access map has
-   for its resource.
+   other buttons as `rowButtons` (`LabelList`). The table brings the tick
+   boxes and „Törlés” for the selected rows (`DeleteSelectedButton`). „Törlés”
+   on the edit page comes with `ResourceEdit`. A delete asks „Az elem a
+   lomtárba kerül, onnan visszaállítható.”, and its notice offers
+   „Visszavonás”; „Végleges törlés” has its own question. The dialogs and
+   notices name the record with ra-core's `recordRepresentation`, by default
+   its `name` or `title`. The shared parts are tested in
+   `resources/trash/trash.test.tsx` and, for the selected rows,
+   `delete-selected.test.tsx`, over the labels; a resource tests its row
+   reader and that its list and edit page offer the buttons, and in Playwright
+   a delete, an undo, a restore and a purge, and the delete and undo of
+   several rows, as an admin and as an editor (`e2e/label-trash.spec.ts`). The
+   „Lomtár” screen of every type (`GlobalTrashList`) needs nothing more: it
+   names a type with `resources.<name>.name`, and offers a row the steps that
+   the access map has for its resource.
 
 ---
 

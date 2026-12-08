@@ -1,6 +1,7 @@
 /**
- * The notice after a delete (parity NEW-05; ADR 0011 §8): what went to the
- * trash, with „Visszavonás”, which restores it.
+ * The notice after the delete of one record (parity NEW-05; ADR 0011 §8): what
+ * went to the trash, with „Visszavonás”, which restores it. A bulk delete has
+ * its own notice (`DeleteSelectedButton.tsx`).
  *
  * The delete has happened by then (every write is `pessimistic`), so the
  * button is a second request, and nothing depends on the notice: the trash
@@ -27,7 +28,7 @@ import { useTrashStep } from "./use-trash-step"
  * it has a button to read and reach. It also stays while the pointer is on
  * it.
  */
-const UNDO_NOTICE_DURATION = 10_000
+export const UNDO_NOTICE_DURATION = 10_000
 
 /** Props of {@link UndoNotice}. */
 interface UndoNoticeProps {

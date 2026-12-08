@@ -22,7 +22,7 @@ import { usePageSelection } from "@/resources/use-page-selection"
 
 import type { TrashRow } from "./global-trash-handlers"
 import { GlobalTrashButtons } from "./GlobalTrashButtons"
-import { trashRowLabel } from "./use-global-trash-step"
+import { trashRowLabel } from "./use-bulk-trash-step"
 
 /** The server's default order (`domain::trash::LIST`). */
 const TRASH_LIST_SORT: SortPayload = { field: "deleted_at", order: "DESC" }

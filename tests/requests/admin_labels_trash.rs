@@ -7,9 +7,10 @@
 //! label gone from the list and the record route, the entries, and the
 //! revisions gone after the purge. The rest is the labels' own: what the
 //! answers hold, the `409` of a restore, which names the live label that
-//! has taken the name, and the list of the trash, `trashed=true` (ADR 0011
-//! §8), which the label picker's accounts may not read. Every account and
-//! label is invented.
+//! has taken the name, the list of the trash, `trashed=true` (ADR 0011 §8),
+//! which the label picker's accounts may not read, and the list's bulk delete
+//! with its undo, `POST /api/admin/labels/delete` and `.../restore`
+//! (ADR 0056). Every account and label is invented.
 
 use axum::http::{Method, StatusCode};
 use axum_test::TestServer;
@@ -29,7 +30,7 @@ use serde_json::{Value, json};
 
 use crate::support::{
     admin_probe::account_with,
-    trash::{assert_trash_routes, call},
+    trash::{assert_trash_routes, call, post_json},
     with_server,
 };
 
@@ -291,6 +292,202 @@ async fn the_trash_is_shown_to_edit_labels_only_and_never_to_a_picker() {
                 assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{query}");
                 assert_eq!(body["field"], json!("trashed"), "{query}: {body}");
             }
+        }
+    })
+    .await;
+}
+
+/// Takes a bulk step of the label list as `user`: its request id, and each
+/// label's refusal code, `None` for a done one.
+async fn bulk(
+    server: &TestServer,
+    ctx: &AppContext,
+    step: &str,
+    user: &User,
+    ids: &[i64],
+) -> (String, Vec<Option<String>>) {
+    let path = format!("{LIST}/{step}");
+    let response = post_json(server, ctx, &path, user, &json!({ "ids": ids })).await;
+    assert_eq!(response.status_code(), StatusCode::OK, "{path}");
+    assert_eq!(response.header("cache-control"), "no-store");
+    let request_id = response.header("x-request-id");
+    let answer = response.json::<Value>();
+    let results = answer["results"].as_array().expect("results");
+    let answered: Vec<_> = results.iter().map(|result| result["id"].as_i64()).collect();
+    let asked: Vec<_> = ids.iter().copied().map(Some).collect();
+    assert_eq!(answered, asked, "one result per label, in order: {answer}");
+    let refusals = results
+        .iter()
+        .map(|result| result["refusal"]["error"].as_str().map(str::to_owned))
+        .collect();
+    (request_id.to_str().expect("an id").to_owned(), refusals)
+}
+
+/// The labels and actions of the entries that request `request_id` wrote, in
+/// order.
+async fn entries_of(ctx: &AppContext, request_id: &str) -> Vec<(Option<i64>, Action)> {
+    activity_log::Entity::find()
+        .filter(activity_log::Column::RequestId.eq(request_id))
+        .order_by_asc(activity_log::Column::Id)
+        .all(&ctx.db)
+        .await
+        .expect("read the entries")
+        .into_iter()
+        .map(|entry| (entry.entity_id, entry.action().expect("an action")))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_bulk_delete_moves_each_live_label_and_its_undo_brings_exactly_those_back() {
+    // ADR 0056: each label on its own, an entry for each, no revision.
+    with_server(|server, ctx| async move {
+        let editor = writer(&ctx).await;
+        let first = create(&ctx, "Zene").await;
+        let trashed = create(&ctx, "Régi").await;
+        let last = create(&ctx, "Ünnepség").await;
+        let untouched = create(&ctx, "Hírek").await;
+        let path = format!("{LIST}/{trashed}");
+        call(&server, &ctx, Method::DELETE, &path, Some(&editor)).await;
+
+        let not_found = || Some("not_found".to_owned());
+        let asked = [first, trashed, 999_999, -1, last];
+        let (request_id, refusals) = bulk(&server, &ctx, "delete", &editor, &asked).await;
+        assert_eq!(
+            refusals,
+            [None, not_found(), not_found(), not_found(), None]
+        );
+        assert_eq!(
+            entries_of(&ctx, &request_id).await,
+            [(Some(first), Action::Delete), (Some(last), Action::Delete)]
+        );
+        for id in [first, last] {
+            let label = labels::Model::find_trashed_by_id(&ctx.db, id).await;
+            assert_eq!(label.expect("in the trash").deleted_by, Some(editor.id));
+            let revisions = revisions::Model::for_record(&ctx.db, "labels", id).await;
+            assert_eq!(revisions.expect("revisions").len(), 1, "the create's only");
+        }
+        labels::Model::find_live_by_id(&ctx.db, untouched)
+            .await
+            .expect("still live");
+
+        // A live label has taken one name meanwhile.
+        create(&ctx, "ZENE").await;
+        let undone = [last, first];
+        let restore = format!("{LIST}/restore");
+        let response = post_json(&server, &ctx, &restore, &editor, &json!({ "ids": undone })).await;
+        let refusal = &response.json::<Value>()["results"][1]["refusal"];
+        assert_eq!(refusal["error"], json!("label.restore_name_taken"));
+        assert_eq!(refusal["params"], json!({"name": "ZENE"}));
+        let request_id = response.header("x-request-id");
+        assert_eq!(
+            entries_of(&ctx, request_id.to_str().expect("an id")).await,
+            [(Some(last), Action::Restore)]
+        );
+        labels::Model::find_live_by_id(&ctx.db, last)
+            .await
+            .expect("live again");
+        // Trashed before the bulk delete, so its undo left it there.
+        labels::Model::find_trashed_by_id(&ctx.db, trashed)
+            .await
+            .expect("still in the trash");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_bulk_steps_ask_for_edit_labels_and_not_for_view_logs() {
+    with_server(|server, ctx| async move {
+        let editor = account_with(
+            &ctx,
+            "cimkek@example.test",
+            &[],
+            &[Permission::EditLabels],
+            |_| {},
+        )
+        .await;
+        let others: Vec<_> = Permission::ALL
+            .into_iter()
+            .filter(|permission| *permission != Permission::EditLabels)
+            .collect();
+        let other = account_with(&ctx, "minden-mas@example.test", &[], &others, |_| {}).await;
+        let id = create(&ctx, "Zene").await;
+        for (step, action) in [("delete", Action::Delete), ("restore", Action::Restore)] {
+            let path = format!("{LIST}/{step}");
+            let refused = post_json(&server, &ctx, &path, &other, &json!({"ids": [id]})).await;
+            assert_eq!(refused.status_code(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(refused.json::<Value>()["error"], json!("forbidden"));
+            let (request_id, refusals) = bulk(&server, &ctx, step, &editor, &[id]).await;
+            assert_eq!(refusals, [None], "{path}");
+            assert_eq!(entries_of(&ctx, &request_id).await, [(Some(id), action)]);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bulk_step_of_the_list_takes_one_to_a_hundred_ids() {
+    with_server(|server, ctx| async move {
+        let editor = writer(&ctx).await;
+        let id = create(&ctx, "Zene").await;
+        for step in ["delete", "restore"] {
+            let path = format!("{LIST}/{step}");
+            for body in [
+                json!({}),
+                json!({"ids": []}),
+                json!({"ids": vec![id; 101]}),
+                json!({"ids": [id.to_string()]}),
+                json!({"records": [{"resource": "labels", "id": id}]}),
+                json!([id]),
+            ] {
+                let refused = post_json(&server, &ctx, &path, &editor, &body).await;
+                assert_eq!(
+                    refused.status_code(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{path} {body}"
+                );
+                assert_eq!(refused.json::<Value>()["error"], json!("invalid_body"));
+            }
+            let (_, refusals) = bulk(&server, &ctx, step, &editor, &[999_999; 100]).await;
+            assert_eq!(refusals, vec![Some("not_found".to_owned()); 100]);
+        }
+        assert_eq!(history(&ctx, id).await.len(), 1, "only the create");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bulk_delete_that_fails_half_way_keeps_the_labels_before_it_in_the_trash() {
+    with_server(|server, ctx| async move {
+        let editor = writer(&ctx).await;
+        let first = create(&ctx, "Zene").await;
+        let failing = create(&ctx, "Ünnepség").await;
+        let last = create(&ctx, "Alma").await;
+        ctx.db
+            .execute_unprepared(&format!(
+                "CREATE FUNCTION refuse_entry() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN RAISE EXCEPTION 'test: this entry is refused'; END $$; \
+                 CREATE TRIGGER refuse_entry BEFORE INSERT ON activity_log FOR EACH ROW \
+                 WHEN (NEW.entity_type = 'labels' AND NEW.entity_id = {failing}) \
+                 EXECUTE FUNCTION refuse_entry();"
+            ))
+            .await
+            .expect("create the refusing trigger");
+        let path = format!("{LIST}/delete");
+        let body = json!({"ids": [first, failing, last]});
+        let failed = post_json(&server, &ctx, &path, &editor, &body).await;
+        assert_eq!(failed.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        let request_id = failed.header("x-request-id");
+        assert_eq!(
+            entries_of(&ctx, request_id.to_str().expect("an id")).await,
+            [(Some(first), Action::Delete)]
+        );
+        labels::Model::find_trashed_by_id(&ctx.db, first)
+            .await
+            .expect("in the trash");
+        for id in [failing, last] {
+            labels::Model::find_live_by_id(&ctx.db, id)
+                .await
+                .expect("still live");
         }
     })
     .await;

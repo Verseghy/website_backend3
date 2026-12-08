@@ -111,7 +111,7 @@ describe("the „Címkék” list", () => {
     expect(screen.getByText("1–25 / 30")).toBeInTheDocument()
   })
 
-  it("offers no export and no row selection", async () => {
+  it("offers no export, and no row selection without the delete", async () => {
     mountAdmin("/admin/labels")
     await screen.findByText("Próbacímke 01")
     expect(

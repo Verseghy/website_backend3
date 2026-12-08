@@ -2,7 +2,7 @@
 import type { ErrorEnvelope } from "./ErrorEnvelope";
 
 /**
- * What a bulk restore or permanent delete did with one record.
+ * What a bulk delete, restore or permanent delete did with one record.
  */
 export type TrashStepResult = { 
 /**

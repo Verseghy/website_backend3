@@ -22,10 +22,13 @@ import { TRASH_RESOURCE, type TrashRow } from "./global-trash-handlers"
 import { AskFirstButton } from "./TrashButtons"
 import {
   trashRowLabel,
-  useGlobalTrashStep,
+  useBulkTrashStep,
   useTrashRowName,
-  type GlobalTrashStep,
-} from "./use-global-trash-step"
+  type BulkTrashStep,
+} from "./use-bulk-trash-step"
+
+/** A step of the global trash. */
+type GlobalTrashStep = Exclude<BulkTrashStep, "delete">
 
 /** Props of {@link GlobalTrashButtons}. */
 export interface GlobalTrashButtonsProps {
@@ -71,7 +74,11 @@ function StepGate({
  */
 function Restore({ rows }: GlobalTrashButtonsProps) {
   const t = useT()
-  const { take, isPending } = useGlobalTrashStep("restore", rows)
+  const { take, isPending } = useBulkTrashStep({
+    step: "restore",
+    rows,
+    through: TRASH_RESOURCE,
+  })
   return (
     <Button
       type="button"
@@ -97,7 +104,11 @@ function Restore({ rows }: GlobalTrashButtonsProps) {
  *   several.
  */
 function Purge({ rows }: GlobalTrashButtonsProps) {
-  const step = useGlobalTrashStep("purge", rows)
+  const step = useBulkTrashStep({
+    step: "purge",
+    rows,
+    through: TRASH_RESOURCE,
+  })
   const nameOf = useTrashRowName()
   const isOne = rows.length === 1
   return (

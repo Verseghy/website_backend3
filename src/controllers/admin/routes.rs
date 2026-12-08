@@ -198,6 +198,20 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("labels", &[AccessAction::Restore]),
         AdminRoute::post("/labels/{id}/purge", labels::PURGE, labels::purge)
             .serving("labels", &[AccessAction::Purge]),
+        // The delete and the restore again, for the selected rows of the list
+        // (ADR 0056).
+        AdminRoute::post(
+            "/labels/delete",
+            labels::WRITE,
+            trash::delete_ids::<labels::LabelTrash>,
+        )
+        .serving("labels", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/labels/restore",
+            labels::WRITE,
+            trash::restore_ids::<labels::LabelTrash>,
+        )
+        .serving("labels", &[AccessAction::Restore]),
         // A label's history (NEW-06, NEW-07; recipe 14 of the project skill):
         // `edit labels` only, as the access map offers the label list
         // (ADR 0007 §4). The post form's picker reads no history.

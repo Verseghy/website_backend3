@@ -87,7 +87,7 @@ export interface AskFirstButtonProps {
 
 /**
  * A button that takes its step only after a dialog confirmed it: a delete, of
- * one record or, in the global trash, of several.
+ * one record or of several.
  *
  * @param props - see {@link AskFirstButtonProps}.
  * @returns the button and its dialog.

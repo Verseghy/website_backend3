@@ -214,8 +214,10 @@ export function SelectedRecordsAccessGate({
 }: SelectedRecordsAccessGateProps) {
   const resolvedResource = useResourceContext({ resource })
   const { data, selectedIds } = useListContext()
-  const selected = (data ?? []).filter((record: RaRecord) =>
-    selectedIds.includes(record.id)
+  // In the selection's order, not the page's: the children stay mounted, with
+  // a dialog they have opened, when the same rows arrive in another order.
+  const selected = selectedIds.flatMap(
+    (id) => data?.find((record: RaRecord) => record.id === id) ?? []
   )
   // One check per record, nested, so the children render only inside the
   // last one, when every answer was yes; nesting needs no state to combine

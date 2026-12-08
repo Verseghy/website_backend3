@@ -42,8 +42,9 @@
  * Beside ra-core's methods the provider has backend3's own, the custom
  * methods of ADR 0011 §8: a record's history, `HISTORY_METHODS`
  * (`./history-handlers.ts`), the trash's restore and permanent delete,
- * `TRASH_METHODS` (`./trash-handlers.ts`), and those of the global trash,
- * `GLOBAL_TRASH_METHODS` (`src/resources/trash/global-trash-handlers.ts`).
+ * `TRASH_METHODS` (`./trash-handlers.ts`), and the trash steps of several
+ * records, `BULK_TRASH_METHODS` (there, and for the global trash in
+ * `src/resources/trash/global-trash-handlers.ts`).
  * They are registered and dispatched like the rest, so they share the sign-in
  * wait, the sign-out rule and the signal. A screen calls them through
  * `useDataProvider<AdminDataProvider>()`.
@@ -63,9 +64,9 @@ import type { MessageKey } from "@/i18n/keys"
 
 import { HISTORY_METHODS, type HistoryMethods } from "./history-methods"
 import {
-  GLOBAL_TRASH_METHODS,
+  BULK_TRASH_METHODS,
   TRASH_METHODS,
-  type GlobalTrashMethods,
+  type BulkTrashMethods,
   type TrashMethods,
 } from "./trash-methods"
 
@@ -87,7 +88,7 @@ export const ALL_METHODS = [
   ...DATA_PROVIDER_METHODS,
   ...HISTORY_METHODS,
   ...TRASH_METHODS,
-  ...GLOBAL_TRASH_METHODS,
+  ...BULK_TRASH_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
@@ -97,7 +98,7 @@ export type DataProviderMethod = (typeof ALL_METHODS)[number]
 export type AdminDataProvider = DataProvider &
   HistoryMethods &
   TrashMethods &
-  GlobalTrashMethods
+  BulkTrashMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

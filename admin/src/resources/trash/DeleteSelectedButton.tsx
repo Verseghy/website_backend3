@@ -1,0 +1,185 @@
+/**
+ * „Törlés” for the selected rows of a resource's list (ADR 0056): one
+ * question with the number of records, one request, and one notice whose
+ * „Visszavonás” restores exactly the records that moved.
+ *
+ * The server takes each record on its own. When it refuses some, the notice
+ * says how many moved and names each refused record with the reason. It then
+ * stays until it is closed, at the top: the refused rows are still selected,
+ * and their toolbar is at the bottom.
+ */
+import { useGetRecordRepresentation, type RaRecord } from "ra-core"
+import { toast } from "sonner"
+
+import {
+  ResourceAccessGate,
+  SelectedRecordsAccessGate,
+} from "@/auth/access-buttons"
+import { Button } from "@/components/ui/button"
+import { useT } from "@/i18n/keys"
+
+import { AskFirstButton } from "./TrashButtons"
+import { UNDO_NOTICE_DURATION } from "./UndoNotice"
+import {
+  LASTING_NOTICE,
+  RefusedRecords,
+  trashRowLabel,
+  useBulkTrashStep,
+  type BulkTrashOutcome,
+  type BulkTrashRow,
+} from "./use-bulk-trash-step"
+import { recordName } from "./use-record-name"
+
+/** Props of {@link DeletedRecords}. */
+interface DeletedRecordsProps {
+  /** The ra-core resource. */
+  readonly resource: string
+  /** The records that moved to the trash, at least one, in that order. */
+  readonly rows: readonly BulkTrashRow[]
+  /** Closes the notice. */
+  readonly close: () => void
+}
+
+/**
+ * „Visszavonás”: closes its notice and restores the records.
+ *
+ * @param props - see {@link DeletedRecordsProps}.
+ * @returns the button.
+ */
+function UndoButton({ resource, rows, close }: DeletedRecordsProps) {
+  const t = useT()
+  const { take, isPending } = useBulkTrashStep({
+    step: "restore",
+    // The last one first: a record may need one that was deleted after it,
+    // as a menu item needs its parent (ADR 0011 §3).
+    rows: rows.toReversed(),
+    through: resource,
+  })
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      disabled={isPending}
+      onClick={() => {
+        close()
+        take()
+      }}
+    >
+      {t("ra.action.undo")}
+    </Button>
+  )
+}
+
+/**
+ * What moved to the trash, with „Visszavonás” for an account that may restore
+ * records of the resource.
+ *
+ * @param props - see {@link DeletedRecordsProps}.
+ * @returns one line of the notice.
+ */
+function DeletedRecords(props: DeletedRecordsProps) {
+  const t = useT()
+  const { resource, rows } = props
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="wrap-anywhere">
+        {rows.length === 1
+          ? t("trash.delete.done", { name: trashRowLabel(rows[0]) })
+          : t("trash.delete.done_many", { count: rows.length })}
+      </span>
+      <ResourceAccessGate action="restore" resource={resource}>
+        <UndoButton {...props} />
+      </ResourceAccessGate>
+    </div>
+  )
+}
+
+/**
+ * Shows the notice of a bulk delete.
+ *
+ * @param resource - the ra-core resource.
+ * @param outcome - the records that moved, and the refused ones.
+ */
+function showOutcome(
+  resource: string,
+  { done, refused }: BulkTrashOutcome
+): void {
+  const moved = done.length > 0 && (
+    <DeletedRecords
+      resource={resource}
+      rows={done}
+      close={() => {
+        toast.dismiss(id)
+      }}
+    />
+  )
+  const id =
+    refused.length === 0
+      ? toast.success(moved, { duration: UNDO_NOTICE_DURATION })
+      : toast[moved ? "warning" : "error"](
+          <div className="flex flex-col gap-2">
+            {moved}
+            <RefusedRecords step="delete" refused={refused} />
+          </div>,
+          LASTING_NOTICE
+        )
+}
+
+/** Props of {@link DeleteSelectedButton}. */
+export interface DeleteSelectedButtonProps {
+  /** The ra-core resource. */
+  readonly resource: string
+  /** The selected records, at least one and at most 100. */
+  readonly records: readonly RaRecord[]
+}
+
+/**
+ * {@link DeleteSelectedButton} for an account that may delete the records.
+ *
+ * @param props - see {@link DeleteSelectedButtonProps}.
+ * @returns the button and its dialog.
+ */
+function DeleteSelected({ resource, records }: DeleteSelectedButtonProps) {
+  const represent = useGetRecordRepresentation(resource)
+  const rows = records.map((record) => ({
+    resource,
+    recordId: Number(record.id),
+    label: recordName(represent, record),
+  }))
+  const step = useBulkTrashStep({
+    step: "delete",
+    rows,
+    through: resource,
+    onOutcome: (outcome) => {
+      showOutcome(resource, outcome)
+    },
+  })
+  const isOne = rows.length === 1
+  return (
+    <AskFirstButton
+      label="ra.action.delete"
+      question={isOne ? "trash.delete.question" : "trash.delete.question_many"}
+      values={isOne ? { name: trashRowLabel(rows[0]) } : { count: rows.length }}
+      consequence={
+        isOne ? "trash.delete.consequence" : "trash.delete.consequence_many"
+      }
+      step={step}
+    />
+  )
+}
+
+/**
+ * „Törlés” in the toolbar of a list's selected rows.
+ *
+ * @param props - see {@link DeleteSelectedButtonProps}.
+ * @returns the button, or nothing for an account that may not delete every
+ *   one of the records (ADR 0007 §7).
+ */
+export function DeleteSelectedButton(props: DeleteSelectedButtonProps) {
+  return (
+    <SelectedRecordsAccessGate action="delete" resource={props.resource}>
+      <DeleteSelected {...props} />
+    </SelectedRecordsAccessGate>
+  )
+}

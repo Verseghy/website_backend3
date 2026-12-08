@@ -13,6 +13,10 @@
 //! result per record, in the request's order. Each record is its own step, so
 //! one refusal leaves the other records' results as they are. A refusal is
 //! the same [`ErrorEnvelope`] that the resource's own route answers.
+//!
+//! **Several records of one resource** (ADR 0056). `POST
+//! /api/admin/<resource>/delete` and `.../restore` read a [`TrashIdsRequest`]
+//! and answer the same [`TrashStepResponse`].
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
@@ -50,7 +54,7 @@ pub struct TrashRecordResponse {
     pub deleted: DeletionResponse,
 }
 
-/// A record of the global trash, named by its type and id.
+/// A record that a bulk trash step takes, named by its type and id.
 #[derive(Debug, Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct TrashRecordRef {
@@ -70,7 +74,18 @@ pub struct TrashStepRequest {
     pub records: Vec<TrashRecordRef>,
 }
 
-/// What a bulk restore or permanent delete did with one record.
+/// The body of a bulk delete or restore of one resource's records: 1 to 100
+/// ids.
+// The limit is `domain::trash::MAX_STEP_RECORDS`.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct TrashIdsRequest {
+    /// The records' ids, taken one after the other in this order.
+    #[ts(type = "Array<number>")]
+    pub ids: Vec<i64>,
+}
+
+/// What a bulk delete, restore or permanent delete did with one record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct TrashStepResult {
@@ -83,7 +98,7 @@ pub struct TrashStepResult {
     pub refusal: Option<ErrorEnvelope>,
 }
 
-/// The answer to a bulk restore or permanent delete.
+/// The answer to a bulk delete, restore or permanent delete.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct TrashStepResponse {
@@ -129,14 +144,42 @@ impl<'de> Deserialize<'de> for TrashStepRequest {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let StepFields { records } =
             deserialize_object(deserializer, "a JSON object with the member records")?;
-        if records.is_empty() || records.len() > MAX_STEP_RECORDS {
-            return Err(D::Error::invalid_length(
-                records.len(),
-                &format!("1 to {MAX_STEP_RECORDS} records").as_str(),
-            ));
-        }
+        check_length(records.len())?;
         Ok(Self { records })
     }
+}
+
+/// The members of a [`TrashIdsRequest`], read by serde's derive.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdsFields {
+    ids: Vec<i64>,
+}
+
+impl<'de> Deserialize<'de> for TrashIdsRequest {
+    /// Reads the request as [`TrashStepRequest`] is read: from a JSON object
+    /// only, with 1 to [`MAX_STEP_RECORDS`] ids.
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let IdsFields { ids } =
+            deserialize_object(deserializer, "a JSON object with the member ids")?;
+        check_length(ids.len())?;
+        Ok(Self { ids })
+    }
+}
+
+/// Refuses a bulk step of no record, or of more than [`MAX_STEP_RECORDS`].
+///
+/// - `count`: how many records the request names.
+fn check_length<E: Error>(count: usize) -> Result<(), E> {
+    if (1..=MAX_STEP_RECORDS).contains(&count) {
+        return Ok(());
+    }
+    Err(E::invalid_length(
+        count,
+        &format!("1 to {MAX_STEP_RECORDS} records").as_str(),
+    ))
 }
 
 #[cfg(test)]
@@ -200,6 +243,27 @@ mod tests {
     }
 
     #[test]
+    fn an_ids_request_takes_one_to_a_hundred_ids_in_order() {
+        let read = serde_json::from_value::<TrashIdsRequest>;
+        assert_eq!(read(json!({"ids": [7, 3]})).expect("valid").ids, [7, 3]);
+        for (count, taken) in [(0, false), (1, true), (100, true), (101, false)] {
+            let request = read(json!({ "ids": vec![7; count] }));
+            assert_eq!(request.is_ok(), taken, "{count}");
+        }
+        for body in [
+            json!([[7]]),
+            json!([7]),
+            json!({}),
+            json!({"ids": 7}),
+            json!({"ids": ["7"]}),
+            json!({"ids": [7.5]}),
+            json!({"ids": [7], "records": []}),
+        ] {
+            assert!(read(body.clone()).is_err(), "{body}");
+        }
+    }
+
+    #[test]
     fn a_result_is_done_or_carries_the_refusal_s_envelope() {
         let result = |refusal| TrashStepResult {
             resource: "labels".to_owned(),
@@ -231,5 +295,7 @@ mod tests {
             assert!(declaration.contains("id: number"), "{declaration}");
             assert!(!declaration.contains("bigint"), "{declaration}");
         }
+        let ids = TrashIdsRequest::decl(&config);
+        assert!(ids.contains("ids: Array<number>"), "{ids}");
     }
 }
