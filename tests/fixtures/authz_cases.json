@@ -187,7 +187,7 @@
       "resource": "posts",
       "action": "export",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": false
     },
     {
@@ -232,7 +232,7 @@
       "resource": "posts",
       "action": "publish",
       "record": { "id": 3 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": false
     },
     {
@@ -259,7 +259,7 @@
       "resource": "posts",
       "action": "purge",
       "record": { "id": 3 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": false
     },
     {
@@ -734,7 +734,7 @@
       "resource": "posts",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -744,7 +744,7 @@
       "resource": "posts",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -758,13 +758,73 @@
       "expected": false
     },
     {
-      "name": "the post edit is not offered before its route exists",
+      "name": "edit posts alone creates a post",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "create",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone edits a draft",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "edit",
+      "record": { "id": 7, "published": false },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone may not edit a published post",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "edit",
+      "record": { "id": 7, "published": true },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": false
+    },
+    {
+      "name": "publish posts does not edit a published post either, until the publishing slice",
       "permissions": ["edit posts", "publish posts"],
       "is_admin": false,
       "resource": "posts",
       "action": "edit",
-      "record": { "id": 7 },
-      "access": ["list", "show"],
+      "record": { "id": 7, "published": true },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": false
+    },
+    {
+      "name": "a published post is still shown",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "show",
+      "record": { "id": 7, "published": true },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "the history of a published post is still read",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "history",
+      "record": { "id": 7, "published": true },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "publish posts without edit posts may not edit a draft",
+      "permissions": ["publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "edit",
+      "record": { "id": 7, "published": false },
+      "access": [],
       "expected": false
     },
     {

@@ -1,21 +1,36 @@
-//! Wire types of the posts, „bejegyzések” (parity POS-L01).
+//! Wire types of the posts, „bejegyzések” (parity POS-L01, POS-F01).
 //!
 //! `GET /api/admin/posts` answers a `ListResponse<PostResponse>`
-//! (`super::list`), and `GET /api/admin/posts/{id}` one [`PostResponse`].
+//! (`super::list`), `GET /api/admin/posts/{id}` one [`PostResponse`], and
+//! `GET /api/admin/posts/defaults` the [`PostDefaultsResponse`].
+//! `POST /api/admin/posts` and `PUT /api/admin/posts/{id}` read a
+//! [`PostRequest`] through the write contract of `super::write` and answer
+//! the saved post as a [`PostResponse`]; [`post_input_envelope`] is the
+//! answer to one that cannot be stored.
 
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
-use crate::dtos::shared::CalendarDate;
+use super::{
+    error::{ErrorCode, ErrorEnvelope},
+    write::{deserialize_object, field_error_envelope},
+};
+use crate::{
+    domain::posts::{DATE_FIELD, PostInputError},
+    dtos::shared::CalendarDate,
+};
 
-/// A post as the post list and the post's page show it: without its body.
+/// A post as the post list, the post's page and its form show it: without
+/// its body.
 ///
 /// Its field names are the ones the post list sorts on (`sort=date`,
 /// `sort=author_name`).
 // The doc comment above is exported into the TypeScript binding. The
-// description, the content, the gallery and the labels come with the post
-// form. The preview token stays out of the list: whoever holds it can read
-// the draft without signing in (ADR 0018).
+// description is in the list too, although no column shows it: ra-core opens
+// a record's page with the list's row, so the two have one shape. The
+// content, the gallery and the labels come with their own slices. The preview
+// token stays out of the list: whoever holds it can read the draft without
+// signing in (ADR 0018).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct PostResponse {
@@ -24,6 +39,8 @@ pub struct PostResponse {
     pub id: i64,
     /// The post's title, as the editors wrote it.
     pub title: String,
+    /// The post's short description, or `null` for none.
+    pub description: Option<String>,
     /// The post's colour, `#rrggbb`.
     pub color: String,
     /// The address of the post's index image on the admin's own host,
@@ -39,4 +56,231 @@ pub struct PostResponse {
     pub date: Option<CalendarDate>,
     /// Whether the post is published; a post that is not is a draft.
     pub published: bool,
+}
+
+/// What the post form fills in when it opens: the same for every account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct PostDefaultsResponse {
+    /// Today in Europe/Budapest by the server's clock: the date of a new post
+    /// and of a draft that has none. Never use the browser's day for it.
+    pub date: CalendarDate,
+}
+
+/// The body of a post create and of a post update: the properties that a
+/// save writes, and no other.
+///
+/// Read only from a JSON object with these members: any other member, such
+/// as the record's `id` or `published`, is refused, so send only these. The
+/// server trims the texts; the title has 1 to 255 characters and the
+/// description at most 1024, and a description that is `null`, empty or only
+/// white space is stored as none. The date is required: a `null` is refused
+/// on its field, `post.date_required`.
+// The doc comment above is exported into the TypeScript binding. The members
+// are spelt as the `*_FIELD` constants of `domain::posts`, the `field` of a
+// refusal; the tests below hold the two together.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct PostRequest {
+    /// The post's title.
+    pub title: String,
+    /// The post's short description, or `null` for none.
+    // A body may also leave the member out, which counts as `null`, as
+    // `domain::input::optional_text` says: an update replaces every field.
+    pub description: Option<String>,
+    /// The post's date, or `null` for a form whose date is empty.
+    // Optional although every save needs it, so that a form without a date is
+    // answered at its input and not as `invalid_body`. A body may leave the
+    // member out, which counts as `null`.
+    pub date: Option<CalendarDate>,
+    /// The post's colour, `#rrggbb`.
+    pub color: String,
+}
+
+/// The members of a [`PostRequest`], read by serde's derive, which refuses a
+/// repeated or wrongly typed member, a missing `title` or `color`, a date
+/// that is not `YYYY-MM-DD`, and, through `deny_unknown_fields`, an unknown
+/// member (parity SHR-10).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostFields {
+    title: String,
+    description: Option<String>,
+    date: Option<CalendarDate>,
+    color: String,
+}
+
+impl<'de> Deserialize<'de> for PostRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let PostFields {
+            title,
+            description,
+            date,
+            color,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members title, description, date and color",
+        )?;
+        Ok(Self {
+            title,
+            description,
+            date,
+            color,
+        })
+    }
+}
+
+/// The admin error envelope for a post that its check refused (ADR 0021 §4):
+/// a `422` on the refused field.
+///
+/// - `error`: the refusal.
+///
+/// A missing date is the post's own `post.date_required` (ADR 0018 §1.3);
+/// every other rule is a shared one ([`field_error_envelope`]).
+#[must_use]
+pub fn post_input_envelope(error: &PostInputError) -> ErrorEnvelope {
+    match error {
+        PostInputError::Field(error) => field_error_envelope(error),
+        PostInputError::DateRequired => ErrorEnvelope {
+            description: error.to_string(),
+            field: Some(DATE_FIELD.to_owned()),
+            ..ErrorEnvelope::new(ErrorCode::PostDateRequired)
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::domain::{
+        input::{FieldError, FieldRule},
+        posts::{COLOR_FIELD, DESCRIPTION_FIELD, TITLE_FIELD},
+    };
+
+    #[test]
+    fn a_request_has_exactly_the_four_properties() {
+        // Read as sent: trimming and checking are the domain's
+        // (`PostInput::check`).
+        let day = || "2026-10-24".parse::<CalendarDate>().expect("a day");
+        for (body, description, date) in [
+            (
+                json!({
+                    TITLE_FIELD: " Hír ",
+                    DESCRIPTION_FIELD: " Rövid",
+                    DATE_FIELD: "2026-10-24",
+                    COLOR_FIELD: "kék",
+                }),
+                Some(" Rövid"),
+                Some(day()),
+            ),
+            (
+                json!({"title": " Hír ", "description": null, "date": null, "color": "kék"}),
+                None,
+                None,
+            ),
+            (json!({"title": " Hír ", "color": "kék"}), None, None),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<PostRequest>(body).expect("valid"),
+                PostRequest {
+                    title: " Hír ".to_owned(),
+                    description: description.map(str::to_owned),
+                    date,
+                    color: "kék".to_owned(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_refuses_every_member_it_does_not_declare() {
+        // SHR-10: what ra-core's record holds besides the four properties,
+        // the columns of other slices, the audit and trash columns, and a
+        // typo.
+        for extra in [
+            "id",
+            "author_name",
+            "author_id",
+            "label_ids",
+            "content",
+            "index_image",
+            "featured",
+            "published",
+            "preview_token",
+            "created_by",
+            "deleted_at",
+            "Title",
+        ] {
+            let mut body = json!({"title": "Hír", "date": "2026-10-24", "color": "#1E88E5"});
+            body[extra] = json!(null);
+            let error = serde_json::from_value::<PostRequest>(body).expect_err(extra);
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("unknown field `{extra}`")),
+                "{extra}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_refuses_a_missing_repeated_or_mistyped_member_and_non_objects() {
+        for body in [
+            "{}",
+            r#"{"title":"Hír","date":"2026-10-24"}"#,
+            r##"{"date":"2026-10-24","color":"#1E88E5"}"##,
+            r##"{"title":null,"color":"#1E88E5"}"##,
+            r##"{"title":"Hír","description":5,"color":"#1E88E5"}"##,
+            // A day has one form.
+            r##"{"title":"Hír","date":"","color":"#1E88E5"}"##,
+            r##"{"title":"Hír","date":"2026. 10. 24.","color":"#1E88E5"}"##,
+            r##"{"title":"Hír","date":"2026-10-24T00:00:00Z","color":"#1E88E5"}"##,
+            r##"{"title":"Hír","date":"2026-02-30","color":"#1E88E5"}"##,
+            r##"{"title":"Hír","date":20261024,"color":"#1E88E5"}"##,
+            r##"{"title":"Hír","title":"Más","color":"#1E88E5"}"##,
+            r##"["Hír",null,"2026-10-24","#1E88E5"]"##,
+            "null",
+        ] {
+            assert!(serde_json::from_str::<PostRequest>(body).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_missing_date_is_the_posts_own_code_and_any_other_rule_a_shared_one() {
+        let missing = post_input_envelope(&PostInputError::DateRequired);
+        assert_eq!(missing.error.status(), 422);
+        assert_eq!(
+            serde_json::to_value(&missing).expect("serializes"),
+            json!({
+                "error": "post.date_required",
+                "description": "date is required: every save of a post sets its date",
+                "field": "date",
+                "params": {},
+            })
+        );
+        let error = FieldError::new(TITLE_FIELD, FieldRule::TooLong { max: 255 });
+        assert_eq!(
+            post_input_envelope(&PostInputError::Field(error)),
+            field_error_envelope(&error)
+        );
+    }
+
+    #[test]
+    fn the_request_binding_takes_a_null_description_and_date() {
+        let declaration = PostRequest::decl(&ts_rs::Config::default());
+        for member in [
+            "title: string",
+            "description: string | null",
+            "date: CalendarDate | null",
+            "color: string",
+        ] {
+            assert!(declaration.contains(member), "{member}: {declaration}");
+        }
+    }
 }

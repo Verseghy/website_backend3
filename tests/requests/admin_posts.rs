@@ -6,7 +6,8 @@
 //! as `{data, total}`, the latest first, without their bodies, with the date
 //! as a calendar day and the index image as a root-relative `/storage`
 //! address. The record route answers a live post, and `404` for anything
-//! else. `tests/models/posts.rs` covers every sort. Every account and post is
+//! else. `tests/models/posts.rs` covers every sort, and
+//! `tests/requests/admin_posts_write.rs` the writes. Every account and post is
 //! invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
@@ -78,6 +79,7 @@ fn autumn() -> Value {
     json!({
         "id": 1,
         "title": "Őszi hír",
+        "description": "Leírás",
         "color": "#1E88E5",
         "index_image": "/storage/posts_images/index/0123456789abcdef0123456789abcdef.JPG",
         "author_name": "Őz szakkör",
@@ -135,7 +137,7 @@ async fn edit_posts_may_read_posts_and_nobody_else() {
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
             let offered = if reads {
-                json!(["list", "show"])
+                json!(["list", "show", "create", "edit", "history"])
             } else {
                 Value::Null
             };
@@ -167,6 +169,7 @@ async fn the_list_answers_the_live_posts_the_latest_first_without_their_bodies()
             json!({
                 "id": id,
                 "title": title,
+                "description": null,
                 "color": "#FDD835",
                 "index_image": null,
                 "author_name": null,
@@ -259,25 +262,15 @@ async fn the_record_route_answers_a_live_post_and_404_for_anything_else() {
 }
 
 #[tokio::test]
-async fn posts_have_no_write_route_yet() {
+async fn posts_have_no_delete_route_yet() {
     with_server(|server, ctx| async move {
         let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
-        for (method, path) in [
-            (Method::POST, LIST.to_owned()),
-            (Method::PUT, format!("{LIST}/1")),
-            (Method::DELETE, format!("{LIST}/1")),
-        ] {
-            let response = server
-                .method(method.clone(), &path)
-                .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
-                .add_header("origin", ADMIN_ORIGIN)
-                .await;
-            assert_eq!(
-                response.status_code(),
-                StatusCode::METHOD_NOT_ALLOWED,
-                "{method} {path}"
-            );
-        }
+        let response = server
+            .method(Method::DELETE, &format!("{LIST}/1"))
+            .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
+            .add_header("origin", ADMIN_ORIGIN)
+            .await;
+        assert_eq!(response.status_code(), StatusCode::METHOD_NOT_ALLOWED);
     })
     .await;
 }

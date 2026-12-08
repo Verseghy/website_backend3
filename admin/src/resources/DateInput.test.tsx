@@ -84,6 +84,22 @@ describe("DateInput", () => {
     expect(field()).toHaveValue("2026. 10. 24.")
   })
 
+  it("shows its help text, which describes the field beside an error", async () => {
+    mountForm("", {
+      helperText: "resources.posts.help.date",
+      validate: required(),
+    })
+    const { date } = hu.resources.posts.help
+    expect(screen.getByText(date)).toBeVisible()
+    expect(field()).toHaveAccessibleDescription(date)
+    await save()
+    await waitFor(() => {
+      expect(field()).toHaveAccessibleDescription(
+        `${date} ${hu.ra.validation.required}`
+      )
+    })
+  })
+
   it("gives the form an ISO day, and tidies the text when the editor leaves", async () => {
     const onSubmit = mountForm(undefined)
     await userEvent.type(field(), "2026.9.1")

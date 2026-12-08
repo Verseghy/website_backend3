@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use backend3::domain::authz::{
     AccessAction, AccountGrants, Permission, RESOURCE_ACCESS, ResourceAccess, Role, access_map,
+    may_edit_post,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -137,21 +138,29 @@ fn account_of(case: &Case) -> AccountGrants {
 /// - `resource`: the case's resource.
 /// - `action`: the case's action, one the access map allowed.
 /// - `record`: the case's record.
-/// - `grants`: the case's account.
+/// - `_grants`: the case's account; no rule reads it yet.
 ///
-/// No resource has a record-level rule yet, so every record passes. The
-/// slices that add one (published posts, the user guards of ADR 0007 §6)
-/// read the case's record into the rule's input here and call the rule's
-/// function in `src/domain/authz.rs`, the one their handlers call, and add
-/// the same rule to the admin's mirror.
+/// Each arm reads the case's record into the rule's input and calls the
+/// rule's function in `src/domain/authz.rs`, the one the resource's handlers
+/// call. A slice that adds a rule (the user guards of ADR 0007 §6) adds its
+/// arm here, and the same rule to the admin's mirror. Panics for a record
+/// without the member that its rule reads.
 fn record_rule_allows(
     resource: &str,
     action: AccessAction,
     record: &Map<String, Value>,
-    grants: &AccountGrants,
+    _grants: &AccountGrants,
 ) -> bool {
-    let _ = (resource, action, record, grants);
-    true
+    match (resource, action) {
+        ("posts", AccessAction::Edit) => {
+            let published = record
+                .get("published")
+                .and_then(Value::as_bool)
+                .expect("a post that may be edited or not says whether it is published");
+            may_edit_post(published)
+        }
+        _ => true,
+    }
 }
 
 /// The server's answer to a case: the action is in the account's access

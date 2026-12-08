@@ -23,12 +23,14 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { accessChecksAnswered } from "@/test/access-checks"
 
 /** Two invented posts: a featured, published one and a bare draft. */
 const POSTS: readonly PostResponse[] = [
   {
     id: 2,
     title: "<b>Őszi</b> hír",
+    description: "Alma, körte",
     color: "#1E88E5",
     index_image: "/storage/posts_images/index/0f1e.png",
     author_name: "Csiga szakkör",
@@ -39,6 +41,7 @@ const POSTS: readonly PostResponse[] = [
   {
     id: 1,
     title: "Terv",
+    description: null,
     color: "#FDD835",
     index_image: null,
     author_name: null,
@@ -48,7 +51,7 @@ const POSTS: readonly PostResponse[] = [
   },
 ]
 
-/** An invented account that may list and read posts. */
+/** An invented account with every post action that has a route. */
 const ME: MeResponse = {
   pid: "5d2f8b61-90c3-4e7a-b1d4-6c8e0f2a3b4c",
   name: "Próba Szerkesztő",
@@ -57,7 +60,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit posts"],
   is_admin: false,
-  access: { posts: ["list", "show"] },
+  access: { posts: ["list", "show", "create", "edit", "history"] },
 }
 
 /** The default first request: page 1 of 25, the latest first. */
@@ -68,8 +71,8 @@ const FIRST_PAGE = "/api/admin/posts?page=1&perPage=25&sort=date&order=DESC"
  *
  * @param entry - the initial path.
  * @param posts - the posts that the list answers.
- * @returns the memory router, and a function that gives the post requests
- *   sent so far (path and query).
+ * @returns the memory router, the query client, and a function that gives the
+ *   post requests sent so far (path and query).
  */
 function mountAdmin(entry: string, posts = POSTS) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
@@ -79,6 +82,10 @@ function mountAdmin(entry: string, posts = POSTS) {
         return Response.json(ME)
       case "/api/admin/posts":
         return Response.json({ data: posts, total: posts.length })
+      case "/api/admin/posts/defaults":
+        return Response.json({ date: "2026-07-15" })
+      case "/api/admin/posts/1":
+        return Response.json(POSTS[1])
       case "/api/admin/posts/2":
         return Response.json(POSTS[0])
       default:
@@ -87,6 +94,7 @@ function mountAdmin(entry: string, posts = POSTS) {
   })
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
+  const queryClient = new QueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -102,7 +110,7 @@ function mountAdmin(entry: string, posts = POSTS) {
           sessionExpiry,
         })}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -114,6 +122,7 @@ function mountAdmin(entry: string, posts = POSTS) {
   render(<RouterProvider router={router} />)
   return {
     router,
+    queryClient,
     requests: () =>
       fetch.mock.calls
         .map(([input]) => String(input))
@@ -123,6 +132,17 @@ function mountAdmin(entry: string, posts = POSTS) {
 
 const { fields } = hu.resources.posts
 
+/** The fields of POS-L01, which the list shows and sorts by, in its order. */
+const COLUMNS = [
+  "title",
+  "color",
+  "index_image",
+  "author_name",
+  "featured",
+  "date",
+  "published",
+] as const
+
 beforeEach(() => {
   // ra-core keeps the list parameters in localStorage, which every test of
   // this file shares.
@@ -131,8 +151,9 @@ beforeEach(() => {
 
 describe("the „Bejegyzések” list", () => {
   it("shows every column of POS-L01, the latest first", async () => {
-    const { requests } = mountAdmin("/admin/posts")
+    const { queryClient, requests } = mountAdmin("/admin/posts")
     await screen.findByText("Terv")
+    await accessChecksAnswered(queryClient)
     expect(
       screen.getByRole("heading", { name: "Bejegyzések" })
     ).toBeInTheDocument()
@@ -141,14 +162,10 @@ describe("the „Bejegyzések” list", () => {
     const [header, full, bare] = within(screen.getByRole("table"))
       .getAllByRole("row")
       .map((row) => [...row.querySelectorAll<HTMLElement>("th, td")])
+    // The last column, without a header, has the buttons.
     expect(header.map((cell) => cell.textContent)).toEqual([
-      fields.title,
-      fields.color,
-      fields.index_image,
-      fields.author_name,
-      fields.featured,
-      fields.date,
-      fields.published,
+      ...COLUMNS.map((field) => fields[field]),
+      "",
     ])
     // Markup in a title is shown as text.
     expect(full.map((cell) => cell.textContent)).toEqual([
@@ -159,6 +176,7 @@ describe("the „Bejegyzések” list", () => {
       "",
       "2026. 10. 24.",
       "Közzétéve",
+      "",
     ])
     expect(within(full[2]).getByRole("img")).toHaveAttribute(
       "src",
@@ -167,7 +185,8 @@ describe("the „Bejegyzések” list", () => {
     expect(
       within(full[4]).getByRole("img", { name: fields.featured })
     ).toBeInTheDocument()
-    // What a draft lacks is an empty cell, without a broken picture.
+    // What a draft lacks is an empty cell, without a broken picture. Only a
+    // draft can be edited.
     expect(bare.map((cell) => cell.textContent)).toEqual([
       "Terv",
       "#FDD835",
@@ -176,6 +195,7 @@ describe("the „Bejegyzések” list", () => {
       "",
       "",
       "Piszkozat",
+      hu.ra.action.edit,
     ])
     expect(bare.flatMap((cell) => within(cell).queryAllByRole("img"))).toEqual(
       []
@@ -202,8 +222,8 @@ describe("the „Bejegyzések” list", () => {
     const { requests } = mountAdmin("/admin/posts")
     await screen.findByText("Terv")
     const table = within(screen.getByRole("table"))
-    for (const [field, label] of Object.entries(fields)) {
-      await userEvent.click(table.getByRole("button", { name: label }))
+    for (const field of COLUMNS) {
+      await userEvent.click(table.getByRole("button", { name: fields[field] }))
       // The first click on the date turns its default order around.
       await waitFor(() => {
         expect(requests()).toContain(
@@ -263,12 +283,40 @@ describe("the „Bejegyzések” list", () => {
   })
 })
 
+describe("the ways to the form", () => {
+  it("are „Új” and a draft's „Szerkesztés”", async () => {
+    const { router } = mountAdmin("/admin/posts")
+    await screen.findByText("Terv")
+    expect(
+      await screen.findByRole("link", { name: hu.ra.action.create })
+    ).toHaveAttribute("href", "/admin/posts/create")
+    const edit = await screen.findByRole("link", { name: hu.ra.action.edit })
+    expect(edit).toHaveAttribute("href", "/admin/posts/1")
+    await userEvent.click(edit)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/posts/1")
+    })
+  })
+
+  it("leave out the page of a published post", async () => {
+    const { queryClient } = mountAdmin("/admin/posts/2/show")
+    expect(await screen.findByText("Csiga szakkör")).toBeInTheDocument()
+    await accessChecksAnswered(queryClient)
+    expect(screen.queryByRole("link", { name: hu.ra.action.edit })).toBeNull()
+  })
+})
+
 describe("a post's page", () => {
   it("opens at its own address with the post's fields (ADR 0004)", async () => {
     const { requests } = mountAdmin("/admin/posts/2/show")
     expect(await screen.findByText("Csiga szakkör")).toBeInTheDocument()
     expect(new Set(requests())).toEqual(new Set(["/api/admin/posts/2"]))
-    for (const text of ["#1E88E5", "2026. 10. 24.", "Közzétéve"]) {
+    for (const text of [
+      "Alma, körte",
+      "#1E88E5",
+      "2026. 10. 24.",
+      "Közzétéve",
+    ]) {
       expect(screen.getByText(text)).toBeInTheDocument()
     }
     expect(

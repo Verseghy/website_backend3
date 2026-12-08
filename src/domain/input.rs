@@ -31,10 +31,11 @@
 //!   server error. The length limits of ADR 0009 live in domain validation,
 //!   not in the schema, and are counted in characters (Unicode scalar
 //!   values), as PostgreSQL's `length()` counts them; a colour is checked
-//!   against the `#rrggbb` form of its CHECK ([`is_color`]); and the one
-//!   character a PostgreSQL `text` value cannot hold, U+0000, is refused in
-//!   every text field, where the database would fail the whole statement
-//!   ([`NUL`]).
+//!   against the `#rrggbb` form of its CHECK ([`is_color`]); a calendar day
+//!   must have a Budapest midnight that can be stored ([`stored_day`]); and
+//!   the one character a PostgreSQL `text` value cannot hold, U+0000, is
+//!   refused in every text field, where the database would fail the whole
+//!   statement ([`NUL`]).
 //!
 //! Each function checks one field and returns the first rule it breaks, in a
 //! fixed order (required, then the characters, then the length), so the same
@@ -43,6 +44,10 @@
 //! ADR 0021 §4 names one field.
 
 use std::fmt;
+
+use chrono::{DateTime, NaiveDate, Utc};
+
+use super::budapest::{self, CHRONO_TZ_LAST_CHANGE_YEAR};
 
 /// The one character that a PostgreSQL `text` value cannot hold: a value
 /// with it fails the whole statement ("invalid byte sequence for encoding
@@ -64,6 +69,12 @@ pub enum FieldRule {
     InvalidCharacter,
     /// The colour is not `#rrggbb` ([`is_color`]).
     InvalidColor,
+    /// The calendar day has no Budapest midnight that can be stored
+    /// ([`stored_day`]).
+    InvalidDay {
+        /// The last year whose days can be stored.
+        max_year: i32,
+    },
 }
 
 impl fmt::Display for FieldRule {
@@ -81,6 +92,11 @@ impl fmt::Display for FieldRule {
                 formatter.write_str("holds the character U+0000, which cannot be stored")
             }
             Self::InvalidColor => formatter.write_str("is not a colour of the form #rrggbb"),
+            Self::InvalidDay { max_year } => write!(
+                formatter,
+                "is a day that cannot be stored: one after {max_year}, or one of the few before \
+                 1984 without a Budapest midnight"
+            ),
         }
     }
 }
@@ -257,6 +273,31 @@ pub fn color(field: &'static str, raw: &str) -> Result<String, FieldError> {
         return Err(FieldError::new(field, FieldRule::InvalidColor));
     }
     Ok(text.to_owned())
+}
+
+/// The value of a calendar-day field: the Europe/Budapest midnight of `day`,
+/// the instant that the column stores (ADR 0010 point 2).
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `day`: the day as the request sent it.
+///
+/// # Errors
+///
+/// A [`FieldError`] on `field` with [`FieldRule::InvalidDay`] for a day that
+/// [`budapest::date_to_stored_midnight`] refuses: one after
+/// [`CHRONO_TZ_LAST_CHANGE_YEAR`] (ADR 0041 §2), or one of the few days
+/// before 1984 on which the clocks skipped 00:00. One rule for both: an
+/// editor meets either only through a mistyped year, and fixes it the same
+/// way.
+pub fn stored_day(field: &'static str, day: NaiveDate) -> Result<DateTime<Utc>, FieldError> {
+    budapest::date_to_stored_midnight(day).map_err(|_| {
+        FieldError::new(
+            field,
+            FieldRule::InvalidDay {
+                max_year: CHRONO_TZ_LAST_CHANGE_YEAR,
+            },
+        )
+    })
 }
 
 /// The checks that every non-empty, trimmed text gets: no [`NUL`], and at
@@ -457,6 +498,32 @@ mod tests {
     }
 
     #[test]
+    fn a_day_is_stored_as_its_budapest_midnight() {
+        let day = |text: &str| text.parse::<NaiveDate>().expect(text);
+        // Summer time, winter time, and the last day that can be stored.
+        for (text, midnight) in [
+            ("2026-10-24", "2026-10-23T22:00:00Z"),
+            ("2026-12-01", "2026-11-30T23:00:00Z"),
+            ("2099-12-31", "2099-12-30T23:00:00Z"),
+        ] {
+            assert_eq!(
+                stored_day(FIELD, day(text)),
+                Ok(midnight.parse().expect(midnight)),
+                "{text}"
+            );
+        }
+        // After chrono-tz's table, in summer and in winter, and a day whose
+        // midnight the clocks skipped.
+        for text in ["2100-01-01", "2100-07-01", "9999-12-31", "1981-03-29"] {
+            assert_eq!(
+                stored_day(FIELD, day(text)),
+                Err(refused(FieldRule::InvalidDay { max_year: 2099 })),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_field_error_describes_its_field_and_rule() {
         assert_eq!(
             FieldError::new("name", FieldRule::TooLong { max: 64 }).to_string(),
@@ -473,6 +540,11 @@ mod tests {
         assert_eq!(
             FieldError::new("name", FieldRule::InvalidCharacter).to_string(),
             "name holds the character U+0000, which cannot be stored"
+        );
+        assert_eq!(
+            FieldError::new("date", FieldRule::InvalidDay { max_year: 2099 }).to_string(),
+            "date is a day that cannot be stored: one after 2099, or one of the few before 1984 \
+             without a Budapest midnight"
         );
     }
 

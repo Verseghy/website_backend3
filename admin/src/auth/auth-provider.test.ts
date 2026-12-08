@@ -305,7 +305,7 @@ describe("canAccess", () => {
     await expect(
       provider.canAccess?.({ action: "list", resource: "others" } as never)
     ).resolves.toBe(false)
-    // A record changes nothing while no resource has a record-level rule.
+    // A record changes nothing for a resource without a record-level rule.
     await expect(
       provider.canAccess?.({
         action: "edit",

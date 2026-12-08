@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest"
 
-import { parsePost } from "./post-handlers"
+import { parsePost, parsePostDefaults, postRequest } from "./post-handlers"
 
 /** An invented post with every field. */
 const POST = {
   id: 7,
   title: "Őszi próbahír",
+  description: "Rövid leírás",
   color: "#1E88E5",
   index_image: "/storage/posts_images/index/0f1e.png",
   author_name: "Próba szakkör",
@@ -18,6 +19,7 @@ const POST = {
 /** An invented draft with nothing that a draft may lack. */
 const DRAFT = {
   ...POST,
+  description: null,
   index_image: null,
   author_name: null,
   featured: false,
@@ -37,6 +39,8 @@ describe("parsePost", () => {
     ["an array", [POST]],
     ["an id as text", { ...POST, id: "7" }],
     ["no title", { ...POST, title: undefined }],
+    ["no description member", { ...POST, description: undefined }],
+    ["a description that is not text", { ...POST, description: 5 }],
     ["no colour", { ...POST, color: null }],
     ["no image member", { ...POST, index_image: undefined }],
     [
@@ -53,5 +57,53 @@ describe("parsePost", () => {
     ["no state", { ...POST, published: undefined }],
   ])("refuses %s", (_what, value) => {
     expect(parsePost(value)).toBeUndefined()
+  })
+})
+
+describe("parsePostDefaults", () => {
+  it("reads the day", () => {
+    expect(parsePostDefaults({ date: "2026-07-15", more: 1 })).toEqual({
+      date: "2026-07-15",
+    })
+  })
+
+  it.each([
+    null,
+    "2026-07-15",
+    {},
+    { date: null },
+    { date: 20260715 },
+    { date: "2026. 07. 15." },
+    { date: "2026-02-30" },
+    { date: "2026-07-14T22:30:00Z" },
+  ])("refuses %j", (value) => {
+    expect(parsePostDefaults(value)).toBeUndefined()
+  })
+})
+
+describe("postRequest", () => {
+  it("sends the four properties as typed, and nothing else of the record", () => {
+    expect(postRequest({ ...POST, title: " Hír " })).toEqual({
+      title: " Hír ",
+      description: "Rövid leírás",
+      date: "2026-10-24",
+      color: "#1E88E5",
+    })
+  })
+
+  it.each([{}, { title: null, description: null, date: null, color: null }])(
+    "sends emptied inputs so that the server refuses them at their fields: %j",
+    (data) => {
+      expect(postRequest(data)).toEqual({
+        title: "",
+        description: null,
+        date: null,
+        color: "",
+      })
+    }
+  )
+
+  it("sends an emptied date input as no date", () => {
+    expect(postRequest({ ...POST, date: "" }).date).toBeNull()
   })
 })

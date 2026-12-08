@@ -136,8 +136,8 @@ describe("decideAccess", () => {
     ).toBe(true)
   })
 
-  it("has no record rule yet: the posts and users slices add theirs", () => {
-    expect(Object.keys(RECORD_RULES)).toEqual([])
+  it("has the posts' record rule; the users slice adds its own", () => {
+    expect(Object.keys(RECORD_RULES)).toEqual(["posts"])
   })
 
   it("never allows what the map does not list, whatever the rule says", () => {

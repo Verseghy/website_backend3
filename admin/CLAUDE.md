@@ -45,11 +45,13 @@ ADR 0005 (bindings) before changing anything here.
   `getActivity` (`src/data-provider/history-methods.ts`), registered with
   `createHistoryHandlers`, the trash's `restore` and `purge`
   (`src/data-provider/trash-methods.ts`), registered with ra-core's `delete`
-  by `createTrashHandlers`, and the trash steps of several records, which
+  by `createTrashHandlers`, the trash steps of several records, which
   answer what became of each: `trashMany` and `restoreMany` of a resource,
-  from the same call, and `restoreMany` and `purgeMany` of the global trash.
-  They are called through `useDataProvider<AdminDataProvider>()`, the trash's
-  only by `useTrashStep` and `useBulkTrashStep` of `src/resources/trash/`.
+  from the same call, and `restoreMany` and `purgeMany` of the global trash,
+  and `getDefaults`, what only the server can fill into a form
+  (`src/data-provider/defaults-methods.ts`). They are called through
+  `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
+  and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -112,7 +114,11 @@ ADR 0005 (bindings) before changing anything here.
   as `revert_of` with the next save.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
-  access gates. A colour is a `ColorInput`. Every field the server requires
+  access gates. A colour is a `ColorInput`. A long form puts its inputs into
+  the tabs of `src/resources/FormTabs.tsx`, whose closed panels stay mounted,
+  so every save sends all of them, and a refused save opens the tab of the
+  refused input. A help text is the `helperText` of an input, a
+  `resources.<resource>.help.*` key. Every field the server requires
   has `required()`, which shows the marker (SHR-07); the other rules are the
   server's, whose refusal appears at its input in Hungarian through
   `createWriteHandlers` of `src/data-provider/write-handlers.ts`, or as a
@@ -120,7 +126,10 @@ ADR 0005 (bindings) before changing anything here.
   skill (the write contract) has the steps;
   `src/resources/resource-forms-usage.test.ts` fails on a screen that
   imports the kit's `Create` or `Edit`.
-- **Dates.** A date input is `DateInput` of `src/resources/DateInput.tsx`,
+- **Dates.** Today is the server's Budapest day (ADR 0018 §1.3, ADR 0010
+  point 7), which `getDefaults` reads when the post form opens, never the
+  browser's clock: a PC may have a wrong one, or another zone.
+  A date input is `DateInput` of `src/resources/DateInput.tsx`,
   never the kit's `DateInput` or `DateTimeInput`: those are the browser's own
   inputs, which show a day in the browser's language, not as
   `2026. 10. 24.` (ADR 0021 §5). `src/resources/DateInput.test.tsx` fails on

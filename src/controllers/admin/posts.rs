@@ -1,8 +1,10 @@
-//! The posts, „bejegyzések”, of the admin API (parity POS-L01 to POS-L03):
-//! the list, `GET /api/admin/posts`, and one post, `GET
-//! /api/admin/posts/{id}`.
+//! The posts, „bejegyzések”, of the admin API (parity POS-L01 to POS-L03,
+//! POS-F01): the list, `GET /api/admin/posts`, one post, `GET
+//! /api/admin/posts/{id}`, the day that the post form fills in, `GET
+//! /api/admin/posts/defaults`, and the two writes, `POST /api/admin/posts`
+//! (create) and `PUT /api/admin/posts/{id}` (edit).
 //!
-//! Both follow the shared admin list contract (recipe 11 of the project
+//! The reads follow the shared admin list contract (recipe 11 of the project
 //! skill), as the authors do: the query is checked against
 //! [`crate::domain::posts::LIST`], and a refused one is a `422` envelope that
 //! names the parameter. By default the latest post comes first and the
@@ -10,35 +12,79 @@
 //! names, and `published=false` lists the drafts. A post in the trash is
 //! neither listed nor read.
 //!
-//! Both answer the same [`PostResponse`], without the post's body, which
-//! comes with the post form. The index image goes out as the root-relative
-//! address that the admin loads it from (ADR 0015 §3).
+//! The reads of posts and the writes answer the same [`PostResponse`], without
+//! the post's body, which comes with the content tab of the post form. The index image goes out as
+//! the root-relative address that the admin loads it from (ADR 0015 §3).
+//!
+//! The writes follow the shared write contract (recipe 12), as the authors'
+//! do, in this order: the body is a [`PostRequest`] (an edit's may also have
+//! `revert_of`), or `422 invalid_body`; its fields pass [`PostInput::check`],
+//! or the first refused one is a `422` on that field, a missing date as `422
+//! post.date_required` (ADR 0018 §1.3); an edited post passes
+//! [`may_edit_post`], or `403 post.published_locked`; and the model writes
+//! the row, its revision and its activity entry in one transaction (ADR 0011
+//! §7), with the signed-in account as the actor. They write the title, the
+//! description, the date and the colour, and a new post is a draft.
+//!
+//! The form opens a new post and an undated draft with today's date, which
+//! [`defaults`] computes from the app clock in Europe/Budapest (ADR 0018 §1.3,
+//! ADR 0010 point 7): an editor's PC may have a wrong clock or another zone.
+//!
+//! Who may call them: the reads ([`READ`]), the writes ([`WRITE`]) and the
+//! history ([`HISTORY`], served by `super::history`) an account with `edit
+//! posts` (ADR 0007 §4).
 
-use axum::extract::{RawQuery, rejection::PathRejection};
-use loco_rs::prelude::*;
+use axum::{
+    Extension, Json,
+    extract::{
+        RawQuery,
+        rejection::{JsonRejection, PathRejection},
+    },
+    http::StatusCode,
+};
+use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
+use sea_orm::DatabaseTransaction;
 
-use super::{envelope_response, error_response};
+use super::{
+    envelope_response, error_response, json_rejection_response, request_id_of,
+    session::AdminSession,
+};
 use crate::{
+    app::clock,
     domain::{
-        authz::{Permission, Requirement},
-        list_query,
+        activity::Actor,
+        authz::{Permission, Requirement, may_edit_post},
+        budapest, list_query,
         media_rules::EntityImageFolder,
-        posts::LIST,
+        posts::{LIST, PostInput, PostInputError},
         storage_rules, v1_params,
     },
     dtos::{
         admin::{
             error::ErrorCode,
             list::{ListResponse, list_query_error_envelope},
-            posts::PostResponse,
+            posts::{PostDefaultsResponse, PostRequest, PostResponse, post_input_envelope},
+            write::{UpdateRequest, revert_of_envelope},
         },
         shared::{CalendarDate, WireTimeError},
     },
-    models::posts::{self, PostRow},
+    models::{
+        posts::{self, PostRow},
+        revisions::unknown_revert_of,
+    },
 };
 
 /// What the post reads ask of the account: `edit posts` (ADR 0007 §4).
 pub const READ: Requirement = Requirement::Permission(Permission::EditPosts);
+
+/// What the post writes ask of the account: `edit posts` (ADR 0007 §4). An
+/// edit also asks [`may_edit_post`] of the post.
+pub const WRITE: Requirement = Requirement::Permission(Permission::EditPosts);
+
+/// What a post's history asks of the account: `edit posts`, as the post list
+/// does (ADR 0007 §4, „Előzmények”). Its routes are the generic ones of
+/// `super::history`.
+pub const HISTORY: Requirement = Requirement::Permission(Permission::EditPosts);
 
 /// The wire form of a post: the allow-listed columns only (ADR 0005).
 ///
@@ -72,6 +118,7 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
     Ok(PostResponse {
         id: post.id,
         title: post.title,
+        description: post.description,
         color: post.color,
         index_image,
         author_name: post.author_name,
@@ -144,6 +191,185 @@ pub async fn show(
     }
 }
 
+/// `GET /api/admin/posts/defaults`: the values that the post form fills in
+/// for a new post and for a draft without a date.
+///
+/// - `ctx`: the application context; the handler takes the app clock from it.
+///
+/// It writes nothing: the date is stored with the save that sends it. The
+/// path is no `{id}` of [`show`]: axum prefers the fixed segment, and an id is
+/// a number.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the app clock is missing or gives an instant
+/// without a Budapest day of the years 0001 to 9999.
+#[debug_handler]
+pub async fn defaults(State(ctx): State<AppContext>) -> Result<Response> {
+    let today = budapest::today(clock(&ctx)?.now()).map_err(Error::wrap)?;
+    format::json(PostDefaultsResponse {
+        date: CalendarDate::new(today).map_err(Error::wrap)?,
+    })
+}
+
+/// The checked properties of a write's body.
+///
+/// - `request`: the body.
+///
+/// # Errors
+///
+/// The [`PostInputError`] of the first refused field.
+fn checked(request: &PostRequest) -> std::result::Result<PostInput, PostInputError> {
+    PostInput::check(
+        &request.title,
+        request.description.as_deref(),
+        request.date.map(CalendarDate::date),
+        &request.color,
+    )
+}
+
+/// The wire form of a post that `txn` has just saved, read with its author's
+/// name, which the post's own row does not hold.
+///
+/// - `txn`: the save's transaction, not committed yet, so that the answer is
+///   what this save stored.
+/// - `id`: the post's id.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostResponse> {
+    let post = posts::Model::find_live_row_by_id(txn, id).await?;
+    post_response(post).map_err(Error::wrap)
+}
+
+/// `POST /api/admin/posts`: creates a draft, with its revision 1 and its
+/// `create` entry, and answers `201 Created` with the saved post.
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   post's `created_by` and `updated_by`.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record.
+/// - `body`: the JSON body, or why axum could not read it.
+///
+/// The refusals, in order: `422 invalid_body` (or `413 body_too_large`), and
+/// a `422` on the first refused field. A refused save writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// revision or activity entry, which rolls the whole save back.
+#[debug_handler]
+pub async fn create(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<PostRequest>, JsonRejection>,
+) -> Result<Response> {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let input = match checked(&request) {
+        Ok(input) => input,
+        Err(error) => return Ok(envelope_response(post_input_envelope(&error))),
+    };
+    let actor = Actor::User(session.user.id);
+    let request_id = request_id_of(request_id);
+    // A failed write drops `txn`, which rolls the row, the revision and the
+    // entry back together (ADR 0011 §7).
+    let txn = ctx.db.begin().await?;
+    let post = posts::Model::create(&txn, actor, &input, request_id).await?;
+    let response = saved_response(&txn, post.id).await?;
+    txn.commit().await?;
+    format::render().status(StatusCode::CREATED).json(response)
+}
+
+/// `PUT /api/admin/posts/{id}`: saves the properties of a live draft, with
+/// its next revision and an `update` entry that lists the changed fields, and
+/// answers `200` with the saved post. With `revert_of` in the body, the
+/// revision and the entry are a `revert` (ADR 0011 §4).
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   post's `updated_by`.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record.
+/// - `id`: the path's id, as text, or why axum could not read it.
+/// - `body`: the JSON body, or why axum could not read it.
+///
+/// The refusals, in order: `404 not_found` for an id that cannot name a post,
+/// `422 invalid_body` (or `413 body_too_large`), a `422` on the first refused
+/// field, `404 not_found` for a post that is missing or in the trash, `403
+/// post.published_locked` for a published one ([`may_edit_post`]), and `422
+/// invalid_revert_of` for a revision that the post does not have. A refused
+/// save writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// revision or activity entry, which rolls the whole save back.
+#[debug_handler]
+pub async fn update(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<Json<UpdateRequest<PostRequest>>, JsonRejection>,
+) -> Result<Response> {
+    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let UpdateRequest {
+        fields: request,
+        revert_of,
+    } = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let input = match checked(&request) {
+        Ok(input) => input,
+        Err(error) => return Ok(envelope_response(post_input_envelope(&error))),
+    };
+    let actor = Actor::User(session.user.id);
+    let request_id = request_id_of(request_id);
+    let txn = ctx.db.begin().await?;
+    // The row is locked, so a draft stays one until this save is committed.
+    let saved = match posts::Model::lock_live_by_id(&txn, id).await {
+        Ok(post) if !may_edit_post(post.published) => {
+            txn.rollback().await?;
+            return Ok(error_response(ErrorCode::PostPublishedLocked));
+        }
+        Ok(post) => {
+            post.into_active_model()
+                .edit(&txn, actor, &input, revert_of, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match saved {
+        Ok(post) => {
+            let response = saved_response(&txn, post.id).await?;
+            txn.commit().await?;
+            format::json(response)
+        }
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            Ok(error_response(ErrorCode::NotFound))
+        }
+        Err(error) => match unknown_revert_of(&error) {
+            Some(refused) => {
+                txn.rollback().await?;
+                Ok(envelope_response(revert_of_envelope(refused)))
+            }
+            None => Err(error.into()),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +379,7 @@ mod tests {
         let post = |date: &str| PostRow {
             id: 1,
             title: "Próba".to_owned(),
+            description: None,
             color: "#123456".to_owned(),
             index_image: None,
             author_name: None,

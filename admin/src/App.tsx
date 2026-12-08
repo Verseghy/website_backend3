@@ -37,8 +37,9 @@
  *
  * The resources are registered here, each with its screens from
  * `src/resources/<resource>/`; their data-provider handlers come from
- * `src/resources/handlers.ts`. So far the list and the page of the posts
- * („Bejegyzések”), the list and the create and edit forms of the labels
+ * `src/resources/handlers.ts`. So far the list, the page and the create and
+ * edit forms of the posts („Bejegyzések”), the list and the create and edit
+ * forms of the labels
  * („Címkék”) and of the authors („Szerzők”), the lists of the pages
  * („Oldalak”), the roles („Szerepkörök”) and the permissions
  * („Jogosultságok”), the list and the record page of the accounts
@@ -83,6 +84,7 @@ import { PermissionList } from "@/resources/permissions/PermissionList"
 import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
 import { PageList } from "@/resources/pages/PageList"
 import { POSTS_RESOURCE } from "@/resources/posts/post-handlers"
+import { PostCreate, PostEdit } from "@/resources/posts/PostForm"
 import { PostList } from "@/resources/posts/PostList"
 import { PostShow } from "@/resources/posts/PostShow"
 import { ROLES_RESOURCE } from "@/resources/roles/role-handlers"
@@ -215,6 +217,8 @@ export function AdminApp({
         name={POSTS_RESOURCE}
         list={PostList}
         show={PostShow}
+        create={PostCreate}
+        edit={PostEdit}
         recordRepresentation="title"
       />
       <Resource

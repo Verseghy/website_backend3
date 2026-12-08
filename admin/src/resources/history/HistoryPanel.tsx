@@ -41,7 +41,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { formatInstant } from "@/i18n/dates"
+import { formatDay, formatInstant } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { ActorName } from "@/resources/ActorName"
 
@@ -59,6 +59,9 @@ import {
   type HistoryList,
   type HistoryRecord,
 } from "./history-queries"
+
+/** The snapshot field that holds a day, `YYYY-MM-DD`. */
+const DAY_FIELD = "date"
 
 /** A cell whose text may be long. */
 const WRAPPED = "wrap-anywhere whitespace-pre-wrap"
@@ -448,8 +451,8 @@ function Comparison({ record, pair }: ComparisonProps) {
                   <Badge className="ml-2">{t("history.compare.changed")}</Badge>
                 ) : null}
               </TableHead>
-              <ValueCell value={row.before} />
-              <ValueCell value={row.after} />
+              <ValueCell name={row.name} value={row.before} />
+              <ValueCell name={row.name} value={row.after} />
             </TableRow>
           ))}
         </TableBody>
@@ -461,12 +464,22 @@ function Comparison({ record, pair }: ComparisonProps) {
 /**
  * A field's value in the before/after table, as text.
  *
- * @param props - `value`: the value.
- * @returns the cell; an empty value is named as such.
+ * @param props - `name`: the field's name; `value`: the value.
+ * @returns the cell; an empty value is named as such, and a day has the
+ *   Hungarian form (ADR 0021 §5).
  */
-function ValueCell({ value }: { readonly value: unknown }) {
+function ValueCell({
+  name,
+  value,
+}: {
+  readonly name: string
+  readonly value: unknown
+}) {
   const t = useT()
-  const text = fieldText(value, {
+  // By the field's name: a title may be the text of a day, and is shown as
+  // it was written.
+  const isDay = name === DAY_FIELD && typeof value === "string"
+  const text = fieldText(isDay ? formatDay(value) : value, {
     yes: t("ra.boolean.true"),
     no: t("ra.boolean.false"),
   })

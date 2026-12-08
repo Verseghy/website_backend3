@@ -327,6 +327,10 @@ export const hu = {
       save_and_edit: "Mentés és szerkesztés",
       save_and_new: "Mentés és új",
       pick_color: "Szín kiválasztása",
+      // A text in a date input that names no day.
+      invalid_day: "Ez nem dátum. Így add meg: 2026. 10. 24.",
+      // The mark on the tab of a form whose panel has a refused input.
+      tab_has_error: "hibás mezővel",
     },
   },
   // Strings of the copied shadcn-admin-kit and shadcn/ui files that ra-core
@@ -397,6 +401,7 @@ export const hu = {
       name: "Bejegyzés |||| Bejegyzések",
       fields: {
         title: "Cím",
+        description: "Rövid leírás",
         color: "Szín",
         index_image: "Indexkép",
         author_name: "Szerző",
@@ -404,6 +409,28 @@ export const hu = {
         date: "Dátum",
         // Draft or published, shown as `enums.post_state`.
         published: "Állapot",
+        // Only in the history, which shows ids.
+        label_ids: "Címkék azonosítói",
+        author_id: "Szerző azonosítója",
+        images: "Galéria",
+      },
+      // The help texts under the inputs (SHR-08): where the public site shows
+      // the value.
+      help: {
+        description:
+          "A hírek listájában a cím alatt jelenik meg, és a megosztott hivatkozásoknál is ez látszik.",
+        date: "A bejegyzésnél látszik, és a hírek sorrendjét is ez adja.",
+        color: "A bejegyzés kártyájának színe a honlapon.",
+      },
+      tabs: {
+        // What a screen reader calls the row of tabs.
+        label: "A bejegyzés lapjai",
+        properties: "Tulajdonságok",
+        content: "Tartalom",
+        images: "Képek",
+        publishing: "Közzététel",
+        // A tab whose inputs are not there yet.
+        coming: "Ez a lap még készül.",
       },
       // The thumbnail's alternative text; `title` is the post's title.
       image_alt: "A(z) „%{title}” bejegyzés képe",
@@ -988,6 +1015,9 @@ export const hu = {
       "A szöveg nem tárolható vezérlőkaraktert (U+0000) tartalmaz. Töröld, vagy írd be újra a szöveget!",
     field_invalid_color:
       "A színt #rrggbb formában kell megadni, például #1E88E5.",
+    // A mistyped year, or one of the few days before 1984 without a midnight.
+    field_invalid_day:
+      "Ezt a napot nem lehet menteni. Adj meg egy 1984 és %{max_year} közötti napot!",
     // A save that was loaded from a revision which the record does not have.
     // It belongs to no input, so it is a notification; the button that it
     // names is in the notice above the form (`history.revert.undo`).
@@ -1004,6 +1034,11 @@ export const hu = {
     // live label's name, whose case may differ from the trashed label's.
     "label.restore_name_taken":
       "A címke nem állítható vissza, mert már van „%{name}” nevű címke (a kis- és nagybetűk nem számítanak). Előbb azt nevezd át vagy töröld!",
+    // ADR 0018 §1.3 gives this text.
+    "post.date_required": "A dátum megadása kötelező.",
+    // An edit of a published post. Nobody can edit one yet, so the text names
+    // no permission; ADR 0018 §1.2's comes with publishing.
+    "post.published_locked": "A közzétett bejegyzést nem lehet módosítani.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":

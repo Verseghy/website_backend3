@@ -1,16 +1,29 @@
 /**
  * The data-provider handlers of the posts, „bejegyzések” (parity POS-L01 to
- * POS-L03): the generic list reads of `src/data-provider/list-handlers.ts`
- * over `/api/admin/posts`, with the reader of one post.
+ * POS-L03, POS-F01): the generic list reads of
+ * `src/data-provider/list-handlers.ts` and saves of
+ * `src/data-provider/write-handlers.ts` over `/api/admin/posts`, with the
+ * reader of one post and the writer of its request, the date that the form
+ * fills in, and the history of `src/data-provider/history-handlers.ts`.
  *
- * The server answers a post as the `PostResponse` binding, without its body;
- * both routes ask for `edit posts` (ADR 0007 §4). The writes come with their
- * own slices.
+ * The server answers a post as the `PostResponse` binding, without its body,
+ * and a save sends the `PostRequest` binding; every route asks for `edit
+ * posts` (ADR 0007 §4). Publishing and the trash come with their own slices.
  */
+import type { PostDefaultsResponse } from "@/bindings/PostDefaultsResponse"
+import type { PostRequest } from "@/bindings/PostRequest"
 import type { PostResponse } from "@/bindings/PostResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
+import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
-import { createListHandlers } from "@/data-provider/list-handlers"
+import {
+  UnreadableAnswerError,
+  createListHandlers,
+  isRecord,
+  requestJson,
+} from "@/data-provider/list-handlers"
+import { createWriteHandlers } from "@/data-provider/write-handlers"
+import { parseDay } from "@/i18n/dates"
 
 /** The ra-core resource name of the posts, as the access map names it. */
 export const POSTS_RESOURCE = "posts"
@@ -55,6 +68,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
   const {
     id,
     title,
+    description,
     color,
     index_image,
     author_name,
@@ -65,6 +79,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
   if (
     !isRecordId(id) ||
     typeof title !== "string" ||
+    !isTextOrNull(description) ||
     typeof color !== "string" ||
     !isTextOrNull(index_image) ||
     (index_image !== null && !index_image.startsWith(POST_IMAGES)) ||
@@ -78,6 +93,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
   return {
     id,
     title,
+    description,
     color,
     index_image,
     author_name,
@@ -88,11 +104,67 @@ export function parsePost(value: unknown): PostResponse | undefined {
 }
 
 /**
+ * Reads what the post form fills in.
+ *
+ * @param value - the body of the defaults route.
+ * @returns the binding's one field when it is a day as the API writes it;
+ *   otherwise `undefined`.
+ */
+export function parsePostDefaults(
+  value: unknown
+): PostDefaultsResponse | undefined {
+  const date: unknown = isRecord(value) ? value.date : undefined
+  return typeof date === "string" && parseDay(date) === date
+    ? { date }
+    : undefined
+}
+
+/**
+ * The request that saves a post, from the post form's values.
+ *
+ * @param data - ra-core's form values: the four properties and, on an edit,
+ *   the rest of the record, which the server would refuse (SHR-10).
+ * @returns the DTO's four members and nothing else, the texts as typed: the
+ *   server trims and checks them. An emptied title or colour (`null`) is sent
+ *   as `""`, and an emptied date as `null`, which the server refuses at that
+ *   field; an emptied description as `null` too, which stores none.
+ */
+export function postRequest(
+  data: Readonly<Record<string, unknown>>
+): PostRequest {
+  const { title, description, date, color } = data
+  return {
+    title: typeof title === "string" ? title : "",
+    description: typeof description === "string" ? description : null,
+    date: typeof date === "string" && date !== "" ? date : null,
+    color: typeof color === "string" ? color : "",
+  }
+}
+
+/**
  * Builds the posts' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne` and `getMany` for `posts`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `getDefaults`
+ *   and the history methods for `posts`.
  */
 export function createPostHandlers(): ResourceHandlers {
-  return createListHandlers({ path: POSTS_PATH, parseRow: parsePost })
+  const resource = { path: POSTS_PATH, parseRow: parsePost }
+  return {
+    ...createListHandlers(resource),
+    ...createWriteHandlers({ ...resource, toRequest: postRequest }),
+    ...createHistoryHandlers(POSTS_PATH),
+    async getDefaults({ signal }, context) {
+      const target = `${POSTS_PATH}/defaults`
+      const { status, body } = await requestJson(context, target, signal)
+      const data = parsePostDefaults(body)
+      if (data === undefined) {
+        throw new UnreadableAnswerError(
+          `${context.apiBaseUrl}${target}`,
+          status
+        )
+      }
+      return { data }
+    },
+  }
 }

@@ -861,6 +861,19 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditPosts)],
             ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            // A draft only: `may_edit_post`.
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
         ],
     },
     ResourceAccess {
@@ -891,6 +904,21 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
         ],
     },
 ];
+
+/// The record-level rule of a post edit (ADR 0007 §5, ADR 0018 §1.2):
+/// whether an account that may edit posts may edit this one.
+///
+/// - `published`: whether the post is published, as stored.
+///
+/// Only a draft may be edited, whatever the account's permissions: the edit
+/// of a published post, which asks for `publish posts`, comes with the
+/// publishing slice. The admin's `RECORD_RULES` (`admin/src/auth/access.ts`)
+/// mirrors this rule; the case table (`tests/fixtures/authz_cases.json`)
+/// holds the two together.
+#[must_use]
+pub const fn may_edit_post(published: bool) -> bool {
+    !published
+}
 
 /// An account's access map: for each resource, the actions the account may
 /// take, in [`AccessAction`] order (ADR 0007 §7).
@@ -1332,11 +1360,25 @@ mod tests {
             assert_eq!(
                 access_map(RESOURCE_ACCESS, &grants).get("posts"),
                 expected
-                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
+                    .then(|| {
+                        BTreeSet::from([
+                            AccessAction::List,
+                            AccessAction::Show,
+                            AccessAction::Create,
+                            AccessAction::Edit,
+                            AccessAction::History,
+                        ])
+                    })
                     .as_ref(),
                 "{grants:?}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_draft_may_be_edited() {
+        assert!(may_edit_post(false));
+        assert!(!may_edit_post(true));
     }
 
     #[test]

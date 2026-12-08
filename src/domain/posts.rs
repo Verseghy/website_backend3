@@ -1,11 +1,216 @@
-//! The pure rules of posts, „bejegyzések” (parity POS-L01 to POS-L03;
-//! ADR 0018 §1, ADR 0020).
+//! The pure rules of posts, „bejegyzések” (parity POS-L01 to POS-L03,
+//! POS-F01, POS-H14; ADR 0009, ADR 0011 §4, ADR 0018 §1, ADR 0020).
 //!
-//! So far the list contract of `GET /api/admin/posts` ([`LIST`]): the fields
-//! a list of posts may be sorted on and the filters it takes. The rules of a
-//! post save and the revision snapshot come with the post writes.
+//! - The list contract of `GET /api/admin/posts` ([`LIST`]): the fields a
+//!   list of posts may be sorted on and the filters it takes.
+//! - The properties of a post save ([`PostInput::check`]): the title, the
+//!   short description, the date and the colour, checked with the shared
+//!   input rules of `super::input`. The date is required on every save, also
+//!   of a draft (ADR 0018 §1.3). The limits are the legacy ones.
+//! - The revision snapshot of a post ([`PostRevision`], version 1), which
+//!   every create and update writes (ADR 0011 §4).
+//!
+//! A save writes neither the labels and the author, nor the content, the
+//! images, `featured` and `published` yet: they come with their own slices.
+//! Who may edit a published post is a record rule of `super::authz`.
 
-use super::list_query::{Direction, FilterKey, ListSpec, SortKey};
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{
+    input::{self, FieldError},
+    list_query::{Direction, FilterKey, ListSpec, SortKey},
+    revision::{Reference, RevisionSnapshot},
+};
+
+/// The title field of a post save, as the request DTO spells it
+/// (`dtos::admin::posts::PostRequest`), and the column it is stored in.
+pub const TITLE_FIELD: &str = "title";
+
+/// The description field of a post save, as the request DTO spells it, and
+/// the column it is stored in.
+pub const DESCRIPTION_FIELD: &str = "description";
+
+/// The date field of a post save, as the request DTO spells it, and the
+/// column it is stored in.
+pub const DATE_FIELD: &str = "date";
+
+/// The colour field of a post save, as the request DTO spells it, and the
+/// column it is stored in.
+pub const COLOR_FIELD: &str = "color";
+
+/// The most characters a post's title has, once trimmed: the limit of the
+/// old admin (parity POS-F01; ADR 0009, "Column types": the length limit
+/// lives in domain validation, not in the schema).
+pub const TITLE_MAX_CHARS: usize = 255;
+
+/// The most characters a post's description has, once trimmed: the limit of
+/// the old admin (parity POS-F01).
+pub const DESCRIPTION_MAX_CHARS: usize = 1024;
+
+/// Why [`PostInput::check`] refused a post.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum PostInputError {
+    /// A field broke one of the rules that every resource shares.
+    #[error(transparent)]
+    Field(#[from] FieldError),
+    /// The post has no date. A code of its own (`post.date_required`) and not
+    /// the shared "required", because ADR 0018 §1.3 names it: backend1 took a
+    /// post without one.
+    #[error("{DATE_FIELD} is required: every save of a post sets its date")]
+    DateRequired,
+}
+
+/// The properties of a post save, checked and trimmed: what a create or an
+/// update writes, and nothing else (parity SHR-10).
+///
+/// The only way to build one is [`PostInput::check`], so a value that reaches
+/// the model has passed every rule; its fields are private for that reason.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PostInput {
+    /// The trimmed title, 1 to [`TITLE_MAX_CHARS`] characters, without
+    /// U+0000.
+    title: String,
+    /// The trimmed description, 1 to [`DESCRIPTION_MAX_CHARS`] characters,
+    /// without U+0000; `None` for no description, never `Some("")`.
+    description: Option<String>,
+    /// The Europe/Budapest midnight of the post's day.
+    midnight: DateTime<Utc>,
+    /// The trimmed colour, `#rrggbb`.
+    color: String,
+}
+
+impl PostInput {
+    /// Checks the properties of a post save, in the order the post form shows
+    /// them, and returns the values to store.
+    ///
+    /// - `title`: the title as the request sent it.
+    /// - `description`: the short description as the request sent it; `None`
+    ///   when it sent `null` or left the member out.
+    /// - `date`: the post's calendar day; `None` when the request sent `null`
+    ///   or left the member out. Nothing is filled in here: the form shows
+    ///   today's date before the save, and the editor sees what is stored.
+    /// - `color`: the colour as the request sent it.
+    ///
+    /// The texts are trimmed, and the description keeps its line breaks. A
+    /// description that is empty once trimmed is none (SHR-09).
+    ///
+    /// # Errors
+    ///
+    /// The [`PostInputError`] of the first field that breaks a rule: the
+    /// title (`super::input::required_text`, [`TITLE_MAX_CHARS`]), the
+    /// description (`super::input::optional_text`,
+    /// [`DESCRIPTION_MAX_CHARS`]), the date
+    /// ([`PostInputError::DateRequired`], `super::input::stored_day`), then
+    /// the colour (`super::input::color`).
+    pub fn check(
+        title: &str,
+        description: Option<&str>,
+        date: Option<NaiveDate>,
+        color: &str,
+    ) -> Result<Self, PostInputError> {
+        Ok(Self {
+            title: input::required_text(TITLE_FIELD, title, TITLE_MAX_CHARS)?,
+            description: input::optional_text(
+                DESCRIPTION_FIELD,
+                description,
+                DESCRIPTION_MAX_CHARS,
+            )?,
+            midnight: input::stored_day(DATE_FIELD, date.ok_or(PostInputError::DateRequired)?)?,
+            color: input::color(COLOR_FIELD, color)?,
+        })
+    }
+
+    /// The checked title.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The checked description, `None` (stored as NULL) for none.
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// The post's day as `posts.date` stores it: its Europe/Budapest midnight
+    /// (ADR 0010 point 2).
+    #[must_use]
+    pub const fn midnight(&self) -> DateTime<Utc> {
+        self.midnight
+    }
+
+    /// The checked colour.
+    #[must_use]
+    pub fn color(&self) -> &str {
+        &self.color
+    }
+}
+
+/// The revision snapshot of a post (ADR 0011 §4), version 1: the fields as
+/// stored after the save, in the order of the post form.
+///
+/// It already holds the fields that no save writes yet. An imported or seeded
+/// post has them, a purge finds the files of a post's earlier images only in
+/// its revisions (ADR 0011 §6, `super::owned_files::FILE_OWNERS`), and their
+/// slices need no second version. The content comes with the rich-text
+/// writes. The preview token is never in it: whoever holds it reads the draft
+/// without signing in (ADR 0018 §1.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostRevision {
+    /// The post's title.
+    pub title: String,
+    /// The post's short description, or `None` for none.
+    pub description: Option<String>,
+    /// The post's calendar day, `YYYY-MM-DD`, or `None` for an imported draft
+    /// without one. The day and not the stored instant: it is what a revert
+    /// gives back to the form, and new tz data cannot move it.
+    pub date: Option<NaiveDate>,
+    /// The ids of the post's labels, ascending, those of trashed labels
+    /// included (`models::post_labels`).
+    pub label_ids: Vec<i64>,
+    /// The id of the post's author, or `None` for a draft without one.
+    pub author_id: Option<i64>,
+    /// The post's colour, `#rrggbb`.
+    pub color: String,
+    /// The post's index image as the column stores it, or `None` for none.
+    pub index_image: Option<String>,
+    /// The post's gallery as the column stores it, a JSON array. Kept as the
+    /// stored JSON, so a save of the properties never depends on its items.
+    pub images: Value,
+    /// Whether the public site features the post.
+    pub featured: bool,
+    /// Whether the post is published.
+    pub published: bool,
+}
+
+impl RevisionSnapshot for PostRevision {
+    const ENTITY_TYPE: &'static str = "posts";
+    const SCHEMA_VERSION: i32 = 1;
+    const FIELDS: &'static [&'static str] = &[
+        TITLE_FIELD,
+        DESCRIPTION_FIELD,
+        DATE_FIELD,
+        "label_ids",
+        "author_id",
+        COLOR_FIELD,
+        "index_image",
+        "images",
+        "featured",
+        "published",
+    ];
+    const REFERENCES: &'static [Reference] = &[
+        Reference {
+            field: "label_ids",
+            table: "labels",
+        },
+        Reference {
+            field: "author_id",
+            table: "authors",
+        },
+    ];
+}
 
 /// What the admin list of posts accepts (the shared list contract of
 /// `super::list_query`).
@@ -51,10 +256,17 @@ pub const LIST: ListSpec = ListSpec {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
+    use serde_json::json;
 
     use super::*;
-    use crate::domain::list_query::{
-        Collation, FilterError, FilterValue, ListQueryError, OrderTerm, TIE_BREAK, parse,
+    use crate::domain::{
+        budapest::midnight_to_date,
+        input::{FieldRule, char_count, trim},
+        list_query::{
+            Collation, FilterError, FilterValue, ListQueryError, OrderTerm, TIE_BREAK, parse,
+        },
+        owned_files::{FILE_OWNERS, snapshot_owners},
+        revision::{check_snapshot_type, read_snapshot, snapshot_object},
     };
 
     #[test]
@@ -140,6 +352,261 @@ mod tests {
             let query = parse(&LIST, Some(&format!("sort={}&order={direction}", key.field)))
                 .expect("accepted");
             prop_assert_eq!(query.order().last().map(|term| term.column), Some("id"));
+        }
+    }
+
+    /// A valid colour.
+    const COLOR: &str = "#1E88E5";
+
+    /// The day `text`, `YYYY-MM-DD`.
+    fn day(text: &str) -> NaiveDate {
+        text.parse()
+            .unwrap_or_else(|error| panic!("{text}: {error}"))
+    }
+
+    /// A valid day.
+    fn valid_day() -> NaiveDate {
+        day("2026-10-24")
+    }
+
+    /// The refusal of `field` for `rule`.
+    fn refused(field: &'static str, rule: FieldRule) -> Result<PostInput, PostInputError> {
+        Err(PostInputError::Field(FieldError::new(field, rule)))
+    }
+
+    #[test]
+    fn a_post_is_stored_trimmed_with_its_budapest_midnight() {
+        let input = PostInput::check(
+            "\u{feff} Őszi  hír \n",
+            Some("\tElső sor\n\nMásodik "),
+            Some(valid_day()),
+            " #1e88E5 ",
+        )
+        .expect("valid");
+        assert_eq!(input.title(), "Őszi  hír");
+        assert_eq!(input.description(), Some("Első sor\n\nMásodik"));
+        assert_eq!(
+            input.midnight(),
+            "2026-10-23T22:00:00Z"
+                .parse::<DateTime<Utc>>()
+                .expect("an instant")
+        );
+        assert_eq!(input.color(), "#1e88E5");
+    }
+
+    #[test]
+    fn an_empty_description_is_none() {
+        for empty in [None, Some(""), Some(" \r\n\t"), Some("\u{a0}\u{feff}")] {
+            let input = PostInput::check("Hír", empty, Some(valid_day()), COLOR).expect("valid");
+            assert_eq!(input.description(), None, "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn the_title_takes_1_to_255_characters_and_the_description_up_to_1024() {
+        // Two bytes each: the limits count characters.
+        let (title, description) = ("Ő".repeat(255), "ű".repeat(1024));
+        let longest =
+            PostInput::check(&title, Some(&description), Some(valid_day()), COLOR).expect("valid");
+        assert_eq!(longest.title(), title);
+        assert_eq!(longest.description(), Some(description.as_str()));
+        assert_eq!(
+            PostInput::check(&format!("{title}x"), None, Some(valid_day()), COLOR),
+            refused(TITLE_FIELD, FieldRule::TooLong { max: 255 })
+        );
+        assert_eq!(
+            PostInput::check(
+                "x",
+                Some(&format!("{description}x")),
+                Some(valid_day()),
+                COLOR
+            ),
+            refused(DESCRIPTION_FIELD, FieldRule::TooLong { max: 1024 })
+        );
+        for empty in ["", " \n", "\u{feff}"] {
+            assert_eq!(
+                PostInput::check(empty, None, Some(valid_day()), COLOR),
+                refused(TITLE_FIELD, FieldRule::Required),
+                "{empty:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_post_without_a_date_or_with_a_day_that_cannot_be_stored_is_refused() {
+        assert_eq!(
+            PostInput::check("Hír", None, None, COLOR),
+            Err(PostInputError::DateRequired)
+        );
+        assert_eq!(
+            PostInputError::DateRequired.to_string(),
+            "date is required: every save of a post sets its date"
+        );
+        assert_eq!(
+            PostInput::check("Hír", None, Some(day("2100-07-01")), COLOR),
+            refused(DATE_FIELD, FieldRule::InvalidDay { max_year: 2099 })
+        );
+    }
+
+    #[test]
+    fn the_colour_is_required_and_has_the_form_of_every_colour() {
+        for (color, rule) in [
+            ("", FieldRule::Required),
+            (" ", FieldRule::Required),
+            ("1E88E5", FieldRule::InvalidColor),
+            ("kék", FieldRule::InvalidColor),
+        ] {
+            assert_eq!(
+                PostInput::check("Hír", None, Some(valid_day()), color),
+                refused(COLOR_FIELD, rule),
+                "{color:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_refused_field_is_named_in_the_order_of_the_form() {
+        let nul = || Some("a\0");
+        for (outcome, expected) in [
+            (
+                PostInput::check("", nul(), None, ""),
+                refused(TITLE_FIELD, FieldRule::Required),
+            ),
+            (
+                PostInput::check("Hír", nul(), None, ""),
+                refused(DESCRIPTION_FIELD, FieldRule::InvalidCharacter),
+            ),
+            (
+                PostInput::check("Hír", None, None, ""),
+                Err(PostInputError::DateRequired),
+            ),
+            (
+                PostInput::check("Hír", None, Some(valid_day()), ""),
+                refused(COLOR_FIELD, FieldRule::Required),
+            ),
+        ] {
+            assert_eq!(outcome, expected);
+        }
+    }
+
+    /// A revision with every field set.
+    fn revision() -> PostRevision {
+        PostRevision {
+            title: "Őszi hír".to_owned(),
+            description: None,
+            date: Some(valid_day()),
+            label_ids: vec![2, 5],
+            author_id: Some(7),
+            color: COLOR.to_owned(),
+            index_image: Some("index/0f1e.jpg".to_owned()),
+            images: json!(["2a3b.jpg"]),
+            featured: false,
+            published: true,
+        }
+    }
+
+    #[test]
+    fn the_revision_snapshot_is_version_one_of_the_form_without_content_and_token() {
+        check_snapshot_type::<PostRevision>().expect("a valid snapshot type");
+        assert_eq!(PostRevision::ENTITY_TYPE, "posts");
+        assert_eq!(PostRevision::SCHEMA_VERSION, 1);
+        // No value is `null`, never a missing member; the date is the day.
+        assert_eq!(
+            Value::Object(snapshot_object(&revision()).expect("the allow-list")),
+            json!({
+                "title": "Őszi hír",
+                "description": null,
+                "date": "2026-10-24",
+                "label_ids": [2, 5],
+                "author_id": 7,
+                "color": COLOR,
+                "index_image": "index/0f1e.jpg",
+                "images": ["2a3b.jpg"],
+                "featured": false,
+                "published": true,
+            })
+        );
+    }
+
+    #[test]
+    fn the_snapshot_holds_every_owned_file_column_of_the_posts() {
+        // A purge reads the files of earlier images from the revisions
+        // (ADR 0011 §6), and refuses a snapshot type without the columns.
+        let owners = snapshot_owners(FILE_OWNERS, PostRevision::ENTITY_TYPE, PostRevision::FIELDS)
+            .expect("every column");
+        assert_eq!(
+            owners.iter().map(|owner| owner.column).collect::<Vec<_>>(),
+            ["index_image", "images"]
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn an_accepted_post_is_trimmed_and_within_every_limit(
+            title in any::<String>(),
+            description in any::<Option<String>>(),
+            days in 0_i32..1_000_000,
+            color in "( )?#[0-9a-fA-F]{5,7}",
+        ) {
+            let date = NaiveDate::from_num_days_from_ce_opt(days).expect("a day");
+            if let Ok(input) =
+                PostInput::check(&title, description.as_deref(), Some(date), &color)
+            {
+                prop_assert_eq!(input.title(), trim(&title));
+                prop_assert!((1..=TITLE_MAX_CHARS).contains(&char_count(input.title())));
+                let expected = description.as_deref().map(trim).filter(|text| !text.is_empty());
+                prop_assert_eq!(input.description(), expected);
+                prop_assert_eq!(input.color(), trim(&color));
+                // The stored midnight reads back as the day that was sent.
+                prop_assert_eq!(midnight_to_date(input.midnight()), Ok(date));
+                // A stored post checks again to itself.
+                prop_assert_eq!(
+                    PostInput::check(
+                        input.title(),
+                        input.description(),
+                        Some(date),
+                        input.color()
+                    ),
+                    Ok(input.clone())
+                );
+            }
+        }
+
+        #[test]
+        fn a_post_without_a_date_is_never_accepted(
+            title in any::<String>(),
+            description in any::<Option<String>>(),
+            color in any::<String>(),
+        ) {
+            prop_assert!(PostInput::check(&title, description.as_deref(), None, &color).is_err());
+        }
+
+        #[test]
+        fn a_revision_of_any_post_reads_back_as_itself(
+            title in any::<String>(),
+            description in any::<Option<String>>(),
+            day in proptest::option::of(0_i32..1_000_000),
+            label_ids in any::<Vec<i64>>(),
+            author_id in any::<Option<i64>>(),
+            images in any::<Vec<String>>(),
+            (featured, published) in any::<(bool, bool)>(),
+        ) {
+            let revision = PostRevision {
+                title,
+                description,
+                date: day.and_then(NaiveDate::from_num_days_from_ce_opt),
+                label_ids,
+                author_id,
+                images: json!(images),
+                featured,
+                published,
+                ..revision()
+            };
+            let stored = snapshot_object(&revision).expect("the allow-list");
+            prop_assert_eq!(
+                read_snapshot::<PostRevision>(1, Value::Object(stored)),
+                Ok(revision)
+            );
         }
     }
 }
