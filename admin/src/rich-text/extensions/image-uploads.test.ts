@@ -1,5 +1,6 @@
 /** File drops, and the HTML drops beside them (editor.md §5.4). */
 import { Editor } from "@tiptap/core"
+import { closeHistory } from "@tiptap/pm/history"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { loadDocument } from "../load-document"
@@ -55,7 +56,8 @@ const save = () => toStoredHtml(editor.state.doc, { policy, document })
 function drop(
   pos: number | null,
   data: Record<string, string>,
-  files: File[] = []
+  files: File[] = [],
+  keys: Pick<DragEventInit, "altKey" | "ctrlKey"> = {}
 ): boolean {
   vi.spyOn(editor.view, "posAtCoords").mockReturnValue(
     pos === null ? null : { pos, inside: -1 }
@@ -64,6 +66,7 @@ function drop(
     dataTransfer: pasteEvent(data, files).clipboardData,
     clientX: 0,
     clientY: 0,
+    ...keys,
   })
   editor.view.dom.dispatchEvent(event)
   return event.defaultPrevented
@@ -167,7 +170,7 @@ describe("a drop with HTML", () => {
     expect(save()).toMatch(
       /^<p>ab<\/p><ul><li>c<\/li><\/ul><p><img src="\/storage\/uploads\/a\.jpg" alt="kép"[^>]*><\/p><p>d<\/p>$/
     )
-    expect(notices).toEqual([])
+    expect(notices).toEqual([PASTE_NOTICES.mediaBelow])
   })
 })
 
@@ -182,7 +185,7 @@ describe("a drop of embed code as text (§5.5)", () => {
       /^<p>ab<\/p><ul><li>c<\/li><\/ul><p data-youtube-video="">.*<\/p><p>d<\/p>$/
     )
     expect(moved()).toEqual([{ media: "youtube", from: "li" }])
-    expect(notices).toEqual([])
+    expect(notices).toEqual([PASTE_NOTICES.mediaBelow])
   })
 
   it("in a top-level paragraph places it beside that, though the selection is in a list", () => {
@@ -210,7 +213,7 @@ it.each<[string, (list: number) => number, RegExp]>([
     /^<p>ab<\/p><p><img [^>]*><\/p><ul><li>c<\/li><\/ul><p>d<\/p>$/,
   ],
 ])(
-  "leaves a drag inside the editor to ProseMirror, which moves the image dropped %s",
+  "leaves a drag of an image alone to ProseMirror, which moves the image dropped %s",
   (_name, at, expected) => {
     const image = '<p><img src="/storage/uploads/a.jpg" alt="kép"></p>'
     loadDocument(editor, `${image}${BODY}`)
@@ -225,3 +228,98 @@ it.each<[string, (list: number) => number, RegExp]>([
     expect(notices).toEqual([])
   }
 )
+
+describe("a drag of text and an image inside the editor (§5.4, D187)", () => {
+  const IMAGE =
+    '<p><img src="/storage/uploads/a.jpg" alt="kép" style="display: block; height: auto; margin: 0 auto; max-width: 100%"></p>'
+  const CELLS =
+    '<table style="border-collapse: collapse; max-width: fit-content"><tbody style="display: table-row-group"><tr><td>%</td><td>y</td></tr></tbody></table>'
+  const body = `<p>ab</p>${IMAGE}<p>cd</p>${CELLS.replace("%", "xz")}<p>e</p>`
+
+  /** The position just before the first text `text`. */
+  const find = (text: string) => {
+    let found = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (found < 0 && node.text?.includes(text)) {
+        found = pos + node.text.indexOf(text)
+      }
+    })
+    return found
+  }
+
+  /**
+   * Drags „b”, the image and „c” of `html` to just before `target`; `copy`
+   * holds down the key that copies.
+   */
+  const drag = (target: string, copy = false, html = body) => {
+    loadDocument(editor, html)
+    editor.view.dispatch(closeHistory(editor.state.tr))
+    editor.commands.setTextSelection({ from: find("b"), to: find("d") })
+    editor.view.dragging = {
+      slice: editor.state.selection.content(),
+      move: true,
+    }
+    // prosemirror-view reads Alt on macOS and Ctrl elsewhere.
+    return drop(find(target), {}, [png], { ctrlKey: copy, altKey: copy })
+  }
+
+  it.each([
+    ["moves", false, "<p>ad</p>"],
+    ["copies", true, `<p>ab</p>${IMAGE}<p>cd</p>`],
+  ])(
+    "%s the text into the cell and the image below the table, with the notice",
+    (_name, copy, rest) => {
+      expect(drag("z", copy)).toBe(true)
+      expect(save()).toBe(
+        `${rest}${CELLS.replace("%", "<p>xb</p><p>cz</p>")}${IMAGE}<p>e</p>`
+      )
+      expect(notices).toEqual([PASTE_NOTICES.mediaBelow])
+      expect(editor.storage.officePaste.report?.moved.media).toEqual([
+        { media: "image", from: "td" },
+      ])
+      expect(uploads).toEqual([])
+      editor.commands.undo()
+      expect(save()).toBe(body)
+    }
+  )
+
+  it("is ProseMirror's in a top-level paragraph, and says nothing", () => {
+    expect(drag("e")).toBe(true)
+    expect(save()).toBe(
+      `<p>ad</p>${CELLS.replace("%", "xz")}<p>b</p>${IMAGE}<p>ce</p>`
+    )
+    expect(notices).toEqual([])
+  })
+
+  // Taking the selection out joins the rest of the paragraph to the block in
+  // which the selection starts.
+  describe("to further along the paragraph it ends in", () => {
+    const rest = `${IMAGE}<p>cdxz</p><p>e</p>`
+
+    it("from a cell: the image goes below the table, where ProseMirror throws", () => {
+      const cells = (last: string) =>
+        CELLS.replace("%", "q").replace(">y<", () => `>${last}<`)
+      const before = cells("ab") + rest
+      expect(drag("z", false, before)).toBe(true)
+      const part = CELLS.replace("<td>%</td><td>y</td>", "<td>b</td>")
+      expect(save()).toBe(
+        `${cells(`<p>adx</p>${part}<p>cz</p>`)}${IMAGE}<p>e</p>`
+      )
+      expect(notices).toEqual([PASTE_NOTICES.mediaBelow])
+      editor.commands.undo()
+      expect(save()).toBe(before)
+    })
+
+    it("from a list: ProseMirror keeps the image between the texts", () => {
+      expect(drag("z", false, `<ul><li>ab</li></ul>${rest}`)).toBe(true)
+      expect(save()).toBe(`<ul><li>adxb</li></ul>${IMAGE}<p>cz</p><p>e</p>`)
+      expect(notices).toEqual([])
+    })
+  })
+
+  it("changes nothing when it is dropped on itself", () => {
+    expect(drag("c")).toBe(true)
+    expect(save()).toBe(body)
+    expect(notices).toEqual([])
+  })
+})

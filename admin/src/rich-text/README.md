@@ -152,6 +152,7 @@ with the `editor.paste.fallback` notice, should it ever fail (§5.5).
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `paste/normalize-pasted-html.ts`  | `normalizePastedHtml(html, { policy, parser })`: the steps in order, the result `{ html, source, report }`                                                              |
 | `paste/paste-filter.ts`           | `filterPastedHtml`, the filter inside a `try`, and the plain-text fallback                                                                                              |
+| `paste/parse-pasted-html.ts`      | step 3: the parse, without the names and ids that shadow a DOM property (`<input name="children">`), so every step can read the DOM as it is                            |
 | `paste/paste-source.ts`           | step 1: Word desktop, Excel desktop, the editor's own clipboard or generic                                                                                              |
 | `paste/inline-styles.ts`          | step 6: every `<style>` rule inlined by specificity and source order, then every `<style>` removed                                                                      |
 | `paste/hidden-content.ts`         | step 7: hidden rows, columns and elements removed                                                                                                                       |
@@ -163,7 +164,7 @@ with the `editor.paste.fallback` notice, should it ever fail (§5.5).
 | `paste/media-placement.ts`        | step 11a: every image and embed in a top-level paragraph of its own, with YouTube's title rule                                                                          |
 | `paste/paste-context.ts`          | what the steps share, and the report                                                                                                                                    |
 | `extensions/office-paste.ts`      | `OfficePaste`: the clipboard stash, `transformPastedHTML`, the file rules and notices in `handlePaste` and `handleDrop`, and the plain-text route for embed code (D128) |
-| `extensions/media-after-block.ts` | media pasted or dropped into a cell, list item, quote or heading, placed after the top-level block (§5.3)                                                               |
+| `extensions/media-after-block.ts` | media pasted, dropped or dragged with text into a cell, list item, quote or heading, placed after the top-level block (§5.3, §5.4)                                      |
 | `extensions/image-uploads.ts`     | `ImageUploads`: files dropped from disk, always consumed and handed to `uploadFiles`, a stub until the image upload is built (§5.4)                                     |
 
 The Word and Excel rules (lists, run marks relative to the base size,

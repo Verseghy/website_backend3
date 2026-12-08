@@ -778,12 +778,16 @@ export const hu = {
     },
     // The paste filter: `fallback` (editor.md §5.5) is shown once when the
     // filter could not process a paste and only its text was pasted,
-    // `pictures` (§5.3) once per paste that left pictures or files out.
+    // `pictures` (§5.3) once per paste that left pictures or files out, and
+    // `media_below` (§5.3, §5.4) once per paste or drop whose images or embeds
+    // were placed after the block they were pasted or dropped into.
     paste: {
       pictures:
         "A más programból vagy weboldalról beillesztett képek kimaradtak. Képet a Kép gombbal tölthetsz fel, vagy választhatsz a médiatárból.",
       fallback:
         "A beillesztett tartalom formázását nem sikerült feldolgozni, ezért csak a szövege került be.",
+      media_below:
+        "A kép vagy beágyazás (például videó) a táblázat, lista, idézet vagy címsor alá került, mert azon belül nem állhat.",
     },
     padlet: {
       title: "Padlet beillesztése",

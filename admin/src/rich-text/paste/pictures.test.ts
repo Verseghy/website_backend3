@@ -84,6 +84,36 @@ describe("removePictures on an outside source (editor.md §5.3)", () => {
       "b",
     ],
     [
+      "an item of a bulleted list",
+      `<ul><li>a</li><li><p>${STORED}&nbsp;</p></li></ul>`,
+      "<ul><li>a</li></ul>",
+    ],
+    [
+      "an item of a menu, and one outside every list",
+      `<menu><li>a</li><li>${STORED}</li></menu><li>${STORED}</li>`,
+      "<menu><li>a</li></menu>",
+    ],
+    [
+      "a bulleted list in a container",
+      `<div><ul><li><a href="/x">${STORED}</a></li><li>${STORED}</li></ul></div>b`,
+      "b",
+    ],
+    [
+      "a numbered list, with an item that was empty already",
+      `<ol><li>${STORED}</li><li></li></ol>b`,
+      "b",
+    ],
+    [
+      "an item of a menu in an item of a numbered list",
+      `<ol><li>a<menu><li>${STORED}</li><li>b</li></menu></li></ol>`,
+      "<ol><li>a<menu><li>b</li></menu></li></ol>",
+    ],
+    [
+      "a numbered list in an item of a bulleted one",
+      `<ul><li><ol><li>${STORED}</li></ol></li><li>b</li></ul>`,
+      "<ul><li>b</li></ul>",
+    ],
+    [
       "a paragraph that also holds a script",
       `<p>${STORED}<script>x()</script></p>b`,
       "b",
@@ -105,9 +135,24 @@ describe("removePictures on an outside source (editor.md §5.3)", () => {
       "<table><tbody><tr><td></td><td>b</td></tr></tbody></table>",
     ],
     [
-      "a list item, in a container",
-      `<div><ul><li><a href="/x">${STORED}</a></li></ul></div>`,
-      "<div><ul><li></li></ul></div>",
+      "an item of a numbered list that also has text",
+      `<ol><li>a</li><li><a href="/x">${STORED}</a></li><li>b</li></ol>`,
+      "<ol><li>a</li><li></li><li>b</li></ol>",
+    ],
+    [
+      "an item of a numbered list, in a container inside the list",
+      `<ol><div><li>${STORED}</li><li>b</li></div></ol>`,
+      "<ol><div><li></li><li>b</li></div></ol>",
+    ],
+    [
+      "a list item with a list of its own",
+      `<ul><li>${STORED}<ol><li>a</li></ol></li></ul>`,
+      "<ul><li><ol><li>a</li></ol></li></ul>",
+    ],
+    [
+      "a list item that the source left empty",
+      `<ul><li></li><li>${STORED}</li><li>b</li></ul>`,
+      "<ul><li></li><li>b</li></ul>",
     ],
     ["an empty paragraph of the source", `<p></p>${STORED}`, "<p></p>"],
   ])("keeps %s in place", (_name, html, expected) => {
@@ -122,6 +167,10 @@ describe("removePictures on an outside source (editor.md §5.3)", () => {
     ["p", "<p>", "</p>"],
     ["div", "<div>", "</div>"],
     ["figure", "<figure><div>", "</div></figure>"],
+    ["ul", "<ul><li>", "</li></ul>"],
+    ["ol", "<ol><li>", "</li></ol>"],
+    ["menu", "<menu><li>", "</li></menu>"],
+    ["dir", "<dir><li>", "</li></dir>"],
   ])(
     "keeps the text before and after an emptied %s apart",
     (_name, open, close) => {

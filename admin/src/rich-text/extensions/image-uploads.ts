@@ -8,8 +8,8 @@
  * that carries files is always consumed. §5.4 classifies a drop in this
  * order:
  *
- * 1. a drag that started in this editor is ProseMirror's, which moves the
- *    node;
+ * 1. a drag that started in this editor is never an upload: ProseMirror
+ *    moves the content, or `OfficePaste` when it holds text and media;
  * 2. a drop with `text/html` takes the paste filter's path (`OfficePaste`).
  *    An image dragged from a web page usually carries its HTML and a file,
  *    so it is refused like any outside picture;

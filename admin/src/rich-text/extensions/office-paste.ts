@@ -18,11 +18,14 @@
  *   placement rules of §5.3 and show the notices:
  *   - the clipboard's files are never inserted. A paste that has nothing
  *     else to insert, or only pictures that the filter removed, is consumed
- *     and changes nothing, the selection included. The empty list items and
- *     cells that such pictures leave behind are nothing to insert either;
+ *     and changes nothing, the selection included. The empty cells that such
+ *     pictures leave behind are nothing to insert either;
  *   - the images and embeds of a slice pasted or dropped into a table cell,
  *     list item, quote or heading go after the top-level block around it
- *     (`media-after-block.ts`). Every other slice is left to ProseMirror;
+ *     (`media-after-block.ts`), with a notice (`editor.paste.media_below`;
+ *     research: DECISIONS R41, D186), because below a long table they can be
+ *     off the screen. A drag inside the editor follows the rule when it
+ *     carries text too (D187). Every other slice is left to ProseMirror;
  *   - the picture notice (`editor.paste.pictures`) shows once per paste when
  *     the filter removed a picture, or the paste carried files and no HTML.
  *     Excel's picture of the copied range, a file beside its HTML, is
@@ -84,6 +87,8 @@ export const PASTE_NOTICES = {
   fallback: "editor.paste.fallback",
   /** Pictures or files of the paste were left out (editor.md §5.3). */
   pictures: "editor.paste.pictures",
+  /** Images or embeds were placed after the block (editor.md §5.3, §5.4). */
+  mediaBelow: "editor.paste.media_below",
 } as const satisfies Record<string, EditorNotice>
 
 /**
@@ -175,7 +180,7 @@ export interface FileRules {
  * @param content - what the pasted slice has to insert.
  * @returns whether the paste is consumed: only files or removed pictures
  *   made it up, so inserting the slice would just replace the selection with
- *   nothing, or with the empty list or table that held the pictures. A blank
+ *   nothing, or with the empty table that held the pictures. A blank
  *   slice without a removed picture is inserted: an Excel range of empty
  *   cells, whose picture comes as a file, is a table that staff copied. And
  *   whether the paste's files get the picture notice: the clipboard held no
@@ -394,6 +399,9 @@ export function createOfficePaste(options: OfficePasteOptions) {
         if (rules.notice && !notices.includes(PASTE_NOTICES.pictures)) {
           notices.unshift(PASTE_NOTICES.pictures)
         }
+        if (moved.length > 0) {
+          notices.push(PASTE_NOTICES.mediaBelow)
+        }
         const report =
           pending?.kind === "filtered"
             ? pending.report
@@ -455,19 +463,20 @@ export function createOfficePaste(options: OfficePasteOptions) {
                 slice,
                 pasteMediaAfterBlock(view.state, event, slice)
               ),
-            handleDrop: (view, event, slice) => {
-              // A drag inside this editor is left to ProseMirror (§5.4).
-              const place =
-                view.dragging === null
-                  ? view.posAtCoords({
-                      left: event.clientX,
-                      top: event.clientY,
-                    })
-                  : null
+            handleDrop: (view, event, slice, move) => {
+              const place = view.posAtCoords({
+                left: event.clientX,
+                top: event.clientY,
+              })
+              // ProseMirror's own drag state: the drag started in this
+              // editor (§5.4).
+              const origin =
+                view.dragging === null ? "outside" : move ? "move" : "copy"
               return insertPlaced(
                 view,
                 slice,
-                place && dropMediaAfterBlock(view.state, place.pos, slice)
+                place &&
+                  dropMediaAfterBlock(view.state, place.pos, slice, origin)
               )
             },
             clipboardTextParser: (text, $context, plain, view) =>
