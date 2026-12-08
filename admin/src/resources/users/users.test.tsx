@@ -86,17 +86,18 @@ function json(status: number, body: unknown): Response {
  * Mounts the admin at `entry`, signed in as {@link ME}.
  *
  * @param entry - the initial path.
+ * @param users - the accounts that the list answers.
  * @returns the memory router, and a function that gives the filters of the
  *   list requests sent so far, as query strings without paging and sort.
  */
-function mountAdmin(entry: string) {
+function mountAdmin(entry: string, users = [ANNA, BELA]) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     switch (pathname) {
       case "/api/admin/auth/me":
         return json(200, ME)
       case "/api/admin/users":
-        return json(200, { data: [ANNA, BELA], total: 2 })
+        return json(200, { data: users, total: users.length })
       case "/api/admin/users/1":
         return json(200, ANNA)
       case "/api/admin/users/3":
@@ -248,6 +249,18 @@ describe("the „Felhasználók” list", () => {
     expect(screen.queryByRole("link", { name: hu.ra.action.create })).toBeNull()
     expect(new Set(listSorts())).toEqual(new Set(["name ASC"]))
     expect(new Set(listFilters())).toEqual(new Set([""]))
+  })
+
+  it("cuts a name and an e-mail address longer than 40 characters (SHR-05)", async () => {
+    const name = "ő".repeat(41)
+    const email = `${"a".repeat(41)}@example.test`
+    mountAdmin("/admin/users", [{ ...ANNA, name, email }])
+    // The name is still the link to the account's page.
+    const link = await screen.findByRole("link", { name: `${"ő".repeat(40)}…` })
+    expect(link).toHaveAttribute("href", "/admin/users/1/show")
+    // Each tooltip has the whole text.
+    expect(within(link).getByTitle(name)).toBeInTheDocument()
+    expect(screen.getByTitle(email).textContent).toBe(`${"a".repeat(40)}…`)
   })
 
   it("sorts by the last sign-in, but not by the roles", async () => {
