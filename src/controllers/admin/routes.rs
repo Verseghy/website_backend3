@@ -90,7 +90,7 @@
 //!
 //! Loco and axum facts that shape [`build`]:
 //!
-//! - loco-rs 1.2.0's `Routes::layer` wraps only the handlers that the group
+//! - loco-rs 1.4.0's `Routes::layer` wraps only the handlers that the group
 //!   already holds, so the JSON limit goes on the JSON group and the
 //!   `no-store` layer on the merged group, after the last merge.
 //! - `Routes::merge` drops the merged group's prefix, so the two groups have

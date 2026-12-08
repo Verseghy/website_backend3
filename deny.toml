@@ -24,57 +24,30 @@ all-features = true
 version = 2
 # Every ignore entry needs a comment with the reason and a linked issue
 # (ADR 0022 §4). Each entry is removed by the PR that removes its cause,
-# normally a Loco bump (ADR 0024 §3). The first three entries below have no
-# patched release that loco-rs 1.2.0's dependency tree can use, and come in
-# through loco-rs 1.2.0 dependencies that backend3 needs: jsonwebtoken
-# through the `auth` feature, which backend3's JWTs need (ADR 0006), and
-# Loco's YAML loaders, which are not optional. The maintainer accepted these
-# three until the Loco bump that removes their cause (ADR 0027 §4). Each entry
-# links its backend3 tracking issue, which the PR that removes the entry
-# closes, and any upstream issues and pull requests that track its cause.
+# normally a Loco bump (ADR 0024 §3). Each entry links its backend3 tracking
+# issue, which the PR that removes the entry closes, and any upstream issues
+# and pull requests that track its cause.
 # cargo-deny reports an ignore that no crate matches any more as
 # `advisory-not-detected`, which tells a bump which entries to drop.
 ignore = [
-  # rsa 0.9: Marvin attack, timing side channel in RSA private-key
-  # operations. Pulled in by jsonwebtoken's `rust_crypto` backend, which
-  # loco-rs enables with its `auth` feature. backend3 signs and verifies
-  # only HS512 tokens (ADR 0006) and holds no RSA key, so the affected code
-  # never runs.
-  # Upstream: https://github.com/RustCrypto/RSA/issues/626 (the fix) and
-  # https://github.com/Keats/jsonwebtoken/issues/495 (jsonwebtoken moving to
-  # rsa 0.10).
-  # Accepted until the Loco bump (ADR 0027 §4).
-  # Tracking issue: https://github.com/Verseghy/website_backend3/issues/192
-  { id = "RUSTSEC-2023-0071", reason = "RSA is unused: backend3 uses HS512 JWTs only (ADR 0006); no patched rsa release" },
-  # crypto-bigint 0.5: timing variability in constant-time operations, fixed
-  # in 0.7.6. Pulled in through elliptic-curve 0.13 by jsonwebtoken's p256
-  # and p384 0.13 (the same `rust_crypto` backend). backend3 does no ECDSA
-  # operation, as above. No upstream issue tracks jsonwebtoken's move to the
-  # 0.14 curves yet, so the backend3 tracking issue carries it.
-  # Upstream fix: https://github.com/RustCrypto/crypto-bigint/pull/1365
-  # Accepted until the Loco bump (ADR 0027 §4).
-  # Tracking issue: https://github.com/Verseghy/website_backend3/issues/193
-  { id = "RUSTSEC-2026-0387", reason = "ECDSA is unused: backend3 uses HS512 JWTs only (ADR 0006); no patched 0.5 release" },
   # unsafe-libyaml is unmaintained (informational, no known vulnerability).
-  # Pulled in by serde_yaml_ng (Loco's config loader) and serde_yaml (loco-gen
-  # via rrgen). It only parses the repository's own config/*.yaml and seed
-  # fixtures, never request input.
+  # Pulled in by serde_yaml_ng, the YAML parser of loco-rs (its configuration
+  # loader, which is not optional) and loco-gen. It only parses the
+  # repository's own config/*.yaml and seed fixtures, never request input.
   # Upstream: https://github.com/loco-rs/loco/issues/1859
-  # Accepted until the Loco bump (ADR 0027 §4).
+  # Accepted until the Loco bump that removes it (ADR 0027 §4).
   # Tracking issue: https://github.com/Verseghy/website_backend3/issues/194
-  { id = "RUSTSEC-2024-0449", reason = "unmaintained, no vulnerability; parses only committed config and fixtures; required by loco-rs 1.2.0" },
-  # chrono, chrono-tz and chrono-tz-build are unmaintained (informational, no
-  # known vulnerability, no safe upgrade). chrono's types are part of what
+  { id = "RUSTSEC-2024-0449", reason = "unmaintained, no vulnerability; parses only committed config and fixtures; required by loco-rs 1.4.0" },
+  # chrono and chrono-tz are unmaintained (informational, no known
+  # vulnerability, no safe upgrade). chrono's types are part of what
   # loco-rs, sea-orm, sqlx and ts-rs offer, so moving backend3's own code off
   # it would not take it out of the build. chrono-tz carries backend3's time
-  # zone data (ADR 0010). chrono-tz-build comes only with the older chrono-tz
-  # 0.9 that loco-gen's templates use.
+  # zone data (ADR 0010).
   # Accepted until Loco and SeaORM leave chrono (research: DECISIONS R41
   # (D177)).
   # Tracking issue: https://github.com/Verseghy/website_backend3/issues/366
   { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, no vulnerability; part of the API of loco-rs, sea-orm, sqlx and ts-rs" },
-  { id = "RUSTSEC-2026-0555", reason = "chrono-tz: unmaintained, no vulnerability; backend3's time zone data, and a dependency of loco-gen" },
-  { id = "RUSTSEC-2026-0559", reason = "chrono-tz-build: unmaintained, no vulnerability; builds the older chrono-tz that loco-gen needs" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz: unmaintained, no vulnerability; backend3's time zone data" },
 ]
 
 [licenses]
@@ -125,17 +98,8 @@ exceptions = [
   # software, and asks users to be careful about using software under it,
   # because CC0 expressly grants no patent license. That is a caution about
   # patents, not a bar to combining. Allowed for the file watcher notify
-  # only, a non-optional dependency of loco-rs 1.2.0 (ADR 0027 §2).
+  # only, a non-optional dependency of loco-rs 1.4.0 (ADR 0027 §2).
   { allow = ["CC0-1.0"], crate = "notify" },
-  # 0BSD (Zero-Clause BSD): the FSF list names it ("Zero-clause BSD
-  # license") among the GPL-compatible free software licenses. It grants
-  # every permission with no condition at all, less than ISC asks, so it adds
-  # nothing that conflicts with AGPL-3.0. The FSF adds that a copy whose
-  # copyright or license notice was removed cannot safely be relied on; the
-  # crate ships with its LICENSE file. Allowed for quoted_printable only,
-  # which loco-rs 1.2.0 pulls in through its non-optional lettre dependency
-  # (ADR 0027 §2).
-  { allow = ["0BSD"], crate = "quoted_printable" },
   # IJG (the Independent JPEG Group's licence of libjpeg): the FSF list names
   # it ("License of the Independent JPEG Group") among the GPL-compatible
   # free software licenses. Its conditions are notices: keep the licence

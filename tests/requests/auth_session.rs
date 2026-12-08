@@ -128,10 +128,10 @@ enum Signing {
     Unsigned,
 }
 
-/// A JWT over `claims`, made by hand with the base64 key `secret` as
-/// jsonwebtoken (Loco's signer) makes one, signed as `signing` says. It
-/// lets a test choose `exp`, which Loco always sets to the wall clock plus
-/// a lifetime, and the algorithm, which Loco fixes.
+/// A JWT over `claims`, made by hand with the base64 key `secret` as Loco
+/// makes one, signed as `signing` says. It lets a test choose `exp`, which
+/// Loco always sets to the wall clock plus a lifetime, and the algorithm,
+/// which Loco fixes. [`sessions_outlive_a_loco_update`] pins its form.
 fn hand_made(signing: Signing, secret: &str, claims: &Value) -> String {
     let key = STANDARD.decode(secret).expect("a base64 secret");
     let alg = match signing {
@@ -397,7 +397,7 @@ async fn token_refusals(
         ),
         // Both hold valid claims with an `exp` far ahead, so each fails for
         // its algorithm alone: Loco accepts HS512 only, whatever the header
-        // names (`Validation::new` with the configured algorithm).
+        // names (`JWT::validate` with the configured algorithm).
         (
             "HS256 with the configured key",
             me_with_cookie(
@@ -966,10 +966,56 @@ async fn a_full_session_route_refuses_a_password_change_session() {
     .await;
 }
 
+/// A deploy keeps every session and Bearer token only while the new Loco
+/// reads the tokens of the old one, and a rolling deploy or a rollback also
+/// needs the reverse. loco-rs 1.2.0 signed with jsonwebtoken 10.4 and 1.4.0
+/// signs with its own code; both write the header `{"typ":"JWT","alg":"HS512"}`
+/// and the HMAC-SHA-512 of header and payload, keyed with the decoded secret,
+/// and neither adds a claim of its own but `pid` and `exp`. A new one could
+/// make the old Loco refuse the token: 1.2.0 and 1.4.0 refuse an `aud`. A Loco
+/// bump that fails here signs everyone out, and its PR must say so.
+#[tokio::test]
+async fn sessions_outlive_a_loco_update() {
+    with_server(|server, ctx| async move {
+        let user = account(&ctx, "frissites@example.test", |_| {}).await;
+
+        // A token in that form is accepted, as a cookie and as a Bearer token.
+        let old = signed_until(&ctx, &user.pid.to_string(), FAR_AHEAD);
+        for response in [
+            me_with_cookie(&server, &old).await,
+            me_with_bearer(&server, &old).await,
+        ] {
+            assert_eq!(response.status_code(), StatusCode::OK);
+            assert_eq!(response.json::<Value>()["pid"], json!(user.pid.to_string()));
+        }
+
+        // And Loco's own token has exactly that form.
+        let token = admin_token(&ctx, &user);
+        let (signing_input, signature) = token.rsplit_once('.').expect("a signature");
+        let (header, payload) = signing_input.split_once('.').expect("a payload");
+        assert_eq!(
+            header,
+            URL_SAFE_NO_PAD.encode(r#"{"typ":"JWT","alg":"HS512"}"#)
+        );
+        let payload = URL_SAFE_NO_PAD.decode(payload).expect("base64url");
+        let claims: Value = serde_json::from_slice(&payload).expect("JSON");
+        let exp = claims["exp"].as_i64().expect("a whole number");
+        assert_eq!(claims, admin_claims_until(&user.pid.to_string(), exp));
+        let key = STANDARD.decode(secret(&ctx)).expect("a base64 secret");
+        let mut mac = Hmac::<Sha512>::new_from_slice(&key).expect("HMAC takes any key length");
+        mac.update(signing_input.as_bytes());
+        assert_eq!(
+            signature,
+            URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_broken_jwt_configuration_answers_as_the_session_module_documents() {
     // Pins the documentation of `controllers::admin::session` (what
-    // `open_session` answers) against loco-rs 1.2.0. A missing
+    // `open_session` answers) against loco-rs 1.4.0. A missing
     // `auth` section is a server fault, `500`. A secret that is not base64
     // fails inside Loco's token validation, which reports it as a token that
     // is not valid, so it answers `401`; ADR 0034 §3 places a boot check of

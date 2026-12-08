@@ -1395,6 +1395,7 @@ mod tests {
                 secret: secret.to_owned(),
                 expiration,
             }),
+            ..Auth::default()
         }
     }
 
@@ -2316,7 +2317,7 @@ mod tests {
 
     #[test]
     fn a_missing_jwt_section_is_refused() {
-        for auth in [None, Some(Auth { jwt: None })] {
+        for auth in [None, Some(Auth::default())] {
             let error = check_session_jwt(auth.as_ref()).expect_err("missing");
             assert!(
                 matches!(error, SettingsError::MissingSessionJwt),

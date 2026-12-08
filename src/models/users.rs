@@ -152,7 +152,7 @@ pub const ENTITY_TYPE: &str = "users";
 /// sea-query's `ExprTrait` is imported only inside this function: it is
 /// implemented for every value that converts into an expression, and in a
 /// wider scope its `eq` would compete with `ColumnTrait::eq` and with
-/// `PartialEq::eq` (the warning in loco-rs 1.2.0's `prelude.rs`).
+/// `PartialEq::eq` (the warning in loco-rs 1.4.0's `prelude.rs`).
 fn lower_email_equals(email: &str) -> Expr {
     use sea_orm::sea_query::ExprTrait as _;
     Func::lower(Expr::col(Column::Email)).eq(Func::lower(email))

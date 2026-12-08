@@ -116,7 +116,7 @@ pub fn repository_root() -> PathBuf {
 /// with its templates rendered as Loco renders them.
 ///
 /// `Environment::load` would deep-merge a developer's git-ignored
-/// `config/<environment>.local.yaml` over the committed file (loco-rs 1.2.0
+/// `config/<environment>.local.yaml` over the committed file (loco-rs 1.4.0
 /// `Config::from_folder`, `.gitignore`). A test that checks what the
 /// repository publishes (the throwaway keys of ADR 0034 §2, the settings the
 /// ADRs fix) must not see a personal override, so this copies the committed
@@ -389,9 +389,9 @@ fn run_time_key() -> String {
 /// `test` with the full router and the app context, drops the database
 /// afterwards, also when `test` panics, and returns what `test` returned.
 ///
-/// Loco 1.2.0 drops the per-test database when its boot result is dropped,
+/// Loco 1.4.0 drops the per-test database when its boot result is dropped,
 /// with a plain `DROP DATABASE` that PostgreSQL refuses while the app's pool
-/// still holds connections (loco-rs 1.2.0 `testing/db.rs`, `cleanup_db`).
+/// still holds connections (loco-rs 1.4.0 `testing/db.rs`, `cleanup_db`).
 /// This helper closes the pool first, so the database is always removed.
 pub async fn with_app<F, Fut, T>(test: F) -> T
 where

@@ -291,7 +291,8 @@ async fn a_right_password_that_fails_late_waits_for_no_second_permit() {
         fail(&ctx, &ctx.db, 4).await.commit().await.expect("commit");
         let hashing = one_permit(&ctx, Duration::from_millis(20));
         let uri = ctx.config.database.uri.clone();
-        with_second_pool(&uri, 1, |pool| async move {
+        // Boxed: the future is larger than clippy's `large_futures` allows.
+        Box::pin(with_second_pool(&uri, 1, |pool| async move {
             let fifth = fail(&ctx, &pool, 1).await;
             let (work, has_started, release) = held_hash();
             let (response, released, ()) = tokio::join!(
@@ -311,7 +312,7 @@ async fn a_right_password_that_fails_late_waits_for_no_second_permit() {
             );
             assert_eq!(released.expect("no panic"), Ok(true));
             assert_eq!(response.status_code(), StatusCode::TOO_MANY_REQUESTS);
-        })
+        }))
         .await;
     })
     .await;

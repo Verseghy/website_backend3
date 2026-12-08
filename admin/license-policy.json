@@ -30,7 +30,7 @@
     {
       "package": "tslib",
       "license": "0BSD",
-      "reason": "The Zero-clause BSD licence: on the FSF list of GPL-compatible free software licences; it grants every permission without conditions. The FSF adds that a copy whose copyright or licence notice was removed cannot safely be relied on; npm delivers tslib with its LICENSE.txt and the notice in each file. tslib is a production dependency through cmdk's dialog and the shadcn package's tooling. Scoped to this package, as deny.toml scopes 0BSD to quoted_printable (ADR 0027)."
+      "reason": "The Zero-clause BSD licence: on the FSF list of GPL-compatible free software licences; it grants every permission without conditions. The FSF adds that a copy whose copyright or licence notice was removed cannot safely be relied on; npm delivers tslib with its LICENSE.txt and the notice in each file. tslib is a production dependency through cmdk's dialog and the shadcn package's tooling. Scoped to this package (ADR 0027)."
     },
     {
       "package": "isexe",

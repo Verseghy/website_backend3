@@ -7,7 +7,7 @@
 //! `x-request-id` header. It keeps an id that the client sent in an
 //! `x-request-id` header, cleaned to letters, digits, `_`, `-` and `@` and
 //! cut to 255 characters, and makes a UUID v4 only when none came (loco-rs
-//! 1.2.0 `src/controller/middleware/request_id.rs`). backend3 stores that id
+//! 1.4.0 `src/controller/middleware/request_id.rs`). backend3 stores that id
 //! in activity entries and revisions, which can never be changed (ADR 0011
 //! §4, §5), so a kept header would put text of the caller's choice into
 //! them for good, and would let a caller make unrelated entries look like
@@ -24,7 +24,7 @@
 //! `App::after_routes` applies it to Loco's finished router, outside Loco's
 //! middleware stack, inside the HTTP request metrics layer: a layer added
 //! there wraps every route and the fallback after Loco's middlewares, so it
-//! runs before them on every request (loco-rs 1.2.0 `src/boot.rs`,
+//! runs before them on every request (loco-rs 1.4.0 `src/boot.rs`,
 //! `setup_routes`). The fallback `/storage` router is merged after it, so
 //! the layer does not reach `/storage`, which runs outside Loco's
 //! middlewares and makes no request id (`controllers::storage`).
@@ -37,7 +37,7 @@ use axum::{
 };
 
 /// The request header that Loco's `request_id` middleware reads and its
-/// response carries (loco-rs 1.2.0 `X_REQUEST_ID`).
+/// response carries (loco-rs 1.4.0 `X_REQUEST_ID`).
 pub const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
 
 /// Wraps `router` in the layer that removes every `x-request-id` header from

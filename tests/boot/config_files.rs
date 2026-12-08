@@ -116,7 +116,7 @@ fn static_and_fallback_middlewares_are_disabled_and_headers_enabled() {
 /// Every configuration file the repository commits, sorted: each YAML file
 /// in `config/` but the personal overrides that `.gitignore` keeps out of
 /// the repository, `local.yaml` and `<anything>.local.yaml`, which loco-rs
-/// 1.2.0 merges over `<env>.yaml` (the rule of `published_keys.rs`).
+/// 1.4.0 merges over `<env>.yaml` (the rule of `published_keys.rs`).
 fn committed_config_files() -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(repository_root().join("config"))
         .expect("config/")
@@ -162,7 +162,7 @@ fn no_committed_config_turns_on_loco_s_cors_middleware() {
     // middleware would answer preflights on every route, so it stays off in
     // every committed file, production.yaml included (ADR 0014: the one
     // CORS layer sits on /api/v1). Loco leaves it off when the key is absent
-    // (loco-rs 1.2.0 `default_middleware_stack`), which
+    // (loco-rs 1.4.0 `default_middleware_stack`), which
     // `routes_outside_the_public_api_never_send_cors_headers` in
     // tests/requests/public_router.rs shows under config/test.yaml, so no
     // file names the key at all, not even with `enable: false`.

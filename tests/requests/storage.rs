@@ -2,7 +2,7 @@
 //!
 //! The router is checked where production would run it: in the application
 //! router that `App`'s own hooks build (`before_routes`, `routes`,
-//! `after_routes`, as loco-rs 1.2.0 `boot::setup_routes` calls them) with
+//! `after_routes`, as loco-rs 1.4.0 `boot::setup_routes` calls them) with
 //! `settings.media.serve_storage` on, behind the trailing-slash trim of
 //! `App::serve`, on a real loopback listener. The media contract suite of
 //! `tests/media_contract/` then runs against it exactly as it runs against

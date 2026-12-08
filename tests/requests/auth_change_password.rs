@@ -522,7 +522,8 @@ async fn a_session_that_ended_meanwhile_does_not_overwrite_the_new_password() {
         let user = account(&ctx).await;
         let session = token(&ctx, &user);
         let uri = ctx.config.database.uri.clone();
-        with_second_pool(&uri, 1, |pool| async move {
+        // Boxed: the future is larger than clippy's `large_futures` allows.
+        Box::pin(with_second_pool(&uri, 1, |pool| async move {
             let issued = users::hash_password("kiadott jelszó 2028").expect("hash");
             let reset = pool.begin().await.expect("begin");
             let mut account = user.clone().into_active_model();
@@ -537,7 +538,7 @@ async fn a_session_that_ended_meanwhile_does_not_overwrite_the_new_password() {
             assert_eq!(after.password_hash, Some(issued));
             assert_eq!(after.token_version, user.token_version + 1);
             assert_eq!(entries(&ctx).await, []);
-        })
+        }))
         .await;
     })
     .await;
@@ -552,7 +553,8 @@ async fn a_right_password_is_refused_when_the_account_was_locked_meanwhile() {
         earlier_failures(&ctx, 4).await;
         let throttle = sign_in_rules(&ctx).expect("rules").throttle;
         let uri = ctx.config.database.uri.clone();
-        with_second_pool(&uri, 1, |pool| async move {
+        // Boxed, as above.
+        Box::pin(with_second_pool(&uri, 1, |pool| async move {
             let fifth = pool.begin().await.expect("begin");
             let key = ThrottleKey::email(EMAIL);
             login_throttle::record_failure(&fifth, throttle, instant(), &key, None)
@@ -571,7 +573,7 @@ async fn a_right_password_is_refused_when_the_account_was_locked_meanwhile() {
             );
             assert_eq!(stored(&ctx, &user).await, user);
             assert_eq!(entries(&ctx).await, []);
-        })
+        }))
         .await;
     })
     .await;

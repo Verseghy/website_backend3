@@ -53,9 +53,6 @@ accepted = ["CDLA-Permissive-2.0"]
 [notify]
 accepted = ["CC0-1.0"]
 
-[quoted_printable]
-accepted = ["0BSD"]
-
 [mozjpeg]
 accepted = ["IJG"]
 
@@ -89,8 +86,8 @@ accepted = ["IJG"]
 # Another form fails the check as unreadable.
 #
 # Crates whose licence file is only a link that packaging flattened into a
-# one-line file such as "../LICENSE-MIT" (chrono-tz 0.9.0, sqlx-core,
-# sqlx-mysql, sqlx-postgres) ship no licence text, so they get the standard
+# one-line file such as "../LICENSE-MIT" (sqlx-core, sqlx-mysql,
+# sqlx-postgres) ship no licence text, so they get the standard
 # text, like the crates that ship no licence file at all (ADR 0042).
 
 # Bundled C libraries. These -sys crates compile C code whose licence the
@@ -163,27 +160,12 @@ path = "LICENSE.txt"
 license = "MIT"
 checksum = "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831"
 
-# chrono-tz 0.10.4 (backend3's). The 0.9.0 that tera brings ships a flattened
-# link instead, so the clarification fails for it with the message above, and
-# it gets the standard text.
 [chrono-tz.clarify]
 license = "MIT OR Apache-2.0"
 [[chrono-tz.clarify.files]]
 path = "LICENSE"
 license = "MIT"
 checksum = "4789210f4df8abc03fce1cddd9c2ba517f184840687f2815d741de282c1aa93a"
-
-[curve25519-dalek.clarify]
-license = "BSD-3-Clause"
-[[curve25519-dalek.clarify.files]]
-path = "LICENSE"
-checksum = "cca0bd3c4fcdba74145ef9d49c62337e2c9fbf9368288f11d0547f1b0273219f"
-
-[libm.clarify]
-license = "MIT"
-[[libm.clarify.files]]
-path = "LICENSE.txt"
-checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
 
 [ouroboros.clarify]
 license = "MIT OR Apache-2.0"
@@ -205,13 +187,6 @@ license = "Apache-2.0 OR BSL-1.0"
 path = "LICENSE-APACHE"
 license = "Apache-2.0"
 checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
-
-[serde_regex.clarify]
-license = "MIT OR Apache-2.0"
-[[serde_regex.clarify.files]]
-path = "LICENSE-MIT"
-license = "MIT"
-checksum = "cec3eb54e25debe55dd73608a24ff77181707fd614e931319ec11960b5e1cc99"
 
 [sync_wrapper.clarify]
 license = "Apache-2.0"

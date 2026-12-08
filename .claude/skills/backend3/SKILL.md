@@ -20,7 +20,7 @@ Before any recipe:
   features to ADRs.
 - Start the local database: `podman-compose up -d postgres`, which creates
   backend3_test, backend3_development and backend3_e2e, then run
-  `cargo loco db migrate` (never `db create`: loco-rs 1.2.0 connects to the
+  `cargo loco db migrate` (never `db create`: loco-rs 1.4.0 connects to the
   configured database before it runs any subcommand, so it fails on a missing
   database).
 
@@ -830,12 +830,13 @@ of `.github/dependabot.yml`).
    job runs it), `cargo deny --workspace --all-features check bans licenses
    sources`, then the `AGENTS.md` gate.
 
-Generators: of the `cargo loco generate` templates in loco-gen 1.2.0, only
-`deployment lambda` edits `Cargo.toml`. It adds
-`lambda_http = { version = "1.3" }` to the package's `[dependencies]` (and
-`[package.metadata.lambda]` at the end). backend3 ships as a container image
-(ADR 0022) and never runs it, but if it or a future generator adds a
-requirement to a member table, move it as in steps 2 and 3:
+Generators: in loco-gen 1.4.0, only `cargo loco generate deployment lambda`
+adds a requirement to `Cargo.toml`: `lambda_http = { version = "1.3" }` in
+the package's `[dependencies]` (and `[package.metadata.lambda]` at the end).
+`oauth` and `notifier` turn on a `loco-rs` feature there. backend3 ships as a
+container image (ADR 0022), has its own sign-in (ADR 0006) and sends no
+notifications, so it runs none of the three, but if one of them or a future
+generator adds a requirement to a member table, move it as in steps 2 and 3:
 `check-workspace-deps.sh` names the entry and the fix. Bumps of `loco-rs` and
 the Sea-ORM crates stay dedicated PRs (ADR 0024 section 3); they change the
 same `[workspace.dependencies]` entries.
@@ -850,7 +851,10 @@ apart (ADR 0016 §4).
 
 1. **Generate** it with `cargo loco generate task <name>` and a snake_case
    name; rewrite the generated test on `tests/support::with_app` (recipe 1
-   step 11).
+   step 11). Its arguments are `key:value` pairs (`vars.cli`): `backend3-cli`
+   refuses any other form before the task runs
+   (`src/domain/task_arguments.rs`), so the `vars.args()` of the vendored
+   Loco skill, with its flags and file lists, is not used here.
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a
@@ -915,7 +919,7 @@ interface is `Clock` in `src/domain/clock.rs`.
 4. **Limit: Loco's JWT reads the system time.** `JWT::generate_token` sets
    `exp` to the system time plus its `expiration` (seconds), and
    `JWT::validate` checks `exp` against the system time with a leeway of 0
-   (loco-rs 1.2.0 `src/auth/jwt.rs`). A handler that wants a token to end at
+   (loco-rs 1.4.0 `src/auth/jwt.rs`). A handler that wants a token to end at
    an instant `target` passes `target - clock(&ctx)?.now()` as the lifetime;
    in production the app clock is the system clock, so `exp` is `target`, to
    the second, or one second later when the system clock's second turns
@@ -939,7 +943,7 @@ interface is `Clock` in `src/domain/clock.rs`.
 5. **Generated code.** The first `cargo loco db entities` for a table with
    `updated_at` writes `src/models/<name>.rs` with a `before_save` that sets
    `updated_at` to `chrono::Utc::now()` on an update that left it unchanged
-   (loco-rs 1.2.0 `src/db/entities.rs`). The check rejects that line, and
+   (loco-rs 1.4.0 `src/db/entities.rs`). The check rejects that line, and
    ADR 0011 section 2 keeps some updates from changing `updated_at`, so
    delete the fallback and let `before_save` return `Ok(self)`: the write
    path sets the audit columns (ADR 0011 sections 2 and 7), from
@@ -1003,7 +1007,7 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      request extension, so the entries of one request group together;
      `None` in tasks, jobs and the importer. It is always a UUID v4 that
      Loco made: Loco would keep a client's `x-request-id` header as the id
-     (loco-rs 1.2.0 `src/controller/middleware/request_id.rs`), so
+     (loco-rs 1.4.0 `src/controller/middleware/request_id.rs`), so
      `App::after_routes` drops that header from every request before Loco's
      middlewares run (`src/controllers/request_id.rs`; research: DECISIONS
      R23 (D119)), and no entry holds text a caller chose, signed in or not.
@@ -1122,7 +1126,7 @@ this recipe follows.
    job run (`AGENTS.md`, "Queue workers").
 2. **Arguments**: ids and small values only, never file contents
    (ADR 0016 §3). Do not refuse unknown members of `WorkerArgs`
-   (`deny_unknown_fields`): Loco 1.2.0 merges a failed job's error into its
+   (`deny_unknown_fields`): Loco 1.4.0 merges a failed job's error into its
    stored data as an `error` member, and `jobs retry` runs the job with that
    data. Check the arguments at the start of `perform`, before any work,
    with a pure rule in `src/domain/` where there is one.
@@ -1145,6 +1149,9 @@ this recipe follows.
    (ADR 0011 §6), and its recovery is an operator's `jobs retry` once the
    cause is fixed (`AGENTS.md`, "Queue workers"). Either way a failure
    returns an error, and never loops with `sleep` or retries by itself.
+   The worker leaves the `max_retries()` of the vendored Loco skill at its
+   default, 0: adopting Loco's retries is a PR of its own (ADR 0016,
+   Consequences).
    Let the job try all of its items before it fails, and name each failed
    item in the error, which Loco stores on the failed job.
 6. **Enqueue after the commit**: a job that follows a database change is

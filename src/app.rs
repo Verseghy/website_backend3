@@ -24,7 +24,9 @@
 //!   which the admin route table's guard reads for the `Origin` check of
 //!   cookie-authenticated writes (ADR 0006 §3, ADR 0044). It checks the file-owner registry before
 //!   storing it and refuses to start on a name that is not a plain
-//!   identifier, because the worker writes the names into SQL.
+//!   identifier, because the worker writes the names into SQL. On a read-only
+//!   database it also replaces the job queue with one whose set-up writes
+//!   nothing ([`read_only_queue`], ADR 0003).
 //! - `load_config` runs the database-target guard of ADR 0024 §4 (layer 3),
 //!   handing it the `PGHOSTADDR` variable that the PostgreSQL driver reads (ADR 0051),
 //!   and validates the typed settings, including that `settings.metrics.port`
@@ -34,7 +36,7 @@
 //!   it before it connects anywhere: the test boot helpers, `cargo loco` and
 //!   the `backend3-cli` binary.
 //! - `before_routes` mounts the `/admin` router and the JSON `404` fallback.
-//!   In loco-rs 1.2.0 the router returned here receives Loco's routes and is
+//!   In loco-rs 1.4.0 the router returned here receives Loco's routes and is
 //!   then wrapped by Loco's whole middleware stack, so `/admin` and the
 //!   fallback get the same request id, logging, compression and secure
 //!   headers as the API (`boot::setup_routes`). A router added in
@@ -90,7 +92,7 @@ use axum::{Router as AxumRouter, ServiceExt, extract::Request};
 use chrono::{DateTime, Utc};
 // `cargo loco generate worker` injects
 // `queue.register(crate::workers::<name>::Worker::build(ctx)).await?;` into
-// `connect_workers` (loco-gen 1.2.0, `templates/worker/worker.t`). `build` is
+// `connect_workers` (loco-gen 1.4.0, `templates/worker/worker.t`). `build` is
 // a method of the `BackgroundWorker` trait, so the trait stays in scope here,
 // as in Loco's own `app.rs` template.
 use loco_rs::bgworker::BackgroundWorker;
@@ -115,7 +117,7 @@ use tower::Layer;
 use tower_http::normalize_path::{NormalizePath, NormalizePathLayer};
 
 // `cargo loco generate task` injects `tasks.register(tasks::<name>::<Task>);`
-// above the marker comment in `register_tasks` (loco-gen 1.2.0,
+// above the marker comment in `register_tasks` (loco-gen 1.4.0,
 // `templates/task/task.t`). The path `tasks::...` names this module, not the
 // `tasks` parameter (paths resolve in the type namespace), so it stays in
 // scope, as in Loco's own `app.rs` template.
@@ -151,7 +153,7 @@ use crate::{
     settings::{
         METRICS_BINDING_KEY, METRICS_PORT_KEY, MetricsSettings, Settings, check_session_jwt,
     },
-    workers::delete_owned_files::OwnedFiles,
+    workers::{delete_owned_files::OwnedFiles, read_only_queue},
 };
 
 /// The Loco application.
@@ -447,7 +449,7 @@ impl Hooks for App {
     /// registry of this context and registers every metric family on it
     /// (ADR 0023 §9). Loco calls this hook at the end of `create_context`,
     /// where every entry point builds its context (server, workers, tasks,
-    /// CLI and test harness; loco-rs 1.2.0 `src/boot.rs`, `src/cli.rs`), so
+    /// CLI and test harness; loco-rs 1.4.0 `src/boot.rs`, `src/cli.rs`), so
     /// the clock and the registry are there before any other hook,
     /// initializer, route or worker runs. Tasks get a registry as well; an
     /// unused one costs a few allocations. Last, it stores the upload
@@ -459,8 +461,11 @@ impl Hooks for App {
     /// the sign-in metrics that they record ([`LoginMetrics`]),
     /// the hashing permits ([`PasswordHashing`]), one set per process, and
     /// the admin origin of `settings.admin_auth.origin`
-    /// ([`set_admin_origin`]).
+    /// ([`set_admin_origin`]). On a read-only database it also replaces the
+    /// job queue, whose set-up would end the start there
+    /// ([`read_only_queue::install`]).
     async fn after_context(ctx: AppContext) -> Result<AppContext> {
+        let ctx = read_only_queue::install(ctx).await?;
         set_clock(&ctx, Arc::new(SystemClock));
         let mut registry = Registry::default();
         let http = HttpMetrics::register(&mut registry);
@@ -551,7 +556,7 @@ impl Hooks for App {
     async fn serve(app: AxumRouter, ctx: &AppContext, serve_params: &ServeParams) -> Result<()> {
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
         let metrics = shared_metrics(ctx)?;
-        // Same address format as loco-rs 1.2.0's default implementation.
+        // Same address format as loco-rs 1.4.0's default implementation.
         let http =
             TcpListener::bind(&format!("{}:{}", serve_params.binding, serve_params.port)).await?;
         let metrics_listener = bind_metrics_listener(&settings.metrics).await?;
@@ -588,7 +593,7 @@ impl Hooks for App {
     /// so far, so the entry after `etag` is the layer just outside it and
     /// sees the `304` that `etag` answers. Every other entry keeps its place,
     /// so compression, the secure headers and the request id still reach the
-    /// `304` from outside (loco-rs 1.2.0 `controller/app_routes.rs`,
+    /// `304` from outside (loco-rs 1.4.0 `controller/app_routes.rs`,
     /// `controller/middleware/mod.rs`). `tests/requests/public_caching.rs`
     /// checks the order.
     ///
@@ -615,7 +620,7 @@ impl Hooks for App {
     /// request metrics layer ([`metrics::with_http_metrics`]).
     ///
     /// Loco calls this hook with its middleware stack already applied
-    /// (loco-rs 1.2.0 `boot::setup_routes`), so the request id layer sits
+    /// (loco-rs 1.4.0 `boot::setup_routes`), so the request id layer sits
     /// outside Loco's middlewares: the header is gone before Loco's
     /// `request_id` middleware reads it, and Loco makes a UUID v4 for every
     /// request (research: DECISIONS R23 (D119)). The `/storage` routes are

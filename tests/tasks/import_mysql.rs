@@ -152,7 +152,8 @@ pub(crate) async fn run(
     ctx: &AppContext,
     arguments: BTreeMap<String, String>,
 ) -> loco_rs::Result<()> {
-    run_task::<App>(ctx, Some(&TASK.to_owned()), &Vars { cli: arguments }).await
+    let vars = Vars::from_cli_args(arguments.into_iter().collect());
+    run_task::<App>(ctx, Some(&TASK.to_owned()), &vars).await
 }
 
 /// The error message of a refused run.

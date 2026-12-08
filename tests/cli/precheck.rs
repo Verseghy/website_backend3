@@ -198,7 +198,7 @@ fn doctor_config_is_refused_in_production_before_connecting() {
     }
 }
 
-/// loco-rs 1.2.0 reads `doctor --production` as `--environment production`,
+/// loco-rs 1.4.0 reads `doctor --production` as `--environment production`,
 /// so the pre-check refuses `doctor --config --production` even when the
 /// process environment says development.
 #[test]
@@ -251,7 +251,7 @@ fn doctor_without_config_reaches_the_database_in_production() {
 }
 
 /// Why production refuses it: where the pre-check allows `doctor --config`,
-/// in the test environment against the local test database, loco-rs 1.2.0
+/// in the test environment against the local test database, loco-rs 1.4.0
 /// prints the whole configuration, the session secret, the TOTP key and the
 /// database password included. A Loco release that stops printing them
 /// fails this test, and ADR 0039 can then be revisited.

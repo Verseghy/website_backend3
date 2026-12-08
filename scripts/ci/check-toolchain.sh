@@ -9,7 +9,7 @@
 #
 # Rules:
 #   1. rust-toolchain.toml names an exact stable release (MAJOR.MINOR.PATCH,
-#      never "stable" or "1.94") at or above 1.94, the MSRV of loco-rs 1.2.0
+#      never "stable" or "1.94") at or above 1.94, the MSRV of loco-rs 1.4.0
 #      and Sea-ORM 2.0 (ADR 0022 section 3). No legacy `rust-toolchain` file
 #      may shadow it.
 #   2. Every `ARG RUST_VERSION=<v>` default in the Containerfile equals that
@@ -100,7 +100,7 @@ read_rust_channel() {
   fi
   local major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]}))
   if ((major < MIN_MAJOR || (major == MIN_MAJOR && minor < MIN_MINOR))); then
-    problem "rust-toolchain.toml channel '$channel' is below $MIN_MAJOR.$MIN_MINOR, the MSRV of loco-rs 1.2.0 and Sea-ORM 2.0."
+    problem "rust-toolchain.toml channel '$channel' is below $MIN_MAJOR.$MIN_MINOR, the MSRV of loco-rs 1.4.0 and Sea-ORM 2.0."
   fi
 }
 

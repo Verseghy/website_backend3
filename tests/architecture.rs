@@ -147,8 +147,9 @@ const CLOCK_TYPES: &[&str] = &["Utc", "Local", "SystemTime", "Instant"];
 const CLOCK_FUNCTIONS: &[&str] = &["now", "today", "now_utc", "now_local"];
 
 /// Names that read the system time or stand for chrono's `Local` wherever
-/// they appear: jsonwebtoken's clock, `UNIX_EPOCH` (whose `elapsed` reads the
-/// clock), and Sea-ORM's two aliases of `DateTime<Local>`.
+/// they appear: the clock of the jsonwebtoken crate (Loco used it until 1.2.0;
+/// the name stays in case the crate comes back), `UNIX_EPOCH` (whose `elapsed`
+/// reads the clock), and Sea-ORM's two aliases of `DateTime<Local>`.
 const CLOCK_NAMES: &[&str] = &[
     "get_current_timestamp",
     "UNIX_EPOCH",

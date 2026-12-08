@@ -4,7 +4,7 @@
 //! "now", and how far "now" is from its `auth_time`. Loco's JWT reads the
 //! system time instead: `JWT::generate_token` sets `exp` to the wall clock
 //! plus the lifetime it is given, and `validate` refuses a token whose `exp`
-//! is behind the wall clock (loco-rs 1.2.0 `src/auth/jwt.rs`; recipe 7
+//! is behind the wall clock (loco-rs 1.4.0 `src/auth/jwt.rs`; recipe 7
 //! step 4 of the project skill). So a test cannot age a token by moving the
 //! [`TestClock`]: Loco would still accept it.
 //!

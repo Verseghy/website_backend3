@@ -245,9 +245,9 @@ run_case "workspace = false fails" 1 --contains 'serde = {"workspace":false} dec
 run_case "a requirement written by cargo add for a new crate fails" 1 --contains '[dependencies] memchr = "2.8.3"' -- \
   bash "$SCRIPT" --root "$(workspace cargo-add "$GOOD_ROOT" "$GOOD_MEMBER"$'memchr = "2.8.3"\n')"
 
-# `cargo loco generate deployment lambda` (loco-gen 1.2.0,
+# `cargo loco generate deployment lambda` (loco-gen 1.4.0,
 # templates/deployment/lambda/lambda.t) adds this line after the first line
-# of Cargo.toml that matches `\[dependencies\]` (rrgen 0.6.0); simulated on
+# of Cargo.toml that matches `\[dependencies\]`; simulated on
 # copies of the repository's own manifests.
 dir="$WORK/lambda"
 mkdir -p "$dir/migration"

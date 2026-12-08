@@ -186,7 +186,7 @@ const CACHE_CONTROL_DESCRIPTION: &str = "`no-cache` on every `200` and `304`: a 
 /// The description of the `If-None-Match` parameter.
 ///
 /// It promises the `304` only for the tag sent back exactly as received, and
-/// says that other forms *may* get the full answer. Loco 1.2.0 compares the
+/// says that other forms *may* get the full answer. Loco 1.4.0 compares the
 /// header byte for byte, so today they always do (public-api.md §9); a later
 /// Loco that matches them as RFC 9110 §13.1.2 allows would then still keep
 /// this published semantic, which public-api.md §2.1 "Versioning" binds to

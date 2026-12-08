@@ -71,13 +71,13 @@
 //! with the admin envelope instead of Loco's body, and without Loco's
 //! ERROR-level `controller_error` log line, because an expired session is
 //! routine. Loco still logs a token that fails validation itself, at
-//! ERROR level (loco-rs 1.2.0 `validate_jwt`). Any other error stays Loco's
+//! ERROR level (loco-rs 1.4.0 `validate_jwt`). Any other error stays Loco's
 //! `500`: a database failure (also while reading the roles and grants), a
 //! stored role or grant that the code does not know (which the schema rules
 //! out), and an `auth` or `auth.jwt` section that is
 //! missing. An outage must not answer 401, which signs the admin UI out
 //! (ADR 0006, follow-up work). A configured `auth.jwt.secret` that is not
-//! base64 is not one of them: loco-rs 1.2.0 decodes the key inside the
+//! base64 is not one of them: loco-rs 1.4.0 decodes the key inside the
 //! token validation and reports the failure as a token that is not valid,
 //! so every session request answers `401`. ADR 0034 §3 places a boot check
 //! of the JWT secret (base64 of at least 64 bytes) beside the refusal of the
@@ -270,7 +270,7 @@ pub(super) async fn open_session(
 /// `auth.jwt.location` lists the session cookie first, then the Bearer
 /// header (checked at boot, `crate::domain::session_jwt::check_locations`),
 /// and Loco takes the first location that holds a token, with the same
-/// cookie parser as here (loco-rs 1.2.0 `extract_token`). So a request that
+/// cookie parser as here (loco-rs 1.4.0 `extract_token`). So a request that
 /// sends the session cookie, even beside a Bearer header, is authenticated
 /// by the cookie, and one without it by the Bearer header.
 fn token_carrier(parts: &Parts) -> TokenCarrier {
@@ -327,7 +327,7 @@ pub fn session_limits(ctx: &AppContext) -> Result<SessionLimits> {
 ///
 /// - `claims`: the claims Loco validated.
 ///
-/// loco-rs 1.2.0 keeps `UserClaims::exp` private and has no getter for it,
+/// loco-rs 1.4.0 keeps `UserClaims::exp` private and has no getter for it,
 /// but `UserClaims` derives `Serialize`: serialised, it writes `pid`, `exp`
 /// and the custom claims side by side, which
 /// [`SessionTimes::from_claims`] reads.
@@ -493,7 +493,7 @@ pub struct AdminSession<A: AcceptedScopes = AdminScope> {
     pub grants: AccountGrants,
     /// The token's claims as Loco validated them: `pid`, and in its
     /// `claims` map the custom claims, such as the `auth_time` that the
-    /// session refresh needs. loco-rs 1.2.0 keeps `exp` private and has no
+    /// session refresh needs. loco-rs 1.4.0 keeps `exp` private and has no
     /// getter for it; [`session_times`] reads it with `auth_time`.
     pub claims: UserClaims,
     /// Where the request carried the token: the session cookie of a

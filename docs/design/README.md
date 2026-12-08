@@ -21,7 +21,7 @@ The design was written on 2026-10-24, before any code. Every decision in it come
 
 ## Purpose and scope
 
-website_backend3 is the new backend of the Verseghy Ferenc Gimnázium website. It is one [Loco](https://loco.rs) 1.2.0 application (Rust, Sea-ORM 2, axum) that serves three things from one host, `backend3.microshift.verseghy-gimnazium.net`:
+website_backend3 is the new backend of the Verseghy Ferenc Gimnázium website. It is one [Loco](https://loco.rs) 1.4.0 application (Rust, Sea-ORM 2, axum) that serves three things from one host, `backend3.microshift.verseghy-gimnazium.net`:
 
 1. the **admin API** at `/api/admin`;
 2. the **admin UI** at `/admin`, a React single-page app built on ra-core and shadcn-admin-kit, kept in `admin/` and shipped in the same container image;
@@ -107,7 +107,7 @@ flowchart TB
     msapi["MicroShift API"]
     router["HAProxy router: edge TLS, Routes, request limits"]
     frontend["website_frontend: Angular SSR"]
-    backend3["backend3: Loco 1.2.0, one image<br/>/admin: admin SPA via ServeDir<br/>/api/admin: admin API<br/>/api/v1: public read API<br/>/metrics, /_ping, /_readiness"]
+    backend3["backend3: Loco 1.4.0, one image<br/>/admin: admin SPA via ServeDir<br/>/api/admin: admin API<br/>/api/v1: public read API<br/>/metrics, /_ping, /_readiness"]
     cronjobs["CronJobs: backend3 tasks, same image"]
     media["Media server: unprivileged ubi9/nginx-126<br/>(if the co-mount test passes)"]
     postgres[("PostgreSQL Deployment and PVC")]
@@ -143,7 +143,7 @@ flowchart TB
 
 | Component | What it is | Decided in |
 |---|---|---|
-| backend3 | One Loco 1.2.0 binary (`loco-rs = "=1.2.0"`, committed `Cargo.lock`). It serves the admin API, the public API and the admin SPA. Health routes are Loco's `/_ping` (static) and `/_readiness` (checks the database, queue and cache). | [ADR 0004](adr/0004-admin-ui-lives-in-admin-and-ships-in-the-backend3-image.md), [ADR 0014](adr/0014-one-host-backend3-microshift-verseghy-gimnazium-net.md), [ADR 0024](adr/0024-ai-maintainability-instruction-files-the-loco-skill-guardrai.md) |
+| backend3 | One Loco 1.4.0 binary (`loco-rs = "=1.4.0"`, committed `Cargo.lock`). It serves the admin API, the public API and the admin SPA. Health routes are Loco's `/_ping` (static) and `/_readiness` (checks the database, queue and cache). | [ADR 0004](adr/0004-admin-ui-lives-in-admin-and-ships-in-the-backend3-image.md), [ADR 0014](adr/0014-one-host-backend3-microshift-verseghy-gimnazium-net.md), [ADR 0024](adr/0024-ai-maintainability-instruction-files-the-loco-skill-guardrai.md) |
 | Admin SPA | React with ra-core and shadcn-admin-kit, built by a Node stage of the Containerfile, served same-origin at `/admin` by a tower-http `ServeDir` (`index.html` not cached, hashed assets immutable). A custom data provider talks to `/api/admin`. | [ADR 0004](adr/0004-admin-ui-lives-in-admin-and-ships-in-the-backend3-image.md), [ADR 0021](adr/0021-hungarian-only-admin-ui.md) |
 | PostgreSQL | A new Deployment with its own PVC on the edge node. It holds the clean domain schema, Loco's job queue table and the safety-net tables. | [ADR 0002](adr/0002-postgresql-as-the-database.md), [ADR 0009](adr/0009-clean-domain-schema-with-preserved-integer-ids.md) |
 | Media server | An unprivileged `ubi9/nginx-126` that serves `/storage/**` on both public hosts, and on the backend3 host for the admin's media previews: `Access-Control-Allow-Origin: *`, real 404s, no directory listing, range requests. Its configuration is [`deploy/media/nginx.conf`](../../deploy/media/README.md) in this repository, which website_k8s copies without its comment lines (Verseghy/website_k8s#83), and the media contract suite tests it in CI (research: DECISIONS R9, D15). backend3 co-mounts the same uploads volume to write uploads. This layout holds only if a co-mount test on a throwaway PVC passes; otherwise backend3 serves `/storage` itself through a dedicated `ServeDir` router at 1 replica with the `Recreate` strategy. | [ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md) |
@@ -434,7 +434,7 @@ Planned top-level layout after the bootstrap PR. Paths below the top level are i
 website_backend3/
 ├── AGENTS.md                Loco's generated agent guide, extended for this project
 ├── CLAUDE.md                @AGENTS.md plus project rules, incl. the src/domain/ doctrine override
-├── Cargo.toml, Cargo.lock   loco-rs = "=1.2.0"; the lock file is committed
+├── Cargo.toml, Cargo.lock   loco-rs = "=1.4.0"; the lock file is committed
 ├── Containerfile            UBI 9 multi-stage: Node stage for admin/, Rust stage, runtime stage
 ├── LICENSE                  AGPL-3.0 text; SPDX identifier AGPL-3.0-only (research: DECISIONS R1)
 ├── THIRD_PARTY.md           index of vendored code and its own licence files
@@ -496,7 +496,7 @@ website_backend3/
 | `scripts/sync-parity-issues.sh` | [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) |
 | `AGENTS.md`, `CLAUDE.md`, `.claude/`, `scripts/sync-loco-skill.sh` | [ADR 0024](adr/0024-ai-maintainability-instruction-files-the-loco-skill-guardrai.md), [ADR 0028](adr/0028-guardrails-as-built-wider-checks-and-a-fail-closed-hook.md), [ADR 0035](adr/0035-guardrails-for-in-cluster-redis-argo-cd-patches-and-deletion.md), [ADR 0036](adr/0036-guardrails-for-redis-clients-in-new-pods-argocd-app-patch-an.md) and [ADR 0051](adr/0051-pghostaddr-counted-as-a-database-target-beside-every-uri.md) (`.claude/settings.json`, `.claude/hooks/`) |
 
-The Containerfile stays on UBI 9 because the hub's build nodes cannot run UBI 10 userlands, and it uses a Rust toolchain of at least 1.94, the minimum for `loco-rs` 1.2.0 and Sea-ORM 2 (research: SYNTHESIS §1.8.2, §6.1).
+The Containerfile stays on UBI 9 because the hub's build nodes cannot run UBI 10 userlands, and it uses a Rust toolchain of at least 1.94, the minimum for `loco-rs` 1.4.0 and Sea-ORM 2 (research: SYNTHESIS §1.8.2, §6.1).
 
 ## Architecture decision records
 

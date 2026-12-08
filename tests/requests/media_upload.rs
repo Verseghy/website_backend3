@@ -9,7 +9,7 @@
 //! and answer any error with `upload_error_response`. In front of it is the
 //! request body limit that `config/test.yaml` gives the server, applied as
 //! Loco's `limit_payload` middleware applies it (`DefaultBodyLimit::max`,
-//! loco-rs 1.2.0 `src/controller/middleware/limit_payload.rs`), so the
+//! loco-rs 1.4.0 `src/controller/middleware/limit_payload.rs`), so the
 //! 128 MiB boundary and its JSON `413` are tested end to end through axum's
 //! multipart reader. The JSON routes' own 4 MiB limit is tested through the
 //! real app on the sign-in (`auth_login.rs`).

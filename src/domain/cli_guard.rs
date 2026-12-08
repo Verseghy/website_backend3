@@ -37,7 +37,7 @@
 //! layer 3; D92, research: DECISIONS R15):
 //!
 //! - `doctor --config` / `doctor -c`, which prints the whole rendered
-//!   configuration (loco-rs 1.2.0 `cli.rs` prints `Config`'s `Display`, its
+//!   configuration (loco-rs 1.4.0 `cli.rs` prints `Config`'s `Display`, its
 //!   YAML), the database URL with its password, the session secret and the
 //!   TOTP encryption key included. `doctor` without `--config` prints only
 //!   the result of each check and stays allowed.
@@ -49,9 +49,9 @@
 //! `-e`/`--environment` option when present, otherwise the ambient
 //! environment (`LOCO_ENV`, `RAILS_ENV`, `NODE_ENV`, then `development`),
 //! which the caller passes in. `doctor --production` (`-p`) also selects
-//! production, whatever the other two say: loco-rs 1.2.0 reads the flag as a
+//! production, whatever the other two say: loco-rs 1.4.0 reads the flag as a
 //! deprecated `--environment production`. The parser knows the option
-//! grammar of the loco-rs 1.2.0 CLI for the `db` and `doctor` subcommands
+//! grammar of the loco-rs 1.4.0 CLI for the `db` and `doctor` subcommands
 //! (which options take a value, which short flags exist) and errs on the
 //! side of refusing: when `-e` appears more than once, any `production`
 //! value counts, and `--config` or `--production` with an inline value,
@@ -99,7 +99,7 @@ pub enum EnvironmentSource {
     /// The process environment, as `loco_rs::environment::resolve_from_env`
     /// read it.
     Ambient,
-    /// `doctor`'s deprecated `--production` (`-p`) flag, which loco-rs 1.2.0
+    /// `doctor`'s deprecated `--production` (`-p`) flag, which loco-rs 1.4.0
     /// turns into the production environment.
     DoctorProduction,
 }
@@ -162,7 +162,7 @@ impl core::fmt::Display for Refusal {
 
 impl core::error::Error for Refusal {}
 
-/// Options of the `db seed` subcommand that take a value (loco-rs 1.2.0
+/// Options of the `db seed` subcommand that take a value (loco-rs 1.4.0
 /// `DbCommands::Seed`). Their value must not be read as a flag.
 const SEED_VALUE_OPTIONS: &[&str] = &["--from", "--dump-tables"];
 
@@ -193,7 +193,7 @@ fn parse(args: &[String]) -> Parsed {
             && parsed.positionals[0] == "db"
             && parsed.positionals[1] == "seed";
         // `doctor` has no positional arguments, so its flags may follow it
-        // in any order (loco-rs 1.2.0 `Commands::Doctor`).
+        // in any order (loco-rs 1.4.0 `Commands::Doctor`).
         let in_doctor = parsed
             .positionals
             .first()
@@ -299,7 +299,7 @@ pub fn check(args: &[String], ambient_environment: &str) -> Result<(), Refusal> 
             .any(|environment| environment == PRODUCTION)
             .then_some(EnvironmentSource::Option)
     }
-    // loco-rs 1.2.0 switches `doctor --production` to production after it
+    // loco-rs 1.4.0 switches `doctor --production` to production after it
     // has resolved the environment, so the flag wins over both sources.
     .or_else(|| {
         parsed
@@ -667,7 +667,7 @@ mod tests {
         prop_oneof![Just(vec!["doctor", "--config"]), Just(vec!["doctor", "-c"]),]
     }
 
-    /// Options and values of `db seed`, in the loco-rs 1.2.0 grammar.
+    /// Options and values of `db seed`, in the loco-rs 1.4.0 grammar.
     fn seed_argument() -> impl Strategy<Value = &'static str> {
         proptest::sample::select(vec![
             "--dump",

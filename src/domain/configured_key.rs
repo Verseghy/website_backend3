@@ -46,11 +46,11 @@ pub enum KeyError {
 ///
 /// - `encoded`: the configured value, as the configuration holds it. It is
 ///   decoded with the engine that Loco's JWT uses for `JWT_SECRET`
-///   (jsonwebtoken's `EncodingKey::from_base64_secret`: `STANDARD`,
-///   canonical padding, no trailing bits; base64 0.23 here and 0.22 under
-///   jsonwebtoken, which decode alike). Nothing is trimmed: a trailing
-///   newline or a line break is refused, because Loco would refuse it too,
-///   at the first sign-in instead of at boot.
+///   (loco-rs 1.4.0 `src/auth/jwt.rs`: `STANDARD`, canonical padding, no
+///   trailing bits; base64 0.23 here and 0.22 in Loco, which decode alike).
+///   Nothing is trimmed: a trailing newline or a line break is refused,
+///   because Loco would refuse it too, at the first sign-in instead of at
+///   boot.
 ///
 /// # Errors
 ///
@@ -151,7 +151,7 @@ mod tests {
     fn trailing_bits_are_refused_as_loco_refuses_them() {
         // "QR==" decodes to 0x41 with non-zero trailing bits in canonical
         // base64 ("QQ==" is the canonical form): base64 0.23's STANDARD here
-        // and 0.22's under jsonwebtoken both refuse it.
+        // and 0.22's in Loco both refuse it.
         let mut value = STANDARD.encode([0x41_u8; 64]);
         assert!(value.ends_with("QQ=="), "{value}");
         value.replace_range(value.len() - 3..value.len() - 2, "R");

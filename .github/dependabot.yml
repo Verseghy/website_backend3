@@ -7,8 +7,8 @@
 # `include: scope` is deliberately not set; it would add a second scope.
 #
 # Ignore rules. backend3 follows version decisions that Dependabot cannot see:
-# Loco 1.2.0 fixes the versions of the crates whose types cross its API
-# (ADR 0024 section 3; loco-rs@1.2.0:Cargo.toml), the ADRs pin the majors of
+# Loco 1.4.0 fixes the versions of the crates whose types cross its API
+# (ADR 0024 section 3; loco-rs@1.4.0:Cargo.toml), the ADRs pin the majors of
 # the admin stack and the editor (ADR 0004, ADR 0005, ADR 0013), and one
 # upstream incompatibility keeps the admin on TypeScript 6: typescript-eslint
 # does not run on TypeScript 7 (its rule in the npm section). How the rules
@@ -93,18 +93,18 @@ updates:
     commit-message:
       prefix: build(api)
     ignore:
-      # loco-rs is pinned exactly ("=1.2.0"), and the vendored skill in
+      # loco-rs is pinned exactly ("=1.4.0"), and the vendored skill in
       # .claude/skills/loco/ is a byte copy of that crate version. Every bump,
       # patches included, is a dedicated PR that re-syncs and re-reads the
       # skill (ADR 0024 section 3, scripts/sync-loco-skill.sh).
       - dependency-name: loco-rs
       # Sea-ORM moves with Loco, in the same kind of dedicated PR (ADR 0024
-      # section 3; loco-rs 1.2.0 requires sea-orm "2.0"). `sea-orm-*` covers
+      # section 3; loco-rs 1.4.0 requires sea-orm "2.0"). `sea-orm-*` covers
       # sea-orm-migration, which migration/ uses.
       - dependency-name: sea-orm
       - dependency-name: sea-orm-*
 
-      # Loco's HTTP stack. loco-rs 1.2.0 requires axum "0.8.1", tower "0.5"
+      # Loco's HTTP stack. loco-rs 1.4.0 requires axum "0.8.1", tower "0.5"
       # and tower-http "0.6.8", and backend3 hands routers, layers and services
       # across Loco's API (`Hooks::serve`, `Hooks::before_routes`, ADR 0004
       # section 3). Cargo.toml asks for the same minor, so the graph keeps one
@@ -120,13 +120,13 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: tower-http
         update-types: ["version-update:semver-major"]
-      # Loco's test harness (feature `testing`) is built on axum-test
+      # Loco's test harness (feature `testing-core`) is built on axum-test
       # "17.0.1": loco_rs::testing::RequestConfig converts only into axum-test
       # 17's TestServerConfig, which tests/support/mod.rs passes to
       # TestServer. Another major does not compile (tried with 21.1.0, #190).
       - dependency-name: axum-test
         update-types: ["version-update:semver-major"]
-      # loco-rs 1.2.0 requires tokio "1.45". backend3's #[tokio::main]
+      # loco-rs 1.4.0 requires tokio "1.45". backend3's #[tokio::main]
       # runtime and the listener of `App::serve` must be the tokio that Loco's
       # server, queue and connection pool run on; a tokio 2 comes with Loco.
       - dependency-name: tokio
@@ -141,12 +141,12 @@ updates:
         update-types: ["version-update:semver-major"]
       # backend3 implements Loco's and sea-orm-migration's traits (Hooks,
       # MigrationTrait) with #[async_trait], and each impl must expand the way
-      # the trait itself was expanded (loco-rs 1.2.0 requires async-trait
+      # the trait itself was expanded (loco-rs 1.4.0 requires async-trait
       # "0.1.74"). A new 0.x minor line comes with Loco.
       - dependency-name: async-trait
         update-types: ["version-update:semver-major"]
       # Loco installs the log subscriber (tracing-subscriber 0.3 on
-      # tracing-core 0.1; loco-rs 1.2.0 requires tracing "0.1.40"). Events
+      # tracing-core 0.1; loco-rs 1.4.0 requires tracing "0.1.40"). Events
       # from a tracing release on another tracing-core line would reach a
       # dispatcher with no subscriber, so backend3's logs would vanish without
       # a compile error. A new 0.x minor line comes with Loco.
@@ -154,7 +154,7 @@ updates:
         update-types: ["version-update:semver-major"]
       # The tests put the JSON layer and the filter that Loco builds into a
       # tracing-subscriber registry (tests/requests/request_log.rs), so both
-      # must be the line that loco-rs 1.2.0 links. A new 0.x minor line comes
+      # must be the line that loco-rs 1.4.0 links. A new 0.x minor line comes
       # with Loco.
       - dependency-name: tracing-subscriber
         update-types: ["version-update:semver-major"]
@@ -192,15 +192,14 @@ updates:
         update-types: ["version-update:semver-major"]
       # The importer's MySQL driver is sqlx with its `mysql` feature, behind
       # the `import-mysql` Cargo feature (ADR 0022 section 2). It must be the
-      # sqlx that Sea-ORM 2.0 and loco-rs 1.2.0 use (0.9), so that the feature
+      # sqlx that Sea-ORM 2.0 and loco-rs 1.4.0 use (0.9), so that the feature
       # unifies into that one copy (ADR 0002). A new 0.x minor line comes with
       # Loco. A dependency of backend3 since the import_mysql task, optional
       # behind that feature (Cargo.toml).
       - dependency-name: sqlx
         update-types: ["version-update:semver-major"]
-      # chrono-tz is pinned exactly (ADR 0010 point 5) on the 0.10 line that
-      # loco-rs 1.2.0's scheduler builds (tokio-cron-scheduler 0.15 requires
-      # "0.10"); a new line would be a second tz database and a deliberate PR.
+      # chrono-tz is pinned exactly (ADR 0010 point 5); a new line is a
+      # deliberate PR.
       # Patch releases still arrive as PRs, and one with new tz data fails the
       # tz-data test of src/domain/budapest.rs until it records the version.
       # Such a PR then follows the two-sided tz-data procedure of ADR 0041 §3:
@@ -208,9 +207,9 @@ updates:
       # and passes the midnight snapshot and the parity test of tests/tz_parity.
       - dependency-name: chrono-tz
         update-types: ["version-update:semver-major"]
-      # More crates whose types cross Loco 1.2.0's API (loco-rs@1.2.0:
+      # More crates whose types cross Loco 1.4.0's API (loco-rs@1.4.0:
       # Cargo.toml and src/prelude.rs). Each must stay on the line loco-rs
-      # 1.2.0 requires; another major would be a second copy whose types do
+      # 1.4.0 requires; another major would be a second copy whose types do
       # not fit Loco's, and it comes with Loco. chrono is a dependency since
       # src/domain/budapest.rs and the app clock (ADR 0010); the others are
       # not dependencies yet, and the slices that use them add them.
@@ -225,9 +224,6 @@ updates:
       # - axum-extra "0.10": the prelude re-exports
       #   axum_extra::extract::cookie, the cookie types for the admin session
       #   cookie (ADR 0006 section 1).
-      # - jsonwebtoken "10.3.0" (feature `auth`): `auth::jwt::JWT::validate`
-      #   returns a jsonwebtoken TokenData, and backend3 keeps Loco's JWT
-      #   (ADR 0006 section 1).
       - dependency-name: validator
         update-types: ["version-update:semver-major"]
       - dependency-name: chrono
@@ -235,8 +231,6 @@ updates:
       - dependency-name: uuid
         update-types: ["version-update:semver-major"]
       - dependency-name: axum-extra
-        update-types: ["version-update:semver-major"]
-      - dependency-name: jsonwebtoken
         update-types: ["version-update:semver-major"]
       # The server sanitiser (ADR 0013 section 5, docs/design/editor.md
       # section 7) is pinned: ammonia 4.2.5, html5ever 0.40.1 (whose

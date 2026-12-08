@@ -226,7 +226,7 @@ pub const PEOPLE_ENTITY_TYPES: [&str; 3] = ["users", "authors", "colleagues"];
 
 /// The longest request id an entry takes, in characters: the limit of the
 /// request id that Loco's `request_id` middleware hands to handlers
-/// (loco-rs 1.2.0 `src/controller/middleware/request_id.rs`, `MAX_LEN`).
+/// (loco-rs 1.4.0 `src/controller/middleware/request_id.rs`, `MAX_LEN`).
 pub const MAX_REQUEST_ID_CHARS: usize = 255;
 
 /// What [`check_entry`] needs to know about an entry: its parts as plain

@@ -1,15 +1,17 @@
 //! Loco's Postgres job queue table, `pg_loco_queue`, as `/metrics` reads it
-//! (ADR 0016 §3, ADR 0023 §9).
+//! (ADR 0016 §3, ADR 0023 §9), and whether its database takes writes
+//! ([`refuses_writes`], ADR 0003).
 //!
 //! A model module without an entity (ADR 0008 rule 5): Loco creates and
 //! owns the table (`loco_rs::bgworker::pg::initialize_database`), and
 //! Sea-ORM migrations never touch it, so there is no entity to generate.
-//! Raw queries stay out of controllers (rule 4), so the scrape's one query
-//! lives here and takes its connection and its time limit as arguments
-//! (rule 2). It is a single read-only aggregate: it locks no row, so it never
-//! waits for the worker's `FOR UPDATE SKIP LOCKED` dequeue. Only a table lock
-//! (a migration's `ALTER TABLE`, a `VACUUM FULL`) or an overloaded server
-//! makes it wait, and the time limit covers those.
+//! Raw queries stay out of controllers (rule 4), so the scrape's one query,
+//! [`jobs_by_status`], lives here and takes its connection and its time limit
+//! as arguments (rule 2). It is a single read-only aggregate: it locks no row,
+//! so it never waits for the worker's `FOR UPDATE SKIP LOCKED` dequeue. Only a
+//! table lock (a migration's or a starting server's `ALTER TABLE`, a `VACUUM
+//! FULL`) or an overloaded server makes it wait, and the time limit covers
+//! those.
 
 use std::time::Duration;
 
@@ -98,4 +100,25 @@ pub async fn jobs_by_status(
     .await?;
     transaction.commit().await?;
     Ok(rows)
+}
+
+/// Whether PostgreSQL refuses writes on a connection of `db`, as it does once
+/// the database has `default_transaction_read_only = on` (the reverse move of
+/// ADR 0003 §8) and on a standby server.
+///
+/// A statement outside a transaction block runs in a transaction of its own,
+/// so `transaction_read_only` is what the next write would meet. A connection
+/// opened before the setting changed keeps the old one.
+///
+/// - `db`: a connection to the application database.
+///
+/// # Errors
+///
+/// Returns the database error.
+pub async fn refuses_writes(db: &DatabaseConnection) -> Result<bool, DbErr> {
+    let sql = "SELECT current_setting('transaction_read_only')::boolean";
+    db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await?
+        .ok_or_else(|| DbErr::RecordNotFound(sql.to_owned()))?
+        .try_get_by_index(0)
 }

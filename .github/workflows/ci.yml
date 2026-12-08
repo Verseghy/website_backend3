@@ -464,7 +464,7 @@ jobs:
         # fills in the schema on boot. This step only proves the database is
         # there and creates it inside the Postgres container if a future
         # compose.yaml stops doing so. Never `backend3-cli db create`:
-        # loco-rs 1.2.0 connects to the configured database while building
+        # loco-rs 1.4.0 connects to the configured database while building
         # the app context, before it dispatches `db create`, so that command
         # fails with "database ... does not exist".
         run: |
