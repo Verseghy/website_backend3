@@ -39,8 +39,9 @@
  * `src/resources/<resource>/`; their data-provider handlers come from
  * `src/resources/handlers.ts`. So far the list and the page of the posts
  * („Bejegyzések”), the list and the create and edit forms of the labels
- * („Címkék”), the lists of the authors („Szerzők”), the pages („Oldalak”),
- * the roles („Szerepkörök”) and the permissions („Jogosultságok”), the list
+ * („Címkék”) and of the authors („Szerzők”), the lists of the pages
+ * („Oldalak”), the roles („Szerepkörök”) and the permissions
+ * („Jogosultságok”), the list
  * and the record page of the accounts („Felhasználók”), and the media
  * library („Médiatár”).
  */
@@ -70,6 +71,7 @@ import { Dashboard } from "@/dashboard/Dashboard"
 import { ABOUT_PATH } from "@/layout/AppFooter"
 import { createAppLayout } from "@/layout/AppLayout"
 import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
+import { AuthorCreate, AuthorEdit } from "@/resources/authors/AuthorForm"
 import { AuthorList } from "@/resources/authors/AuthorList"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { LabelCreate, LabelEdit } from "@/resources/labels/LabelForm"
@@ -223,6 +225,8 @@ export function AdminApp({
       <Resource
         name={AUTHORS_RESOURCE}
         list={AuthorList}
+        create={AuthorCreate}
+        edit={AuthorEdit}
         recordRepresentation="name"
       />
       <Resource

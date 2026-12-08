@@ -223,6 +223,30 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("authors", &[AccessAction::List]),
         AdminRoute::get("/authors/{id}", authors::READ, authors::show)
             .serving("authors", &[AccessAction::Show]),
+        // The author writes (AUT-02) and an author's history: `edit authors`
+        // only (ADR 0007 §4), never the picker's `edit posts`.
+        AdminRoute::post("/authors", authors::WRITE, authors::create)
+            .serving("authors", &[AccessAction::Create]),
+        AdminRoute::put("/authors/{id}", authors::WRITE, authors::update)
+            .serving("authors", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/authors/{id}/revisions",
+            authors::HISTORY,
+            history::revisions::<models::authors::Entity>,
+        )
+        .serving("authors", &[AccessAction::History]),
+        AdminRoute::get(
+            "/authors/{id}/revisions/{no}",
+            authors::HISTORY,
+            history::revision::<models::authors::Entity>,
+        )
+        .serving("authors", &[AccessAction::History]),
+        AdminRoute::get(
+            "/authors/{id}/activity",
+            authors::HISTORY,
+            history::activity::<models::authors::Entity>,
+        )
+        .serving("authors", &[AccessAction::History]),
         // Posts (POS-L01 to POS-L03): the list and the record, for `edit
         // posts` (ADR 0007 §4).
         AdminRoute::get("/posts", posts::READ, posts::list).serving("posts", &[AccessAction::List]),
@@ -827,9 +851,10 @@ mod tests {
     }
 
     #[test]
-    fn authors_are_only_read_with_edit_authors_or_edit_posts() {
-        // ADR 0007 §4: `edit posts` for the post form's author picker. The
-        // writes come with their own slices.
+    fn authors_are_read_with_edit_authors_or_edit_posts_and_the_rest_needs_edit_authors() {
+        // ADR 0007 §4: `edit posts` for the post form's author picker, which
+        // neither writes an author nor reads its history. The trash comes with
+        // its own slice.
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -840,13 +865,18 @@ mod tests {
             })
             .collect();
         let read = Requirement::AnyPermission(&[Permission::EditAuthors, Permission::EditPosts]);
-        assert_eq!(
-            declared,
-            [
-                (Method::GET, "/api/admin/authors".to_owned(), read),
-                (Method::GET, "/api/admin/authors/{id}".to_owned(), read),
-            ]
-        );
+        let edit = Requirement::Permission(Permission::EditAuthors);
+        let expected = [
+            (Method::GET, "", read),
+            (Method::GET, "/{id}", read),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
+        ]
+        .map(|(method, path, asks)| (method, format!("/api/admin/authors{path}"), asks));
+        assert_eq!(declared, expected);
     }
 
     #[test]

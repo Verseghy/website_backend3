@@ -36,7 +36,7 @@ const AUTHORS: readonly AuthorResponse[] = [
   { id: 1, name: "Barack szakkör", description: null, image: null },
 ]
 
-/** An invented account that may list and read authors. */
+/** An invented account that may list, read, create and edit authors. */
 const ME: MeResponse = {
   pid: "5d2f8b61-90c3-4e7a-b1d4-6c8e0f2a3b4c",
   name: "Próba Szerkesztő",
@@ -45,7 +45,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit authors"],
   is_admin: false,
-  access: { authors: ["list", "show"] },
+  access: { authors: ["list", "show", "create", "edit"] },
 }
 
 /** The default first request: page 1 of 25, by name, A to Zs. */
@@ -58,7 +58,7 @@ const FIRST_PAGE = "/api/admin/authors?page=1&perPage=25&sort=name&order=ASC"
  * @param me - the signed-in account.
  * @param authors - the authors that the list answers.
  * @returns the memory router, the query client, and a function that gives
- *   the list requests sent so far (path and query).
+ *   the author requests sent so far (path and query).
  */
 function mountAdmin(entry: string, me: MeResponse = ME, authors = AUTHORS) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
@@ -68,6 +68,8 @@ function mountAdmin(entry: string, me: MeResponse = ME, authors = AUTHORS) {
         return Response.json(me)
       case "/api/admin/authors":
         return Response.json({ data: authors, total: authors.length })
+      case "/api/admin/authors/2":
+        return Response.json(authors[0])
       default:
         throw new Error(`unexpected request: ${pathname}`)
     }
@@ -148,12 +150,14 @@ describe("the „Szerzők” list", () => {
       fields.name,
       fields.description,
       fields.image,
+      "",
     ])
     // Markup in a description is shown as text.
     expect(full.map((cell) => cell.textContent)).toEqual([
       "Alma szakkör",
       "<b>Kitalált</b> diákok",
       "",
+      hu.ra.action.edit,
     ])
     expect(
       within(full[2]).getByRole("img", { name: "Alma szakkör képe" })
@@ -163,6 +167,7 @@ describe("the „Szerzők” list", () => {
       "Barack szakkör",
       "",
       "",
+      hu.ra.action.edit,
     ])
     expect(within(bare[2]).queryByRole("img")).toBeNull()
   })
@@ -214,14 +219,37 @@ describe("the „Szerzők” list", () => {
     })
   })
 
-  it("offers no export, no „Új”, no row selection and no record page", async () => {
+  it("offers „Új” and opens a row's edit page, by a click or its link, and no export or row selection", async () => {
     const { router } = mountAdmin("/admin/authors")
     const cell = await screen.findByText("Alma szakkör")
     expect(
+      await screen.findByRole("link", { name: hu.ra.action.create })
+    ).toHaveAttribute("href", "/admin/authors/create")
+    expect(
+      (await screen.findAllByRole("link", { name: hu.ra.action.edit })).map(
+        (link) => link.getAttribute("href")
+      )
+    ).toEqual(["/admin/authors/2", "/admin/authors/1"])
+    expect(
       screen.queryByRole("button", { name: hu.ra.action.export })
     ).toBeNull()
-    expect(screen.queryByRole("link", { name: hu.ra.action.create })).toBeNull()
     expect(screen.queryAllByRole("checkbox")).toEqual([])
+    await userEvent.click(cell)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/authors/2")
+    })
+  })
+
+  it("offers neither form to an account that may only read", async () => {
+    const { router, queryClient } = mountAdmin("/admin/authors", {
+      ...ME,
+      access: { authors: ["list", "show"] },
+    })
+    const cell = await screen.findByText("Alma szakkör")
+    await accessChecksAnswered(queryClient)
+    for (const name of [hu.ra.action.create, hu.ra.action.edit]) {
+      expect(screen.queryByRole("link", { name })).toBeNull()
+    }
     await userEvent.click(cell)
     expect(router.state.location.pathname).toBe("/admin/authors")
   })

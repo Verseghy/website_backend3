@@ -718,10 +718,10 @@ pub struct ResourceAccess {
 /// - `roles` and `permissions`: `list` only, for `edit users`. Both lists are
 ///   read-only, because roles and permissions are defined in this module
 ///   (ADR 0007 §3), and neither has a record page.
-/// - `authors`: `list` and `show`, for `edit authors`. Their routes also let
-///   in `edit posts` for the post form's author picker, which is no screen,
-///   as for the labels (D153). The writes, the trash and the history add
-///   their actions with their routes.
+/// - `authors`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   authors`. The list and record routes also let in `edit posts` for the
+///   post form's author picker, which is no screen, as for the labels (D153).
+///   The trash adds its actions with its routes.
 /// - `users`: `list` and `show`, for `edit users`. The editor, the
 ///   deactivation and the trash add their actions with their routes.
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
@@ -805,6 +805,18 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ),
             ActionRule::new(
                 AccessAction::Show,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
                 &[Requirement::Permission(Permission::EditAuthors)],
             ),
         ],
@@ -1350,7 +1362,15 @@ mod tests {
             assert_eq!(
                 access_map(RESOURCE_ACCESS, &grants).get("authors"),
                 expected
-                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
+                    .then(|| {
+                        BTreeSet::from([
+                            AccessAction::List,
+                            AccessAction::Show,
+                            AccessAction::Create,
+                            AccessAction::Edit,
+                            AccessAction::History,
+                        ])
+                    })
                     .as_ref(),
                 "{grants:?}"
             );
