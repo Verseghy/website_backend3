@@ -6,16 +6,21 @@
 //! ADR 0024 §4 (layer 3) refuses `db reset`, `db truncate` and every
 //! `db seed` in production (`domain::cli_guard` says why), and
 //! `doctor --config`, which would print every secret of the configuration
-//! (ADR 0039), so those commands stop before any configuration is loaded or
-//! any connection is made.
+//! (ADR 0039). In every environment, `domain::task_arguments` refuses a task
+//! argument that is not `key:value`, which Loco would hand to a task that
+//! never reads it. Both stop the command before any configuration is loaded
+//! or any connection is made.
 
 use std::process::ExitCode;
 
-use backend3::{app::App, domain::cli_guard};
+use backend3::{
+    app::App,
+    domain::{cli_guard, task_arguments},
+};
 use loco_rs::{cli, environment::resolve_from_env};
 use migration::Migrator;
 
-/// Exit code of a command refused by the pre-check: the conventional code of
+/// Exit code of a command refused before Loco runs it: the conventional code of
 /// a usage error, distinct from the `1` of a failed run.
 const EXIT_REFUSED: u8 = 2;
 
@@ -28,6 +33,10 @@ async fn main() -> ExitCode {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     if let Err(refusal) = cli_guard::check(&args, &resolve_from_env()) {
+        eprintln!("Error: {refusal}");
+        return ExitCode::from(EXIT_REFUSED);
+    }
+    if let Err(refusal) = task_arguments::check(&args) {
         eprintln!("Error: {refusal}");
         return ExitCode::from(EXIT_REFUSED);
     }

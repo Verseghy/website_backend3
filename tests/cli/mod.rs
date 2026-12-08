@@ -21,3 +21,4 @@ mod png_effort;
 mod precheck;
 mod public_site_url;
 mod session_secret;
+mod task_arguments;

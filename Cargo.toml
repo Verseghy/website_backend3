@@ -21,7 +21,7 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-# loco-rs 1.2.0 and Sea-ORM 2.0 both declare rust-version 1.94. The exact
+# loco-rs 1.4.0 and Sea-ORM 2.0 both declare rust-version 1.94. The exact
 # compiler is pinned in rust-toolchain.toml (ADR 0022 §3).
 rust-version = "1.94"
 license = "AGPL-3.0-only"
@@ -61,18 +61,27 @@ publish = false
 #   auth        - JWT support for the admin session and Bearer tokens (ADR 0006).
 #   cli         - the `backend3-cli` binary: `start`, `db`, `task`, `jobs`
 #                 (ADR 0016 CronJobs run this binary, not `cargo loco`).
-#   with-db     - Sea-ORM and sea-orm-migration on PostgreSQL (ADR 0002).
-#   cache_inmem - the small per-pod moka cache (ADR 0016 §2).
-#   worker      - the Postgres job queue, `queue.kind: Postgres` (ADR 0016 §3).
-# Deliberately not enabled: db-sqlite (no SQLite, so no libsqlite3-sys C
-# build), cache_redis and worker_redis (no Redis, ADR 0016 §1), the storage_*
-# cloud drivers, embedded_assets and multi-tenancy.
-loco-rs = { version = "=1.2.0", default-features = false, features = [
+#   with-db     - Sea-ORM and sea-orm-migration (ADR 0002).
+#   db-postgres - their PostgreSQL driver and the Postgres job queue.
+#   cache_inmem - the small per-pod in-memory cache (ADR 0016 §2).
+#   worker      - the job queue, `queue.kind: Postgres` (ADR 0016 §3).
+#   compression-full - the compression middleware with brotli, deflate and
+#                 zstd beside gzip, which is all that `compression` has.
+#   generators  - `cargo loco generate` (debug builds only).
+# Deliberately not enabled: mailer (backend3 sends no mail), db-sqlite (no
+# SQLite, so no libsqlite3-sys C build), cache_redis and worker_redis (no
+# Redis, ADR 0016 §1), auth_session and auth_oauth (the admin session is
+# ADR 0006's), notifications, the storage_* drivers, embedded_assets and
+# multi-tenancy.
+loco-rs = { version = "=1.4.0", default-features = false, features = [
   "auth",
   "cli",
   "with-db",
+  "db-postgres",
   "cache_inmem",
   "worker",
+  "compression-full",
+  "generators",
 ] }
 # The workspace's migration crate (ADR 0009); backend3 passes its `Migrator`
 # to Loco. A path dependency, so Dependabot never proposes an update for it.
@@ -87,7 +96,7 @@ tokio = { version = "1.45", default-features = false, features = [
   "macros",
 ] }
 async-trait = "0.1"
-# axum and tower-http are the versions Loco 1.2.0 builds on (axum 0.8,
+# axum and tower-http are the versions Loco 1.4.0 builds on (axum 0.8,
 # tower-http 0.6); the caret ranges keep a single copy of each in the graph.
 # `fs` gives ServeDir/ServeFile and `set-header` the response-header layer of
 # the /admin router (ADR 0004 §3); Loco already enables both features.
@@ -115,15 +124,16 @@ sea-orm = { version = "2.0", features = [
   "runtime-tokio-rustls",
   "macros",
 ] }
-# sea-orm-migration, for migration/ (ADR 0009). The async runtime feature;
-# the PostgreSQL driver feature comes in through loco-rs (`with-db`), and no
-# SQLite or MySQL driver is enabled here.
-sea-orm-migration = { version = "2.0", features = ["runtime-tokio-rustls", "sqlx-postgres"] }
+# sea-orm-migration, for migration/ (ADR 0009), with the async runtime and
+# the PostgreSQL driver, and no SQLite or MySQL driver. Its default feature
+# `cli` stays off, as in loco-rs: migrations run through `cargo loco db` and
+# `backend3-cli db`, so sea-orm-cli is not built.
+sea-orm-migration = { version = "2.0", default-features = false, features = ["runtime-tokio-rustls", "sqlx-postgres"] }
 # The legacy importer's MySQL driver (ADR 0017 §1, ADR 0022 §2,
 # data-migration.md §3.3): plain sqlx queries, with no Sea-ORM entities for
 # the legacy tables. backend3 makes it optional behind the `import-mysql`
 # feature and adds the `mysql` driver there. It is the sqlx 0.9 that Sea-ORM
-# 2.0 and loco-rs 1.2.0 build, so the driver joins that one copy instead of a
+# 2.0 and loco-rs 1.4.0 build, so the driver joins that one copy instead of a
 # second one (ADR 0002); a new 0.x line comes with a Loco bump
 # (.github/dependabot.yml). Default features are off: `any`, the query macros
 # and the migrator are not used. The runtime and the TLS backend are named
@@ -136,9 +146,9 @@ sea-orm-migration = { version = "2.0", features = ["runtime-tokio-rustls", "sqlx
 #   authentication: MySQL 8.4's default plugin, caching_sha2_password, then
 #   takes the password only over TLS or encrypted with the server's RSA key,
 #   and sqlx-mysql without its `mysql-rsa` feature refuses the second way.
-#   `mysql-rsa` stays off: it would put the `rsa` crate to use, and deny.toml
-#   ignores RUSTSEC-2023-0071 only because RSA is unused. The URL's `ssl-mode`
-#   decides whether a session uses TLS.
+#   `mysql-rsa` stays off: it would bring in the `rsa` crate, whose
+#   RUSTSEC-2023-0071 has no patched release. The URL's `ssl-mode` decides
+#   whether a session uses TLS.
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -149,8 +159,7 @@ serde_path_to_error = "0.1"
 # data/import/resolutions.toml (data-migration.md §8.2; research: DECISIONS R9,
 # D12), which src/domain/import_mysql/resolutions.rs reads into a
 # `toml::Table` and validates by hand, so every message names the entry and
-# the field. The 1.x line, which loco-rs 1.2.0 already links through
-# cargo-lock (its own configuration reader uses toml 0.8), so this adds no
+# the field. The 1.x line, which loco-rs 1.4.0 already links, so this adds no
 # crate. Default features: `parse` and `serde` read the text, and the tests
 # write tables back with `display`.
 toml = "1.1"
@@ -158,7 +167,7 @@ thiserror = "2"
 tracing = "0.1"
 # The tests capture the log as production writes it, with the JSON layer and
 # the filter that Loco builds (`loco_rs::logger`), whose types are this
-# crate's. The line and the feature that loco-rs 1.2.0 links, without the
+# crate's. The line and the feature that loco-rs 1.4.0 links, without the
 # default features, whose `tracing-log` would add a crate.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 # URI parsing for the database-target guard. sqlx parses connection URIs with
@@ -190,14 +199,10 @@ ammonia = "=4.2.5"
 html5ever = "0.40.1"
 # The tree for that parse (`scraper::HtmlTreeSink`). scraper 0.29 is the DOM
 # editor.md §7.6 names for the sanitiser's checks; it shares html5ever 0.40
-# and cssparser 0.38 with ammonia. loco-rs keeps its own scraper 0.25 line
-# (html5ever 0.36, cssparser 0.36, selectors 0.33), so the graph holds two
-# copies of html5ever, markup5ever, tendril, string_cache, web_atoms,
-# cssparser, selectors, ego-tree and servo_arc, and one more version of the
-# phf crates. ammonia 4.2.5
-# requires html5ever ^0.40, so they cannot be merged, and deny.toml only
-# warns about duplicates. The default features add a command-line binary
-# (`main`) and a parse-error list (`errors`) that backend3 does not use.
+# and cssparser 0.38 with ammonia. loco-rs's `testing-html` feature would add
+# a second copy of them all (scraper 0.25), so the tests use `testing-core`.
+# The default features add a command-line binary (`main`) and a parse-error
+# list (`errors`) that backend3 does not use.
 scraper = { version = "0.29", default-features = false }
 # The tree inside `scraper::Html` (its public `tree` field), which the import
 # normaliser edits in place: it unwraps, wraps and moves nodes of the parsed
@@ -237,11 +242,10 @@ sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 # Decodes the TOTP_ENCRYPTION_KEY secret (ADR 0006 §6), and JWT_SECRET for
 # its boot check (ADR 0006 §1, src/domain/configured_key.rs), with the engine
-# that jsonwebtoken, under Loco's JWT, decodes JWT_SECRET with (STANDARD,
-# canonical padding). jsonwebtoken 10.4 is on the 0.22 line; 0.23's STANDARD
-# decodes exactly as 0.22's (same alphabet and `=`, canonical padding, no
-# trailing bits), and the 0.23 line is already in the build through lettre
-# (loco-rs 1.2.0).
+# that Loco's JWT decodes JWT_SECRET with (STANDARD, canonical padding).
+# loco-rs 1.4.0 is on the 0.22 line; 0.23's STANDARD decodes exactly as
+# 0.22's (same alphabet and `=`, canonical padding, no trailing bits), and
+# bcrypt builds the 0.23 line too.
 base64 = "0.23"
 # The legacy password hashes (ADR 0006 §4): the importer copies each Laravel
 # `$2y$10$` hash unchanged, and the sign-in verifies a `$2y$`, `$2a$` or
@@ -275,7 +279,7 @@ ts-rs = { version = "12", features = ["chrono-impl", "serde-compat"] }
 # the snapshot does not depend on declaration order.
 utoipa = "6"
 # Dates, wall times and instants (ADR 0010): the chrono 0.4 types of Loco's
-# prelude, Sea-ORM 2.0 and ts-rs's `chrono-impl` (loco-rs 1.2.0 requires "0.4"),
+# prelude, Sea-ORM 2.0 and ts-rs's `chrono-impl` (loco-rs 1.4.0 requires "0.4"),
 # and the UTC instant of the app clock. The fallback /storage router reads the
 # HTTP-dates of `If-Range` with it (src/domain/storage_rules.rs, RFC 9110
 # §5.6.7). The default `clock` feature gives `Utc::now` for the system clock
@@ -290,8 +294,6 @@ chrono = "0.4"
 # (budapest::CHRONO_TZ_LAST_CHANGE_YEAR). A bump follows the two-sided tz-data
 # procedure of ADR 0041 §3, with the midnight snapshot of tests/tz_parity and
 # its parity test against PostgreSQL's tz data.
-# loco-rs 1.2.0's scheduler (tokio-cron-scheduler 0.15) already builds this
-# release, so it adds no crate to Cargo.lock.
 chrono-tz = "=0.10.4"
 # Metrics library (ADR 0023 §9), picked by the bootstrap PR after checking the
 # releases on 2026-10-24: `prometheus-client` (0.25.1 of 2026-09-01), the
@@ -371,9 +373,7 @@ gif = { version = "0.14.2", default-features = false, features = ["std"] }
 # serves only regular files and never through a link (ADR 0015 §1, research:
 # DECISIONS R15, D94); its tests also make FIFOs with `mknodat`.
 # Safe wrappers over the system calls (the workspace forbids `unsafe`), pure
-# Rust on Linux. Already in the graph through tempfile and opendal with the
-# same `fs` feature, so it adds no crate. Licence: Apache-2.0 WITH
-# LLVM-exception OR Apache-2.0 OR MIT.
+# Rust on Linux. Licence: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
 rustix = { version = "1.1", features = ["fs"] }
 # The operating system's random source, for the 32-hex names of entity images
 # and of the upload staging files (ADR 0015 §6; the pure name rule takes the
@@ -393,7 +393,7 @@ proptest = "1"
 # "decoded pixels identical" tests of the PNG optimiser.
 png = "0.18"
 # The response type of Loco's test server, named in test helpers. Same major
-# as loco-rs 1.2.0 uses, so one copy is built.
+# as loco-rs 1.4.0 uses, so one copy is built.
 axum-test = "17"
 # The committed snapshots of the /api/v1 OpenAPI document (ADR 0005 §4): "a
 # snapshot change is an API change", of the schema that the migrations
@@ -436,7 +436,7 @@ repository.workspace = true
 publish.workspace = true
 
 # Flags that `cargo loco db entities` passes to sea-orm-cli on top of Loco's
-# own (loco-rs 1.2.0 src/db/entities.rs). The entities derive no serde:
+# own (loco-rs 1.4.0 src/db/entities.rs). The entities derive no serde:
 # entities never serialize to a client, handlers convert them into DTOs
 # (ADR 0005), and `users` holds the password hash and the TOTP secret
 # (ADR 0011 §4, "Never secrets"). Without the derives, a `format::json` of a
@@ -514,7 +514,7 @@ ts-rs = { workspace = true }
 utoipa = { workspace = true }
 # `serde`: the admin API sends an instant as chrono writes it, RFC 3339 in
 # UTC (ADR 0005 §3), such as the `expires_at` of a script's Bearer token
-# (dtos::admin::auth::TokenResponse). loco-rs 1.2.0 already turns the
+# (dtos::admin::auth::TokenResponse). loco-rs 1.4.0 already turns the
 # feature on, so it adds no crate, but the DTOs say that they need it.
 chrono = { workspace = true, features = ["serde"] }
 chrono-tz = { workspace = true }
@@ -560,8 +560,9 @@ name = "backend3-cli"
 path = "src/bin/main.rs"
 
 [dev-dependencies]
-# Loco's test harness: request helpers and per-test databases.
-loco-rs = { workspace = true, features = ["testing"] }
+# Loco's test harness: request helpers and per-test databases, without the
+# HTML assertions of `testing-html`.
+loco-rs = { workspace = true, features = ["testing-core"] }
 # `sync` and `time` for tests/models/task_lock.rs: a `Notify` and a time limit.
 # `net`, `sync`, `io-util` and `time` for the test that drives both
 # listeners of `serve_until` over real TCP connections, with a time limit

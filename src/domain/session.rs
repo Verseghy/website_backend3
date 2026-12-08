@@ -41,7 +41,7 @@
 //! "now" rounded down to its second, as sign-in's `auth_time` is. Loco's
 //! `JWT::generate_token` adds the lifetime it is given to the system time,
 //! which it reads again a moment after the app clock, and keeps no instant
-//! of its own (loco-rs 1.2.0 `src/auth/jwt.rs`). So a [`Renewal`] carries
+//! of its own (loco-rs 1.4.0 `src/auth/jwt.rs`). So a [`Renewal`] carries
 //! both the `exp` it aims at and the lifetime that the caller hands Loco and
 //! writes as the cookie's `Max-Age`, and when "now" has a fraction of a
 //! second, Loco's second may already be the next one. The absolute end
@@ -67,7 +67,7 @@ pub const SCOPE_CLAIM: &str = "scope";
 /// since the Unix epoch like `exp` (ADR 0006 §1).
 pub const AUTH_TIME_CLAIM: &str = "auth_time";
 /// Loco's claim that holds when the token expires, in seconds since the Unix
-/// epoch (loco-rs 1.2.0 `UserClaims`). Loco checks it; the sliding refresh
+/// epoch (loco-rs 1.4.0 `UserClaims`). Loco checks it; the sliding refresh
 /// reads it ([`SessionTimes::from_claims`]).
 pub const EXPIRY_CLAIM: &str = "exp";
 
@@ -397,7 +397,7 @@ impl SessionTimes {
     /// Reads the two instants from a token's claims.
     ///
     /// - `claims`: every claim of the token as one JSON object, Loco's
-    ///   `exp` included: loco-rs 1.2.0 keeps `UserClaims::exp` private, so
+    ///   `exp` included: loco-rs 1.4.0 keeps `UserClaims::exp` private, so
     ///   the caller serialises the validated `UserClaims`, which writes `pid`,
     ///   `exp` and the custom claims side by side.
     ///
@@ -1253,7 +1253,7 @@ mod refresh_tests {
     #[test]
     fn loco_s_later_reading_never_issues_an_exp_past_the_absolute_end() {
         // Loco writes `exp` as its own reading of the system clock, in whole
-        // seconds, plus the lifetime (loco-rs 1.2.0 `JWT::generate_token`).
+        // seconds, plus the lifetime (loco-rs 1.4.0 `JWT::generate_token`).
         // For every reading less than a second after "now", that `exp` stays
         // within the absolute end (ADR 0006 §1), and it is `expires_at` or
         // one second later.
@@ -1524,7 +1524,7 @@ mod refresh_tests {
         }
 
         /// Loco writes `exp` from its own reading of the system clock, in
-        /// whole seconds, plus the lifetime (loco-rs 1.2.0
+        /// whole seconds, plus the lifetime (loco-rs 1.4.0
         /// `JWT::generate_token`). Whenever that reading comes less than a
         /// second after `now`, the `exp` is `expires_at` or one second
         /// later, and never past `auth_time` plus the limit (ADR 0006 §1).

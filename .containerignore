@@ -21,7 +21,7 @@ e2e-logs/
 .env
 .env.*
 
-# Personal Loco configuration overrides. loco-rs 1.2.0 deep-merges
+# Personal Loco configuration overrides. loco-rs 1.4.0 deep-merges
 # config/<env>.local.yaml over config/<env>.yaml (config/mod.rs,
 # `from_folder`), and .gitignore keeps them out of commits because they may
 # hold local credentials. The rust stage copies config/ into the image, so a

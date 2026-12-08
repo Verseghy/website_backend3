@@ -122,6 +122,7 @@ fn queued_context(ctx: &AppContext) -> AppContext {
             num_workers: 1,
             poll_interval_sec: 5,
             reaper: None,
+            retention: None,
         },
         token: Default::default(),
     };

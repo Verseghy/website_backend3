@@ -2,7 +2,7 @@
 //! pool does, end to end through the built `backend3-cli` (research:
 //! DECISIONS R41 (D178)).
 //!
-//! loco-rs 1.2.0 opens two pools at every start: the main one
+//! loco-rs 1.4.0 opens two pools at every start: the main one
 //! (`db::connect`) and then the queue's (`bgworker::pg::connect`). Each gives
 //! its `connect_timeout` to sqlx as the acquire timeout, which bounds the
 //! first connection too. The test starts config/production.yaml with a

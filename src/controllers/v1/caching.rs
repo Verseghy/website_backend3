@@ -17,11 +17,11 @@
 //! every `config/*.yaml`, compares the request's `If-None-Match` with the
 //! `ETag` of the finished answer and, when they are equal, sends a new `304`
 //! with an empty body that keeps only `ETag`, `Cache-Control`, `Vary`,
-//! `Expires`, `Date` and `Content-Location` (loco-rs 1.2.0
-//! `src/controller/middleware/etag.rs`). It never computes an `ETag`, so the
-//! helpers here put [`weak_etag`] of the body on every cacheable answer. The
-//! handler has already run, so a `304` saves bandwidth, not the database
-//! query (§9).
+//! `Expires`, `Date`, `Content-Location` and `Set-Cookie`, which no public
+//! answer has (loco-rs 1.4.0 `src/controller/middleware/etag.rs`). It never
+//! computes an `ETag`, so the helpers here put [`weak_etag`] of the body on
+//! every cacheable answer. The handler has already run, so a `304` saves
+//! bandwidth, not the database query (§9).
 //!
 //! Loco compares the two header values byte for byte. A client that sends
 //! back the tag it was given, as browsers do, gets the `304`. A list of tags,

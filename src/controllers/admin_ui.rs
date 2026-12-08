@@ -28,7 +28,7 @@
 //!
 //! `App::before_routes` mounts the router, so Loco wraps it in its whole
 //! middleware stack: request id, logging, compression and the global secure
-//! headers apply to `/admin` exactly as to the API (loco-rs 1.2.0
+//! headers apply to `/admin` exactly as to the API (loco-rs 1.4.0
 //! `boot::setup_routes`). The admin's own security headers (ADR 0023 §6) are
 //! set here with `SetResponseHeaderLayer::overriding`; Loco's
 //! `secure_headers` never overwrites a header that is already present, so

@@ -7,7 +7,7 @@
 //! the `mod` line goes above the first line that mentions the struct
 //! declaration (the comment in front of its doc comment), and the
 //! `Box::new(...)` line goes above the marker comment inside
-//! [`Migrator::migrations`]. loco-gen 1.2.0 inserts before the *first*
+//! [`Migrator::migrations`]. loco-gen 1.4.0 inserts before the *first*
 //! matching line of the file, so no other line may contain either anchor
 //! text.
 //!

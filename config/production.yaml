@@ -132,6 +132,11 @@ server:
 workers:
   mode: BackgroundQueue
 
+# Every server start briefly takes an ACCESS EXCLUSIVE lock on pg_loco_queue:
+# the queue's set-up runs ALTER TABLE ... ADD COLUMN IF NOT EXISTS each time
+# (loco-rs 1.4.0 src/bgworker/pg.rs). During a pg_dump the start waits for the
+# dump to end, and every other statement on the table waits behind it. On a
+# read-only database the set-up is left out (src/workers/read_only_queue.rs).
 queue:
   kind: Postgres
   uri: <%= get_env(name="DATABASE_URL") %>
@@ -141,7 +146,7 @@ queue:
   # main pool's (`database:` below), variable and default, so that one setting
   # governs both pools. `connect_timeout` is how long the start, and later
   # every use of the pool, waits for a connection (research: DECISIONS R41
-  # (D178)). Without the keys, loco-rs 1.2.0 takes 500 ms for each.
+  # (D178)). Without the keys, loco-rs 1.4.0 takes 500 ms for each.
   connect_timeout: <%= get_env(name="DB_CONNECT_TIMEOUT", default="5000") %>
   idle_timeout: <%= get_env(name="DB_IDLE_TIMEOUT", default="600000") %>
   num_workers: 1
@@ -151,7 +156,7 @@ queue:
     age_minutes: 30
     interval_seconds: 300
 
-# ADR 0016 §2: set explicitly, never the 1.2.0 default of 33,554,432 entries.
+# ADR 0016 §2: set explicitly, never the 1.4.0 default of 33,554,432 entries.
 cache:
   kind: InMem
   max_capacity: 1000

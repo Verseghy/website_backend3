@@ -9,5 +9,8 @@
 //!
 //! - [`delete_owned_files`]: `DeleteOwnedFiles`, which removes the owned
 //!   files that a purge left unreferenced (ADR 0011 §6).
+//! - [`read_only_queue`]: not a worker, but the queue of a server that starts
+//!   on a read-only database (ADR 0003).
 
 pub mod delete_owned_files;
+pub mod read_only_queue;

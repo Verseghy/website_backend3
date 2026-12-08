@@ -72,7 +72,7 @@ queue:
     age_minutes: 30
     interval_seconds: 300
 
-# Entries, not bytes (loco-rs 1.2.0 InMem has no weigher), ADR 0016 §2.
+# Entries, not bytes (loco-rs 1.4.0 InMem has no weigher), ADR 0016 §2.
 cache:
   kind: InMem
   max_capacity: 1000

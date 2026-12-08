@@ -21,7 +21,7 @@
 # - All three local databases exist from the first start: backend3_test
 #   (POSTGRES_DB), and backend3_development and backend3_e2e from the init
 #   script below. They cannot come from `backend3-cli db create`: loco-rs
-#   1.2.0's CLI connects to the configured database before it runs any
+#   1.4.0's CLI connects to the configured database before it runs any
 #   subcommand, so `db create` fails when that database does not exist yet.
 # - The port is published on loopback only. The data lives in a tmpfs, so
 #   every start begins empty and nothing is left on disk.

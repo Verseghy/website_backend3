@@ -121,6 +121,10 @@ Rails raises and a rescue handler turns it into a 500. Loco returns
   `Error::Unauthorized`, `unauthorized(...)`, `bad_request(...)`) so the right
   status code comes out. A stringly-typed `Error::string("not found")` returns
   500 and is wrong.
+- To bubble up a foreign error (or a `None`) with your own message, use
+  `.or_err("...")` from the prelude instead of `.map_err(|e| Error::string(..))`.
+  It keeps the original error as `source()`. It is not named `context`, so it
+  does not clash with `anyhow::Context`.
 
 ### 6. Mixins → traits
 
@@ -153,7 +157,7 @@ wrong is the most common structural mistake in generated Loco code.
 |---|---|---|---|---|
 | **`Task`** | `rake task` | a human, at a CLI: `cargo loco task <name>` | its own process, runs once, exits | one-off or operational work: backfills, reports, imports, admin surgery |
 | **`BackgroundWorker`** | Active Job | your code, during a request: `perform_later` | a queue worker process | the request must return before the work finishes: email, thumbnails, webhooks |
-| **Scheduler** | `whenever` / cron | the clock, per `config/scheduler.yaml` | **shells out** to a task or command | something must happen on a wall-clock schedule |
+| **Scheduler** | `whenever` / cron | the clock, per the `scheduler:` block in `config/<env>.yaml` | **shells out** to a task or command | something must happen on a wall-clock schedule |
 
 The critical structural fact: **the scheduler does not contain work.** Its `Job`
 struct holds a `run: String` that is "a task name and also task arguments," and
@@ -240,8 +244,8 @@ duplicate a rule inline in a handler that the model already enforces.
 - A multi-statement invariant needs a transaction: `db.begin()` … `txn.commit()`.
   A check-then-insert without one is a race, not a validation.
 - Never serialize an entity straight to the client. `format::json(user)` on a
-  `users::Model` leaks the password hash and API key. Render a view/DTO from
-  `src/views/`.
+  `users::Model` leaks the password hash and API key. Render a DTO from
+  `src/dtos/` or `src/views/`.
 - Use `loco_rs::prelude::*`. If you are importing `axum::` types directly in a
   controller, you are probably re-deriving something the prelude gives you.
 

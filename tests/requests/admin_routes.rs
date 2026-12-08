@@ -111,7 +111,7 @@ fn counts(pairs: impl IntoIterator<Item = (Method, String)>) -> BTreeMap<String,
 fn table_findings(routes: &AppRoutes, declared: &[AdminRoute]) -> Vec<String> {
     let admin = admin_routes_of(routes);
     let mut findings = Vec::new();
-    // loco-rs 1.2.0's `Routes::add` reads a route's methods from the `Debug`
+    // loco-rs 1.4.0's `Routes::add` reads a route's methods from the `Debug`
     // text of its axum `MethodRouter` (`describe::method_action`) and finds
     // none for `any(...)` or a shape it cannot parse
     // (docs/design/openapi-spike.md, P5). Such a route would add no pair to

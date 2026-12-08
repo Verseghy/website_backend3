@@ -29,7 +29,7 @@
 //!   never referenced by a missing row"). The same reading holds for every
 //!   job whose outcome is the state of files rather than of a row, such as
 //!   the media trash purge and the sitemap.
-//! - **A failure returns an error, without a retry loop.** Loco 1.2.0 marks
+//! - **A failure returns an error, without a retry loop.** Loco 1.4.0 marks
 //!   the job `failed` with the error's text, and the recovery is the second
 //!   one ADR 0016 §3 names: an operator runs `jobs retry` once the cause is
 //!   fixed (a mounted volume, a folder that is a symbolic link). The job
@@ -69,9 +69,9 @@ pub struct Worker {
 
 /// The arguments of one `DeleteOwnedFiles` job: the paths only.
 ///
-/// Members other than `paths` are ignored, on purpose: Loco 1.2.0 merges a
+/// Members other than `paths` are ignored, on purpose: Loco 1.4.0 merges a
 /// failed job's error into its stored data as an `error` member
-/// (`fail_job` in loco-rs 1.2.0 `src/bgworker/pg.rs`), and `jobs retry` runs
+/// (`fail_job` in loco-rs 1.4.0 `src/bgworker/pg.rs`), and `jobs retry` runs
 /// the job again with that data, so refusing unknown members would make
 /// every retried job fail.
 #[derive(Deserialize, Debug, Serialize, Clone, PartialEq, Eq)]
