@@ -11,6 +11,10 @@
  * paragraph (`isMediaPlace`) ProseMirror's own insertion is right, and these
  * functions return `null`.
  *
+ * A drag inside the editor that carries text and media follows the same rule
+ * (editor.md §5.4; research: DECISIONS R41, D187). A drag of media alone is
+ * ProseMirror's: it puts them beside the block, where its drop cursor shows.
+ *
  * Everything happens in one transaction, so one undo takes the whole paste
  * back. It does not carry the `uiEvent` meta of a paste or drop: TipTap's
  * paste rules run on that meta over everything between the first and the
@@ -23,7 +27,7 @@ import type { Node as ProseMirrorNode, ResolvedPos } from "@tiptap/pm/model"
 import { Fragment, Slice } from "@tiptap/pm/model"
 import type { EditorState, Transaction } from "@tiptap/pm/state"
 import { Selection } from "@tiptap/pm/state"
-import { handlePaste as pasteIntoTable } from "@tiptap/pm/tables"
+import { cellAround, handlePaste as pasteIntoTable } from "@tiptap/pm/tables"
 import { dropPoint } from "@tiptap/pm/transform"
 import type { EditorView } from "@tiptap/pm/view"
 
@@ -49,13 +53,22 @@ const PLACE_TAGS: Readonly<Record<string, string>> = {
   blockquote: "blockquote",
 }
 
-/** A paste or drop whose media were placed after a block. */
+/** A paste or drop that the caller carries out instead of ProseMirror. */
 export interface PlacedMedia {
   /** The whole insertion; the caller dispatches it. */
   readonly tr: Transaction
-  /** The media, for the paste report: `from` is what they were pasted into. */
+  /**
+   * The media placed after a block, for the paste report: `from` is what
+   * they were pasted into. Empty when a drag was dropped on itself.
+   */
   readonly moved: readonly MovedMedia[]
 }
+
+/**
+ * Where a dropped slice comes from: `outside` this editor, or a drag inside
+ * it that will `move` or `copy` the selection.
+ */
+export type DropOrigin = "outside" | "move" | "copy"
 
 /** A slice taken apart by {@link splitMedia}. */
 export interface SplitSlice {
@@ -218,36 +231,65 @@ export function pasteMediaAfterBlock(
 }
 
 /**
- * Drops a slice from outside this editor whose media cannot go where it is
- * dropped.
+ * Drops a slice whose media cannot go where it is dropped.
  *
- * @param state - the editor's state.
+ * @param state - the editor's state; a drag inside the editor drags its
+ *   selection.
  * @param pos - the drop's position in the document.
  * @param slice - the dropped slice.
+ * @param origin - where the slice comes from.
  * @returns the insertion, with the media after the top-level block around
- *   `pos`, or `null` when the slice has no media or they may go there.
+ *   `pos`, or `null` when ProseMirror's own drop is right: the slice has no
+ *   media, they may go there, or a drag inside the editor carries nothing
+ *   else. A moved selection that is dropped on itself changes nothing.
  */
 export function dropMediaAfterBlock(
   state: EditorState,
   pos: number,
-  slice: Slice
+  slice: Slice,
+  origin: DropOrigin = "outside"
 ): PlacedMedia | null {
-  const $pos = state.doc.resolve(pos)
   const { media, rest } = splitMedia(slice)
-  if (media.length === 0 || isMediaPlace($pos)) {
+  if (media.length === 0 || (origin !== "outside" && rest.size === 0)) {
     return null
   }
-  const { tr } = state
+  const { selection, tr } = state
+  if (origin === "move" && selection.from <= pos && pos <= selection.to) {
+    // ProseMirror takes the selection out and puts it back. With media in it
+    // that throws when it starts in a table cell, and this rule would take
+    // the media out of a selection that the staff member did not move.
+    return { tr, moved: [] }
+  }
+  const $pos = state.doc.resolve(pos)
+  if (origin === "move") {
+    tr.deleteSelection()
+  }
+  // A moved selection that ends in the block of the drop joins the rest of
+  // that block to the one it starts in, so the place can change:
+  // - to a top-level paragraph, which media may split;
+  // - from a top-level paragraph to the end of a heading, list or quote.
+  //   ProseMirror's own drop puts the media after it and cuts nothing;
+  // - from a top-level paragraph to a table cell. There ProseMirror's own
+  //   drop throws, or loses the media and the text after them.
+  const $place = tr.doc.resolve(tr.mapping.map(pos))
+  if (
+    isMediaPlace($place) ||
+    (isMediaPlace($pos) && cellAround($place) === null)
+  ) {
+    return null
+  }
   if (rest.size > 0) {
-    // As prosemirror-view's own drop (prosemirror-view@1.42.7:src/input.ts).
-    const at = dropPoint(state.doc, pos, rest) ?? pos
+    // As prosemirror-view's own drop (prosemirror-view@1.42.7:src/input.ts):
+    // the place is found before the selection goes.
+    const target = dropPoint(state.doc, pos, rest) ?? pos
+    const at = tr.mapping.map(target)
     const node = singleNode(rest)
     if (node === null) {
       tr.replaceRange(at, at, rest)
     } else {
       tr.replaceRangeWith(at, at, node)
     }
-    tr.setSelection(Selection.near(tr.doc.resolve(tr.mapping.map(at)), -1))
+    tr.setSelection(Selection.near(tr.doc.resolve(tr.mapping.map(target)), -1))
   }
-  return placeAfter(tr, afterTopLevelBlock($pos), media, $pos)
+  return placeAfter(tr, afterTopLevelBlock($pos), media, $place)
 }

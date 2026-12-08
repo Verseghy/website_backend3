@@ -12,6 +12,7 @@
  * with the detected source and shows the Hungarian notice
  * `editor.paste.fallback`.
  */
+import { parsePastedHtml } from "./parse-pasted-html"
 import type { PasteReport } from "./paste-context"
 import type { PasteFilter, PasteFilterOptions } from "./normalize-pasted-html"
 import {
@@ -72,10 +73,7 @@ export function escapeText(text: string): string {
  */
 export function plainTextFallback(html: string, parser: DOMParser): string {
   try {
-    const document = parser.parseFromString(
-      preCleanPastedHtml(html),
-      "text/html"
-    )
+    const document = parsePastedHtml(preCleanPastedHtml(html), parser)
     const body = document.body
     for (const element of [...body.querySelectorAll(TEXTLESS)]) {
       element.remove()
@@ -97,9 +95,7 @@ export function plainTextFallback(html: string, parser: DOMParser): string {
 /** The source of the input, or `null` when it cannot be read. */
 function sourceOf(html: string, parser: DOMParser): PasteSource | null {
   try {
-    return detectPasteSource(
-      parser.parseFromString(preCleanPastedHtml(html), "text/html")
-    )
+    return detectPasteSource(parsePastedHtml(preCleanPastedHtml(html), parser))
   } catch {
     return null
   }

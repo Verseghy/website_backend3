@@ -195,6 +195,23 @@ describe("no outside picture is pasted", () => {
     }
   })
 
+  it("takes an emptied item out of a bulleted list, not out of a numbered one", () => {
+    const items = '<li>a</li><li><img src="a.jpg"></li><li>b</li>'
+    expect(paste({ "text/html": `<ul>${items}</ul>` })).toBe(
+      "<ul><li>a</li><li>b</li></ul>"
+    )
+    const numbered = paste({ "text/html": `<ol>${items}</ol>` })
+    expect(numbered).toBe("<ol><li>a</li><li></li><li>b</li></ol>")
+    expect(J(numbered)).toBe(numbered)
+    for (const list of ["ul", "ol"]) {
+      expect(
+        paste({
+          "text/html": `<p>a</p><${list}><li><img src="a.jpg"></li></${list}><p>b</p>`,
+        })
+      ).toBe("<p>a</p><p>b</p>")
+    }
+  })
+
   it("inserts an Excel range of empty cells, whose picture is a file", () => {
     const stored = paste(
       { "text/html": "<table><tr><td></td><td></td></tr></table>" },
@@ -274,7 +291,7 @@ describe("media pasted where media cannot go", () => {
     expect(pasteHere(data)).toBe(
       `${IMAGE}${table("x", "**y**")}${IMAGE}<p>utána</p>`
     )
-    expect(notices).toEqual([])
+    expect(notices).toEqual([PASTE_NOTICES.mediaBelow])
     expect(report()?.moved.media).toEqual([{ media: "image", from: "td" }])
     editor.commands.undo()
     expect(save()).toBe(`${IMAGE}${body}`)
@@ -289,7 +306,24 @@ describe("media pasted where media cannot go", () => {
     )
     expect(stored.match(/<table/g)).toHaveLength(1)
     expect(report()?.moved.media).toEqual([{ media: "youtube", from: "td" }])
+    expect(notices).toEqual([PASTE_NOTICES.mediaBelow])
     expect(J(stored)).toBe(stored)
+  })
+
+  it("shows the picture notice before the one about the placed media", () => {
+    loadDocument(editor, body)
+    editor.commands.setTextSelection(find("x") + 1)
+    pasteHere({ "text/html": `${VIDEO}${VIDEO}<img src="a.jpg">` })
+    expect(notices).toEqual([PASTE_NOTICES.pictures, PASTE_NOTICES.mediaBelow])
+  })
+
+  it("says nothing about media that step 11a takes out of pasted content", () => {
+    const stored = paste({
+      "text/html": `<ul><li>a</li><li>${VIDEO}b</li></ul>`,
+    })
+    expect(stored).toMatch(/^<p data-youtube-video="">.*<\/p><ul>/)
+    expect(report()?.moved.media).toEqual([{ media: "youtube", from: "li" }])
+    expect(notices).toEqual([])
   })
 
   it("pastes outside content into the cell without its picture, with the notice", () => {

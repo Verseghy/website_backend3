@@ -357,7 +357,7 @@ describe("the plain-text route for embed code (ADR 0043 D128)", () => {
       { media: "padlet", from: "li" },
     ],
   ])(
-    "places %s embed code pasted in %s after the block, which is not cut in two (§5.3, D167)",
+    "places %s embed code pasted in %s after the block, which is not cut in two, and says so (§5.3, D167, D186)",
     (provider, _place, body, moved) => {
       const code =
         provider === "YouTube's"
@@ -367,7 +367,7 @@ describe("the plain-text route for embed code (ADR 0043 D128)", () => {
       cursorInFirstTextblock(`${body.replace("%", "a")}<p>utána</p>`)
       editor.view.dom.dispatchEvent(clipboardPasteEvent({ "text/plain": code }))
       expect(save()).toBe(`${body.replace("%", "a")}${embed}<p>utána</p>`)
-      expect(notices).toEqual([])
+      expect(notices).toEqual([PASTE_NOTICES.mediaBelow])
       expect(editor.storage.officePaste.report?.moved.media).toEqual([moved])
     }
   )
@@ -398,7 +398,7 @@ describe("the plain-text route for embed code (ADR 0043 D128)", () => {
     const code = youtubeFixture("youtube-embed-dialog-default")
     editor.view.dom.dispatchEvent(clipboardPasteEvent({ "text/plain": code }))
     expect(save()).toBe(`${without}${youtube(VIDEO)}`)
-    expect(notices).toEqual([])
+    expect(notices).toEqual([PASTE_NOTICES.mediaBelow])
     // The end in the cell is why it moved; the start could hold the embed.
     expect(editor.storage.officePaste.report?.moved.media).toEqual([
       { media: "youtube", from: "td" },
@@ -482,7 +482,7 @@ describe("outcomeNotices", () => {
       notice: false,
     })
     expect(fileRules(null, filtered({}, 1), "content")).toEqual(silent)
-    // The empty list or table that held only removed pictures goes too, but
+    // The empty table that held only removed pictures goes too, but
     // not an Excel range of empty cells.
     expect(fileRules(null, filtered({}, 1), "blank").consumed).toBe(true)
     expect(fileRules(html, filtered({}), "blank")).toEqual(silent)

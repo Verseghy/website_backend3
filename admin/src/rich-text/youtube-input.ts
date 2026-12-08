@@ -35,6 +35,7 @@
  *
  * The module is pure apart from the `DOMParser` its caller passes in.
  */
+import { parsePastedHtml } from "./paste/parse-pasted-html"
 import type { EmbedProvider, RichTextPolicy } from "./policy"
 import { PolicyError } from "./policy"
 
@@ -505,7 +506,7 @@ export function embedCodeIframe(
   if (!/^<iframe[\s/>][\s\S]*<\/iframe>$/i.test(trimmed)) {
     return null
   }
-  const document = parser.parseFromString(trimmed, "text/html")
+  const document = parsePastedHtml(trimmed, parser)
   const nodes = [...document.body.childNodes]
   const [iframe] = nodes
   return nodes.length === 1 &&

@@ -12,7 +12,7 @@
  * | Step | Module | Runs for |
  * |---|---|---|
  * | 2 Pre-clean: cut everything after `</html>` | here | every source |
- * | 3 Parse the whole string | here | every source |
+ * | 3 Parse the whole string, without names that shadow DOM properties | `parse-pasted-html.ts` | every source |
  * | 1 Detect the source | `paste-source.ts` | every source |
  * | 6 Inline every `<style>` rule, then remove every `<style>` | `inline-styles.ts` | all but the editor's own clipboard |
  * | 7 Remove hidden content | `hidden-content.ts` | all but the editor's own clipboard |
@@ -47,6 +47,7 @@ import { youtubeRules } from "../youtube-input"
 import { removeHiddenContent } from "./hidden-content"
 import { inlineStyleSheets } from "./inline-styles"
 import { placeMedia } from "./media-placement"
+import { parsePastedHtml } from "./parse-pasted-html"
 import type { PasteContext, PasteReport } from "./paste-context"
 import { emptyReportDraft, finishReport } from "./paste-context"
 import type { PasteSource } from "./paste-source"
@@ -135,7 +136,7 @@ export function normalizePastedHtml(
   }
   checkOptions(options)
   const { policy, parser } = options
-  const document = parser.parseFromString(preCleanPastedHtml(html), "text/html")
+  const document = parsePastedHtml(preCleanPastedHtml(html), parser)
   const source = detectPasteSource(document)
   const context: PasteContext = {
     policy,
