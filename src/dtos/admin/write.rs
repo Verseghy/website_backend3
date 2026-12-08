@@ -247,6 +247,7 @@ pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
                 ErrorParam::Number(i64::from(max_year)),
             )]),
         ),
+        FieldRule::InvalidEmail => (ErrorCode::FieldInvalidEmail, BTreeMap::new()),
     };
     ErrorEnvelope {
         description: error.to_string(),
@@ -458,6 +459,7 @@ mod tests {
                 "field_invalid_day",
                 json!({"max_year": 2099}),
             ),
+            (FieldRule::InvalidEmail, "field_invalid_email", json!({})),
         ] {
             let error = FieldError::new("name", rule);
             let envelope = field_error_envelope(&error);

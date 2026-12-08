@@ -116,6 +116,9 @@ pub const ABSENT_ID: &str = "2147483647";
 /// asks for `view logs`, so it refuses a user per record, inside a `200`.
 /// `super::trash::assert_delete_and_restore_routes` checks that refusal for
 /// every type, as an account with every permission but the type's own.
+/// The own account (`PUT /api/admin/account`) is no write of the user editor:
+/// any active user may make it (ADR 0007 §4), and it reaches only the calling
+/// account's name and e-mail address.
 pub const USER_EDITOR_PATH: &str = "/api/admin/users";
 
 /// One kind of account the matrix calls every route as.

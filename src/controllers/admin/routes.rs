@@ -122,7 +122,7 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, activity, auth, authors, authz, error_response, history, labels,
+    JSON_BODY_LIMIT, account, activity, auth, authors, authz, error_response, history, labels,
     media_library, origin, pages, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
@@ -174,6 +174,9 @@ pub fn table() -> Vec<AdminRoute> {
             Requirement::AnyActiveUser,
             auth::change_password,
         ),
+        // The own account, „Fiókom” (AUTH-07): the account writes only itself,
+        // so it needs no permission (ADR 0006 §7, ADR 0007 §4).
+        AdminRoute::put("/account", Requirement::AnyActiveUser, account::update),
         // Labels (LBL-01): the list and the record, which `edit labels`
         // reads and `edit posts` reads for the post form's label picker
         // (ADR 0007 §4). The access map offers the screens to `edit labels`

@@ -201,8 +201,8 @@ Source: research: SYNTHESIS §3.1, §3.2.
 | AUTH-04 | Logout | port-with-fix | [0006] | Logout revokes every token of the account (`token_version`) |
 | AUTH-05 | Forgot-password flow by e-mail | replaced | [0006] | Admin-issued one-time reset links or temporary passwords, which must be changed at the first login. No e-mail. |
 | AUTH-06 | Self-registration (closed) | retired | [0006] | Only admins create accounts |
-| AUTH-07 | My account: name, e-mail, password change | port-with-fix | [0006] | The current password is required, and new passwords have at least 12 characters. TOTP enrolment as well (NEW-09). |
-| AUTH-08 | Avatar in the user menu | port-with-fix | [0006] | Where the avatar comes from is an open item (below) |
+| AUTH-07 | My account: name, e-mail, password change | port-with-fix | [0006] | The current password is required for a new e-mail address and a new password, and new passwords have at least 12 characters. TOTP enrolment as well (NEW-09). |
+| AUTH-08 | Avatar in the user menu | port-with-fix | [0006] | The initials of the name, made in the browser: no request to another service, so the admin CSP stays as it is ([0023]) |
 | AUTH-09 | Account creation from the command line | port-with-fix | [0006] | Ported as a Loco task that creates an account with a role and a temporary password, which must be changed at the first login. It creates the first admin on a fresh development or staging database. In production the first accounts come only from the import (ADR 0003), which refuses a non-empty `users` table ([data-migration.md](data-migration.md) §4.2). |
 
 ## 11. Users, roles and permissions (RBAC)
@@ -390,11 +390,7 @@ Repository, delivery, deployment and cut-over work. Items in website_k8s and web
 
 ## 23. Open items
 
-These rows depend on something no decision has settled yet. Each is settled in the named place before its slice merges.
-
-| Item | Rows | How it is settled |
-|---|---|---|
-| Where the user-menu avatar comes from: Gravatar (a third-party request that the admin CSP would have to allow) or initials, which need no request | AUTH-08 | The maintainer decides in the auth slice; ADR 0006 and ADR 0023 record it |
+None. The last one, where the user-menu avatar comes from (AUTH-08), is settled: initials ([0006] §7, [0023] §6).
 
 [0002]: adr/0002-postgresql-as-the-database.md
 [0003]: adr/0003-cut-over-one-rehearsed-flip-then-a-read-only-parallel-run.md

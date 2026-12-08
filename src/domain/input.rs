@@ -75,6 +75,9 @@ pub enum FieldRule {
         /// The last year whose days can be stored.
         max_year: i32,
     },
+    /// The text is no e-mail address that the sign-in screen takes
+    /// ([`is_email`]).
+    InvalidEmail,
 }
 
 impl fmt::Display for FieldRule {
@@ -97,6 +100,7 @@ impl fmt::Display for FieldRule {
                 "is a day that cannot be stored: one after {max_year}, or one of the few before \
                  1984 without a Budapest midnight"
             ),
+            Self::InvalidEmail => formatter.write_str("is not an e-mail address"),
         }
     }
 }
@@ -201,6 +205,33 @@ pub fn is_color(text: &str) -> bool {
         .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
+/// Whether `text` is an e-mail address as HTML defines a valid one: ASCII
+/// letters, digits and some punctuation before one `@`, and after it one or
+/// more labels of 1 to 63 ASCII letters, digits and inner hyphens, with a dot
+/// between two of them.
+///
+/// - `text`: the text to check, already trimmed.
+///
+/// It is the rule of `<input type="email">`, which the sign-in screen uses.
+/// Chromium turns an accented domain typed there into its `xn--` form, so an
+/// account with another kind of address could not sign in with it.
+#[must_use]
+pub fn is_email(text: &str) -> bool {
+    let is_local =
+        |byte: u8| byte.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&byte);
+    let is_label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    text.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && local.bytes().all(is_local) && domain.split('.').all(is_label)
+    })
+}
+
 /// The value of a required text field: `raw`, trimmed ([`trim`]).
 ///
 /// - `field`: the field's name, as the request DTO spells it.
@@ -298,6 +329,25 @@ pub fn stored_day(field: &'static str, day: NaiveDate) -> Result<DateTime<Utc>, 
             },
         )
     })
+}
+
+/// The value of a required e-mail address field: `raw`, trimmed ([`trim`]),
+/// with its letters' case as written.
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `raw`: the text as the request sent it.
+/// - `max`: the most characters the field takes once trimmed.
+///
+/// # Errors
+///
+/// The [`FieldError`] of [`required_text`], and [`FieldRule::InvalidEmail`]
+/// when the trimmed text is no address ([`is_email`]).
+pub fn email(field: &'static str, raw: &str, max: usize) -> Result<String, FieldError> {
+    let text = required_text(field, raw, max)?;
+    if !is_email(&text) {
+        return Err(FieldError::new(field, FieldRule::InvalidEmail));
+    }
+    Ok(text)
 }
 
 /// The checks that every non-empty, trimmed text gets: no [`NUL`], and at
@@ -546,6 +596,60 @@ mod tests {
             "date is a day that cannot be stored: one after 2099, or one of the few before 1984 \
              without a Budapest midnight"
         );
+        assert_eq!(
+            FieldError::new("email", FieldRule::InvalidEmail).to_string(),
+            "email is not an e-mail address"
+        );
+    }
+
+    #[test]
+    fn an_email_address_is_what_the_sign_in_input_takes() {
+        let longest_label = "a".repeat(63);
+        for address in [
+            "szerkeszto@example.test",
+            "Anna.Proba+admin@mail.example.test",
+            "a@b",
+            "o'neil_{x}@a-b.example",
+            &format!("a@{longest_label}.test"),
+        ] {
+            assert!(is_email(address), "{address}");
+            let padded = format!("\u{feff} {address}\n");
+            assert_eq!(email(FIELD, &padded, 254), Ok(address.to_owned()));
+        }
+        for text in [
+            "szerkeszto",
+            "@example.test",
+            "a@",
+            "a@b@c",
+            "a b@example.test",
+            "a@example..test",
+            "a@.test",
+            "a@example.test.",
+            "a@-example.test",
+            "a@example-.test",
+            "a@exa_mple.test",
+            "ő@example.test",
+            "a@példa.test",
+            "a\u{200b}@example.test",
+            "Anna <a@example.test>",
+            &format!("a@{longest_label}a.test"),
+        ] {
+            assert!(!is_email(text), "{text}");
+            assert_eq!(
+                email(FIELD, text, 254),
+                Err(refused(FieldRule::InvalidEmail)),
+                "{text}"
+            );
+        }
+        assert_eq!(email(FIELD, " ", 254), Err(refused(FieldRule::Required)));
+        assert_eq!(
+            email(FIELD, "a@b\0", 254),
+            Err(refused(FieldRule::InvalidCharacter))
+        );
+        assert_eq!(
+            email(FIELD, "ab@example.test", 14),
+            Err(refused(FieldRule::TooLong { max: 14 }))
+        );
     }
 
     /// The colour rule written out character by character, as the CHECK's
@@ -680,6 +784,33 @@ mod tests {
             padding in "[ \t\n]{0,3}",
         ) {
             prop_assert_eq!(color(FIELD, &format!("{padding}{raw}{padding}")), Ok(raw.clone()));
+        }
+
+        #[test]
+        fn an_address_of_the_form_is_accepted_and_nothing_with_another_character(
+            local in "[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,20}",
+            domain in "[a-z0-9]([a-z0-9-]{0,20}[a-z0-9])?([.][a-z0-9]{1,10}){0,3}",
+            other in "[^A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]",
+        ) {
+            let address = format!("{local}@{domain}");
+            prop_assert!(is_email(&address));
+            prop_assert_eq!(email(FIELD, &address, 254), Ok(address.clone()));
+            let with_local = format!("{local}{other}@{domain}");
+            let with_domain = format!("{address}{other}");
+            prop_assert!(!is_email(&with_local));
+            prop_assert!(!is_email(&with_domain));
+        }
+
+        #[test]
+        fn an_accepted_email_is_the_trimmed_input_within_the_limit(
+            raw in "[ a-c@.-]{0,12}",
+            max in 1usize..12,
+        ) {
+            if let Ok(text) = email(FIELD, &raw, max) {
+                prop_assert_eq!(text.as_str(), trim(&raw));
+                prop_assert!(is_email(&text));
+                prop_assert!(char_count(&text) <= max);
+            }
         }
 
         #[test]

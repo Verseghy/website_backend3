@@ -157,7 +157,7 @@ What the CSP values allow, and why:
 
 - **Scripts.** Never inline.
 - **`style-src 'unsafe-inline'`.** A deliberate exception. The rich-text editor and the UI kit set `style` attributes for table widths, text alignment and popover positions.
-- **`img-src 'self'`.** Works because `/storage` is routed on the admin host, and because the admin API returns every media URL that the admin loads root-relative, as `/storage/...`, never as an absolute legacy-host URL ([ADR 0015](0015-media-separate-static-server-media-library-image-optimisatio.md) §2, §3).
+- **`img-src 'self'`.** Works because `/storage` is routed on the admin host, and because the admin API returns every media URL that the admin loads root-relative, as `/storage/...`, never as an absolute legacy-host URL ([ADR 0015](0015-media-separate-static-server-media-library-image-optimisatio.md) §2, §3). The user-menu avatar needs no other source: it is the initials of the name, made in the browser, never a Gravatar image ([ADR 0006](0006-admin-authentication-and-account-lifecycle.md) §7; the maintainer's answer "Initials" of 2026-10-25, research: DECISIONS R9 (D11)).
 - **`frame-src`.** Matches the editor's embed allow-list ([ADR 0013](0013-rich-text-editor-and-html-sanitiser.md)).
 - **`blob:` images.** Cover previews of files chosen for upload until the upload finishes. Pasted images are never inserted (research: DECISIONS 15d), so they need no CSP allowance. `data:` was to stay only if the admin UI kit itself used `data:` images. The bootstrap PR (Verseghy/website_backend3#186) checked this: the built admin contains no `data:` URL, and the CSP-violation E2E passes without it. So `img-src` allows no `data:` (`ADMIN_CONTENT_SECURITY_POLICY` in `src/controllers/admin_ui.rs`).
 
@@ -338,7 +338,7 @@ A cut-over rollback does not undo the rotation. A legacy consumer's keys leave `
 
 ## References
 
-- research: DECISIONS 35 (admin exposure), 36 (monitoring), 32a (backups), 32b (consistent MySQL dumps), 33 (secrets), 15d (pasted images are never inserted), 28 (Logs and Backups screens retired), 41 (read-only parallel run), 42 (staging on the hub).
+- research: DECISIONS 35 (admin exposure), 36 (monitoring), 32a (backups), 32b (consistent MySQL dumps), 33 (secrets), 15d (pasted images are never inserted), 28 (Logs and Backups screens retired), 41 (read-only parallel run), 42 (staging on the hub); DECISIONS R9, decision-register item D11 (the user-menu avatar).
 - research: QUESTIONS 32, 33, 35, 36.
 - research: SYNTHESIS §1.2 (clusters), §1.4 (data flows), §1.6 (PHP2Shell timeline), §1.9 (secrets), §1.10 (router), §1.13 (observability), §1.14 (runtime constraints), §4.3.1 (largest body), §6.6 (Loco HTTP layer), §8.2 (O12, O13).
 - research: gap-04 §5 (Loco limits and timeouts); research: gap-13 §2, §7.4 (backups).

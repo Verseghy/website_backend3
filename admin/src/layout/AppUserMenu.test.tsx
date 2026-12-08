@@ -141,10 +141,11 @@ function logoutCalls(fetch: ReturnType<typeof renderMenu>["fetch"]) {
 }
 
 describe("AppUserMenu", () => {
-  it("shows the account's first letter, then its name, address and the Hungarian sign-out", async () => {
+  it("shows the account's initials without an image, then its name, address and the Hungarian sign-out", async () => {
     renderMenu(async () => new Response(null, { status: 204 }))
     const trigger = await screen.findByRole("button", { name: "Profil" })
-    await waitFor(() => expect(trigger).toHaveTextContent("P"))
+    await waitFor(() => expect(trigger).toHaveTextContent(/^PS$/))
+    expect(trigger.querySelector("img")).toBeNull()
 
     await userEvent.setup().click(trigger)
 

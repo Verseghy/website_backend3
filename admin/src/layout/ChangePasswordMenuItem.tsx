@@ -1,6 +1,6 @@
 /**
- * „Jelszó módosítása” in the header's user menu, the one way to the own
- * password change (ADR 0006 §6).
+ * „Jelszó módosítása” in the header's user menu. The own account's page links
+ * to the same password change (ADR 0006 §6).
  */
 import { KeyRound } from "lucide-react"
 import { LinkBase, useBasename } from "ra-core"

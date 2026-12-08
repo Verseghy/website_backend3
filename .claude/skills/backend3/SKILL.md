@@ -1212,7 +1212,12 @@ outside the table; its documentation lists what a text check cannot see.
    after it, each run inside `SignInConnections::step`
    (`src/models/sign_in_connections.rs`; `Attempt::step` in
    `controllers/admin/auth.rs` does it and answers the refusals): one `step`
-   for everything the answer records, and no hashing in it. `Busy` and
+   for everything the answer records, and no hashing in it. Such a step runs
+   on after a disconnect, which ADR 0057 allows a sign-in and an own password
+   change only. Any other handler that checks a password, as the own e-mail
+   change does (`controllers/admin/account.rs`), uses
+   `SignInConnections::attended_step` (`Attempt::attended_step`), which ends
+   with its request, until an ADR names it too. `Busy` and
    `NoConnection` are answered with `server_busy_response` and count as no
    failure.
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
@@ -1303,7 +1308,9 @@ outside the table; its documentation lists what a text check cannot see.
    `/api/admin/users` must also refuse the account that holds every
    permission but `edit users` (ADR 0007 §5); a slice that mounts a user,
    role or extra-grant write anywhere else extends `is_user_editor_write`
-   of the harness to that route in the same PR, with a probe test. The
+   of the harness to that route in the same PR, with a probe test. The own
+   account's save (`PUT /account`) is no such write: it reaches only the
+   caller's own name and address. The
    global trash's restore is the exception: it refuses each record inside a
    `200`, which the trash helper checks as an account with every permission
    but the resource's own (recipe 13 step 5). A resource's own bulk delete
@@ -1617,7 +1624,8 @@ updates, and both answer the saved record as the record route sends it.
    with Rust's `str::trim` (the two differ at U+0085 and U+FEFF, and the
    admin and the server must agree on what is empty), and an optional text
    that is absent, empty or only white space is `None`, stored as NULL, never
-   `''`; `color` takes `#rrggbb` as the CHECK of ADR 0009 does. Every limit
+   `''`; `color` takes `#rrggbb` as the CHECK of ADR 0009 does, and `email`
+   takes what the browser's `type="email"` input does. Every limit
    of the table is checked there, lengths in characters as PostgreSQL's
    `length()` counts them, and U+0000, which no `text` value holds, in
    every text field, so the database never refuses a checked value and the
@@ -1628,10 +1636,10 @@ updates, and both answer the saved record as the record route sends it.
    codes of these shared rules are `snake_case` (`field_required`,
    `field_too_long` with `max`, `field_invalid_character`,
    `field_invalid_color`, `field_invalid_day` with `max_year`, for a day whose
-   midnight `input::stored_day` cannot store). A rule of one resource only
-   (`post.date_required`) is a dotted code of its own. Unit tests and
-   proptests, as recipe 1 step 4; the revision snapshot type (recipe 2 step 6)
-   goes in the same module.
+   midnight `input::stored_day` cannot store, `field_invalid_email`). A rule of
+   one resource only (`post.date_required`) is a dotted code of its own. Unit
+   tests and proptests, as recipe 1 step 4; the revision snapshot type (recipe 2
+   step 6) goes in the same module.
 2. **The request DTO** in `src/dtos/admin/<resource>.rs`: a struct of the
    writable fields only, with `ts_rs::TS` and a hand-written `Deserialize`
    that reads a private derived struct with `#[serde(deny_unknown_fields)]`

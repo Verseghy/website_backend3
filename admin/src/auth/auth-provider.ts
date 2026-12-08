@@ -131,6 +131,10 @@
  *   sets the new session cookie, so the user stays signed in. A wrong current
  *   password answers `401 invalid_credentials`, which is no ended session:
  *   only a `401 unauthorized` waits for the in-place sign-in.
+ * - `updateAccount` saves the own name and e-mail address (ADR 0006 §7), with
+ *   the same rule for a wrong current password. It keeps the saved account,
+ *   so that the in-place sign-in signs in with the new address, and a read
+ *   of `/auth/me` that was on its way meanwhile never brings the old one back.
  *
  * Configuration arrives as explicit options ({@link AuthProviderOptions}),
  * the `fetch` function included, so tests drive the provider against a stub
@@ -145,6 +149,7 @@ import {
   parseErrorEnvelope,
   type UiMessage,
 } from "@/api/error-envelope"
+import type { AccountRequest } from "@/bindings/AccountRequest"
 import type { ChangePasswordRequest } from "@/bindings/ChangePasswordRequest"
 import type { LoginRequest } from "@/bindings/LoginRequest"
 import type { LoginResponse } from "@/bindings/LoginResponse"
@@ -172,6 +177,8 @@ export const LOGOUT_PATH = "/auth/logout"
 export const REFRESH_PATH = "/auth/refresh"
 /** The own password change, relative to the API base path. */
 export const CHANGE_PASSWORD_ENDPOINT = "/auth/change-password"
+/** The own name and e-mail address, relative to the API base path. */
+export const ACCOUNT_ENDPOINT = "/account"
 
 /** The message of a sign-in that failed for any reason but a refusal. */
 export const SIGN_IN_FAILED_KEY = "auth.sign_in.failed" satisfies MessageKey
@@ -199,7 +206,12 @@ export const SIGN_OUT_FAILED_KEY = "auth.sign_out.failed" satisfies MessageKey
  */
 export const CHANGE_PASSWORD_FAILED_KEY =
   "auth.change_password.failed" satisfies MessageKey
-/** The message of a wrong current password in a password change. */
+/**
+ * The message of a save of the own account that the server neither confirmed
+ * nor refused with a readable error envelope.
+ */
+export const ACCOUNT_FAILED_KEY = "auth.account.failed" satisfies MessageKey
+/** The message of a wrong current password, in either form that asks for it. */
 export const CURRENT_PASSWORD_WRONG_KEY =
   "auth.change_password.current_wrong" satisfies MessageKey
 
@@ -390,6 +402,26 @@ export class ChangePasswordError extends Error {
   }
 }
 
+/** The rejection of a save of the own account that the server did not confirm. */
+export class AccountError extends Error {
+  /** The request member that the message belongs to, or `null`. */
+  readonly field: keyof AccountRequest | null
+  /** What the account page shows, at the field's input if there is one. */
+  readonly display: UiMessage
+
+  /**
+   * @param field - the refused request member, or `null` for a failure of
+   *   the whole request.
+   * @param display - the message to show.
+   */
+  constructor(field: keyof AccountRequest | null, display: UiMessage) {
+    super(display.kind === "key" ? display.key : display.text)
+    this.name = "AccountError"
+    this.field = field
+    this.display = display
+  }
+}
+
 /**
  * The rejection of `checkAuth`, `checkError` and `getIdentity` when there is
  * no usable session or the server could not be asked. ra-core translates its
@@ -538,6 +570,18 @@ export interface BackendAuthProvider extends AuthProvider {
    *   the message to show and the input it belongs to.
    */
   changePassword(request: ChangePasswordRequest): Promise<void>
+  /**
+   * Puts `/account`: saves the signed-in account's name and e-mail address.
+   * Every session goes on. When this one has ended, the request waits for the
+   * in-place sign-in and is sent again.
+   *
+   * @param request - the name and the address as typed, and for a new address
+   *   the current password.
+   * @returns the account as the server stored it.
+   * @throws {AccountError} unless the server answered the saved account, with
+   *   the message to show and the input it belongs to.
+   */
+  updateAccount(request: AccountRequest): Promise<SessionAccount>
 }
 
 /**
@@ -731,6 +775,34 @@ export function changePasswordError(body: unknown): ChangePasswordError {
 }
 
 /**
+ * The rejection for an answer of `/account` that was not the saved account.
+ *
+ * @param body - the parsed JSON body, or `undefined` when it was not JSON.
+ * @returns `auth.change_password.current_wrong` at `current_password` for an
+ *   `invalid_credentials`; the envelope's message for any other envelope, at
+ *   the input of the field that it names; otherwise `auth.account.failed`.
+ */
+export function accountError(body: unknown): AccountError {
+  const envelope = parseErrorEnvelope(body)
+  if (envelope === undefined) {
+    return new AccountError(null, keyMessage(ACCOUNT_FAILED_KEY))
+  }
+  if (envelope.error === "invalid_credentials") {
+    return new AccountError(
+      "current_password",
+      keyMessage(CURRENT_PASSWORD_WRONG_KEY)
+    )
+  }
+  const { field } = envelope
+  return new AccountError(
+    field === "name" || field === "email" || field === "current_password"
+      ? field
+      : null,
+    envelopeMessage(envelope)
+  )
+}
+
+/**
  * The status of an error that ra-core hands to `checkError`: the data
  * provider's `HttpError` carries it as `status`.
  *
@@ -791,8 +863,8 @@ function timeoutOption(
  *   access-change callback; see {@link AuthProviderOptions}.
  * @returns an ra-core `AuthProvider` with `login`, `logout`, `checkAuth`,
  *   `checkError`, `getIdentity` and `canAccess`, and backend3's
- *   `refreshSession`, `sessionAccount`, `hadSession`, `resumeSession` and
- *   `changePassword`. It has no
+ *   `refreshSession`, `sessionAccount`, `hadSession`, `resumeSession`,
+ *   `changePassword` and `updateAccount`. It has no
  *   `getPermissions`: the access map of `/auth/me` answers every access
  *   question, and the admin API decides every request itself (ADR 0007).
  * @throws {AuthProviderConfigError} when the options are invalid.
@@ -918,6 +990,39 @@ export function createAuthProvider(
     hadSession = true
     if (before !== undefined && !sameAccess(before, me)) {
       onAccessChange?.()
+    }
+  }
+
+  /**
+   * Sends a form about the own account, which may carry the current password.
+   * A session that ended waits for the in-place sign-in and is sent again.
+   *
+   * @param method - the HTTP method.
+   * @param endpoint - the endpoint, relative to the API base path.
+   * @param request - the JSON body.
+   * @returns the answer, or `undefined` when none arrived.
+   */
+  const sendForm = async (
+    method: "POST" | "PUT",
+    endpoint: string,
+    request: AccountRequest | ChangePasswordRequest
+  ): Promise<Response | undefined> => {
+    try {
+      return await sendWithSignIn(
+        () =>
+          fetch(`${apiBaseUrl}${endpoint}`, {
+            method,
+            credentials: "same-origin",
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(request),
+          }),
+        sessionExpiry
+      )
+    } catch {
+      return undefined
     }
   }
 
@@ -1302,29 +1407,39 @@ export function createAuthProvider(
     async changePassword(request: ChangePasswordRequest): Promise<void> {
       const began = sessionExpiry.round()
       const send = async () => {
-        let response: Response
-        try {
-          response = await sendWithSignIn(
-            () =>
-              fetch(`${apiBaseUrl}${CHANGE_PASSWORD_ENDPOINT}`, {
-                method: "POST",
-                credentials: "same-origin",
-                headers: {
-                  Accept: "application/json",
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify(request),
-              }),
-            sessionExpiry
-          )
-        } catch {
-          throw changePasswordError(undefined)
-        }
-        if (response.status !== 204) {
-          throw changePasswordError(await readJson(response))
+        const response = await sendForm(
+          "POST",
+          CHANGE_PASSWORD_ENDPOINT,
+          request
+        )
+        if (response?.status !== 204) {
+          throw changePasswordError(response && (await readJson(response)))
         }
       }
       await answerUnlessLeft(send(), sessionExpiry, began)
+    },
+
+    async updateAccount(request: AccountRequest): Promise<SessionAccount> {
+      const began = sessionExpiry.round()
+      const sentIn = generation
+      const send = async () => {
+        const response = await sendForm("PUT", ACCOUNT_ENDPOINT, request)
+        const body = response && (await readJson(response))
+        const me = response?.ok ? parseMeResponse(body) : undefined
+        if (me === undefined) {
+          throw accountError(body)
+        }
+        if (sentIn === generation) {
+          // A read still on its way may carry the old name and address:
+          // nobody keeps or shares its answer any more.
+          generation += 1
+          reading = undefined
+          queued = undefined
+          keep(me)
+        }
+        return { pid: me.pid, name: me.name, email: me.email }
+      }
+      return answerUnlessLeft(send(), sessionExpiry, began)
     },
 
     async refreshSession(): Promise<RefreshOutcome> {

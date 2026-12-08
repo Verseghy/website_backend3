@@ -31,6 +31,8 @@ import { randomBytes } from "node:crypto"
 
 import type { Page } from "@playwright/test"
 
+import { initials } from "../src/layout/initials.ts"
+
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 import { writtenLabelName } from "./written-labels.ts"
@@ -74,7 +76,7 @@ async function openMarkedAboutPage(page: Page): Promise<void> {
   // way, a new session check shares it, and with the old cookie it would
   // still find the session that the test is about to end.
   await expect(page.getByRole("button", { name: "Profil" })).toHaveText(
-    SEED_ACCOUNT.name.charAt(0)
+    initials(SEED_ACCOUNT.name)
   )
   // React never touches an attribute it did not render; a remounted page
   // would come without it.

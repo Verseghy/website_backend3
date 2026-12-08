@@ -199,8 +199,11 @@ stateDiagram-v2
 | `last_login_at` (timestamptz, NULL until the first login, [ADR 0010](0010-all-instants-stored-as-timestamptz.md)) | Shown in the users list as "Utolsó belépés", sortable. The list can be filtered by "never signed in" and by "last sign-in before a date". This is how stale accounts, such as last year's student writers, are found and switched off |
 | Authorship and history | Deactivated, trashed and anonymised users keep every `created_by` and `updated_by` reference, every revision they authored and every activity entry. Anonymisation deletes only the revisions of their own user record and clears the IP address of their own sign-in and account entries ([ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §6). Deactivated and trashed users still show their name, marked as inactive |
 | Own account ("Fiókom") | Every active user can change their name, change their e-mail address (with the current password), change their password, and manage two-factor. No permission is needed |
+| Avatar in the user menu (parity AUTH-08) | The initials of the name, made in the browser; no image and no request |
 | Safety guards ([ADR 0007](0007-authorization-four-roles-enforced-on-every-operation.md)) | Nobody can deactivate, delete or change the roles of their own account. The last active holder of the `admin` role cannot be deactivated, deleted or lose that role |
 | Anonymised (`anonymised_at` set) | Permanent delete sets it ([ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §6). The row keeps `deleted_at`, has `active = false`, and cannot be restored. It does not appear in the trash. Two CHECK constraints enforce this shape (below) |
+
+The avatar is the maintainer's answer of 2026-10-25. Asked "Should the user-menu avatar be initials rendered locally, a Gravatar image, or nothing?", the maintainer answered "Initials" (decision-register item D11; research: DECISIONS R9).
 
 **Import ([ADR 0017](0017-legacy-data-import-normalisation-and-defect-resolution.md)).** All 40 accounts are imported with their ids preserved and a new UUID `pid`. Each keeps its bcrypt hash and starts with `active = true`, `last_login_at = NULL`, `token_version = 0` and two-factor off. Roles and the 4 direct permission grants are mapped as described in [ADR 0007](0007-authorization-four-roles-enforced-on-every-operation.md). The importer drops the orphaned role assignment, the `remember_token` column and the `password_resets` table.
 
@@ -321,7 +324,7 @@ Follow-up work and what must be true in code and tests:
 
 ## References
 
-- research: DECISIONS 5, 10a, 10b, 10c, 10d, 10e, 33, 35 and 42 (2026-10-24); DECISIONS R9, decision-register item D07 (answer of 2026-10-25: the four section 8 defaults kept)
+- research: DECISIONS 5, 10a, 10b, 10c, 10d, 10e, 33, 35 and 42 (2026-10-24); DECISIONS R9, decision-register item D07 (answer of 2026-10-25: the four section 8 defaults kept) and item D11 (answer of 2026-10-25: the avatar of section 7)
 - research: DECISIONS R35 (D154, D155, D156), the answers of 2026-11-15 that keep the refresh answers of section 1 as built; research: third decision register D154 to D156 (the questions, their context and the options)
 - research: QUESTIONS Q5, Q10
 - research: SYNTHESIS §3.2 (backend1 authentication), §3.3.2 (role counts), §4.3.8 (auth tables), §6.3.2 (MySQL and hash probe), §6.4 (Loco authentication), §7.4 (iam)

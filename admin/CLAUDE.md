@@ -246,7 +246,15 @@ ADR 0005 (bindings) before changing anything here.
   (ADR 0006 §6), which sends the change with the auth provider's
   `changePassword`. The answer's new cookie keeps this browser signed in and
   every other session ends. Its length limits (`PASSWORD_LIMITS`) compile
-  only with the numbers of the generated `PasswordLimits`. A form with
+  only with the numbers of the generated `PasswordLimits`.
+  „Fiókom” opens `src/auth/AccountPage.tsx` (ADR 0006 §7), which saves the own
+  name and e-mail address with the auth provider's `updateAccount` and links
+  to the password change. A new address needs the current password. The
+  provider keeps the saved account, so the in-place sign-in below uses the new
+  address, and the page then asks ra-core for the identity again, which the
+  user menu shows too. The menu's avatar is the initials of the name
+  (`src/layout/initials.ts`), never an image from another site (ADR 0023 §6).
+  A form with
   a password input is never ra-core's `Form` or a `ResourceForm`: those
   fill their inputs from the location (`?source=`, `state.record`), and a
   link must not choose a password. Use react-hook-form's own `useForm`, as
@@ -573,7 +581,8 @@ A test that writes a label names it with `writtenLabelName` of
 `e2e/written-labels.ts`, so that the label list's tests, which run beside
 it, still hold. A test that signs
 out or changes the password ends the seed account's sessions, which the other
-tests share in parallel, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
+tests share in parallel, and one that changes the account's address stops their
+sign-ins, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
 that file in its own `sign-out` project, after every other admin test has passed,
 one test at a time. `e2e/storage.spec.ts` opens files under `/storage` in all
 three engines, so it needs

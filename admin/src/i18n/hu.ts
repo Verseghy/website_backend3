@@ -471,6 +471,9 @@ export const hu = {
         email: "E-mail-cím",
         roles: "Szerepkörök",
         extra_permissions: "Egyéni jogosultságok",
+        // The same in an account's revisions, whose changed fields the
+        // activity log names.
+        grants: "Egyéni jogosultságok",
         active: "Aktív",
         // The account's page: active, deactivated or in the trash.
         status: "Állapot",
@@ -832,6 +835,20 @@ export const hu = {
         "Ha kilépsz, a bejelentkezési oldalra jutsz, és a nem mentett módosítások elvesznek.",
       leave: "Kilépés",
     },
+    // The own account's page, from the user menu (ADR 0006 §7). The password
+    // input and its wrong password reuse `auth.change_password.*`.
+    account: {
+      title: "Fiókom",
+      name: "Név",
+      email: "E-mail-cím",
+      password_hint:
+        "Új e-mail-címhez a jelenlegi jelszavadat is meg kell adnod.",
+      saved: "A fiókod adatait elmentettük.",
+      // No answer, or one without a readable envelope: the server may have
+      // saved the account all the same.
+      failed:
+        "Nem tudjuk, sikerült-e a mentés. Frissítsd az oldalt, és nézd meg, hogy az új adatok látszanak-e!",
+    },
     // The own password change, from the user menu (ADR 0006 §6).
     change_password: {
       title: "Jelszó módosítása",
@@ -1041,6 +1058,7 @@ export const hu = {
     // A mistyped year, or one of the few days before 1984 without a midnight.
     field_invalid_day:
       "Ezt a napot nem lehet menteni. Adj meg egy 1984 és %{max_year} közötti napot!",
+    field_invalid_email: "Ez nem érvényes e-mail-cím.",
     // A save that was loaded from a revision which the record does not have.
     // It belongs to no input, so it is a notification; the button that it
     // names is in the notice above the form (`history.revert.undo`).
@@ -1078,6 +1096,10 @@ export const hu = {
       "A fájltípus nem engedélyezett. JPEG, PNG, GIF és WebP képet, valamint PDF-, Word-, Excel- és PowerPoint-fájlt tölthetsz fel, a tartalmához illő kiterjesztéssel.",
     // The upload dialog asks instead of showing this one.
     "media.file_exists": "Ebben a mappában már van „%{name}” nevű fájl.",
+    // An address that another account has, a deleted one included (ADR 0011
+    // §3).
+    "user.email_taken":
+      "A(z) „%{email}” címmel már van másik fiók. Adj meg másik e-mail-címet!",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",
