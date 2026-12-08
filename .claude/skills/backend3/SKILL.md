@@ -581,13 +581,15 @@ is its specification; each slice adds the step for its own tables.
    `DuplicateNames` in `src/domain/import_mysql/labels.rs` is the model):
    `detect` finds every instance in the source rows on every run, never from
    the file, each with its row ids, its public paths (`/posts/<id>`,
-   `/information/<slug>`) and the defect's proposed default of section 8.1
-   where the rule can compute one; `found` reads the precondition of an
-   entry whose row the rule no longer finds (for D3 it decides whether the
-   entry holds, for N7 whether it is no longer needed); `resolution` turns
-   a valid entry into what the step applies. How the defect's entries work
-   is the defect's own `DefectId::entry_policy` (ADR 0047 §4: required,
-   optional for D10, a fix made in the source for D3, an acceptance for N7
+   `/information/<slug>`, `/search/label/<id>`; another kind needs an ADR
+   that amends ADR 0047 §3, as ADR 0052 did for labels) and the defect's
+   proposed default of section 8.1 where the rule can compute one; `found`
+   reads the precondition of an entry whose row the rule no longer finds
+   (for D3 it decides whether the entry holds, for N7 whether it is no
+   longer needed); `resolution` turns a valid entry into what the step
+   applies. How the defect's entries work is the defect's own
+   `DefectId::entry_policy` (ADR 0047 §4: required, optional for D10, a fix
+   made in the source for D3, an acceptance for N7
    whose entry is listed as no longer needed once its unchanged body has
    no unplanned removal, none for D4 and D7), never the rule's. A value
    the report or the sheet shows is a `Value`; a new fixed word joins the

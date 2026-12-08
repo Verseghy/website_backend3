@@ -307,6 +307,10 @@ async fn apply_merges_the_duplicate_names_as_signed() {
                 .map(|record| &record["outcome"])
                 .collect();
             assert_eq!(outcomes, ["covered", "covered"]);
+            assert_eq!(
+                run.summary["defects"]["records"][0]["paths"],
+                json!(["/search/label/4", "/search/label/9"])
+            );
             let entry = activity_log::Entity::find()
                 .one(&ctx.db)
                 .await
@@ -315,12 +319,14 @@ async fn apply_merges_the_duplicate_names_as_signed() {
             let details = entry.details.expect("details");
             assert_eq!(details["resolved"], json!({ "D8": [4, 5, 9, 22, 31] }));
 
-            // The sheet shows the groups and the kept labels, never a name.
+            // The sheet shows the groups, the public page of each label (ADR
+            // 0052) and the kept labels, never a name.
             assert!(
                 run.sheet.ends_with(
                     "\n## D8: Többször szereplő címkenevek\n\n\
                      | Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás |\n\
-                     |---|---|---|\n| 4, 9 | - | 4 |\n| 5, 22, 31 | - | 22 |\n"
+                     |---|---|---|\n| 4, 9 | /search/label/4, /search/label/9 | 4 |\n\
+                     | 5, 22, 31 | /search/label/5, /search/label/22, /search/label/31 | 22 |\n"
                 ),
                 "{}",
                 run.sheet
@@ -377,8 +383,10 @@ async fn an_uncovered_and_a_changed_group_fail_a_dry_run_and_stop_apply() {
                 ])
             );
             assert!(
-                run.sheet
-                    .ends_with("\n| 4, 9 | - | 9 |\n| 5, 22, 31 | - | 5 |\n"),
+                run.sheet.ends_with(
+                    "\n| 4, 9 | /search/label/4, /search/label/9 | 9 |\n\
+                     | 5, 22, 31 | /search/label/5, /search/label/22, /search/label/31 | 5 |\n"
+                ),
                 "{}",
                 run.sheet
             );
