@@ -651,6 +651,20 @@ export const hu = {
       same: "Az itt látható mezők a két változatban megegyeznek.",
       empty: "üres",
     },
+    // Loading an earlier revision into the edit form (ADR 0011 §4, "Revert").
+    // Nothing is stored until the form is saved, which the notice says.
+    revert: {
+      action: "Visszaállítás erre a változatra",
+      // The button's name, which also says which revision it loads.
+      action_for: "Visszaállítás erre a változatra: %{number}. változat",
+      loaded:
+        "Betöltve az űrlapba: %{number}. változat. Még semmi sem változott: a visszaállításhoz mentsd el az űrlapot!",
+      // The labels of the fields whose stored value named something that is
+      // gone for good.
+      dropped:
+        "Az azóta véglegesen törölt elemek kimaradtak. Érintett mezők: %{fields}.",
+      undo: "Betöltés visszavonása",
+    },
     actor: {
       system: "Rendszer",
       import: "Importálás",
@@ -946,6 +960,11 @@ export const hu = {
       "A szöveg nem tárolható vezérlőkaraktert (U+0000) tartalmaz. Töröld, vagy írd be újra a szöveget!",
     field_invalid_color:
       "A színt #rrggbb formában kell megadni, például #1E88E5.",
+    // A save that was loaded from a revision which the record does not have.
+    // It belongs to no input, so it is a notification; the button that it
+    // names is in the notice above the form (`history.revert.undo`).
+    invalid_revert_of:
+      "A betöltött változat nem található ennek az elemnek az előzményei között, ezért a mentés nem sikerült. Kattints a „Betöltés visszavonása” gombra, és próbáld újra!",
     // A label name that a live label already has (ADR 0021 §4's 409 row).
     // The comparison ignores case, so the message says so; `name` is the
     // name as sent. A dotted code: polyglot reaches it as

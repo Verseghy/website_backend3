@@ -126,7 +126,13 @@ impl SafetyNetEntity for LabelSaves {
         .map(|label| label.id)
     }
 
-    async fn update(&self, txn: &DatabaseTransaction, actor: Actor, id: i64) -> ModelResult<()> {
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
         let current = Model::find_live_by_id(txn, id).await?;
         let color = if current.color == "#336699" {
             "#993366"
@@ -136,7 +142,7 @@ impl SafetyNetEntity for LabelSaves {
         let next = input(&format!("{} +", current.name), color);
         current
             .into_active_model()
-            .edit(txn, actor, &next, None)
+            .edit(txn, actor, &next, revert_of, None)
             .await
             .map(|_| ())
     }
@@ -306,7 +312,7 @@ async fn a_save_that_meets_an_uncommitted_name_waits_for_its_outcome() {
                             .await
                             .expect("live")
                             .into_active_model()
-                            .edit(&txn, actor, &next, None)
+                            .edit(&txn, actor, &next, None, None)
                             .await
                     } else {
                         Model::create(&txn, actor, &next, None).await
@@ -376,7 +382,7 @@ async fn an_edit_may_change_the_case_of_its_own_name_but_not_take_another_s() {
         let renamed = news
             .clone()
             .into_active_model()
-            .edit(&txn, actor, &input("HÍREK", "#123456"), None)
+            .edit(&txn, actor, &input("HÍREK", "#123456"), None, None)
             .await
             .expect("its own name in another case");
         txn.commit().await.expect("commit");
@@ -387,7 +393,7 @@ async fn an_edit_may_change_the_case_of_its_own_name_but_not_take_another_s() {
             sport
                 .clone()
                 .into_active_model()
-                .edit(txn, actor, &input("hírek", "#123456"), None)
+                .edit(txn, actor, &input("hírek", "#123456"), None, None)
                 .await
         })
         .await;
@@ -422,7 +428,7 @@ async fn an_edit_of_a_missing_or_trashed_label_is_not_found() {
                     id: ActiveValue::Unchanged(id),
                     ..Default::default()
                 }
-                .edit(txn, actor, &input("Új név", "#654321"), None)
+                .edit(txn, actor, &input("Új név", "#654321"), None, None)
                 .await
             })
             .await;
@@ -443,7 +449,7 @@ async fn an_edit_of_a_missing_or_trashed_label_is_not_found() {
         // Without an id there is no row to edit: refused before any query.
         let outcome = refused_save(db, async |txn| {
             ActiveModel::default()
-                .edit(txn, actor, &input("Új név", "#654321"), None)
+                .edit(txn, actor, &input("Új név", "#654321"), None, None)
                 .await
         })
         .await;
@@ -467,7 +473,7 @@ async fn an_edit_that_changes_nothing_still_writes_a_revision_listing_no_field()
         label
             .clone()
             .into_active_model()
-            .edit(&txn, actor, &input(" Hírek ", "#123456"), None)
+            .edit(&txn, actor, &input(" Hírek ", "#123456"), None, None)
             .await
             .expect("the same values");
         txn.commit().await.expect("commit");
@@ -514,7 +520,7 @@ async fn an_edit_lists_exactly_the_fields_it_changed() {
                 .await
                 .expect("live")
                 .into_active_model()
-                .edit(&txn, actor, &input(name, color), None)
+                .edit(&txn, actor, &input(name, color), None, None)
                 .await
                 .expect("saved");
             txn.commit().await.expect("commit");

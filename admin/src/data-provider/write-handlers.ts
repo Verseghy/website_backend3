@@ -10,7 +10,9 @@
  * {@link createWriteHandlers}, beside its `createListHandlers`, and writes
  * only `toRequest`, which picks the DTO's members from the form's values:
  * the server refuses a body with any other member (`422 invalid_body`), and
- * ra-core's `data` is the whole record, its `id` included.
+ * ra-core's `data` is the whole record, its `id` included. An update whose
+ * form holds a loaded revision (`./loaded-revision.ts`) also sends its number
+ * as `revert_of`, which every update takes beside its DTO (ADR 0011 §4).
  *
  * Each handler sends through its context's `request`, so a save whose
  * session ended waits for the in-place sign-in and is sent again after it
@@ -30,6 +32,7 @@ import {
   parseErrorEnvelope,
   refusalError,
 } from "@/api/error-envelope"
+import type { UpdateRequest } from "@/bindings/UpdateRequest"
 
 import {
   DataProviderConfigError,
@@ -38,6 +41,7 @@ import {
 } from "./data-provider"
 import { recordId } from "./list-contract"
 import { UnreadableAnswerError, readJson, type ListRow } from "./list-handlers"
+import { loadedRevision } from "./loaded-revision"
 
 /** Options of {@link createWriteHandlers}. */
 export interface WriteHandlersOptions<Row extends ListRow> {
@@ -157,6 +161,10 @@ export function createWriteHandlers<Row extends ListRow>(
     id?: number
   ): Promise<Row> => {
     const request = toRequest(data)
+    // A create form never holds one.
+    const revert_of = loadedRevision(data)
+    const sent: UpdateRequest<object> =
+      revert_of === undefined ? request : { ...request, revert_of }
     let response: Response
     try {
       response = await context.request(target, {
@@ -165,13 +173,14 @@ export function createWriteHandlers<Row extends ListRow>(
           Accept: "application/json",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(request),
+        body: JSON.stringify(sent),
       })
     } catch (error) {
       throw new Error(REFUSED_WITHOUT_ENVELOPE_KEY, { cause: error })
     }
     const body = await readJson(response)
     if (!response.ok) {
+      // Without `revert_of`, which has no input.
       throw saveRefusalError(response.status, body, request)
     }
     const record = parseRow(body)

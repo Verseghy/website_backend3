@@ -2,7 +2,8 @@
  * The history panel (parity NEW-06, NEW-07; ADR 0011 §8) on the label edit
  * page, in the whole admin over the fake admin API of
  * `src/test/labels-admin.tsx`. The comparison's pure parts are tested in
- * `compare-revisions.test.ts`.
+ * `compare-revisions.test.ts`, and the buttons that load a revision into the
+ * form in `LoadedRevision.test.tsx`.
  */
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -161,7 +162,15 @@ describe("HistoryPanel", () => {
     mount(REVISIONS)
     await toggle()
     expect(await table(hu.history.revisions)).toEqual([
-      ["Előtte", "Utána", "Változat", "Időpont", "Ki", "Miért készült"],
+      [
+        "Előtte",
+        "Utána",
+        "Változat",
+        "Időpont",
+        "Ki",
+        "Miért készült",
+        "Művelet",
+      ],
       [
         "",
         "",
@@ -169,6 +178,7 @@ describe("HistoryPanel", () => {
         "2026. 10. 24. 13:00",
         "Próba Szerkesztő",
         "Módosítás",
+        "",
       ],
       [
         "",
@@ -177,6 +187,7 @@ describe("HistoryPanel", () => {
         "2026. 10. 24. 12:00",
         "Volt ÍróInaktív",
         "Módosítás",
+        hu.history.revert.action,
       ],
       [
         "",
@@ -185,6 +196,7 @@ describe("HistoryPanel", () => {
         "2026. 10. 24. 11:00",
         "Importálás",
         "Importálás a régi adminból",
+        hu.history.revert.action,
       ],
     ])
   })
@@ -204,13 +216,44 @@ describe("HistoryPanel", () => {
     expect(radio("Előtte", 3)).toBeDisabled()
     expect(radio("Utána", 2)).toBeDisabled()
     await userEvent.click(radio("Előtte", 1))
+    await screen.findByRole("cell", { name: "Régi" })
     expect((await table(title))[1]).toEqual(["Névmódosult", "Régi", "Hírek"])
     await userEvent.click(radio("Utána", 2))
+    await screen.findByRole("cell", { name: "<img src=x onerror=alert(1)>" })
     expect((await table(title))[1]).toEqual([
       "Névmódosult",
       "Régi",
       "<img src=x onerror=alert(1)>",
     ])
+  })
+
+  it("keeps the last comparison while a newly picked revision loads", async () => {
+    const api = mount(REVISIONS)
+    await toggle()
+    const title = hu.history.compare.title
+    const last = await table(title)
+    await screen.findByText(hu.activity.none)
+    const answerNow = api.fetch.getMockImplementation()!
+    let letGo = () => {}
+    const held = new Promise<void>((resolve) => {
+      letGo = resolve
+    })
+    api.fetch.mockImplementationOnce(async (...request) => {
+      await held
+      return answerNow(...request)
+    })
+    await userEvent.click(radio("Előtte", 1))
+    expect(radio("Előtte", 1)).toBeChecked()
+    expect(await table(title)).toEqual(last)
+    letGo()
+    await waitFor(async () =>
+      expect((await table(title))[0]).toEqual([
+        "Mező",
+        "Előtte: 1. változat",
+        "Utána: 3. változat",
+      ])
+    )
+    expect((await table(title))[1]).toEqual(["Névmódosult", "Régi", "Hírek"])
   })
 
   it("says that two revisions hold the same", async () => {
@@ -272,6 +315,7 @@ describe("HistoryPanel", () => {
       screen.queryByRole("button", { name: hu.history.older_revisions })
     ).toBeNull()
     await userEvent.click(radio("Előtte", 1))
+    await screen.findByRole("cell", { name: "Hírek 1" })
     expect((await table(hu.history.compare.title))[1]).toEqual([
       "Névmódosult",
       "Hírek 1",
@@ -352,6 +396,7 @@ describe("HistoryPanel", () => {
       screen.getByRole("button", { name: hu.app.form.save_and_edit })
     )
     await screen.findByText("4. változat")
+    await screen.findByRole("cell", { name: "Friss hírek" })
     expect((await table(hu.history.compare.title))[1]).toEqual([
       "Névmódosult",
       "Hírek",

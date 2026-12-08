@@ -12,6 +12,10 @@
 //!   entry that names the record and that revision.
 //! - **Update** writes the next revision (reason `update`) and one `update`
 //!   entry whose `details` list exactly the changed field names.
+//! - **Revert** is the update method with the number of an earlier revision:
+//!   the same, with the reason `revert` and a `revert` entry that also holds
+//!   the number. One that names no revision of the record is refused
+//!   (ADR 0011 §4, "Revert").
 //! - **One transaction, one instant**: the revision's `created_at`, the
 //!   entry's `occurred_at` and the record's audit columns are the same
 //!   instant, the start of the save's transaction on PostgreSQL's clock
@@ -41,7 +45,7 @@ use std::future::Future;
 use backend3::{
     domain::{
         activity::{Action, Actor, CHANGED_FIELDS_KEY},
-        revision::{Reason, RevisionSnapshot, snapshot_object},
+        revision::{REVERT_OF_KEY, Reason, RevisionSnapshot, UnknownRevertOf, snapshot_object},
     },
     models::{activity_log, revisions},
 };
@@ -77,11 +81,14 @@ pub trait SafetyNetEntity {
     /// - `txn`: the save's transaction.
     /// - `actor`: who saves it.
     /// - `id`: the record.
+    /// - `revert_of`: passed on to the update method. The values stay those
+    ///   of an update: an editor may change a loaded revision before saving.
     fn update(
         &self,
         txn: &DatabaseTransaction,
         actor: Actor,
         id: i64,
+        revert_of: Option<i32>,
     ) -> impl Future<Output = ModelResult<()>>;
 
     /// The fields that [`Self::update`] changes, as its `update` entry must
@@ -127,7 +134,8 @@ const REMOVE_REFUSAL: &str = "DROP TRIGGER safety_net_refuse_entry ON activity_l
      DROP FUNCTION safety_net_refuse_entry()";
 
 /// Runs every check of the module documentation for `entity`, as `actor`:
-/// a create, two updates, and a failed create and a failed update.
+/// a create, an update, a revert, a revert to a revision that the record does
+/// not have, and a failed create and a failed update.
 ///
 /// - `db`: the test's pool (`ctx.db`); every check commits on it.
 /// - `entity`: the entity under test.
@@ -141,8 +149,9 @@ pub async fn assert_safety_net<E: SafetyNetEntity>(
     actor: Actor,
 ) -> i64 {
     let id = assert_create(db, entity, actor).await;
-    assert_update(db, entity, actor, id).await;
-    assert_update(db, entity, actor, id).await;
+    assert_update(db, entity, actor, id, None).await;
+    assert_update(db, entity, actor, id, Some(1)).await;
+    assert_unknown_revert_is_refused(db, entity, actor, id).await;
     assert_failed_entry_rolls_back(db, entity, actor, None).await;
     assert_failed_entry_rolls_back(db, entity, actor, Some(id)).await;
     id
@@ -211,19 +220,55 @@ pub async fn assert_create<E: SafetyNetEntity>(
     id
 }
 
-/// Updates record `id` and checks that it got the next revision and one
-/// `update` entry listing exactly the changed fields, in one transaction.
+/// Runs a revert of record `id` to the revision after its latest, and checks
+/// that the update method refuses it as `record_save` does.
 ///
 /// - `db`: the test's pool.
 /// - `entity`: the entity under test.
 /// - `actor`: who saves it.
-/// - `id`: a record that [`assert_create`] made.
-pub async fn assert_update<E: SafetyNetEntity>(
+/// - `id`: a record with a revision.
+async fn assert_unknown_revert_is_refused<E: SafetyNetEntity>(
     db: &DatabaseConnection,
     entity: &E,
     actor: Actor,
     id: i64,
 ) {
+    let entity_type = E::Snapshot::ENTITY_TYPE;
+    let revisions = revisions_of::<E>(db, id).await;
+    let revert_of = revisions.last().expect("a revision").revision_no + 1;
+    let txn = db.begin().await.expect("begin the revert");
+    let outcome = entity.update(&txn, actor, id, Some(revert_of)).await;
+    txn.rollback().await.expect("roll the revert back");
+    assert_eq!(
+        outcome
+            .as_ref()
+            .err()
+            .and_then(revisions::unknown_revert_of),
+        Some(UnknownRevertOf { revert_of }),
+        "a revert of {entity_type} {id} to a revision that it does not have: {outcome:?}"
+    );
+}
+
+/// Updates record `id` and checks that it got the next revision and one
+/// `update` (or `revert`) entry listing exactly the changed fields, in one
+/// transaction.
+///
+/// - `db`: the test's pool.
+/// - `entity`: the entity under test.
+/// - `actor`: who saves it.
+/// - `id`: a record that [`assert_create`] made.
+/// - `revert_of`: one of its revisions for a revert, `None` for an update.
+pub async fn assert_update<E: SafetyNetEntity>(
+    db: &DatabaseConnection,
+    entity: &E,
+    actor: Actor,
+    id: i64,
+    revert_of: Option<i32>,
+) {
+    let (reason, action) = match revert_of {
+        Some(_) => (Reason::Revert, Action::Revert),
+        None => (Reason::Update, Action::Update),
+    };
     let entity_type = E::Snapshot::ENTITY_TYPE;
     let totals = Totals::read::<E>(db).await;
     let before = revisions_of::<E>(db, id).await;
@@ -231,7 +276,7 @@ pub async fn assert_update<E: SafetyNetEntity>(
     let audit_before = Audit::read::<E>(db, id).await;
     let txn = db.begin().await.expect("begin the update");
     entity
-        .update(&txn, actor, id)
+        .update(&txn, actor, id, revert_of)
         .await
         .unwrap_or_else(|error| panic!("update record {id} of {entity_type}: {error}"));
     txn.commit().await.expect("commit the update");
@@ -254,14 +299,14 @@ pub async fn assert_update<E: SafetyNetEntity>(
         previous + 1,
         "an update of {entity_type} {id} takes the next revision number"
     );
-    assert_revision(db, entity, actor, revision, Reason::Update).await;
+    assert_revision(db, entity, actor, revision, reason).await;
     let entry = only_new_entry::<E>(db, id, entries_before).await;
     assert_entry(
         entity,
         actor,
         &entry,
         revision,
-        Action::Update,
+        action,
         &db_snapshot(db, entity, id).await,
     );
     let mut expected = entity.changed_fields();
@@ -275,6 +320,15 @@ pub async fn assert_update<E: SafetyNetEntity>(
         Some(&Value::from(expected.clone())),
         "the update entry of {entity_type} {id} lists exactly the changed fields {expected:?} \
          (ADR 0011 §5)"
+    );
+    assert_eq!(
+        entry
+            .details
+            .as_ref()
+            .and_then(|details| details.get(REVERT_OF_KEY)),
+        revert_of.map(Value::from).as_ref(),
+        "the {action} entry of {entity_type} {id} holds the revision that the save was loaded \
+         from, and only a revert was loaded from one"
     );
 
     let audit = Audit::read::<E>(db, id).await;
@@ -318,7 +372,7 @@ pub async fn assert_failed_entry_rolls_back<E: SafetyNetEntity>(
         None => None,
     };
     assert_refused_entry_fails(db, entity_type, async |txn| match id {
-        Some(id) => entity.update(txn, actor, id).await,
+        Some(id) => entity.update(txn, actor, id, None).await,
         None => entity.create(txn, actor).await.map(|_| ()),
     })
     .await;

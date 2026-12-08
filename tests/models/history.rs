@@ -1,24 +1,128 @@
 //! The reads of a record's history (`models::history`, ADR 0011 §4, §8) over
 //! the probe entity, whose snapshot type has an earlier version: an old
 //! snapshot is read in the current shape, and one that a newer release wrote
-//! only with the fields that this one knows. The rest of the module is
+//! only with the fields that this one knows. Ids of other rows come with
+//! those that were permanently deleted since. The rest of the module is
 //! tested through its routes (`tests/requests/admin_history.rs`).
 
 use backend3::{
-    domain::{activity::Actor, revision::RevisionSnapshot},
+    domain::{
+        activity::Actor,
+        revision::{Reference, RevisionSnapshot},
+    },
     models::{
-        history::snapshot_fields,
+        history::{SnapshotField, snapshot_fields},
         trash::{self, is_outside_trash},
     },
 };
 use loco_rs::model::ModelError;
 use sea_orm::{ConnectionTrait, TransactionTrait};
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::support::{
     probe_notes::{self, ProbeNoteRevision, first_note, note, notes},
     with_app,
 };
+
+/// A snapshot type with a list of labels and one note.
+#[derive(Serialize, Deserialize)]
+struct ProbeLinkRevision {
+    title: String,
+    label_ids: Vec<i64>,
+    note_id: Option<i64>,
+}
+
+impl RevisionSnapshot for ProbeLinkRevision {
+    const ENTITY_TYPE: &'static str = "probe_links";
+    const SCHEMA_VERSION: i32 = 1;
+    const FIELDS: &'static [&'static str] = &["title", "label_ids", "note_id"];
+    const REFERENCES: &'static [Reference] = &[
+        Reference {
+            field: "label_ids",
+            table: "labels",
+        },
+        Reference {
+            field: "note_id",
+            table: "probe_notes",
+        },
+    ];
+}
+
+/// A field whose ids, if it has any, all name a row.
+const fn field(name: &'static str, value: Value) -> SnapshotField {
+    SnapshotField {
+        name,
+        value,
+        purged_ids: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn ids_of_purged_rows_are_named_and_those_of_trashed_rows_are_not() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        probe_notes::create_table(db).await;
+        // Label 2 is in the trash; labels 8 and 9 and note 7 are no rows.
+        db.execute_unprepared(
+            "INSERT INTO labels (id, name, color, deleted_at) VALUES \
+             (1, 'Hírek', '#123456', NULL), (2, 'Régi', '#123456', CURRENT_TIMESTAMP); \
+             INSERT INTO probe_notes (id, title, color) VALUES (6, 'Próba', '#123456'); \
+             INSERT INTO revisions (entity_type, entity_id, revision_no, reason, schema_version, \
+             snapshot) VALUES \
+             ('probe_links', 4, 1, 'create', 1, \
+              '{\"title\": \"A\", \"label_ids\": [9, 2, 8, 1, 9], \"note_id\": 7}'), \
+             ('probe_links', 4, 2, 'update', 1, \
+              '{\"title\": \"A\", \"label_ids\": [1], \"note_id\": 6}'), \
+             ('probe_links', 4, 3, 'update', 1, \
+              '{\"title\": \"A\", \"label_ids\": [], \"note_id\": null}')",
+        )
+        .await
+        .expect("insert the rows");
+        for (number, expected) in [
+            (
+                1,
+                [
+                    field("title", json!("A")),
+                    // The value stays as stored, for the comparison.
+                    SnapshotField {
+                        purged_ids: vec![8, 9],
+                        ..field("label_ids", json!([9, 2, 8, 1, 9]))
+                    },
+                    SnapshotField {
+                        purged_ids: vec![7],
+                        ..field("note_id", json!(7))
+                    },
+                ],
+            ),
+            (
+                2,
+                [
+                    field("title", json!("A")),
+                    field("label_ids", json!([1])),
+                    field("note_id", json!(6)),
+                ],
+            ),
+            (
+                3,
+                [
+                    field("title", json!("A")),
+                    field("label_ids", json!([])),
+                    field("note_id", json!(null)),
+                ],
+            ),
+        ] {
+            assert_eq!(
+                snapshot_fields::<ProbeLinkRevision>(db, 4, number)
+                    .await
+                    .expect("a snapshot"),
+                expected,
+                "revision {number}"
+            );
+        }
+    })
+    .await;
+}
 
 #[tokio::test]
 async fn a_snapshot_is_read_in_the_current_shape_whatever_release_wrote_it() {
@@ -40,14 +144,17 @@ async fn a_snapshot_is_read_in_the_current_shape_whatever_release_wrote_it() {
         assert_eq!(
             fields(4, 1).await.expect("an old snapshot"),
             [
-                ("title", json!("Próba")),
-                ("body", json!(null)),
-                ("color", json!("#123456")),
+                field("title", json!("Próba")),
+                field("body", json!(null)),
+                field("color", json!("#123456")),
             ]
         );
         assert_eq!(
             fields(4, 2).await.expect("a newer snapshot"),
-            [("title", json!("Próba")), ("color", json!("#123456"))]
+            [
+                field("title", json!("Próba")),
+                field("color", json!("#123456")),
+            ]
         );
         for (id, number) in [(4, 3), (5, 1)] {
             assert!(

@@ -48,7 +48,9 @@
 //! cannot store: `field_required`, `field_too_long` (`params`: `max`),
 //! `field_invalid_character` and `field_invalid_color`, each a `422` whose
 //! `field` is the request member (`dtos::admin::write`). Every resource's
-//! fields are refused by the same rules, so they are `snake_case`. The label
+//! fields are refused by the same rules, so they are `snake_case`. So is
+//! `invalid_revert_of`, the `422` of an update that names, as the one it was
+//! loaded from, a revision that the record does not have (ADR 0011 §4). The label
 //! writes add the first resource rule, `label.name_taken`, the `409` of a
 //! name that a live label already has (ADR 0021 §4's 409 row).
 //!
@@ -228,6 +230,9 @@ pub enum ErrorCode {
     /// `422`: a colour field of a create or an update is not `#rrggbb`, a
     /// `#` and six hexadecimal digits. `field`: the field.
     FieldInvalidColor,
+    /// `422`: an update says that its values were loaded from a revision that
+    /// the record does not have. `field`: `revert_of`.
+    InvalidRevertOf,
     /// `409`: a live label already has the name, compared without regard to
     /// case; a label in the trash does not count. `field`: `name`;
     /// `params`: `name`, the name as sent, trimmed.
@@ -344,6 +349,7 @@ impl ErrorCode {
             | Self::FieldTooLong
             | Self::FieldInvalidCharacter
             | Self::FieldInvalidColor
+            | Self::InvalidRevertOf
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
@@ -430,6 +436,7 @@ impl ErrorCode {
             Self::FieldTooLong => "The field is longer than its limit",
             Self::FieldInvalidCharacter => "The field holds a character that cannot be stored",
             Self::FieldInvalidColor => "The colour is not of the form #rrggbb",
+            Self::InvalidRevertOf => "The record has no such revision to revert to",
             Self::LabelNameTaken => {
                 "A label that is not in the trash already has this name, compared without regard \
                  to case"
@@ -580,6 +587,7 @@ mod tests {
                 "field_invalid_character",
             ),
             (ErrorCode::FieldInvalidColor, 422, "field_invalid_color"),
+            (ErrorCode::InvalidRevertOf, 422, "invalid_revert_of"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
             (
                 ErrorCode::LabelRestoreNameTaken,
@@ -657,7 +665,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken" | "label.restore_name_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

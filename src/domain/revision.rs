@@ -32,6 +32,18 @@
 //! refuses a type that lists one of [`RICH_TEXT_COLUMNS`] and does not name
 //! it.
 //!
+//! **Ids of other rows are named.** A row that a snapshot names by its id can
+//! be purged later, and a revert drops such an id (ADR 0011 §4, "Revert"). So
+//! a type names each field that holds ids with the table they belong to
+//! ([`RevisionSnapshot::REFERENCES`]), and `models::history` looks them up.
+//! [`check_snapshot_type`] refuses a type that lists an `..._id` or `..._ids`
+//! field and does not name it.
+//!
+//! **A revert names its revision.** A save that an editor loaded from an
+//! earlier revision has the reason `revert`, and its entry holds that
+//! revision's number ([`REVERT_OF_KEY`]). The number comes from the client, so
+//! [`check_revert_of`] compares it with the record's own revisions.
+//!
 //! **Shape changes upcast, never rewrite.** Stored snapshots keep the
 //! version they were written with. When a snapshot type changes shape, its
 //! [`RevisionSnapshot::SCHEMA_VERSION`] goes up by one and the type adds one
@@ -107,6 +119,19 @@ impl Reason {
     #[must_use]
     pub const fn is_import(self) -> bool {
         matches!(self, Self::Import | Self::ImportOriginal)
+    }
+
+    /// The reason of a save of an existing record: [`Reason::Revert`] when the
+    /// editor loaded an earlier revision into the form first, otherwise
+    /// [`Reason::Update`].
+    ///
+    /// - `revert_of`: the number of that revision, if any.
+    #[must_use]
+    pub const fn of_edit(revert_of: Option<i32>) -> Self {
+        match revert_of {
+            Some(_) => Self::Revert,
+            None => Self::Update,
+        }
     }
 
     /// The activity action that records a save of this reason: `create`,
@@ -187,6 +212,17 @@ pub const SECRET_FIELDS: &[&str] = &[
 /// rich-text column of another name is added here.
 pub const RICH_TEXT_COLUMNS: &[&str] = &["content"];
 
+/// A snapshot field that holds ids of another table's rows: one id, `null`,
+/// or a list of ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reference {
+    /// The field, one of [`RevisionSnapshot::FIELDS`], for example
+    /// `label_ids`.
+    pub field: &'static str,
+    /// The table whose `id` column the ids are in, for example `labels`.
+    pub table: &'static str,
+}
+
 /// One step of a snapshot type's upcaster registry: it converts a stored
 /// snapshot of version [`UpcastStep::from`] into the shape of the next
 /// version.
@@ -238,8 +274,8 @@ pub enum UpcastStepError {
 ///
 /// ```
 /// use backend3::domain::revision::{
-///     RevisionSnapshot, SnapshotObject, UpcastStep, UpcastStepError, check_snapshot_type,
-///     read_snapshot, snapshot_object,
+///     Reference, RevisionSnapshot, SnapshotObject, UpcastStep, UpcastStepError,
+///     check_snapshot_type, read_snapshot, snapshot_object,
 /// };
 /// use serde::{Deserialize, Serialize};
 /// use serde_json::{Value, json};
@@ -264,6 +300,10 @@ pub enum UpcastStepError {
 ///     const ENTITY_TYPE: &'static str = "notes";
 ///     const SCHEMA_VERSION: i32 = 2;
 ///     const FIELDS: &'static [&'static str] = &["title", "body", "label_ids"];
+///     const REFERENCES: &'static [Reference] = &[Reference {
+///         field: "label_ids",
+///         table: "labels",
+///     }];
 ///     const UPCASTS: &'static [UpcastStep] = &[UpcastStep {
 ///         from: 1,
 ///         apply: rename_name_to_title,
@@ -302,6 +342,12 @@ pub trait RevisionSnapshot: Serialize + DeserializeOwned {
     /// listed one of [`RICH_TEXT_COLUMNS`] among them. The history does not
     /// send them as stored (ADR 0011 §4, "Display"; `super::history`).
     const RICH_TEXT_FIELDS: &'static [&'static str] = &[];
+
+    /// Those of [`RevisionSnapshot::FIELDS`] that hold ids of other rows,
+    /// every field whose name ends in `_id` or `_ids` among them. The history
+    /// says which of the ids a permanent delete has removed since, and a
+    /// revert leaves those out (ADR 0011 §4, "Revert").
+    const REFERENCES: &'static [Reference] = &[];
 
     /// The upcaster registry: one step from each earlier version to the
     /// next, in order, so [`RevisionSnapshot::SCHEMA_VERSION`] `- 1` steps.
@@ -428,13 +474,51 @@ pub enum SnapshotTypeError {
         /// The unlisted field name.
         field: &'static str,
     },
+    /// A field that holds ids, by its name, is not named as a reference.
+    #[error(
+        "the revision snapshot of {entity_type} lists {field:?} without naming the table of its \
+         ids in REFERENCES; a revert could not tell which of them were purged (ADR 0011 §4, \
+         \"Revert\")"
+    )]
+    UnnamedReference {
+        /// The snapshot type's entity type.
+        entity_type: &'static str,
+        /// The field name, which ends in `_id` or `_ids`.
+        field: &'static str,
+    },
+    /// A reference is not in the allow-list.
+    #[error(
+        "the revision snapshot of {entity_type} names {field:?} in REFERENCES, but its FIELDS do \
+         not list it"
+    )]
+    UnlistedReference {
+        /// The snapshot type's entity type.
+        entity_type: &'static str,
+        /// The unlisted field name.
+        field: &'static str,
+    },
+    /// The table of a reference is not a `snake_case` table name.
+    #[error(
+        "the revision snapshot of {entity_type} says that {field:?} holds ids of {table:?}, which \
+         is not a table name: lowercase ASCII letters, digits and underscores, like `labels`"
+    )]
+    ReferenceTableNotSnakeCase {
+        /// The snapshot type's entity type.
+        entity_type: &'static str,
+        /// The reference's field.
+        field: &'static str,
+        /// The refused table name.
+        table: &'static str,
+    },
 }
 
 /// Checks the constants of the snapshot type `S` against the rules of
 /// [`RevisionSnapshot`]: a `snake_case` entity type, a version from 1, one
 /// upcaster step per version step in order, a non-empty allow-list of
 /// distinct `snake_case` names without a secret, whose rich-text columns are
-/// all named as rich text, and no rich-text field outside that list.
+/// all named as rich text and whose ids are all named as references, no
+/// rich-text field outside that list, and no reference outside it or to
+/// something that is not a table name.
 ///
 /// The model runs it before every write, and each snapshot type's unit test
 /// runs it, so a gap in a registry fails the type's own tests first.
@@ -496,10 +580,30 @@ pub fn check_snapshot_type<S: RevisionSnapshot>() -> Result<(), SnapshotTypeErro
         if RICH_TEXT_COLUMNS.contains(&field) && !S::RICH_TEXT_FIELDS.contains(&field) {
             return Err(SnapshotTypeError::UnnamedRichText { entity_type, field });
         }
+        if (field.ends_with("_id") || field.ends_with("_ids"))
+            && !S::REFERENCES
+                .iter()
+                .any(|reference| reference.field == field)
+        {
+            return Err(SnapshotTypeError::UnnamedReference { entity_type, field });
+        }
     }
     for &field in S::RICH_TEXT_FIELDS {
         if !seen.contains(field) {
             return Err(SnapshotTypeError::UnlistedRichText { entity_type, field });
+        }
+    }
+    for &Reference { field, table } in S::REFERENCES {
+        if !seen.contains(field) {
+            return Err(SnapshotTypeError::UnlistedReference { entity_type, field });
+        }
+        // The name goes into the lookup's SQL.
+        if !is_snake_case(table) {
+            return Err(SnapshotTypeError::ReferenceTableNotSnakeCase {
+                entity_type,
+                field,
+                table,
+            });
         }
     }
     Ok(())
@@ -688,8 +792,7 @@ pub fn upcast<S: RevisionSnapshot>(
 }
 
 /// Reads a stored snapshot as the current snapshot type `S`: its object is
-/// upcast from `version` ([`upcast`]) and then deserialised. The history's
-/// revert loads a revision this way (ADR 0011 §4, "Revert").
+/// upcast from `version` ([`upcast`]) and then deserialised.
 ///
 /// - `version`: the revision's stored `schema_version`.
 /// - `snapshot`: the revision's stored snapshot.
@@ -850,16 +953,64 @@ pub enum RevisionError {
         /// The refused reason.
         reason: Reason,
     },
-    /// Extra entry details that use the key of the changed field names.
+    /// Extra entry details that use a key of the save itself.
     #[error(
-        "the extra details of a save use the key {key:?}, which the entry's changed field names \
-         take (ADR 0011 §5); use another key"
+        "the extra details of a save use the key {key:?}, which the save's own details take \
+         (ADR 0011 §5); use another key"
     )]
     ReservedDetailKey {
-        /// The refused key, [`CHANGED_FIELDS_KEY`].
+        /// The refused key, [`CHANGED_FIELDS_KEY`] or [`REVERT_OF_KEY`].
         key: &'static str,
     },
+    /// A revert that names no revision, or another save that names one.
+    #[error(
+        "a `{reason}` save has revert_of {revert_of:?}, but a revert names the revision that it \
+         was loaded from, and no other save does (ADR 0011 §4, \"Revert\")"
+    )]
+    RevertOfMismatch {
+        /// The save's reason.
+        reason: Reason,
+        /// The revision it names.
+        revert_of: Option<i32>,
+    },
 }
+
+/// A revert to a revision that the record does not have. Unlike a
+/// [`RevisionError`], it is the request's mistake, so the write contract
+/// answers it `422 invalid_revert_of`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the record has no revision {revert_of} to revert to")]
+pub struct UnknownRevertOf {
+    /// The number that names no revision of the record.
+    pub revert_of: i32,
+}
+
+/// Checks that a record has the revision that a revert was loaded from
+/// (ADR 0011 §4, "Revert").
+///
+/// - `revert_of`: the revision's number, from the request.
+/// - `latest`: the record's latest revision number, or `None` when it has no
+///   revision.
+///
+/// A record's numbers run from 1 to the latest without a gap: each is taken
+/// under the record's row lock ([`next_revision_no`]), and only a permanent
+/// delete removes revisions, all of them together. So the latest number tells
+/// which ones exist, and no query has to.
+///
+/// # Errors
+///
+/// Returns [`UnknownRevertOf`] for any other number.
+pub fn check_revert_of(revert_of: i32, latest: Option<i32>) -> Result<(), UnknownRevertOf> {
+    if latest.is_some_and(|latest| (1..=latest).contains(&revert_of)) {
+        Ok(())
+    } else {
+        Err(UnknownRevertOf { revert_of })
+    }
+}
+
+/// The key of an entry's `details` that holds the number of the revision a
+/// revert was loaded from.
+pub const REVERT_OF_KEY: &str = "revert_of";
 
 /// Checks the rules a revision meets before it is written, apart from its
 /// snapshot ([`snapshot_object`]) and its number ([`next_revision_no`]).
@@ -937,25 +1088,29 @@ pub fn next_revision_no(previous: Option<i32>) -> Result<i32, RevisionError> {
 /// The `details` of the activity entry that records a save (ADR 0011 §5).
 ///
 /// - `reason`: the save's reason: `create`, `update` or `revert`.
+/// - `revert_of`: the number of the revision that a `revert` was loaded from
+///   ([`check_revert_of`]); `None` for the other two.
 /// - `before`: the record's latest earlier snapshot in the current shape
 ///   ([`comparable_snapshot`]), or `None` when it has none.
 /// - `after`: the snapshot the save writes ([`snapshot_object`]).
-/// - `extra`: facts the caller adds, such as a clone's source page id or
-///   the revision a revert loaded.
+/// - `extra`: facts the caller adds, such as a clone's source page id.
 ///
 /// A `create` entry holds only `extra`. An `update` or `revert` entry holds
 /// the changed field names under [`CHANGED_FIELDS_KEY`]
-/// ([`changed_field_names`], the names and never the values), with `extra`
-/// beside them. Without an earlier snapshot, every field counts as changed.
+/// ([`changed_field_names`], the names and never the values), a `revert` entry
+/// also the revision's number under [`REVERT_OF_KEY`], with `extra` beside
+/// them. Without an earlier snapshot, every field counts as changed.
 /// `None` when there is nothing to hold.
 ///
 /// # Errors
 ///
-/// Returns [`RevisionError::NotASave`] for an import reason, and
-/// [`RevisionError::ReservedDetailKey`] when `extra` uses
-/// [`CHANGED_FIELDS_KEY`].
+/// Returns [`RevisionError::NotASave`] for an import reason,
+/// [`RevisionError::RevertOfMismatch`] for a `revert` without `revert_of` and
+/// for another save with one, and [`RevisionError::ReservedDetailKey`] when
+/// `extra` uses one of the two keys.
 pub fn save_entry_details(
     reason: Reason,
+    revert_of: Option<i32>,
     before: Option<&SnapshotObject>,
     after: &SnapshotObject,
     extra: Option<SnapshotObject>,
@@ -963,19 +1118,23 @@ pub fn save_entry_details(
     if reason.save_action().is_none() {
         return Err(RevisionError::NotASave { reason });
     }
-    if extra
-        .as_ref()
-        .is_some_and(|extra| extra.contains_key(CHANGED_FIELDS_KEY))
+    if (reason == Reason::Revert) != revert_of.is_some() {
+        return Err(RevisionError::RevertOfMismatch { reason, revert_of });
+    }
+    if let Some(key) = [CHANGED_FIELDS_KEY, REVERT_OF_KEY]
+        .into_iter()
+        .find(|key| extra.as_ref().is_some_and(|extra| extra.contains_key(*key)))
     {
-        return Err(RevisionError::ReservedDetailKey {
-            key: CHANGED_FIELDS_KEY,
-        });
+        return Err(RevisionError::ReservedDetailKey { key });
     }
     if reason == Reason::Create {
         return Ok(extra);
     }
     let empty = SnapshotObject::new();
     let mut details = changed_fields_details(&changed_field_names(before.unwrap_or(&empty), after));
+    if let Some(revert_of) = revert_of {
+        details.insert(REVERT_OF_KEY.to_owned(), revert_of.into());
+    }
     details.extend(extra.unwrap_or_default());
     Ok(Some(details))
 }
@@ -1000,6 +1159,10 @@ mod tests {
         const ENTITY_TYPE: &'static str = "notes";
         const SCHEMA_VERSION: i32 = 1;
         const FIELDS: &'static [&'static str] = &["title", "body", "label_ids"];
+        const REFERENCES: &'static [Reference] = &[Reference {
+            field: "label_ids",
+            table: "labels",
+        }];
     }
 
     /// A third version. Version 1 was `{name, body}`; version 2 renamed
@@ -1052,14 +1215,15 @@ mod tests {
     }
 
     /// Defines a snapshot type that is a [`Note`] in every way but the
-    /// constants given, for the refusals of [`check_snapshot_type`].
+    /// constants given and its ids, which are named `labels` here, for the
+    /// refusals of [`check_snapshot_type`].
     macro_rules! note_type {
         ($name:ident, $entity:literal, $version:expr, $fields:expr, $upcasts:expr) => {
             #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
             struct $name {
                 title: String,
                 body: Option<String>,
-                label_ids: Vec<i64>,
+                labels: Vec<i64>,
             }
 
             impl RevisionSnapshot for $name {
@@ -1079,7 +1243,7 @@ mod tests {
         Ok(snapshot)
     }
 
-    const NOTE_FIELDS: &[&str] = &["title", "body", "label_ids"];
+    const NOTE_FIELDS: &[&str] = &["title", "body", "labels"];
     const ONE_STEP: &[UpcastStep] = &[UpcastStep {
         from: 1,
         apply: identity,
@@ -1113,14 +1277,14 @@ mod tests {
         DuplicateField,
         "notes",
         1,
-        &["title", "body", "label_ids", "title"],
+        &["title", "body", "labels", "title"],
         &[]
     );
     note_type!(
         SecretField,
         "notes",
         1,
-        &["title", "body", "label_ids", "password_hash"],
+        &["title", "body", "labels", "password_hash"],
         &[]
     );
     // The allow-list and the struct disagree.
@@ -1129,7 +1293,7 @@ mod tests {
         ListsTooMany,
         "notes",
         1,
-        &["title", "body", "label_ids", "pinned"],
+        &["title", "body", "labels", "pinned"],
         &[]
     );
 
@@ -1148,6 +1312,47 @@ mod tests {
         const FIELDS: &'static [&'static str] = &["content"];
         const RICH_TEXT_FIELDS: &'static [&'static str] = &["content", "body"];
     }
+
+    /// Defines a snapshot type with one field and the references given.
+    macro_rules! reference_type {
+        ($name:ident, $field:literal, $references:expr) => {
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+            struct $name {}
+
+            impl RevisionSnapshot for $name {
+                const ENTITY_TYPE: &'static str = "notes";
+                const SCHEMA_VERSION: i32 = 1;
+                const FIELDS: &'static [&'static str] = &[$field];
+                const REFERENCES: &'static [Reference] = $references;
+            }
+        };
+    }
+
+    reference_type!(UnnamedIdList, "label_ids", &[]);
+    reference_type!(
+        UnnamedId,
+        "author_id",
+        &[Reference {
+            field: "label_ids",
+            table: "labels",
+        }]
+    );
+    reference_type!(
+        UnlistedIds,
+        "title",
+        &[Reference {
+            field: "label_ids",
+            table: "labels",
+        }]
+    );
+    reference_type!(
+        IdsOfNoTable,
+        "label_ids",
+        &[Reference {
+            field: "label_ids",
+            table: "labels; --",
+        }]
+    );
 
     /// A snapshot type whose value is not an object.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1380,6 +1585,37 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_must_be_named_listed_and_point_at_a_table() {
+        for (refusal, field) in [
+            (check_snapshot_type::<UnnamedIdList>(), "label_ids"),
+            (check_snapshot_type::<UnnamedId>(), "author_id"),
+        ] {
+            assert_eq!(
+                refusal,
+                Err(SnapshotTypeError::UnnamedReference {
+                    entity_type: "notes",
+                    field
+                })
+            );
+        }
+        assert_eq!(
+            check_snapshot_type::<UnlistedIds>(),
+            Err(SnapshotTypeError::UnlistedReference {
+                entity_type: "notes",
+                field: "label_ids"
+            })
+        );
+        assert_eq!(
+            check_snapshot_type::<IdsOfNoTable>(),
+            Err(SnapshotTypeError::ReferenceTableNotSnakeCase {
+                entity_type: "notes",
+                field: "label_ids",
+                table: "labels; --"
+            })
+        );
+    }
+
+    #[test]
     fn the_refusals_say_what_to_fix() {
         assert_eq!(
             check_snapshot_type::<MissingStep>()
@@ -1472,19 +1708,19 @@ mod tests {
         let value = ListsTooFew {
             title: "Hírek".to_owned(),
             body: None,
-            label_ids: vec![],
+            labels: vec![],
         };
         assert_eq!(
             snapshot_object(&value),
             Err(SnapshotError::UnlistedField {
                 entity_type: "notes",
-                field: "label_ids".to_owned()
+                field: "labels".to_owned()
             })
         );
         let value = ListsTooMany {
             title: "Hírek".to_owned(),
             body: None,
-            label_ids: vec![],
+            labels: vec![],
         };
         assert_eq!(
             snapshot_object(&value),
@@ -1514,7 +1750,7 @@ mod tests {
         let value = SecretField {
             title: "Hírek".to_owned(),
             body: None,
-            label_ids: vec![],
+            labels: vec![],
         };
         assert_eq!(
             snapshot_object(&value),
@@ -1760,12 +1996,12 @@ mod tests {
     fn a_create_entry_holds_only_the_extra_details() {
         let after = snapshot_object(&note()).expect("valid");
         assert_eq!(
-            save_entry_details(Reason::Create, None, &after, None),
+            save_entry_details(Reason::Create, None, None, &after, None),
             Ok(None)
         );
         let extra = object(&json!({"cloned_from": 12}));
         assert_eq!(
-            save_entry_details(Reason::Create, None, &after, Some(extra.clone())),
+            save_entry_details(Reason::Create, None, None, &after, Some(extra.clone())),
             Ok(Some(extra))
         );
     }
@@ -1779,57 +2015,88 @@ mod tests {
             ..note()
         })
         .expect("valid");
-        for reason in [Reason::Update, Reason::Revert] {
-            assert_eq!(
-                save_entry_details(reason, Some(&before), &after, None),
-                Ok(Some(object(
-                    &json!({"changed_fields": ["label_ids", "title"]})
-                )))
-            );
-        }
-        // Without an earlier snapshot every field counts, and the extra
-        // details sit beside the names.
+        assert_eq!(
+            save_entry_details(Reason::Update, None, Some(&before), &after, None),
+            Ok(Some(object(
+                &json!({"changed_fields": ["label_ids", "title"]})
+            )))
+        );
+        // A revert also names its revision. Without an earlier snapshot every
+        // field counts, and the extra details sit beside the rest.
         assert_eq!(
             save_entry_details(
                 Reason::Revert,
+                Some(2),
                 None,
                 &after,
-                Some(object(&json!({"revert_of": 2})))
+                Some(object(&json!({"note": "x"})))
             ),
             Ok(Some(object(&json!({
                 "changed_fields": ["body", "label_ids", "title"],
+                "note": "x",
                 "revert_of": 2
             }))))
         );
         // An unchanged save lists no field.
         assert_eq!(
-            save_entry_details(Reason::Update, Some(&before), &before, None),
+            save_entry_details(Reason::Update, None, Some(&before), &before, None),
             Ok(Some(object(&json!({"changed_fields": []}))))
         );
     }
 
     #[test]
-    fn save_entry_details_refuses_an_import_and_the_reserved_key() {
+    fn save_entry_details_refuses_an_import_and_the_reserved_keys() {
         let after = snapshot_object(&note()).expect("valid");
         for reason in [Reason::Import, Reason::ImportOriginal] {
             assert_eq!(
-                save_entry_details(reason, None, &after, None),
+                save_entry_details(reason, None, None, &after, None),
                 Err(RevisionError::NotASave { reason })
             );
         }
         for reason in [Reason::Create, Reason::Update] {
+            for (extra, key) in [
+                (json!({"changed_fields": ["x"]}), CHANGED_FIELDS_KEY),
+                (json!({"revert_of": 2}), REVERT_OF_KEY),
+            ] {
+                assert_eq!(
+                    save_entry_details(reason, None, None, &after, Some(object(&extra))),
+                    Err(RevisionError::ReservedDetailKey { key })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_revert_and_only_a_revert_names_its_revision() {
+        let after = snapshot_object(&note()).expect("valid");
+        assert_eq!(Reason::of_edit(Some(1)), Reason::Revert);
+        assert_eq!(Reason::of_edit(None), Reason::Update);
+        for (reason, revert_of) in [
+            (Reason::Create, Some(1)),
+            (Reason::Update, Some(1)),
+            (Reason::Revert, None),
+        ] {
             assert_eq!(
-                save_entry_details(
-                    reason,
-                    None,
-                    &after,
-                    Some(object(&json!({"changed_fields": ["x"]})))
-                ),
-                Err(RevisionError::ReservedDetailKey {
-                    key: CHANGED_FIELDS_KEY
-                })
+                save_entry_details(reason, revert_of, None, &after, None),
+                Err(RevisionError::RevertOfMismatch { reason, revert_of })
             );
         }
+    }
+
+    #[test]
+    fn a_record_without_revisions_has_none_to_revert_to() {
+        for revert_of in [i32::MIN, 0, 1, i32::MAX] {
+            assert_eq!(
+                check_revert_of(revert_of, None),
+                Err(UnknownRevertOf { revert_of })
+            );
+        }
+        // The latest one counts: loading it is no change, not a mistake.
+        assert_eq!(check_revert_of(1, Some(1)), Ok(()));
+        assert_eq!(
+            check_revert_of(0, Some(1)).unwrap_err().to_string(),
+            "the record has no revision 0 to revert to"
+        );
     }
 
     proptest! {
@@ -1928,11 +2195,22 @@ mod tests {
         }
 
         #[test]
+        fn a_revert_goes_to_one_of_the_records_numbers(
+            latest in 1..=i32::MAX,
+            revert_of in prop_oneof![any::<i32>(), -3..20],
+        ) {
+            prop_assert_eq!(
+                check_revert_of(revert_of, Some(latest)).is_ok(),
+                revert_of >= 1 && revert_of <= latest
+            );
+        }
+
+        #[test]
         fn an_update_entry_lists_exactly_the_changed_names(
             before in arb_object(),
             after in arb_object(),
         ) {
-            let details = save_entry_details(Reason::Update, Some(&before), &after, None)
+            let details = save_entry_details(Reason::Update, None, Some(&before), &after, None)
                 .expect("a save")
                 .expect("details");
             prop_assert_eq!(details.len(), 1);
@@ -1946,7 +2224,8 @@ mod tests {
             extra in arb_object(),
         ) {
             prop_assume!(!extra.contains_key(CHANGED_FIELDS_KEY));
-            let details = save_entry_details(Reason::Update, None, &after, Some(extra.clone()))
+            prop_assume!(!extra.contains_key(REVERT_OF_KEY));
+            let details = save_entry_details(Reason::Update, None, None, &after, Some(extra.clone()))
                 .expect("a save")
                 .expect("details");
             for (key, value) in &extra {

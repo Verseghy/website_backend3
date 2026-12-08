@@ -30,7 +30,7 @@ use backend3::{
     domain::{
         activity::{Action, Actor, CHANGED_FIELDS_KEY},
         authz::{Permission, Role},
-        revision::Reason,
+        revision::{REVERT_OF_KEY, Reason},
         session::SessionScope,
         session_cookie::SESSION_COOKIE_NAME,
     },
@@ -473,6 +473,137 @@ async fn an_edit_answers_200_and_writes_the_next_revision_with_the_changed_field
             entry.request_id.as_deref(),
             Some(request_id(&response).as_str())
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_edit_with_revert_of_writes_a_revert() {
+    // ADR 0011 §4, "Revert": the same save, with another reason.
+    with_server(|server, ctx| async move {
+        let user = writer(&ctx).await;
+        let id = create(&server, &ctx, &user, "Ünnepség", "#1E88E5").await;
+        let record = format!("{LIST}/{id}");
+        for (body, status) in [
+            (
+                json!({"name": "Ünnepségek", "color": "#000000"}),
+                StatusCode::OK,
+            ),
+            // The colour is not revision 1's: the editor changed it before
+            // the save, which is still a revert.
+            (
+                json!({"name": " Ünnepség ", "color": "#FFFFFF", "revert_of": 1}),
+                StatusCode::OK,
+            ),
+            // A revert meets every rule of an edit.
+            (
+                json!({"name": "", "color": "#FFFFFF", "revert_of": 1}),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let response = send(&server, &ctx, Method::PUT, &record, Some(&user), &body).await;
+            assert_eq!(response.status_code(), status, "{body}");
+        }
+        let label = stored(&ctx, id).await;
+        assert_eq!(
+            (label.name.as_str(), label.color.as_str()),
+            ("Ünnepség", "#FFFFFF")
+        );
+        let revisions = revisions::Model::for_record(&ctx.db, "labels", id)
+            .await
+            .expect("revisions");
+        assert_eq!(
+            revisions
+                .iter()
+                .map(|revision| (revision.revision_no, revision.reason()))
+                .collect::<Vec<_>>(),
+            [
+                (1, Ok(Reason::Create)),
+                (2, Ok(Reason::Update)),
+                (3, Ok(Reason::Revert)),
+            ]
+        );
+        let entry = entries(&ctx, id).await.pop().expect("an entry");
+        assert_eq!(entry.action(), Ok(Action::Revert));
+        assert_eq!(entry.revision_id, Some(revisions[2].id));
+        assert_eq!(
+            entry.details,
+            Some(json!({ CHANGED_FIELDS_KEY: ["color", "name"], REVERT_OF_KEY: 1 }))
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_revert_to_a_revision_that_the_label_does_not_have_is_422() {
+    with_server(|server, ctx| async move {
+        let user = writer(&ctx).await;
+        let id = create(&server, &ctx, &user, "Hírek", "#123456").await;
+        // Another label's revisions do not count.
+        let other = create(&server, &ctx, &user, "Sport", "#123456").await;
+        let path = format!("{LIST}/{other}");
+        let body = json!({"name": "Sportok", "color": "#123456"});
+        send(&server, &ctx, Method::PUT, &path, Some(&user), &body).await;
+        // A label that was written before the safety net has no revision.
+        ctx.db
+            .execute_unprepared(
+                "INSERT INTO labels (id, name, color) VALUES (900, 'Régi', '#123456')",
+            )
+            .await
+            .expect("insert a label");
+        let before = totals(&ctx).await;
+        for (label, revert_of) in [(id, 2), (id, 0), (id, -1), (id, i32::MAX), (900, 1)] {
+            assert_envelope(
+                &send(
+                    &server,
+                    &ctx,
+                    Method::PUT,
+                    &format!("{LIST}/{label}"),
+                    Some(&user),
+                    &json!({"name": "Új név", "color": "#654321", "revert_of": revert_of}),
+                )
+                .await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_revert_of",
+                &json!("revert_of"),
+                &json!({}),
+                &format!("revision {revert_of} of label {label}"),
+            );
+        }
+        for (method, path, body) in [
+            (
+                Method::PUT,
+                format!("{LIST}/{id}"),
+                json!({"name": "Új név", "color": "#654321", "revert_of": null}),
+            ),
+            (
+                Method::PUT,
+                format!("{LIST}/{id}"),
+                json!({"name": "Új név", "color": "#654321", "revert_of": "1"}),
+            ),
+            // A new label has nothing to go back to.
+            (
+                Method::POST,
+                LIST.to_owned(),
+                json!({"name": "Új név", "color": "#654321", "revert_of": 1}),
+            ),
+        ] {
+            assert_envelope(
+                &send(&server, &ctx, method.clone(), &path, Some(&user), &body).await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                &Value::Null,
+                &json!({}),
+                &format!("{method} {body}"),
+            );
+        }
+        assert_eq!(
+            totals(&ctx).await,
+            before,
+            "a refused revert writes nothing"
+        );
+        assert_eq!(stored(&ctx, id).await.name, "Hírek");
+        assert_eq!(stored(&ctx, 900).await.name, "Régi");
     })
     .await;
 }

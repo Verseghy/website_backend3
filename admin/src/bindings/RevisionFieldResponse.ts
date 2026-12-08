@@ -11,4 +11,9 @@ name: string,
 /**
  * Its value: any JSON value.
  */
-value: unknown, };
+value: unknown, 
+/**
+ * The ids in `value` whose rows were permanently deleted since, which a
+ * revert leaves out (ADR 0011 §4). Empty for a field that holds no ids.
+ */
+purged_ids: Array<number>, };

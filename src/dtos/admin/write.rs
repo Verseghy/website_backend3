@@ -16,6 +16,11 @@
 //!   column limit (`crate::domain::input`), and answers the first refused
 //!   field with [`field_error_envelope`]: a `422` whose `field` is the
 //!   member and whose `params` fill the Hungarian message (ADR 0021 §4).
+//! - **An update may be a revert** (ADR 0011 §4). Every update reads its DTO
+//!   inside an [`UpdateRequest`], which takes one more member, `revert_of`:
+//!   the revision that the editor loaded into the form. The DTO itself does
+//!   not declare it, so a create refuses it like any unknown member. One that
+//!   names no revision of the record is [`revert_of_envelope`].
 //!
 //! The field codes belong to no resource, so they are `snake_case`
 //! (ADR 0021 §4): every resource's name, title or colour is refused with the
@@ -27,11 +32,17 @@ use std::{collections::BTreeMap, fmt, marker::PhantomData};
 
 use serde::{
     Deserialize, Deserializer,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+    de::{
+        DeserializeSeed, Error, IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer,
+    },
 };
+use ts_rs::TS;
 
 use super::error::{ErrorCode, ErrorEnvelope, ErrorParam};
-use crate::domain::input::{FieldError, FieldRule};
+use crate::domain::{
+    input::{FieldError, FieldRule},
+    revision::UnknownRevertOf,
+};
 
 /// Reads `F`, a request DTO's derived field struct, from a JSON object, and
 /// from nothing else.
@@ -92,6 +103,111 @@ impl<'de, F: Deserialize<'de>> Visitor<'de> for ObjectOnly<F> {
     /// - `map`: the members of the JSON object, read one by one.
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<F, A::Error> {
         F::deserialize(MapAccessDeserializer::new(map))
+    }
+}
+
+/// The member of an [`UpdateRequest`] that its DTO does not declare.
+const REVERT_OF: &str = "revert_of";
+
+/// The body of an update: the resource's request DTO, and for a revert the
+/// number of the revision whose values the editor loaded into the form.
+// serde-flatten would buffer the members before the DTO sees them, and does
+// not work with `deny_unknown_fields`; ts-rs cannot flatten a type parameter,
+// so the TypeScript type is written out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[ts(
+    export,
+    export_to = "../admin/src/bindings/",
+    bound = "F: TS",
+    type = "F & { revert_of?: number }"
+)]
+pub struct UpdateRequest<F> {
+    /// The resource's request DTO, read exactly as a create reads it.
+    pub fields: F,
+    /// The `revert_of` member, unchecked: `models::revisions::record_save`
+    /// compares it with the record's revisions. `None` when the body has none.
+    pub revert_of: Option<i32>,
+}
+
+impl<'de, F: Deserialize<'de>> Deserialize<'de> for UpdateRequest<F> {
+    /// Reads the DTO's members and `revert_of`, in any order, from a JSON
+    /// object.
+    ///
+    /// - `deserializer`: the request body.
+    ///
+    /// Every rule of [`deserialize_object`] holds: the DTO still refuses the
+    /// first member that it does not declare, and a repeated `revert_of`, a
+    /// `null` or anything but an `integer` is refused too.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(UpdateVisitor(PhantomData))
+    }
+}
+
+/// The visitor of an [`UpdateRequest`].
+struct UpdateVisitor<F>(PhantomData<fn() -> F>);
+
+impl<'de, F: Deserialize<'de>> Visitor<'de> for UpdateVisitor<F> {
+    type Value = UpdateRequest<F>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON object")
+    }
+
+    /// Hands the DTO every member but `revert_of`, as it is parsed.
+    ///
+    /// - `map`: the members of the JSON object, read one by one.
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        let mut revert_of = None;
+        let fields = F::deserialize(MapAccessDeserializer::new(TakeRevertOf {
+            map,
+            revert_of: &mut revert_of,
+        }))?;
+        Ok(UpdateRequest { fields, revert_of })
+    }
+}
+
+/// The members of a JSON object without `revert_of`, which it keeps.
+struct TakeRevertOf<'a, A> {
+    /// The members of the object.
+    map: A,
+    /// The value of `revert_of`, once it was read.
+    revert_of: &'a mut Option<i32>,
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for TakeRevertOf<'_, A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        while let Some(name) = self.map.next_key::<String>()? {
+            if name != REVERT_OF {
+                return seed.deserialize(name.into_deserializer()).map(Some);
+            }
+            if self.revert_of.is_some() {
+                return Err(A::Error::duplicate_field(REVERT_OF));
+            }
+            *self.revert_of = Some(self.map.next_value()?);
+        }
+        Ok(None)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
+        self.map.next_value_seed(seed)
+    }
+}
+
+/// The admin error envelope of an update whose `revert_of` names no revision
+/// of its record: a `422` on that member.
+///
+/// - `error`: the refusal, from `models::revisions::unknown_revert_of`.
+#[must_use]
+pub fn revert_of_envelope(error: UnknownRevertOf) -> ErrorEnvelope {
+    ErrorEnvelope {
+        description: error.to_string(),
+        field: Some(REVERT_OF.to_owned()),
+        ..ErrorEnvelope::new(ErrorCode::InvalidRevertOf)
     }
 }
 
@@ -222,6 +338,93 @@ mod tests {
         let error = read(r#"{"id": this is not JSON"#).expect_err("refused");
         assert_eq!(error.classify(), serde_json::error::Category::Data);
         assert!(error.to_string().contains("unknown field `id`"), "{error}");
+    }
+
+    fn read_update(body: &str) -> Result<UpdateRequest<ProbeRequest>, serde_json::Error> {
+        serde_json::from_str(body)
+    }
+
+    #[test]
+    fn an_update_is_the_dto_and_perhaps_a_revision_number_wherever_it_stands() {
+        for (body, revert_of) in [
+            (r##"{"name":"a","color":"#123456"}"##, None),
+            (r##"{"revert_of":3,"name":"a","color":"#123456"}"##, Some(3)),
+            (
+                r##"{"name":"a","revert_of":-1,"color":"#123456"}"##,
+                Some(-1),
+            ),
+            (
+                r##"{"name":"a","color":"#123456","revert_of":2147483647}"##,
+                Some(i32::MAX),
+            ),
+        ] {
+            assert_eq!(
+                read_update(body).expect(body),
+                UpdateRequest {
+                    fields: ProbeRequest(Probe {
+                        name: "a".to_owned(),
+                        color: "#123456".to_owned(),
+                    }),
+                    revert_of,
+                }
+            );
+        }
+        // The DTO on its own, as a create reads it, does not know the member.
+        let error = read(r##"{"name":"a","color":"#123456","revert_of":3}"##)
+            .expect_err("an unknown member");
+        assert!(
+            error.to_string().contains("unknown field `revert_of`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_update_refuses_what_its_dto_refuses_and_any_other_revert_of() {
+        for (body, message) in [
+            (r##"["a","#123456"]"##, "expected a JSON object"),
+            ("null", "expected a JSON object"),
+            (r#"{"revert_of":3}"#, "missing field `name`"),
+            // Nothing after the unknown member is parsed.
+            (
+                r#"{"revert_of":3,"id": this is not JSON"#,
+                "unknown field `id`",
+            ),
+            (
+                r#"{"name":"a","revert_of":3,"name":"b"}"#,
+                "duplicate field `name`",
+            ),
+            (
+                r#"{"revert_of":3,"revert_of":3}"#,
+                "duplicate field `revert_of`",
+            ),
+            (r#"{"revert_of":null}"#, "invalid type: null"),
+            (r#"{"revert_of":"3"}"#, "invalid type: string"),
+            (r#"{"revert_of":3.5}"#, "invalid type: floating point"),
+            (r#"{"revert_of":2147483648}"#, "invalid value: integer"),
+        ] {
+            let error = read_update(body).expect_err(body);
+            assert_eq!(
+                error.classify(),
+                serde_json::error::Category::Data,
+                "{body}"
+            );
+            assert!(error.to_string().contains(message), "{body}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_revision_is_a_422_on_revert_of() {
+        let envelope = revert_of_envelope(UnknownRevertOf { revert_of: 9 });
+        assert_eq!(envelope.error.status(), 422);
+        assert_eq!(
+            serde_json::to_value(&envelope).expect("serializes"),
+            json!({
+                "error": "invalid_revert_of",
+                "description": "the record has no revision 9 to revert to",
+                "field": "revert_of",
+                "params": {},
+            })
+        );
     }
 
     #[test]

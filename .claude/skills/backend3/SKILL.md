@@ -331,7 +331,9 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    in the same transaction: it locks the record's row, writes the next
    revision and the `create`, `update` or `revert` entry (recipe 8) that
    names it, with the changed field names of an update computed against the
-   latest revision; set the entry's `label` for a content record only.
+   latest revision; set the entry's `label` for a content record only. An
+   update takes `revert_of: Option<i32>` (recipe 12 step 3), and
+   `Reason::of_edit(revert_of)` is its reason.
    Delete, restore and purge are the shared ones of `models::trash` (recipe
    13); delete and restore write only the activity entry. An update or restore
    sets `updated_at` (and delete `deleted_at`) to
@@ -372,13 +374,16 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    `skip_serializing_if`), `SCHEMA_VERSION` from 1; never secrets
    (`SECRET_FIELDS`), never the entity model (ADR 0011 section 4). A field
    that holds rich text is also named in `RICH_TEXT_FIELDS`, so that the
-   history never sends it as stored (recipe 14 step 2). The type
-   derives serde only, no ts-rs or utoipa (ADR 0008 rule 6). A shape change
-   bumps `SCHEMA_VERSION` and appends one `UpcastStep` from the old version
-   to `UPCASTS`, a pure function over the JSON members with a unit test of
-   its own; `check_snapshot_type::<T>()` in the type's unit tests fails on
-   a gap in the registry. The importer's `import` revisions use the same
-   type, so it exists before the entity's importer step.
+   history never sends it as stored (recipe 14 step 2). A field that holds
+   ids of other rows, one or a list, is also named in `REFERENCES` with their
+   table, so that a revert drops the ids of purged rows;
+   `check_snapshot_type` refuses an `..._id` or `..._ids` field that is not.
+   The type derives serde only, no ts-rs or utoipa (ADR 0008 rule 6). A shape
+   change bumps `SCHEMA_VERSION` and appends one `UpcastStep` from the old
+   version to `UPCASTS`, a pure function over the JSON members with a unit
+   test of its own; `check_snapshot_type::<T>()` in the type's unit tests
+   fails on a gap in the registry. The importer's `import` revisions use the
+   same type, so it exists before the entity's importer step.
 7. **Permanent delete** (`admin` role only) follows the entity's row of the
    ADR 0011 section 6 table. `models::trash::purge` (recipe 13) does it in
    this order for an entity that is purged; an anonymisation writes its own.
@@ -1601,19 +1606,22 @@ updates, and both answer the saved record as the record route sends it.
    so the admin's data provider sends the DTO's members only, never
    ra-core's whole `data` (step 8). Test that it
    reads exactly its members and refuses each of those, and that its member
-   names are the domain's field constants.
+   names are the domain's field constants. The DTO never declares
+   `revert_of`: an update's body is a `dtos::admin::write::UpdateRequest` of
+   the DTO, which takes it beside the DTO's members (ADR 0011 §4, "Revert").
 3. **The model** (recipe 2 step 3): the create on `impl Model`
    (`labels::Model::create(txn, actor, &input, request_id)`), the update on
    `impl ActiveModel`, consuming `self` and reading only its `id`
-   (`label.into_active_model().edit(txn, actor, &input, request_id)`). Both
-   take the checked input type and write its fields and the audit columns,
-   nothing else. The insert leaves `created_at` and `updated_at` to their
-   defaults; the update is one `UPDATE ... WHERE id = $id AND deleted_at IS
-   NULL RETURNING *` through `update_many().set(...)` with
-   `col_expr(Column::UpdatedAt, Expr::current_timestamp())` (recipe 7 step
-   6), and a row that matches nothing is `ModelError::EntityNotFound`. Then
-   both call `revisions::record_save` with the snapshot built from the
-   stored row and, for a content record, the entry's label. A uniqueness
+   (`label.into_active_model().edit(txn, actor, &input, revert_of,
+   request_id)`). Both take the checked input type and write its fields and
+   the audit columns, nothing else. The insert leaves `created_at` and
+   `updated_at` to their defaults; the update is one `UPDATE ... WHERE id =
+   $id AND deleted_at IS NULL RETURNING *` through `update_many().set(...)`
+   with `col_expr(Column::UpdatedAt, Expr::current_timestamp())` (recipe 7
+   step 6), and a row that matches nothing is `ModelError::EntityNotFound`.
+   Then both call `revisions::record_save` with the snapshot built from the
+   stored row and, for a content record, the entry's label. It also checks
+   the update's `revert_of` against the record's revisions. A uniqueness
    rule over live rows is decided by its partial unique index, never by a
    lookup before the write, which a concurrent save could race: map the
    write's error with `models::unique_index::conflict_or_error(error,
@@ -1627,18 +1635,20 @@ updates, and both answer the saved record as the record route sends it.
    address), for an update the id as `Result<Path<String>, PathRejection>`
    read with `domain::v1_params::id` (an id that cannot name a row is `404`
    before the body is looked at), and `Result<Json<Request>, JsonRejection>`
-   last. In this order: `json_rejection_response` (`422 invalid_body`, `413
-   body_too_large`); the domain check, answered with
+   last, for an update `Json<UpdateRequest<Request>>`. In this order:
+   `json_rejection_response` (`422 invalid_body`, `413 body_too_large`);
+   the domain check, answered with
    `envelope_response(field_error_envelope(&error))`; then one transaction,
    in which an update reads the live row (`find_live_by_id(&txn, id)`) and
    edits it. `EntityNotFound` answers `404 not_found` and
    `EntityAlreadyExists` the resource's `409` code
    (`<resource>.<value>_taken`, with `field` and the value as sent, trimmed,
-   in `params`, as `dtos::admin::labels::name_taken_envelope`), each after
-   `txn.rollback()`. A success commits and answers the record's DTO: `201
-   Created` for a create, `200` for an update. Any other error is the
-   `500` of `?`, and the dropped transaction rolls the row, the revision and
-   the entry back together.
+   in `params`, as `dtos::admin::labels::name_taken_envelope`), and an error
+   that `revisions::unknown_revert_of` recognises `422 invalid_revert_of`
+   (`revert_of_envelope`), each after `txn.rollback()`. A success commits
+   and answers the record's DTO: `201 Created` for a create, `200` for an
+   update. Any other error is the `500` of `?`, and the dropped transaction
+   rolls the row, the revision and the entry back together.
 5. **The routes** (recipe 10): both with the resource's own write
    permission (`labels::WRITE`), never the read routes' picker "or", marked
    `.serving("<resource>", &[AccessAction::Create])` and
@@ -1657,8 +1667,9 @@ updates, and both answer the saved record as the record route sends it.
    (step 2); model tests (`tests/models/labels_write.rs`): the safety-net
    helper for a user and for the system (its `SafetyNetEntity` gives each
    create a new value where a live value must be unique, since the helper
-   creates more than one record), the conflict whatever the case, a save
-   that meets the value in another save's uncommitted row (it waits, then
+   creates more than one record, and hands `revert_of` on to the update
+   method, whose reverts the helper checks), the conflict whatever the case, a
+   save that meets the value in another save's uncommitted row (it waits, then
    is the conflict once the other commits and is saved once it rolls back;
    `with_second_pool` and `until_one_waits` of `tests/support/concurrent.rs`
    end the first save only once the database shows the second waiting),
@@ -1673,7 +1684,8 @@ updates, and both answer the saved record as the record route sends it.
    the revision and the entry with the response's request id; each field
    rule's `422` with its `field` and `params` on both routes; each refused
    body as `invalid_body`, and `413`, on both routes; the `409`; the
-   update's `404`s; and that every refusal writes nothing. The end-to-end
+   update's `404`s; a revert, and the `422` of one to a revision that the
+   record does not have; and that every refusal writes nothing. The end-to-end
    NULL of an empty optional text is pinned by the first resource that has
    one (the authors' description).
 8. **The admin forms** (`admin/src/`; parity SHR-06, SHR-07, SHR-18). The
@@ -1843,7 +1855,23 @@ one revision. The handlers are generic over the entity
    `resources.<resource>.fields.<field>` in `hu.ts`, also one that no form
    shows: the panel names the fields by it. A new `Reason` or `Action` does
    not compile until `hu.ts` names it.
-4. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
+4. **The revert**, „Visszaállítás erre a változatra” (ADR 0011 §4), comes
+   with the panel and `createWriteHandlers`: the button sets each field of
+   the revision in the edit form
+   (`admin/src/resources/history/LoadedRevision.tsx`) and writes nothing, and
+   the next save of the form is an update with `revert_of`. Each value
+   goes, as the snapshot holds it, to the input whose `source` is the
+   snapshot field's name, so the two have one name and the same shape. The
+   first field that is stored in another shape than the record route sends
+   (an instant that goes out as a Budapest wall time) is converted on the
+   server, in `models::history::snapshot_fields`. A field that the
+   answer leaves out, which is rich text (step 2), keeps what its input
+   holds. An id that names no row any more is dropped, and the notice above
+   the form names its field; that needs the type's `REFERENCES` (recipe 2
+   step 6). A row in the trash keeps its id.
+5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
    the resource's request tests. It checks who may read the three routes,
    their `404`s and the list contract's `422`s. What the answers hold is
-   tested once, over the labels (`tests/requests/admin_history.rs`).
+   tested once, over the labels (`tests/requests/admin_history.rs`), and so is
+   the revert in the admin (`LoadedRevision.test.tsx`). A resource with a list
+   or a picker in its form tests that a revert fills it, in the list's order.

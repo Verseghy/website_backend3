@@ -53,7 +53,7 @@ async fn save(ctx: &AppContext, actor: Actor, id: i64, name: &str, color: &str) 
         id: ActiveValue::Unchanged(id),
         ..Default::default()
     }
-    .edit(&txn, actor, &input, Some("keres-1".to_owned()))
+    .edit(&txn, actor, &input, None, Some("keres-1".to_owned()))
     .await
     .expect("saved");
     txn.commit().await.expect("commit");
@@ -208,8 +208,8 @@ async fn a_history_holds_every_save_and_every_step_of_the_trash() {
                 json!({
                     "revision_no": number,
                     "fields": [
-                        {"name": "name", "value": name},
-                        {"name": "color", "value": "#1E88E5"},
+                        {"name": "name", "value": name, "purged_ids": []},
+                        {"name": "color", "value": "#1E88E5", "purged_ids": []},
                     ],
                 })
             );

@@ -22,8 +22,9 @@ use std::{
 
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, FromQueryResult, JoinType,
-    QueryFilter, QuerySelect, RelationTrait, Select, prelude::DateTimeWithTimeZone,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, FromQueryResult,
+    JoinType, QueryFilter, QuerySelect, RelationTrait, Select, Statement,
+    prelude::DateTimeWithTimeZone,
 };
 use serde_json::Value;
 
@@ -33,10 +34,22 @@ use super::{
 };
 use crate::domain::{
     activity::{Action, Actor},
-    history::{ShownActor, changed_fields, ordered_fields, revision_actor},
+    history::{ShownActor, changed_fields, ordered_fields, reference_ids, revision_actor},
     list_query::ListQuery,
     revision::{Reason, RevisionSnapshot, comparable_snapshot},
 };
+
+/// A field that a record had at one of its revisions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SnapshotField {
+    /// The field's name, one of the snapshot type's `FIELDS`.
+    pub name: &'static str,
+    /// Its value in the snapshot type's current shape.
+    pub value: Value,
+    /// The ids in `value` that name no row any more, ascending and each once;
+    /// empty for a field that is not one of the type's `REFERENCES`.
+    pub purged_ids: Vec<i64>,
+}
 
 /// A revision as the history lists it, without its snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,7 +203,11 @@ pub async fn revisions_page(
 
 /// The fields that a record had at one of its revisions, without its rich
 /// text, in the order `S` declares them and in its current shape
-/// ([`ordered_fields`], [`comparable_snapshot`]).
+/// ([`ordered_fields`], [`comparable_snapshot`]): what the panel compares, and
+/// what a revert loads into the edit form (ADR 0011 §4, "Revert").
+///
+/// A field that holds ids of other rows says which of them were permanently
+/// deleted since. A row in the trash can come back, so its id stays.
 ///
 /// - `db`: the connection or transaction to read with.
 /// - `entity_id`: the record's id.
@@ -200,12 +217,12 @@ pub async fn revisions_page(
 ///
 /// - [`ModelError::EntityNotFound`] when the record has no such revision;
 /// - [`ModelError::Any`] when the stored snapshot cannot be upcast;
-/// - [`ModelError::DbErr`] when the query fails.
+/// - [`ModelError::DbErr`] when a query fails.
 pub async fn snapshot_fields<S: RevisionSnapshot>(
     db: &impl ConnectionTrait,
     entity_id: i64,
     revision_no: i32,
-) -> ModelResult<Vec<(&'static str, Value)>> {
+) -> ModelResult<Vec<SnapshotField>> {
     let revision = of_record(S::ENTITY_TYPE, entity_id)
         .filter(revisions::Column::RevisionNo.eq(revision_no))
         .one(db)
@@ -213,7 +230,48 @@ pub async fn snapshot_fields<S: RevisionSnapshot>(
         .ok_or(ModelError::EntityNotFound)?;
     let snapshot = comparable_snapshot::<S>(revision.schema_version, revision.snapshot)
         .map_err(ModelError::wrap)?;
-    Ok(ordered_fields::<S>(snapshot))
+    let mut fields = Vec::new();
+    for (name, value) in ordered_fields::<S>(snapshot) {
+        let purged_ids = match S::REFERENCES.iter().find(|named| named.field == name) {
+            Some(reference) => missing_ids(db, reference.table, reference_ids(&value)).await?,
+            None => Vec::new(),
+        };
+        fields.push(SnapshotField {
+            name,
+            value,
+            purged_ids,
+        });
+    }
+    Ok(fields)
+}
+
+/// Those of `ids` that name no row of `table`, ascending and each once.
+///
+/// - `db`: the connection or transaction to read with.
+/// - `table`: the table of a snapshot type's reference. It is written into the
+///   statement: a constant, which `comparable_snapshot` has checked to be
+///   `snake_case`, so it cannot carry SQL.
+/// - `ids`: the ids to look up; none needs no query.
+async fn missing_ids(
+    db: &impl ConnectionTrait,
+    table: &'static str,
+    ids: Vec<i64>,
+) -> ModelResult<Vec<i64>> {
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let found = db
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            format!("SELECT id FROM {table} WHERE id = ANY($1)"),
+            [ids.clone().into()],
+        ))
+        .await?
+        .iter()
+        .map(|row| row.try_get_by_index::<i64>(0))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let named: BTreeSet<i64> = ids.into_iter().collect();
+    Ok(named.difference(&found).copied().collect())
 }
 
 /// One page of the activity entries about a record and their total.

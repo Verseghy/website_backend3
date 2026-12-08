@@ -27,7 +27,8 @@
 //!
 //! 1. the body is a [`LabelRequest`]: a JSON object with exactly `name` and
 //!    `color`, or `422 invalid_body` (parity SHR-10,
-//!    `crate::dtos::admin::write`);
+//!    `crate::dtos::admin::write`); an edit's may also have `revert_of`, the
+//!    revision that the form was loaded from ([`UpdateRequest`]);
 //! 2. its fields pass [`LabelInput::check`], trimmed (SHR-09) and within
 //!    every column limit, or the first refused field is a `422` on that
 //!    field (SHR-13, `field_error_envelope`);
@@ -35,7 +36,8 @@
 //!    transaction (ADR 0011 §7), with the signed-in account as the actor;
 //!    a name that a live label already has, compared without regard to
 //!    case, is `409 label.name_taken` on `name`, and an edit of a label that
-//!    is missing or in the trash `404 not_found`;
+//!    is missing or in the trash `404 not_found`. A `revert_of` that names
+//!    no revision of the label is `422 invalid_revert_of`;
 //! 4. the answer is the saved label, as the record route sends it: `201` for
 //!    a create, `200` for an edit.
 //!
@@ -96,9 +98,9 @@ use crate::{
         error::ErrorCode,
         labels::{LabelRequest, LabelResponse, name_taken_envelope, restore_name_taken_envelope},
         list::{ListResponse, list_query_error_envelope},
-        write::field_error_envelope,
+        write::{UpdateRequest, field_error_envelope, revert_of_envelope},
     },
-    models::labels,
+    models::{labels, revisions::unknown_revert_of},
 };
 
 /// What the label reads ask of the account: `edit labels`, or `edit posts`
@@ -291,7 +293,8 @@ pub async fn create(
 
 /// `PUT /api/admin/labels/{id}`: saves the name and the colour of a live
 /// label, with its next revision and an `update` entry that lists the
-/// changed fields, and answers `200` with the saved label.
+/// changed fields, and answers `200` with the saved label. With `revert_of`
+/// in the body, the revision and the entry are a `revert` (ADR 0011 §4).
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
@@ -305,8 +308,9 @@ pub async fn create(
 /// The refusals, in order: `404 not_found` for an id that cannot name a
 /// label, `422 invalid_body` (or `413 body_too_large`), a `422` on the first
 /// refused field, `404 not_found` for a label that is missing or in the
-/// trash, and `409 label.name_taken` for a name that another live label
-/// has. A refused save writes nothing. A label may change the case of its
+/// trash, `409 label.name_taken` for a name that another live label has,
+/// and `422 invalid_revert_of` for a revision that the label does not have.
+/// A refused save writes nothing. A label may change the case of its
 /// own name.
 ///
 /// # Errors
@@ -319,14 +323,17 @@ pub async fn update(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-    body: std::result::Result<Json<LabelRequest>, JsonRejection>,
+    body: std::result::Result<Json<UpdateRequest<LabelRequest>>, JsonRejection>,
 ) -> Result<Response> {
     let Some(id) = label_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     // The write contract's first two refusals, before any query: a body
     // that is not the DTO, then the first field that cannot be stored.
-    let request = match body {
+    let UpdateRequest {
+        fields: request,
+        revert_of,
+    } = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
@@ -342,7 +349,7 @@ pub async fn update(
         Ok(label) => {
             label
                 .into_active_model()
-                .edit(&txn, actor, &input, request_id_of(request_id))
+                .edit(&txn, actor, &input, revert_of, request_id_of(request_id))
                 .await
         }
         Err(error) => Err(error),
@@ -361,7 +368,13 @@ pub async fn update(
             txn.rollback().await?;
             Ok(envelope_response(name_taken_envelope(input.name())))
         }
-        Err(error) => Err(error.into()),
+        Err(error) => match unknown_revert_of(&error) {
+            Some(refused) => {
+                txn.rollback().await?;
+                Ok(envelope_response(revert_of_envelope(refused)))
+            }
+            None => Err(error.into()),
+        },
     }
 }
 

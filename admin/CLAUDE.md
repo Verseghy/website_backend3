@@ -91,7 +91,10 @@ ADR 0005 (bindings) before changing anything here.
   What the editor typed stays when the record is read again. Under the form
   it shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the
-  project skill has the steps.
+  project skill has the steps. Its „Visszaállítás erre a változatra” only
+  fills the form; the loaded revision's number is a value of the form
+  (`src/data-provider/loaded-revision.ts`), which `createWriteHandlers` sends
+  as `revert_of` with the next save.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
   access gates. A colour is a `ColorInput`. Every field the server requires
