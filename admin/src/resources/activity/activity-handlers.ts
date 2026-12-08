@@ -79,15 +79,23 @@ export function parseLogEntry(value: unknown): LogEntryResponse | undefined {
   if (entry === undefined || !isRecord(value)) {
     return undefined
   }
-  const { entity_type, entity_id, label, record_state, old_path, new_path } =
-    value
+  const {
+    entity_type,
+    entity_id,
+    label,
+    record_state,
+    old_path,
+    new_path,
+    client_address,
+  } = value
   if (
     !isTextOrNull(entity_type) ||
     !(entity_id === null || isRecordId(entity_id)) ||
     !isTextOrNull(label) ||
     !isStateOrNull(record_state) ||
     !isTextOrNull(old_path) ||
-    !isTextOrNull(new_path)
+    !isTextOrNull(new_path) ||
+    !isTextOrNull(client_address)
   ) {
     return undefined
   }
@@ -99,6 +107,7 @@ export function parseLogEntry(value: unknown): LogEntryResponse | undefined {
     record_state,
     old_path,
     new_path,
+    client_address,
   }
 }
 

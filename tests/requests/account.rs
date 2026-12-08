@@ -293,6 +293,9 @@ async fn the_activity_log_lists_a_save_with_its_revision_and_no_label() {
                 "record_state": "live",
                 "old_path": null,
                 "new_path": null,
+                // A save is an `update`, a content action, which stores none
+                // (ADR 0011 §5).
+                "client_address": null,
             })
         );
     })

@@ -10,9 +10,10 @@
 //! The log shows the entries about every type of record, whatever else the
 //! account may see. People have no label in it (ADR 0011 §5).
 //!
-//! No client address is sent yet. ADR 0050 expects an administrator to see in
-//! the log from which address an account was locked, and ADR 0011 §8, which
-//! describes the screen, does not name the address: an open question.
+//! It also shows the client address of the sign-in and account entries that
+//! store one, so that an administrator can tell an attack from a forgotten
+//! password (ADR 0050; research: DECISIONS R46 (D200)). A record's own
+//! history, which asks for less than `view logs`, never sends it.
 
 use axum::extract::RawQuery;
 use loco_rs::prelude::*;
@@ -46,6 +47,7 @@ fn log_entry_response(entry: LogEntry) -> LogEntryResponse {
         record_state: entry.record_state.map(Into::into),
         old_path: entry.old_path,
         new_path: entry.new_path,
+        client_address: entry.client_address,
     }
 }
 

@@ -25,6 +25,7 @@ const ENTRY = {
   record_state: "live",
   old_path: null,
   new_path: null,
+  client_address: null,
 }
 
 /** An account of the filter. */
@@ -52,7 +53,7 @@ function answering(body: unknown) {
 describe("the activity log's handlers", () => {
   it("list the entries with the filters as the server names them", async () => {
     const { provider, fetch } = answering({
-      data: [{ ...ENTRY, ip: "192.0.2.7" }],
+      data: [{ ...ENTRY, request_id: "keres-1" }],
       total: 40,
     })
     await expect(
@@ -81,6 +82,7 @@ describe("the activity log's handlers", () => {
     { old_path: "a/x.pdf", new_path: "b/x.pdf" },
     { record_state: "trashed" },
     { record_state: "purged", revision_no: null },
+    { action: "login", client_address: "2001:db8::7" },
   ])("accept an entry with %j", (change) => {
     const entry = { ...ENTRY, ...change }
     expect(parseLogEntry(entry)).toEqual(entry)
@@ -95,6 +97,7 @@ describe("the activity log's handlers", () => {
     { record_state: "toString" },
     { old_path: undefined },
     { new_path: 1 },
+    { client_address: undefined },
   ])("refuse an entry with %j", (change) => {
     expect(parseLogEntry({ ...ENTRY, ...change })).toBeUndefined()
   })

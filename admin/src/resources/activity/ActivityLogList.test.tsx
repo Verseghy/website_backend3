@@ -40,6 +40,7 @@ const UPDATED: LogEntryResponse = {
   record_state: "live",
   old_path: null,
   new_path: null,
+  client_address: null,
 }
 
 /** What an entry without changed fields and a revision has instead. */
@@ -66,6 +67,7 @@ const ENTRIES: readonly LogEntryResponse[] = [
     entity_type: "users",
     entity_id: 5,
     label: null,
+    client_address: "2001:db8::7",
   },
   {
     ...UPDATED,
@@ -168,7 +170,7 @@ beforeEach(() => {
 })
 
 describe("the „Tevékenységnapló” screen", () => {
-  it("lists the entries with their time in Budapest, and people by their id", async () => {
+  it("lists the entries with their time in Budapest, people by their id, and the address of a sign-in", async () => {
     const { api } = mount()
     const texts = (await rows()).map((row) =>
       within(row)
@@ -187,9 +189,10 @@ describe("the „Tevékenységnapló” screen", () => {
         "Hírek",
         "Név, Szín",
         "3. változat",
+        "",
       ],
-      [time, person, action.create, "Címke", "Hírek", "", "1. változat"],
-      [time, person, action.login, "Felhasználó", "#5", "", ""],
+      [time, person, action.create, "Címke", "Hírek", "", "1. változat", ""],
+      [time, person, action.login, "Felhasználó", "#5", "", "", "2001:db8::7"],
       [
         time,
         person,
@@ -198,14 +201,24 @@ describe("the „Tevékenységnapló” screen", () => {
         "Törölt",
         "Név, Szín",
         "3. változat",
+        "",
       ],
-      [time, person, action.delete, "Címke", "Végleg törölt", "", ""],
-      [time, person, action.purge, "Címke", "Törlés maga", "", ""],
-      [time, "Rendszer", action.media_move, "", "a/x.pdf → b/x.pdf", "", ""],
-      [time, person, action.media_purge, "", "a/y.pdf", "", ""],
+      [time, person, action.delete, "Címke", "Végleg törölt", "", "", ""],
+      [time, person, action.purge, "Címke", "Törlés maga", "", "", ""],
+      [
+        time,
+        "Rendszer",
+        action.media_move,
+        "",
+        "a/x.pdf → b/x.pdf",
+        "",
+        "",
+        "",
+      ],
+      [time, person, action.media_purge, "", "a/y.pdf", "", "", ""],
       // A whole table, and one that has no screen.
-      [time, "Importálás", action.import, "Címkék", "", "", ""],
-      [time, "Importálás", action.import, "post_labels", "", "", ""],
+      [time, "Importálás", action.import, "Címkék", "", "", "", ""],
+      [time, "Importálás", action.import, "post_labels", "", "", "", ""],
     ])
     expect(api.listQueries("activity")).toEqual([
       "page=1&perPage=25&sort=occurred_at&order=DESC",

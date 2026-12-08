@@ -320,7 +320,7 @@ These are capabilities that other decisions add. They do not map onto a single l
 |---|---|---|---|---|
 | NEW-05 | Trash: soft delete, restore and permanent delete for every admin-editable entity | new | [0011] | One generic convention and one trash UI pattern. A clean-room build, never copying Enterprise source. |
 | NEW-06 | Revisions: a JSON snapshot on every save, with view and restore | new | [0011] | One generic revisions table |
-| NEW-07 | Activity log: append-only record of who did what and when, with an admin screen | new | [0011] | |
+| NEW-07 | Activity log: append-only record of who did what and when, with an admin screen | new | [0011], [0050] | The screen also shows the client address stored with sign-ins, locks and other account entries. A record's own history does not (research: DECISIONS R46 (D200)). |
 | NEW-08 | Audit columns `created_by` and `updated_by` (and `deleted_by` where the entity has a trash) on every admin-editable entity table that ADR 0011 §1 lists | new | [0011] | |
 | NEW-09 | TOTP two-factor login with recovery codes | new | [0006] | Available to every account, mandatory for none |
 | NEW-10 | Account lifecycle: active flag, bulk deactivate, last login shown | new | [0006] | Deactivated users keep their authorship and history |
@@ -416,4 +416,5 @@ None. The last one, where the user-menu avatar comes from (AUTH-08), is settled:
 [0024]: adr/0024-ai-maintainability-instruction-files-the-loco-skill-guardrai.md
 [0026]: adr/0026-backend2-unchanged-and-running-until-decommissioning.md
 [0032]: adr/0032-backend1-s-public-rest-api-retired.md
+[0050]: adr/0050-account-locked-entries-for-known-accounts-only.md
 [api]: public-api.md

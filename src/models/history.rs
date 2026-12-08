@@ -14,14 +14,17 @@
 //! - **The actor is joined**, so a page is one query. `revisions.created_by`
 //!   and `activity_log.actor_id` refer to an account that is never deleted
 //!   (ADR 0011 §6), so the name is there whatever the account's state.
-//! - **Nothing personal but that name.** The selects leave out the client
-//!   address, the request id and the accounts' e-mail addresses.
+//! - **Nothing personal but that name** in a record's history: the selects
+//!   leave out the request id and the accounts' e-mail addresses, and only
+//!   [`log_page`] reads the client address, for the holders of `view logs`
+//!   (research: DECISIONS R46 (D200)).
 //! - **The log itself says where a record is now** ([`record_states`]): the
 //!   log names records of every type, and a look into each type's table would
 //!   need a registry of them. A purged record is in none of them anyway.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
     str::FromStr,
 };
 
@@ -29,7 +32,8 @@ use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, ExprTrait,
     FromQueryResult, JoinType, Order, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
-    RelationTrait, Select, Statement, prelude::DateTimeWithTimeZone,
+    RelationTrait, Select, Statement,
+    prelude::{DateTimeWithTimeZone, IpNetwork},
 };
 use serde_json::Value;
 
@@ -107,6 +111,10 @@ pub struct LogEntry {
     pub old_path: Option<String>,
     /// Where it was put.
     pub new_path: Option<String>,
+    /// The client address of a sign-in or account entry; `None` for every
+    /// other entry, where none was resolved, and once the account's
+    /// anonymisation has cleared it (ADR 0011 §5, §6).
+    pub client_address: Option<IpAddr>,
 }
 
 /// An account that the log names as an actor.
@@ -248,6 +256,7 @@ struct LogRow {
     entity_type: Option<String>,
     entity_id: Option<i64>,
     label: Option<String>,
+    ip: Option<IpNetwork>,
     #[sea_orm(nested)]
     entry: EntryRow,
 }
@@ -424,6 +433,7 @@ pub async fn log_page(db: &DatabaseConnection, query: &ListQuery) -> ModelResult
         activity_log::Column::EntityType,
         activity_log::Column::EntityId,
         activity_log::Column::Label,
+        activity_log::Column::Ip,
     ]);
     let page = list_page::fetch_rows::<activity_log::Entity, LogRow>(db, select, query).await?;
     let records = page
@@ -448,6 +458,8 @@ pub async fn log_page(db: &DatabaseConnection, query: &ListQuery) -> ModelResult
             entity_type: row.entity_type,
             entity_id: row.entity_id,
             label: row.label,
+            // `inet` holds a network, here always of one address.
+            client_address: row.ip.map(|network| network.ip()),
         })
     })
 }

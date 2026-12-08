@@ -532,6 +532,7 @@ export const hu = {
         label: "Elem",
         changed_fields: "Módosult",
         revision_no: "Változat",
+        client_address: "IP-cím",
         // The filters; the last day belongs to the range.
         entity_id: "Elem azonosítója",
         occurred_from: "Első nap",

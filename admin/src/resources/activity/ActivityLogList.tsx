@@ -2,6 +2,8 @@
  * The „Tevékenységnapló” screen (parity NEW-07; ADR 0011 §8): what was done
  * in the admin, newest first, with the time in Europe/Budapest, who did it,
  * to what, and links to the record and to what changed (`./entry-links.tsx`).
+ * A sign-in or another account action also shows the client address it came
+ * from (ADR 0050; research: DECISIONS R46 (D200)).
  *
  * The filters are ADR 0011 §8's: who, what type of record, what was done, and
  * the first and the last day. The filter button adds the record's id, which a
@@ -40,6 +42,13 @@ const ACTIVITY_LIST_SORT: SortPayload = { field: "occurred_at", order: "DESC" }
 
 /** A cell whose text may be long. */
 const WRAPPED = "wrap-break-word whitespace-normal"
+
+/**
+ * The cell of a client address: an IPv4 address stays on one line, and an IPv6
+ * address, which has no place to break at, wraps anywhere instead of pushing
+ * the table out of a 1280-pixel window.
+ */
+const ADDRESS = "min-w-32 wrap-anywhere whitespace-normal"
 
 /** The choices of the action filter; ra-core translates the names. */
 const ACTION_CHOICES = Object.keys(hu.activity.action).map((action) => ({
@@ -214,6 +223,14 @@ export function ActivityLogList() {
           source="revision_no"
           disableSort
           render={(entry) => <EntryRevision entry={entry} />}
+        />
+        {/* Not beside the actor: a failed sign-in's is the system, whose
+            address this is not. */}
+        <DataTable.Col<LogEntryResponse>
+          source="client_address"
+          disableSort
+          cellClassName={ADDRESS}
+          render={({ client_address }) => client_address}
         />
       </DataTable>
     </ResourceList>

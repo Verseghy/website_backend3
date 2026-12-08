@@ -36,6 +36,12 @@ old_path: string | null,
  */
 new_path: string | null, 
 /**
+ * The IPv4 or IPv6 address that a sign-in or another account action came
+ * from; `null` for every other entry, and where none is stored, as after
+ * the account's anonymisation.
+ */
+client_address: string | null, 
+/**
  * The entry's id.
  */
 id: number, 

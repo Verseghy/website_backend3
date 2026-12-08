@@ -7,8 +7,9 @@
  *
  * It needs the seed account, an admin, and writes a label of its own
  * (`written-labels.ts`). Other tests write to the log at the same time, so
- * every list here is filtered to the label. What each filter matches is in
- * `tests/requests/admin_activity.rs`.
+ * every list here is filtered to the label. What each filter matches, and the
+ * client address of a sign-in, which the E2E server does not resolve
+ * (`config/e2e.yaml`), are in `tests/requests/admin_activity.rs`.
  */
 import { randomUUID } from "node:crypto"
 
@@ -59,6 +60,9 @@ test("the log leads to a label, its diff, its trash entry and its permanent dele
       .locator('[data-sidebar="content"]')
       .getByRole("link", { name: "Tevékenységnapló", exact: true })
       .click()
+    // Only the log has „Művelet”. The third opening starts on the trash, whose
+    // own „Típus” stays in view until the log is rendered.
+    await expect(page.getByRole("combobox", { name: "Művelet" })).toBeVisible()
     await page.getByRole("combobox", { name: "Típus" }).click()
     await page.getByRole("option", { name: "Címke", exact: true }).click()
     await page.getByRole("button", { name: "Szűrő hozzáadása" }).click()
@@ -71,6 +75,7 @@ test("the log leads to a label, its diff, its trash entry and its permanent dele
   await expect(rows).toHaveCount(2)
   const newest = rows.first().getByRole("cell")
   await expect(newest.nth(0)).toHaveText(TIME)
+  await expect(page.getByRole("columnheader", { name: "IP-cím" })).toBeVisible()
   await expect(newest).toHaveText([
     TIME,
     SEED_ACCOUNT.name,
@@ -79,6 +84,8 @@ test("the log leads to a label, its diff, its trash entry and its permanent dele
     names[1],
     "Név",
     "2. változat",
+    // Only a sign-in or another account action has a client address.
+    "",
   ])
 
   // The diff: the panel is open, and its table in view.
@@ -90,6 +97,13 @@ test("the log leads to a label, its diff, its trash entry and its permanent dele
     comparison.locator("tbody tr").first().getByRole("cell")
   ).toHaveText(names)
 
+  // The panel's own list has to be there before the label is deleted: a
+  // request still under way would answer 404, which the page guard reports.
+  await expect(
+    page
+      .getByRole("table", { name: "Tevékenységnapló", exact: true })
+      .locator("tbody tr")
+  ).toHaveCount(2)
   expect((await send("DELETE", `labels/${id}`)).ok).toBe(true)
   await openLog()
   await expect(rows).toHaveCount(3)
