@@ -1001,8 +1001,8 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    - `details`: a JSON object, never the changed values. For an update,
      `changed_fields_details(&changed_field_names(&before, &after))` over
      the revision snapshots before and after (`{"changed_fields": [...]}`);
-     for a media operation, the old and new path and the size; for a batch,
-     the counts;
+     for a media operation, `media_details` with the old and new path and the
+     size (`None` for a folder); for a batch, the counts;
    - `request_id`: the controller takes it from Loco's `LocoRequestId`
      request extension, so the entries of one request group together;
      `None` in tasks, jobs and the importer. It is always a UUID v4 that
@@ -1049,7 +1049,10 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    handler's `AdminSession`, recipe 1 step 7), or `Actor::System` in tasks
    and queue jobs and `Actor::Import` in the importer (ADR 0011 section 2). A
    failed insert then rolls the change back, and a rolled-back change leaves
-   no entry. Only an entry that records no data change (a failed sign-in)
+   no entry. A change on the media volume cannot join a transaction: it comes
+   first, with a guard that undoes it when dropped, and then
+   `media_library::commit_entry` writes the entry and lets the change stay.
+   Otherwise only an entry that records no data change (a failed sign-in)
    goes on a transaction of its own, so it survives the request's rollback:
    its model function takes the pool, `&DatabaseConnection`, never a
    transaction (`users::record_failed_sign_in(&ctx.db, ...)`), so it cannot
@@ -1095,7 +1098,9 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    rule for string codes), and the schema snapshot. A new account action
    also drops and re-adds `activity_log_ip_account_only` and
    `activity_log_label_content_only` with the whole list of account
-   actions, as `m20261208_000100_activity_account_locked` does.
+   actions, as `m20261208_000100_activity_account_locked` does; any other
+   action replaces only the first CHECK, as
+   `m20261208_060400_activity_media_folder_create` does.
    `tests/models/activity_log.rs` fails while the CHECKs and `Action::ALL`
    differ.
 5. **Tests**: model tests assert the entries each operation writes (action,

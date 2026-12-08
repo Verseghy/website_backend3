@@ -117,7 +117,7 @@ pub enum ActionGroup {
 macro_rules! actions {
     ($($group:ident { $($variant:ident => $name:literal, $doc:literal;)+ })+) => {
         /// What an entry records: every action of ADR 0011 §5, as amended by
-        /// ADR 0050, stored as `action`.
+        /// ADR 0050 and ADR 0053, stored as `action`.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Action {
             $($(#[doc = $doc] $variant,)+)+
@@ -182,6 +182,7 @@ actions! {
         GrantsChanged => "grants_changed", "An account's extra grants were changed.";
     }
     Media {
+        MediaFolderCreate => "media_folder_create", "A folder was created in the media library (ADR 0053).";
         MediaUpload => "media_upload", "A file was uploaded to the media library.";
         MediaRename => "media_rename", "A media file was renamed.";
         MediaMove => "media_move", "A media file was moved to another folder.";
@@ -466,17 +467,18 @@ pub fn changed_fields_details(names: &[String]) -> Map<String, Value> {
 
 /// The `details` of a media operation: `{"old_path": ..., "new_path": ...,
 /// "size": ...}` (ADR 0011 §5). An upload that replaced a file has the same
-/// path twice, and any other upload has no old one.
+/// path twice; any other upload and a new folder have no old one.
 ///
 /// - `old_path`: where the file was, below `media.root`; `None` (`null`) for
-///   a new file.
+///   a new file or folder.
 /// - `new_path`: where it is now; `None` for a file that is gone.
-/// - `size`: its size in bytes.
+/// - `size`: its size in bytes; `None` for a folder, which has none
+///   (ADR 0053).
 #[must_use]
 pub fn media_details(
     old_path: Option<&str>,
     new_path: Option<&str>,
-    size: u64,
+    size: Option<u64>,
 ) -> Map<String, Value> {
     [
         ("old_path", Value::from(old_path)),
@@ -500,16 +502,21 @@ mod tests {
     #[test]
     fn media_details_hold_the_paths_and_the_size() {
         assert_eq!(
-            Value::Object(media_details(None, Some("uploads/a.pdf"), 12)),
+            Value::Object(media_details(None, Some("uploads/a.pdf"), Some(12))),
             json!({"old_path": null, "new_path": "uploads/a.pdf", "size": 12})
         );
         assert_eq!(
-            Value::Object(media_details(Some("uploads/a.pdf"), None, 0)),
+            Value::Object(media_details(Some("uploads/a.pdf"), None, Some(0))),
             json!({"old_path": "uploads/a.pdf", "new_path": null, "size": 0})
+        );
+        assert_eq!(
+            Value::Object(media_details(None, Some("uploads/a"), None)),
+            json!({"old_path": null, "new_path": "uploads/a", "size": null})
         );
     }
 
-    /// ADR 0011 §5's action table, as amended by ADR 0050, group by group.
+    /// ADR 0011 §5's action table, as amended by ADR 0050 and ADR 0053,
+    /// group by group.
     const CONTENT: &[&str] = &[
         "create",
         "update",
@@ -543,6 +550,7 @@ mod tests {
         "grants_changed",
     ];
     const MEDIA: &[&str] = &[
+        "media_folder_create",
         "media_upload",
         "media_rename",
         "media_move",
@@ -1008,7 +1016,7 @@ mod tests {
         fn media_details_keep_every_path_and_size(
             old in proptest::option::of("\\PC{0,20}"),
             new in proptest::option::of("\\PC{0,20}"),
-            size in any::<u64>(),
+            size in any::<Option<u64>>(),
         ) {
             prop_assert_eq!(
                 Value::Object(media_details(old.as_deref(), new.as_deref(), size)),
