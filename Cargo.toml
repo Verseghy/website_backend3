@@ -169,10 +169,11 @@ serde_path_to_error = "0.1"
 toml = "1.1"
 thiserror = "2"
 tracing = "0.1"
-# The tests capture the log as production writes it, with the JSON layer and
-# the filter that Loco builds (`loco_rs::logger`), whose types are this
-# crate's. The line and the feature that loco-rs 1.4.0 links, without the
-# default features, whose `tracing-log` would add a crate.
+# `App::init_logger` puts Loco's log layer and filter (`loco_rs::logger`) over
+# backend3's own writer (src/log_writer.rs), and the tests capture the log as
+# production writes it with the same two, whose types are this crate's. The
+# line and the feature that loco-rs 1.4.0 links, without the default features,
+# whose `tracing-log` would add a crate.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 # URI parsing for the database-target guard. sqlx parses connection URIs with
 # this same crate, so the guard sees the host exactly as the driver will. Its
@@ -509,6 +510,7 @@ serde_path_to_error = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 url = { workspace = true }
 percent-encoding = { workspace = true }
 mime_guess = { workspace = true }
@@ -584,8 +586,6 @@ tokio = { workspace = true, features = ["net", "sync", "io-util", "time"] }
 rustix = { workspace = true, features = ["process", "time"] }
 proptest = { workspace = true }
 brotli-decompressor = { workspace = true }
-# The request log, in Loco's own JSON format (tests/requests/request_log.rs).
-tracing-subscriber = { workspace = true }
 axum-test = { workspace = true }
 insta = { workspace = true }
 hyper-util = { workspace = true }

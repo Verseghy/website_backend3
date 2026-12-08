@@ -212,6 +212,9 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              # HELP backend3_login_throttled Attempts that the sign-in throttle refused with \
              429.\n\
              # TYPE backend3_login_throttled counter\n\
+             # HELP backend3_log_lines_dropped Log lines that were not written, because too many \
+             were waiting or the write failed.\n\
+             # TYPE backend3_log_lines_dropped counter\n\
              # HELP db_client_connections Connections of the application's database pool, by \
              state: used (checked out) or idle.\n\
              # TYPE db_client_connections gauge\n\
@@ -229,6 +232,7 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              # TYPE process_resident_memory_bytes gauge\n\
              # UNIT process_resident_memory_bytes bytes\n\
              # EOF\n\
+             backend3_log_lines_dropped_total{}\n\
              backend3_login_failures_total{}\n\
              backend3_login_locks_total{target}\n\
              backend3_login_throttled_total{}\n\

@@ -1,7 +1,7 @@
 //! The Loco hooks of backend3: how the application loads its configuration,
 //! builds its router and registers workers and tasks.
 //!
-//! Seven hooks carry project decisions:
+//! Nine hooks carry project decisions:
 //!
 //! - `after_context` registers the app clock, the one source of "now"
 //!   (ADR 0010 point 7). Handlers, workers and tasks read it with [`clock`]
@@ -31,6 +31,7 @@
 //!   nothing ([`read_only_queue`], ADR 0003).
 //! - `load_config` runs the database-target guard of ADR 0024 §4 (layer 3),
 //!   handing it the `PGHOSTADDR` variable that the PostgreSQL driver reads (ADR 0051),
+//!   refuses a log file, because backend3 logs to stdout only (ADR 0023 §9),
 //!   and validates the typed settings, including that `settings.metrics.port`
 //!   is not `server.port`, and the admin session's `auth.jwt` section
 //!   (ADR 0006 §1). In production it also refuses every public throwaway key
@@ -57,6 +58,9 @@
 //!   (ADR 0023 §2, §9). [`Compression`] takes the place of Loco's
 //!   `compression`, and leaves the files of the admin build alone, which the
 //!   build has compressed (ADR 0055).
+//! - `init_logger` sets up Loco's logger with its lines written by
+//!   [`LogWriter`], which queues them while `serve` answers requests, so that
+//!   no request waits for whoever reads the log (ADR 0023 §9).
 //! - `after_routes` wraps Loco's router, middleware stack included, in the
 //!   layer that drops a client's `x-request-id` header, so that Loco makes
 //!   the id of every request itself
@@ -90,7 +94,13 @@
 //! uses them.
 
 use std::{
-    future::IntoFuture, net::SocketAddr, num::NonZeroUsize, path::Path, sync::Arc, thread,
+    future::IntoFuture,
+    io,
+    net::SocketAddr,
+    num::NonZeroUsize,
+    path::Path,
+    sync::{Arc, OnceLock},
+    thread,
     time::Duration,
 };
 
@@ -108,13 +118,14 @@ use loco_rs::{
     app::{AppContext, Hooks, SharedStore},
     bgworker::Queue,
     boot::{BootResult, ServeParams, StartMode, create_app, shutdown_signal},
-    config::{Config, QueueConfig},
+    config::{Config, Logger, QueueConfig},
     controller::{
         AppRoutes,
         middleware::{self, MiddlewareLayer, MiddlewareStackExt as _},
     },
     db::truncate_table,
     environment::Environment,
+    logger::{init_env_filter, init_layer},
     task::Tasks,
 };
 use migration::Migrator;
@@ -122,6 +133,7 @@ use prometheus_client::registry::Registry;
 use tokio::{net::TcpListener, sync::watch};
 use tower::Layer;
 use tower_http::normalize_path::{NormalizePath, NormalizePathLayer};
+use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
 // `cargo loco generate task` injects `tasks.register(tasks::<name>::<Task>);`
 // above the marker comment in `register_tasks` (loco-gen 1.4.0,
@@ -153,6 +165,7 @@ use crate::{
         database_target::{self, Connection},
         seed,
     },
+    log_writer::{DroppedLines, LogWriter},
     models::{
         authors, labels, login_throttle_accounts, login_throttle_addresses, pages,
         password_hashing::PasswordHashing,
@@ -168,6 +181,18 @@ use crate::{
 
 /// The Loco application.
 pub struct App;
+
+/// The log of this process, which [`App::init_logger`] sets up and
+/// [`App::serve`] queues. It is a static like tracing's subscriber, and the
+/// shared store cannot hold it: for `start`, Loco sets up the logger with one
+/// context and serves with another (loco-rs 1.4.0 `src/cli.rs`).
+static LOG: OnceLock<LogWriter> = OnceLock::new();
+
+/// How long the end of [`App::serve`] waits for the queued log lines, well
+/// within the 30 seconds that the kubelet gives a pod by default. It limits
+/// only this wait: after `serve`, Loco prints a line of its own straight to
+/// stdout (loco-rs 1.4.0 `src/boot.rs`, `shutdown_and_await_queue_worker`).
+const LOG_PATIENCE: Duration = Duration::from_secs(5);
 
 /// The clock of a running backend3: the operating system's. Its `now` is
 /// the only read of the system time in `src/`; `tests/architecture.rs` allows
@@ -322,6 +347,24 @@ pub fn enforce_database_guard(
     }
 
     database_target::check(&environment.to_string(), &connections, pghostaddr).map_err(Error::msg)
+}
+
+/// Refuses a log file, which [`App::init_logger`] would not write: backend3
+/// logs to stdout only (ADR 0023 §9).
+///
+/// - `logger`: the `logger` section of the configuration.
+fn refuse_log_file(logger: &Logger) -> Result<()> {
+    if logger
+        .file_appender
+        .as_ref()
+        .is_some_and(|file| file.enable)
+    {
+        return Err(Error::string(
+            "Refusing to start: logger.file_appender.enable must be false. backend3 logs to \
+             stdout only (ADR 0023); remove `logger.file_appender`.",
+        ));
+    }
+    Ok(())
 }
 
 /// The bound listener of `settings.metrics`, from [`bind_metrics_listener`].
@@ -488,6 +531,9 @@ impl Hooks for App {
         // The sign-in families, which every check of a password records.
         ctx.shared_store
             .insert(LoginMetrics::register(&mut registry));
+        // The log lines that were not written, which `serve` hands to the log.
+        ctx.shared_store
+            .insert(DroppedLines::register(&mut registry));
         // Later families register here, on the same registry, before it is
         // frozen.
         ctx.shared_store
@@ -535,9 +581,9 @@ impl Hooks for App {
     }
 
     /// Loads the configuration and refuses it before anything connects: the
-    /// database guard, the typed settings, the metrics port, the session's
-    /// JWT section (ADR 0006 §1; D92, research: DECISIONS R15), and in
-    /// production the public throwaway keys of the local environments, the
+    /// database guard, a log file, the typed settings, the metrics port, the
+    /// session's JWT section (ADR 0006 §1; D92, research: DECISIONS R15), and
+    /// in production the public throwaway keys of the local environments, the
     /// TOTP key and the JWT secrets (ADR 0034 §3). Every entry point loads
     /// its configuration here.
     async fn load_config(env: &Environment) -> Result<Config> {
@@ -550,6 +596,7 @@ impl Hooks for App {
         )]
         let pghostaddr = std::env::var(database_target::HOSTADDR_VARIABLE).ok();
         enforce_database_guard(env, &config, pghostaddr.as_deref())?;
+        refuse_log_file(&config.logger)?;
         Settings::from_section(config.settings.as_ref())
             .and_then(|settings| {
                 settings.check_server_port(config.server.port)?;
@@ -558,6 +605,27 @@ impl Hooks for App {
             })
             .map_err(Error::msg)?;
         Ok(config)
+    }
+
+    /// Sets up the logger as Loco does (loco-rs 1.4.0 `src/logger.rs`: its
+    /// layer, format, colours and filter, and nothing when `logger.enable` is
+    /// off), with [`LogWriter`] in the place of stdout itself. Only the CLI
+    /// calls it, once. `load_config` has refused the one part that this
+    /// leaves out, a log file.
+    fn init_logger(ctx: &AppContext) -> Result<bool> {
+        let logger = &ctx.config.logger;
+        if logger.enable {
+            let log = LOG.get_or_init(|| LogWriter::new(io::stdout()));
+            tracing_subscriber::registry()
+                .with(init_layer(move || log.clone(), &logger.format, true))
+                .with(init_env_filter::<Self>(
+                    logger.override_filter.as_ref(),
+                    &logger.level,
+                ))
+                .try_init()
+                .map_err(Error::wrap)?;
+        }
+        Ok(true)
     }
 
     async fn boot(
@@ -571,7 +639,8 @@ impl Hooks for App {
     /// Serves the router like Loco's default `serve` (same listener, connect
     /// info and graceful shutdown), with [`trim_trailing_slash`] in front of
     /// it, and `/metrics` on the listener of `settings.metrics`
-    /// ([`serve_until`]).
+    /// ([`serve_until`]). From the first request to the last, the log lines
+    /// are queued ([`LogWriter::queue`]).
     async fn serve(app: AxumRouter, ctx: &AppContext, serve_params: &ServeParams) -> Result<()> {
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
         let metrics = shared_metrics(ctx)?;
@@ -591,6 +660,13 @@ impl Hooks for App {
             wait_secs = hashing.wait().as_secs(),
             "hashing passwords off the request threads"
         );
+        // Dropped when this function ends, also by an error or a panic: the
+        // drop blocks this thread, the main one, until the lines are written.
+        let dropped = ctx.shared_store.get::<DroppedLines>().unwrap_or_default();
+        let _log_queue = LOG
+            .get()
+            .map(|log| log.queue(dropped, LOG_PATIENCE))
+            .transpose()?;
         let shutdown_ctx = ctx.clone();
         serve_until(
             http,
@@ -813,6 +889,7 @@ mod tests {
         http::{StatusCode, Uri},
         routing::get,
     };
+    use loco_rs::config::LoggerFileAppender;
     use tower::ServiceExt as _;
 
     use super::*;
@@ -825,6 +902,20 @@ mod tests {
             .to_string();
         assert!(error.contains("App::after_context"), "{error}");
         assert!(error.contains("backend3::app::set_clock"), "{error}");
+    }
+
+    #[test]
+    fn an_enabled_log_file_is_refused_and_names_its_key() {
+        let mut logger = Logger::default();
+        refuse_log_file(&logger).expect("none");
+        logger.file_appender = Some(LoggerFileAppender::default());
+        refuse_log_file(&logger).expect("off");
+        logger.file_appender = Some(LoggerFileAppender {
+            enable: true,
+            ..LoggerFileAppender::default()
+        });
+        let error = refuse_log_file(&logger).expect_err("on").to_string();
+        assert!(error.contains("logger.file_appender.enable"), "{error}");
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! - [`controllers`]: thin HTTP handlers; they touch `AppContext`.
 //! - [`domain`]: pure logic only, with unit tests and proptests.
 //! - [`dtos`]: wire types, the API contract (ADR 0005).
+//! - [`log_writer`]: where the log lines go (ADR 0023 §9).
 //! - [`models`]: Sea-ORM entities and Active Record model logic.
 //! - [`settings`]: the typed `settings:` section of the configuration.
 //! - [`tasks`], [`workers`]: Loco tasks and background workers (ADR 0016).
@@ -20,6 +21,7 @@ pub mod app;
 pub mod controllers;
 pub mod domain;
 pub mod dtos;
+pub mod log_writer;
 pub mod models;
 pub mod settings;
 pub mod tasks;

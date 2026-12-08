@@ -14,6 +14,7 @@ mod database_guard;
 // The legacy import exists only with its Cargo feature (data-migration.md §3.3).
 #[cfg(feature = "import-mysql")]
 mod import_mysql;
+mod log_writer;
 mod media_public_base_url;
 mod metrics_port;
 mod password_hashing;
