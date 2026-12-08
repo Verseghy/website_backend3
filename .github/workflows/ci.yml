@@ -358,8 +358,8 @@ jobs:
     name: Admin test
     runs-on: ubuntu-24.04
     # The browser install (with its system packages) and the three-engine
-    # paste run come after the unit tests; the margin keeps a slow mirror
-    # from failing the job.
+    # paste run come after the unit tests. On a runner with slow Ubuntu mirrors
+    # the install may take 9 minutes more (scripts/ci/install-browsers.sh).
     timeout-minutes: 30
     defaults:
       run:
@@ -380,7 +380,7 @@ jobs:
         # (editor.md §13.5): Vitest's browser mode drives Playwright's
         # browsers, the same three that the E2E job installs for
         # admin/e2e/storage.spec.ts.
-        run: npx playwright install --with-deps chromium firefox webkit
+        run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
       - name: The paste tests in Chromium, Firefox and WebKit
         # vitest.browser.config.ts: the paste filter's tests, the
         # degrade-safely suite among them, and the paste extension's tests,
@@ -516,7 +516,7 @@ jobs:
         # Admin test job installs the same three for the paste tests
         # (editor.md §13.5).
         working-directory: admin
-        run: npx playwright install --with-deps chromium firefox webkit
+        run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Playwright
         working-directory: admin
         run: npm run e2e
