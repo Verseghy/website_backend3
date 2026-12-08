@@ -308,7 +308,7 @@ impl ErrorCode {
             // ADR 0021 §4 has no row for it. 503 Service Unavailable with
             // `Retry-After` (RFC 9110 §15.6.4): a temporary overload, and
             // nothing in the request is wrong (research: DECISIONS
-            // R41 (D183)).
+            // R41 (D183); ADR 0057 §2).
             Self::ServerBusy => 503,
             // ADR 0021 §4 has no row for it; 413 with the JSON envelope
             // follows ADR 0015 §6, whose upload limit answers it (D74).

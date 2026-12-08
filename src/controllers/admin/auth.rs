@@ -40,12 +40,11 @@
 //! ([`crate::models::sign_in_connections`]): for the lookup before the
 //! password check, and for the record of the outcome after it. A sign-in that
 //! gets no connection in time for either step answers the same
-//! `503 server_busy`, and nothing is counted or recorded (a reading of
-//! research: DECISIONS R41 (D183), which accepted the answer for the
-//! hashing). After the check, a right and a wrong password wait in the same
-//! queue for the one step that records either, so the answer does not tell
-//! them apart. A client that disconnects during a step does not stop it: its
-//! sign-in or its new password is still recorded, or its failure counted.
+//! `503 server_busy`, and nothing is counted or recorded (ADR 0057 §2). After
+//! the check, a right and a wrong password wait in the same queue for the one
+//! step that records either, so the answer does not tell them apart. A client
+//! that disconnects during a step does not stop it (ADR 0057 §1): its sign-in
+//! or its new password is still recorded, or its failure counted.
 //!
 //! A script signs in at `/auth/token` with the same `{email, password}` and
 //! gets `200 {token, expires_at}`: a full `admin` session token for its

@@ -16,8 +16,7 @@
 //! - Places are handed out in the order of the requests. A step that gets no
 //!   place in time, or then no connection from the pool, is refused with
 //!   [`NoConnection`]: the admin API answers `503 server_busy`, as for a
-//!   password that could not be hashed in time (a reading of research:
-//!   DECISIONS R41 (D183)).
+//!   password that could not be hashed in time (ADR 0057 §2).
 //! - "In time" is the pool's own timeout, once for the place and once more for
 //!   each connection that the step takes. No step takes more than two, one
 //!   after the other, so the waits before a refusal add up to three timeouts
@@ -120,11 +119,10 @@ impl SignInConnections {
     /// such threads than places.
     ///
     /// The request normally awaits the work. After a disconnect it runs on and
-    /// nobody awaits it, as with the `tokio::spawn` that ADR 0016 §3 rules out
-    /// for out-of-request work. It is accepted here, as a reading of that
-    /// rule, because no job is handed over that has to be done later: the
-    /// client was promised nothing, and work that the end of the process cuts
-    /// short is rolled back and needs no retry.
+    /// nobody awaits it: the one exception to ADR 0016 §3, accepted in ADR 0057
+    /// §1. No job is handed over that has to be done later: the client was
+    /// promised nothing, and work that the end of the process cuts short is
+    /// rolled back and needs no retry.
     ///
     /// # Errors
     ///
