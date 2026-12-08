@@ -9,8 +9,8 @@
 //!   empty one is stored as NULL, never as `''` (SHR-09). The limits are the
 //!   legacy ones (AUT-02).
 //! - The revision snapshot of an author ([`AuthorRevision`], version 1), which
-//!   every create and update writes (ADR 0011 §4). The legacy import's
-//!   `import` revisions will use it too, once the import has an authors step.
+//!   every create and update writes, and the legacy import for every author
+//!   it brings (ADR 0011 §4; `super::import_mysql::authors`).
 //!
 //! A save does not write the image yet: the upload comes with its own slice.
 
@@ -100,9 +100,9 @@ impl AuthorInput {
 ///
 /// The image is in it although no save writes one yet. The column is an owned
 /// file's (`super::owned_files::FILE_OWNERS`), and a purge finds the files of
-/// an author's earlier images only in its revisions (ADR 0011 §6). Once the
-/// legacy import has an authors step, the first revision of an author that it
-/// brings will hold the author's image.
+/// an author's earlier images only in its revisions (ADR 0011 §6). The first
+/// revision of an author that the legacy import brings holds the author's
+/// image, and the import looks for its file there (data-migration.md §10, V7).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AuthorRevision {
     /// The author's name.

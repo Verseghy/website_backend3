@@ -52,11 +52,13 @@ use sqlx::{
 };
 
 use super::{
+    authors,
     expected_schema::EXPECTED_SCHEMA,
     labels,
     source::{select_rows, source_error},
 };
 use crate::domain::import_mysql::{
+    authors::LEGACY_TABLE as LEGACY_AUTHORS,
     fingerprint::{self, ExpectedTable, FoundColumn},
     labels::{LEGACY_LINK_TABLE as LEGACY_POST_LABELS, LEGACY_TABLE as LEGACY_LABELS},
     options::{CanteenAuditLocalBefore, ImportOptions},
@@ -231,6 +233,8 @@ impl SourceSession {
 pub struct SourceRead {
     /// What the session established about the source.
     pub facts: SourceFacts,
+    /// `posts_authors`, with the columns of `authors::COLUMNS`.
+    pub authors: Vec<MySqlRow>,
     /// `posts_labels`, with the columns of `labels::COLUMNS`.
     pub labels: Vec<MySqlRow>,
     /// Each label's group of equal names ([`SourceSession::label_groups`]).
@@ -264,6 +268,13 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
         // The only way to the facts runs the check of `snapshot_at`.
         let facts = SourceFacts::checked(auto_increments, latest_timestamp, options.snapshot_at)
             .map_err(Error::msg)?;
+        let authors = select_rows(
+            session.connection(),
+            LEGACY_AUTHORS,
+            &authors::COLUMNS,
+            &["id"],
+        )
+        .await?;
         let labels = select_rows(
             session.connection(),
             LEGACY_LABELS,
@@ -281,6 +292,7 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
         .await?;
         Ok(SourceRead {
             facts,
+            authors,
             labels,
             label_groups,
             post_labels,

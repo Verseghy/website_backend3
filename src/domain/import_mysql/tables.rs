@@ -18,21 +18,23 @@
 //! - **The next id** of a table's identity sequence ([`next_id`], §5.1).
 //! - **The activity entry** of a table ([`import_entry_details`], §5.4).
 //! - **The checks V1, V2 and V3** of a table ([`verify_table`], §10).
-//! - **The table's part of the run report** ([`TableReport`], §11.3).
+//! - **The table's part of the run report** ([`TableReport`], §11.3), with
+//!   V7 for a table whose rows name files ([`super::files`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    num::NonZeroU32,
 };
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
 use super::{
-    defects::DefectId, options::format_instant, resolutions::FileDigest,
+    defects::DefectId, files::TableFiles, options::format_instant, resolutions::FileDigest,
     source_tables::SourceTable, values::RowKey,
 };
-use crate::domain::input::FieldError;
+use crate::domain::input::{FieldError, char_count, trim};
 
 /// How many ids a failed check names; the rest are counted.
 const SHOWN_IDS: usize = 10;
@@ -206,6 +208,31 @@ pub struct ExemptedRow {
     pub exemption: Exemption,
 }
 
+impl ExemptedRow {
+    /// The length exemption of row `id` for `text`, or `None` when the text
+    /// is within the limit.
+    ///
+    /// - `id`: the row.
+    /// - `field`: the field that holds the text.
+    /// - `text`: the legacy text. It is counted once trimmed, as a save
+    ///   counts it, although it is imported verbatim.
+    /// - `max`: the most characters a save accepts.
+    #[must_use]
+    pub fn over_length(
+        id: NonZeroU32,
+        field: &'static str,
+        text: &str,
+        max: usize,
+    ) -> Option<Self> {
+        let chars = char_count(trim(text));
+        (chars > max).then(|| Self {
+            key: RowKey::id(id.get().into()),
+            field,
+            exemption: Exemption::LengthLimit { chars, max },
+        })
+    }
+}
+
 /// The ids of a table's rows that each resolution changed, by defect, for
 /// the table's activity entry (data-migration.md §5.4).
 pub type ResolvedIds = BTreeMap<DefectId, BTreeSet<i64>>;
@@ -337,6 +364,9 @@ pub struct TableReport {
     pub next_id: Option<i64>,
     /// The table's checks.
     pub checks: TableChecks,
+    /// V7, the files that the written rows name, or `None` for a table whose
+    /// rows name none.
+    pub files: Option<TableFiles>,
 }
 
 impl TableReport {
@@ -362,6 +392,7 @@ impl TableReport {
                 v2: CheckOutcome::NotRun,
                 v3: CheckOutcome::NotRun,
             },
+            files: None,
         }
     }
 }
@@ -709,6 +740,22 @@ mod tests {
     }
 
     proptest! {
+        /// A text is exempted exactly when a save would refuse it for its
+        /// length.
+        #[test]
+        fn a_text_is_exempted_exactly_above_its_limit(text in "[ őa😀]{0,12}", max in 0usize..12) {
+            let id = NonZeroU32::new(9).expect("an id");
+            let chars = text.trim().chars().count();
+            prop_assert_eq!(
+                ExemptedRow::over_length(id, "name", &text, max),
+                (chars > max).then(|| ExemptedRow {
+                    key: RowKey::id(9),
+                    field: "name",
+                    exemption: Exemption::LengthLimit { chars, max },
+                })
+            );
+        }
+
         /// The formula of data-migration.md §5.1, in arithmetic that cannot
         /// overflow.
         #[test]

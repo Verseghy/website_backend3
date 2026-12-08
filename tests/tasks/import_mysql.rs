@@ -6,10 +6,11 @@
 //! `import`; the CI Test job starts it), whose legacy schema matches the
 //! expected DDL and holds no rows, so the run writes no row but the activity
 //! entry of each table, and its source session finds no timestamp. Runs over
-//! synthetic rows are in `import_labels.rs`. The tests of refusals before the task lock
-//! use a URL on the discard port, where nothing listens: they never connect.
-//! Each test sets the source in its own copy of the app context, because
-//! config/test.yaml configures none.
+//! synthetic rows are in the test file of each table step
+//! (`import_authors.rs`, `import_labels.rs`). The tests of refusals before
+//! the task lock use a URL on the discard port, where nothing listens: they
+//! never connect. Each test sets the source in its own copy of the app
+//! context, because config/test.yaml configures none.
 //!
 //! The checks of the target and of the source session have their own tests
 //! (`import_mysql_target.rs`, `import_mysql_session.rs`); the tests of the
@@ -97,7 +98,7 @@ impl Paths {
         Self { root }
     }
 
-    fn storage_root(&self) -> PathBuf {
+    pub(crate) fn storage_root(&self) -> PathBuf {
         self.root.path().join("storage")
     }
 
@@ -156,6 +157,43 @@ pub(crate) async fn run(
     run_task::<App>(ctx, Some(&TASK.to_owned()), &vars).await
 }
 
+/// What a run left behind: its error, if any, and its report files.
+pub(crate) struct Run {
+    pub(crate) error: Option<String>,
+    pub(crate) summary: Value,
+    pub(crate) markdown: String,
+    pub(crate) sheet: String,
+}
+
+impl Run {
+    /// The report of the target table `name` in `summary.json`, `null` when
+    /// the run stopped before it.
+    pub(crate) fn table(&self, name: &str) -> Value {
+        self.summary["tables"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .find(|table| table["table"] == name)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// Runs the task in `mode` with the files of `paths`, over a source whose
+/// session starts, so that the run writes its report.
+pub(crate) async fn run_reported(ctx: &AppContext, mode: &str, paths: &Paths) -> Run {
+    let mut arguments = paths.arguments();
+    arguments.insert("mode".to_owned(), mode.to_owned());
+    let error = run(ctx, arguments).await.err();
+    let read = |file: &str| fs::read_to_string(paths.report().join(file)).expect(file);
+    Run {
+        error: error.map(|error| error.to_string()),
+        summary: serde_json::from_str(&read("summary.json")).expect("JSON"),
+        markdown: read("report.md"),
+        sheet: read("signoff.md"),
+    }
+}
+
 /// The error message of a refused run.
 async fn refusal(ctx: &AppContext, arguments: BTreeMap<String, String>) -> String {
     run(ctx, arguments)
@@ -179,6 +217,26 @@ impl Clock for SteppingClock {
         *next = now + self.step;
         now
     }
+}
+
+/// The `tables` part of `summary.json` after a run over the empty source: the
+/// table steps in the insert order of data-migration.md §4.3, each with no
+/// row and its checks passed.
+fn empty_tables() -> Value {
+    json!([
+        {
+            "table": "authors", "source_table": "posts_authors", "source_rows": 0, "rows": 0,
+            "dropped": [], "merged": [], "refused": [], "exempted": [], "next_id": 1,
+            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V7": "passed" },
+            "files": { "checked": 0, "missing": [] },
+        },
+        {
+            "table": "labels", "source_table": "posts_labels", "source_rows": 0, "rows": 0,
+            "dropped": [], "merged": [], "refused": [], "exempted": [], "next_id": 1,
+            "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
+            "files": null,
+        },
+    ])
 }
 
 #[tokio::test]
@@ -221,16 +279,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 summary["arguments"]["canteen_audit_local_before"],
                 "2022-01-21T00:00:00Z"
             );
-            // The labels step ran over the empty table, and its checks passed.
-            assert_eq!(
-                summary["tables"],
-                json!([{
-                    "table": "labels", "source_table": "posts_labels", "source_rows": 0,
-                    "rows": 0, "dropped": [], "merged": [], "refused": [], "exempted": [],
-                    "next_id": 1, "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-                }]),
-                "{mode}"
-            );
+            assert_eq!(summary["tables"], empty_tables(), "{mode}");
             // The source session's part: the empty compose source matched
             // the expected DDL and holds no timestamp.
             assert_eq!(summary["source"]["fingerprint"], "matched", "{mode}");
@@ -817,7 +866,7 @@ async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
     compose_source().await;
     with_app_at(start(), |_router, ctx, _clock| async move {
         let ctx = with_source(&ctx, COMPOSE_SOURCE_URL);
-        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 1)] {
+        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 2)] {
             let paths = Paths::new();
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());
