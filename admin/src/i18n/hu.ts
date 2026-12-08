@@ -344,6 +344,10 @@ export const hu = {
     data_table: {
       empty: "Nincs megjeleníthető sor.",
     },
+    notification: {
+      // The region of the notifications; sonner adds its shortcut („alt+T”).
+      label: "Értesítések",
+    },
     pagination: {
       label: "Lapozás",
       more: "További oldalak",

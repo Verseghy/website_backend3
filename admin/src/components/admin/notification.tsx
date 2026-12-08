@@ -112,6 +112,8 @@ export const Notification = (props: ToasterProps) => {
         theme={theme}
         closeButton
         position="bottom-center"
+        containerAriaLabel={translate("kit.notification.label")}
+        toastOptions={{ closeButtonAriaLabel: translate("ra.action.close") }}
         {...props}
       />
     </CloseNotificationContext.Provider>

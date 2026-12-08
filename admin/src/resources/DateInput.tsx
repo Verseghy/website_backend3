@@ -17,8 +17,7 @@
  * popup inside this component. The button has the field's label as its name.
  *
  * The form only ever gets a day or nothing from here, never a text that names
- * no day. ra-core's filter form keeps the value of a filter that was removed,
- * so such a text would reach the server with the next search. While a day is
+ * no day, which a list's filter form would send to the server. While a day is
  * half typed, the form keeps the day it has. When the editor leaves the field
  * or presses Enter, a text that names no day empties the form's value and
  * stays in the field with the error. A record form then refuses to save; a
@@ -154,9 +153,9 @@ export function DateInput({
   const error = formError?.message ?? (isWrong ? invalidMessage : undefined)
   const errorId = `${id}-message`
 
-  // An unchanged value is not given again: ra-core's filter form would wait
-  // for a filter change that never comes, and then keep a removed filter's
-  // value. Only a shown error of the form needs it, to be checked again.
+  // An unchanged value is not given again: a list's filter form would send the
+  // same filters once more, which leads back to the first page. Only a shown
+  // error of the form needs it, to be checked again.
   const give = (day: string) => {
     if (day !== held || formError !== undefined) {
       onChange(day)

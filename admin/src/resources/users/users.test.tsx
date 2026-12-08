@@ -342,6 +342,7 @@ describe("the „Felhasználók” list", () => {
   it.each([
     ["left", "abc", true],
     ["half typed", "2026. 1", false],
+    ["a day, removed at once", "2026. 9. 15.", false],
     ["spoilt after a day was applied", "2026. 9. 15.|x", true],
     ["spoilt and put right again", "2026. 9. 15.|x{Backspace}", true],
   ])(
