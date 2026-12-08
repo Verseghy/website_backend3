@@ -9,10 +9,7 @@
  * read into its binding member by member, so what the panel shows is what
  * the binding promises.
  */
-import { HttpError, type Identifier } from "ra-core"
-
 import { basePathProblem } from "@/api/base-path"
-import { errorCodeKey } from "@/api/error-envelope"
 import type { ActivityAction } from "@/bindings/ActivityAction"
 import type { ActivityEntryResponse } from "@/bindings/ActivityEntryResponse"
 import type { ActorResponse } from "@/bindings/ActorResponse"
@@ -25,21 +22,23 @@ import { hu } from "@/i18n/hu"
 
 import { DataProviderConfigError, type ResourceHandlers } from "./data-provider"
 import type { HISTORY_METHODS } from "./history-methods"
-import { PAGE_PARAM, isRecordId, recordId } from "./list-contract"
+import { PAGE_PARAM, isRecordId } from "./list-contract"
 import {
   UnreadableAnswerError,
   getPage,
   isRecord,
+  recordPath,
   requestJson,
 } from "./list-handlers"
 
 /**
  * Reads who acted.
  *
- * @param value - the `actor` of a revision or an entry.
+ * @param value - the `actor` of a revision or an entry, or the `by` of a
+ *   trashed record's deletion.
  * @returns the actor, or `undefined` for another shape.
  */
-function parseActor(value: unknown): ActorResponse | undefined {
+export function parseActor(value: unknown): ActorResponse | undefined {
   if (!isRecord(value)) {
     return undefined
   }
@@ -145,23 +144,6 @@ export function parseActivityEntry(
     changed_fields,
     revision_no,
   }
-}
-
-/**
- * The path of a record.
- *
- * @param path - the resource's path.
- * @param id - ra-core's id of the record.
- * @returns the path.
- * @throws {HttpError} `404` for an id that cannot name a record, as the
- *   server would answer.
- */
-function recordPath(path: string, id: Identifier): string {
-  const record = recordId(id)
-  if (record === undefined) {
-    throw new HttpError(errorCodeKey("not_found"), 404, null)
-  }
-  return `${path}/${record}`
 }
 
 /**

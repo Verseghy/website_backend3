@@ -26,7 +26,6 @@ import {
 import { useId, useState } from "react"
 
 import { RecordAccessGate } from "@/auth/access-buttons"
-import type { ActorResponse } from "@/bindings/ActorResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -40,6 +39,7 @@ import {
 } from "@/components/ui/table"
 import { formatInstant } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { ActorName } from "@/resources/ActorName"
 
 import {
   compareFields,
@@ -112,30 +112,6 @@ function RecordHistory() {
         ) : null}
       </div>
     </section>
-  )
-}
-
-/**
- * Who acted: an account's name, marked when the account is no longer in use
- * (ADR 0006 §7), or what did it without one.
- *
- * @param props - `actor`: the actor.
- * @returns the text.
- */
-function Actor({ actor }: { readonly actor: ActorResponse }) {
-  const t = useT()
-  if (actor.kind !== "user") {
-    return t(`history.actor.${actor.kind}`)
-  }
-  return (
-    <>
-      {actor.name}
-      {actor.active ? null : (
-        <Badge variant="secondary" className="ml-2">
-          {t("history.actor.inactive")}
-        </Badge>
-      )}
-    </>
   )
 }
 
@@ -323,7 +299,7 @@ function RevisionTable({
               <Time instant={created_at} />
             </TableCell>
             <TableCell>
-              <Actor actor={actor} />
+              <ActorName actor={actor} />
             </TableCell>
             <TableCell>{t(`history.reason.${reason}`)}</TableCell>
           </TableRow>
@@ -468,7 +444,7 @@ function Activity({ record }: { readonly record: HistoryRecord }) {
                   <Time instant={entry.occurred_at} />
                 </TableCell>
                 <TableCell>
-                  <Actor actor={entry.actor} />
+                  <ActorName actor={entry.actor} />
                 </TableCell>
                 <TableCell>{t(`activity.action.${entry.action}`)}</TableCell>
                 <TableCell className={WRAPPED}>

@@ -16,5 +16,6 @@ pub mod list;
 pub mod media;
 pub mod pages;
 pub mod posts;
+pub mod trash;
 pub mod users;
 pub mod write;

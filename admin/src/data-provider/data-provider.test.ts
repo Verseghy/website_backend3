@@ -39,7 +39,7 @@ describe("createDataProvider", () => {
     expect(provider.supportAbortSignal).toBe(true)
   })
 
-  it("implements every ra-core data provider method and the history methods", () => {
+  it("implements every ra-core data provider method, the history and the trash methods", () => {
     const provider = createDataProvider({
       ...stubs(),
       apiBaseUrl: "/api/admin",

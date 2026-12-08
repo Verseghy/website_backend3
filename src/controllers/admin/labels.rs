@@ -17,7 +17,10 @@
 //! (SHR-02), and `q` searches their names, whatever the case and accents
 //! (SHR-04, ADR 0020 §3). A label in the trash is neither listed nor read:
 //! the record route answers `404 not_found` for it, as for an id that never
-//! existed.
+//! existed. The one way to see it is `trashed=true`, the list's „Lomtár”
+//! filter (ADR 0011 §8): the labels in the trash instead of the live ones,
+//! each with when and by whom it was deleted
+//! ([`labels::Model::list_trashed_page`]).
 //!
 //! The writes are the first writes, and follow the shared write contract
 //! (recipe 12 of the project skill), in this order:
@@ -53,7 +56,9 @@
 //!
 //! Who may call them: the reads ([`READ`]) an account with `edit labels`, or
 //! with `edit posts`, whose post form picks labels from this list (ADR 0007
-//! §4); the writes, the delete and the restore ([`WRITE`]) and the history
+//! §4), which offers live labels only, so the list of the trash asks for
+//! [`WRITE`] (ADR 0011 §8) and answers the others `403`; the writes, the
+//! delete and the restore ([`WRITE`]) and the history
 //! ([`HISTORY`], served by `super::history`) `edit labels` only; the purge
 //! ([`PURGE`]) the `admin` role only. The admin route table checks that
 //! before any handler runs, so a refused account's body is never read. The
@@ -76,7 +81,10 @@ use axum::{
 };
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 
-use super::{envelope_response, error_response, json_rejection_response, session::AdminSession};
+use super::{
+    envelope_response, error_response, history::deletion_response, json_rejection_response,
+    session::AdminSession,
+};
 use crate::{
     domain::{
         activity::Actor,
@@ -119,6 +127,7 @@ fn label_response(label: labels::Model) -> LabelResponse {
         id: label.id,
         name: label.name,
         color: label.color,
+        deleted: None,
     }
 }
 
@@ -147,26 +156,49 @@ fn request_id_of(request_id: Option<Extension<LocoRequestId>>) -> Option<String>
     request_id.map(|Extension(id)| id.get().to_owned())
 }
 
-/// `GET /api/admin/labels`: one page of the live labels and their total.
+/// `GET /api/admin/labels`: one page of the live labels, or of those in the
+/// trash, and their total.
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
+/// - `session`: the checked admin session; its grants decide whether it may
+///   see the trash.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
-///   `order`, the `id` filter and the search `q` (the module documentation
-///   and `crate::domain::labels::LIST`).
+///   `order`, the `id` filter, the search `q` and the trash filter `trashed`
+///   (the module documentation and `crate::domain::labels::LIST`).
 ///
 /// A query that the list contract refuses answers its `422` envelope before
-/// the database is asked anything.
+/// the database is asked anything, and so does `403 forbidden` for the trash
+/// when the account does not meet [`WRITE`]: the route lets `edit posts` in
+/// for the label picker, which never shows the trash (ADR 0011 §8).
 ///
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Result<Response> {
+pub async fn list(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    RawQuery(raw): RawQuery,
+) -> Result<Response> {
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
+    if query.in_trash() {
+        if !WRITE.is_met_by(&session.grants) {
+            return Ok(error_response(ErrorCode::Forbidden));
+        }
+        let page = labels::Model::list_trashed_page(&ctx.db, &query).await?;
+        let trashed = |(label, deletion)| LabelResponse {
+            deleted: Some(deletion_response(deletion)),
+            ..label_response(label)
+        };
+        return format::json(ListResponse {
+            data: page.rows.into_iter().map(trashed).collect(),
+            total: page.total,
+        });
+    }
     let page = labels::Model::list_live_page(&ctx.db, &query).await?;
     format::json(ListResponse {
         data: page.rows.into_iter().map(label_response).collect(),

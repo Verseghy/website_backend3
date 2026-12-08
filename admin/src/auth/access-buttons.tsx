@@ -43,11 +43,14 @@
  * ra-core would prefer.
  *
  * Every screen takes these instead of the kit's `CreateButton`,
- * `EditButton`, `DeleteButton` and `BulkDeleteButton`, the kit's own pages
- * included (`src/components/admin/LOCAL_CHANGES.md`); the lint rule
- * `local/no-ungated-buttons` fails any other import of them. The restore
- * and purge buttons come with the trash: their wrappers take the button
- * as `children`. The server still decides every request itself (ADR 0007
+ * `EditButton` and `BulkDeleteButton`, the kit's own pages included
+ * (`src/components/admin/LOCAL_CHANGES.md`); the lint rule
+ * `local/no-ungated-buttons` fails any other import of them and of the kit's
+ * `DeleteButton`. The trash buttons are backend3's own
+ * (`src/resources/trash/TrashButtons.tsx`): the wrappers of the restore and
+ * purge buttons take the button as `children`, and „Törlés”, which asks
+ * first, has its gate inside. `CanAccessDeleteButton`, which does not ask, is
+ * only for the kit's own pages. The server still decides every request itself (ADR 0007
  * §5).
  */
 import type { ReactNode } from "react"
@@ -281,7 +284,9 @@ export type CanAccessDeleteButtonProps = Omit<
 
 /**
  * The kit's `DeleteButton` (the soft delete into the trash, ADR 0011),
- * shown only when the account may delete the record.
+ * shown only when the account may delete the record. Only for the kit's own
+ * pages: it deletes without asking, and a screen's „Törlés” is
+ * `MoveToTrashButton` (`src/resources/trash/TrashButtons.tsx`).
  *
  * @param props - the kit button's props, passed on unchanged, and the
  *   record, which the kit button reads from the context the gate gives it.
@@ -330,7 +335,7 @@ export interface CanAccessTrashButtonProps {
   readonly resource?: string
   /** The trashed record; by default the record context's. */
   readonly record?: RaRecord
-  /** The button that the trash screen supplies. */
+  /** The button. */
   readonly children: ReactNode
 }
 

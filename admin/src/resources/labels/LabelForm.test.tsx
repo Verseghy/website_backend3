@@ -290,13 +290,9 @@ describe("editing a label", () => {
     expect(await nameInput()).toHaveValue("")
   })
 
-  it("offers no „Törlés”, which the kit's page would show", async () => {
-    const { queryClient } = mount("/admin/labels/2", [
-      "list",
-      "show",
-      "edit",
-      "delete",
-    ])
+  it("offers no „Törlés” to an account that may not delete", async () => {
+    // What it does for one that may: `trash/trash.test.tsx`.
+    const { queryClient } = mount("/admin/labels/2", ["list", "show", "edit"])
     await screen.findByRole("button", { name: save_and_back })
     await accessChecksAnswered(queryClient)
     expect(

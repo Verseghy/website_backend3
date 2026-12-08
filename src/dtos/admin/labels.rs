@@ -9,6 +9,10 @@
 //! [`LabelResponse`]. A name that a live label already has is answered with
 //! [`name_taken_envelope`], the `409` of ADR 0021 §4.
 //!
+//! The list of the trash (`trashed=true`) sends each label with `deleted`,
+//! when and by whom it was deleted (`super::trash`); no other answer has the
+//! member.
+//!
 //! `DELETE /api/admin/labels/{id}` (into the trash) and
 //! `POST /api/admin/labels/{id}/restore` read no body and answer the label
 //! as a [`LabelResponse`]; a restore whose name a live label has taken is
@@ -21,6 +25,7 @@ use ts_rs::TS;
 
 use super::{
     error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    trash::DeletionResponse,
     write::deserialize_object,
 };
 use crate::domain::labels::NAME_FIELD;
@@ -30,9 +35,9 @@ use crate::domain::labels::NAME_FIELD;
 ///
 /// Its field names are the ones the label list sorts on (`sort=name`,
 /// `sort=color`, `sort=id`).
-// The doc comment above is exported into the TypeScript binding. The audit
-// columns are left out until a screen shows them: the history panel reads
-// them from the revisions (ADR 0011 §8).
+// The doc comment above is exported into the TypeScript binding. The other
+// audit columns are left out: the history panel reads them from the revisions
+// (ADR 0011 §8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct LabelResponse {
@@ -43,6 +48,10 @@ pub struct LabelResponse {
     pub name: String,
     /// The label's colour, `#rrggbb` (upper- or lower-case hex digits).
     pub color: String,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
 }
 
 /// The body of a label save, `POST /api/admin/labels` (create) and
@@ -130,19 +139,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::labels::COLOR_FIELD;
+    use crate::{domain::labels::COLOR_FIELD, dtos::admin::history::ActorResponse};
 
     #[test]
-    fn a_label_serializes_with_its_three_fields() {
+    fn a_label_serializes_with_its_three_fields_and_a_trashed_one_with_its_deletion() {
         let label = LabelResponse {
             id: 7,
             name: "Ünnepség".to_owned(),
             color: "#1E88E5".to_owned(),
+            deleted: None,
         };
-        assert_eq!(
-            serde_json::to_value(label).expect("serializes"),
-            json!({"id": 7, "name": "Ünnepség", "color": "#1E88E5"})
-        );
+        let mut json = json!({"id": 7, "name": "Ünnepség", "color": "#1E88E5"});
+        assert_eq!(serde_json::to_value(&label).expect("serializes"), json);
+        let trashed = LabelResponse {
+            deleted: Some(DeletionResponse {
+                at: "2026-11-15T08:30:00Z".parse().expect("RFC 3339"),
+                by: ActorResponse::System,
+            }),
+            ..label
+        };
+        json["deleted"] = json!({"at": "2026-11-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(serde_json::to_value(trashed).expect("serializes"), json);
     }
 
     #[test]

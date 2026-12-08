@@ -48,6 +48,13 @@ export const ID_FILTER_PARAM = "id"
  */
 export const SEARCH_PARAM = "q"
 
+/**
+ * The „Lomtár” filter (ADR 0011 §8), sent as `true`: the rows in the trash
+ * instead of the live ones, each with its `deleted` member. Only the lists
+ * of resources with a trash take it.
+ */
+export const TRASH_PARAM = "trashed"
+
 /** The page sizes an admin list offers (SHR-02): no other, and no "all". */
 export const PAGE_SIZES = [10, 25, 50, 100] as const
 

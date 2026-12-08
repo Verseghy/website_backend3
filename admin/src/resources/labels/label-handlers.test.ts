@@ -29,6 +29,12 @@ describe("parseLabel", () => {
     })
   })
 
+  it("reads when and by whom a label of the trash was deleted", () => {
+    const deleted = { at: "2026-11-15T08:30:00Z", by: { kind: "system" } }
+    const trashed = { id: 7, name: "Ünnepség", color: "#1E88E5", deleted }
+    expect(parseLabel(trashed)).toEqual(trashed)
+  })
+
   it.each([
     ["no object", "címke"],
     ["null", null],
@@ -42,6 +48,11 @@ describe("parseLabel", () => {
     ["a colour without #", { id: 7, name: "a", color: "1E88E5" }],
     ["a short colour", { id: 7, name: "a", color: "#1E8" }],
     ["a colour name", { id: 7, name: "a", color: "red" }],
+    // Read as a live label, it would be offered for editing.
+    [
+      "a deletion it cannot read",
+      { id: 7, name: "a", color: "#1E88E5", deleted: null },
+    ],
     [
       "a colour that would break out of a style",
       { id: 7, name: "a", color: "#1E88E5; background: url(x)" },

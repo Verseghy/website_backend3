@@ -26,7 +26,8 @@
 //!
 //! **Over HTTP** ([`assert_trash_routes`]): who may call the three routes,
 //! what they answer, that a trashed record is gone from the list and the
-//! record route, and that the entries carry the request's id. The accounts'
+//! record route and, for a resource with a purge, is in the list of the
+//! trash, and that the entries carry the request's id. The accounts'
 //! record route is the one exception: it still answers a trashed account
 //! (ADR 0006 §7; recipe 11 step 4), so [`assert_delete_and_restore_routes`]
 //! takes the status that the record route answers for a trashed record,
@@ -546,6 +547,19 @@ pub async fn assert_trash_routes<S: RevisionSnapshot>(
     calls
         .expect(Method::DELETE, &record, Some(editor), StatusCode::OK)
         .await;
+    // „Lomtár”, the list's trash filter, shows it with who deleted it
+    // (ADR 0011 §8).
+    let trash = format!("{resource}?trashed=true&id={id}");
+    let listed = calls
+        .expect(Method::GET, &trash, Some(editor), StatusCode::OK)
+        .await
+        .json::<Value>();
+    assert_eq!(listed["total"], json!(1), "{trash}: {listed}");
+    assert_eq!(
+        listed["data"][0]["deleted"]["by"],
+        json!({"kind": "user", "name": editor.name, "active": true}),
+        "{trash}: {listed}"
+    );
     calls
         .refused(&[
             (Method::POST, &purge, None, StatusCode::UNAUTHORIZED),
@@ -570,6 +584,11 @@ pub async fn assert_trash_routes<S: RevisionSnapshot>(
             (Method::POST, &purge, Some(&admin), not_found),
         ])
         .await;
+    let emptied = calls
+        .expect(Method::GET, &trash, Some(editor), StatusCode::OK)
+        .await
+        .json::<Value>();
+    assert_eq!(emptied["total"], json!(0), "{trash} after the purge");
 }
 
 /// Runs a live record through the delete and restore routes of its resource,

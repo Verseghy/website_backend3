@@ -15,7 +15,7 @@ use backend3::domain::{
     authors, labels,
     list_query::{
         DEFAULT_PER_PAGE, FilterKey, ListSpec, MAX_FILTER_IDS, ORDER_PARAM, PAGE_PARAM, PAGE_SIZES,
-        PER_PAGE_PARAM, SEARCH_PARAM, SORT_PARAM,
+        PER_PAGE_PARAM, SEARCH_PARAM, SORT_PARAM, TRASH_PARAM,
     },
     pages, posts, users,
 };
@@ -54,6 +54,7 @@ fn the_admin_mirrors_the_list_contract() {
         format!("export const ORDER_PARAM = {ORDER_PARAM:?}"),
         format!("export const ID_FILTER_PARAM = {ID_FILTER_PARAM:?}"),
         format!("export const SEARCH_PARAM = {SEARCH_PARAM:?}"),
+        format!("export const TRASH_PARAM = {TRASH_PARAM:?}"),
         format!("export const PAGE_SIZES = [{sizes}] as const"),
         format!("export const DEFAULT_PER_PAGE = {DEFAULT_PER_PAGE}"),
         format!("export const MAX_FILTER_IDS = {MAX_FILTER_IDS}"),

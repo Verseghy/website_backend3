@@ -13,7 +13,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
-import { writtenLabelName } from "./written-labels.ts"
+import { deleteOpenLabel, writtenLabelName } from "./written-labels.ts"
 
 /** A time as ADR 0021 §5 writes it. */
 const TIME = /^\d{4}\. \d{2}\. \d{2}\. \d{2}:\d{2}$/
@@ -74,4 +74,6 @@ test("the history of a label lists its revisions and compares any two", async ({
   const entries = rows(page, "Tevékenységnapló")
   await expect(entries).toHaveCount(3)
   await expect(entries.first()).toContainText("MódosításNév3. változat")
+
+  await deleteOpenLabel(page)
 })

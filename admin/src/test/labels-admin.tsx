@@ -10,8 +10,9 @@
  * trimming and the field rules are the server's
  * (`tests/requests/admin_labels.rs`, `admin_labels_write.rs`, and the
  * Playwright suite against backend3). It stores every save but the one
- * that a test refuses with `refuseNext`. Every Hungarian key a screen looks
- * up must exist: the test setup fails a test on a missing one.
+ * that a test refuses with `refuseNext`, and moves labels in and out of its
+ * trash. Every Hungarian key a screen looks up must exist: the test setup
+ * fails a test on a missing one.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render } from "@testing-library/react"
@@ -22,6 +23,7 @@ import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { ActivityEntryResponse } from "@/bindings/ActivityEntryResponse"
+import type { DeletionResponse } from "@/bindings/DeletionResponse"
 import type { LabelRequest } from "@/bindings/LabelRequest"
 import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
@@ -31,7 +33,10 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 
-/** An invented account that may list, read, create and edit labels. */
+/**
+ * An invented account that may list, read, create and edit labels, and no
+ * more.
+ */
 export const LABEL_EDITOR: MeResponse = {
   pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
   name: "Próba Szerkesztő",
@@ -74,6 +79,15 @@ export interface ReceivedSave {
   readonly body: unknown
 }
 
+/**
+ * When and by whom the labels that {@link FakeLabelsApi} trashes were
+ * deleted: 15 November 2026, 9:30 in Budapest.
+ */
+export const DELETION: DeletionResponse = {
+  at: "2026-11-15T08:30:00Z",
+  by: { kind: "user", name: LABEL_EDITOR.name, active: true },
+}
+
 /** A stored revision: what the list answers, and the label's fields. */
 export interface StoredRevision extends RevisionResponse {
   /** The name and the colour that the label had. */
@@ -94,14 +108,23 @@ export class FakeLabelsApi {
   /** Every label's activity entries, newest first; none at the start. */
   readonly activity: ActivityEntryResponse[] = []
 
-  /** The answer to the next label record or save request, if refused. */
+  /**
+   * Every trash step received, the refused ones included, in order:
+   * `DELETE /labels/7`, `POST /labels/7/restore` or `POST /labels/7/purge`.
+   */
+  readonly steps: string[] = []
+
+  /** The answer to the next label record, save or step, if refused. */
   private refusal: (() => Response) | undefined
 
-  /** What the next save waits for, if a test holds it. */
+  /** What the next save or step waits for, if a test holds it. */
   private hold: Promise<void> | undefined
 
-  /** The stored labels. */
+  /** The stored live labels. */
   private readonly labels: LabelResponse[]
+
+  /** The stored labels in the trash, with their `deleted`. */
+  private readonly trash: LabelResponse[]
 
   /** The account `/auth/me` answers. */
   private readonly me: MeResponse
@@ -117,22 +140,33 @@ export class FakeLabelsApi {
     if (path === "/labels" && method === "GET") {
       const page = Number(url.searchParams.get("page") ?? "1")
       const perPage = Number(url.searchParams.get("perPage") ?? "25")
+      const listed =
+        url.searchParams.get("trashed") === "true" ? this.trash : this.labels
       return json(200, {
-        data: this.labels.slice((page - 1) * perPage, page * perPage),
-        total: this.labels.length,
+        data: listed.slice((page - 1) * perPage, page * perPage),
+        total: listed.length,
       })
     }
-    if (method !== "GET") {
+    const step = /^\/labels\/(\d+)(?:\/(restore|purge))?$/.exec(path)
+    const isStep = method === "DELETE" || step?.[2] !== undefined
+    if (isStep) {
+      this.steps.push(`${method} ${path}`)
+    } else if (method !== "GET") {
       const body: unknown = JSON.parse(String(init?.body))
       this.saves.push({ request: `${method} ${path}`, body })
+    }
+    if (method !== "GET") {
       const hold = this.hold
       this.hold = undefined
       await hold
     }
-    const refusal = this.refusal
-    if (refusal !== undefined) {
+    const refuse = this.refusal
+    if (refuse !== undefined) {
       this.refusal = undefined
-      return refusal()
+      return refuse()
+    }
+    if (isStep) {
+      return this.stepAnswer(Number(step?.[1]), step?.[2])
     }
     if (path === "/labels" && method === "POST") {
       const label = { id: this.labels.length + 1, ...this.lastRequest() }
@@ -160,25 +194,22 @@ export class FakeLabelsApi {
       }
       return json(200, this.labels[index])
     }
-    return json(404, {
-      error: "not_found",
-      description: "d",
-      field: null,
-      params: {},
-    })
+    return refusal(404, "not_found")()
   })
 
   /**
-   * @param labels - the labels stored at the start, with the ids 1, 2, ….
+   * @param labels - the labels stored at the start, with the ids 1, 2, …;
+   *   those with a `deleted` are in the trash.
    * @param me - the account `/auth/me` answers.
    */
   constructor(labels: readonly LabelResponse[], me: MeResponse) {
-    this.labels = [...labels]
+    this.labels = labels.filter(({ deleted }) => deleted === undefined)
+    this.trash = labels.filter(({ deleted }) => deleted !== undefined)
     this.me = me
   }
 
   /**
-   * Refuses the next request for a label record or a save.
+   * Refuses the next request for a label record, a save or a trash step.
    *
    * @param answer - makes the refusal; it may throw, as `fetch` does when
    *   the server cannot be reached.
@@ -188,7 +219,7 @@ export class FakeLabelsApi {
   }
 
   /**
-   * Holds the answer to the next save back.
+   * Holds the answer to the next save or trash step back.
    *
    * @returns lets the answer go.
    */
@@ -220,6 +251,32 @@ export class FakeLabelsApi {
       .map(([input]) => new URL(String(input), "https://backend3.example"))
       .filter((url) => url.pathname === "/api/admin/labels")
       .map((url) => url.search.replace(/^\?/, ""))
+  }
+
+  /**
+   * Takes a trash step, as the server does: only a live label is deleted,
+   * and only a trashed one restored or purged.
+   *
+   * @param id - the label.
+   * @param step - `restore` or `purge`; none is the delete.
+   * @returns the label, `204` for a purge, or `404`.
+   */
+  private stepAnswer(id: number, step: string | undefined): Response {
+    const from = step === undefined ? this.labels : this.trash
+    const index = from.findIndex((label) => label.id === id)
+    if (index === -1) {
+      return refusal(404, "not_found")()
+    }
+    const [{ name, color }] = from.splice(index, 1)
+    if (step === "purge") {
+      return new Response(null, { status: 204 })
+    }
+    if (step === "restore") {
+      this.labels.push({ id, name, color })
+    } else {
+      this.trash.push({ id, name, color, deleted: DELETION })
+    }
+    return json(200, { id, name, color })
   }
 
   /**
