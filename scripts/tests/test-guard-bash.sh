@@ -60,13 +60,16 @@
 #   heredoc and stdin readings of ADR 0036 section 3 (every line, after a
 #   `<`, beside others, a `<<` that may be quoted, scripts a shell runs,
 #   pipelines after a body, what a group pipes on, `< <(...)`); the gaps and
-#   the false positive that ADR 0036 records, pinned; resource arguments
-#   with an empty type, which must not crash the checks; allowed commands;
-#   a missing jq;
-#   the cost of long commands; and the hook entry of .claude/settings.json,
-#   which must equal ADR 0036's layer-1 block, keep every deny rule of ADR
-#   0028's and ADR 0035's, have each deny rule backed by a hook check, and
-#   run the hook in exec form with "onFailure": "block".
+#   the false positive that ADR 0036 records, pinned; the three readings of
+#   D175 (research: DECISIONS R41): the command string of env -S, the
+#   percent-encoded parameter names of a database URI, and the variables set
+#   for one command, with every possible value checked where the hook cannot
+#   tell, each with the harmless uses that stay allowed; resource arguments
+#   with an empty type, which must not crash the checks; allowed commands; a
+#   missing jq; the cost of long commands; and the hook entry of
+#   .claude/settings.json, which must equal ADR 0036's layer-1 block, keep
+#   every deny rule of ADR 0028's and ADR 0035's, have each deny rule backed
+#   by a hook check, and run the hook in exec form with "onFailure": "block".
 #
 # How it works
 #   Each case builds a PreToolUse payload with jq (the shape Claude Code sends,
@@ -1932,8 +1935,9 @@ allows "DATABASE_URL=$local_pg cargo t"
 allows 'cargo t --workspace'
 reason_mentions "DATABASE_URL=$remote_pg cargo t" "\`cargo t\` would use the database target"
 reason_mentions "DATABASE_URL=$remote_pg cargo loco-tool db migrate" "\`cargo loco-tool\` would use the database target"
-# Assignments apply where the shell applies them: later segments and nested
-# command strings see them, earlier segments do not, and the latest wins.
+# Assignments apply where the shell applies them: after an export, later
+# segments and nested command strings see them, earlier segments do not, and
+# the latest wins (see also the section on D175 below).
 blocks "DATABASE_URL=$remote_pg bash -c 'cargo test'"
 blocks "export DATABASE_URL=$remote_pg && sh -c 'cargo nextest run'"
 blocks "cargo test; export DATABASE_URL=$remote_pg; cargo test"
@@ -2804,6 +2808,221 @@ allows 'oc get pods; echo manifest apply cmVkaXMtY2xp'
 allows 'oc get pods; printf pod-stdin run cmVkaXMtY2xp'
 allows 'oc get pods; echo manifest apply YXJnb2NkLmFyZ29wcm9qLmlvL2RlbGV0aW9uLWFwcHJvdmVk'
 
+# ------------------------------------------------------------- env -S (D175, every check)
+
+# env splits the string of -S (--split-string) into words and runs them with
+# the arguments after it, so the command counts as if it had been typed.
+blocks "env -S 'kubectl get pods'"
+blocks "env -S 'oc delete pvc data'"
+blocks "env -S 'oc delete' pvc data"
+blocks "env -S'oc delete' pvc data"
+blocks "env --split-string='oc delete pvc' data"
+blocks "env --split-string 'oc delete pvc data'"
+blocks "env --s='oc delete pvc data'"
+blocks "env -iS 'oc delete pvc data'"
+blocks "env -v -u FOO -C /tmp -S 'oc delete pvc data'"
+blocks "/usr/bin/env -S 'oc delete ns web'"
+blocks "\"env\" -\\S 'oc delete ns web'"
+blocks "sudo env -S 'FOO=1 oc delete ns web'"
+blocks "env -S 'cargo loco db reset'"
+blocks "env -S 'argocd app delete web'"
+blocks "env -S 'oc port-forward svc/postgres 5432'"
+blocks "env -S 'psql -h db.example.org'"
+blocks "oc exec postgres-0 -- env -S 'psql -h localhost'"
+blocks "oc run tmp --image=redis -- env -S 'redis-cli flushall'"
+# The string's own quotes, escapes and comments, and a string in a string.
+blocks "env -S 'oc\\_delete\\_ns\\_web'"
+blocks "env -S 'oc\\c ignored' delete ns web"
+blocks "env -S 'oc # a comment' delete ns web"
+blocks "env -S '\"oc\" d\"elete\" ns web'"
+blocks "env -S '-S \"oc delete ns web\"'"
+blocks "env -S 'sh -c \"oc delete ns web\"'"
+blocks "sh -c \"env -S 'oc delete ns web'\""
+blocks 'env -S "$(echo oc) delete ns web"'
+blocks 'env -S "$(echo oc delete)" ns web'
+# What the command reads on stdin.
+blocks "echo 'oc delete ns web' | env -S 'bash -s'"
+blocks "env -S 'bash -s' <<< 'oc delete ns web'"
+blocks "echo pvc/data | env -S 'xargs oc delete'"
+blocks $'env -S \'bash -s\' <<\'EOF\'\noc delete ns web\nEOF'
+blocks $'env --split-string=\'bash -s\' <<\'EOF\'\noc delete ns web\nEOF'
+# Harmless strings, the -S of another program, and texts that mention one.
+allows "env -S 'oc get pods -n web'"
+allows "env -S 'oc get' ns web"
+allows "env -S 'RUST_LOG=debug cargo test --workspace'"
+allows "env -S 'PGHOST=localhost psql -c \"select 1\"'"
+allows "env -S 'echo \"oc delete ns web\"'"
+allows "env -S 'echo done # oc delete ns web'"
+allows "echo 'oc delete ns web' | env -S 'cat'"
+allows "git log -S 'oc delete pvc data' --oneline"
+allows "env GIT_PAGER=cat git log -S 'kubectl get pods'"
+allows "grep -rn \"env -S 'kubectl\" docs"
+allows "git commit -m \"fix(deploy): read env -S 'oc delete pvc data' like sh -c\""
+allows $'cat > run.sh <<\'EOF\'\n#!/usr/bin/env -S cargo loco db reset\nEOF'
+allows $'bash <<\'EOF\'\n#!/usr/bin/env -S bash -e\noc get pods\nEOF'
+allows 'env -S'
+reason_mentions "env -S 'psql -h db.example.org'" 'from the -h option'
+
+# ------------------------------------------------------------- check 2: percent-encoded parameter names (D175)
+
+# libpq and sqlx decode the names of a URI's parameters, once.
+blocks "psql 'postgres://localhost/backend3?host%61ddr=192.0.2.10'"
+blocks "psql 'postgres://localhost/backend3?sslmode=disable&h%6Fst=db.example.org'"
+blocks "psql 'postgres://localhost/backend3?%68%6f%73%74=db.example.org'"
+blocks "psql -d 'postgres:///backend3?serv%69ce=prod'"
+blocks "sea-orm-cli migrate status -u 'postgres://localhost/backend3?h%6fst=db.example.org'"
+blocks "DATABASE_URL='postgres://localhost/backend3?host%61ddr=192.0.2.10' cargo test"
+blocks 'cargo test' 'DATABASE_URL=postgres://localhost/backend3?host%61ddr=192.0.2.10'
+allows "psql 'postgres://localhost/backend3_test?host%61ddr=127.0.0.1'"
+allows "psql 'postgres:///backend3_test?h%6fst=%2Fvar%2Frun%2Fpostgresql'"
+allows "psql 'postgres://localhost/backend3_test?application%5Fname=db.example.org'"
+allows "psql 'postgres://localhost/backend3_test?application_name=h%6fst%3Ddb.example.org'"
+allows "psql 'postgres://localhost/backend3_test?h%256fst=db.example.org&%zz=1&%=2'"
+allows "DATABASE_URL='postgres://loco:h%6fst@localhost/backend3_test?sslmode=disable' cargo test"
+
+# ------------------------------------------------------------- check 2: variables set for one command (D175)
+
+# An assignment before a command, or among env's own arguments, is only for
+# that command: the commands after it get the environment's value.
+remote_addr='PGHOSTADDR=192.0.2.10'
+blocks 'PGHOSTADDR=127.0.0.1 true; psql -h localhost' "$remote_addr"
+blocks $'PGHOSTADDR= true\npsql -h localhost' "$remote_addr"
+blocks 'env PGHOSTADDR=127.0.0.1 true && psql -h localhost' "$remote_addr"
+blocks "env -S 'PGHOSTADDR=127.0.0.1 true'; psql -h localhost" "$remote_addr"
+blocks 'PGHOSTADDR=127.0.0.1 echo "$(psql -h localhost)"' "$remote_addr"
+blocks "DATABASE_URL=$local_pg cargo loco db migrate && cargo test" "DATABASE_URL=$remote_pg"
+blocks "IMPORT_SOURCE_DATABASE_URL=$local_mysql cargo test; cargo loco task import_mysql" "IMPORT_SOURCE_DATABASE_URL=$remote_mysql"
+# Nor does a remote value block them.
+allows "DATABASE_URL=$remote_pg printenv DATABASE_URL; cargo test"
+allows "env -i DATABASE_URL=$remote_pg printenv DATABASE_URL | cat; cargo test"
+allows "env -S 'DATABASE_URL=$remote_pg printenv DATABASE_URL'; cargo test"
+allows "bash -c 'PGHOST=db.example.org true; psql'"
+allows "bash -c 'PGHOST=localhost psql'; psql"
+# What the shell keeps counts for the later commands: local values.
+allows 'PGHOSTADDR=127.0.0.1; psql -h localhost' "$remote_addr"
+allows 'export PGHOSTADDR=; cargo test && psql -h localhost' "$remote_addr"
+allows 'if true; then declare -x PGHOSTADDR=127.0.0.1 2>/dev/null; fi; psql -h localhost' "$remote_addr"
+allows '(export PGHOSTADDR=127.0.0.1; echo "$(psql -h localhost)")' "$remote_addr"
+allows "eval 'export PGHOSTADDR=127.0.0.1'; psql -h localhost" "$remote_addr"
+allows 'time -p export PGHOSTADDR=127.0.0.1; psql -h localhost' "$remote_addr"
+allows 'export PGHOSTADDR=127.0.0.1 >| out.txt; psql -h localhost' "$remote_addr"
+allows 'PGHOSTADDR=127.0.0.1 > >(cat); psql -h localhost' "$remote_addr"
+allows 'export PGHOSTADDR=127.0.0.1; cargo run & sleep 3; cargo test' "$remote_addr"
+allows 'if true; then { if true; then export PGHOSTADDR=127.0.0.1; fi } fi; psql -h localhost' "$remote_addr"
+# And remote ones.
+blocks "DATABASE_URL=$remote_pg 2>/dev/null; cargo test"
+blocks "readonly DATABASE_URL=$remote_pg; cargo test"
+blocks "command -p export DATABASE_URL=$remote_pg; cargo test"
+blocks "time -p export DATABASE_URL=$remote_pg; cargo test"
+blocks 'export PGHOST=db.example.org >| out.txt; psql'
+blocks 'PGHOST=db.example.org > >(cat); psql'
+blocks "f() { export DATABASE_URL=$remote_pg; }; f; cargo test"
+blocks "eval 'export DATABASE_URL=$remote_pg'; cargo test"
+blocks "source /dev/stdin <<'EOF'"$'\n'"export DATABASE_URL=$remote_pg"$'\nEOF\ncargo test'
+allows $'source /dev/stdin <<\'EOF\'\nexport PGHOSTADDR=127.0.0.1\nEOF\npsql -h localhost' "$remote_addr"
+blocks "DATABASE_URL=$remote_pg OUT=\"\$(cargo test)\""
+# A script sees the variables set for the command that runs it.
+allows "PGHOSTADDR=127.0.0.1 bash -c 'cd /tmp; (psql -h localhost) | cat'" "$remote_addr"
+allows "echo 'psql -h localhost' | PGHOSTADDR=127.0.0.1 bash" "$remote_addr"
+allows $'PGHOSTADDR=127.0.0.1 bash <<\'EOF\'\npsql -h localhost\nEOF' "$remote_addr"
+allows $'cat <<\'EOF\' | PGHOSTADDR=127.0.0.1 bash\npsql -h localhost\nEOF' "$remote_addr"
+blocks "DATABASE_URL=$remote_pg bash <<'EOF'"$'\ncargo test\nEOF'
+blocks "cat <<'EOF' | DATABASE_URL=$remote_pg bash"$'\ncargo test\nEOF'
+blocks "bash <<'A'"$'\n'"DATABASE_URL=$remote_pg bash <<'B'"$'\ncargo test\nB\nA'
+blocks "env -S 'DATABASE_URL=$remote_pg bash -s' <<'EOF'"$'\ncargo test\nEOF'
+blocks "echo 'cargo test' | DATABASE_URL=$remote_pg bash"
+# Also when the hook reads the body as commands after it, because it does not
+# know the delimiter or finds no end, and when a group around the shell reads it.
+blocks $'PGHOST=db.example.org bash <<\\EOF\npsql\nEOF'
+blocks $'PGHOSTADDR=192.0.2.10 sh -s <<\'END OF SCRIPT\'\npsql -h localhost\nEND OF SCRIPT'
+blocks "cat <<\\EOF | DATABASE_URL=$remote_pg sudo -iu dev"$'\nset -e\ncargo test\nEOF'
+blocks "DATABASE_URL=$remote_pg bash <<EOF"$'\ncargo test'
+blocks $'{ PGHOST=db.example.org bash; } <<\'EOF\'\npsql\nEOF'
+
+# Where the hook cannot tell which value a command gets, every possible one is
+# checked, the environment's and the one in the text. A subshell that has
+# ended:
+blocks '(export PGHOSTADDR=127.0.0.1); psql -h localhost' "$remote_addr"
+blocks 'x=$(export PGHOSTADDR=127.0.0.1); psql -h localhost' "$remote_addr"
+blocks 'x=`export PGHOSTADDR=127.0.0.1`; psql -h localhost' "$remote_addr"
+blocks $'bash <<\'EOF\'\nexport PGHOSTADDR=127.0.0.1\nEOF\npsql -h localhost' "$remote_addr"
+blocks $'(source /dev/stdin <<\'EOF\'\nexport PGHOSTADDR=127.0.0.1\nEOF\n)\npsql -h localhost' "$remote_addr"
+blocks "(export DATABASE_URL=$remote_pg); cargo test"
+# A script in a shell of its own surely leaves nothing behind.
+blocks "bash -c 'export PGHOSTADDR=127.0.0.1'; psql -h localhost" "$remote_addr"
+allows "bash -c 'export DATABASE_URL=$remote_pg'; cargo test"
+# A part of a pipeline, or a list or compound command in one or in the
+# background.
+blocks 'export PGHOSTADDR=127.0.0.1 | cat; psql -h localhost' "$remote_addr"
+blocks 'true | export PGHOSTADDR=127.0.0.1; psql -h localhost' "$remote_addr"
+blocks 'true | export PGHOST=db.example.org; psql'
+blocks 'export PGHOSTADDR=127.0.0.1 & psql -h localhost' "$remote_addr"
+blocks 'export PGHOSTADDR=127.0.0.1 && sleep 1 & psql -h localhost' "$remote_addr"
+blocks 'export PGHOSTADDR=127.0.0.1 && (sleep 1) & psql -h localhost' "$remote_addr"
+blocks "eval 'export PGHOSTADDR=127.0.0.1' | cat; psql -h localhost" "$remote_addr"
+blocks "eval 'export PGHOSTADDR=127.0.0.1' & psql -h localhost" "$remote_addr"
+blocks "true | eval 'export PGHOSTADDR=127.0.0.1'; psql -h localhost" "$remote_addr"
+blocks '{ export PGHOSTADDR=127.0.0.1; } 2>/dev/null | cat; psql -h localhost' "$remote_addr"
+blocks 'if true; then { export PGHOSTADDR=127.0.0.1; } | cat; fi; psql -h localhost' "$remote_addr"
+blocks '{ export PGHOSTADDR=127.0.0.1; } & psql -h localhost' "$remote_addr"
+blocks 'true | { true; export PGHOSTADDR=127.0.0.1; }; psql -h localhost' "$remote_addr"
+blocks 'true | while read -r x; do export PGHOSTADDR=127.0.0.1; done; psql -h localhost' "$remote_addr"
+allows 'true | while read -r x; do export PGHOSTADDR=127.0.0.1; psql -h localhost; done' "$remote_addr"
+# A builtin that may keep the variable (`X=1 :` does in sh, not in bash).
+blocks "sh -c 'PGHOST=db.example.org :; psql'"
+blocks 'PGHOSTADDR=127.0.0.1 :; psql -h localhost' "$remote_addr"
+blocks 'PGHOST=db.example.org command export PGHOST; psql'
+blocks "PGHOSTADDR=127.0.0.1 eval 'PGHOSTADDR='; psql -h localhost" "$remote_addr"
+blocks "PGHOST=localhost eval 'PGHOST=db.example.org'; psql"
+# A NAME=value word that a later command may use.
+blocks 'echo PGHOSTADDR=127.0.0.1; psql -h localhost' "$remote_addr"
+blocks 'export $(echo PGHOST=db.example.org); psql'
+blocks 'E=(PGHOST=db.example.org); env "${E[@]}" psql'
+blocks 'E=(env PGHOST=db.example.org timeout 5); "${E[@]}" psql'
+blocks 'set -- env PGHOST=db.example.org timeout 5; "$@" psql'
+blocks 'for e in PGHOST=db.example.org; do env $e psql; done'
+blocks 'read -r e <<< PGHOST=db.example.org; env "$e" psql'
+blocks 'with_db() { PGHOST=db.example.org "$@"; }; with_db psql'
+blocks $'with_db() {\n  env PGHOST=db.example.org timeout 5 "$@"\n}\nwith_db psql'
+blocks 'load() { export "$@"; }; load PGHOST=db.example.org; psql'
+
+# The `)` of a case pattern ends no subshell, and one that the hook misreads
+# does not lose a value.
+blocks "(export DATABASE_URL=$remote_pg; case x in x) cargo test;; esac)"
+blocks "("$'\n'"export DATABASE_URL=$remote_pg"$'\ncase "$1" in\nunit) cargo test --lib ;;\n*) cargo test ;;\nesac\n)'
+blocks "out=\$(export PGHOST=db.example.org; case x in x) true;; esac; psql -c 'select 1')"
+blocks "bash -c '(export PGHOST=db.example.org; case x in x) psql;; esac)'"
+blocks "(export DATABASE_URL=$remote_pg"$'\nsh <<\'EOF\'\ncase x in x) true;; esac\nEOF\ncargo test)'
+blocks "(export DATABASE_URL=$remote_pg; echo \${x//)/}; cargo test)"
+blocks "(export DATABASE_URL=$remote_pg"$'\nsh <<\'EOF\'\necho "oc"; echo ${x//)/}\nEOF\ncargo test)'
+blocks '(case x in x) export PGHOSTADDR=127.0.0.1;; esac); psql -h localhost' "$remote_addr"
+blocks 'y=$(case x in (x) export PGHOSTADDR=127.0.0.1;; esac); psql -h localhost' "$remote_addr"
+allows '(export PGHOSTADDR=127.0.0.1; case x in x|y) psql -h localhost;; (z) true;; esac; psql)' "$remote_addr"
+allows "(export DATABASE_URL=$local_pg; case x in x) cargo test;; esac)"
+
+# A redirection to a substitution that prints nothing must not crash the hook.
+allows "DATABASE_URL=$local_pg > \$(echo \"\"); cargo test"
+
+# The possible values stay few: local ones count as one. More than the hook
+# tells apart count as not local.
+local_values="$(for i in $(seq 1 20); do printf '(export DATABASE_URL=postgres://localhost/t%d; cargo test); ' "$i"; done)"
+allows "${local_values}cargo test"
+many_values="$(for i in $(seq 1 20); do printf 'PGHOST=127.0.0.1 PGSERVICE= PGHOSTADDR= MYSQL_HOST=localhost%d :; ' "$i"; done)"
+blocks "${many_values}psql -h localhost"
+allows "${many_values}git status"
+# A group longer than one chunk of the lexer (16 KiB) keeps its values.
+long_lines="$(for i in $(seq 1 500); do printf 'echo "line %d of a long script, oc"\n' "$i"; done)"
+blocks "(export DATABASE_URL=$remote_pg"$'\n'"$long_lines"$'\ncargo test\n)'
+allows $'(export PGHOSTADDR=127.0.0.1\n'"$long_lines"$'\npsql -h localhost\n)' "$remote_addr"
+# The hook's own markers cannot be typed: a NUL is read as a line break.
+printf '%s' '{"tool_name":"Bash","tool_input":{"command":"\u0000oc-guard-scope set PGHOSTADDR=127.0.0.1\npsql -h localhost"}}' >"$work/payload.json"
+run_hook_file "$work/payload.json" "$remote_addr"
+if [[ "$status" == 2 ]] && grep -q ', check 2)' "$work/err"; then
+  report ok "a NUL in the command does not forge a scope marker" ""
+else
+  report fail "a NUL in the command does not forge a scope marker" "  exit $status; stderr: $(cat "$work/err")"
+fi
+
 # ------------------------------------------------------------- a long command stays cheap
 
 long_body="$(for i in $(seq 1 3000); do printf 'line %d: plain text that mentions cargo and psql\n' "$i"; done)"
@@ -2887,6 +3106,13 @@ unclosed_lines="$(for i in $(seq 1 1000); do printf 'echo $((1<<%d)) mentions oc
 allows_in_time "1000 lines with an unclosed <<" "$unclosed_lines"
 quoted_lines="$(for i in $(seq 1 400); do printf "echo 'a <<X%d' && oc get pods \"it's\"\nX%d\n" "$i" "$i"; done)"
 allows_in_time "400 quoted << operators, each with its delimiter" "$quoted_lines"
+
+# Every env -S is written out and read again, and every heredoc that a shell
+# reads gets a scope of its own (D175).
+split_lines="$(for i in $(seq 1 400); do printf "env -S 'RUST_LOG=debug cargo test t%d'\n" "$i"; done)"
+allows_in_time "400 env -S commands" "$split_lines"
+script_lines="$(for i in $(seq 1 800); do printf "bash <<'EOF'\npsql -c 'select %d'\nEOF\n" "$i"; done)"
+allows_in_time "800 heredocs that a shell reads" "$script_lines"
 
 # ------------------------------------------------------------- summary
 
