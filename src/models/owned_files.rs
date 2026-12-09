@@ -4,7 +4,8 @@
 //! record's files with [`files_of_record`] before it deletes the record, and
 //! the `DeleteOwnedFiles` worker (`src/workers/delete_owned_files.rs`) calls
 //! [`delete_unreferenced`] after the purge has committed. An update that
-//! keeps an image, or brings an earlier one back, goes through [`kept_image`].
+//! keeps an image, or brings an earlier one back, goes through [`kept_image`],
+//! and that of a list of images through [`kept_images`].
 //!
 //! A model module without an entity (ADR 0008 rule 5): it reads the tables
 //! of every entity that owns files and the `revisions` table, and it removes
@@ -43,8 +44,8 @@
 //! reference to an existing file can appear in between. An upload always
 //! makes a new name (128 random bits, `media_rules::entity_image_name`), and
 //! the only other write that stores a name is an update, which takes it from
-//! the record's own row or revisions ([`kept_image`]). Those refer to the
-//! name already, so the check has seen it.
+//! the record's own row or revisions ([`kept_image`], [`kept_images`]). Those
+//! refer to the name already, so the check has seen it.
 //!
 //! **What removal means.** Each folder below `media.root` is opened without
 //! following a symbolic link, as the upload model does (ADR 0015 §6), and
@@ -54,7 +55,13 @@
 //! with `fsync`: a crash that undoes it leaves an unreferenced file, which
 //! ADR 0011 §6 counts as harmless, and the next run removes it.
 
-use std::{io, os::fd::OwnedFd, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    os::fd::OwnedFd,
+    path::PathBuf,
+    sync::Arc,
+};
 
 use loco_rs::model::{ModelError, ModelResult};
 use rustix::{
@@ -331,19 +338,81 @@ pub async fn kept_image<S: RevisionSnapshot>(
     let Some(address) = address else {
         return Ok(None);
     };
-    let is_at_address = |value: &str| {
-        entity_image_url(owner.folder, value).is_ok_and(|of_value| of_value == address)
-    };
-    if let Some(current) = current.filter(|value| is_at_address(value)) {
-        return Ok(Some(current.to_owned()));
-    }
-    files_of_record::<S>(db, &[owner], entity_id)
-        .await
-        .map_err(ModelError::wrap)?
+    let kept = values_at::<S>(db, owner, entity_id, current, [address]).await?;
+    Ok(kept.into_iter().next())
+}
+
+/// The values that an update stores for a column with a list of images: what
+/// the record's form names by their addresses, in the form's order.
+///
+/// - `S`, `db`, `owner`, `entity_id`: as [`kept_image`] takes them.
+/// - `current`: the column's value in the record's row, a JSON array. What is
+///   no file there has no address (`domain::owned_files::column_addresses`),
+///   so no update can keep it.
+/// - `addresses`: the addresses that the request sent; none empties the list.
+///   One that is there again counts once, at its first place, so that no
+///   request makes the list longer than the record's images.
+///
+/// The rule is [`kept_image`]'s: an image that the list has, or that a
+/// revision of the record shows in it.
+///
+/// # Errors
+///
+/// Those of [`kept_image`]; one address that is refused refuses them all.
+pub async fn kept_images<S: RevisionSnapshot>(
+    db: &impl ConnectionTrait,
+    owner: FileOwner,
+    entity_id: i64,
+    current: &Value,
+    addresses: &[String],
+) -> ModelResult<Vec<String>> {
+    let mut seen = HashSet::new();
+    let addresses = addresses
         .iter()
-        .map(OwnedPath::stored_value)
-        .find(|value| is_at_address(value))
-        .map(|value| Some(value.to_owned()))
+        .map(String::as_str)
+        .filter(|address| seen.insert(*address));
+    let current = column_values(current).values;
+    values_at::<S>(db, owner, entity_id, current, addresses).await
+}
+
+/// The stored values of the record's own files at `addresses`, in their order:
+/// the lookup of [`kept_image`] and [`kept_images`].
+///
+/// - `S`, `db`, `owner`, `entity_id`: as [`kept_image`] takes them.
+/// - `current`: the column's values in the record's row.
+/// - `addresses`: the addresses that the request sent.
+///
+/// # Errors
+///
+/// Those of [`kept_image`].
+async fn values_at<S: RevisionSnapshot>(
+    db: &impl ConnectionTrait,
+    owner: FileOwner,
+    entity_id: i64,
+    current: impl IntoIterator<Item = &str>,
+    addresses: impl IntoIterator<Item = &str>,
+) -> ModelResult<Vec<String>> {
+    let with_address = |value: &str| {
+        let address = entity_image_url(owner.folder, value).ok()?;
+        Some((address, value.to_owned()))
+    };
+    let mut known: HashMap<_, _> = current.into_iter().filter_map(with_address).collect();
+    let addresses: Vec<_> = addresses.into_iter().collect();
+    if !addresses.iter().all(|address| known.contains_key(*address)) {
+        let files = files_of_record::<S>(db, &[owner], entity_id)
+            .await
+            .map_err(ModelError::wrap)?;
+        known.extend(
+            files
+                .iter()
+                .map(OwnedPath::stored_value)
+                .filter_map(with_address),
+        );
+    }
+    addresses
+        .into_iter()
+        .map(|address| known.get(address).cloned())
+        .collect::<Option<_>>()
         .ok_or_else(|| ModelError::wrap(FieldError::new(owner.column, FieldRule::UnknownImage)))
 }
 

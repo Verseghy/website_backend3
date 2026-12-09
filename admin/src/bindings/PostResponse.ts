@@ -32,6 +32,12 @@ color: string,
  */
 index_image: string | null, 
 /**
+ * The addresses of the post's gallery, `/storage/posts_images/<file
+ * name>`, in its order; `[]` for none. A few old posts have files there
+ * that are no images, such as a PDF.
+ */
+images: Array<string>, 
+/**
  * The ids of the post's labels, ascending, with those of labels in the
  * trash: the labels' list does not answer them, and a restored label is
  * back on its posts. Send them back as they are to keep them.

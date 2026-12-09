@@ -3,9 +3,9 @@
  * POS-F02, POS-H04, POS-H11, POS-H13, POS-H14, SHR-06 to SHR-08; ADR 0018 §1):
  * one form with the old admin's tabs, „Tulajdonságok”, „Tartalom”, „Képek” and
  * „Közzététel”. The first one has the title, the short description, the date,
- * the labels, the author and the colour, „Képek” the index image, and the last
- * one the switches „Közzétéve” and „Kiemelt”. The content and the gallery come
- * with their own slices.
+ * the labels, the author and the colour, „Képek” the index image and the
+ * gallery, and the last one the switches „Közzétéve” and „Kiemelt”. The content
+ * comes with its own slice.
  *
  * - The date is required on every save. A new post, and a draft without a
  *   date, open with today's date in Europe/Budapest filled in (ADR 0018
@@ -14,6 +14,8 @@
  * - The index image is required on every save, a draft's too, and it can be
  *   replaced, never removed (POS-H13). A draft that came without one needs one
  *   at its next save.
+ * - The gallery keeps the order in which its images were added (POS-F02), and
+ *   the files of an old post that are no images.
  * - The writer lock (ADR 0018 §1.2): without `publish posts` the two switches
  *   are disabled, every way here is hidden on a published post, and one opened
  *   by its address is shown read only. The form asks `canAccess` with the post
@@ -57,6 +59,7 @@ import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
 import { ColorInput } from "@/resources/ColorInput"
 import { DateInput } from "@/resources/DateInput"
 import { FormTabs, type FormTabsProps } from "@/resources/FormTabs"
+import { GalleryInput } from "@/resources/GalleryInput"
 import { ImageInput } from "@/resources/ImageInput"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { RecordPicker } from "@/resources/RecordPicker"
@@ -222,7 +225,7 @@ function PostProperties() {
 /**
  * The „Képek” tab.
  *
- * @returns the index image's input.
+ * @returns the inputs of the index image and the gallery.
  */
 function PostImages() {
   return (
@@ -232,6 +235,7 @@ function PostImages() {
         validate={REQUIRED}
         helperText="resources.posts.help.index_image"
       />
+      <GalleryInput source="images" helperText="resources.posts.help.images" />
     </LockableInputs>
   )
 }
@@ -374,6 +378,7 @@ function PostForm() {
         date,
         label_ids: [],
         author_id: null,
+        images: [],
         featured: false,
         published: false,
       }}

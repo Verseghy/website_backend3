@@ -16,15 +16,14 @@
 //! transaction, the actor and a checked [`PostInput`], the only value they
 //! write (parity SHR-10), as the authors' do (`super::authors`): the title,
 //! the description, the date, the labels, the author, the colour, `featured`
-//! and `published`, and beside it the index image (below). The content and the
-//! gallery come with their own slices, and a save leaves them as they are.
-//! Each writes the row, the rows
-//! of [`super::post_labels`], then the post's next revision ([`PostRevision`])
-//! and its activity entry, whose label is the title, through
-//! `revisions::record_save`, all in that one transaction (SHR-11). The row is
-//! written also when only the labels changed, so its `updated_at` and
-//! `updated_by` always name the last save (POS-H16). Whether an account may
-//! make a save at all is the caller's question, the writer lock
+//! and `published`, and beside it the index image and, for an edit, the
+//! gallery (below). The content comes with its own slice, and a save leaves it
+//! as it is. Each writes the row, the rows of [`super::post_labels`], then the
+//! post's next revision ([`PostRevision`]) and its activity entry, whose label
+//! is the title, through `revisions::record_save`, all in that one transaction
+//! (SHR-11). The row is written also when only the labels changed, so its
+//! `updated_at` and `updated_by` always name the last save (POS-H16). Whether
+//! an account may make a save at all is the caller's question, the writer lock
 //! (`crate::domain::authz::check_post_save`), asked of the row that
 //! [`Model::lock_live_by_id`] holds.
 //!
@@ -40,6 +39,13 @@
 //! takes "none", so no save can clear it. A replaced file stays until the post
 //! is purged, because a revision shows it (ADR 0011 §6). Only a draft that
 //! came without an image has none, and its next edit needs one.
+//!
+//! **The gallery** (POS-F02) is an ordered list of owned files. A new post has
+//! none: it gets its images one by one, each from a file that is in place
+//! already, through [`ActiveModel::add_gallery_image`], which puts it last. So
+//! each has a revision of its own (ADR 0011 §4: every update writes one). An
+//! edit keeps the list, takes files out of it, or brings earlier ones back
+//! ([`kept_images`]). A legacy file that is no image stays like any other.
 //!
 //! **Publishing and unpublishing have an entry of their own.** A save that
 //! changes `published` writes a `publish` or `unpublish` entry after its
@@ -75,15 +81,16 @@ use std::collections::BTreeSet;
 use loco_rs::{hash, prelude::*};
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, PaginatorTrait,
-    QueryOrder, QuerySelect, Select, TransactionSession,
+    QueryOrder, QuerySelect, Select, TransactionSession, UpdateMany,
 };
+use serde_json::Value;
 
 pub use super::_entities::posts::{ActiveModel, Column, Entity, Model};
 use super::{
     activity_log::{self, EntityRef, Entry},
     authors, labels,
     list_page::{self, Page},
-    owned_files::kept_image,
+    owned_files::{kept_image, kept_images},
     post_labels,
     revisions::{self, Save},
     trash::Trashable,
@@ -94,7 +101,8 @@ use crate::domain::{
     input::{FieldError, FieldRule},
     list_query::ListQuery,
     posts::{
-        AUTHOR_ID_FIELD, INDEX_IMAGE_OWNER, LABEL_IDS_FIELD, PostInput, PostRevision, PublishError,
+        AUTHOR_ID_FIELD, GALLERY_OWNER, INDEX_IMAGE_OWNER, LABEL_IDS_FIELD, PostInput,
+        PostRevision, PublishError,
     },
     revision::{Reason, RevisionSnapshot},
     seed::{SEED_POST_COLOR, SEED_POST_IMAGE, SeedPost},
@@ -155,6 +163,17 @@ pub fn refused_publish(error: &ModelError) -> Option<PublishError> {
     }
 }
 
+/// The images that an edit keeps on the post or brings back from its history,
+/// each by its address as the request sent it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditedImages<'a> {
+    /// The address of the index image ([`kept_image`]).
+    pub index_image: &'a str,
+    /// The addresses of the whole gallery after the save, in order
+    /// ([`kept_images`]).
+    pub gallery: &'a [String],
+}
+
 /// A post as the admin list, the post's page and its form show it (parity
 /// POS-L01, POS-F01): never its body, which may be long and which no list
 /// shows.
@@ -170,6 +189,8 @@ pub struct PostRow {
     pub color: String,
     /// `posts.index_image`, `index/<name>`.
     pub index_image: Option<String>,
+    /// `posts.images`, a JSON array of `<name>`.
+    pub images: Value,
     /// The ids of the post's labels, ascending, those of trashed labels
     /// included.
     pub label_ids: Vec<i64>,
@@ -278,6 +299,7 @@ impl Model {
                 Column::Description,
                 Column::Color,
                 Column::IndexImage,
+                Column::Images,
                 Column::AuthorId,
                 Column::Featured,
                 Column::Date,
@@ -437,8 +459,8 @@ impl Model {
             created_by: ActiveValue::Set(actor.user_id()),
             index_image: ActiveValue::Set(Some(index_image)),
             // The other columns stay unset: `before_save` makes the preview
-            // token, and the database fills in the rest, so the post has no
-            // gallery.
+            // token, and the database fills in the rest, so the post starts
+            // without a gallery, whose images come one by one after it.
             ..saved_columns(actor, input)
         }
         .insert(txn)
@@ -514,8 +536,7 @@ impl ActiveModel {
     /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
     ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
     /// - `input`: the checked properties.
-    /// - `index_image`: the address of the image to keep or to bring back, as
-    ///   the request sent it ([`kept_image`]).
+    /// - `images`: the index image and the gallery.
     /// - `revert_of`: the number of the revision that the editor loaded into
     ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
     ///   request gave it.
@@ -538,8 +559,9 @@ impl ActiveModel {
     /// - [`ModelError::Any`] with a [`PublishError`] when the post would be
     ///   published without a live author ([`refused_publish`]), before any
     ///   write;
-    /// - the errors of [`kept_image`], among them an address that is no image
-    ///   of the post (`revisions::refused_field`), before any write;
+    /// - the errors of [`kept_image`] and [`kept_images`], among them an
+    ///   address that is no image of the post (`revisions::refused_field`),
+    ///   before any write;
     /// - every error of `revisions::record_save`, among them a `revert_of`
     ///   that names no revision of the post (`revisions::unknown_revert_of`)
     ///   and a refused activity entry;
@@ -549,7 +571,7 @@ impl ActiveModel {
         txn: &DatabaseTransaction,
         actor: Actor,
         input: &PostInput,
-        index_image: &str,
+        images: EditedImages<'_>,
         revert_of: Option<i32>,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
@@ -563,14 +585,18 @@ impl ActiveModel {
             .collect();
         check_references(txn, input, &stored_labels).await?;
         let current = stored.index_image.as_deref();
-        let kept =
-            kept_image::<PostRevision>(txn, INDEX_IMAGE_OWNER, id, current, Some(index_image))
-                .await?;
+        let address = Some(images.index_image);
+        let index_image =
+            kept_image::<PostRevision>(txn, INDEX_IMAGE_OWNER, id, current, address).await?;
+        let (current, addresses) = (&stored.images, images.gallery);
+        let gallery =
+            kept_images::<PostRevision>(txn, GALLERY_OWNER, id, current, addresses).await?;
         let columns = ActiveModel {
-            index_image: ActiveValue::Set(kept),
+            index_image: ActiveValue::Set(index_image),
+            images: ActiveValue::Set(gallery.into()),
             ..saved_columns(actor, input)
         };
-        let post = update_live(txn, id, columns).await?;
+        let post = update_live(txn, id, Entity::update_many().set(columns)).await?;
         post_labels::Model::replace_label_ids(txn, id, &stored_labels, input.label_ids()).await?;
         let reason = Reason::of_edit(revert_of);
         record_save(
@@ -611,12 +637,49 @@ impl ActiveModel {
         stored_value: String,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
-        let columns = ActiveModel {
-            index_image: ActiveValue::Set(Some(stored_value)),
-            updated_by: ActiveValue::Set(actor.user_id()),
-            ..Default::default()
-        };
-        let post = update_live(txn, self.stored_id()?, columns).await?;
+        let update =
+            Entity::update_many().col_expr(Column::IndexImage, Expr::value(Some(stored_value)));
+        self.save_new_image(txn, actor, update, request_id).await
+    }
+
+    /// Adds an image to the end of this live post's gallery as `actor`, and
+    /// otherwise does what [`Self::set_index_image`] does, with the same
+    /// arguments and errors.
+    ///
+    /// The database appends it to the list that the row has then, so two
+    /// uploads at once both stay.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::set_index_image`].
+    pub async fn add_gallery_image(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        stored_value: String,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let longer =
+            Expr::cust_with_values("images || jsonb_build_array($1::text)", [stored_value]);
+        let update = Entity::update_many().col_expr(Column::Images, longer);
+        self.save_new_image(txn, actor, update, request_id).await
+    }
+
+    /// The save of a new image: the row with `update` and `updated_by`, the
+    /// next revision and an `update` entry.
+    ///
+    /// - `self`, `txn`, `actor`, `request_id`: as for
+    ///   [`Self::set_index_image`].
+    /// - `update`: sets the image's column.
+    async fn save_new_image(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        update: UpdateMany<Entity>,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let update = update.col_expr(Column::UpdatedBy, Expr::value(actor.user_id()));
+        let post = update_live(txn, self.stored_id()?, update).await?;
         // The flags are not written, so the post was published if it is.
         let reason = Reason::Update;
         record_save(txn, actor, &post, post.published, reason, None, request_id).await?;
@@ -675,12 +738,12 @@ async fn check_references(
     }
 }
 
-/// Writes `columns` and `updated_at` over the live post `id` and returns the
+/// Runs `update`, with `updated_at`, on the live post `id` and returns the
 /// stored row.
 ///
 /// - `txn`: the save's transaction, whose start `updated_at` becomes.
 /// - `id`: the post's id.
-/// - `columns`: the columns to write; `id` stays unset.
+/// - `update`: sets the columns to write, never `id`.
 ///
 /// # Errors
 ///
@@ -689,10 +752,9 @@ async fn check_references(
 async fn update_live(
     txn: &DatabaseTransaction,
     id: i64,
-    columns: ActiveModel,
+    update: UpdateMany<Entity>,
 ) -> ModelResult<Model> {
-    Entity::update_many()
-        .set(columns)
+    update
         .col_expr(Column::UpdatedAt, Expr::current_timestamp())
         .filter(Column::Id.eq(id))
         .filter(Column::DeletedAt.is_null())

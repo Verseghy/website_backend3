@@ -15,6 +15,7 @@ const POST = {
   description: "Rövid leírás",
   color: "#1E88E5",
   index_image: "/storage/posts_images/index/0f1e.png",
+  images: ["/storage/posts_images/b.JPG", "/storage/posts_images/a.pdf"],
   label_ids: [2, 5],
   author_id: 3,
   author_name: "Próba szakkör",
@@ -28,6 +29,7 @@ const DRAFT = {
   ...POST,
   description: null,
   index_image: null,
+  images: [],
   label_ids: [],
   author_id: null,
   author_name: null,
@@ -59,6 +61,12 @@ describe("parsePost", () => {
     [
       "an image of another folder",
       { ...POST, index_image: "/storage/uploads/a.png" },
+    ],
+    ["no gallery member", { ...POST, images: undefined }],
+    ["an image of the gallery that is no text", { ...POST, images: [null] }],
+    [
+      "an image of the gallery of another folder",
+      { ...POST, images: [...POST.images, "/storage/uploads/a.png"] },
     ],
     ["no labels member", { ...POST, label_ids: undefined }],
     ["a label's id as text", { ...POST, label_ids: [2, "5"] }],
@@ -105,7 +113,13 @@ describe("postEditRequest", () => {
     expect(postEditRequest({ ...POST, index_image })).toEqual({
       ...postRequest(POST),
       index_image: sent,
+      images: POST.images,
     })
+  })
+
+  it("sends no gallery for a form without one: the server refuses that, and keeps it", () => {
+    const request = postEditRequest({ ...POST, images: undefined })
+    expect(JSON.parse(JSON.stringify(request))).not.toHaveProperty("images")
   })
 })
 

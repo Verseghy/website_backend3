@@ -464,19 +464,18 @@ locally to serve and run jobs in one process, as the image does, or run
   replaced or cleared image therefore stays while a revision shows it, and
   goes with its record's purge (parity SHR-15, MEDIA-01). An update names an
   image by its address, and only one that its record has or had
-  (`models::owned_files::kept_image`), so a file never gets a second owner
-  or a new reference while it is being removed. The worker checks a file
-  against the columns of the file-owner registry, `FILE_OWNERS` in
-  `src/domain/owned_files.rs`, which every slice that adds such a column
-  joins with one line, and it refuses a path whose folder has no registered
-  owner. A purge collects its record's files from the row and from every
-  revision with `models::owned_files::files_of_record::<S>`, where `S` is
-  the entity's revision snapshot type: it reads each registered column
-  from the row and from the snapshot member of the same name, so `S::FIELDS`
-  lists every registered column under its own name, and it refuses a type
-  that does not. It enqueues the job with `commit_then_enqueue`, which
-  commits the purge's transaction first (recipe 2 step 7 of the project
-  skill).
+  (`models::owned_files::kept_image`, and `kept_images` for a post's gallery),
+  so a file never gets a second owner or a new reference while it is being
+  removed. The worker checks a file against the columns of the file-owner
+  registry, `FILE_OWNERS` in `src/domain/owned_files.rs`, which every slice
+  that adds such a column joins with one line, and it refuses a path whose
+  folder has no registered owner. A purge collects its record's files from the
+  row and from every revision with `models::owned_files::files_of_record::<S>`,
+  where `S` is the entity's revision snapshot type: it reads each registered
+  column from the row and from the snapshot member of the same name, so
+  `S::FIELDS` lists every registered column under its own name, and it refuses
+  a type that does not. It enqueues the job with `commit_then_enqueue`, which
+  commits the purge's transaction first (recipe 2 step 7 of the project skill).
 
 ## Metrics
 

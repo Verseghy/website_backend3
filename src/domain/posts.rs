@@ -14,12 +14,13 @@
 //! - The index image, which every post has from its create on: a save may
 //!   replace it and never clear it (POS-H13,
 //!   [`PostInputError::IndexImageRequired`]).
+//! - The gallery, an ordered list of files ([`GALLERY_OWNER`], POS-F02).
 //! - The revision snapshot of a post ([`PostRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4).
 //!
-//! A save does not write the content and the gallery yet: they come with their
-//! own slices. Who may publish or feature a post and edit a published one is
-//! a record rule of `super::authz` (`check_post_save`).
+//! A save does not write the content yet: it comes with its own slice. Who may
+//! publish or feature a post and edit a published one is a record rule of
+//! `super::authz` (`check_post_save`).
 
 use std::collections::BTreeSet;
 
@@ -71,6 +72,22 @@ pub const INDEX_IMAGE_OWNER: FileOwner = FileOwner {
     entity: PostRevision::ENTITY_TYPE,
     column: INDEX_IMAGE_FIELD,
     folder: EntityImageFolder::PostIndexImages,
+};
+
+/// The gallery of a post save, as the edit's request DTO
+/// (`dtos::admin::posts::PostEditRequest`) and the revision snapshot spell it,
+/// and the column it is stored in.
+pub const IMAGES_FIELD: &str = "images";
+
+/// The gallery's line of the file-owner registry
+/// (`super::owned_files::FILE_OWNERS`): the column holds a JSON array of
+/// `<name>`, each a file in `posts_images/`. An upload takes images only (ADR
+/// 0015 §6), but an imported gallery may hold other files, which stay
+/// (POS-F02).
+pub const GALLERY_OWNER: FileOwner = FileOwner {
+    entity: PostRevision::ENTITY_TYPE,
+    column: IMAGES_FIELD,
+    folder: EntityImageFolder::PostImages,
 };
 
 /// The featured flag of a post save, as the request DTO and the revision
@@ -269,12 +286,10 @@ impl PostInput {
 /// The revision snapshot of a post (ADR 0011 §4), version 1: the fields as
 /// stored after the save, in the order of the post form.
 ///
-/// It already holds the gallery, which no save writes yet. An imported post has
-/// one, a purge finds the files of a post's earlier images only in its
-/// revisions (ADR 0011 §6, `super::owned_files::FILE_OWNERS`), and its slice
-/// needs no second version. The content comes with the rich-text
-/// writes. The preview token is never in it: whoever holds it reads the draft
-/// without signing in (ADR 0018 §1.5).
+/// A purge finds the files of a post's earlier images only in its revisions
+/// (ADR 0011 §6, `super::owned_files::FILE_OWNERS`). The content comes with the
+/// rich-text writes. The preview token is never in it: whoever holds it reads
+/// the draft without signing in (ADR 0018 §1.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostRevision {
     /// The post's title.
@@ -315,7 +330,7 @@ impl RevisionSnapshot for PostRevision {
         AUTHOR_ID_FIELD,
         COLOR_FIELD,
         INDEX_IMAGE_FIELD,
-        "images",
+        IMAGES_FIELD,
         FEATURED_FIELD,
         PUBLISHED_FIELD,
     ];

@@ -44,6 +44,7 @@ const DRAFT: PostResponse = {
   description: "Első sor\nMásodik sor",
   color: "#1E88E5",
   index_image: "/storage/posts_images/index/2a3b.png",
+  images: ["/storage/posts_images/b.JPG", "/storage/posts_images/a.pdf"],
   label_ids: [2, 4],
   author_id: 8,
   author_name: "Alma szakkör",
@@ -113,8 +114,12 @@ const { save_and_back, save_and_edit, save_and_new } = hu.app.form
 const { tabs, help } = hu.resources.posts
 const { choose, replace, remove } = hu.app.form.image
 
-/** An invented image to upload. */
-const IMAGE = new File(["x"], "kep.png", { type: "image/png" })
+/**
+ * An invented image to upload, a new one for each test: a stored file stays
+ * noted (`src/data-provider/stored-files.ts`), so a later test would not
+ * upload the same `File` to the same post.
+ */
+let IMAGE: File
 
 /**
  * The body of a save.
@@ -341,6 +346,7 @@ beforeEach(() => {
   // sonner's toasts in its module.
   localStorage.clear()
   toast.dismiss()
+  IMAGE = new File(["x"], "kep.png", { type: "image/png" })
 })
 
 describe("creating a post", () => {
@@ -585,6 +591,7 @@ describe("editing a draft", () => {
             featured: DRAFT.featured,
             published: false,
             index_image: DRAFT.index_image,
+            images: DRAFT.images,
           },
         ],
       ])
@@ -615,6 +622,34 @@ describe("editing a draft", () => {
             title: `${DRAFT.title}!`,
             index_image: address,
           }),
+        ],
+      ])
+    })
+  })
+
+  it("adds a gallery image and takes one out with the save, and keeps a file that is no image", async () => {
+    // POS-F02; ADR 0015 §6.
+    const address = "/storage/posts_images/4c5d.png"
+    let post = DRAFT
+    const { saves } = mount("/admin/posts/7", { post: () => post })
+    await titleInput()
+    await userEvent.click(screen.getByRole("tab", { name: tabs.images }))
+    const gallery = within(screen.getByRole("group", { name: "Galéria" }))
+    expect(gallery.getByRole("link", { name: "a.pdf" })).toBeVisible()
+    await userEvent.upload(
+      screen.getByLabelText("Galéria", { selector: "input" }),
+      IMAGE
+    )
+    await click("Eltávolítás: 1. kép")
+    expect(saves).toEqual([])
+    post = { ...DRAFT, images: [...DRAFT.images, address] }
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["POST /posts/7/images", { file: "kep.png" }],
+        [
+          "PUT /posts/7",
+          expect.objectContaining({ images: [DRAFT.images[1], address] }),
         ],
       ])
     })
@@ -707,6 +742,7 @@ describe("editing a draft", () => {
             featured: true,
             published: false,
             index_image: "/storage/posts_images/index/0f1e.jpg",
+            images: ["/storage/posts_images/2a3b.jpg"],
             revert_of: 1,
           },
         ],

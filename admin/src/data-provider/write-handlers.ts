@@ -34,6 +34,20 @@
  * DTO as the part `fields` and the file after it. So either both are saved or
  * nothing is, and every refusal is shown in the create form.
  *
+ * A record with a list of images (`src/resources/GalleryInput.tsx`) names the
+ * member in `galleryField`. Its new files are uploaded after the record's own
+ * image, to `<resource>/{id}/<galleryField>`: one request for each, in the
+ * list's order, which is the order in which the server adds them. A refused
+ * file does not stop the others, so one save tells about all of them, each at
+ * its place. After any other failure, such as a lost network, nothing more is
+ * sent. An update then has not saved the texts, and the next one sends only
+ * the files that are missing. A create uploads the list after the record.
+ *
+ * Each upload is a save of its own on the server, so a save that fails after
+ * one has not been undone. Every stored file is noted in `./stored-files.ts`:
+ * the next save of the record sends its address instead of the file, and the
+ * image inputs say that it is saved already.
+ *
  * Each handler sends through its context's `request`, so a save whose
  * session ended waits for the in-place sign-in and is sent again after it
  * (ADR 0006, "Follow-up work"). A refusal rejects with
@@ -64,6 +78,7 @@ import {
 import { recordId } from "./list-contract"
 import { UnreadableAnswerError, readJson, type ListRow } from "./list-handlers"
 import { loadedRevision } from "./loaded-revision"
+import { noteStoredFile, storedFile } from "./stored-files"
 
 /** Options of {@link createWriteHandlers}. */
 export interface WriteHandlersOptions<Row extends ListRow> {
@@ -100,6 +115,12 @@ export interface WriteHandlersOptions<Row extends ListRow> {
    * because the server takes no new record without one. Off by default.
    */
   readonly createsWithImage?: boolean
+  /**
+   * The member of the record and of its update DTO that a `GalleryInput`
+   * edits, a list of addresses, if the resource has one. The create's DTO does
+   * not have it.
+   */
+  readonly galleryField?: string & keyof Row
 }
 
 /** The multipart part of an upload, which names the file's refusals too. */
@@ -162,7 +183,7 @@ export function saveRefusalError(
 }
 
 /**
- * The rejection of a create that saved the record but not its image. It has
+ * The rejection of a create that saved the record but not its images. It has
  * the upload's message and status, so `authProvider.checkError` treats it as
  * the upload's own rejection. It never has a `body`, whose `errors` ra-core
  * would show in the create form.
@@ -172,25 +193,32 @@ export class SavedWithoutImageError extends Error {
   readonly id: number
   /** The HTTP status of a refused upload; none for any other failure. */
   readonly status: number | undefined
+  /**
+   * The names of the files that were not uploaded. Empty for a resource
+   * without a `galleryField`, which has only its one image.
+   */
+  readonly missing: readonly string[]
   /** Why the upload failed. */
   declare readonly cause: Error
 
   /**
    * @param id - the new record's id.
    * @param cause - the upload's rejection.
+   * @param missing - see {@link missing}.
    */
-  constructor(id: number, cause: Error) {
+  constructor(id: number, cause: Error, missing: readonly string[] = []) {
     super(cause.message, { cause })
     this.name = "SavedWithoutImageError"
     this.id = id
     this.status = cause instanceof HttpError ? cause.status : undefined
+    this.missing = missing
   }
 }
 
 /**
  * Builds the `create` and `update` handlers of one resource.
  *
- * A `create` whose image alone fails rejects with
+ * A `create` whose uploads alone fail rejects with
  * {@link SavedWithoutImageError}.
  *
  * An `update` whose id cannot name a record (`recordId`) rejects with the
@@ -213,6 +241,7 @@ export function createWriteHandlers<Row extends ListRow>(
     toUpdateRequest = toRequest,
     imageField,
     createsWithImage = false,
+    galleryField,
   } = options
   const problem = basePathProblem("path", path)
   if (problem !== undefined) {
@@ -345,45 +374,184 @@ export function createWriteHandlers<Row extends ListRow>(
   }
 
   /**
-   * Uploads the new image of a saved record ({@link sendImage}).
+   * The address of a file that an earlier save stored for a record of this
+   * resource (`./stored-files.ts`).
+   *
+   * @param file - the chosen file.
+   * @param id - the record.
+   * @returns the `address`, or `undefined` when no save stored the file for
+   *   that record.
+   */
+  const earlierUpload = (
+    file: File,
+    id: number
+  ): { readonly address: unknown } | undefined => {
+    const earlier = storedFile(file)
+    return earlier?.path === path && earlier.id === id ? earlier : undefined
+  }
+
+  /**
+   * Uploads a new file of a saved record ({@link sendImage}), unless an
+   * earlier save did: the form still holds the file after a save that was
+   * refused later on. The record's revisions have its address by then. A
+   * stored file is noted for the inputs, which say that it is saved.
    *
    * @param context - the provider's context.
    * @param id - the record.
-   * @param field - the image's member.
+   * @param field - the member that gets the file's address, or a list of
+   *   addresses, to whose end the server adds it.
    * @param file - the chosen file.
-   * @returns the record with its new image saved.
+   * @returns the file's `address`, and the record as the upload `saved` it,
+   *   if there was one.
    */
-  const uploadImage = (
+  const storeFile = async (
     context: DataProviderContext,
     id: number,
-    field: string,
+    field: string & keyof Row,
     file: File
-  ): Promise<Row> =>
-    sendImage(context, `${path}/${id}/${field}`, field, file, undefined, id)
+  ): Promise<{ readonly address: unknown; readonly saved?: Row }> => {
+    const earlier = earlierUpload(file, id)
+    if (earlier !== undefined) {
+      return { address: earlier.address }
+    }
+    const target = `${path}/${id}/${field}`
+    const saved = await sendImage(context, target, field, file, undefined, id)
+    const value: unknown = saved[field]
+    const address: unknown = Array.isArray(value) ? value.at(-1) : value
+    noteStoredFile(file, { path, id, address })
+    return { address, saved }
+  }
 
-  /** Where the server stored each uploaded file, and for which record. */
-  const stored = new WeakMap<File, { id: number; address: unknown }>()
-
-  return {
-    async create(params, context) {
-      const request = toRequest(params.data)
-      const image =
-        imageField === undefined ? undefined : params.data[imageField]
-      if (imageField !== undefined && createsWithImage) {
-        return {
-          data: await sendImage(context, path, imageField, image, request),
-        }
-      }
-      const created = await save(context, "POST", path, request)
-      if (imageField === undefined || !(image instanceof File)) {
-        return { data: created }
+  /**
+   * Uploads the new files in a form's list of images, one by one.
+   *
+   * @param context - the provider's context.
+   * @param id - the record.
+   * @param field - the list's member.
+   * @param items - the list: addresses and files.
+   * @returns the `addresses` in the list's order, and the record as the last
+   *   upload `saved` it, if there was one.
+   * @throws {HttpError} once every file was sent, when the server refused
+   *   some: ra-core's `errors` have the message of each at its place in the
+   *   list.
+   * @throws {Error} the first failure that is not about its file, at once.
+   */
+  const storeGallery = async (
+    context: DataProviderContext,
+    id: number,
+    field: string & keyof Row,
+    items: readonly unknown[]
+  ): Promise<{
+    readonly addresses: readonly unknown[]
+    readonly saved?: Row
+  }> => {
+    const addresses: unknown[] = []
+    const refusals: Record<number, unknown> = {}
+    let refused: HttpError | undefined
+    let saved: Row | undefined
+    for (const [index, item] of items.entries()) {
+      if (!(item instanceof File)) {
+        addresses.push(item)
+        continue
       }
       try {
-        return {
-          data: await uploadImage(context, created.id, imageField, image),
-        }
+        const file = await storeFile(context, id, field, item)
+        addresses.push(file.address)
+        saved = file.saved ?? saved
       } catch (error) {
-        throw new SavedWithoutImageError(created.id, error as Error)
+        if (!(error instanceof HttpError) || error.body?.errors === undefined) {
+          throw error
+        }
+        refusals[index] = error.body.errors[field]
+        refused ??= error
+      }
+    }
+    if (refused !== undefined) {
+      throw new HttpError(refused.message, refused.status, {
+        ...refused.body,
+        errors: { [field]: refusals },
+      })
+    }
+    return { addresses, saved }
+  }
+
+  /**
+   * Uploads every new file in a form's values: the record's own image, then
+   * the list of images.
+   *
+   * @param context - the provider's context.
+   * @param id - the record.
+   * @param data - the form's values.
+   * @returns the `values` with the files' addresses in their places, and the
+   *   record as the last upload `saved` it, if there was one.
+   */
+  const storeFiles = async (
+    context: DataProviderContext,
+    id: number,
+    data: Readonly<Record<string, unknown>>
+  ): Promise<{
+    readonly values: Readonly<Record<string, unknown>>
+    readonly saved?: Row
+  }> => {
+    let values = data
+    let saved: Row | undefined
+    const image = imageField === undefined ? undefined : data[imageField]
+    if (imageField !== undefined && image instanceof File) {
+      const file = await storeFile(context, id, imageField, image)
+      values = { ...values, [imageField]: file.address }
+      saved = file.saved
+    }
+    const items = galleryField === undefined ? undefined : data[galleryField]
+    if (galleryField !== undefined && Array.isArray(items)) {
+      const gallery = await storeGallery(context, id, galleryField, items)
+      values = { ...values, [galleryField]: gallery.addresses }
+      saved = gallery.saved ?? saved
+    }
+    return { values, saved }
+  }
+
+  /**
+   * The names of a new record's files that were not uploaded.
+   *
+   * @param id - the record.
+   * @param data - the form's values.
+   * @returns see {@link SavedWithoutImageError.missing}.
+   */
+  const missingFiles = (
+    id: number,
+    data: Readonly<Record<string, unknown>>
+  ): string[] =>
+    galleryField === undefined
+      ? []
+      : [imageField === undefined ? undefined : data[imageField]]
+          .concat(data[galleryField])
+          .filter((item) => item instanceof File)
+          .filter((file) => earlierUpload(file, id) === undefined)
+          .map((file) => file.name)
+
+  return {
+    async create({ data }, context) {
+      const request = toRequest(data)
+      let created: Row
+      if (imageField !== undefined && createsWithImage) {
+        const image: unknown = data[imageField]
+        created = await sendImage(context, path, imageField, image, request)
+        if (image instanceof File) {
+          const address: unknown = created[imageField]
+          noteStoredFile(image, { path, id: created.id, address })
+        }
+      } else {
+        created = await save(context, "POST", path, request)
+      }
+      try {
+        const { saved } = await storeFiles(context, created.id, data)
+        return { data: saved ?? created }
+      } catch (error) {
+        throw new SavedWithoutImageError(
+          created.id,
+          error as Error,
+          missingFiles(created.id, data)
+        )
       }
     },
 
@@ -392,32 +560,19 @@ export function createWriteHandlers<Row extends ListRow>(
       if (id === undefined) {
         throw new HttpError(errorCodeKey("not_found"), 404, null)
       }
-      let data: Readonly<Record<string, unknown>> = params.data
-      const revertOf = loadedRevision(data)
-      const image = imageField === undefined ? undefined : data[imageField]
-      if (imageField !== undefined && image instanceof File) {
-        const earlier = stored.get(image)
-        if (earlier?.id === id) {
-          // The form still holds the file after a save whose text was
-          // refused. The record's revisions have its address by now.
-          data = { ...data, [imageField]: earlier.address }
-        } else {
-          const saved = await uploadImage(context, id, imageField, image)
-          const address = saved[imageField]
-          stored.set(image, { id, address })
-          data = { ...data, [imageField]: address }
-          if (
-            revertOf === undefined &&
-            isEqual(
-              toUpdateRequest(data),
-              toUpdateRequest(saved as Readonly<Record<string, unknown>>)
-            )
-          ) {
-            return { data: saved }
-          }
-        }
+      const revertOf = loadedRevision(params.data)
+      const { values, saved } = await storeFiles(context, id, params.data)
+      const request = toUpdateRequest(values)
+      if (
+        saved !== undefined &&
+        revertOf === undefined &&
+        isEqual(
+          request,
+          toUpdateRequest(saved as Readonly<Record<string, unknown>>)
+        )
+      ) {
+        return { data: saved }
       }
-      const request = toUpdateRequest(data)
       return {
         data: await save(
           context,

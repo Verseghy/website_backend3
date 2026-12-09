@@ -7,11 +7,11 @@
 //! multipart body, whose other part is the index image's file, and `PUT
 //! /api/admin/posts/{id}` a [`PostEditRequest`] from a JSON body, both through
 //! the write contract of `super::write`. Both answer the saved post as a
-//! [`PostResponse`], and so does the image upload, `POST
-//! /api/admin/posts/{id}/index_image`. [`post_input_envelope`] is the answer to
-//! a save that cannot be stored, [`post_save_refusal_code`] to one that the
-//! account may not make, and [`publish_error_envelope`] to a published post
-//! that lacks something.
+//! [`PostResponse`], and so do the image uploads, `POST
+//! /api/admin/posts/{id}/index_image` and `POST /api/admin/posts/{id}/images`.
+//! [`post_input_envelope`] is the answer to a save that cannot be stored,
+//! [`post_save_refusal_code`] to one that the account may not make, and
+//! [`publish_error_envelope`] to a published post that lacks something.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -36,8 +36,8 @@ use crate::{
 // The doc comment above is exported into the TypeScript binding. The
 // description and the ids of the labels and the author are in the list too,
 // although no column shows them: ra-core opens a record's page with the
-// list's row, so the two have one shape. The content and the gallery come
-// with their own slices. The preview token stays out of the list: whoever
+// list's row, so the two have one shape. So is the gallery. The content comes
+// with its own slice. The preview token stays out of the list: whoever
 // holds it can read the draft without signing in (ADR 0018).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
@@ -56,6 +56,10 @@ pub struct PostResponse {
     /// came without one.
     // Root-relative, as an author's image is (ADR 0015 §3).
     pub index_image: Option<String>,
+    /// The addresses of the post's gallery, `/storage/posts_images/<file
+    /// name>`, in its order; `[]` for none. A few old posts have files there
+    /// that are no images, such as a PDF.
+    pub images: Vec<String>,
     /// The ids of the post's labels, ascending, with those of labels in the
     /// trash: the labels' list does not answer them, and a restored label is
     /// back on its posts. Send them back as they are to keep them.
@@ -196,7 +200,7 @@ impl<'de> Deserialize<'de> for PostRequest {
 }
 
 /// The body of a post update: the members of `PostRequest`, under the same
-/// rules, and the index image.
+/// rules, the index image and the gallery.
 ///
 /// The image is always sent: the address that the post's `index_image` has
 /// keeps it, and the address that one of the post's revisions shows brings that
@@ -204,6 +208,13 @@ impl<'de> Deserialize<'de> for PostRequest {
 /// `null` with `post.index_image_required`: an image can be replaced, never
 /// cleared. A new image is uploaded on its own,
 /// `POST /api/admin/posts/{id}/index_image`.
+///
+/// The gallery is always sent whole, in the order to store: the addresses that
+/// the post's `images` has, without those to take out, and any that the
+/// `images` of one of the post's revisions shows, to bring them back. Any other
+/// address is refused with `field_unknown_image`, and a repeated one counts
+/// once. A new image is added to the end on its own,
+/// `POST /api/admin/posts/{id}/images`.
 // The doc comment above is exported into the TypeScript binding.
 #[derive(Debug, Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
@@ -214,6 +225,8 @@ pub struct PostEditRequest {
     /// The address of the image to keep or to bring back, or `null` for a form
     /// that has none.
     pub index_image: Option<String>,
+    /// The addresses of the gallery after the save, in order; `[]` for none.
+    pub images: Vec<String>,
 }
 
 /// The members of a [`PostEditRequest`], read as [`PostFields`] are, which
@@ -236,6 +249,7 @@ struct PostEditFields {
     // image.
     #[serde(deserialize_with = "Option::deserialize")]
     index_image: Option<String>,
+    images: Vec<String>,
 }
 
 impl<'de> Deserialize<'de> for PostEditRequest {
@@ -254,10 +268,11 @@ impl<'de> Deserialize<'de> for PostEditRequest {
             featured,
             published,
             index_image,
+            images,
         } = deserialize_object(
             deserializer,
             "a JSON object with the members title, description, date, label_ids, author_id, \
-             color, featured, published and index_image",
+             color, featured, published, index_image and images",
         )?;
         Ok(Self {
             properties: PostRequest {
@@ -271,6 +286,7 @@ impl<'de> Deserialize<'de> for PostEditRequest {
                 published,
             },
             index_image,
+            images,
         })
     }
 }
@@ -335,8 +351,8 @@ mod tests {
     use crate::domain::{
         input::{FieldError, FieldRule},
         posts::{
-            AUTHOR_ID_FIELD, COLOR_FIELD, DESCRIPTION_FIELD, FEATURED_FIELD, LABEL_IDS_FIELD,
-            PUBLISHED_FIELD, TITLE_FIELD,
+            AUTHOR_ID_FIELD, COLOR_FIELD, DESCRIPTION_FIELD, FEATURED_FIELD, IMAGES_FIELD,
+            LABEL_IDS_FIELD, PUBLISHED_FIELD, TITLE_FIELD,
         },
     };
 
@@ -420,6 +436,7 @@ mod tests {
             "labels",
             "content",
             "index_image",
+            "images",
             "preview_token",
             "created_by",
             "deleted_at",
@@ -497,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_is_the_eight_properties_and_the_image_which_may_be_null_and_not_missing() {
+    fn an_edit_is_the_eight_properties_the_gallery_and_the_image_which_may_be_null() {
         let mut body = json!({
             TITLE_FIELD: "Hír",
             DATE_FIELD: "2026-10-24",
@@ -508,11 +525,8 @@ mod tests {
             PUBLISHED_FIELD: false,
         });
         let properties: PostRequest = serde_json::from_value(body.clone()).expect("valid");
-        let error = serde_json::from_value::<PostEditRequest>(body.clone()).expect_err("no image");
-        assert!(
-            error.to_string().contains("missing field `index_image`"),
-            "{error}"
-        );
+        let gallery = ["/storage/posts_images/b.jpg", "/storage/posts_images/a.pdf"];
+        body[IMAGES_FIELD] = json!(gallery);
         for image in [None, Some("/storage/posts_images/index/a.jpg")] {
             body[INDEX_IMAGE_FIELD] = json!(image);
             assert_eq!(
@@ -520,11 +534,18 @@ mod tests {
                 PostEditRequest {
                     properties: properties.clone(),
                     index_image: image.map(str::to_owned),
+                    images: gallery.map(str::to_owned).into(),
                 }
             );
         }
         // What the create refuses, the edit refuses too.
-        for (member, value) in [("id", json!(1)), (INDEX_IMAGE_FIELD, json!(5))] {
+        for (member, value) in [
+            ("id", json!(1)),
+            (INDEX_IMAGE_FIELD, json!(5)),
+            (IMAGES_FIELD, json!(null)),
+            (IMAGES_FIELD, json!([null])),
+            (IMAGES_FIELD, json!({ "0": "a.jpg" })),
+        ] {
             let mut body = body.clone();
             body[member] = value;
             assert!(
@@ -539,13 +560,14 @@ mod tests {
             COLOR_FIELD,
             FEATURED_FIELD,
             PUBLISHED_FIELD,
+            INDEX_IMAGE_FIELD,
+            IMAGES_FIELD,
         ] {
             let mut body = body.clone();
             body.as_object_mut().expect("an object").remove(member);
-            assert!(
-                serde_json::from_value::<PostEditRequest>(body).is_err(),
-                "{member}"
-            );
+            let error = serde_json::from_value::<PostEditRequest>(body).expect_err(member);
+            let missing = format!("missing field `{member}`");
+            assert!(error.to_string().contains(&missing), "{error}");
         }
         assert!(serde_json::from_value::<PostEditRequest>(json!([])).is_err());
     }

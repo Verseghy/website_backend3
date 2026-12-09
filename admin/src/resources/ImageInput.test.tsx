@@ -18,6 +18,7 @@ import type { ReactNode } from "react"
 import { useFormContext } from "react-hook-form"
 import { describe, expect, it, vi } from "vitest"
 
+import { noteStoredFile } from "@/data-provider/stored-files"
 import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 
@@ -205,6 +206,27 @@ describe("an image input", () => {
       expect(message).not.toBeInTheDocument()
     })
   })
+
+  it.each([
+    [7, "uj.png: már feltöltve és elmentve."],
+    // Another record's: the form's file still waits for its save.
+    [8, "uj.png: a mentéssel töltődik fel."],
+  ])(
+    "says whether a save stored the chosen file for this record (%s)",
+    async (id, text) => {
+      const onSubmit = mountForm({ id: 7, image: SAVED })
+      const file = png("uj.png")
+      await choose(file)
+      // As `createWriteHandlers` notes an upload that went through before the
+      // rest of its save was refused; the input reads it when the save ends.
+      const address = "/storage/authors_images/2a3b.png"
+      noteStoredFile(file, { path: "/authors", id, address })
+      await saved(onSubmit)
+      await waitFor(() => {
+        expect(button(TEXTS.replace)).toHaveAccessibleDescription(text)
+      })
+    }
+  )
 
   it("takes and drops a file for a new record too", async () => {
     const onSubmit = mountForm({})

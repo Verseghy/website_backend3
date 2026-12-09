@@ -47,6 +47,8 @@ use backend3::{
     domain::{
         activity::{Action, Actor, CHANGED_FIELDS_KEY},
         authz::{Permission, Role},
+        media_rules::EntityImageFolder,
+        owned_files::column_addresses,
         revision::{REVERT_OF_KEY, Reason},
         session::SessionScope,
         session_cookie::SESSION_COOKIE_NAME,
@@ -140,8 +142,8 @@ pub(super) fn fields(json: &str) -> Vec<u8> {
 }
 
 /// `method path` with the JSON `body` and a full session of `user`. A body of
-/// an edit that does not name the image gets the one that the post has, or
-/// [`IMAGE`] for a post that has none.
+/// an edit that does not name the index image or the gallery gets what the
+/// post has, or [`IMAGE`] for a post without an index image.
 pub(super) async fn send(
     server: &TestServer,
     ctx: &AppContext,
@@ -151,15 +153,21 @@ pub(super) async fn send(
     body: &Value,
 ) -> TestResponse {
     let mut body = body.clone();
-    if let (&Method::PUT, Some(members)) = (method, body.as_object_mut())
-        && !members.contains_key("index_image")
-    {
+    if let (&Method::PUT, Some(members)) = (method, body.as_object_mut()) {
         let id = path.rsplit('/').next().and_then(|id| id.parse().ok());
         let post = posts::Entity::find_by_id(id.unwrap_or(0_i64))
             .one(&ctx.db)
             .await
             .expect("read the post");
-        members.insert("index_image".to_owned(), address_of(post.as_ref()));
+        let gallery = post
+            .as_ref()
+            .map(|post| column_addresses(EntityImageFolder::PostImages, &post.images));
+        members
+            .entry("index_image")
+            .or_insert_with(|| address_of(post.as_ref()));
+        members
+            .entry("images")
+            .or_insert_with(|| gallery.unwrap_or_else(|| json!([])));
     }
     send_raw(server, ctx, method, path, Some(user), body.to_string()).await
 }
@@ -385,6 +393,7 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
                 "description": "Első sor\n\nMásodik sor",
                 "color": "#1e88E5",
                 "index_image": address_of(Some(&post)),
+                "images": [],
                 "label_ids": [900, 901],
                 "author_id": 900,
                 "author_name": "Őz szakkör",
@@ -480,6 +489,7 @@ async fn an_edit_answers_200_with_the_author_and_keeps_the_token() {
             "description": null,
             "color": "#FDD835",
             "index_image": address_of(Some(&created)),
+            "images": [],
             "label_ids": [],
             "author_id": 900,
             "author_name": "Őz szakkör",
@@ -941,11 +951,14 @@ async fn a_body_that_is_not_the_post_request_is_refused_whole() {
         let too_large = (StatusCode::PAYLOAD_TOO_LARGE, "body_too_large");
         let mut with_image = post("Hír");
         with_image["index_image"] = json!(IMAGE);
+        let mut with_gallery = post("Hír");
+        with_gallery["images"] = json!([]);
         for (routes, body, (status, code)) in [
             (&routes[..], r#"{"title":"#.to_owned(), invalid),
             (&routes, oversized, too_large),
-            // A new post's image is its file, and an edit always names one.
-            (&routes[..1], with_image.to_string(), invalid),
+            // A new post's images are files, and an edit always names them all.
+            (&routes, with_image.to_string(), invalid),
+            (&routes, with_gallery.to_string(), invalid),
             (&routes[1..], post("Hír").to_string(), invalid),
         ] {
             for (method, path) in routes {
@@ -1345,6 +1358,7 @@ async fn an_edit_of_a_post_that_is_missing_trashed_or_unnamable_is_404() {
         let before = totals(&ctx).await;
         let mut valid = post("Új cím");
         valid["index_image"] = json!(IMAGE);
+        valid["images"] = json!([]);
         let valid = valid.to_string();
         for (id, body) in [
             (trashed.as_str(), valid.as_str()),

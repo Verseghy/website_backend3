@@ -87,11 +87,7 @@ pub struct FileOwner {
 pub const FILE_OWNERS: &[FileOwner] = &[
     authors::IMAGE_OWNER,
     posts::INDEX_IMAGE_OWNER,
-    FileOwner {
-        entity: "posts",
-        column: "images",
-        folder: EntityImageFolder::PostImages,
-    },
+    posts::GALLERY_OWNER,
 ];
 
 /// A registry that breaks a rule of [`check_file_owners`]: a mistake of the

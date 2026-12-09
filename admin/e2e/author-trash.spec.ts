@@ -123,7 +123,7 @@ async function takeAuthorOff(
   { id, index_image }: Draft
 ): Promise<void> {
   await write(page, "PUT", `/posts/${id}`, {
-    data: { ...draftOf("E2E lomtárteszt", null), index_image },
+    data: { ...draftOf("E2E lomtárteszt", null), index_image, images: [] },
   })
 }
 

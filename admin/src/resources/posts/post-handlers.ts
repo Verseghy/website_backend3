@@ -8,8 +8,9 @@
  *
  * The server answers a post as the `PostResponse` binding, without its body.
  * A create sends the `PostRequest` binding and the index image in one request,
- * because no post may be without its image (POS-H13). An update uploads a newly
- * chosen image and then sends the `PostEditRequest`. Every route asks for `edit
+ * because no post may be without its image (POS-H13), and then uploads the
+ * images of the gallery. An update uploads the newly chosen images and then
+ * sends the `PostEditRequest`. Every route asks for `edit
  * posts` (ADR 0007 §4), and a save that publishes or features a post, or
  * changes a published one, for `publish posts` too (ADR 0018 §1.2). The trash
  * comes with its own slice.
@@ -43,7 +44,7 @@ export const POSTS_PATH = "/posts"
 export const PUBLISHED_FILTER = "published"
 
 /**
- * What every index image's address starts with: the server sends it
+ * What the address of every image starts with: the server sends it
  * root-relative, so the admin loads it from its own host (ADR 0015 §3).
  */
 const POST_IMAGES = "/storage/posts_images/"
@@ -69,12 +70,23 @@ function isIdList(value: unknown): value is number[] {
 }
 
 /**
+ * Whether `value` is the address of a post's file.
+ *
+ * @param value - a member of a JSON answer, or an item of one.
+ * @returns `true` for an address below `/storage/posts_images/`.
+ */
+function isPostFile(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith(POST_IMAGES)
+}
+
+/**
  * Reads one post of an answer.
  *
  * @param value - one row of the list's `data`, or the record route's body.
  * @returns the post, with exactly the binding's fields, when each has its
- *   type and `index_image` is an address below `/storage/posts_images/` or
- *   `null`; otherwise `undefined`.
+ *   type, `index_image` is an address below `/storage/posts_images/` or
+ *   `null`, and every item of `images` is such an address; otherwise
+ *   `undefined`.
  */
 export function parsePost(value: unknown): PostResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -86,6 +98,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
     description,
     color,
     index_image,
+    images,
     label_ids,
     author_id,
     author_name,
@@ -98,8 +111,9 @@ export function parsePost(value: unknown): PostResponse | undefined {
     typeof title !== "string" ||
     !isTextOrNull(description) ||
     typeof color !== "string" ||
-    !isTextOrNull(index_image) ||
-    (index_image !== null && !index_image.startsWith(POST_IMAGES)) ||
+    (index_image !== null && !isPostFile(index_image)) ||
+    !Array.isArray(images) ||
+    !images.every(isPostFile) ||
     !isIdList(label_ids) ||
     (author_id !== null && !isRecordId(author_id)) ||
     !isTextOrNull(author_name) ||
@@ -115,6 +129,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
     description,
     color,
     index_image,
+    images,
     label_ids,
     author_id,
     author_name,
@@ -175,19 +190,21 @@ export function postRequest(
 /**
  * The request that updates a post, from the post form's values.
  *
- * @param data - ra-core's form values. A newly chosen image is uploaded first,
- *   so `index_image` is its address by now.
- * @returns the members of {@link postRequest}, and the address of the image to
- *   keep or to bring back; `null` for a form without one, which the server
- *   refuses at that field.
+ * @param data - ra-core's form values. Newly chosen images are uploaded first,
+ *   so `index_image` and `images` have their addresses by now.
+ * @returns the members of {@link postRequest}; the address of the index image
+ *   to keep or to bring back, `null` for a form without one, which the server
+ *   refuses at that field; and the gallery as the form holds it, because a
+ *   default in its place would empty it.
  */
 export function postEditRequest(
   data: Readonly<Record<string, unknown>>
 ): PostEditRequest {
-  const { index_image } = data
+  const { index_image, images } = data
   return {
     ...postRequest(data),
     index_image: typeof index_image === "string" ? index_image : null,
+    images: images as PostEditRequest["images"],
   }
 }
 
@@ -208,6 +225,7 @@ export function createPostHandlers(): ResourceHandlers {
       toUpdateRequest: postEditRequest,
       imageField: "index_image",
       createsWithImage: true,
+      galleryField: "images",
     }),
     ...createHistoryHandlers(POSTS_PATH),
     async getDefaults({ signal }, context) {

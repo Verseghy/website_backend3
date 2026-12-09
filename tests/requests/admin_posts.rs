@@ -53,9 +53,9 @@ async fn get(
 }
 
 /// Writes an author, two labels and four posts: the published 1 with every
-/// column set and both labels, of which 6 is in the trash,
-/// the undated draft 2 whose image names no file, the trashed 3 and the dated
-/// draft 4.
+/// column set, a PDF in its gallery and both labels, of which 6 is in the
+/// trash, the undated draft 2 whose images name no files, the trashed 3 and the
+/// dated draft 4.
 async fn insert_posts(ctx: &AppContext) {
     ctx.db
         .execute_unprepared(
@@ -70,6 +70,8 @@ async fn insert_posts(ctx: &AppContext) {
               '2026-12-07 08:00+00'), \
              (4, 'Téli terv', '#FDD835', NULL, NULL, '', 'd', false, false, NULL, \
               '2026-11-30 23:00+00', NULL, NULL); \
+             UPDATE posts SET images = '[\"b.JPG\", \"régi.pdf\", \"a.png\"]' WHERE id = 1; \
+             UPDATE posts SET images = '[\"../a.png\", null, 7, \"\"]' WHERE id = 2; \
              INSERT INTO labels (id, name, color, deleted_at) VALUES \
              (5, 'Hírek', '#123456', NULL), (6, 'Törölt', '#123456', '2026-12-07 08:00+00'); \
              INSERT INTO post_labels (post_id, label_id) VALUES (1, 6), (1, 5), (3, 5)",
@@ -86,6 +88,14 @@ fn autumn() -> Value {
         "description": "Leírás",
         "color": "#1E88E5",
         "index_image": "/storage/posts_images/index/0123456789abcdef0123456789abcdef.JPG",
+        // ADR 0015 §3: root-relative addresses, percent-encoded as in
+        // public-api.md §2.3, in the stored order with the case kept. A file
+        // that is no image stays (parity POS-F02, data-migration.md §6.1).
+        "images": [
+            "/storage/posts_images/b.JPG",
+            "/storage/posts_images/r%C3%A9gi.pdf",
+            "/storage/posts_images/a.png",
+        ],
         "label_ids": [5, 6],
         "author_id": 1,
         "author_name": "Őz szakkör",
@@ -178,6 +188,7 @@ async fn the_list_answers_the_live_posts_the_latest_first_without_their_bodies()
                 "description": null,
                 "color": "#FDD835",
                 "index_image": null,
+                "images": [],
                 "label_ids": [],
                 "author_id": null,
                 "author_name": null,

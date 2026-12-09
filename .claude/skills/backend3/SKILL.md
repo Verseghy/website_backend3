@@ -1880,6 +1880,24 @@ updates, and both answer the saved record as the record route sends it.
    edit page. Nothing of this is the screen's work, unless it passes
    `ResourceCreate` an `onError` of its own, which must then do the same.
 
+   A **list of images**, a post's gallery (parity POS-F02), follows the same
+   steps with these differences. The upload route,
+   `POST /api/admin/posts/{id}/images`, takes one file, because the size limit
+   is a file's and a long list would outlast the router's timeout, and its
+   model method appends the file in SQL (`ActiveModel::add_gallery_image`), so
+   that two uploads at once both stay. Each is a save with a revision of its
+   own. The update's DTO has the whole list as a required `Vec<String>` of
+   addresses in the order to store, which `models::owned_files::kept_images`
+   turns into the stored values, and the response has the same list, with the
+   legacy files that are no images. In the admin the input is
+   `resources/GalleryInput.tsx` and the option `galleryField`: both saves
+   upload the new files one after the other, and the create does it after the
+   record exists, so `SavedWithoutImageError` then names the missing files.
+   An upload that went through stays saved when a later part of the same save
+   is refused: `data-provider/stored-files.ts` notes the file, so that the
+   next save sends its address and `ImageInput` and `GalleryInput` say that it
+   is saved.
+
 ---
 
 ## 13. Add an entity's trash (the trash convention)

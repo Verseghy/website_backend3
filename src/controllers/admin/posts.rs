@@ -2,8 +2,9 @@
 //! POS-F01): the list, `GET /api/admin/posts`, one post, `GET
 //! /api/admin/posts/{id}`, the day that the post form fills in, `GET
 //! /api/admin/posts/defaults`, and the writes, `POST /api/admin/posts`
-//! (create), `PUT /api/admin/posts/{id}` (edit) and `POST
-//! /api/admin/posts/{id}/index_image` (a new index image).
+//! (create), `PUT /api/admin/posts/{id}` (edit), `POST
+//! /api/admin/posts/{id}/index_image` (a new index image) and `POST
+//! /api/admin/posts/{id}/images` (a new image in the gallery).
 //!
 //! The reads follow the shared admin list contract (recipe 11 of the project
 //! skill), as the authors do: the query is checked against
@@ -14,8 +15,9 @@
 //! neither listed nor read.
 //!
 //! The reads of posts and the writes answer the same [`PostResponse`], without
-//! the post's body, which comes with the content tab of the post form. The index image goes out as
-//! the root-relative address that the admin loads it from (ADR 0015 §3).
+//! the post's body, which comes with the content tab of the post form. The
+//! index image and the gallery go out as the root-relative addresses that the
+//! admin loads them from (ADR 0015 §3).
 //!
 //! The writes follow the shared write contract (recipe 12), as the authors'
 //! do, in this order: the body is a [`PostRequest`], or for an edit a
@@ -31,7 +33,7 @@
 //! its labels, its revision and its activity entries in one transaction
 //! (SHR-11, ADR 0011 §7), with the signed-in account as the actor. They write
 //! the title, the description, the date, the labels, the author, the colour,
-//! `featured` and `published`, and the index image.
+//! `featured` and `published`, and the images.
 //!
 //! **The index image is required** on every save and can be replaced, never
 //! cleared (parity POS-H13), or the save is `422 post.index_image_required`.
@@ -41,6 +43,14 @@
 //! does, and [`upload_index_image`] replaces the image, under the same writer
 //! lock. No write here removes the file of a replaced image: the post's
 //! revisions still show it (ADR 0011 §6).
+//!
+//! **The gallery** (POS-F02) is an ordered list of images.
+//! [`upload_gallery_image`] adds one file to its end, under the writer lock,
+//! and an edit sends the whole list of addresses along, without those to take
+//! out. One file per request: each may then have the 128 MiB of an upload
+//! (parity SHR-17), and a long gallery cannot outlast the router's 120 seconds
+//! (ADR 0023). So each new image is a save of its own, with its revision and
+//! its entry. A new post gets its gallery after the create.
 //!
 //! The lock comes before what publishing needs, so that a writer learns that
 //! the post is not theirs to publish and not which author is missing.
@@ -81,6 +91,7 @@ use crate::{
         authz::{AccountGrants, Permission, PostSaveRefusal, Requirement, check_post_save},
         budapest, list_query,
         media_rules::EntityImageFolder,
+        owned_files::column_values,
         posts::{LIST, PostFlags, PostInput, PostInputError},
         storage_rules, v1_params,
     },
@@ -98,7 +109,7 @@ use crate::{
     },
     models::{
         media::StoredImage,
-        posts::{self, PostRow},
+        posts::{self, EditedImages, PostRow},
     },
 };
 
@@ -119,8 +130,8 @@ pub const HISTORY: Requirement = Requirement::Permission(Permission::EditPosts);
 /// - `post`: the stored row.
 ///
 /// A stored image value that cannot name a file below the media root is
-/// answered as no image, with a warning that names the post's id: one bad row
-/// must not fail the whole list.
+/// answered as no image and left out of the gallery, with a warning that names
+/// the post's id: one bad row must not fail the whole list.
 ///
 /// # Errors
 ///
@@ -128,17 +139,33 @@ pub const HISTORY: Requirement = Requirement::Permission(Permission::EditPosts);
 /// column's check rules out: a defect, so it is reported and not rounded
 /// (ADR 0010).
 fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeError> {
-    let index_image = post.index_image.and_then(|stored| {
-        storage_rules::entity_image_url(EntityImageFolder::PostIndexImages, &stored)
+    let address = |folder: EntityImageFolder, stored: &str| {
+        storage_rules::entity_image_url(folder, stored)
             .inspect_err(|error| {
                 tracing::warn!(
                     post_id = post.id,
+                    folder = folder.path(),
                     %error,
-                    "the post's stored index image names no file; answering no image"
+                    "a stored image of the post names no file; answering none"
                 );
             })
             .ok()
-    });
+    };
+    let index_image = post.index_image.as_deref();
+    let index_image =
+        index_image.and_then(|stored| address(EntityImageFolder::PostIndexImages, stored));
+    let gallery = column_values(&post.images);
+    if !gallery.unusable.is_empty() {
+        tracing::warn!(
+            post_id = post.id,
+            items = gallery.unusable.len(),
+            "the post's stored gallery has items that are no file names; answering it without them"
+        );
+    }
+    let images = gallery.values.into_iter();
+    let images = images
+        .filter_map(|stored| address(EntityImageFolder::PostImages, stored))
+        .collect();
     let date = post
         .date
         .map(|midnight| CalendarDate::from_midnight(midnight.to_utc()))
@@ -149,6 +176,7 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
         description: post.description,
         color: post.color,
         index_image,
+        images,
         label_ids: post.label_ids,
         author_id: post.author_id,
         author_name: post.author_name,
@@ -314,8 +342,8 @@ fn save_failure(error: ModelError) -> ImageFailure {
 
 /// Logs that the file of a save that failed may stay behind (ADR 0011 §6).
 ///
-/// - `post_id`: the post whose image it was to replace, or `None` for a new
-///   post, which has no id then.
+/// - `post_id`: the post that was to get it, or `None` for a new post, which
+///   has no id then.
 /// - `stored`: the file.
 /// - `failure`: why no post has it.
 fn warn_of_orphan(post_id: Option<i64>, stored: &StoredImage, failure: &ImageFailure) {
@@ -323,7 +351,7 @@ fn warn_of_orphan(post_id: Option<i64>, stored: &StoredImage, failure: &ImageFai
         post_id,
         path = %stored.path,
         error = %failure,
-        "a post's new index image was stored but not saved; its file may be left as an orphan"
+        "a post's new image was stored but not saved; its file may be left as an orphan"
     );
 }
 
@@ -494,11 +522,73 @@ pub async fn upload_index_image(
     id: std::result::Result<Path<String>, PathRejection>,
     multipart: std::result::Result<Multipart, MultipartRejection>,
 ) -> Result<Response> {
-    let uploads = media_uploads(&ctx)?;
     let request_id = request_id_of(request_id);
+    let target = ImageTarget::IndexImage;
+    upload(&ctx, &session, request_id, post_id(id), multipart, target).await
+}
+
+/// `POST /api/admin/posts/{id}/images`: stores the uploaded image, adds it to
+/// the end of a live post's gallery, with the post's next revision and an
+/// `update` entry, and answers `200` with the saved post, whose last gallery
+/// address is the new image's.
+///
+/// The arguments, the refusals and their order are those of
+/// [`upload_index_image`]: a file that is no JPEG, PNG, GIF or WebP image is
+/// `422 image_not_allowed` (ADR 0015 §6).
+///
+/// # Errors
+///
+/// As for [`upload_index_image`].
+#[debug_handler]
+pub async fn upload_gallery_image(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    multipart: std::result::Result<Multipart, MultipartRejection>,
+) -> Result<Response> {
+    let request_id = request_id_of(request_id);
+    let target = ImageTarget::Gallery;
+    upload(&ctx, &session, request_id, post_id(id), multipart, target).await
+}
+
+/// Where an uploaded image of a post goes.
+#[derive(Debug, Clone, Copy)]
+enum ImageTarget {
+    /// In the place of the index image.
+    IndexImage,
+    /// To the end of the gallery.
+    Gallery,
+}
+
+impl ImageTarget {
+    /// The folder of the file.
+    const fn folder(self) -> EntityImageFolder {
+        match self {
+            Self::IndexImage => EntityImageFolder::PostIndexImages,
+            Self::Gallery => EntityImageFolder::PostImages,
+        }
+    }
+}
+
+/// The whole of [`upload_index_image`] and [`upload_gallery_image`].
+///
+/// - `ctx`, `session`, `request_id`, `multipart`: as the handlers got them.
+/// - `id`: the post's id, or `None` when the path cannot name one.
+/// - `target`: where the image goes.
+async fn upload(
+    ctx: &AppContext,
+    session: &AdminSession,
+    request_id: Option<String>,
+    id: Option<i64>,
+    multipart: std::result::Result<Multipart, MultipartRejection>,
+    target: ImageTarget,
+) -> Result<Response> {
+    let uploads = media_uploads(ctx)?;
+    let db = &ctx.db;
     let record = uploads.metrics.start();
-    let saved = match unlocked_post(&ctx.db, &session.grants, post_id(id)).await {
-        Ok(id) => save_image(&ctx.db, &uploads, &session, request_id, id, multipart).await,
+    let saved = match unlocked_post(db, &session.grants, id).await {
+        Ok(id) => save_image(db, &uploads, session, request_id, id, multipart, target).await,
         Err(failure) => {
             if let Ok(multipart) = multipart {
                 discard_rest(multipart).await;
@@ -522,7 +612,7 @@ pub async fn upload_index_image(
     }
 }
 
-/// The id of a live post whose image the account may replace, asked before the
+/// The id of a live post whose images the account may change, asked before the
 /// file is read.
 ///
 /// - `db`: the pool.
@@ -553,7 +643,8 @@ async fn unlocked_post(
 /// - `session`: the session; its account uploads the image.
 /// - `request_id`: Loco's request id, if any.
 /// - `id`: the post's id.
-/// - `multipart`: as [`upload_index_image`] got it.
+/// - `multipart`: as the handler got it.
+/// - `target`: where the image goes.
 async fn save_image(
     db: &DatabaseConnection,
     uploads: &MediaUploads,
@@ -561,8 +652,9 @@ async fn save_image(
     request_id: Option<String>,
     id: i64,
     multipart: std::result::Result<Multipart, MultipartRejection>,
+    target: ImageTarget,
 ) -> std::result::Result<(PostRow, StoredImage), ImageFailure> {
-    let stored = store_image_part(multipart, EntityImageFolder::PostIndexImages, uploads).await?;
+    let stored = store_image_part(multipart, target.folder(), uploads).await?;
     let value = stored.stored_value.clone();
     let actor = Actor::User(session.user.id);
     let post = async {
@@ -572,9 +664,11 @@ async fn save_image(
         let post = posts::Model::lock_live_by_id(&txn, id).await?;
         let flags = flags_of(&post);
         check_post_save(&session.grants, flags, flags).map_err(locked)?;
-        post.into_active_model()
-            .set_index_image(&txn, actor, value, request_id)
-            .await?;
+        let post = post.into_active_model();
+        match target {
+            ImageTarget::IndexImage => post.set_index_image(&txn, actor, value, request_id).await,
+            ImageTarget::Gallery => post.add_gallery_image(&txn, actor, value, request_id).await,
+        }?;
         let row = posts::Model::find_live_row_by_id(&txn, id).await?;
         txn.commit().await?;
         Ok::<_, ImageFailure>(row)
@@ -604,8 +698,8 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 /// answers `200` with the saved post. With `revert_of` in the body, the
 /// revision and the entry are a `revert` (ADR 0011 §4). A save that publishes
 /// or unpublishes the post also writes a `publish` or `unpublish` entry. The
-/// index image is kept or brought back from the post's history, never a new
-/// file ([`upload_index_image`]).
+/// index image and the gallery's are kept or brought back from the post's
+/// history, never new files ([`upload_index_image`], [`upload_gallery_image`]).
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
@@ -625,9 +719,9 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 /// post.featured_requires_publish` for a changed `featured`. Then `422
 /// field_unavailable_record` on the labels or the author, `422
 /// post.author_required` for a published post without one, `422
-/// field_unknown_image` for an image that the post never had, and `422
-/// invalid_revert_of` for a revision that the post does not have. A refused
-/// save writes nothing.
+/// field_unknown_image` on `index_image` or `images` for an image that the
+/// post never had there, and `422 invalid_revert_of` for a revision that the
+/// post does not have. A refused save writes nothing.
 ///
 /// # Errors
 ///
@@ -645,17 +739,19 @@ pub async fn update(
         return Ok(error_response(ErrorCode::NotFound));
     };
     let UpdateRequest {
-        fields: PostEditRequest {
-            properties,
-            index_image,
-        },
+        fields:
+            PostEditRequest {
+                properties,
+                index_image,
+                images: gallery,
+            },
         revert_of,
     } = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
     let required = index_image.ok_or(PostInputError::IndexImageRequired);
-    let (input, image) = match checked(&properties).and_then(|input| Ok((input, required?))) {
+    let (input, index_image) = match checked(&properties).and_then(|input| Ok((input, required?))) {
         Ok(fields) => fields,
         Err(error) => return Ok(envelope_response(post_input_envelope(&error))),
     };
@@ -671,8 +767,12 @@ pub async fn update(
                 txn.rollback().await?;
                 return Ok(error_response(post_save_refusal_code(refusal)));
             }
+            let images = EditedImages {
+                index_image: &index_image,
+                gallery: &gallery,
+            };
             post.into_active_model()
-                .edit(&txn, actor, &input, &image, revert_of, request_id)
+                .edit(&txn, actor, &input, images, revert_of, request_id)
                 .await
         }
         Err(error) => Err(error),
@@ -709,6 +809,7 @@ mod tests {
             description: None,
             color: "#123456".to_owned(),
             index_image: None,
+            images: serde_json::json!([]),
             label_ids: Vec::new(),
             author_id: None,
             author_name: None,

@@ -5,6 +5,7 @@ import {
   IMAGE_ACCEPT,
   UPLOAD_ACCEPT,
   imageProblem,
+  isImageAddress,
   uploadProblem,
 } from "./upload-rules"
 
@@ -37,6 +38,19 @@ describe("uploadProblem", () => {
       key: "media.upload.too_large",
       values: { max: "128 MB" },
     })
+  })
+})
+
+describe("isImageAddress", () => {
+  it.each([
+    ["/storage/posts_images/0f1e.jpg", true],
+    ["/storage/posts_images/K%C3%A9p%201.JPEG", true],
+    ["/storage/posts_images/a.webp", true],
+    ["/storage/posts_images/a.pdf", false],
+    ["/storage/posts_images/a.png.zip", false],
+    ["/storage/posts_images/png", false],
+  ])("%s: %s", (address, expected) => {
+    expect(isImageAddress(address)).toBe(expected)
   })
 })
 

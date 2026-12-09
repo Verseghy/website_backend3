@@ -159,4 +159,34 @@ describe("a create page whose record was saved without its image", () => {
     expect(states.slice(states.indexOf(true))).not.toContain(false)
     expect(create).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    [1, "0.png"],
+    [
+      10,
+      "0.png, 1.png, 2.png, 3.png, 4.png, 5.png, 6.png, 7.png, 8.png, 9.png",
+    ],
+    [
+      11,
+      "0.png, 1.png, 2.png, 3.png, 4.png, 5.png, 6.png, 7.png, 8.png, 9.png, …",
+    ],
+  ])("names the missing files of a gallery: %s", async (count, names) => {
+    const missing = Array.from({ length: count }, (_, index) => `${index}.png`)
+    const cause = new Error("errors.forbidden")
+    const { onNotices, save } = await mount(
+      vi.fn().mockRejectedValue(new SavedWithoutImageError(7, cause, missing))
+    )
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await userEvent.click(save)
+    await waitFor(() => {
+      expect(onNotices).toHaveBeenLastCalledWith([
+        expect.objectContaining({
+          message: "app.form.gallery.saved_without",
+          notificationOptions: expect.objectContaining({
+            messageArgs: { names, reason: hu.errors.forbidden },
+          }),
+        }),
+      ])
+    })
+  })
 })
