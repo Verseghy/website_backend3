@@ -303,10 +303,20 @@ pub fn table() -> Vec<AdminRoute> {
         // Publishing and featuring are part of a save, so the handlers ask
         // for `publish posts` by what the save changes (POS-H04, ADR 0018
         // §1.2).
+        // The create brings the post's index image with it (POS-H13).
         AdminRoute::post("/posts", posts::WRITE, posts::create)
+            .upload()
             .serving("posts", &[AccessAction::Create, AccessAction::Publish]),
         AdminRoute::put("/posts/{id}", posts::WRITE, posts::update)
             .serving("posts", &[AccessAction::Edit, AccessAction::Publish]),
+        // A new index image for a post (POS-F02), under the writer lock too.
+        AdminRoute::post(
+            "/posts/{id}/index_image",
+            posts::WRITE,
+            posts::upload_index_image,
+        )
+        .upload()
+        .serving("posts", &[AccessAction::Edit]),
         AdminRoute::get(
             "/posts/{id}/revisions",
             posts::HISTORY,
@@ -1099,6 +1109,7 @@ mod tests {
             (Method::GET, "/defaults"),
             (Method::POST, ""),
             (Method::PUT, "/{id}"),
+            (Method::POST, "/{id}/index_image"),
             (Method::GET, "/{id}/revisions"),
             (Method::GET, "/{id}/revisions/{no}"),
             (Method::GET, "/{id}/activity"),

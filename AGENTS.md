@@ -255,9 +255,8 @@ on boot, and `LOCO_ENV=e2e cargo loco db seed`, which creates the seed account,
 the seed labels, authors, posts and pages below). Every admin page but the sign-in
 screen needs a session, so the E2E tests sign in with that account (`signIn`
 in `admin/e2e/fixtures.ts`). The password tests of `admin/e2e/sign-out.spec.ts`
-and the publishing test of `admin/e2e/post-forms.spec.ts` also need the
-PostgreSQL client (`psql`) on the PATH and `backend3_e2e` at its default
-address, `localhost:5432`, whatever `DATABASE_URL` says
+also need the PostgreSQL client (`psql`) on the PATH and `backend3_e2e` at its
+default address, `localhost:5432`, whatever `DATABASE_URL` says
 (`admin/e2e/database.ts`).
 
 The E2E server also serves `/storage`, from `target/media/e2e/public`, with
@@ -488,10 +487,12 @@ signal (ADR 0023 §9, ADR 0008).
   The queue query lives in `src/models/job_queue.rs`, because raw queries
   stay out of controllers (ADR 0008 rule 4).
 - **Uploads.** An upload handler starts an `UploadRecord` with
-  `media_uploads(&ctx)?.metrics.start()` and ends it with its outcome. An
-  upload whose client closed the connection counts as `abandoned`: while the
-  body arrives, that is `UploadError::Disconnected`; later, the request and
-  its record are dropped (`src/controllers/metrics/uploads.rs`, ADR 0023 §9:
+  `media_uploads(&ctx)?.metrics.start()` and ends it with its outcome. It
+  starts it before it reads the request, or, in a create that brings its
+  record's image (a post's), once the fields are accepted. An upload whose
+  client closed the connection counts as `abandoned`: while the body arrives,
+  that is `UploadError::Disconnected`; later, the request and its record are
+  dropped (`src/controllers/metrics/uploads.rs`, ADR 0023 §9:
   `media_uploads_total{outcome}`, `media_upload_bytes_total{stage}` and
   `media_image_optimisation_seconds`).
 - **Sign-ins.** A handler that checks a secret behind the sign-in throttle

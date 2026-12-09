@@ -3,12 +3,15 @@
 //! `GET /api/admin/posts` answers a `ListResponse<PostResponse>`
 //! (`super::list`), `GET /api/admin/posts/{id}` one [`PostResponse`], and
 //! `GET /api/admin/posts/defaults` the [`PostDefaultsResponse`].
-//! `POST /api/admin/posts` and `PUT /api/admin/posts/{id}` read a
-//! [`PostRequest`] through the write contract of `super::write` and answer
-//! the saved post as a [`PostResponse`]; [`post_input_envelope`] is the
-//! answer to one that cannot be stored, [`post_save_refusal_code`] to one that
-//! the account may not save so, and [`publish_error_envelope`] to a published
-//! one that lacks something.
+//! `POST /api/admin/posts` reads a [`PostRequest`] from the `fields` part of a
+//! multipart body, whose other part is the index image's file, and `PUT
+//! /api/admin/posts/{id}` a [`PostEditRequest`] from a JSON body, both through
+//! the write contract of `super::write`. Both answer the saved post as a
+//! [`PostResponse`], and so does the image upload, `POST
+//! /api/admin/posts/{id}/index_image`. [`post_input_envelope`] is the answer to
+//! a save that cannot be stored, [`post_save_refusal_code`] to one that the
+//! account may not make, and [`publish_error_envelope`] to a published post
+//! that lacks something.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -20,7 +23,7 @@ use super::{
 use crate::{
     domain::{
         authz::PostSaveRefusal,
-        posts::{DATE_FIELD, PostInputError, PublishError},
+        posts::{DATE_FIELD, INDEX_IMAGE_FIELD, PostInputError, PublishError},
     },
     dtos::shared::CalendarDate,
 };
@@ -49,8 +52,8 @@ pub struct PostResponse {
     /// The post's colour, `#rrggbb`.
     pub color: String,
     /// The address of the post's index image on the admin's own host,
-    /// `/storage/posts_images/index/<file name>`, or `null` for a draft
-    /// without one.
+    /// `/storage/posts_images/index/<file name>`, or `null` for a draft that
+    /// came without one.
     // Root-relative, as an author's image is (ADR 0015 §3).
     pub index_image: Option<String>,
     /// The ids of the post's labels, ascending, with those of labels in the
@@ -80,8 +83,9 @@ pub struct PostDefaultsResponse {
     pub date: CalendarDate,
 }
 
-/// The body of a post create and of a post update: the properties that a
-/// save writes, and no other.
+/// The properties that a post save writes, and no other: the `fields` part of
+/// a create, whose `file` part is the index image, and, with the image's
+/// address, the body of an update (`PostEditRequest`).
 ///
 /// Read only from a JSON object with these members: any other member, such
 /// as the record's `id` or `author_name`, is refused, so send only these. The
@@ -100,8 +104,7 @@ pub struct PostDefaultsResponse {
 /// form does not change them. Without `publish posts` the server refuses a
 /// changed `featured`, `post.featured_requires_publish`, and any save of a
 /// post that is published or would be, `post.published_locked`. A published
-/// post needs an author that is not in the trash, `post.author_required`, and
-/// an index image, `post.index_image_required`.
+/// post needs an author that is not in the trash, `post.author_required`.
 // The doc comment above is exported into the TypeScript binding. The members
 // are spelt as the `*_FIELD` constants of `domain::posts`, the `field` of a
 // refusal; the tests below hold the two together. A label in the trash that
@@ -192,22 +195,107 @@ impl<'de> Deserialize<'de> for PostRequest {
     }
 }
 
-/// The admin error envelope for a post that its check refused (ADR 0021 §4):
-/// a `422` on the refused field.
+/// The body of a post update: the members of `PostRequest`, under the same
+/// rules, and the index image.
+///
+/// The image is always sent: the address that the post's `index_image` has
+/// keeps it, and the address that one of the post's revisions shows brings that
+/// image back. Any other address is refused with `field_unknown_image`, and
+/// `null` with `post.index_image_required`: an image can be replaced, never
+/// cleared. A new image is uploaded on its own,
+/// `POST /api/admin/posts/{id}/index_image`.
+// The doc comment above is exported into the TypeScript binding.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct PostEditRequest {
+    /// The other members.
+    #[ts(flatten)]
+    pub properties: PostRequest,
+    /// The address of the image to keep or to bring back, or `null` for a form
+    /// that has none.
+    pub index_image: Option<String>,
+}
+
+/// The members of a [`PostEditRequest`], read as [`PostFields`] are, which
+/// says why each is required. Written out again, because serde's `flatten`
+/// does not work with `deny_unknown_fields`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostEditFields {
+    title: String,
+    description: Option<String>,
+    date: Option<CalendarDate>,
+    label_ids: Vec<i64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    author_id: Option<i64>,
+    color: String,
+    featured: bool,
+    published: bool,
+    // Required: a client that does not know the member, such as a tab that was
+    // open before this release, is told so, and not that its form has no
+    // image.
+    #[serde(deserialize_with = "Option::deserialize")]
+    index_image: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for PostEditRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let PostEditFields {
+            title,
+            description,
+            date,
+            label_ids,
+            author_id,
+            color,
+            featured,
+            published,
+            index_image,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members title, description, date, label_ids, author_id, \
+             color, featured, published and index_image",
+        )?;
+        Ok(Self {
+            properties: PostRequest {
+                title,
+                description,
+                date,
+                label_ids,
+                author_id,
+                color,
+                featured,
+                published,
+            },
+            index_image,
+        })
+    }
+}
+
+/// The admin error envelope for a post save that was refused before the
+/// database was asked (ADR 0021 §4): a `422` on the refused field.
 ///
 /// - `error`: the refusal.
 ///
-/// A missing date is the post's own `post.date_required` (ADR 0018 §1.3);
-/// every other rule is a shared one ([`field_error_envelope`]).
+/// A missing date and a missing index image are the post's own
+/// `post.date_required` (ADR 0018 §1.3) and `post.index_image_required`; every
+/// other rule is a shared one ([`field_error_envelope`]).
 #[must_use]
 pub fn post_input_envelope(error: &PostInputError) -> ErrorEnvelope {
-    match error {
-        PostInputError::Field(error) => field_error_envelope(error),
-        PostInputError::DateRequired => ErrorEnvelope {
-            description: error.to_string(),
-            field: Some(DATE_FIELD.to_owned()),
-            ..ErrorEnvelope::new(ErrorCode::PostDateRequired)
-        },
+    let (code, field) = match error {
+        PostInputError::Field(error) => return field_error_envelope(error),
+        PostInputError::DateRequired => (ErrorCode::PostDateRequired, DATE_FIELD),
+        PostInputError::IndexImageRequired => {
+            (ErrorCode::PostIndexImageRequired, INDEX_IMAGE_FIELD)
+        }
+    };
+    ErrorEnvelope {
+        description: error.to_string(),
+        field: Some(field.to_owned()),
+        ..ErrorEnvelope::new(code)
     }
 }
 
@@ -224,18 +312,13 @@ pub const fn post_save_refusal_code(refusal: PostSaveRefusal) -> ErrorCode {
 }
 
 /// The admin error envelope for a post that lacks what a published one must
-/// have (ADR 0018 §1.3 for the author, ADR 0009 for the index image): a `422`
-/// on the field to fill in.
+/// have (ADR 0018 §1.3): a `422` on the field to fill in.
 ///
 /// - `error`: what it lacks.
-///
-/// `index_image` is no member of a [`PostRequest`] yet, so the admin shows
-/// that message as a notification and not at an input.
 #[must_use]
 pub fn publish_error_envelope(error: PublishError) -> ErrorEnvelope {
     let code = match error {
         PublishError::AuthorRequired => ErrorCode::PostAuthorRequired,
-        PublishError::IndexImageRequired => ErrorCode::PostIndexImageRequired,
     };
     ErrorEnvelope {
         description: error.to_string(),
@@ -414,18 +497,81 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_date_is_the_posts_own_code_and_any_other_rule_a_shared_one() {
-        let missing = post_input_envelope(&PostInputError::DateRequired);
-        assert_eq!(missing.error.status(), 422);
-        assert_eq!(
-            serde_json::to_value(&missing).expect("serializes"),
-            json!({
-                "error": "post.date_required",
-                "description": "date is required: every save of a post sets its date",
-                "field": "date",
-                "params": {},
-            })
+    fn an_edit_is_the_eight_properties_and_the_image_which_may_be_null_and_not_missing() {
+        let mut body = json!({
+            TITLE_FIELD: "Hír",
+            DATE_FIELD: "2026-10-24",
+            LABEL_IDS_FIELD: [2],
+            AUTHOR_ID_FIELD: 7,
+            COLOR_FIELD: "#1E88E5",
+            FEATURED_FIELD: true,
+            PUBLISHED_FIELD: false,
+        });
+        let properties: PostRequest = serde_json::from_value(body.clone()).expect("valid");
+        let error = serde_json::from_value::<PostEditRequest>(body.clone()).expect_err("no image");
+        assert!(
+            error.to_string().contains("missing field `index_image`"),
+            "{error}"
         );
+        for image in [None, Some("/storage/posts_images/index/a.jpg")] {
+            body[INDEX_IMAGE_FIELD] = json!(image);
+            assert_eq!(
+                serde_json::from_value::<PostEditRequest>(body.clone()).expect("valid"),
+                PostEditRequest {
+                    properties: properties.clone(),
+                    index_image: image.map(str::to_owned),
+                }
+            );
+        }
+        // What the create refuses, the edit refuses too.
+        for (member, value) in [("id", json!(1)), (INDEX_IMAGE_FIELD, json!(5))] {
+            let mut body = body.clone();
+            body[member] = value;
+            assert!(
+                serde_json::from_value::<PostEditRequest>(body).is_err(),
+                "{member}"
+            );
+        }
+        for member in [
+            TITLE_FIELD,
+            LABEL_IDS_FIELD,
+            AUTHOR_ID_FIELD,
+            COLOR_FIELD,
+            FEATURED_FIELD,
+            PUBLISHED_FIELD,
+        ] {
+            let mut body = body.clone();
+            body.as_object_mut().expect("an object").remove(member);
+            assert!(
+                serde_json::from_value::<PostEditRequest>(body).is_err(),
+                "{member}"
+            );
+        }
+        assert!(serde_json::from_value::<PostEditRequest>(json!([])).is_err());
+    }
+
+    #[test]
+    fn a_missing_date_or_image_is_the_posts_own_code_and_any_other_rule_a_shared_one() {
+        for (error, code, field) in [
+            (PostInputError::DateRequired, "post.date_required", "date"),
+            (
+                PostInputError::IndexImageRequired,
+                "post.index_image_required",
+                "index_image",
+            ),
+        ] {
+            let missing = post_input_envelope(&error);
+            assert_eq!(missing.error.status(), 422);
+            assert_eq!(
+                serde_json::to_value(&missing).expect("serializes"),
+                json!({
+                    "error": code,
+                    "description": error.to_string(),
+                    "field": field,
+                    "params": {},
+                })
+            );
+        }
         let error = FieldError::new(TITLE_FIELD, FieldRule::TooLong { max: 255 });
         assert_eq!(
             post_input_envelope(&PostInputError::Field(error)),
@@ -448,30 +594,18 @@ mod tests {
             assert_eq!(post_save_refusal_code(refusal), code);
             assert_eq!(code.status(), 403);
         }
-        for (error, code, field) in [
-            (
-                PublishError::AuthorRequired,
-                "post.author_required",
-                "author_id",
-            ),
-            (
-                PublishError::IndexImageRequired,
-                "post.index_image_required",
-                "index_image",
-            ),
-        ] {
-            let envelope = publish_error_envelope(error);
-            assert_eq!(envelope.error.status(), 422);
-            assert_eq!(
-                serde_json::to_value(&envelope).expect("serializes"),
-                json!({
-                    "error": code,
-                    "description": error.to_string(),
-                    "field": field,
-                    "params": {},
-                })
-            );
-        }
+        let error = PublishError::AuthorRequired;
+        let envelope = publish_error_envelope(error);
+        assert_eq!(envelope.error.status(), 422);
+        assert_eq!(
+            serde_json::to_value(&envelope).expect("serializes"),
+            json!({
+                "error": "post.author_required",
+                "description": error.to_string(),
+                "field": "author_id",
+                "params": {},
+            })
+        );
     }
 
     #[test]

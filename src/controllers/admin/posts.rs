@@ -1,8 +1,9 @@
 //! The posts, „bejegyzések”, of the admin API (parity POS-L01 to POS-L03,
 //! POS-F01): the list, `GET /api/admin/posts`, one post, `GET
 //! /api/admin/posts/{id}`, the day that the post form fills in, `GET
-//! /api/admin/posts/defaults`, and the two writes, `POST /api/admin/posts`
-//! (create) and `PUT /api/admin/posts/{id}` (edit).
+//! /api/admin/posts/defaults`, and the writes, `POST /api/admin/posts`
+//! (create), `PUT /api/admin/posts/{id}` (edit) and `POST
+//! /api/admin/posts/{id}/index_image` (a new index image).
 //!
 //! The reads follow the shared admin list contract (recipe 11 of the project
 //! skill), as the authors do: the query is checked against
@@ -17,20 +18,29 @@
 //! the root-relative address that the admin loads it from (ADR 0015 §3).
 //!
 //! The writes follow the shared write contract (recipe 12), as the authors'
-//! do, in this order: the body is a [`PostRequest`] (an edit's may also have
-//! `revert_of`), or `422 invalid_body`; its fields pass [`PostInput::check`],
-//! or the first refused one is a `422` on that field, a missing date as `422
-//! post.date_required` (ADR 0018 §1.3); the account may make the save
-//! ([`check_post_save`], the writer lock of ADR 0018 §1.2), or `403
-//! post.published_locked` or `403 post.featured_requires_publish`; its labels
-//! and its author are live ones, or `422 field_unavailable_record` on
-//! `label_ids` or `author_id` (POS-H11; `models::posts` says which labels it
-//! asks about); a published post has a live author and an index image, or
-//! `422 post.author_required` or `422 post.index_image_required`; and the
-//! model writes the row, its labels, its revision and its activity entries in
-//! one transaction (SHR-11, ADR 0011 §7), with the signed-in account as the
-//! actor. They write the title, the description, the date, the labels, the
-//! author, the colour, `featured` and `published`.
+//! do, in this order: the body is a [`PostRequest`], or for an edit a
+//! [`PostEditRequest`] that may also have `revert_of`, or it is `422
+//! invalid_body`; its fields pass [`PostInput::check`], or the first refused
+//! one is a `422` on that field, a missing date as `422 post.date_required`
+//! (ADR 0018 §1.3); the account may make the save ([`check_post_save`], the
+//! writer lock of ADR 0018 §1.2), or `403 post.published_locked` or `403
+//! post.featured_requires_publish`; its labels and its author are live ones,
+//! or `422 field_unavailable_record` on `label_ids` or `author_id` (POS-H11;
+//! `models::posts` says which labels it asks about); a published post has a
+//! live author, or `422 post.author_required`; and the model writes the row,
+//! its labels, its revision and its activity entries in one transaction
+//! (SHR-11, ADR 0011 §7), with the signed-in account as the actor. They write
+//! the title, the description, the date, the labels, the author, the colour,
+//! `featured` and `published`, and the index image.
+//!
+//! **The index image is required** on every save and can be replaced, never
+//! cleared (parity POS-H13), or the save is `422 post.index_image_required`.
+//! A create brings the file with it, in one multipart request
+//! (`super::media`): created first and given its image later, a post could
+//! stay without one. An edit sends the image's address along, as an author's
+//! does, and [`upload_index_image`] replaces the image, under the same writer
+//! lock. No write here removes the file of a replaced image: the post's
+//! revisions still show it (ADR 0011 §6).
 //!
 //! The lock comes before what publishing needs, so that a writer learns that
 //! the post is not theirs to publish and not which author is missing.
@@ -46,7 +56,8 @@
 use axum::{
     Extension, Json,
     extract::{
-        RawQuery,
+        Multipart, RawQuery,
+        multipart::MultipartRejection,
         rejection::{JsonRejection, PathRejection},
     },
     http::StatusCode,
@@ -55,14 +66,19 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use sea_orm::DatabaseTransaction;
 
 use super::{
-    envelope_response, error_response, json_rejection_response, refusal_envelope, request_id_of,
+    envelope_response, error_response, json_rejection_response,
+    media::{
+        ImageFailure, MediaUploads, discard_rest, fields_part, media_uploads, opened,
+        store_image_part, store_next_image, upload_error_response,
+    },
+    refusal_envelope, request_id_of,
     session::AdminSession,
 };
 use crate::{
     app::clock,
     domain::{
         activity::Actor,
-        authz::{Permission, Requirement, check_post_save},
+        authz::{AccountGrants, Permission, PostSaveRefusal, Requirement, check_post_save},
         budapest, list_query,
         media_rules::EntityImageFolder,
         posts::{LIST, PostFlags, PostInput, PostInputError},
@@ -73,14 +89,17 @@ use crate::{
             error::{ErrorCode, ErrorEnvelope},
             list::{ListResponse, list_query_error_envelope},
             posts::{
-                PostDefaultsResponse, PostRequest, PostResponse, post_input_envelope,
-                post_save_refusal_code, publish_error_envelope,
+                PostDefaultsResponse, PostEditRequest, PostRequest, PostResponse,
+                post_input_envelope, post_save_refusal_code, publish_error_envelope,
             },
             write::UpdateRequest,
         },
         shared::{CalendarDate, WireTimeError},
     },
-    models::posts::{self, PostRow},
+    models::{
+        media::StoredImage,
+        posts::{self, PostRow},
+    },
 };
 
 /// What the post reads ask of the account: `edit posts` (ADR 0007 §4).
@@ -192,7 +211,7 @@ pub async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
 ) -> Result<Response> {
-    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+    let Some(id) = post_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     match posts::Model::find_live_row_by_id(&ctx.db, id).await {
@@ -258,6 +277,313 @@ fn save_refusal_envelope(error: &ModelError) -> Option<ErrorEnvelope> {
         .or_else(|| refusal_envelope(error))
 }
 
+/// The post id of a record route's path, or `None` when it cannot name a post
+/// (the public API's id rule, `crate::domain::v1_params::id`).
+///
+/// - `id`: the path's id, as text, or why axum could not read it.
+fn post_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> {
+    id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
+}
+
+/// The stored flags of `post`, which the writer lock compares.
+///
+/// - `post`: the stored row.
+const fn flags_of(post: &posts::Model) -> PostFlags {
+    PostFlags {
+        featured: post.featured,
+        published: post.published,
+    }
+}
+
+/// The failure of a save with a file that the writer lock refused.
+///
+/// - `refusal`: the refusal of [`check_post_save`].
+fn locked(refusal: PostSaveRefusal) -> ImageFailure {
+    ImageFailure::Refused(ErrorEnvelope::new(post_save_refusal_code(refusal)))
+}
+
+/// The failure of a save with a file that the model refused, or that failed.
+///
+/// - `error`: the error of the model's write method.
+fn save_failure(error: ModelError) -> ImageFailure {
+    match save_refusal_envelope(&error) {
+        Some(envelope) => ImageFailure::Refused(envelope),
+        None => ImageFailure::Record(error),
+    }
+}
+
+/// Logs that the file of a save that failed may stay behind (ADR 0011 §6).
+///
+/// - `post_id`: the post whose image it was to replace, or `None` for a new
+///   post, which has no id then.
+/// - `stored`: the file.
+/// - `failure`: why no post has it.
+fn warn_of_orphan(post_id: Option<i64>, stored: &StoredImage, failure: &ImageFailure) {
+    tracing::warn!(
+        post_id,
+        path = %stored.path,
+        error = %failure,
+        "a post's new index image was stored but not saved; its file may be left as an orphan"
+    );
+}
+
+/// `POST /api/admin/posts`: creates a post with its index image, with its
+/// revision 1 and its `create` entry, and answers `201 Created` with the saved
+/// post.
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`MediaUploads`] from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   post's `created_by` and `updated_by`.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record.
+/// - `multipart`: the request's multipart reader, or why axum refused it. Its
+///   parts are `fields`, a [`PostRequest`] as JSON, and then `file`, the image
+///   (`super::media`).
+///
+/// The refusals, in order: `422 invalid_body` (or `413 body_too_large`), a
+/// `422` on the first refused field, the writer lock's `403` for an account
+/// without `publish posts` that publishes or features the post
+/// ([`check_post_save`]), `422 field_unavailable_record` on the labels or the
+/// author, and `422 post.author_required` for a published post without one.
+/// All of these come before the file is read, so it is neither optimised nor
+/// left behind for them. Then `422 post.index_image_required` for a request
+/// without a file, and the upload's own refusals
+/// (`super::media::upload_error_envelope`). A refused save writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the volume or the database fails, including
+/// a refused revision or activity entry, which rolls the whole save back.
+#[debug_handler]
+pub async fn create(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    multipart: std::result::Result<Multipart, MultipartRejection>,
+) -> Result<Response> {
+    let uploads = media_uploads(&ctx)?;
+    let mut multipart = match opened(multipart) {
+        Ok(multipart) => multipart,
+        Err(error) => return upload_error_response(&error),
+    };
+    let input = match new_post(&ctx.db, &session.grants, &mut multipart).await {
+        Ok(input) => input,
+        Err(failure) => {
+            discard_rest(multipart).await;
+            return failure.response();
+        }
+    };
+    let actor = Actor::User(session.user.id);
+    let request_id = request_id_of(request_id);
+    // A post whose fields are refused is no upload, so it is counted from here.
+    let record = uploads.metrics.start();
+    match save_new(&ctx.db, &uploads, actor, request_id, &input, multipart).await {
+        Ok((post, stored)) => {
+            record.stored(
+                stored.received_bytes,
+                stored.stored_bytes,
+                Some(stored.optimise_time),
+            );
+            let response = post_response(post).map_err(Error::wrap)?;
+            format::render().status(StatusCode::CREATED).json(response)
+        }
+        Err(failure) => {
+            record.end(failure.outcome());
+            failure.response()
+        }
+    }
+}
+
+/// The checked fields of a new post that the account may save, read from the
+/// request before its file.
+///
+/// - `db`: the pool; the connection is given back before the file is read.
+/// - `grants`: the account's roles and extra grants.
+/// - `multipart`: the request's reader, at its start.
+///
+/// # Errors
+///
+/// The refusals that [`create`] documents up to the file, and
+/// [`ImageFailure::Record`] when the database fails.
+async fn new_post(
+    db: &DatabaseConnection,
+    grants: &AccountGrants,
+    multipart: &mut Multipart,
+) -> std::result::Result<PostInput, ImageFailure> {
+    let request: PostRequest = fields_part(multipart).await?;
+    let input =
+        checked(&request).map_err(|error| ImageFailure::Refused(post_input_envelope(&error)))?;
+    // A new post starts as a draft that is not featured.
+    check_post_save(grants, PostFlags::default(), input.flags()).map_err(locked)?;
+    let txn = db.begin().await?;
+    let outcome = posts::Model::check_new(&txn, &input).await;
+    txn.rollback().await?;
+    outcome.map_err(save_failure)?;
+    Ok(input)
+}
+
+/// Stores the file of a new post and creates the post with it: the saved post
+/// and its file.
+///
+/// - `db`: the pool. No connection is held while the file arrives and is
+///   optimised, which can take minutes.
+/// - `uploads`: the upload handles.
+/// - `actor`: who creates the post.
+/// - `request_id`: Loco's request id, if any.
+/// - `input`: the checked fields.
+/// - `multipart`: the request's reader, after [`new_post`].
+async fn save_new(
+    db: &DatabaseConnection,
+    uploads: &MediaUploads,
+    actor: Actor,
+    request_id: Option<String>,
+    input: &PostInput,
+    multipart: Multipart,
+) -> std::result::Result<(PostRow, StoredImage), ImageFailure> {
+    let stored = store_next_image(multipart, EntityImageFolder::PostIndexImages, uploads)
+        .await?
+        .ok_or_else(|| {
+            ImageFailure::Refused(post_input_envelope(&PostInputError::IndexImageRequired))
+        })?;
+    let value = stored.stored_value.clone();
+    // A failed write drops `txn`, which rolls the row, its labels, the
+    // revision and the entry back together (ADR 0011 §7). The model checks the
+    // labels and the author again: they may have gone to the trash since.
+    let post = async {
+        let txn = db.begin().await?;
+        let post = posts::Model::create(&txn, actor, input, value, request_id).await?;
+        let row = posts::Model::find_live_row_by_id(&txn, post.id).await?;
+        txn.commit().await?;
+        Ok::<_, ModelError>(row)
+    }
+    .await
+    .map_err(save_failure)
+    .inspect_err(|failure| warn_of_orphan(None, &stored, failure))?;
+    Ok((post, stored))
+}
+
+/// `POST /api/admin/posts/{id}/index_image`: stores the uploaded image, makes
+/// it the index image of a live post, with the post's next revision and an
+/// `update` entry, and answers `200` with the saved post.
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`MediaUploads`] from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   post's `updated_by`.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record.
+/// - `id`: the path's id, as text, or why axum could not read it.
+/// - `multipart`: the request's multipart reader, or why axum refused it.
+///
+/// The refusals, in order: `404 not_found` for a post that is missing or in
+/// the trash, `403 post.published_locked` for a published one without `publish
+/// posts` (ADR 0018 §1.2), both before the file is read, and the upload's own
+/// (`super::media::upload_error_envelope`). A refused upload changes nothing.
+/// A post that goes to the trash or is published while its image arrives is
+/// refused so too.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database or the volume fails.
+#[debug_handler]
+pub async fn upload_index_image(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    multipart: std::result::Result<Multipart, MultipartRejection>,
+) -> Result<Response> {
+    let uploads = media_uploads(&ctx)?;
+    let request_id = request_id_of(request_id);
+    let record = uploads.metrics.start();
+    let saved = match unlocked_post(&ctx.db, &session.grants, post_id(id)).await {
+        Ok(id) => save_image(&ctx.db, &uploads, &session, request_id, id, multipart).await,
+        Err(failure) => {
+            if let Ok(multipart) = multipart {
+                discard_rest(multipart).await;
+            }
+            Err(failure)
+        }
+    };
+    match saved {
+        Ok((post, stored)) => {
+            record.stored(
+                stored.received_bytes,
+                stored.stored_bytes,
+                Some(stored.optimise_time),
+            );
+            format::json(post_response(post).map_err(Error::wrap)?)
+        }
+        Err(failure) => {
+            record.end(failure.outcome());
+            failure.response()
+        }
+    }
+}
+
+/// The id of a live post whose image the account may replace, asked before the
+/// file is read.
+///
+/// - `db`: the pool.
+/// - `grants`: the account's roles and extra grants.
+/// - `id`: the post's id, or `None` when the path cannot name one.
+///
+/// # Errors
+///
+/// The `404` and the `403` of [`upload_index_image`], and
+/// [`ImageFailure::Record`] when the database fails.
+async fn unlocked_post(
+    db: &DatabaseConnection,
+    grants: &AccountGrants,
+    id: Option<i64>,
+) -> std::result::Result<i64, ImageFailure> {
+    let id = id.ok_or(ModelError::EntityNotFound)?;
+    let flags = flags_of(&posts::Model::find_live_by_id(db, id).await?);
+    check_post_save(grants, flags, flags).map_err(locked)?;
+    Ok(id)
+}
+
+/// Stores the file of a post's new image and saves it on the post: the saved
+/// post and its file.
+///
+/// - `db`: the pool. No connection is held while the file arrives and is
+///   optimised, which can take minutes.
+/// - `uploads`: the upload handles.
+/// - `session`: the session; its account uploads the image.
+/// - `request_id`: Loco's request id, if any.
+/// - `id`: the post's id.
+/// - `multipart`: as [`upload_index_image`] got it.
+async fn save_image(
+    db: &DatabaseConnection,
+    uploads: &MediaUploads,
+    session: &AdminSession,
+    request_id: Option<String>,
+    id: i64,
+    multipart: std::result::Result<Multipart, MultipartRejection>,
+) -> std::result::Result<(PostRow, StoredImage), ImageFailure> {
+    let stored = store_image_part(multipart, EntityImageFolder::PostIndexImages, uploads).await?;
+    let value = stored.stored_value.clone();
+    let actor = Actor::User(session.user.id);
+    let post = async {
+        let txn = db.begin().await?;
+        // Asked again of the locked row: the post may have been published
+        // while the file arrived.
+        let post = posts::Model::lock_live_by_id(&txn, id).await?;
+        let flags = flags_of(&post);
+        check_post_save(&session.grants, flags, flags).map_err(locked)?;
+        post.into_active_model()
+            .set_index_image(&txn, actor, value, request_id)
+            .await?;
+        let row = posts::Model::find_live_row_by_id(&txn, id).await?;
+        txn.commit().await?;
+        Ok::<_, ImageFailure>(row)
+    }
+    .await
+    .inspect_err(|failure| warn_of_orphan(Some(id), &stored, failure))?;
+    Ok((post, stored))
+}
+
 /// The wire form of a post that `txn` has just saved, read with its author's
 /// name and its labels, which the post's own row does not hold.
 ///
@@ -273,72 +599,13 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
     post_response(post).map_err(Error::wrap)
 }
 
-/// `POST /api/admin/posts`: creates a post, with its revision 1 and its
-/// `create` entry, and answers `201 Created` with the saved post.
-///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
-/// - `session`: the checked admin session; its account is the actor, the
-///   post's `created_by` and `updated_by`.
-/// - `request_id`: Loco's request id, which the revision and the entry
-///   record.
-/// - `body`: the JSON body, or why axum could not read it.
-///
-/// The refusals, in order: `422 invalid_body` (or `413 body_too_large`), a
-/// `422` on the first refused field, the writer lock's `403` for an account
-/// without `publish posts` that publishes or features the post
-/// ([`check_post_save`]), `422 field_unavailable_record` on the labels or the
-/// author, and what a published post lacks, `422 post.author_required` or
-/// `422 post.index_image_required`. A refused save writes nothing.
-///
-/// # Errors
-///
-/// An internal error (`500`) when the database fails, including a refused
-/// revision or activity entry, which rolls the whole save back.
-#[debug_handler]
-pub async fn create(
-    State(ctx): State<AppContext>,
-    session: AdminSession,
-    request_id: Option<Extension<LocoRequestId>>,
-    body: std::result::Result<Json<PostRequest>, JsonRejection>,
-) -> Result<Response> {
-    let request = match body {
-        Ok(Json(request)) => request,
-        Err(rejection) => return Ok(json_rejection_response(&rejection)),
-    };
-    let input = match checked(&request) {
-        Ok(input) => input,
-        Err(error) => return Ok(envelope_response(post_input_envelope(&error))),
-    };
-    // A new post starts as a draft that is not featured.
-    if let Err(refusal) = check_post_save(&session.grants, PostFlags::default(), input.flags()) {
-        return Ok(error_response(post_save_refusal_code(refusal)));
-    }
-    let actor = Actor::User(session.user.id);
-    let request_id = request_id_of(request_id);
-    // A failed write drops `txn`, which rolls the row, its labels, the
-    // revision and the entry back together (ADR 0011 §7).
-    let txn = ctx.db.begin().await?;
-    let post = match posts::Model::create(&txn, actor, &input, request_id).await {
-        Ok(post) => post,
-        Err(error) => match save_refusal_envelope(&error) {
-            Some(envelope) => {
-                txn.rollback().await?;
-                return Ok(envelope_response(envelope));
-            }
-            None => return Err(error.into()),
-        },
-    };
-    let response = saved_response(&txn, post.id).await?;
-    txn.commit().await?;
-    format::render().status(StatusCode::CREATED).json(response)
-}
-
 /// `PUT /api/admin/posts/{id}`: saves the properties of a live post, with
 /// its next revision and an `update` entry that lists the changed fields, and
 /// answers `200` with the saved post. With `revert_of` in the body, the
 /// revision and the entry are a `revert` (ADR 0011 §4). A save that publishes
-/// or unpublishes the post also writes a `publish` or `unpublish` entry.
+/// or unpublishes the post also writes a `publish` or `unpublish` entry. The
+/// index image is kept or brought back from the post's history, never a new
+/// file ([`upload_index_image`]).
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
@@ -351,14 +618,16 @@ pub async fn create(
 ///
 /// The refusals, in order: `404 not_found` for an id that cannot name a post,
 /// `422 invalid_body` (or `413 body_too_large`), a `422` on the first refused
-/// field, `404 not_found` for a post that is missing or in the trash, and for
-/// an account without `publish posts` the writer lock ([`check_post_save`]):
-/// `403 post.published_locked` for a post that is published or would be, and
-/// `403 post.featured_requires_publish` for a changed `featured`. Then `422
-/// field_unavailable_record` on the labels or the author, what a published
-/// post lacks, `422 post.author_required` or `422 post.index_image_required`,
-/// and `422 invalid_revert_of` for a revision that the post does not have. A
-/// refused save writes nothing.
+/// field, the missing index image included (`post.index_image_required`), `404
+/// not_found` for a post that is missing or in the trash, and for an account
+/// without `publish posts` the writer lock ([`check_post_save`]): `403
+/// post.published_locked` for a post that is published or would be, and `403
+/// post.featured_requires_publish` for a changed `featured`. Then `422
+/// field_unavailable_record` on the labels or the author, `422
+/// post.author_required` for a published post without one, `422
+/// field_unknown_image` for an image that the post never had, and `422
+/// invalid_revert_of` for a revision that the post does not have. A refused
+/// save writes nothing.
 ///
 /// # Errors
 ///
@@ -370,20 +639,24 @@ pub async fn update(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-    body: std::result::Result<Json<UpdateRequest<PostRequest>>, JsonRejection>,
+    body: std::result::Result<Json<UpdateRequest<PostEditRequest>>, JsonRejection>,
 ) -> Result<Response> {
-    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+    let Some(id) = post_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     let UpdateRequest {
-        fields: request,
+        fields: PostEditRequest {
+            properties,
+            index_image,
+        },
         revert_of,
     } = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
-    let input = match checked(&request) {
-        Ok(input) => input,
+    let required = index_image.ok_or(PostInputError::IndexImageRequired);
+    let (input, image) = match checked(&properties).and_then(|input| Ok((input, required?))) {
+        Ok(fields) => fields,
         Err(error) => return Ok(envelope_response(post_input_envelope(&error))),
     };
     let actor = Actor::User(session.user.id);
@@ -393,16 +666,13 @@ pub async fn update(
     // until this save is committed.
     let saved = match posts::Model::lock_live_by_id(&txn, id).await {
         Ok(post) => {
-            let stored = PostFlags {
-                featured: post.featured,
-                published: post.published,
-            };
-            if let Err(refusal) = check_post_save(&session.grants, stored, input.flags()) {
+            let allowed = check_post_save(&session.grants, flags_of(&post), input.flags());
+            if let Err(refusal) = allowed {
                 txn.rollback().await?;
                 return Ok(error_response(post_save_refusal_code(refusal)));
             }
             post.into_active_model()
-                .edit(&txn, actor, &input, revert_of, request_id)
+                .edit(&txn, actor, &input, &image, revert_of, request_id)
                 .await
         }
         Err(error) => Err(error),

@@ -18,6 +18,7 @@ mod admin_media_urls;
 mod admin_origin;
 mod admin_pages;
 mod admin_posts;
+mod admin_posts_image;
 mod admin_posts_write;
 mod admin_reset_link;
 mod admin_routes;

@@ -3,16 +3,17 @@
 //! `Model::create` and `ActiveModel::edit` pass every check of the safety-net
 //! helper (`tests/support/safety_net.rs`) for a user and for the system, with
 //! activity entries labelled with the title; a new post is a draft with a
-//! preview token, which an edit keeps; an edit leaves the content and the
-//! images alone, writes the two flags, and its snapshot holds them all; a
-//! published post without a live author or an index image is refused before
-//! any write; an undated draft gets
-//! its date; a save that changes only the labels counts as one of the post; a
-//! label that a save adds and its author are live ones, also when one goes to
-//! the trash while the save waits, and a label in the trash stays on a post
-//! that has it; the row that an edit reads is locked, and two edits that add
-//! one label both succeed; and an edit of a missing or trashed post is
-//! `EntityNotFound`. Every post is invented.
+//! preview token, which an edit keeps, and has the index image that the create
+//! was given; an edit leaves the content and the gallery alone, writes the two
+//! flags, and its snapshot holds them all; `ActiveModel::set_index_image`
+//! replaces the image and nothing else, and an edit brings an earlier one
+//! back; a published post without a live author is refused before any write;
+//! an undated draft gets its date; a save that changes only the labels counts
+//! as one of the post; a label that a save adds and its author are live ones,
+//! also when one goes to the trash while the save waits, and a label in the
+//! trash stays on a post that has it; the row that an edit reads is locked, and
+//! two edits that add one label both succeed; and an edit of a missing or
+//! trashed post is `EntityNotFound`. Every post is invented.
 
 use backend3::{
     domain::{
@@ -40,6 +41,13 @@ use crate::support::{
     safety_net::{SafetyNetEntity, assert_safety_net},
     with_app,
 };
+
+/// The index image of every post here, as the column stores it. No file has
+/// the name: the model never opens one.
+const IMAGE: &str = "index/0f1e.jpg";
+
+/// The address of [`IMAGE`], as an edit sends it to keep the image.
+const ADDRESS: &str = "/storage/posts_images/index/0f1e.jpg";
 
 /// A valid colour.
 const COLOR: &str = "#1E88E5";
@@ -111,7 +119,7 @@ async fn label_ids(db: &DatabaseConnection, id: i64) -> Vec<i64> {
 /// Creates and commits a post as the system, and returns the stored row.
 async fn create(db: &DatabaseConnection, input: &PostInput) -> Model {
     let txn = db.begin().await.expect("begin");
-    let post = Model::create(&txn, Actor::System, input, None)
+    let post = Model::create(&txn, Actor::System, input, IMAGE.to_owned(), None)
         .await
         .unwrap_or_else(|error| panic!("create {input:?}: {error}"));
     txn.commit().await.expect("commit");
@@ -125,7 +133,7 @@ async fn edit(db: &DatabaseConnection, id: i64, next: &PostInput) -> Model {
         .await
         .expect("live")
         .into_active_model()
-        .edit(&txn, Actor::System, next, None, None)
+        .edit(&txn, Actor::System, next, ADDRESS, None, None)
         .await
         .unwrap_or_else(|error| panic!("edit {id}: {error}"));
     txn.commit().await.expect("commit");
@@ -173,7 +181,7 @@ impl SafetyNetEntity for PostSaves {
     async fn create(&self, txn: &DatabaseTransaction, actor: Actor) -> ModelResult<i64> {
         let request_id = Some("posts-safety-net".to_owned());
         let first = links(&[2, 3], Some(7));
-        Model::create(txn, actor, &first, request_id)
+        Model::create(txn, actor, &first, IMAGE.to_owned(), request_id)
             .await
             .map(|post| post.id)
     }
@@ -195,7 +203,7 @@ impl SafetyNetEntity for PostSaves {
         };
         current
             .into_active_model()
-            .edit(txn, actor, &next, revert_of, None)
+            .edit(txn, actor, &next, ADDRESS, revert_of, None)
             .await
             .map(|_| ())
     }
@@ -250,7 +258,10 @@ async fn a_new_post_is_a_draft_with_a_token_that_edits_keep_and_the_history_neve
         let longest = "Ő".repeat(255);
         let post = create(db, &input(&longest, None, "2026-10-24", COLOR)).await;
         assert!(!post.published && !post.featured);
-        assert_eq!((post.author_id, &post.index_image), (None, &None));
+        assert_eq!(
+            (post.author_id, post.index_image.as_deref()),
+            (None, Some(IMAGE))
+        );
         assert_eq!(post.preview_token.len(), 32);
         // The whole title is the entry's label.
         let entry = latest_entry(db, post.id).await;
@@ -268,6 +279,7 @@ async fn a_new_post_is_a_draft_with_a_token_that_edits_keep_and_the_history_neve
             &txn,
             Actor::System,
             &input("Új cím", None, "2026-10-25", COLOR),
+            ADDRESS,
             None,
             None,
         )
@@ -355,7 +367,7 @@ async fn an_edit_leaves_every_other_column_and_the_label_in_the_trash_and_record
 }
 
 #[tokio::test]
-async fn a_post_is_published_only_with_a_live_author_and_an_index_image() {
+async fn a_post_is_published_only_with_a_live_author() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         insert_links(db).await;
@@ -364,25 +376,24 @@ async fn a_post_is_published_only_with_a_live_author_and_an_index_image() {
             published: true,
         };
         let id = create(db, &links(&[], Some(7))).await.id;
-        for (author_id, error) in [
-            (None, PublishError::AuthorRequired),
-            (Some(9), PublishError::AuthorRequired),
-            (Some(999), PublishError::AuthorRequired),
-            (Some(7), PublishError::IndexImageRequired),
-        ] {
+        for author_id in [None, Some(9), Some(999)] {
             let next = flagged(author_id, published);
             let txn = db.begin().await.expect("begin");
-            let created = Model::create(&txn, Actor::System, &next, None)
+            let created = Model::create(&txn, Actor::System, &next, IMAGE.to_owned(), None)
                 .await
                 .expect_err("no post to publish");
             let post = Model::lock_live_by_id(&txn, id).await.expect("live");
             let edited = post
                 .into_active_model()
-                .edit(&txn, Actor::System, &next, None, None)
+                .edit(&txn, Actor::System, &next, ADDRESS, None, None)
                 .await
                 .expect_err("not published");
-            for refused in [created, edited] {
-                assert_eq!(refused_publish(&refused), Some(error), "{author_id:?}");
+            let checked = Model::check_new(&txn, &next)
+                .await
+                .expect_err("no post to publish");
+            for refused in [created, edited, checked] {
+                let error = Some(PublishError::AuthorRequired);
+                assert_eq!(refused_publish(&refused), error, "{author_id:?}");
                 assert_eq!(refused_field(&refused), None, "{author_id:?}");
             }
             // The transaction still works: nothing reached a CHECK.
@@ -391,9 +402,6 @@ async fn a_post_is_published_only_with_a_live_author_and_an_index_image() {
         assert_eq!(scalar(db, "SELECT count(*) FROM posts").await, 1);
         assert_eq!(scalar(db, "SELECT count(*) FROM revisions").await, 1);
 
-        db.execute_unprepared("UPDATE posts SET index_image = 'index/0f1e.jpg'")
-            .await
-            .expect("an image");
         let saved = edit(db, id, &flagged(Some(7), published)).await;
         assert!(saved.published && saved.featured);
         assert_eq!(latest_entry(db, id).await.action(), Ok(Action::Publish));
@@ -406,6 +414,76 @@ async fn a_post_is_published_only_with_a_live_author_and_an_index_image() {
             refused_publish(&ModelError::wrap(EditPostError::NoId)),
             None
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_new_image_replaces_the_old_one_alone_and_an_edit_brings_the_old_one_back() {
+    // POS-H13: replaceable, never cleared; ADR 0011 §6 for the old value.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_links(db).await;
+        let editor = account_with(&ctx, "iro@example.test", &[Role::Writer], &[], |_| {}).await;
+        let created = create(db, &links(&[2, 3], Some(7))).await;
+        let id = created.id;
+        // A second post, whose image is none of the first one's.
+        let txn = db.begin().await.expect("begin");
+        let foreign = "index/ffff.jpg".to_owned();
+        let input = links(&[], None);
+        Model::create(&txn, Actor::System, &input, foreign, None)
+            .await
+            .expect("created");
+        let new = "index/2a3b.png".to_owned();
+        let saved = created
+            .clone()
+            .into_active_model()
+            .set_index_image(&txn, Actor::User(editor.id), new.clone(), None)
+            .await
+            .expect("saved");
+        txn.commit().await.expect("commit");
+        assert_eq!(
+            saved,
+            Model {
+                index_image: Some(new),
+                updated_at: saved.updated_at,
+                updated_by: Some(editor.id),
+                ..created
+            }
+        );
+        assert!(saved.updated_at > saved.created_at);
+        assert_eq!(label_ids(db, id).await, [2, 3]);
+        let entry = latest_entry(db, id).await;
+        assert_eq!(entry.action(), Ok(Action::Update));
+        assert_eq!(
+            entry.details,
+            Some(json!({ CHANGED_FIELDS_KEY: ["index_image"] }))
+        );
+
+        // An image that the post never had is refused before any write.
+        let next = links(&[2, 3], Some(7));
+        let unknown = FieldError::new("index_image", FieldRule::UnknownImage);
+        for address in [
+            "/storage/posts_images/index/ffff.jpg",
+            IMAGE,
+            "https://example.test/kep.jpg",
+            "",
+        ] {
+            let txn = db.begin().await.expect("begin");
+            let post = Model::lock_live_by_id(&txn, id).await.expect("live");
+            let error = post
+                .into_active_model()
+                .edit(&txn, Actor::System, &next, address, None, None)
+                .await
+                .expect_err(address);
+            txn.commit().await.expect("commit");
+            assert_eq!(refused_field(&error), Some(unknown), "{address}");
+        }
+        assert_eq!(stored(db, id).await, saved);
+
+        // The first image, which revision 1 shows.
+        let saved = edit(db, id, &next).await;
+        assert_eq!(saved.index_image.as_deref(), Some(IMAGE));
     })
     .await;
 }
@@ -467,6 +545,7 @@ async fn a_save_that_changes_only_the_labels_is_a_save_of_the_post() {
                 &txn,
                 Actor::User(editor.id),
                 &links(&[5, 3], Some(7)),
+                ADDRESS,
                 None,
                 None,
             )
@@ -529,11 +608,11 @@ async fn a_save_takes_live_labels_and_a_live_author_only_and_names_the_refused_f
             for post in [None, Some(id)] {
                 let txn = db.begin().await.expect("begin");
                 let outcome = match post {
-                    None => Model::create(&txn, Actor::System, &next, None).await,
+                    None => Model::create(&txn, Actor::System, &next, IMAGE.to_owned(), None).await,
                     Some(id) => {
                         let post = Model::lock_live_by_id(&txn, id).await.expect("live");
                         post.into_active_model()
-                            .edit(&txn, Actor::System, &next, None, None)
+                            .edit(&txn, Actor::System, &next, ADDRESS, None, None)
                             .await
                     }
                 };
@@ -575,7 +654,14 @@ async fn a_post_keeps_a_label_in_the_trash_until_an_editor_takes_it_off() {
         let post = Model::lock_live_by_id(&txn, id).await.expect("live");
         let error = post
             .into_active_model()
-            .edit(&txn, Actor::System, &links(&[2, 3, 5], None), None, None)
+            .edit(
+                &txn,
+                Actor::System,
+                &links(&[2, 3, 5], None),
+                ADDRESS,
+                None,
+                None,
+            )
             .await
             .expect_err("a label in the trash");
         txn.rollback().await.expect("roll back");
@@ -622,7 +708,7 @@ async fn a_label_or_an_author_that_is_gone_once_the_save_had_waited_is_refused()
                 first.execute_unprepared(gone).await.expect(gone);
                 let second = pool.begin().await.expect("begin");
                 let (outcome, ()) = tokio::join!(
-                    Model::create(&second, Actor::System, &next, None),
+                    Model::create(&second, Actor::System, &next, IMAGE.to_owned(), None),
                     commit_once_one_waits(db, first)
                 );
                 second.rollback().await.expect("roll back");
@@ -644,9 +730,15 @@ async fn the_label_and_the_author_of_a_save_stay_locked_until_it_ends_but_not_fo
         let db = &ctx.db;
         insert_links(db).await;
         let txn = db.begin().await.expect("begin");
-        Model::create(&txn, Actor::System, &links(&[2], Some(7)), None)
-            .await
-            .expect("created");
+        Model::create(
+            &txn,
+            Actor::System,
+            &links(&[2], Some(7)),
+            IMAGE.to_owned(),
+            None,
+        )
+        .await
+        .expect("created");
         for (table, id) in [("labels", 2), ("authors", 7)] {
             // `FOR NO KEY UPDATE` is the lock of a move to the trash.
             for (lock, rows) in [("FOR NO KEY UPDATE", 0), ("FOR SHARE", 1)] {
@@ -699,13 +791,13 @@ async fn two_edits_that_add_the_same_label_at_the_same_time_both_succeed() {
             let first = pool.begin().await.expect("begin");
             post.clone()
                 .into_active_model()
-                .edit(&first, Actor::System, &next, None, None)
+                .edit(&first, Actor::System, &next, ADDRESS, None, None)
                 .await
                 .expect("the first edit");
             let second = pool.begin().await.expect("begin");
             let (outcome, ()) = tokio::join!(
                 post.into_active_model()
-                    .edit(&second, Actor::System, &last, None, None),
+                    .edit(&second, Actor::System, &last, ADDRESS, None, None),
                 commit_once_one_waits(db, first)
             );
             outcome.expect("the second edit");
@@ -743,10 +835,19 @@ async fn an_edit_of_a_missing_or_trashed_post_or_without_an_id_is_refused() {
                 ..Default::default()
             };
             let next = input("Új cím", None, "2026-10-25", COLOR);
-            let outcome = post.edit(&txn, Actor::System, &next, None, None).await;
+            let new = "index/2a3b.png".to_owned();
+            let image = post
+                .clone()
+                .set_index_image(&txn, Actor::System, new, None)
+                .await;
+            let edit = post
+                .edit(&txn, Actor::System, &next, ADDRESS, None, None)
+                .await;
             txn.rollback().await.expect("roll back");
-            let error = outcome.err().unwrap_or_else(|| panic!("{id:?} was saved"));
-            assert_eq!(error.to_string(), refusal, "{id:?}");
+            for outcome in [image, edit] {
+                let error = outcome.err().unwrap_or_else(|| panic!("{id:?} was saved"));
+                assert_eq!(error.to_string(), refusal, "{id:?}");
+            }
         }
         // Only the create's revision and entry, and the trashed row's title.
         for table in ["revisions", "activity_log"] {

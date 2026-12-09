@@ -86,7 +86,7 @@ pub(super) fn files(volume: &TempMedia) -> Vec<PathBuf> {
 }
 
 /// Asserts that the uploads counter of `outcome` is `count`.
-fn assert_uploads(ctx: &AppContext, outcome: &str, count: u32) {
+pub(super) fn assert_uploads(ctx: &AppContext, outcome: &str, count: u32) {
     let value = metric(
         ctx,
         &format!(r#"media_uploads_total{{outcome="{outcome}"}}"#),

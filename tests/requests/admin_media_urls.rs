@@ -22,7 +22,10 @@ use backend3::{
 use sea_orm::ConnectionTrait as _;
 use serde_json::{Value, json};
 
-use super::admin_media_upload::{FILES, part, post_parts, session_cookie, use_volume};
+use super::{
+    admin_media_upload::{FILES, part, post_parts, session_cookie, use_volume},
+    admin_posts_write::{LIST as POSTS, fields, post},
+};
 use crate::support::{
     ADMIN_ORIGIN, CLI_PUBLIC_SITE_URL, admin_probe::account_with, image_fixture,
     owned_file_probes::insert_raw_revision, with_server,
@@ -105,12 +108,13 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
                  INSERT INTO posts (id, title, color, content_text, preview_token, published, \
                  featured, index_image) VALUES \
                  (1, 'Terv', '#FDD835', '', 'a', false, false, 'index/a.jpg'); \
-                 INSERT INTO pages (id, title, slug) VALUES (1, 'Rólunk', 'rolunk')",
+                 INSERT INTO pages (id, title, slug) VALUES (1, 'Rólunk', 'rolunk'); \
+                 SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)",
             )
             .await
             .expect("the records");
-        // Revision 1 of the author is its upload's. The account, whose id is 1
-        // too, comes after its revision.
+        // Revision 1 of the author is its upload's. Post 1 has one already. The
+        // account, whose id is 1 too, comes after its revision.
         for (entity, snapshot) in first_revisions() {
             insert_raw_revision(&ctx.db, entity, 1, 1, snapshot).await;
         }
@@ -119,10 +123,18 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
         // The uploads come first, so the reads below find their files.
         let mut answers = Vec::new();
         let png = [part("file", "kep.png", &image_fixture("png/rgb.png"))];
+        let create = [fields(&post("Hír").to_string()), png[0].clone()];
+        let response = post_parts((&server, &ctx), Some(&admin), POSTS, &create).await;
+        assert_eq!(response.status_code(), 201, "{}", response.text());
+        answers.push((format!("POST {POSTS}"), response.json::<Value>()));
         for (route, path) in [
             (
                 "POST /api/admin/authors/{id}/image",
                 "/api/admin/authors/1/image".to_owned(),
+            ),
+            (
+                "POST /api/admin/posts/{id}/index_image",
+                format!("{POSTS}/1/index_image"),
             ),
             (
                 "POST /api/admin/media/files",
@@ -173,6 +185,8 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
                 "GET /api/admin/posts/{id}/revisions/{no}",
                 "POST /api/admin/authors/{id}/image",
                 "POST /api/admin/media/files",
+                "POST /api/admin/posts",
+                "POST /api/admin/posts/{id}/index_image",
             ]
         );
     })

@@ -29,6 +29,11 @@
  * {@link SavedWithoutImageError}: the create page must not save again
  * (`src/resources/ResourceForms.tsx`).
  *
+ * A record that may never be without its image (POS-H13: a post) has
+ * `createsWithImage`, and its create sends both in one multipart request, the
+ * DTO as the part `fields` and the file after it. So either both are saved or
+ * nothing is, and every refusal is shown in the create form.
+ *
  * Each handler sends through its context's `request`, so a save whose
  * session ended waits for the in-place sign-in and is sent again after it
  * (ADR 0006, "Follow-up work"). A refusal rejects with
@@ -87,14 +92,21 @@ export interface WriteHandlersOptions<Row extends ListRow> {
   /**
    * The member of the record and of its update DTO that an `ImageInput`
    * edits, for example `image`, if the resource has one. The create's DTO
-   * does not have it: a new record exists before its image, so an image that
-   * the create requires cannot be one.
+   * does not have it.
    */
   readonly imageField?: string & keyof Row
+  /**
+   * Whether the create sends the image of `imageField` together with its DTO,
+   * because the server takes no new record without one. Off by default.
+   */
+  readonly createsWithImage?: boolean
 }
 
 /** The multipart part of an upload, which names the file's refusals too. */
 const FILE_PART = "file"
+
+/** The multipart part of a create with its image that holds the DTO. */
+const FIELDS_PART = "fields"
 
 /**
  * The prefix of an ra-core form error that carries a message key with its
@@ -200,6 +212,7 @@ export function createWriteHandlers<Row extends ListRow>(
     toRequest,
     toUpdateRequest = toRequest,
     imageField,
+    createsWithImage = false,
   } = options
   const problem = basePathProblem("path", path)
   if (problem !== undefined) {
@@ -287,8 +300,52 @@ export function createWriteHandlers<Row extends ListRow>(
   }
 
   /**
-   * Uploads a record's new image, as {@link send} does. A refusal of the file
-   * is shown at the image's input.
+   * Sends a record's new image, as {@link send} does. A refusal of the file,
+   * and of a missing one, is shown at the image's input.
+   *
+   * @param context - the provider's context.
+   * @param target - the path below the API base path.
+   * @param field - the image's member.
+   * @param file - the form's value of it; anything but a `File` is no image.
+   * @param request - the new record's DTO, if the request creates it.
+   * @param id - the record that gets the image; a new one has no id yet.
+   * @returns the record with its new image saved.
+   */
+  const sendImage = (
+    context: DataProviderContext,
+    target: string,
+    field: string,
+    file: unknown,
+    request?: object,
+    id?: number
+  ): Promise<Row> => {
+    const body = new FormData()
+    // First: the server refuses the fields before it reads the file.
+    if (request !== undefined) {
+      body.set(FIELDS_PART, JSON.stringify(request))
+    }
+    if (file instanceof File) {
+      body.set(FILE_PART, file)
+    }
+    return send(
+      context,
+      target,
+      // The browser writes the content type, with the boundary.
+      { method: "POST", headers: { Accept: "application/json" }, body },
+      (status, answer) => {
+        const envelope = parseErrorEnvelope(answer)
+        return saveRefusalError(
+          status,
+          envelope?.field === FILE_PART ? { ...envelope, field } : answer,
+          { ...request, [field]: file }
+        )
+      },
+      id
+    )
+  }
+
+  /**
+   * Uploads the new image of a saved record ({@link sendImage}).
    *
    * @param context - the provider's context.
    * @param id - the record.
@@ -301,25 +358,8 @@ export function createWriteHandlers<Row extends ListRow>(
     id: number,
     field: string,
     file: File
-  ): Promise<Row> => {
-    const body = new FormData()
-    body.set(FILE_PART, file)
-    return send(
-      context,
-      `${path}/${id}/${field}`,
-      // The browser writes the content type, with the boundary.
-      { method: "POST", headers: { Accept: "application/json" }, body },
-      (status, answer) => {
-        const envelope = parseErrorEnvelope(answer)
-        return saveRefusalError(
-          status,
-          envelope?.field === FILE_PART ? { ...envelope, field } : answer,
-          { [field]: file }
-        )
-      },
-      id
-    )
-  }
+  ): Promise<Row> =>
+    sendImage(context, `${path}/${id}/${field}`, field, file, undefined, id)
 
   /** Where the server stored each uploaded file, and for which record. */
   const stored = new WeakMap<File, { id: number; address: unknown }>()
@@ -327,9 +367,14 @@ export function createWriteHandlers<Row extends ListRow>(
   return {
     async create(params, context) {
       const request = toRequest(params.data)
-      const created = await save(context, "POST", path, request)
       const image =
         imageField === undefined ? undefined : params.data[imageField]
+      if (imageField !== undefined && createsWithImage) {
+        return {
+          data: await sendImage(context, path, imageField, image, request),
+        }
+      }
+      const created = await save(context, "POST", path, request)
       if (imageField === undefined || !(image instanceof File)) {
         return { data: created }
       }

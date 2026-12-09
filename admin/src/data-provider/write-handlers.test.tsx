@@ -204,9 +204,13 @@ const FILE = new File(["x"], "kep.png", { type: "image/png" })
  * The data provider with the write handlers of a resource with an image.
  *
  * @param answers - the answers, in the order of the requests.
+ * @param createsWithImage - the option of the same name.
  * @returns the provider, and the `fetch` stub it calls.
  */
-function setUpPictured(answers: readonly (() => Response)[]) {
+function setUpPictured(
+  answers: readonly (() => Response)[],
+  createsWithImage?: boolean
+) {
   const left = [...answers]
   const fetch = vi.fn<typeof globalThis.fetch>(async () => {
     const answer = left.shift()
@@ -224,6 +228,7 @@ function setUpPictured(answers: readonly (() => Response)[]) {
         toRequest: ({ title }) => ({ title }),
         toUpdateRequest: ({ title, image }) => ({ title, image }),
         imageField: "image",
+        createsWithImage,
       }),
     },
     fetch,
@@ -342,6 +347,48 @@ describe("a create with an image", () => {
       )
       // ra-core would show the errors of a `body` in the create form.
       expect(error).not.toHaveProperty("body")
+    }
+  )
+})
+
+describe("a create that requires its image", () => {
+  it("sends the request DTO, then the file, in one request", async () => {
+    const { fetch, provider } = setUpPictured([json(201, UPLOADED)], true)
+    await expect(
+      provider.create("pictured", { data: { title: "Régi", image: FILE } })
+    ).resolves.toEqual({ data: UPLOADED })
+    expect(sentTo(fetch)).toEqual([["POST", "/api/admin/pictured"]])
+    const init = fetch.mock.calls[0]?.[1]
+    const parts = [...(init?.body as FormData)]
+    expect(parts).toEqual([
+      ["fields", '{"title":"Régi"}'],
+      ["file", expect.objectContaining({ name: "kep.png" })],
+    ])
+    // The browser writes it, with the boundary.
+    expect(new Headers(init?.headers).has("Content-Type")).toBe(false)
+  })
+
+  it.each([
+    ["title", "field_required", "title"],
+    ["image", "image_corrupt", "file"],
+    // Without a file, which the form refuses before it sends anything.
+    ["image", "post.index_image_required", "image"],
+  ])(
+    "shows a refusal at the input of %s: %s on %s",
+    async (input, error, field) => {
+      const refused = { error, description: "d", field, params: {} }
+      const { fetch, provider } = setUpPictured([json(422, refused)], true)
+      const image = field === "image" ? null : FILE
+      const rejection: unknown = await provider
+        .create("pictured", { data: { title: "", image } })
+        .catch((reason: unknown) => reason)
+      expect(rejection).toBeInstanceOf(HttpError)
+      expect(rejection).toMatchObject({
+        status: 422,
+        body: { errors: { [input]: expect.any(String) } },
+      })
+      const form = fetch.mock.calls[0]?.[1]?.body as FormData
+      expect(form.has("file")).toBe(image !== null)
     }
   )
 })

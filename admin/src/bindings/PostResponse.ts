@@ -27,8 +27,8 @@ description: string | null,
 color: string, 
 /**
  * The address of the post's index image on the admin's own host,
- * `/storage/posts_images/index/<file name>`, or `null` for a draft
- * without one.
+ * `/storage/posts_images/index/<file name>`, or `null` for a draft that
+ * came without one.
  */
 index_image: string | null, 
 /**

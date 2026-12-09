@@ -462,6 +462,8 @@ fn only_the_upload_routes_read_more_than_a_json_body() {
         uploads,
         [
             "POST /api/admin/authors/{id}/image",
+            "POST /api/admin/posts",
+            "POST /api/admin/posts/{id}/index_image",
             "POST /api/admin/media/files"
         ]
     );

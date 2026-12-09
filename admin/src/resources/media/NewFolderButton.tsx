@@ -24,8 +24,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { useT, type MessageKey } from "@/i18n/keys"
+import { RequiredLabel } from "@/resources/RequiredLabel"
 
 import { MEDIA_RESOURCE } from "./media-handlers"
 import { refusalMessage } from "./refusal-message"
@@ -64,12 +64,13 @@ function NewFolderForm({
   return (
     <form className="grid gap-4" onSubmit={submit}>
       <div className="grid gap-2">
-        <Label htmlFor={id}>{t("media.new_folder.name")}</Label>
+        <RequiredLabel htmlFor={id}>{t("media.new_folder.name")}</RequiredLabel>
         <Input
           id={id}
           value={name}
           autoFocus
           autoComplete="off"
+          aria-required
           aria-invalid={refusal !== undefined}
           aria-describedby={refusal === undefined ? undefined : `${id}-error`}
           onChange={(event) => setName(event.target.value)}

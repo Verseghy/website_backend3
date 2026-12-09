@@ -16,8 +16,9 @@
 //! transaction, the actor and a checked [`PostInput`], the only value they
 //! write (parity SHR-10), as the authors' do (`super::authors`): the title,
 //! the description, the date, the labels, the author, the colour, `featured`
-//! and `published`. The content and the images come with their own slices,
-//! and a save leaves them as they are. Each writes the row, the rows
+//! and `published`, and beside it the index image (below). The content and the
+//! gallery come with their own slices, and a save leaves them as they are.
+//! Each writes the row, the rows
 //! of [`super::post_labels`], then the post's next revision ([`PostRevision`])
 //! and its activity entry, whose label is the title, through
 //! `revisions::record_save`, all in that one transaction (SHR-11). The row is
@@ -27,10 +28,18 @@
 //! (`crate::domain::authz::check_post_save`), asked of the row that
 //! [`Model::lock_live_by_id`] holds.
 //!
-//! **A published post has a live author** (ADR 0018 §1.3) **and an index
-//! image** (ADR 0009, "Post index image"), or [`refused_publish`] says what it
-//! lacks, on every save of one and not only when it is published. The table's
-//! CHECKs are the backstop.
+//! **A published post has a live author** (ADR 0018 §1.3), or
+//! [`refused_publish`] says what it lacks, on every save of one and not only
+//! when it is published. The table's CHECK is the backstop.
+//!
+//! **Every post has an index image** (parity POS-H13; ADR 0009, "Post index
+//! image"), an owned file (`super::owned_files`). The create takes the value of
+//! a file that is in place already, and so does
+//! [`ActiveModel::set_index_image`], which replaces the image. An edit keeps
+//! the image or brings back one that the post had ([`kept_image`]). No write
+//! takes "none", so no save can clear it. A replaced file stays until the post
+//! is purged, because a revision shows it (ADR 0011 §6). Only a draft that
+//! came without an image has none, and its next edit needs one.
 //!
 //! **Publishing and unpublishing have an entry of their own.** A save that
 //! changes `published` writes a `publish` or `unpublish` entry after its
@@ -74,6 +83,7 @@ use super::{
     activity_log::{self, EntityRef, Entry},
     authors, labels,
     list_page::{self, Page},
+    owned_files::kept_image,
     post_labels,
     revisions::{self, Save},
     trash::Trashable,
@@ -83,7 +93,9 @@ use crate::domain::{
     budapest,
     input::{FieldError, FieldRule},
     list_query::ListQuery,
-    posts::{AUTHOR_ID_FIELD, LABEL_IDS_FIELD, PostInput, PostRevision, PublishError},
+    posts::{
+        AUTHOR_ID_FIELD, INDEX_IMAGE_OWNER, LABEL_IDS_FIELD, PostInput, PostRevision, PublishError,
+    },
     revision::{Reason, RevisionSnapshot},
     seed::{SEED_POST_COLOR, SEED_POST_IMAGE, SeedPost},
 };
@@ -401,18 +413,15 @@ impl Model {
     /// - `actor`: who creates it; its user id becomes `created_by` and
     ///   `updated_by`, NULL for [`Actor::System`] (ADR 0011 §2).
     /// - `input`: the checked properties.
+    /// - `index_image`: the value of the post's image
+    ///   (`super::media::StoredImage::stored_value`), whose file must be in
+    ///   place already: never a value from a request.
     /// - `request_id`: Loco's request id, written on the revision and the
     ///   entry; `None` outside a request.
     ///
-    /// No save writes an index image yet, so a new post cannot be published
-    /// at once: such an input is refused.
-    ///
     /// # Errors
     ///
-    /// - [`ModelError::Any`] with a [`FieldError`] when a label or the author
-    ///   is not a live one (`revisions::refused_field`), before any write;
-    /// - [`ModelError::Any`] with a [`PublishError`] for a post to publish
-    ///   ([`refused_publish`]), before any write;
+    /// - the errors of [`Model::check_new`], before any write;
     /// - every error of `revisions::record_save`, among them a refused
     ///   activity entry;
     /// - [`ModelError::DbErr`] when another statement fails.
@@ -420,23 +429,42 @@ impl Model {
         txn: &DatabaseTransaction,
         actor: Actor,
         input: &PostInput,
+        index_image: String,
         request_id: Option<String>,
     ) -> ModelResult<Self> {
-        let no_labels = BTreeSet::new();
-        check_references(txn, input, &no_labels).await?;
-        check_index_image(input, None)?;
+        Self::check_new(txn, input).await?;
         let post = ActiveModel {
             created_by: ActiveValue::Set(actor.user_id()),
+            index_image: ActiveValue::Set(Some(index_image)),
             // The other columns stay unset: `before_save` makes the preview
             // token, and the database fills in the rest, so the post has no
-            // images.
+            // gallery.
             ..saved_columns(actor, input)
         }
         .insert(txn)
         .await?;
-        post_labels::Model::replace_label_ids(txn, post.id, &no_labels, input.label_ids()).await?;
+        post_labels::Model::replace_label_ids(txn, post.id, &BTreeSet::new(), input.label_ids())
+            .await?;
         record_save(txn, actor, &post, false, Reason::Create, None, request_id).await?;
         Ok(post)
+    }
+
+    /// Checks what [`Model::create`] refuses of `input`, and writes nothing:
+    /// the question to ask before the new post's image is received, which can
+    /// take minutes and would leave its file behind.
+    ///
+    /// - `txn`: a transaction, in which the named records stay locked.
+    /// - `input`: the checked properties.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with a [`FieldError`] when a label or the author
+    ///   is not a live one (`revisions::refused_field`);
+    /// - [`ModelError::Any`] with a [`PublishError`] for a post to publish
+    ///   without a live author ([`refused_publish`]);
+    /// - [`ModelError::DbErr`] when a query fails.
+    pub async fn check_new(txn: &DatabaseTransaction, input: &PostInput) -> ModelResult<()> {
+        check_references(txn, input, &BTreeSet::new()).await
     }
 
     /// The post's revision snapshot: its fields as stored, with the ids of
@@ -486,6 +514,8 @@ impl ActiveModel {
     /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
     ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
     /// - `input`: the checked properties.
+    /// - `index_image`: the address of the image to keep or to bring back, as
+    ///   the request sent it ([`kept_image`]).
     /// - `revert_of`: the number of the revision that the editor loaded into
     ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
     ///   request gave it.
@@ -506,8 +536,10 @@ impl ActiveModel {
     ///   does not have yet, or the author, is not a live one
     ///   (`revisions::refused_field`), before any write;
     /// - [`ModelError::Any`] with a [`PublishError`] when the post would be
-    ///   published without a live author or an index image
-    ///   ([`refused_publish`]), before any write;
+    ///   published without a live author ([`refused_publish`]), before any
+    ///   write;
+    /// - the errors of [`kept_image`], among them an address that is no image
+    ///   of the post (`revisions::refused_field`), before any write;
     /// - every error of `revisions::record_save`, among them a `revert_of`
     ///   that names no revision of the post (`revisions::unknown_revert_of`)
     ///   and a refused activity entry;
@@ -517,13 +549,11 @@ impl ActiveModel {
         txn: &DatabaseTransaction,
         actor: Actor,
         input: &PostInput,
+        index_image: &str,
         revert_of: Option<i32>,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
-        let id = match self.id {
-            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
-            ActiveValue::NotSet => return Err(ModelError::wrap(EditPostError::NoId)),
-        };
+        let id = self.stored_id()?;
         // Before the links are read: a second save of the post waits here, and
         // then compares with what this one stored.
         let stored = Model::lock_live_by_id(txn, id).await?;
@@ -532,17 +562,15 @@ impl ActiveModel {
             .into_iter()
             .collect();
         check_references(txn, input, &stored_labels).await?;
-        check_index_image(input, stored.index_image.as_deref())?;
-        let post = Entity::update_many()
-            .set(saved_columns(actor, input))
-            .col_expr(Column::UpdatedAt, Expr::current_timestamp())
-            .filter(Column::Id.eq(id))
-            .filter(Column::DeletedAt.is_null())
-            .exec_with_returning(txn)
-            .await?
-            .into_iter()
-            .next()
-            .ok_or(ModelError::EntityNotFound)?;
+        let current = stored.index_image.as_deref();
+        let kept =
+            kept_image::<PostRevision>(txn, INDEX_IMAGE_OWNER, id, current, Some(index_image))
+                .await?;
+        let columns = ActiveModel {
+            index_image: ActiveValue::Set(kept),
+            ..saved_columns(actor, input)
+        };
+        let post = update_live(txn, id, columns).await?;
         post_labels::Model::replace_label_ids(txn, id, &stored_labels, input.label_ids()).await?;
         let reason = Reason::of_edit(revert_of);
         record_save(
@@ -556,6 +584,55 @@ impl ActiveModel {
         )
         .await?;
         Ok(post)
+    }
+
+    /// Gives this live post a new index image as `actor`: the row, then its
+    /// next revision and an `update` entry, in `txn`, as [`Self::edit`] writes
+    /// them, and returns the stored row. The other fields and the labels stay
+    /// as they are.
+    ///
+    /// - `self`, `txn`, `actor`, `request_id`: as for [`Self::edit`]. The
+    ///   caller asks the writer lock first here too.
+    /// - `stored_value`: the value of the new file
+    ///   (`super::media::StoredImage::stored_value`), which must be in place
+    ///   already: never a value from a request.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditPostError::NoId`] when `self` has no
+    ///   `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live post has the id;
+    /// - every error of `revisions::record_save`, and [`ModelError::DbErr`]
+    ///   when another statement fails.
+    pub async fn set_index_image(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        stored_value: String,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let columns = ActiveModel {
+            index_image: ActiveValue::Set(Some(stored_value)),
+            updated_by: ActiveValue::Set(actor.user_id()),
+            ..Default::default()
+        };
+        let post = update_live(txn, self.stored_id()?, columns).await?;
+        // The flags are not written, so the post was published if it is.
+        let reason = Reason::Update;
+        record_save(txn, actor, &post, post.published, reason, None, request_id).await?;
+        Ok(post)
+    }
+
+    /// The id of the post that an edit saves.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] with [`EditPostError::NoId`] when `self` has none.
+    fn stored_id(&self) -> ModelResult<i64> {
+        match self.id {
+            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => Ok(id),
+            ActiveValue::NotSet => Err(ModelError::wrap(EditPostError::NoId)),
+        }
     }
 }
 
@@ -598,19 +675,32 @@ async fn check_references(
     }
 }
 
-/// Checks that a post to publish has an index image (ADR 0009's CHECK).
+/// Writes `columns` and `updated_at` over the live post `id` and returns the
+/// stored row.
 ///
-/// - `input`: the checked properties.
-/// - `index_image`: the post's image as stored, which the save keeps.
+/// - `txn`: the save's transaction, whose start `updated_at` becomes.
+/// - `id`: the post's id.
+/// - `columns`: the columns to write; `id` stays unset.
 ///
 /// # Errors
 ///
-/// [`ModelError::Any`] with [`PublishError::IndexImageRequired`].
-fn check_index_image(input: &PostInput, index_image: Option<&str>) -> ModelResult<()> {
-    if input.flags().published && index_image.is_none() {
-        return Err(ModelError::wrap(PublishError::IndexImageRequired));
-    }
-    Ok(())
+/// [`ModelError::EntityNotFound`] when no live post has the id, and
+/// [`ModelError::DbErr`].
+async fn update_live(
+    txn: &DatabaseTransaction,
+    id: i64,
+    columns: ActiveModel,
+) -> ModelResult<Model> {
+    Entity::update_many()
+        .set(columns)
+        .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+        .filter(Column::Id.eq(id))
+        .filter(Column::DeletedAt.is_null())
+        .exec_with_returning(txn)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(ModelError::EntityNotFound)
 }
 
 /// Locks the rows of `select` with the ids `ids` until `txn` ends, and
@@ -648,7 +738,8 @@ async fn lock_every<E: EntityTrait>(
     Ok(found.len() == ids.len())
 }
 
-/// The columns that every post save writes; the others stay unset.
+/// The columns that a create and an edit both write from the checked
+/// properties; the others stay unset.
 ///
 /// - `actor`: who saves the post.
 /// - `input`: the checked properties; no description is NULL (SHR-09).
@@ -669,7 +760,7 @@ fn saved_columns(actor: Actor, input: &PostInput) -> ActiveModel {
 /// Writes the revision of a save of `post` and its activity entry, labelled
 /// with the title (ADR 0011 §4, §5), and then the `publish` or `unpublish`
 /// entry of a save that changed `published` (the module documentation says
-/// why): the second half of [`Model::create`] and [`ActiveModel::edit`].
+/// why): the second half of every write here.
 ///
 /// - `txn`: the save's transaction, which wrote `post`.
 /// - `actor`: who saved it.

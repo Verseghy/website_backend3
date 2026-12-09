@@ -92,6 +92,13 @@ export interface RecordPickerProps extends Pick<
   readonly reference: string
   /** Whether the field holds several records. */
   readonly multiple?: boolean
+  /**
+   * Whether the label has the marker of a required field (SHR-07); off by
+   * default. The server alone refuses an empty one. The help text must say it
+   * too: ARIA has no such state for the button, and the marker is hidden from
+   * screen readers.
+   */
+  readonly isRequired?: boolean
   /** The `hu.ts` key of the help text under the field. */
   readonly helperText?: MessageKey
 }
@@ -266,6 +273,7 @@ export function RecordPicker({
   label,
   reference,
   multiple = false,
+  isRequired = false,
   disabled,
   helperText,
 }: RecordPickerProps) {
@@ -353,7 +361,12 @@ export function RecordPicker({
   return (
     <FormField id={id} name={field.name}>
       <FormLabel id={labelId}>
-        <FieldTitle label={label} source={source} resource={resource} />
+        <FieldTitle
+          label={label}
+          source={source}
+          resource={resource}
+          isRequired={isRequired}
+        />
       </FormLabel>
       {chosen.length === 0 ? null : (
         <ul aria-labelledby={labelId} className="flex flex-wrap gap-2">

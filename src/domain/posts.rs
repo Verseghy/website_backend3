@@ -11,10 +11,13 @@
 //!   author are live ones only the database knows: `models::posts` checks it
 //!   (POS-H11), and with it what a published post must have
 //!   ([`PublishError`]).
+//! - The index image, which every post has from its create on: a save may
+//!   replace it and never clear it (POS-H13,
+//!   [`PostInputError::IndexImageRequired`]).
 //! - The revision snapshot of a post ([`PostRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4).
 //!
-//! A save does not write the content and the images yet: they come with their
+//! A save does not write the content and the gallery yet: they come with their
 //! own slices. Who may publish or feature a post and edit a published one is
 //! a record rule of `super::authz` (`check_post_save`).
 
@@ -27,6 +30,8 @@ use serde_json::Value;
 use super::{
     input::{self, FieldError},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
+    media_rules::EntityImageFolder,
+    owned_files::FileOwner,
     revision::{Reference, RevisionSnapshot},
 };
 
@@ -54,10 +59,19 @@ pub const AUTHOR_ID_FIELD: &str = "author_id";
 /// column it is stored in.
 pub const COLOR_FIELD: &str = "color";
 
-/// The index image as the revision snapshot spells it, and the column it is
-/// stored in. No save writes it yet, but publishing needs one
-/// ([`PublishError::IndexImageRequired`]).
+/// The index image of a post save, as the edit's request DTO
+/// (`dtos::admin::posts::PostEditRequest`) and the revision snapshot spell it,
+/// and the column it is stored in.
 pub const INDEX_IMAGE_FIELD: &str = "index_image";
+
+/// The index image's line of the file-owner registry
+/// (`super::owned_files::FILE_OWNERS`): the column holds `index/<name>`, a file
+/// in `posts_images/index/`.
+pub const INDEX_IMAGE_OWNER: FileOwner = FileOwner {
+    entity: PostRevision::ENTITY_TYPE,
+    column: INDEX_IMAGE_FIELD,
+    folder: EntityImageFolder::PostIndexImages,
+};
 
 /// The featured flag of a post save, as the request DTO and the revision
 /// snapshot spell it, and the column it is stored in.
@@ -76,7 +90,8 @@ pub const TITLE_MAX_CHARS: usize = 255;
 /// the old admin (parity POS-F01).
 pub const DESCRIPTION_MAX_CHARS: usize = 1024;
 
-/// Why [`PostInput::check`] refused a post.
+/// Why a post save was refused before the database was asked: by
+/// [`PostInput::check`], or for its missing index image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum PostInputError {
     /// A field broke one of the rules that every resource shares.
@@ -87,6 +102,11 @@ pub enum PostInputError {
     /// post without one.
     #[error("{DATE_FIELD} is required: every save of a post sets its date")]
     DateRequired,
+    /// A create without an image, or an edit that would leave the post without
+    /// one, a draft too (POS-H13; ADR 0009, "Post index image"). A code of its
+    /// own (`post.index_image_required`), as the date has.
+    #[error("{INDEX_IMAGE_FIELD} is required: a post's image can be replaced, never cleared")]
+    IndexImageRequired,
 }
 
 /// What a post lacks to be published. The table's CHECKs ask for the same, so
@@ -99,10 +119,6 @@ pub enum PublishError {
         "{AUTHOR_ID_FIELD} must name an author that is not in the trash: the post is published"
     )]
     AuthorRequired,
-    /// The post has no index image (ADR 0009, "Post index image": the domain
-    /// validation beside the CHECK).
-    #[error("{INDEX_IMAGE_FIELD} is required: the post is published")]
-    IndexImageRequired,
 }
 
 impl PublishError {
@@ -111,7 +127,6 @@ impl PublishError {
     pub const fn field(self) -> &'static str {
         match self {
             Self::AuthorRequired => AUTHOR_ID_FIELD,
-            Self::IndexImageRequired => INDEX_IMAGE_FIELD,
         }
     }
 }
@@ -254,10 +269,10 @@ impl PostInput {
 /// The revision snapshot of a post (ADR 0011 §4), version 1: the fields as
 /// stored after the save, in the order of the post form.
 ///
-/// It already holds the fields that no save writes yet. An imported or seeded
-/// post has them, a purge finds the files of a post's earlier images only in
-/// its revisions (ADR 0011 §6, `super::owned_files::FILE_OWNERS`), and their
-/// slices need no second version. The content comes with the rich-text
+/// It already holds the gallery, which no save writes yet. An imported post has
+/// one, a purge finds the files of a post's earlier images only in its
+/// revisions (ADR 0011 §6, `super::owned_files::FILE_OWNERS`), and its slice
+/// needs no second version. The content comes with the rich-text
 /// writes. The preview token is never in it: whoever holds it reads the draft
 /// without signing in (ADR 0018 §1.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,7 +292,8 @@ pub struct PostRevision {
     pub author_id: Option<i64>,
     /// The post's colour, `#rrggbb`.
     pub color: String,
-    /// The post's index image as the column stores it, or `None` for none.
+    /// The post's index image as the column stores it, or `None` for a draft
+    /// that came without one.
     pub index_image: Option<String>,
     /// The post's gallery as the column stores it, a JSON array. Kept as the
     /// stored JSON, so a save of the properties never depends on its items.
@@ -529,22 +545,18 @@ mod tests {
     }
 
     #[test]
-    fn a_published_post_needs_an_author_and_an_index_image() {
-        for (error, field, text) in [
-            (
-                PublishError::AuthorRequired,
-                "author_id",
-                "author_id must name an author that is not in the trash: the post is published",
-            ),
-            (
-                PublishError::IndexImageRequired,
-                "index_image",
-                "index_image is required: the post is published",
-            ),
-        ] {
-            assert_eq!((error.field(), error.to_string().as_str()), (field, text));
-        }
-        // The check itself asks for neither: the writer lock comes first.
+    fn a_published_post_needs_an_author_and_every_post_an_index_image() {
+        let error = PublishError::AuthorRequired;
+        assert_eq!(error.field(), "author_id");
+        assert_eq!(
+            error.to_string(),
+            "author_id must name an author that is not in the trash: the post is published"
+        );
+        assert_eq!(
+            PostInputError::IndexImageRequired.to_string(),
+            "index_image is required: a post's image can be replaced, never cleared"
+        );
+        // The check itself asks for no author: the writer lock comes first.
         let flags = PostFlags {
             featured: false,
             published: true,

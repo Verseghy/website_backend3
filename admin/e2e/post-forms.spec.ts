@@ -1,26 +1,30 @@
 /**
- * The post forms in a real browser against backend3 (parity POS-F01, POS-H04,
- * POS-H14, POS-H16; SHR-06, SHR-08, SHR-11, SHR-18, NEW-06): the tabs, a draft
- * created with the server's today, whatever the browser's clock says, edited
- * from the list and brought back from the history, a draft saved together with
- * its labels and author, whose labels alone change and come back, the server's
- * refusals at their inputs in Hungarian, and a post that is published, featured
- * and unpublished, and that a writer sees read only (ADR 0018 §1.2).
+ * The post forms in a real browser against backend3 (parity POS-F01, POS-F02,
+ * POS-H04, POS-H13, POS-H14, POS-H16; SHR-06 to SHR-08, SHR-11, SHR-18,
+ * NEW-06): the tabs, a draft created with the server's today, whatever the
+ * browser's clock says, edited from the list and brought back from the history,
+ * a draft saved together with its labels and author, whose labels alone change
+ * and come back, the required index image, which is refused, replaced and
+ * brought back, the server's refusals at their inputs in Hungarian, and a post
+ * that is published, featured and unpublished, and that a writer sees read only
+ * (ADR 0018 §1.2).
  *
- * It needs the seed account, labels and authors, and `psql` for the index
- * image of the published post, which no form sets yet. Posts have no trash yet,
- * so the drafts that a run writes stay in the local E2E database; their titles
+ * It needs the seed account, labels and authors. Posts have no trash yet, so
+ * the drafts that a run writes stay in the local E2E database; their titles
  * hold none of the terms that `posts.spec.ts` searches for. The list is only
  * opened searched for such a title: the seeded posts have an image that only
  * `posts.spec.ts` writes, and the console guard fails on a missing one.
  */
 import { randomUUID } from "node:crypto"
+import { readFile } from "node:fs/promises"
 
 import type { Page } from "@playwright/test"
 
-import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
-import { SEED_POST_IMAGE } from "./seed-posts.ts"
+import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
+
+/** The address of a stored GIF, at a random name (ADR 0015 §6). */
+const INDEX_IMAGE = /^\/storage\/posts_images\/index\/[0-9a-f]{32}\.gif$/
 
 /** The posts' endpoint. */
 const POSTS_PATH = "/api/admin/posts"
@@ -80,6 +84,22 @@ async function pick(
     await search.press("Escape")
   }
   await expect(search).toBeHidden()
+}
+
+/** A small image. A GIF: the debug build needs seconds to optimise a PNG. */
+const GIF = imageFixture("gif/still.gif")
+
+test.beforeAll(createMediaRoot)
+
+/**
+ * Opens the „Képek” tab.
+ *
+ * @param page - the test's page.
+ * @returns the index image's field.
+ */
+async function openImages(page: Page) {
+  await page.getByRole("tab", { name: "Képek", exact: true }).click()
+  return imageField(page, "Indexkép")
 }
 
 /**
@@ -173,6 +193,7 @@ test.describe("the post forms", () => {
     const todayIso = today.slice(0, -1).replaceAll(". ", "-")
     await description.fill(text)
     await color.fill("#1e88e5")
+    await (await openImages(page)).chooseFile(GIF)
 
     // A save from another tab without a title leads back to it.
     await page.getByRole("tab", { name: "Tartalom", exact: true }).click()
@@ -197,6 +218,9 @@ test.describe("the post forms", () => {
     const rows = page.locator("tbody tr")
     await expect(rows).toHaveCount(1)
     await expect(rows).toContainText(today)
+    const thumbnail = rows.getByRole("img", { name: /bejegyzés képe$/ })
+    await expect(thumbnail).toHaveAttribute("src", INDEX_IMAGE)
+    await expect(thumbnail).not.toHaveJSProperty("naturalWidth", 0)
     await rows.getByRole("link", { name: "Szerkesztés", exact: true }).click()
     await expect(page).toHaveURL(/\/admin\/posts\/\d+$/)
     await expect(description).toHaveValue(text)
@@ -235,6 +259,8 @@ test.describe("the post forms", () => {
     await pick(page, ADD_LABEL, "cukor")
     await pick(page, CHOOSE_AUTHOR, "Őz szakkör")
     await expect(labels).toHaveText(["cukor", "zsák"])
+    await (await openImages(page)).chooseFile(GIF)
+    await page.getByRole("tab", { name: "Tulajdonságok", exact: true }).click()
     const both = [expect.any(Number), expect.any(Number)]
     expect(await save(page, "Mentés és szerkesztés", "POST")).toMatchObject({
       status: 201,
@@ -261,6 +287,68 @@ test.describe("the post forms", () => {
     await expect(entry).toContainText("Visszaállítás egy korábbi változatra")
   })
 
+  test("require an index image, which can be replaced and brought back", async ({
+    page,
+  }) => {
+    const { title, color } = inputs(page)
+    const goOn = "Mentés és szerkesztés"
+    await signIn(page)
+    await page.goto("/admin/posts/create")
+    await title.fill(`E2E piszkozat ${randomUUID().slice(0, 8)}`)
+    await color.fill("#1e88e5")
+
+    // Without one the form leads to its tab, and sends nothing.
+    const { field, choose, shown, chooseFile } = imageField(page, "Indexkép")
+    await page.getByRole("button", { name: goOn, exact: true }).press("Enter")
+    await expect(choose).toBeFocused()
+    await expect(choose).toHaveAccessibleDescription(/ Kötelező$/)
+    // Only the server reads the content, which is not what the name says. It
+    // saves no post then, and the form stays as it is.
+    await chooseFile({
+      name: "kep.png",
+      mimeType: "image/png",
+      buffer: await readFile(GIF),
+    })
+    expect((await save(page, goOn, "POST")).status).toBe(422)
+    await expect(choose).toHaveAccessibleDescription(
+      /A fájl kiterjesztése \(\.png\)/
+    )
+    await expect(page).toHaveURL(/\/admin\/posts\/create$/)
+    await chooseFile(GIF)
+    expect(await save(page, goOn, "POST")).toMatchObject({
+      status: 201,
+      body: { index_image: expect.stringMatching(INDEX_IMAGE) },
+    })
+    await expect(page).toHaveURL(/\/admin\/posts\/\d+$/)
+
+    await openImages(page)
+    await expect(shown).toHaveAttribute("src", INDEX_IMAGE)
+    await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
+    const first = (await shown.getAttribute("src")) ?? ""
+    await expect(
+      field.getByRole("button", { name: "Kép eltávolítása" })
+    ).toHaveCount(0)
+    await chooseFile(GIF)
+    expect(await save(page, goOn, "POST")).toMatchObject({
+      status: 200,
+      body: { index_image: expect.stringMatching(INDEX_IMAGE) },
+    })
+    await expect(shown).toHaveAttribute("src", INDEX_IMAGE)
+    await expect(shown).not.toHaveAttribute("src", first)
+
+    // The first file is still there for a revert.
+    await openFirstRevision(page)
+    await expect(shown).toHaveAttribute("src", first)
+    expect(await save(page, goOn, "PUT")).toMatchObject({
+      status: 200,
+      body: { index_image: first },
+    })
+    await page.reload()
+    await openImages(page)
+    await expect(shown).toHaveAttribute("src", first)
+    await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
+  })
+
   test("publish, feature and unpublish a post, which a writer cannot change", async ({
     page,
   }) => {
@@ -273,6 +361,7 @@ test.describe("the post forms", () => {
     await title.fill(`E2E piszkozat ${randomUUID().slice(0, 8)}`)
     await color.fill("#1e88e5")
     await pick(page, CHOOSE_AUTHOR, "Őz szakkör")
+    await (await openImages(page)).chooseFile(GIF)
     const created = await save(page, "Mentés és szerkesztés", "POST")
     expect(created).toMatchObject({
       status: 201,
@@ -281,18 +370,9 @@ test.describe("the post forms", () => {
     const { id } = created.body as { readonly id: number }
     await expect(page).toHaveURL(`/admin/posts/${id}`)
 
-    // A published post needs an index image, which no form sets yet.
     await tab.click()
     await published.click()
     await featured.click()
-    expect((await save(page, "Mentés és szerkesztés", "PUT")).status).toBe(422)
-    await expect(
-      page.getByText("Közzétételhez indexkép szükséges.")
-    ).toBeVisible()
-    await expect(published).toBeChecked()
-    await updateOneRow(
-      `UPDATE posts SET index_image = '${SEED_POST_IMAGE}' WHERE id = ${id}`
-    )
     expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
       status: 200,
       body: { published: true, featured: true },
@@ -360,6 +440,7 @@ test.describe("the post forms", () => {
     await description.fill("b".repeat(1025))
     await date.fill("2226. 10. 24.")
     await color.fill("kék")
+    await (await openImages(page)).chooseFile(GIF)
     const refused = async () => {
       expect((await save(page, "Mentés és vissza", "POST")).status).toBe(422)
     }

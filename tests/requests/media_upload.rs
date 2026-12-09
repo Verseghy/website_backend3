@@ -302,7 +302,7 @@ async fn a_request_that_is_not_one_file_part_is_an_invalid_body() {
             "another part first",
             multipart_type.clone(),
             multipart(&[part("image", Some("a.gif"), &gif)]),
-            Some("the first part must be the file part `file`"),
+            Some("the file part must be named `file`"),
         ),
         (
             "a second part",
@@ -311,7 +311,7 @@ async fn a_request_that_is_not_one_file_part_is_an_invalid_body() {
                 part(FILE_PART, Some("a.gif"), &gif),
                 part("alt", None, "Kép".as_bytes()),
             ]),
-            Some("the request has more than one part"),
+            Some("another part follows the file part"),
         ),
         (
             "two files",
@@ -320,7 +320,7 @@ async fn a_request_that_is_not_one_file_part_is_an_invalid_body() {
                 part(FILE_PART, Some("a.gif"), &gif),
                 part(FILE_PART, Some("b.gif"), &gif),
             ]),
-            Some("the request has more than one part"),
+            Some("another part follows the file part"),
         ),
         ("cut off", multipart_type.clone(), cut_off, None),
     ] {

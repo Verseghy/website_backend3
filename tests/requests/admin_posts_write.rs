@@ -4,27 +4,31 @@
 //! to SHR-11, SHR-13; ADR 0005, ADR 0007 §4, §5, ADR 0009, ADR 0010, ADR 0011
 //! §2-§8, ADR 0018 §1, ADR 0021 §4).
 //!
+//! The create is a multipart request with the post's index image in it, and
+//! [`send_raw`] makes one of a JSON body and a small GIF; [`send`] adds the
+//! image that a post has to the body of an edit. `admin_posts_image.rs` covers
+//! the image itself.
+//!
 //! Who may write: `edit posts` only, and nobody without a session, before the
 //! body is read; `publish posts` alone writes nothing. What a write answers:
 //! the saved post, trimmed (`201` for a create, `200` for an edit), with its
 //! labels, its revision and its activity entry, labelled with the title,
 //! written in one transaction, so a refused entry takes all of them back;
-//! `422 invalid_body` for a body with any member but the eight properties, and
-//! `413 body_too_large` for one above the JSON limit; a `422` on the first
-//! field that cannot be stored, `422 post.date_required` for a save without a
-//! date, `422 field_unavailable_record` for a label or an author that is
-//! missing or in the trash; and `404` for an edit of a post that is missing or
-//! in the trash.
+//! `422 invalid_body` for a body with any member but the eight properties and
+//! an edit's image, and `413 body_too_large` for one above the JSON limit; a
+//! `422` on the first field that cannot be stored, `422 post.date_required` for
+//! a save without a date, `422 field_unavailable_record` for a label or an
+//! author that is missing or in the trash; and `404` for an edit of a post that
+//! is missing or in the trash.
 //!
 //! The writer lock (ADR 0018 §1.2): without `publish posts`, `403
 //! post.published_locked` for publishing a post and for every save of a
 //! published one, also when it was published while the edit was under way, and
 //! `403 post.featured_requires_publish` for a changed `featured`; with it,
-//! each of them is saved. What a published post lacks is `422
-//! post.author_required` or `422 post.index_image_required`. A save writes
-//! one activity entry, and one that changes `published` a second, `publish` or
-//! `unpublish`: a reading of ADR 0011 §5 that awaits the maintainer's answer
-//! (`models::posts`).
+//! each of them is saved. A published post without a live author is `422
+//! post.author_required`. A save writes one activity entry, and one that
+//! changes `published` a second, `publish` or `unpublish`: a reading of ADR
+//! 0011 §5 that awaits the maintainer's answer (`models::posts`).
 //!
 //! A refused write writes nothing, and neither does any read: the preview
 //! token is made by the create. `tests/models/posts_write.rs` covers the
@@ -56,30 +60,52 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
+use super::{
+    admin_media_upload::{part, post_parts, use_volume},
+    media_upload::BOUNDARY,
+};
 use crate::support::{
-    ADMIN_ORIGIN,
+    self, ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
     concurrent::{commit_once_one_waits, with_second_pool},
     history::assert_history_routes,
+    image_fixture,
     trash::call,
-    with_server, with_server_at,
+    with_server_at,
 };
 
 /// The list route, where a create posts.
-const LIST: &str = "/api/admin/posts";
+pub(super) const LIST: &str = "/api/admin/posts";
 
 /// The route of the day that the post form fills in.
 const DEFAULTS: &str = "/api/admin/posts/defaults";
 
-/// Publishes every post, with the author and the index image that a published
-/// post needs.
-const PUBLISH: &str = "INSERT INTO authors (id, name) VALUES (900, 'Őz szakkör'); \
-     UPDATE posts SET published = true, author_id = 900, \
-     index_image = 'index/0123456789abcdef0123456789abcdef.jpg'";
+/// The address of an image that a post of the tests gets by SQL: the column's
+/// `index/0f1e.jpg`.
+const IMAGE: &str = "/storage/posts_images/index/0f1e.jpg";
 
-/// `method path` with `body` as it is, sent as `application/json` from the
-/// admin origin, with a full session of `user` or without a session.
-async fn send_raw(
+/// Publishes every post, with the author that a published post needs.
+pub(super) const PUBLISH: &str = "INSERT INTO authors (id, name) VALUES (900, 'Őz szakkör'); \
+     UPDATE posts SET published = true, author_id = 900";
+
+/// [`support::with_server`] with a media volume of the test's own, for the
+/// images of the creates.
+async fn with_server<F, Fut>(test: F)
+where
+    F: FnOnce(TestServer, AppContext) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    support::with_server(|server, ctx| async move {
+        let _volume = use_volume(&ctx, 0);
+        test(server, ctx).await;
+    })
+    .await;
+}
+
+/// `method path` with `body` as it is, from the admin origin, with a full
+/// session of `user` or without a session: as `application/json`, or, for a
+/// create, as the `fields` part in front of a small GIF.
+pub(super) async fn send_raw(
     server: &TestServer,
     ctx: &AppContext,
     method: &Method,
@@ -87,6 +113,12 @@ async fn send_raw(
     user: Option<&User>,
     body: String,
 ) -> TestResponse {
+    if (method, path) == (&Method::POST, LIST) {
+        // Not a PNG, which the debug build needs long to optimise.
+        let gif = image_fixture("gif/still.gif");
+        let parts = [fields(&body), part("file", "kep.gif", &gif)];
+        return post_parts((server, ctx), user, path, &parts).await;
+    }
     let mut request = server
         .method(method.clone(), path)
         .add_header(ORIGIN, ADMIN_ORIGIN);
@@ -100,8 +132,17 @@ async fn send_raw(
         .await
 }
 
-/// `method path` with the JSON `body` and a full session of `user`.
-async fn send(
+/// The `fields` part of a create with `json`, as a browser writes a form field:
+/// without a file name.
+pub(super) fn fields(json: &str) -> Vec<u8> {
+    format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"fields\"\r\n\r\n{json}\r\n")
+        .into_bytes()
+}
+
+/// `method path` with the JSON `body` and a full session of `user`. A body of
+/// an edit that does not name the image gets the one that the post has, or
+/// [`IMAGE`] for a post that has none.
+pub(super) async fn send(
     server: &TestServer,
     ctx: &AppContext,
     method: &Method,
@@ -109,29 +150,48 @@ async fn send(
     user: &User,
     body: &Value,
 ) -> TestResponse {
+    let mut body = body.clone();
+    if let (&Method::PUT, Some(members)) = (method, body.as_object_mut())
+        && !members.contains_key("index_image")
+    {
+        let id = path.rsplit('/').next().and_then(|id| id.parse().ok());
+        let post = posts::Entity::find_by_id(id.unwrap_or(0_i64))
+            .one(&ctx.db)
+            .await
+            .expect("read the post");
+        members.insert("index_image".to_owned(), address_of(post.as_ref()));
+    }
     send_raw(server, ctx, method, path, Some(user), body.to_string()).await
 }
 
+/// The address of the stored image of `post`, or [`IMAGE`] without one.
+fn address_of(post: Option<&posts::Model>) -> Value {
+    match post.and_then(|post| post.index_image.as_deref()) {
+        Some(value) => json!(format!("/storage/posts_images/{value}")),
+        None => json!(IMAGE),
+    }
+}
+
 /// A writer, who holds `edit posts` and not `publish posts` (ADR 0007 §2).
-async fn writer(ctx: &AppContext) -> User {
+pub(super) async fn writer(ctx: &AppContext) -> User {
     account_with(ctx, "iro@example.test", &[Role::Writer], &[], |_| {}).await
 }
 
 /// An account whose only grants are `extra`.
-async fn granted(ctx: &AppContext, email: &str, extra: &[Permission]) -> User {
+pub(super) async fn granted(ctx: &AppContext, email: &str, extra: &[Permission]) -> User {
     account_with(ctx, email, &[], extra, |_| {}).await
 }
 
 /// Writes the live labels 900 and 901 and the live author 900, and the label
 /// 902 and the author 902 in the trash.
-const LINKS: &str = "INSERT INTO labels (id, name, color, deleted_at) VALUES \
+pub(super) const LINKS: &str = "INSERT INTO labels (id, name, color, deleted_at) VALUES \
      (900, 'Hírek', '#123456', NULL), (901, 'Sport', '#123456', NULL), \
      (902, 'Törölt', '#123456', '2026-12-07 08:00+00'); \
      INSERT INTO authors (id, name, deleted_at) VALUES (900, 'Őz szakkör', NULL), \
      (902, 'Törölt szakkör', '2026-12-07 08:00+00')";
 
 /// A valid body with `title`, without labels and author.
-fn post(title: &str) -> Value {
+pub(super) fn post(title: &str) -> Value {
     linked(title, &json!([]), &Value::Null)
 }
 
@@ -150,7 +210,7 @@ fn linked(title: &str, label_ids: &Value, author_id: &Value) -> Value {
 }
 
 /// A valid body of a post by the author 900 with the two flags.
-fn flagged(title: &str, published: bool, featured: bool) -> Value {
+pub(super) fn flagged(title: &str, published: bool, featured: bool) -> Value {
     let mut body = linked(title, &json!([]), &json!(900));
     body["published"] = json!(published);
     body["featured"] = json!(featured);
@@ -158,14 +218,14 @@ fn flagged(title: &str, published: bool, featured: bool) -> Value {
 }
 
 /// Creates a post through the API as `user` and returns its id.
-async fn create(server: &TestServer, ctx: &AppContext, user: &User, title: &str) -> i64 {
+pub(super) async fn create(server: &TestServer, ctx: &AppContext, user: &User, title: &str) -> i64 {
     let response = send(server, ctx, &Method::POST, LIST, user, &post(title)).await;
     assert_eq!(response.status_code(), StatusCode::CREATED, "{title}");
     response.json::<Value>()["id"].as_i64().expect("an id")
 }
 
 /// Runs `sql`, for the rows and columns that no route writes yet.
-async fn write(ctx: &AppContext, sql: &str) {
+pub(super) async fn write(ctx: &AppContext, sql: &str) {
     ctx.db
         .execute_unprepared(sql)
         .await
@@ -173,7 +233,7 @@ async fn write(ctx: &AppContext, sql: &str) {
 }
 
 /// The number of posts, links to labels, revisions and activity entries.
-async fn totals(ctx: &AppContext) -> [i64; 4] {
+pub(super) async fn totals(ctx: &AppContext) -> [i64; 4] {
     let mut counts = [0; 4];
     for (total, table) in
         counts
@@ -194,7 +254,7 @@ async fn totals(ctx: &AppContext) -> [i64; 4] {
 }
 
 /// The stored post `id`.
-async fn stored(ctx: &AppContext, id: i64) -> posts::Model {
+pub(super) async fn stored(ctx: &AppContext, id: i64) -> posts::Model {
     posts::Entity::find_by_id(id)
         .one(&ctx.db)
         .await
@@ -203,7 +263,10 @@ async fn stored(ctx: &AppContext, id: i64) -> posts::Model {
 }
 
 /// The revisions of post `id` and its activity entries, oldest first.
-async fn history(ctx: &AppContext, id: i64) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
+pub(super) async fn history(
+    ctx: &AppContext,
+    id: i64,
+) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
     let entries = activity_log::Entity::find()
         .filter(activity_log::Column::EntityType.eq("posts"))
         .filter(activity_log::Column::EntityId.eq(id))
@@ -218,7 +281,7 @@ async fn history(ctx: &AppContext, id: i64) -> (Vec<revisions::Model>, Vec<activ
 }
 
 /// The response's request id, which Loco made.
-fn request_id(response: &TestResponse) -> String {
+pub(super) fn request_id(response: &TestResponse) -> String {
     let id = response.header("x-request-id");
     id.to_str().expect("ASCII").to_owned()
 }
@@ -312,6 +375,7 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
         assert_eq!(response.header("cache-control"), "no-store");
         let saved = response.json::<Value>();
         let id = saved["id"].as_i64().expect("an id");
+        let post = stored(&ctx, id).await;
         // No preview token: whoever holds it reads the draft (ADR 0018 §1.5).
         assert_eq!(
             saved,
@@ -320,7 +384,7 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
                 "title": "Őszi hír",
                 "description": "Első sor\n\nMásodik sor",
                 "color": "#1e88E5",
-                "index_image": null,
+                "index_image": address_of(Some(&post)),
                 "label_ids": [900, 901],
                 "author_id": 900,
                 "author_name": "Őz szakkör",
@@ -331,7 +395,6 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
         );
 
         // ADR 0010 point 2: the Budapest midnight of the day.
-        let post = stored(&ctx, id).await;
         assert_eq!(
             post.date.map(|date| date.to_utc()),
             Some("2026-10-23T22:00:00Z".parse().expect("an instant"))
@@ -367,7 +430,7 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
                 "label_ids": [900, 901],
                 "author_id": 900,
                 "color": "#1e88E5",
-                "index_image": null,
+                "index_image": post.index_image,
                 "images": [],
                 "featured": false,
                 "published": false,
@@ -416,7 +479,7 @@ async fn an_edit_answers_200_with_the_author_and_keeps_the_token() {
             "title": "Téli hír",
             "description": null,
             "color": "#FDD835",
-            "index_image": null,
+            "index_image": address_of(Some(&created)),
             "label_ids": [],
             "author_id": 900,
             "author_name": "Őz szakkör",
@@ -815,10 +878,16 @@ async fn a_body_that_is_not_the_post_request_is_refused_whole() {
         let user = writer(&ctx).await;
         let id = create(&server, &ctx, &user, "Hír").await;
         let before = (totals(&ctx).await, stored(&ctx, id).await);
-        let mut bodies = vec![
-            r#"{"title":"#.to_owned(),
-            json!(["Hír", null, "2026-10-24", [], null, "#1E88E5", false, false]).to_string(),
-        ];
+        let mut bodies = vec![json!([
+            "Hír",
+            null,
+            "2026-10-24",
+            [],
+            null,
+            "#1E88E5",
+            false,
+            false
+        ])];
         // The labels, the author and the flags too: left out, they would come
         // off the post.
         for member in [
@@ -831,12 +900,12 @@ async fn a_body_that_is_not_the_post_request_is_refused_whole() {
         ] {
             let mut body = post("Hír");
             body.as_object_mut().expect("an object").remove(member);
-            bodies.push(body.to_string());
+            bodies.push(body);
         }
         for (member, value) in [
             ("published", Value::Null),
             ("featured", json!("true")),
-            ("index_image", json!("index/0f1e.jpg")),
+            ("index_image", json!(["index/0f1e.jpg"])),
             ("preview_token", json!("titok")),
             ("author_name", Value::Null),
             ("id", json!(id)),
@@ -849,24 +918,39 @@ async fn a_body_that_is_not_the_post_request_is_refused_whole() {
         ] {
             let mut body = post("Hír");
             body[member] = value;
-            bodies.push(body.to_string());
+            bodies.push(body);
         }
-        let invalid = (StatusCode::UNPROCESSABLE_ENTITY, "invalid_body");
+        let edit = format!("{LIST}/{id}");
+        let routes = [(Method::POST, LIST), (Method::PUT, edit.as_str())];
+        for body in &bodies {
+            for (method, path) in &routes {
+                assert_envelope(
+                    &send(&server, &ctx, method, path, &user, body).await,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_body",
+                    &Value::Null,
+                    &json!({}),
+                    &format!("{method} {body}"),
+                );
+            }
+        }
         // Above the admin API's 4 MiB JSON limit (ADR 0023 §5).
         let head = r#"{"title":"Hír""#;
         let oversized = format!("{head}{}}}", " ".repeat(JSON_BODY_LIMIT - head.len()));
+        let invalid = (StatusCode::UNPROCESSABLE_ENTITY, "invalid_body");
         let too_large = (StatusCode::PAYLOAD_TOO_LARGE, "body_too_large");
-        for (body, (status, code)) in bodies
-            .into_iter()
-            .map(|body| (body, invalid))
-            .chain([(oversized, too_large)])
-        {
-            for (method, path) in [
-                (Method::POST, LIST.to_owned()),
-                (Method::PUT, format!("{LIST}/{id}")),
-            ] {
+        let mut with_image = post("Hír");
+        with_image["index_image"] = json!(IMAGE);
+        for (routes, body, (status, code)) in [
+            (&routes[..], r#"{"title":"#.to_owned(), invalid),
+            (&routes, oversized, too_large),
+            // A new post's image is its file, and an edit always names one.
+            (&routes[..1], with_image.to_string(), invalid),
+            (&routes[1..], post("Hír").to_string(), invalid),
+        ] {
+            for (method, path) in routes {
                 assert_envelope(
-                    &send_raw(&server, &ctx, &method, &path, Some(&user), body.clone()).await,
+                    &send_raw(&server, &ctx, method, path, Some(&user), body.clone()).await,
                     status,
                     code,
                     &Value::Null,
@@ -990,7 +1074,7 @@ async fn the_writer_lock_answers_each_row_and_role_of_adr_0018() {
     with_server(|server, ctx| async move {
         let writer = writer(&ctx).await;
         let id = create(&server, &ctx, &writer, "Hír").await;
-        // The author and the index image that a published post needs.
+        // The author that a published post needs.
         write(&ctx, PUBLISH).await;
         let both = [Permission::EditPosts, Permission::PublishPosts];
         let publish = [Permission::PublishPosts];
@@ -1064,9 +1148,8 @@ async fn the_writer_lock_answers_each_row_and_role_of_adr_0018() {
 }
 
 #[tokio::test]
-async fn a_published_post_needs_a_live_author_and_an_index_image() {
-    // ADR 0018 §1.3, and ADR 0009 for the image: a 422 on the field, never a
-    // 500 of the table's CHECKs.
+async fn a_published_post_needs_a_live_author() {
+    // ADR 0018 §1.3: a 422 on the field, never a 500 of the table's CHECK.
     with_server(|server, ctx| async move {
         let writer = writer(&ctx).await;
         let editor = account_with(&ctx, "fo@example.test", &[Role::Supervisor], &[], |_| {}).await;
@@ -1079,20 +1162,15 @@ async fn a_published_post_needs_a_live_author_and_an_index_image() {
             body
         };
         let before = (totals(&ctx).await, stored(&ctx, id).await);
-        for (author_id, code, field) in [
-            (Value::Null, "post.author_required", "author_id"),
-            (json!(902), "post.author_required", "author_id"),
-            (json!(999_999), "post.author_required", "author_id"),
-            (json!(900), "post.index_image_required", "index_image"),
-        ] {
+        for author_id in [Value::Null, json!(902), json!(999_999)] {
             let body = published_by(author_id);
             for (method, path) in [(Method::POST, LIST), (Method::PUT, path.as_str())] {
                 let case = format!("{method} {body}");
                 assert_envelope(
                     &send(&server, &ctx, &method, path, &editor, &body).await,
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    code,
-                    &json!(field),
+                    "post.author_required",
+                    &json!("author_id"),
                     &json!({}),
                     &case,
                 );
@@ -1122,13 +1200,9 @@ async fn a_published_post_needs_a_live_author_and_an_index_image() {
             "a trashed label",
         );
 
-        // A published post asks for them on every save, not only when it is
+        // A published post asks for one on every save, not only when it is
         // published; as a draft it may lose its author.
-        write(
-            &ctx,
-            "UPDATE posts SET published = true, author_id = 900, index_image = 'index/0f1e.jpg'",
-        )
-        .await;
+        write(&ctx, "UPDATE posts SET published = true, author_id = 900").await;
         assert_envelope(
             &send(
                 &server,
@@ -1162,7 +1236,6 @@ async fn publishing_and_unpublishing_write_an_entry_of_their_own() {
         let body = linked("Hír", &json!([]), &json!(900));
         let created = send(&server, &ctx, &Method::POST, LIST, &editor, &body).await;
         let id = created.json::<Value>()["id"].as_i64().expect("an id");
-        write(&ctx, "UPDATE posts SET index_image = 'index/0f1e.jpg'").await;
         let path = format!("{LIST}/{id}");
 
         // What each save submits, and the actions of the entries it writes.
@@ -1270,7 +1343,9 @@ async fn an_edit_of_a_post_that_is_missing_trashed_or_unnamable_is_404() {
         let trashed = create(&server, &ctx, &user, "Lomtár").await.to_string();
         write(&ctx, "UPDATE posts SET deleted_at = CURRENT_TIMESTAMP").await;
         let before = totals(&ctx).await;
-        let valid = post("Új cím").to_string();
+        let mut valid = post("Új cím");
+        valid["index_image"] = json!(IMAGE);
+        let valid = valid.to_string();
         for (id, body) in [
             (trashed.as_str(), valid.as_str()),
             ("999999", &valid),
@@ -1378,6 +1453,7 @@ async fn a_posts_history_is_read_with_edit_posts_only_and_names_purged_rows() {
         let saved = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(saved.status_code(), StatusCode::OK);
         write(&ctx, "DELETE FROM labels WHERE id = 901").await;
+        let image = stored(&ctx, live).await;
         let path = format!("{path}/revisions/2");
         let revision = call(&server, &ctx, Method::GET, &path, Some(&editor)).await;
         let field = |name: &str, value: Value, purged: Value| {
@@ -1392,7 +1468,7 @@ async fn a_posts_history_is_read_with_edit_posts_only_and_names_purged_rows() {
                 field("label_ids", json!([900, 901]), json!([901])),
                 field("author_id", Value::Null, json!([])),
                 field("color", json!("#1E88E5"), json!([])),
-                field("index_image", Value::Null, json!([])),
+                field("index_image", address_of(Some(&image)), json!([])),
                 field("images", json!([]), json!([])),
                 field("featured", json!(false), json!([])),
                 field("published", json!(false), json!([])),

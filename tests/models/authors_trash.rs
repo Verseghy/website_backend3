@@ -114,7 +114,14 @@ async fn draft(
     let flags = PostFlags::default();
     let input = PostInput::check(title, None, day, [], Some(author_id), "#1E88E5", flags)
         .unwrap_or_else(|error| panic!("{title}: {error}"));
-    posts::Model::create(txn, Actor::System, &input, None).await
+    posts::Model::create(
+        txn,
+        Actor::System,
+        &input,
+        "index/0f1e.jpg".to_owned(),
+        None,
+    )
+    .await
 }
 
 /// The posts in the way that `outcome` was refused for.

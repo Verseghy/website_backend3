@@ -20,15 +20,22 @@
 //! counts and answers what goes wrong on the way. The admin's URL of the image
 //! is `/storage/` and `stored.path` (ADR 0015 §3).
 //!
+//! **A create that needs its image** (`super::posts::create`, parity POS-H13)
+//! is one multipart request, so that no record is ever without it: first the
+//! part `fields` ([`FIELDS_PART`]), the JSON object that another create has as
+//! its body, under the same 4 MiB limit ([`fields_part`]), then the file part
+//! ([`store_next_image`]). The handler refuses the fields before it reads the
+//! file, and reads the rest with [`discard_rest`] then.
+//!
 //! **The media library's files** (`super::media_library::upload`) are no
 //! entity's, so that endpoint takes the same steps through
 //! `crate::models::media_library::upload`.
 //!
-//! The request is one multipart part named `file` ([`FILE_PART`]), with the
-//! client's file name, which gives the extension. A request that is not
-//! multipart, has another first part, or has a second part is refused as
-//! `invalid_body`, and the staged upload is removed. The client's content
-//! type of the part is never read: the magic bytes decide.
+//! Every other upload is one multipart part named `file` ([`FILE_PART`]). That
+//! part has the client's file name, which gives the extension. A request that
+//! is not multipart, has another part in its place, or has one after it is
+//! refused as `invalid_body`, and the staged upload is removed. The client's
+//! content type of a part is never read: the magic bytes decide.
 
 use axum::{
     Json,
@@ -41,8 +48,9 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt as _};
 use loco_rs::prelude::*;
+use serde::de::DeserializeOwned;
 
-use super::error_response;
+use super::{JSON_BODY_LIMIT, envelope_response, error_response};
 use crate::{
     controllers::metrics::uploads::{UploadMetrics, UploadOutcome},
     domain::{
@@ -61,11 +69,14 @@ use crate::{
 /// file input (ADR 0021 §4).
 pub const FILE_PART: &str = "file";
 
+/// The name of the multipart part with a new record's fields, a JSON object,
+/// in a create that sends the record's image along.
+pub const FIELDS_PART: &str = "fields";
+
 /// The start of the English description of an upload's `invalid_body`;
-/// the reason follows it, for example `: the request has more than one
-/// part`.
+/// the reason follows it, for example `: another part follows the file part`.
 pub const INVALID_UPLOAD_BODY: &str =
-    "The request body is not one multipart/form-data part named `file`";
+    "The request body is not this upload's multipart/form-data body with its part `file`";
 
 /// The per-process handles of uploads: the typed settings that the upload
 /// model takes and the one optimiser permit (ADR 0015 §7).
@@ -118,88 +129,167 @@ pub fn media_uploads(ctx: &AppContext) -> Result<MediaUploads> {
     })
 }
 
-/// Reads the one file part of an upload request into the staging directory
-/// (`models::media::receive_image`), and refuses anything around it.
+/// Reads the file part that comes next in an upload request, its last one,
+/// into the staging directory (`models::media::receive_image`), and refuses
+/// anything after it.
 ///
-/// - `multipart`: the request's multipart extractor, or why axum refused it
-///   (not `multipart/form-data`, no boundary).
+/// - `multipart`: the request's reader.
 /// - `media`: `settings.media`.
 /// - `images`: `settings.image_optimisation`, whose pixel budget refuses an
 ///   image from its header while it arrives.
 ///
+/// `None` when no part comes.
+///
 /// # Errors
 ///
 /// The errors of `receive_image`, and [`UploadError::InvalidBody`] when the
-/// request is not multipart, its first part is not named [`FILE_PART`], or
-/// another part follows it; [`UploadError::BodyTooLarge`] when the body
-/// passes the request body limit and [`UploadError::Disconnected`] when the
-/// connection closes, wherever that happens. The staged upload is removed
-/// after every error.
-pub async fn receive_image_part(
-    multipart: Result<Multipart, MultipartRejection>,
+/// next part is not named [`FILE_PART`], or another one follows it;
+/// [`UploadError::BodyTooLarge`] when the body passes the request body limit
+/// and [`UploadError::Disconnected`] when the connection closes, wherever that
+/// happens. The staged upload is removed after every error.
+async fn receive_next_image(
+    mut multipart: Multipart,
     media: &MediaSettings,
     images: &ImageOptimisationSettings,
-) -> Result<ReceivedImage, UploadError> {
-    let mut multipart = opened(multipart)?;
-    let field = file_field(&mut multipart).await?;
+) -> Result<Option<ReceivedImage>, UploadError> {
+    let Some(field) = next_file(&mut multipart).await? else {
+        return Ok(None);
+    };
     let file_name = field.file_name().map(str::to_owned);
     let received = media::receive_image(media, images, file_name.as_deref(), chunks(field)).await?;
     // Dropping `received` on an error removes its staging file.
     end_of_parts(multipart).await?;
-    Ok(received)
+    Ok(Some(received))
 }
 
-/// Receives the one file part of an entity's image upload
-/// ([`receive_image_part`]), optimises it and puts it into place under a new
-/// random name (`models::media::store_entity_image`).
+/// Receives the one file part of an entity's image upload, optimises it and
+/// puts it into place under a new random name ([`store_next_image`]).
 ///
-/// - `multipart`: as [`receive_image_part`] takes it.
+/// - `multipart`: the request's multipart extractor, or why axum refused it
+///   (not `multipart/form-data`, no boundary).
 /// - `folder`: the entity's image folder.
 /// - `uploads`: the upload handles.
+///
+/// # Errors
+///
+/// Those of [`store_next_image`], and [`UploadError::InvalidBody`] when the
+/// request is not multipart or has no part.
+pub async fn store_image_part(
+    multipart: Result<Multipart, MultipartRejection>,
+    folder: EntityImageFolder,
+    uploads: &MediaUploads,
+) -> Result<StoredImage, UploadError> {
+    store_next_image(opened(multipart)?, folder, uploads)
+        .await?
+        .ok_or_else(no_part)
+}
+
+/// Receives the file part that comes next in an upload request, its last one
+/// ([`receive_next_image`]), optimises it and puts it into place under a new
+/// random name (`models::media::store_entity_image`).
+///
+/// - `multipart`: the request's reader, after [`fields_part`] in a create.
+/// - `folder`: the entity's image folder.
+/// - `uploads`: the upload handles.
+///
+/// `None` when no part comes: the request brings no file.
 ///
 /// # Errors
 ///
 /// Those of the two steps and of `models::media::random_name_bytes`. No new
 /// file is in the folder then, but for the one case that
 /// `store_entity_image` names.
-pub async fn store_image_part(
-    multipart: Result<Multipart, MultipartRejection>,
+pub async fn store_next_image(
+    multipart: Multipart,
     folder: EntityImageFolder,
     uploads: &MediaUploads,
-) -> Result<StoredImage, UploadError> {
+) -> Result<Option<StoredImage>, UploadError> {
     let MediaUploads {
         media,
         images,
         gate,
         ..
     } = uploads;
-    let received = receive_image_part(multipart, media, images).await?;
+    let Some(received) = receive_next_image(multipart, media, images).await? else {
+        return Ok(None);
+    };
     let name = media::random_name_bytes()?;
-    media::store_entity_image(received, folder, name, media, images, gate).await
+    media::store_entity_image(received, folder, name, media, images, gate)
+        .await
+        .map(Some)
+}
+
+/// Reads the first part of a create that sends its record's image along: the
+/// record's fields, as the create's request DTO.
+///
+/// - `T`: the request DTO.
+/// - `multipart`: the request's reader, at its start.
+///
+/// # Errors
+///
+/// [`ImageFailure::Upload`] with [`UploadError::InvalidBody`] when the first
+/// part is not named [`FIELDS_PART`], with [`UploadError::BodyTooLarge`] when
+/// it has more than [`JSON_BODY_LIMIT`] bytes, as a JSON body may not (ADR 0023
+/// §5), and with [`UploadError::Disconnected`]; [`ImageFailure::Refused`] with
+/// `invalid_body` when it is not the DTO, as `json_rejection_response` answers
+/// such a body.
+pub async fn fields_part<T: DeserializeOwned>(
+    multipart: &mut Multipart,
+) -> Result<T, ImageFailure> {
+    let mut field = multipart
+        .next_field()
+        .await
+        .map_err(|error| multipart_error(&error))?
+        .filter(|field| field.name() == Some(FIELDS_PART))
+        .ok_or_else(|| {
+            UploadError::InvalidBody(format!("the first part must be named `{FIELDS_PART}`"))
+        })?;
+    let mut json = Vec::new();
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|error| multipart_error(&error))?
+    {
+        if json.len() + chunk.len() > JSON_BODY_LIMIT {
+            return Err(UploadError::BodyTooLarge.into());
+        }
+        json.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&json)
+        .map_err(|_| ImageFailure::Refused(ErrorEnvelope::new(ErrorCode::InvalidBody)))
+}
+
+/// Reads what is left of a request that is refused before its file was read,
+/// and keeps none of it.
+///
+/// - `multipart`: the request's reader.
+///
+/// A connection that is closed while the browser still sends is an error for
+/// many browsers, which then drop the answer: the editor would see a network
+/// error in place of the refused field. The request body limit ends this too.
+pub async fn discard_rest(mut multipart: Multipart) {
+    while let Ok(Some(_)) = multipart.next_field().await {}
 }
 
 /// Why an entity's image upload did not end with a saved record.
-#[derive(Debug)]
+///
+/// Log it with `%`, never with `?`: its `Display` names what failed, and no
+/// values of the record (ADR 0023 §9, "Logs").
+#[derive(Debug, thiserror::Error)]
 pub enum ImageFailure {
     /// The file was not stored.
-    Upload(UploadError),
+    #[error(transparent)]
+    Upload(#[from] UploadError),
     /// The record could not be read or saved: [`ModelError::EntityNotFound`]
     /// when no live one has the id, otherwise a failure inside backend3. A
     /// file that was stored before it stays, named by nothing, which ADR 0011
     /// §6 counts as harmless.
-    Record(ModelError),
-}
-
-impl From<UploadError> for ImageFailure {
-    fn from(error: UploadError) -> Self {
-        Self::Upload(error)
-    }
-}
-
-impl From<ModelError> for ImageFailure {
-    fn from(error: ModelError) -> Self {
-        Self::Record(error)
-    }
+    #[error(transparent)]
+    Record(#[from] ModelError),
+    /// A rule of the record refused the save, with this answer. A file that
+    /// was stored before it stays, as for `Record`.
+    #[error("the save was refused: {:?}", .0.error)]
+    Refused(ErrorEnvelope),
 }
 
 impl From<DbErr> for ImageFailure {
@@ -214,13 +304,13 @@ impl ImageFailure {
     pub fn outcome(&self) -> UploadOutcome {
         match self {
             Self::Upload(error) => error.into(),
-            Self::Record(ModelError::EntityNotFound) => UploadOutcome::Refused,
+            Self::Record(ModelError::EntityNotFound) | Self::Refused(_) => UploadOutcome::Refused,
             Self::Record(_) => UploadOutcome::Failed,
         }
     }
 
-    /// The answer: [`upload_error_response`], or `404 not_found` for a record
-    /// that is missing or in the trash.
+    /// The answer: [`upload_error_response`], `404 not_found` for a record
+    /// that is missing or in the trash, or the record's own refusal.
     ///
     /// # Errors
     ///
@@ -231,6 +321,7 @@ impl ImageFailure {
             Self::Upload(error) => upload_error_response(&error),
             Self::Record(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
             Self::Record(error) => Err(error.into()),
+            Self::Refused(envelope) => Ok(envelope_response(envelope)),
         }
     }
 }
@@ -258,17 +349,33 @@ pub(super) fn opened(
 /// not named [`FILE_PART`]; [`UploadError::BodyTooLarge`] and
 /// [`UploadError::Disconnected`].
 pub(super) async fn file_field(multipart: &mut Multipart) -> Result<Field<'_>, UploadError> {
+    next_file(multipart).await?.ok_or_else(no_part)
+}
+
+/// The refusal of an upload request without a part.
+fn no_part() -> UploadError {
+    UploadError::InvalidBody("the request has no part".to_owned())
+}
+
+/// The part that comes next in an upload request, which must be its file, or
+/// `None` when no part comes.
+///
+/// - `multipart`: the request's reader.
+///
+/// # Errors
+///
+/// [`UploadError::InvalidBody`] when the part is not named [`FILE_PART`];
+/// [`UploadError::BodyTooLarge`] and [`UploadError::Disconnected`].
+async fn next_file(multipart: &mut Multipart) -> Result<Option<Field<'_>>, UploadError> {
     let field = multipart
         .next_field()
         .await
-        .map_err(|error| multipart_error(&error))?
-        .ok_or_else(|| UploadError::InvalidBody("the request has no part".to_owned()))?;
-    if field.name() == Some(FILE_PART) {
-        Ok(field)
-    } else {
-        Err(UploadError::InvalidBody(format!(
-            "the first part must be the file part `{FILE_PART}`"
-        )))
+        .map_err(|error| multipart_error(&error))?;
+    match field {
+        Some(field) if field.name() != Some(FILE_PART) => Err(UploadError::InvalidBody(format!(
+            "the file part must be named `{FILE_PART}`"
+        ))),
+        field => Ok(field),
     }
 }
 
@@ -292,7 +399,7 @@ pub(super) async fn end_of_parts(mut multipart: Multipart) -> Result<(), UploadE
     match multipart.next_field().await {
         Ok(None) => Ok(()),
         Ok(Some(_)) => Err(UploadError::InvalidBody(
-            "the request has more than one part".to_owned(),
+            "another part follows the file part".to_owned(),
         )),
         Err(error) => Err(multipart_error(&error)),
     }
@@ -373,7 +480,7 @@ pub fn upload_error_response(error: &UploadError) -> Result<Response> {
 /// | JPEG above the scan cap of ADR 0033 §4 | `image_too_many_scans` | `max_scans` |
 /// | free space below the reserve | `insufficient_storage` | |
 /// | body above the request body limit | `body_too_large` | |
-/// | not one readable file part | `invalid_body` | |
+/// | parts that the upload does not take, or that cannot be read | `invalid_body` | |
 /// | connection closed while the body arrived | `invalid_body`, which nobody receives | |
 ///
 /// The image refusals carry [`FILE_PART`] as their `field` and the English
@@ -537,6 +644,11 @@ mod tests {
                 UploadOutcome::Refused,
                 Some(413),
             ),
+            (
+                ImageFailure::Refused(ErrorEnvelope::new(ErrorCode::PostPublishedLocked)),
+                UploadOutcome::Refused,
+                Some(403),
+            ),
         ] {
             let case = format!("{failure:?}");
             assert_eq!(failure.outcome(), outcome, "{case}");
@@ -545,6 +657,16 @@ mod tests {
                 .map(|response| response.status().as_u16());
             assert_eq!(answered.ok(), status, "{case}");
         }
+    }
+
+    #[test]
+    fn a_refused_save_is_logged_by_its_code_alone() {
+        let mut envelope = ErrorEnvelope::new(ErrorCode::FieldUnavailableRecord);
+        envelope.field = Some("label_ids".to_owned());
+        assert_eq!(
+            ImageFailure::Refused(envelope).to_string(),
+            "the save was refused: FieldUnavailableRecord"
+        );
     }
 
     fn refused(refusal: UploadRefusal) -> UploadError {
@@ -726,14 +848,14 @@ mod tests {
     #[test]
     fn an_invalid_upload_body_says_why_without_speaking_of_json() {
         let json = envelope_json(&UploadError::InvalidBody(
-            "the request has more than one part".to_owned(),
+            "another part follows the file part".to_owned(),
         ));
         assert_eq!(
             json,
             Some(json!({
                 "error": "invalid_body",
-                "description": "The request body is not one multipart/form-data part named \
-                                `file`: the request has more than one part",
+                "description": "The request body is not this upload's multipart/form-data body \
+                                with its part `file`: another part follows the file part",
                 "field": null,
                 "params": {}
             }))

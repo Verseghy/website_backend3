@@ -104,6 +104,10 @@ describe("SignInPage", () => {
     const password = screen.getByLabelText(/Jelszó/)
     expect(password).toHaveAttribute("type", "password")
     expect(password).toHaveAttribute("autocomplete", "current-password")
+    for (const input of [email, password]) {
+      expect(input).toBeRequired()
+    }
+    expect(screen.getAllByText("*")).toHaveLength(2)
     expect(screen.getByRole("button", { name: "Bejelentkezés" })).toBeEnabled()
     // The browser's own validation would speak the browser's language.
     expect(email.closest("form")).toHaveAttribute("novalidate")

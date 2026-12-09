@@ -12,7 +12,10 @@ import {
   Form,
   RecordContextProvider,
   ResourceContextProvider,
+  required,
 } from "ra-core"
+import type { ReactNode } from "react"
+import { useFormContext } from "react-hook-form"
 import { describe, expect, it, vi } from "vitest"
 
 import { hu } from "@/i18n/hu"
@@ -30,11 +33,13 @@ const SAVED = "/storage/authors_images/0f1e.png"
  *
  * @param record - the form's record; without an `id` it is a create page's.
  * @param refuse - whether the save is refused at the image.
+ * @param input - the image input; without a rule by default.
  * @returns the form's `onSubmit` stub.
  */
 function mountForm(
   record: { readonly id?: number; readonly image?: string | null },
-  refuse = false
+  refuse = false,
+  input: ReactNode = <ImageInput source="image" />
 ) {
   const onSubmit = vi.fn(async () =>
     refuse ? { image: "errors.image_not_allowed" } : undefined
@@ -46,7 +51,7 @@ function mountForm(
       <ResourceContextProvider value="authors">
         <RecordContextProvider value={record}>
           <Form record={record} onSubmit={onSubmit}>
-            <ImageInput source="image" />
+            {input}
             <button type="submit">{hu.ra.action.save}</button>
           </Form>
         </RecordContextProvider>
@@ -214,4 +219,94 @@ describe("an image input", () => {
     await choose(file)
     await expect(saved(onSubmit)).resolves.toBe(file)
   })
+})
+
+/** One validator for every render. */
+const REQUIRED = required()
+
+/**
+ * A button that puts another image into the form, as the history does when it
+ * loads a revision.
+ *
+ * @param props - `image`: the revision's image.
+ */
+function Load({ image }: { readonly image: string | null }) {
+  const { setValue } = useFormContext()
+  return (
+    <button type="button" onClick={() => setValue("image", image)}>
+      Betöltés
+    </button>
+  )
+}
+
+describe("a required image input", () => {
+  it("has the marker and its help text, and refuses a save without an image", async () => {
+    const onSubmit = mountForm(
+      {},
+      false,
+      <ImageInput
+        source="image"
+        validate={REQUIRED}
+        helperText="resources.posts.help.index_image"
+      />
+    )
+    const help = hu.resources.posts.help.index_image
+    expect(screen.getByRole("group", { name: "Kép" })).toHaveTextContent(
+      /^Kép \*/
+    )
+    expect(button(TEXTS.choose)).toHaveAccessibleDescription(help)
+    await userEvent.click(button(hu.ra.action.save))
+    await waitFor(() => {
+      expect(button(TEXTS.choose)).toHaveAccessibleDescription(
+        `${help} ${hu.ra.validation.required}`
+      )
+    })
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    const file = png("uj.png")
+    await userEvent.upload(
+      screen.getByLabelText(/^Kép/, { selector: "input" }),
+      file
+    )
+    await expect(saved(onSubmit)).resolves.toBe(file)
+  })
+
+  it("is replaced and never removed", async () => {
+    const onSubmit = mountForm(
+      { id: 7, image: SAVED },
+      false,
+      <ImageInput source="image" validate={REQUIRED} />
+    )
+    expect(screen.queryByRole("button", { name: TEXTS.remove })).toBeNull()
+    await userEvent.upload(
+      screen.getByLabelText(/^Kép/, { selector: "input" }),
+      png("rossz.png")
+    )
+    expect(screen.queryByRole("button", { name: TEXTS.remove })).toBeNull()
+    await userEvent.click(button(TEXTS.undo))
+    expect(screen.queryByRole("button", { name: TEXTS.undo })).toBeNull()
+    await expect(saved(onSubmit)).resolves.toBe(SAVED)
+  })
+
+  it.each([null, "/storage/authors_images/2a3b.png"])(
+    "goes back to the saved image after the history loaded %s",
+    async (image) => {
+      const onSubmit = mountForm(
+        { id: 7, image: SAVED },
+        false,
+        <>
+          <ImageInput source="image" validate={REQUIRED} />
+          <Load image={image} />
+        </>
+      )
+      await userEvent.click(button("Betöltés"))
+      expect(screen.queryByRole("button", { name: TEXTS.remove })).toBeNull()
+      await userEvent.click(button(TEXTS.undo))
+      expect(screen.getByRole("img", { name: TEXTS.current })).toHaveAttribute(
+        "src",
+        SAVED
+      )
+      await expect(saved(onSubmit)).resolves.toBe(SAVED)
+    }
+  )
 })

@@ -74,6 +74,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useT } from "@/i18n/keys"
+import { RequiredLabel } from "@/resources/RequiredLabel"
 
 import type { ResumeOutcome, SessionAccount } from "./auth-provider"
 import type { SessionExpiry } from "./session-expiry"
@@ -284,7 +285,9 @@ function SignInAgain({ expiry, email, resume, signOut }: SignInAgainProps) {
           />
         </div>
         <div className="flex flex-col gap-2">
-          <Label htmlFor={passwordId}>{t("auth.sign_in.password")}</Label>
+          <RequiredLabel htmlFor={passwordId}>
+            {t("auth.sign_in.password")}
+          </RequiredLabel>
           <Input
             ref={passwordRef}
             id={passwordId}
@@ -295,6 +298,7 @@ function SignInAgain({ expiry, email, resume, signOut }: SignInAgainProps) {
             onChange={(event) => {
               setPassword(event.target.value)
             }}
+            aria-required
             aria-invalid={missing}
             aria-describedby={missing ? requiredId : undefined}
           />

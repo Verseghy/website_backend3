@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest"
 
-import { parsePost, parsePostDefaults, postRequest } from "./post-handlers"
+import {
+  parsePost,
+  parsePostDefaults,
+  postEditRequest,
+  postRequest,
+} from "./post-handlers"
 
 /** An invented post with every field. */
 const POST = {
@@ -86,6 +91,21 @@ describe("parsePostDefaults", () => {
     { date: "2026-07-14T22:30:00Z" },
   ])("refuses %j", (value) => {
     expect(parsePostDefaults(value)).toBeUndefined()
+  })
+})
+
+describe("postEditRequest", () => {
+  it.each([
+    [POST.index_image, POST.index_image],
+    // The server refuses the save at the field (POS-H13).
+    [null, null],
+    [undefined, null],
+    [new File(["x"], "kep.png"), null],
+  ])("sends the properties, and the image %s as %s", (index_image, sent) => {
+    expect(postEditRequest({ ...POST, index_image })).toEqual({
+      ...postRequest(POST),
+      index_image: sent,
+    })
   })
 })
 
