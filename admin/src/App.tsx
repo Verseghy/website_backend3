@@ -280,6 +280,11 @@ export function AdminApp({
           element={
             <AccountPage
               updateAccount={(request) => authProvider.updateAccount(request)}
+              twoFactor={{
+                startTotp: () => authProvider.startTotp(),
+                confirmTotp: (request) => authProvider.confirmTotp(request),
+                disableTotp: (request) => authProvider.disableTotp(request),
+              }}
             />
           }
         />

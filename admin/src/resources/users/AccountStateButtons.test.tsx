@@ -38,6 +38,7 @@ const EDITOR: MeResponse = {
   roles: [],
   permissions: ["edit users"],
   is_admin: false,
+  totp_enabled: false,
   access: { users: ["list", "show", "create", "edit", "history"] },
 }
 

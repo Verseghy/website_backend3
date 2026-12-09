@@ -39,6 +39,7 @@ const ME: MeResponse = {
   roles: ["writer"],
   permissions: ["edit posts", "edit labels", "edit authors", "manage media"],
   is_admin: false,
+  totp_enabled: false,
   access: {},
 }
 

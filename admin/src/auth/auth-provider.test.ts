@@ -35,6 +35,12 @@ import {
   signInFailureMessage,
   SignOutError,
   signOutFailureMessage,
+  TOTP_CONFIRM_ENDPOINT,
+  TOTP_DISABLE_ENDPOINT,
+  TOTP_START_ENDPOINT,
+  parseTotpStartResponse,
+  TwoFactorError,
+  twoFactorError,
 } from "./auth-provider"
 import { createSessionExpiry, type SessionExpiry } from "./session-expiry"
 
@@ -46,6 +52,7 @@ const ME: MeResponse = {
   roles: ["writer"],
   permissions: ["edit posts", "edit labels", "edit authors", "manage media"],
   is_admin: false,
+  totp_enabled: false,
   access: {},
 }
 
@@ -1054,6 +1061,16 @@ describe("getIdentity", () => {
       fullName: ME.name,
       email: ME.email,
       scope: "admin",
+      totpEnabled: false,
+    })
+  })
+
+  it("says whether two-factor sign-in is on", async () => {
+    const { provider } = providerAnswering(
+      json(200, { ...ME, totp_enabled: true })
+    )
+    await expect(provider.getIdentity?.()).resolves.toMatchObject({
+      totpEnabled: true,
     })
   })
 
@@ -1403,6 +1420,8 @@ describe("parseMeResponse", () => {
     ["permissions that are not a list", { ...ME, permissions: {} }],
     ["no admin flag", { ...ME, is_admin: undefined }],
     ["an admin flag that is not a boolean", { ...ME, is_admin: "true" }],
+    ["no two-factor flag", { ...ME, totp_enabled: undefined }],
+    ["a two-factor flag that is not a boolean", { ...ME, totp_enabled: 1 }],
     ["no access map", { ...ME, access: undefined }],
     ["an access map that is a list", { ...ME, access: [] }],
     ["an unknown action", { ...ME, access: { probes: ["export"] } }],
@@ -2372,6 +2391,276 @@ describe("updateAccount", () => {
       })
       expect(provider.sessionAccount()).toBeUndefined()
     }
+  })
+})
+
+/** An answer of `/account/totp/start`, with the RFC 6238 test secret. */
+const STARTED = {
+  otpauth_uri:
+    "otpauth://totp/localhost:proba%40example.test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=localhost&algorithm=SHA1&digits=6&period=30",
+  secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+}
+
+describe("startTotp", () => {
+  it("posts no body and answers the secret, without keeping it", async () => {
+    const { provider, fetch } = providerAnswering(json(200, STARTED))
+    await expect(provider.startTotp()).resolves.toEqual(STARTED)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe(`/api/admin${TOTP_START_ENDPOINT}`)
+    expect(init).toMatchObject({ method: "POST", credentials: "same-origin" })
+    expect(init?.body).toBeUndefined()
+    expect(init?.headers).toEqual({ Accept: "application/json" })
+    // Nothing that an identity or the in-place sign-in reads holds it.
+    expect(provider.sessionAccount()).toBeUndefined()
+  })
+
+  it("waits for the in-place sign-in when the session ended, then asks again", async () => {
+    const { provider, fetch, sessionExpiry, opened } = providerWithDialog(
+      json(401, envelope("unauthorized")),
+      json(200, STARTED)
+    )
+    const start = provider.startTotp()
+    await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+    sessionExpiry.resume()
+    await expect(start).resolves.toEqual(STARTED)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it("rejects a refusal with its message, and an unreadable answer with the general one", async () => {
+    const { provider } = providerAnswering(
+      json(409, envelope("totp.already_enabled"))
+    )
+    expect(await rejection(provider.startTotp())).toMatchObject({
+      field: null,
+      message: "errors.totp.already_enabled",
+    })
+    for (const answer of [
+      new TypeError("Failed to fetch"),
+      json(200, {}),
+      json(200, { ...STARTED, secret: "not base32" }),
+    ]) {
+      const { provider } = providerAnswering(answer)
+      const error = await rejection(provider.startTotp())
+      expect(error).toBeInstanceOf(TwoFactorError)
+      expect(error).toMatchObject({
+        field: null,
+        message: "auth.two_factor.failed",
+      })
+    }
+  })
+})
+
+describe("confirmTotp and disableTotp", () => {
+  const CONFIRM = { code: "123456" }
+  const DISABLE = { current_password: "jó jelszó", code: "123456" }
+  const CHANGES = [
+    {
+      name: "confirmTotp",
+      endpoint: TOTP_CONFIRM_ENDPOINT,
+      request: CONFIRM,
+      send: (provider: ReturnType<typeof createAuthProvider>) =>
+        provider.confirmTotp(CONFIRM),
+      after: true,
+    },
+    {
+      name: "disableTotp",
+      endpoint: TOTP_DISABLE_ENDPOINT,
+      request: DISABLE,
+      send: (provider: ReturnType<typeof createAuthProvider>) =>
+        provider.disableTotp(DISABLE),
+      after: false,
+    },
+  ] as const
+
+  for (const { name, endpoint, request, send, after } of CHANGES) {
+    it(`${name}: posts the form, then reads /auth/me again`, async () => {
+      const { provider, fetch } = providerWithDialog(
+        new Response(null, { status: 204 }),
+        json(200, { ...ME, totp_enabled: after })
+      )
+      await expect(send(provider)).resolves.toBeUndefined()
+      expect(fetch).toHaveBeenCalledTimes(2)
+      const [url, init] = fetch.mock.calls[0]
+      expect(url).toBe(`/api/admin${endpoint}`)
+      expect(init).toMatchObject({ method: "POST", credentials: "same-origin" })
+      expect(init?.headers).toMatchObject({
+        "Content-Type": "application/json",
+      })
+      expect(JSON.parse(String(init?.body))).toEqual(request)
+      expect(fetch.mock.calls[1][0]).toBe("/api/admin/auth/me")
+      // The read after the change is kept, as every read is.
+      expect(provider.sessionAccount()).toEqual({
+        pid: ME.pid,
+        name: ME.name,
+        email: ME.email,
+      })
+    })
+
+    it(`${name}: resolves when the read after the change fails`, async () => {
+      const { provider, fetch } = providerWithDialog(
+        new Response(null, { status: 204 }),
+        json(503, envelope("server_busy"))
+      )
+      await expect(send(provider)).resolves.toBeUndefined()
+      expect(fetch).toHaveBeenCalledTimes(2)
+    })
+
+    it(`${name}: rejects a wrong code at its field and opens no sign-in dialog`, async () => {
+      const { provider, fetch, opened } = providerWithDialog(
+        json(401, { ...envelope("invalid_credentials"), field: "code" })
+      )
+      const error = await rejection(send(provider))
+      expect(error).toBeInstanceOf(TwoFactorError)
+      expect(error).toMatchObject({
+        field: "code",
+        message: "auth.two_factor.code_wrong",
+      })
+      expect(opened).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
+    it(`${name}: waits for the in-place sign-in when the session ended, then sends the change again`, async () => {
+      const { provider, fetch, sessionExpiry, opened } = providerWithDialog(
+        json(401, envelope("unauthorized")),
+        new Response(null, { status: 204 }),
+        json(200, ME)
+      )
+      const change = send(provider)
+      await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+      sessionExpiry.resume()
+      await expect(change).resolves.toBeUndefined()
+      expect(fetch).toHaveBeenCalledTimes(3)
+    })
+
+    it(`${name}: never answers a page that a sign-out left`, async () => {
+      const { provider, sessionExpiry, opened } = providerWithDialog(
+        json(401, envelope("unauthorized"))
+      )
+      const change = send(provider)
+      await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+      sessionExpiry.leave()
+      expect(await staysPending(change)).toBe(true)
+    })
+
+    it(`${name}: rejects without a field when the answer is not a confirmation`, async () => {
+      for (const answer of [
+        new TypeError("Failed to fetch"),
+        json(500, { error: "internal_server_error", description: "d" }),
+        json(200, {}),
+      ]) {
+        const { provider } = providerAnswering(answer)
+        expect(await rejection(send(provider))).toMatchObject({
+          field: null,
+          message: "auth.two_factor.failed",
+        })
+      }
+    })
+  }
+
+  it("disableTotp: rejects a wrong password at its field", async () => {
+    const { provider } = providerWithDialog(json(401, WRONG))
+    expect(await rejection(provider.disableTotp(DISABLE))).toMatchObject({
+      field: "current_password",
+      message: "auth.change_password.current_wrong",
+    })
+  })
+})
+
+describe("parseTotpStartResponse", () => {
+  it("reads a TOTP key URI and base32 text", () => {
+    expect(parseTotpStartResponse(STARTED)).toEqual(STARTED)
+    // Members it does not know are dropped.
+    expect(parseTotpStartResponse({ ...STARTED, extra: 1 })).toEqual(STARTED)
+  })
+
+  it("refuses anything else", () => {
+    for (const body of [
+      undefined,
+      null,
+      [],
+      "otpauth://totp/x",
+      { secret: STARTED.secret },
+      { otpauth_uri: STARTED.otpauth_uri },
+      { ...STARTED, otpauth_uri: "otpauth://hotp/x?secret=A" },
+      { ...STARTED, otpauth_uri: "https://example.test/" },
+      { ...STARTED, secret: "" },
+      { ...STARTED, secret: "gezdgnbv" },
+      { ...STARTED, secret: "GEZD GNBV" },
+      { ...STARTED, secret: "GEZDGNB1" },
+      { ...STARTED, secret: 7 },
+    ]) {
+      expect(parseTotpStartResponse(body), JSON.stringify(body)).toBeUndefined()
+    }
+  })
+
+  it("accepts every base32 text and refuses every other character", () => {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1, unit: fc.constantFrom(...alphabet) }),
+        fc.string({ minLength: 1 }),
+        (secret, other) => {
+          expect(parseTotpStartResponse({ ...STARTED, secret })).toEqual({
+            ...STARTED,
+            secret,
+          })
+          const valid = [...other].every((char) => alphabet.includes(char))
+          expect(
+            parseTotpStartResponse({ ...STARTED, secret: other }) !== undefined
+          ).toBe(valid)
+        }
+      )
+    )
+  })
+})
+
+describe("twoFactorError", () => {
+  it("tells a wrong code from a wrong password", () => {
+    expect(
+      twoFactorError({ ...envelope("invalid_credentials"), field: "code" })
+    ).toMatchObject({ field: "code", message: "auth.two_factor.code_wrong" })
+    for (const field of ["current_password", null, "email"]) {
+      expect(
+        twoFactorError({ ...envelope("invalid_credentials"), field })
+      ).toMatchObject({
+        field: "current_password",
+        message: "auth.change_password.current_wrong",
+      })
+    }
+  })
+
+  it("puts a refused field's message at its input, and any other above the form", () => {
+    for (const [code, field] of [
+      ["field_required", "code"],
+      ["field_required", "current_password"],
+      ["totp.code_malformed", "code"],
+      ["totp.code_wrong", "code"],
+    ]) {
+      expect(twoFactorError({ ...envelope(code), field })).toMatchObject({
+        field,
+        message: `errors.${code}`,
+      })
+    }
+    for (const code of [
+      "totp.already_enabled",
+      "totp.not_enabled",
+      "totp.not_started",
+      "too_many_attempts",
+      "server_busy",
+    ]) {
+      expect(twoFactorError(envelope(code))).toMatchObject({
+        field: null,
+        message: `errors.${code}`,
+      })
+    }
+    expect(
+      twoFactorError({ ...envelope("invalid_body"), field: "secret" }).field
+    ).toBeNull()
+    expect(twoFactorError(undefined)).toMatchObject({
+      field: null,
+      message: "auth.two_factor.failed",
+    })
   })
 })
 

@@ -51,6 +51,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit pages"],
   is_admin: false,
+  totp_enabled: false,
   access: { pages: ["list", "show"] },
 }
 

@@ -31,6 +31,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit users"],
   is_admin: false,
+  totp_enabled: false,
   access: { permissions: ["list"], roles: ["list"] },
 }
 

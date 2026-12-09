@@ -39,6 +39,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit labels"],
   is_admin: false,
+  totp_enabled: false,
   access: {
     "probe-listed": ["list", "show"],
     "probe-edit-only": ["edit"],

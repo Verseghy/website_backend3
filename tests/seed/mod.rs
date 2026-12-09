@@ -482,6 +482,8 @@ async fn the_seed_account_signs_in_through_the_admin_api() {
                 // And so every action of every row of the access table
                 // (ADR 0007 §7), in the ADR's order.
                 "access": every_action_of_every_resource(),
+                // Two-factor sign-in is off until the account turns it on.
+                "totp_enabled": false,
             })
         );
     })

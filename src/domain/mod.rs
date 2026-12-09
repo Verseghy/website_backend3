@@ -73,6 +73,7 @@ pub mod task_arguments;
 pub mod task_lock_key;
 pub mod throttle;
 pub mod totp;
+pub mod totp_enrolment;
 pub mod totp_secret;
 pub mod trash;
 pub mod users;

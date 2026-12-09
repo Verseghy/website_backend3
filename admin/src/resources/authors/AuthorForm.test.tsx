@@ -48,6 +48,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit authors"],
   is_admin: false,
+  totp_enabled: false,
   access: {
     authors: ["list", "show", "create", "edit", "delete", "restore", "history"],
   },

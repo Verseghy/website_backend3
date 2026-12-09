@@ -302,7 +302,14 @@ ADR 0005 (bindings) before changing anything here.
   to the password change. A new address needs the current password. The
   provider keeps the saved account, so the in-place sign-in below uses the new
   address, and the page then asks ra-core for the identity again, which the
-  user menu shows too. The menu's avatar is the initials of the name
+  user menu shows too. Below it, „Kétlépcsős azonosítás”
+  (`src/auth/TwoFactorSection.tsx`, ADR 0006 §6) turns two-factor sign-in on
+  with the provider's `startTotp` and `confirmTotp`, and off with
+  `disableTotp`, which takes the password and a code. The new secret is shown
+  once, as text and as qrcode.react's `QRCodeSVG`, an inline `<svg>`: never
+  draw it as an image with a `data:` address, which the admin CSP refuses.
+  The secret stays in that component's state, never in ra-core's store or
+  cache. The menu's avatar is the initials of the name
   (`src/layout/initials.ts`), never an image from another site (ADR 0023 §6).
   A form with
   a password input is never ra-core's `Form` or a `ResourceForm`: those

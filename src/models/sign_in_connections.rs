@@ -34,9 +34,10 @@
 //!   the place at once, while its connection stays in use until the database
 //!   has answered the statement and the rollback, so the number of places
 //!   would bound nothing. ADR 0057 §1 accepts this for the sign-ins and the
-//!   own password change, and ADR 0060 for the own e-mail address change. The
-//!   steps of any other check of a password may run on only once an ADR names
-//!   that check.
+//!   own password change, ADR 0060 for the own e-mail address change, and
+//!   ADR 0065 for every check of the current password on the own account page,
+//!   such as turning two-factor sign-in off. The steps of any other check of a
+//!   password may run on only once an ADR names that check.
 //!
 //! Three rules for callers:
 //!
@@ -125,7 +126,7 @@ impl SignInConnections {
     ///
     /// The request normally awaits the work. After a disconnect it runs on and
     /// nobody awaits it: the one exception to ADR 0016 §3, accepted in ADR 0057
-    /// §1 and ADR 0060. No job is handed over that has to be done later: the
+    /// §1, ADR 0060 and ADR 0065. No job is handed over that has to be done later: the
     /// client was promised nothing, and work that the end of the process cuts
     /// short is rolled back and needs no retry.
     ///

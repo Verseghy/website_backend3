@@ -2,6 +2,7 @@
 //! whole middleware stack exactly as in production.
 
 mod account;
+mod account_totp;
 mod admin_activity;
 mod admin_authors;
 mod admin_authors_image;

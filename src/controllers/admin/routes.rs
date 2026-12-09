@@ -128,7 +128,7 @@ use super::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
-    trash, users,
+    trash, two_factor, users,
 };
 use crate::{
     domain::{
@@ -177,6 +177,25 @@ pub fn table() -> Vec<AdminRoute> {
         // The own account, „Fiókom” (AUTH-07): the account writes only itself,
         // so it needs no permission (ADR 0006 §7, ADR 0007 §4).
         AdminRoute::put("/account", Requirement::AnyActiveUser, account::update),
+        // Its two-factor sign-in (ADR 0006 §6, NEW-09), which the account
+        // turns on and off for itself only, so it needs no permission
+        // either. A full session only: a `password_change` one sets its
+        // password first (§4).
+        AdminRoute::post(
+            "/account/totp/start",
+            Requirement::AnyActiveUser,
+            two_factor::start,
+        ),
+        AdminRoute::post(
+            "/account/totp/confirm",
+            Requirement::AnyActiveUser,
+            two_factor::confirm,
+        ),
+        AdminRoute::post(
+            "/account/totp/disable",
+            Requirement::AnyActiveUser,
+            two_factor::disable,
+        ),
         // Labels (LBL-01): the list and the record, which `edit labels`
         // reads and `edit posts` reads for the post form's label picker
         // (ADR 0007 §4). The access map offers the screens to `edit labels`
@@ -900,6 +919,9 @@ mod tests {
             own_post("/api/admin/auth/logout", own_account),
             own_post("/api/admin/auth/refresh", full),
             own_post("/api/admin/auth/change-password", own_account),
+            own_post("/api/admin/account/totp/start", full),
+            own_post("/api/admin/account/totp/confirm", full),
+            own_post("/api/admin/account/totp/disable", full),
             // ADR 0007 §4: labels are read with `edit labels`, or with
             // `edit posts` for the post form's picker.
             (

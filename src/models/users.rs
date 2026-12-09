@@ -66,8 +66,10 @@
 //! `token_version` in one `UPDATE`, which ends every session of the account
 //! on its next request (ADR 0006 §2). Logout ([`ActiveModel::log_out`]) uses
 //! it, the own password change ([`Model::change_password`]), the issue of a
-//! reset link ([`ActiveModel::issue_reset_link`]) and the deactivation too,
-//! and so will the other events of that section.
+//! reset link ([`ActiveModel::issue_reset_link`]), the deactivation and turning
+//! two-factor sign-in on or off ([`Model::enable_two_factor`],
+//! [`Model::disable_two_factor`] in `users/two_factor.rs`) too, and so will the
+//! other events of that section.
 //!
 //! Sign-in ([`Model::authenticate`]) and the session token
 //! ([`Model::generate_session_token`]) live here too, with the activity
@@ -145,6 +147,10 @@ use crate::domain::{
     users::{OwnAccountInput, UserInput, UserRevision},
 };
 use crate::settings::LoginThrottleSettings;
+
+mod two_factor;
+
+pub use two_factor::{DisableOutcome, EnableOutcome, StartOutcome, StoredSecretError};
 
 /// The roles and the extra grants of the account `$1`, in one statement:
 /// each row carries either a `user_roles.role_id` or a
@@ -962,7 +968,32 @@ impl ActiveModel {
     /// [`ModelError::EntityNotFound`] when no row has the id (accounts are
     /// anonymised, never deleted, so a stored row's id always matches).
     /// [`ModelError::DbErr`] when the statement fails.
-    pub async fn revoke_sessions<C>(mut self, db: &C) -> ModelResult<Model>
+    pub async fn revoke_sessions<C>(self, db: &C) -> ModelResult<Model>
+    where
+        C: ConnectionTrait,
+    {
+        self.revoke_sessions_stamping(db, None).await
+    }
+
+    /// [`ActiveModel::revoke_sessions`], which also sets `stamp`, if any, to
+    /// `CURRENT_TIMESTAMP` in the same `UPDATE`: an account event whose
+    /// column records when it happened, from PostgreSQL's clock, as every
+    /// stored audit instant (research: DECISIONS R15, D90), so that it equals
+    /// the instant of the event's activity entry on the same transaction.
+    ///
+    /// - `db`: the connection or transaction to write to.
+    /// - `stamp`: the column of the event's instant, such as
+    ///   `totp_enabled_at` when two-factor sign-in is turned on; `None` for
+    ///   an event without one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ActiveModel::revoke_sessions`].
+    async fn revoke_sessions_stamping<C>(
+        mut self,
+        db: &C,
+        stamp: Option<Column>,
+    ) -> ModelResult<Model>
     where
         C: ConnectionTrait,
     {
@@ -975,9 +1006,13 @@ impl ActiveModel {
         }
         // The id addresses the row; it is never part of the `SET` list.
         self.id = ActiveValue::NotSet;
-        Entity::update_many()
+        let mut update = Entity::update_many()
             .set(self)
-            .col_expr(Column::TokenVersion, token_version_plus_one())
+            .col_expr(Column::TokenVersion, token_version_plus_one());
+        if let Some(column) = stamp {
+            update = update.col_expr(column, Expr::current_timestamp());
+        }
+        update
             .filter(Column::Id.eq(id))
             .exec_with_returning(db)
             .await?

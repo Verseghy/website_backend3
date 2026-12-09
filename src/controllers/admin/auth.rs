@@ -586,6 +586,13 @@ impl Attempt {
         })
     }
 
+    /// The instant of the attempt, one reading of the app clock: what a
+    /// later check of the same attempt compares with, such as the steps of a
+    /// two-factor code ([`super::two_factor`]).
+    pub(super) const fn now(&self) -> DateTime<Utc> {
+        self.now
+    }
+
     /// Runs `step` under one of the sign-ins' places
     /// ([`SignInConnections::step`]), and returns its result or the answer that
     /// refuses the attempt: `503 server_busy` when it got no database
@@ -840,6 +847,7 @@ pub async fn me(session: AdminSession<AdminOrPasswordChange>) -> Result<Response
         session.scope,
         &session.grants,
         RESOURCE_ACCESS,
+        user.totp_enabled_at.is_some(),
     )
     .map_err(Error::wrap)?;
     format::json(me)

@@ -66,6 +66,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit posts"],
   is_admin: false,
+  totp_enabled: false,
   access: { posts: ["list", "show", "create", "edit", "history"] },
 }
 

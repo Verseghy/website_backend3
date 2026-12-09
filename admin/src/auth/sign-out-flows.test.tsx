@@ -58,6 +58,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit labels"],
   is_admin: false,
+  totp_enabled: false,
   access: {
     labels: ["list", "show", "create", "edit", "delete", "restore"],
     probes: ["list", "show", "edit"],

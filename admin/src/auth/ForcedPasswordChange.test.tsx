@@ -29,6 +29,7 @@ const FULL: MeResponse = {
   roles: [],
   permissions: [],
   is_admin: false,
+  totp_enabled: false,
   access: {},
 }
 const DUE: MeResponse = { ...FULL, scope: "password_change" }

@@ -1,7 +1,8 @@
 /**
  * The own account („Fiókom”, `/admin/account`), which the user menu opens
  * (parity AUTH-07; ADR 0006 §7): the name, the e-mail address, and a link to
- * the password change.
+ * the password change, and below them two-factor sign-in
+ * (`TwoFactorSection.tsx`, ADR 0006 §6).
  *
  * A new address needs the current password, so its input appears as soon as
  * the address differs from the stored one. The server decides when it is
@@ -48,6 +49,7 @@ import {
   type SessionAccount,
 } from "./auth-provider"
 import { CHANGE_PASSWORD_PATH } from "./ChangePasswordPage"
+import { TwoFactorSection, type TwoFactorActions } from "./TwoFactorSection"
 
 /** The client route of the page, relative to the admin basename. */
 export const ACCOUNT_PATH = "/account"
@@ -64,6 +66,8 @@ const REQUIRED = required()
 export interface AccountPageProps {
   /** Sends the save: the auth provider's `updateAccount`. */
   readonly updateAccount: (request: AccountRequest) => Promise<SessionAccount>
+  /** Turns two-factor sign-in on and off: the auth provider's methods. */
+  readonly twoFactor: TwoFactorActions
 }
 
 /**
@@ -71,7 +75,7 @@ export interface AccountPageProps {
  *
  * @param props - see {@link AccountPageProps}.
  */
-export function AccountPage({ updateAccount }: AccountPageProps) {
+export function AccountPage({ updateAccount, twoFactor }: AccountPageProps) {
   const t = useT()
   const basename = useBasename()
   // Asked again when the page opens: the user menu's answer may be old.
@@ -108,6 +112,19 @@ export function AccountPage({ updateAccount }: AccountPageProps) {
           </LinkBase>
         </CardContent>
       </Card>
+      {identity !== undefined && (
+        <Card className="max-w-lg">
+          <CardContent>
+            <TwoFactorSection
+              enabled={identity.totpEnabled === true}
+              actions={twoFactor}
+              refresh={() => {
+                void refetch()
+              }}
+            />
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }

@@ -79,6 +79,7 @@ function mountAdmin(
     roles: [],
     permissions: ["manage media"],
     is_admin: false,
+    totp_enabled: false,
     access: actions.length === 0 ? {} : { media: actions },
   }
   const folders = new Map<string, MediaEntryResponse[]>([
