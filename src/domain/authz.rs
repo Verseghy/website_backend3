@@ -52,15 +52,17 @@
 //! `tests/fixtures/authz_cases.json`, the case table that the Rust test
 //! (`tests/domain/authz_cases.rs`) and the admin's Vitest test run alike.
 //!
-//! The record-level rules of ADR 0007 §5 (published posts, the user guards
-//! of §6) join this module with the slices that need them.
+//! The record-level rules of ADR 0007 §5 are functions of this module too:
+//! the writer lock of published posts ([`may_edit_post`],
+//! [`check_post_save`]). The user guards of §6 join with the slice that needs
+//! them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
 };
 
-use super::session::SessionScope;
+use super::{posts::PostFlags, session::SessionScope};
 
 /// A permission of ADR 0007 §1.
 ///
@@ -728,8 +730,11 @@ pub struct ResourceAccess {
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
 ///   the trash add their actions with their routes.
-/// - `posts`: `list` and `show`, for `edit posts`. The writes, publishing,
-///   the trash and the history add their actions with their routes.
+/// - `posts`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   posts`, and `publish`, for `edit posts` and `publish posts`: to set or
+///   clear `published` and `featured`, which the create and the update do
+///   (ADR 0018 §1.2). Which post an account may edit is a record rule,
+///   [`may_edit_post`]. The trash adds its actions with its routes.
 /// - `pages`: `list` and `show`, for `edit pages`. Their routes also let in
 ///   `edit menu` for the menu form's page picker, which is no screen, as for
 ///   the labels (D153). The writes, Clone, the trash and the history add
@@ -886,10 +891,17 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Create,
                 &[Requirement::Permission(Permission::EditPosts)],
             ),
-            // A draft only: `may_edit_post`.
+            // A published post also asks for `publish posts`: `may_edit_post`.
             ActionRule::new(
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            ActionRule::new(
+                AccessAction::Publish,
+                &[
+                    Requirement::Permission(Permission::EditPosts),
+                    Requirement::Permission(Permission::PublishPosts),
+                ],
             ),
             ActionRule::new(
                 AccessAction::History,
@@ -937,15 +949,60 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
 /// whether an account that may edit posts may edit this one.
 ///
 /// - `published`: whether the post is published, as stored.
+/// - `grants`: the account's roles and extra grants.
 ///
-/// Only a draft may be edited, whatever the account's permissions: the edit
-/// of a published post, which asks for `publish posts`, comes with the
-/// publishing slice. The admin's `RECORD_RULES` (`admin/src/auth/access.ts`)
+/// A draft may be edited by every such account, a published post only with
+/// `publish posts`. The admin's `RECORD_RULES` (`admin/src/auth/access.ts`)
 /// mirrors this rule; the case table (`tests/fixtures/authz_cases.json`)
-/// holds the two together.
+/// holds the two together. A save asks [`check_post_save`], which also looks
+/// at what it would store.
 #[must_use]
-pub const fn may_edit_post(published: bool) -> bool {
-    !published
+pub fn may_edit_post(published: bool, grants: &AccountGrants) -> bool {
+    !published || Requirement::Permission(Permission::PublishPosts).is_met_by(grants)
+}
+
+/// Why [`check_post_save`] refused a post save: a `403` each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum PostSaveRefusal {
+    /// The post is published, or the save would publish it.
+    #[error("publishing a post and saving a published one need `publish posts`")]
+    PublishedLocked,
+    /// The save would change whether the post is featured.
+    #[error("featuring a post, or no longer featuring it, needs `publish posts`")]
+    FeaturedRequiresPublish,
+}
+
+/// The record-level rule of a post save, the writer lock (ADR 0007 §5, ADR
+/// 0018 §1.2): whether an account that may edit posts may store `submitted`
+/// over `stored`.
+///
+/// - `grants`: the account's roles and extra grants.
+/// - `stored`: the post's flags as stored; those of a new draft
+///   ([`PostFlags::default`]) for a create.
+/// - `submitted`: the flags that the save would store.
+///
+/// With `publish posts` every save may. Without it, neither side may be
+/// published, so a writer can neither publish a post nor touch or unpublish a
+/// published one, and `featured` must stay as it is. The admin always sends
+/// both flags, so an unchanged one needs no permission.
+///
+/// # Errors
+///
+/// The [`PostSaveRefusal`], the one about `published` first.
+pub fn check_post_save(
+    grants: &AccountGrants,
+    stored: PostFlags,
+    submitted: PostFlags,
+) -> Result<(), PostSaveRefusal> {
+    if !may_edit_post(stored.published || submitted.published, grants) {
+        return Err(PostSaveRefusal::PublishedLocked);
+    }
+    if stored.featured != submitted.featured
+        && !Requirement::Permission(Permission::PublishPosts).is_met_by(grants)
+    {
+        return Err(PostSaveRefusal::FeaturedRequiresPublish);
+    }
+    Ok(())
 }
 
 /// An account's access map: for each resource, the actions the account may
@@ -1372,41 +1429,99 @@ mod tests {
     }
 
     #[test]
-    fn the_posts_row_offers_the_screens_to_edit_posts_only() {
+    fn the_posts_row_offers_the_screens_to_edit_posts_and_publish_with_publish_posts_too() {
         // ADR 0007 §4: `publish posts` alone opens no post screen.
+        let writer = ["list", "show", "create", "edit", "history"].as_slice();
+        let publisher = ["list", "show", "create", "edit", "publish", "history"].as_slice();
+        let both = [Permission::EditPosts, Permission::PublishPosts];
         for (grants, expected) in [
-            (account(&[Role::Writer], &[]), true),
-            (account(&[Role::Admin], &[]), true),
-            (account(&[], &[Permission::EditPosts]), true),
+            (account(&[Role::Writer], &[]), writer),
+            (account(&[], &[Permission::EditPosts]), writer),
+            (
+                account(&[Role::Writer], &[Permission::PublishPosts]),
+                publisher,
+            ),
+            (account(&[Role::Supervisor], &[]), publisher),
+            (account(&[Role::Admin], &[]), publisher),
+            (account(&[], &both), publisher),
             (
                 account(&[], &[Permission::PublishPosts, Permission::EditAuthors]),
-                false,
+                &[],
             ),
-            (account(&[Role::Secretary], &[]), false),
-            (AccountGrants::default(), false),
+            (account(&[Role::Secretary], &[]), &[]),
+            (AccountGrants::default(), &[]),
         ] {
-            assert_eq!(
-                access_map(RESOURCE_ACCESS, &grants).get("posts"),
-                expected
-                    .then(|| {
-                        BTreeSet::from([
-                            AccessAction::List,
-                            AccessAction::Show,
-                            AccessAction::Create,
-                            AccessAction::Edit,
-                            AccessAction::History,
-                        ])
-                    })
-                    .as_ref(),
-                "{grants:?}"
-            );
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("posts")
+                .into_iter()
+                .flatten()
+                .map(|action| action.name())
+                .collect();
+            assert_eq!(offered, expected, "{grants:?}");
         }
     }
 
     #[test]
-    fn only_a_draft_may_be_edited() {
-        assert!(may_edit_post(false));
-        assert!(!may_edit_post(true));
+    fn a_published_post_is_edited_with_publish_posts_only() {
+        let writer = account(&[Role::Writer], &[]);
+        assert!(may_edit_post(false, &writer));
+        assert!(!may_edit_post(true, &writer));
+        for publisher in [
+            account(&[Role::Supervisor], &[]),
+            account(&[Role::Admin], &[]),
+            account(&[Role::Writer], &[Permission::PublishPosts]),
+        ] {
+            assert!(may_edit_post(false, &publisher), "{publisher:?}");
+            assert!(may_edit_post(true, &publisher), "{publisher:?}");
+        }
+    }
+
+    #[test]
+    fn the_writer_lock_decides_every_pair_of_stored_and_submitted_flags() {
+        let locked = Err(PostSaveRefusal::PublishedLocked);
+        let featured = Err(PostSaveRefusal::FeaturedRequiresPublish);
+        let flags = |published, featured| PostFlags {
+            featured,
+            published,
+        };
+        // Stored and submitted (published, featured), and a writer's answer.
+        for (stored, submitted, writer_s) in [
+            ((false, false), (false, false), Ok(())),
+            ((false, false), (false, true), featured),
+            ((false, false), (true, false), locked),
+            ((false, false), (true, true), locked),
+            ((false, true), (false, false), featured),
+            ((false, true), (false, true), Ok(())),
+            ((false, true), (true, false), locked),
+            ((false, true), (true, true), locked),
+            ((true, false), (false, false), locked),
+            ((true, false), (false, true), locked),
+            ((true, false), (true, false), locked),
+            ((true, false), (true, true), locked),
+            ((true, true), (false, false), locked),
+            ((true, true), (false, true), locked),
+            ((true, true), (true, false), locked),
+            ((true, true), (true, true), locked),
+        ] {
+            let stored = flags(stored.0, stored.1);
+            let submitted = flags(submitted.0, submitted.1);
+            for (grants, expected) in [
+                (account(&[Role::Writer], &[]), writer_s),
+                (account(&[], &[Permission::EditPosts]), writer_s),
+                (
+                    account(&[Role::Writer], &[Permission::PublishPosts]),
+                    Ok(()),
+                ),
+                (account(&[Role::Supervisor], &[]), Ok(())),
+                (account(&[Role::Admin], &[]), Ok(())),
+            ] {
+                assert_eq!(
+                    check_post_save(&grants, stored, submitted),
+                    expected,
+                    "{stored:?} -> {submitted:?}, {grants:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1622,6 +1737,27 @@ mod tests {
             // And it adds what it confers.
             prop_assert!(added_role.permissions().iter().all(|p| with_role.contains(p)));
             prop_assert!(with_grant.contains(&added_grant));
+        }
+
+        #[test]
+        fn only_publish_posts_opens_the_writer_lock(
+            roles in roles(),
+            grants in grants(),
+            (stored_published, stored_featured) in any::<(bool, bool)>(),
+            (published, featured) in any::<(bool, bool)>(),
+        ) {
+            let account = account(&roles, &grants);
+            let may_publish = account.effective().contains(&Permission::PublishPosts);
+            let stored = PostFlags {
+                featured: stored_featured,
+                published: stored_published,
+            };
+            let unlocked = !stored_published && !published && stored_featured == featured;
+            prop_assert_eq!(
+                check_post_save(&account, stored, PostFlags { featured, published }).is_ok(),
+                may_publish || unlocked
+            );
+            prop_assert_eq!(may_edit_post(published, &account), may_publish || !published);
         }
 
         #[test]

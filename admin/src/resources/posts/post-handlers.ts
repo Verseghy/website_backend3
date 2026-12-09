@@ -8,7 +8,8 @@
  *
  * The server answers a post as the `PostResponse` binding, without its body,
  * and a save sends the `PostRequest` binding; every route asks for `edit
- * posts` (ADR 0007 §4). Publishing and the trash come with their own slices.
+ * posts` (ADR 0007 §4), and a save that publishes or features a post for
+ * `publish posts` too (ADR 0018 §1.2). The trash comes with its own slice.
  */
 import type { PostDefaultsResponse } from "@/bindings/PostDefaultsResponse"
 import type { PostRequest } from "@/bindings/PostRequest"
@@ -138,20 +139,22 @@ export function parsePostDefaults(
 /**
  * The request that saves a post, from the post form's values.
  *
- * @param data - ra-core's form values: the six properties and, on an edit,
+ * @param data - ra-core's form values: the eight properties and, on an edit,
  *   the rest of the record, which the server would refuse (SHR-10).
- * @returns the DTO's six members and nothing else, the texts as typed: the
+ * @returns the DTO's eight members and nothing else, the texts as typed: the
  *   server trims and checks them. An emptied title or colour (`null`) is sent
  *   as `""`, and an emptied date as `null`, which the server refuses at that
- *   field; an emptied description as `null` too, which stores none. The labels
- *   and the author are sent as the form holds them, `[]` and `null` for none:
- *   the server refuses a value that is missing or no id (`invalid_body`), where
- *   `[]` or `null` in its place would take them off the post.
+ *   field; an emptied description as `null` too, which stores none. The labels,
+ *   the author and the two flags are sent as the form holds them, `[]` and
+ *   `null` for no labels and author: the server refuses a value that is missing
+ *   or of another type (`invalid_body`), where a default in its place would
+ *   take them off the post or unpublish it.
  */
 export function postRequest(
   data: Readonly<Record<string, unknown>>
 ): PostRequest {
   const { title, description, date, label_ids, author_id, color } = data
+  const { featured, published } = data
   return {
     title: typeof title === "string" ? title : "",
     description: typeof description === "string" ? description : null,
@@ -159,6 +162,8 @@ export function postRequest(
     label_ids: label_ids as PostRequest["label_ids"],
     author_id: author_id as PostRequest["author_id"],
     color: typeof color === "string" ? color : "",
+    featured: featured as PostRequest["featured"],
+    published: published as PostRequest["published"],
   }
 }
 

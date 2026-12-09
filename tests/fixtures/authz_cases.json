@@ -187,7 +187,7 @@
       "resource": "posts",
       "action": "export",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "publish", "history"],
       "expected": false
     },
     {
@@ -259,7 +259,7 @@
       "resource": "posts",
       "action": "purge",
       "record": { "id": 3 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "publish", "history"],
       "expected": false
     },
     {
@@ -880,13 +880,80 @@
       "expected": false
     },
     {
-      "name": "publish posts does not edit a published post either, until the publishing slice",
+      "name": "edit posts with publish posts edits a published post",
       "permissions": ["edit posts", "publish posts"],
       "is_admin": false,
       "resource": "posts",
       "action": "edit",
       "record": { "id": 7, "published": true },
+      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "expected": true
+    },
+    {
+      "name": "the admin role edits a published post",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "posts",
+      "action": "edit",
+      "record": { "id": 7, "published": true },
+      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit posts with publish posts publishes a draft",
+      "permissions": ["edit posts", "publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "publish",
+      "record": { "id": 7, "published": false },
+      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit posts with publish posts publishes a new post",
+      "permissions": ["edit posts", "publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "publish",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone may not publish a draft",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "publish",
+      "record": { "id": 7, "published": false },
       "access": ["list", "show", "create", "edit", "history"],
+      "expected": false
+    },
+    {
+      "name": "publish posts without edit posts may not publish a draft",
+      "permissions": ["publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "publish",
+      "record": { "id": 7, "published": false },
+      "access": [],
       "expected": false
     },
     {

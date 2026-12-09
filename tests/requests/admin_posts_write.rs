@@ -1,23 +1,34 @@
 //! `POST /api/admin/posts` and `PUT /api/admin/posts/{id}`, the day that the
 //! post form fills in, `GET /api/admin/posts/defaults`, and the history of a
-//! post (parity POS-F01, POS-H09, POS-H11, POS-H14, POS-H16, SHR-08 to
-//! SHR-11, SHR-13; ADR 0005, ADR 0007 §4, ADR 0009, ADR 0010, ADR 0011 §2-§8,
-//! ADR 0018 §1, ADR 0021 §4).
+//! post (parity POS-F01, POS-H04, POS-H09, POS-H11, POS-H14, POS-H16, SHR-08
+//! to SHR-11, SHR-13; ADR 0005, ADR 0007 §4, §5, ADR 0009, ADR 0010, ADR 0011
+//! §2-§8, ADR 0018 §1, ADR 0021 §4).
 //!
 //! Who may write: `edit posts` only, and nobody without a session, before the
 //! body is read; `publish posts` alone writes nothing. What a write answers:
 //! the saved post, trimmed (`201` for a create, `200` for an edit), with its
-//! labels, its revision and its one activity entry, labelled with the title,
+//! labels, its revision and its activity entry, labelled with the title,
 //! written in one transaction, so a refused entry takes all of them back;
-//! `422 invalid_body` for a body with any member but the six properties, and
+//! `422 invalid_body` for a body with any member but the eight properties, and
 //! `413 body_too_large` for one above the JSON limit; a `422` on the first
 //! field that cannot be stored, `422 post.date_required` for a save without a
 //! date, `422 field_unavailable_record` for a label or an author that is
-//! missing or in the trash; `404` for an edit of a post that is missing or in
-//! the trash; and `403 post.published_locked` for an edit of a published post,
-//! whoever sends it, also when it was published while the edit was under way. A
-//! refused write writes nothing, and neither does any read: the preview token
-//! is made by the create. `tests/models/posts_write.rs` covers the model.
+//! missing or in the trash; and `404` for an edit of a post that is missing or
+//! in the trash.
+//!
+//! The writer lock (ADR 0018 §1.2): without `publish posts`, `403
+//! post.published_locked` for publishing a post and for every save of a
+//! published one, also when it was published while the edit was under way, and
+//! `403 post.featured_requires_publish` for a changed `featured`; with it,
+//! each of them is saved. What a published post lacks is `422
+//! post.author_required` or `422 post.index_image_required`. A save writes
+//! one activity entry, and one that changes `published` a second, `publish` or
+//! `unpublish`: a reading of ADR 0011 §5 that awaits the maintainer's answer
+//! (`models::posts`).
+//!
+//! A refused write writes nothing, and neither does any read: the preview
+//! token is made by the create. `tests/models/posts_write.rs` covers the
+//! model.
 //!
 //! Every request carries the admin origin in `Origin`, as the admin UI's does
 //! (ADR 0044). Every account and post is invented.
@@ -133,7 +144,17 @@ fn linked(title: &str, label_ids: &Value, author_id: &Value) -> Value {
         "label_ids": label_ids,
         "author_id": author_id,
         "color": "#1E88E5",
+        "featured": false,
+        "published": false,
     })
+}
+
+/// A valid body of a post by the author 900 with the two flags.
+fn flagged(title: &str, published: bool, featured: bool) -> Value {
+    let mut body = linked(title, &json!([]), &json!(900));
+    body["published"] = json!(published);
+    body["featured"] = json!(featured);
+    body
 }
 
 /// Creates a post through the API as `user` and returns its id.
@@ -283,6 +304,8 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
             "label_ids": [901, 900, 901],
             "author_id": 900,
             "color": " #1e88E5 ",
+            "featured": false,
+            "published": false,
         });
         let response = send(&server, &ctx, &Method::POST, LIST, &user, &body).await;
         assert_eq!(response.status_code(), StatusCode::CREATED);
@@ -382,6 +405,8 @@ async fn an_edit_answers_200_with_the_author_and_keeps_the_token() {
             "label_ids": [],
             "author_id": 900,
             "color": "#FDD835",
+            "featured": false,
+            "published": false,
         });
         let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
@@ -785,24 +810,33 @@ async fn a_description_without_text_is_stored_as_null() {
 
 #[tokio::test]
 async fn a_body_that_is_not_the_post_request_is_refused_whole() {
-    // SHR-10: a writer cannot publish or feature a post, or choose its token.
+    // SHR-10: nobody chooses a post's token or its id.
     with_server(|server, ctx| async move {
         let user = writer(&ctx).await;
         let id = create(&server, &ctx, &user, "Hír").await;
         let before = (totals(&ctx).await, stored(&ctx, id).await);
         let mut bodies = vec![
             r#"{"title":"#.to_owned(),
-            json!(["Hír", null, "2026-10-24", [], null, "#1E88E5"]).to_string(),
+            json!(["Hír", null, "2026-10-24", [], null, "#1E88E5", false, false]).to_string(),
         ];
-        // The labels and the author too: left out, they would come off the post.
-        for member in ["title", "label_ids", "author_id", "color"] {
+        // The labels, the author and the flags too: left out, they would come
+        // off the post.
+        for member in [
+            "title",
+            "label_ids",
+            "author_id",
+            "color",
+            "featured",
+            "published",
+        ] {
             let mut body = post("Hír");
             body.as_object_mut().expect("an object").remove(member);
             bodies.push(body.to_string());
         }
         for (member, value) in [
-            ("published", json!(true)),
-            ("featured", json!(true)),
+            ("published", Value::Null),
+            ("featured", json!("true")),
+            ("index_image", json!("index/0f1e.jpg")),
             ("preview_token", json!("titok")),
             ("author_name", Value::Null),
             ("id", json!(id)),
@@ -846,31 +880,349 @@ async fn a_body_that_is_not_the_post_request_is_refused_whole() {
     .await;
 }
 
+/// One save of the table of ADR 0018 §1.2: what the post is, what the save
+/// makes it, and the code a writer gets, `None` for a save that every editor
+/// may make. A flag pair is (published, featured).
+struct LockCase {
+    /// The save, as the ADR's table names it.
+    row: &'static str,
+    /// The stored flags, `None` for a create.
+    stored: Option<(bool, bool)>,
+    /// The submitted flags.
+    submitted: (bool, bool),
+    /// The revision that the save says it was loaded from.
+    revert_of: Option<i32>,
+    /// What a writer is refused with.
+    writer: Option<&'static str>,
+}
+
+/// The rows of ADR 0018 §1.2 that have a route: the trash and the preview
+/// link bring theirs.
+const LOCK_CASES: &[LockCase] = {
+    const LOCKED: Option<&str> = Some("post.published_locked");
+    const FEATURED: Option<&str> = Some("post.featured_requires_publish");
+    const fn case(
+        row: &'static str,
+        stored: Option<(bool, bool)>,
+        submitted: (bool, bool),
+        revert_of: Option<i32>,
+        writer: Option<&'static str>,
+    ) -> LockCase {
+        LockCase {
+            row,
+            stored,
+            submitted,
+            revert_of,
+            writer,
+        }
+    }
+    const DRAFT: (bool, bool) = (false, false);
+    const FEATURED_DRAFT: (bool, bool) = (false, true);
+    const PUBLISHED: (bool, bool) = (true, false);
+    const BOTH: (bool, bool) = (true, true);
+    &[
+        case("create a draft", None, DRAFT, None, None),
+        case("edit a draft", Some(DRAFT), DRAFT, None, None),
+        case(
+            "edit a featured draft",
+            Some(FEATURED_DRAFT),
+            FEATURED_DRAFT,
+            None,
+            None,
+        ),
+        case("revert a draft", Some(DRAFT), DRAFT, Some(1), None),
+        case("publish", Some(DRAFT), PUBLISHED, None, LOCKED),
+        case(
+            "publish with a revert",
+            Some(DRAFT),
+            PUBLISHED,
+            Some(1),
+            LOCKED,
+        ),
+        case("unpublish", Some(PUBLISHED), DRAFT, None, LOCKED),
+        case(
+            "edit a published post",
+            Some(PUBLISHED),
+            PUBLISHED,
+            None,
+            LOCKED,
+        ),
+        case(
+            "revert a published post",
+            Some(PUBLISHED),
+            PUBLISHED,
+            Some(1),
+            LOCKED,
+        ),
+        case(
+            "create a featured draft",
+            None,
+            FEATURED_DRAFT,
+            None,
+            FEATURED,
+        ),
+        case(
+            "feature a draft",
+            Some(DRAFT),
+            FEATURED_DRAFT,
+            None,
+            FEATURED,
+        ),
+        case(
+            "no longer feature a draft",
+            Some(FEATURED_DRAFT),
+            DRAFT,
+            None,
+            FEATURED,
+        ),
+        case(
+            "feature a published post",
+            Some(PUBLISHED),
+            BOTH,
+            None,
+            LOCKED,
+        ),
+    ]
+};
+
 #[tokio::test]
-async fn a_published_post_is_edited_by_nobody_and_stays_as_it_is() {
-    // Drafts only, until the slice that lets `publish posts` edit a
-    // published post (ADR 0018 §1.2).
+async fn the_writer_lock_answers_each_row_and_role_of_adr_0018() {
     with_server(|server, ctx| async move {
-        let editor = writer(&ctx).await;
-        let admin = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
-        let id = create(&server, &ctx, &editor, "Hír").await;
+        let writer = writer(&ctx).await;
+        let id = create(&server, &ctx, &writer, "Hír").await;
+        // The author and the index image that a published post needs.
         write(&ctx, PUBLISH).await;
-        let before = (totals(&ctx).await, stored(&ctx, id).await);
+        let both = [Permission::EditPosts, Permission::PublishPosts];
+        let publish = [Permission::PublishPosts];
+        let accounts = [
+            (writer, false),
+            (
+                granted(&ctx, "bejegyzesek@example.test", &[Permission::EditPosts]).await,
+                false,
+            ),
+            (
+                account_with(&ctx, "iro2@example.test", &[Role::Writer], &publish, |_| {}).await,
+                true,
+            ),
+            (granted(&ctx, "kozzetevo@example.test", &both).await, true),
+            (
+                account_with(&ctx, "fo@example.test", &[Role::Supervisor], &[], |_| {}).await,
+                true,
+            ),
+            (
+                account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await,
+                true,
+            ),
+        ];
+        for (user, may_publish) in &accounts {
+            for case in LOCK_CASES {
+                let name = format!("{:?}: {}", user.email, case.row);
+                let (published, featured) = case.stored.unwrap_or_default();
+                write(
+                    &ctx,
+                    &format!(
+                        "UPDATE posts SET published = {published}, featured = {featured}, \
+                         title = 'Hír' WHERE id = {id}"
+                    ),
+                )
+                .await;
+                let before = (totals(&ctx).await, stored(&ctx, id).await);
+                let mut body = flagged("Más", case.submitted.0, case.submitted.1);
+                if let Some(revision) = case.revert_of {
+                    body["revert_of"] = json!(revision);
+                }
+                let (method, path, success) = match case.stored {
+                    None => (Method::POST, LIST.to_owned(), StatusCode::CREATED),
+                    Some(_) => (Method::PUT, format!("{LIST}/{id}"), StatusCode::OK),
+                };
+                let response = send(&server, &ctx, &method, &path, user, &body).await;
+                if let Some(code) = case.writer.filter(|_| !may_publish) {
+                    assert_envelope(
+                        &response,
+                        StatusCode::FORBIDDEN,
+                        code,
+                        &Value::Null,
+                        &json!({}),
+                        &name,
+                    );
+                    let after = (totals(&ctx).await, stored(&ctx, id).await);
+                    assert_eq!(after, before, "{name}: a refused write writes nothing");
+                } else {
+                    assert_eq!(response.status_code(), success, "{name}");
+                    let saved = response.json::<Value>();
+                    assert_eq!(saved["title"], json!("Más"), "{name}");
+                    assert_eq!(
+                        (&saved["published"], &saved["featured"]),
+                        (&body["published"], &body["featured"]),
+                        "{name}"
+                    );
+                }
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_published_post_needs_a_live_author_and_an_index_image() {
+    // ADR 0018 §1.3, and ADR 0009 for the image: a 422 on the field, never a
+    // 500 of the table's CHECKs.
+    with_server(|server, ctx| async move {
+        let writer = writer(&ctx).await;
+        let editor = account_with(&ctx, "fo@example.test", &[Role::Supervisor], &[], |_| {}).await;
+        write(&ctx, LINKS).await;
+        let id = create(&server, &ctx, &writer, "Hír").await;
         let path = format!("{LIST}/{id}");
-        let mut revert = post("Hír");
-        revert["revert_of"] = json!(1);
-        for user in [&editor, &admin] {
-            for body in [&post("Más"), &revert] {
+        let published_by = |author_id: Value| {
+            let mut body = flagged("Más", true, false);
+            body["author_id"] = author_id;
+            body
+        };
+        let before = (totals(&ctx).await, stored(&ctx, id).await);
+        for (author_id, code, field) in [
+            (Value::Null, "post.author_required", "author_id"),
+            (json!(902), "post.author_required", "author_id"),
+            (json!(999_999), "post.author_required", "author_id"),
+            (json!(900), "post.index_image_required", "index_image"),
+        ] {
+            let body = published_by(author_id);
+            for (method, path) in [(Method::POST, LIST), (Method::PUT, path.as_str())] {
+                let case = format!("{method} {body}");
                 assert_envelope(
-                    &send(&server, &ctx, &Method::PUT, &path, user, body).await,
+                    &send(&server, &ctx, &method, path, &editor, &body).await,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    code,
+                    &json!(field),
+                    &json!({}),
+                    &case,
+                );
+                // A writer learns that the post is not theirs to publish.
+                assert_envelope(
+                    &send(&server, &ctx, &method, path, &writer, &body).await,
                     StatusCode::FORBIDDEN,
                     "post.published_locked",
                     &Value::Null,
                     &json!({}),
-                    &format!("{:?} {body}", user.email),
+                    &case,
                 );
             }
         }
+        assert_eq!((totals(&ctx).await, stored(&ctx, id).await), before);
+
+        // A label that cannot be used is named before the author: the order
+        // of the form.
+        let mut body = published_by(Value::Null);
+        body["label_ids"] = json!([902]);
+        assert_envelope(
+            &send(&server, &ctx, &Method::PUT, &path, &editor, &body).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "field_unavailable_record",
+            &json!("label_ids"),
+            &json!({}),
+            "a trashed label",
+        );
+
+        // A published post asks for them on every save, not only when it is
+        // published; as a draft it may lose its author.
+        write(
+            &ctx,
+            "UPDATE posts SET published = true, author_id = 900, index_image = 'index/0f1e.jpg'",
+        )
+        .await;
+        assert_envelope(
+            &send(
+                &server,
+                &ctx,
+                &Method::PUT,
+                &path,
+                &editor,
+                &published_by(Value::Null),
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "post.author_required",
+            &json!("author_id"),
+            &json!({}),
+            "a published post loses its author",
+        );
+        let draft = send(&server, &ctx, &Method::PUT, &path, &editor, &post("Más")).await;
+        assert_eq!(draft.status_code(), StatusCode::OK);
+        assert_eq!(draft.json::<Value>()["author_id"], Value::Null);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn publishing_and_unpublishing_write_an_entry_of_their_own() {
+    // The save's entry, then the `publish` or `unpublish` one. ADR 0011 §5
+    // names the actions only; two entries are the reading of `models::posts`.
+    with_server(|server, ctx| async move {
+        let editor = account_with(&ctx, "fo@example.test", &[Role::Supervisor], &[], |_| {}).await;
+        write(&ctx, LINKS).await;
+        let body = linked("Hír", &json!([]), &json!(900));
+        let created = send(&server, &ctx, &Method::POST, LIST, &editor, &body).await;
+        let id = created.json::<Value>()["id"].as_i64().expect("an id");
+        write(&ctx, "UPDATE posts SET index_image = 'index/0f1e.jpg'").await;
+        let path = format!("{LIST}/{id}");
+
+        // What each save submits, and the actions of the entries it writes.
+        let mut unpublish = flagged("Közzétett hír", false, true);
+        unpublish["revert_of"] = json!(1);
+        let saves = [
+            (
+                flagged("Hír", true, false),
+                vec![Action::Update, Action::Publish],
+            ),
+            (flagged("Közzétett hír", true, true), vec![Action::Update]),
+            (unpublish, vec![Action::Revert, Action::Unpublish]),
+            (flagged("Piszkozat", false, true), vec![Action::Update]),
+        ];
+        let mut seen = 1;
+        for (body, actions) in saves {
+            let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
+            assert_eq!(response.status_code(), StatusCode::OK, "{body}");
+            let (revisions, entries) = history(&ctx, id).await;
+            let written = &entries[seen..];
+            seen = entries.len();
+            assert_eq!(
+                written
+                    .iter()
+                    .map(|entry| entry.action().expect("an action"))
+                    .collect::<Vec<_>>(),
+                actions,
+                "{body}"
+            );
+            let revision = revisions.last().expect("a revision");
+            assert_eq!(revision.snapshot["published"], body["published"], "{body}");
+            assert_eq!(revision.snapshot["featured"], body["featured"], "{body}");
+            for entry in written {
+                assert_eq!(entry.actor(), Ok(Actor::User(editor.id)), "{body}");
+                assert_eq!(entry.revision_id, Some(revision.id), "{body}");
+                assert_eq!(entry.label.as_deref(), body["title"].as_str(), "{body}");
+                assert_eq!(entry.request_id, Some(request_id(&response)), "{body}");
+            }
+            // Only the save's own entry lists the changed fields.
+            assert!(written[0].details.is_some(), "{body}");
+            assert!(
+                written[1..].iter().all(|entry| entry.details.is_none()),
+                "{body}"
+            );
+        }
+
+        // One transaction (SHR-11): a refused second entry takes the save
+        // back.
+        let before = (totals(&ctx).await, stored(&ctx, id).await);
+        write(
+            &ctx,
+            "CREATE FUNCTION refuse_publish() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER refuse_publish BEFORE INSERT ON activity_log FOR EACH ROW \
+             WHEN (NEW.action = 'publish') EXECUTE FUNCTION refuse_publish()",
+        )
+        .await;
+        let body = flagged("Hír", true, true);
+        let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
+        assert_eq!(response.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!((totals(&ctx).await, stored(&ctx, id).await), before);
     })
     .await;

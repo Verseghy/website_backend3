@@ -1,10 +1,12 @@
 //! The post writes of the `posts` model (parity POS-F01, POS-H09, POS-H11,
-//! POS-H14, POS-H16, SHR-10, SHR-11; ADR 0011 §2-§7, ADR 0018 §1):
+//! POS-H04, POS-H14, POS-H16, SHR-10, SHR-11; ADR 0011 §2-§7, ADR 0018 §1):
 //! `Model::create` and `ActiveModel::edit` pass every check of the safety-net
 //! helper (`tests/support/safety_net.rs`) for a user and for the system, with
 //! activity entries labelled with the title; a new post is a draft with a
-//! preview token, which an edit keeps; an edit leaves the content, the images
-//! and the two flags alone, and its snapshot holds them; an undated draft gets
+//! preview token, which an edit keeps; an edit leaves the content and the
+//! images alone, writes the two flags, and its snapshot holds them all; a
+//! published post without a live author or an index image is refused before
+//! any write; an undated draft gets
 //! its date; a save that changes only the labels counts as one of the post; a
 //! label that a save adds and its author are live ones, also when one goes to
 //! the trash while the save waits, and a label in the trash stays on a post
@@ -17,11 +19,11 @@ use backend3::{
         activity::{Action, Actor, CHANGED_FIELDS_KEY},
         authz::Role,
         input::{FieldError, FieldRule},
-        posts::{PostInput, PostRevision},
+        posts::{PostFlags, PostInput, PostRevision, PublishError},
     },
     models::{
         activity_log, post_labels,
-        posts::{ActiveModel, EditPostError, Entity, Model},
+        posts::{ActiveModel, EditPostError, Entity, Model, refused_publish},
         revisions::{self, refused_field},
     },
 };
@@ -61,8 +63,23 @@ fn linked(
         .parse()
         .unwrap_or_else(|error| panic!("{date}: {error}"));
     let labels = label_ids.iter().copied();
-    PostInput::check(title, description, Some(day), labels, author_id, color)
-        .unwrap_or_else(|error| panic!("{title} {date} {color}: {error}"))
+    let flags = PostFlags::default();
+    PostInput::check(
+        title,
+        description,
+        Some(day),
+        labels,
+        author_id,
+        color,
+        flags,
+    )
+    .unwrap_or_else(|error| panic!("{title} {date} {color}: {error}"))
+}
+
+/// The input of a post of which only the author and the flags matter.
+fn flagged(author_id: Option<i64>, flags: PostFlags) -> PostInput {
+    let day = "2026-10-24".parse().expect("a day");
+    PostInput::check("Hír", None, Some(day), [], author_id, COLOR, flags).expect("valid")
 }
 
 /// The input of a post of which only the labels and the author matter.
@@ -288,14 +305,19 @@ async fn an_edit_leaves_every_other_column_and_the_label_in_the_trash_and_record
         .await
         .expect("a draft");
         let before = stored(db, 900).await;
-        let next = linked(
+        let next = PostInput::check(
             "Új terv",
             Some("Leírás"),
-            "2026-12-08",
-            &[5, 2],
+            Some("2026-12-08".parse().expect("a day")),
+            [5, 2],
             Some(7),
             COLOR,
-        );
+            PostFlags {
+                featured: true,
+                published: false,
+            },
+        )
+        .expect("valid");
         let saved = edit(db, 900, &next).await;
         assert_eq!(
             saved,
@@ -327,6 +349,62 @@ async fn an_edit_leaves_every_other_column_and_the_label_in_the_trash_and_record
                 "featured": true,
                 "published": false,
             })
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_post_is_published_only_with_a_live_author_and_an_index_image() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_links(db).await;
+        let published = PostFlags {
+            featured: true,
+            published: true,
+        };
+        let id = create(db, &links(&[], Some(7))).await.id;
+        for (author_id, error) in [
+            (None, PublishError::AuthorRequired),
+            (Some(9), PublishError::AuthorRequired),
+            (Some(999), PublishError::AuthorRequired),
+            (Some(7), PublishError::IndexImageRequired),
+        ] {
+            let next = flagged(author_id, published);
+            let txn = db.begin().await.expect("begin");
+            let created = Model::create(&txn, Actor::System, &next, None)
+                .await
+                .expect_err("no post to publish");
+            let post = Model::lock_live_by_id(&txn, id).await.expect("live");
+            let edited = post
+                .into_active_model()
+                .edit(&txn, Actor::System, &next, None, None)
+                .await
+                .expect_err("not published");
+            for refused in [created, edited] {
+                assert_eq!(refused_publish(&refused), Some(error), "{author_id:?}");
+                assert_eq!(refused_field(&refused), None, "{author_id:?}");
+            }
+            // The transaction still works: nothing reached a CHECK.
+            txn.commit().await.expect("commit");
+        }
+        assert_eq!(scalar(db, "SELECT count(*) FROM posts").await, 1);
+        assert_eq!(scalar(db, "SELECT count(*) FROM revisions").await, 1);
+
+        db.execute_unprepared("UPDATE posts SET index_image = 'index/0f1e.jpg'")
+            .await
+            .expect("an image");
+        let saved = edit(db, id, &flagged(Some(7), published)).await;
+        assert!(saved.published && saved.featured);
+        assert_eq!(latest_entry(db, id).await.action(), Ok(Action::Publish));
+        let saved = edit(db, id, &flagged(None, PostFlags::default())).await;
+        assert!(!saved.published && !saved.featured);
+        assert_eq!(latest_entry(db, id).await.action(), Ok(Action::Unpublish));
+        // Another refusal is not one about publishing.
+        assert_eq!(refused_publish(&ModelError::EntityNotFound), None);
+        assert_eq!(
+            refused_publish(&ModelError::wrap(EditPostError::NoId)),
+            None
         );
     })
     .await;

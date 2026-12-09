@@ -997,7 +997,8 @@ interface is `Clock` in `src/domain/clock.rs`.
 ## 8. Record an activity entry
 
 Every data change, sign-in or account event and media operation writes one
-entry to the append-only `activity_log` (ADR 0011 section 5). The pure parts
+entry to the append-only `activity_log` (ADR 0011 section 5); publishing a
+post is the exception so far (step 1, `revision_id`). The pure parts
 are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
 `changed_field_names`); the model is `src/models/activity_log.rs`.
 
@@ -1011,7 +1012,13 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      record. A create, update or revert gets its entry from
      `models::revisions::record_save`, which sets the record and the
      revision for it (recipe 2 step 3), so an entry is built by hand only
-     for an action that writes no revision, such as a delete or a restore;
+     for an action that writes no revision, such as a delete or a restore.
+     One save so far writes a second entry: a post's save that changes
+     `published` adds a `publish` or `unpublish` entry about the same
+     revision (`record_save` in `src/models/posts.rs`). ADR 0011 section 5
+     names these actions and does not say whether they replace the save's
+     entry, so this is a reading that awaits the maintainer's answer: copy
+     it to no other resource before that;
    - `label`: the display label of a content record (its title or name), so
      the log stays readable after a purge. Only with an `entity`, and never
      on a sign-in or account entry or for `users`, `authors` or
@@ -1269,7 +1276,9 @@ outside the table; its documentation lists what a text check cannot see.
    A record-level rule (a published post, the user guards of ADR 0007
    section 6) is not a route requirement: the handler checks it after
    loading the record, with a function of `src/domain/authz.rs`, and
-   answers its own `403` code.
+   answers its own `403` code. A rule about what a save may change compares
+   the submitted values with those of the locked row, as `check_post_save`
+   does for the posts, and is asked before the model's own refusals.
 3. **What the guard answers.** First, for every requirement, `Public`
    included: a write (`POST`, `PUT`, `PATCH`, `DELETE`) that carries the
    session cookie or the two-factor cookie without exactly one `Origin`

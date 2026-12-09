@@ -1,34 +1,49 @@
 /**
  * The create and edit pages of the posts, „bejegyzések” (parity POS-F01,
- * POS-H11, POS-H14, SHR-06, SHR-08; ADR 0018 §1): one form with the old
- * admin's tabs, „Tulajdonságok”, „Tartalom”, „Képek” and „Közzététel”. Only
- * the first one has its inputs: the title, the short description, the date,
- * the labels, the author and the colour. The other tabs come with their own
- * slices.
+ * POS-H04, POS-H11, POS-H14, SHR-06, SHR-08; ADR 0018 §1): one form with the
+ * old admin's tabs, „Tulajdonságok”, „Tartalom”, „Képek” and „Közzététel”. The
+ * first one has the title, the short description, the date, the labels, the
+ * author and the colour, the last one the switches „Közzétéve” and „Kiemelt”.
+ * The other two come with their own slices.
  *
  * - The date is required on every save. A new post, and a draft without a
  *   date, open with today's date in Europe/Budapest filled in (ADR 0018
  *   §1.3). It is the server's day: the browser's clock or zone may be wrong.
  *   That writes nothing: the date is stored with the first save.
- * - Only a draft can be edited yet. Every way here is hidden on a published
- *   post, and one opened by its address is shown read only.
+ * - The writer lock (ADR 0018 §1.2): without `publish posts` the two switches
+ *   are disabled, every way here is hidden on a published post, and one opened
+ *   by its address is shown read only. The form asks `canAccess` with the post
+ *   itself: ra-core's edit page asks without a record (ADR 0018 §1.2).
+ * - The lock can refuse an open form: another editor has published or
+ *   featured the post since it was read. The post is then read again, and the
+ *   form shows the stored state beside what was typed.
+ * - „Visszaállítás erre a változatra” loads the two switches like every other
+ *   field (ADR 0011 §4). The save of a version from before the post was
+ *   published therefore unpublishes it, and a writer's save of a version with
+ *   other switches than the draft's is refused.
  * - The labels and the author are picked among the live ones. A draft may
  *   have neither. A label that went to the trash stays on the post until the
- *   editor takes it off, so a restore brings it back (ADR 0011 §3).
+ *   editor takes it off, so a restore brings it back (ADR 0011 §3). A
+ *   published post needs a live author.
  *
  * Every other rule is the server's alone, shown at its input in Hungarian
  * (SHR-18), as on the label form.
  */
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  HttpError,
   required,
   useCanAccess,
   useDataProvider,
   useRecordContext,
 } from "ra-core"
+import { useEffect } from "react"
 
+import { parseErrorEnvelope } from "@/api/error-envelope"
+import { invalidateAccessChecks } from "@/auth/access-checks"
+import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { PostResponse } from "@/bindings/PostResponse"
-import { TextInput } from "@/components/admin"
+import { BooleanInput, TextInput } from "@/components/admin"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import { useT } from "@/i18n/keys"
 import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
@@ -48,11 +63,62 @@ import { POSTS_RESOURCE } from "./post-handlers"
 /** One validator for every render, so react-hook-form sees no new rule. */
 const REQUIRED = required()
 
+/** The refusals of the writer lock (ADR 0018 §1.2). */
+const LOCK_REFUSALS: readonly string[] = [
+  "post.published_locked",
+  "post.featured_requires_publish",
+] satisfies readonly ErrorCode[]
+
+/**
+ * Reads the post again when the writer lock refused its save.
+ *
+ * The form sends both switches as it read them, so without this every further
+ * save would be refused too. `ResourceForm` keeps what was typed, an untouched
+ * switch gets the stored value, and a post that was published meanwhile
+ * becomes read only ({@link useAccessOfShownState}).
+ *
+ * @returns the `onSettled` of the edit page's save. The notification stays
+ *   `ResourceEdit`'s, in `onError`.
+ */
+function useReadAgainWhenLocked(): (saved: unknown, error: unknown) => void {
+  const queryClient = useQueryClient()
+  return (_saved, error) => {
+    const code =
+      error instanceof HttpError
+        ? parseErrorEnvelope(error.body)?.error
+        : undefined
+    if (code !== undefined && LOCK_REFUSALS.includes(code)) {
+      // Not returned: the save would count as running until it is read.
+      void queryClient.invalidateQueries({
+        queryKey: [POSTS_RESOURCE, "getOne"],
+      })
+    }
+  }
+}
+
+/**
+ * Asks ra-core's access questions again when the page shows another state of
+ * the post: after a save that published or unpublished it, and when a newly
+ * read record brings what another editor did. ra-core keeps an answer under
+ * the post's id, so a post published meanwhile would stay open for a writer.
+ */
+function useAccessOfShownState(): void {
+  const queryClient = useQueryClient()
+  const post = useRecordContext<PostResponse>()
+  const id = post?.id
+  const published = post?.published
+  useEffect(() => {
+    if (id !== undefined) {
+      void invalidateAccessChecks(queryClient)
+    }
+  }, [queryClient, id, published])
+}
+
 /**
  * Whether the page's post may not be edited (`RECORD_RULES`).
  *
- * @returns `true` for a published post; `false` on the create page, and until
- *   the question is answered.
+ * @returns `true` for a published post without `publish posts`; `false` on the
+ *   create page, and until the question is answered.
  */
 function useIsLocked(): boolean {
   const record = useRecordContext<PostResponse>()
@@ -126,6 +192,43 @@ function PostProperties() {
 }
 
 /**
+ * The „Közzététel” tab: the two switches that `publish posts` may change.
+ *
+ * @returns the switches, disabled under a notice for an editor without it.
+ */
+function PostPublishing() {
+  const t = useT()
+  const { canAccess } = useCanAccess({
+    action: "publish",
+    resource: POSTS_RESOURCE,
+  })
+  // `readOnly` and not `disabled`: react-hook-form leaves a disabled input out
+  // of the save, which sends both values (`PostRequest`). The kit disables the
+  // switch for either.
+  const readOnly = canAccess !== true
+  return (
+    <>
+      {canAccess === false ? (
+        <p className="rounded-md border p-3 text-sm">
+          {t("resources.posts.help.publish_posts_needed")}
+        </p>
+      ) : null}
+      <BooleanInput
+        source="published"
+        label="enums.post_state.published"
+        helperText="resources.posts.help.published"
+        readOnly={readOnly}
+      />
+      <BooleanInput
+        source="featured"
+        helperText="resources.posts.help.featured"
+        readOnly={readOnly}
+      />
+    </>
+  )
+}
+
+/**
  * What a tab shows until its slice fills it.
  *
  * @returns the notice.
@@ -159,7 +262,7 @@ const POST_TABS: FormTabsProps["tabs"] = [
   {
     name: "publishing",
     label: "resources.posts.tabs.publishing",
-    content: <ComingTab />,
+    content: <PostPublishing />,
   },
 ]
 
@@ -213,6 +316,7 @@ function useToday(needed: boolean): {
  *   form that the editor is already typing into.
  */
 function PostForm() {
+  useAccessOfShownState()
   const post = useRecordContext<PostResponse>()
   const isUndated = (post?.date ?? null) === null
   const { isPending, date } = useToday(isUndated)
@@ -221,7 +325,13 @@ function PostForm() {
   }
   return (
     <ResourceForm
-      defaultValues={{ date, label_ids: [], author_id: null }}
+      defaultValues={{
+        date,
+        label_ids: [],
+        author_id: null,
+        featured: false,
+        published: false,
+      }}
       // ra-core's default values fill in a missing field, not a `null` one, so
       // an undated draft goes into the form as a record with the date.
       record={post?.date === null ? { ...post, date: date ?? null } : post}
@@ -250,8 +360,9 @@ export function PostCreate() {
  * @returns the page.
  */
 export function PostEdit() {
+  const onSettled = useReadAgainWhenLocked()
   return (
-    <ResourceEdit>
+    <ResourceEdit mutationOptions={{ onSettled }}>
       <PostForm />
     </ResourceEdit>
   )

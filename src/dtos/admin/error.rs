@@ -62,8 +62,12 @@
 //! name that a live label already has (ADR 0021 §4's 409 row).
 //!
 //! The post writes add `post.date_required`, the `422` of a save without a
-//! date (ADR 0018 §1.3), and `post.published_locked`, the first `403` of a
-//! record-level rule: a published post is not edited yet (ADR 0018 §1.2).
+//! date (ADR 0018 §1.3), and the two `403`s of the writer lock, a
+//! record-level rule (ADR 0018 §1.2): `post.published_locked` for publishing
+//! a post and for any save of a published one, `post.featured_requires_publish`
+//! for a changed `featured`. What a published post must have is a `422` each:
+//! `post.author_required` (ADR 0018 §1.3) and `post.index_image_required`
+//! (ADR 0009, "Post index image").
 //!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
@@ -284,9 +288,22 @@ pub enum ErrorCode {
     /// `422`: a post save without a date. `field`: `date`.
     #[serde(rename = "post.date_required")]
     PostDateRequired,
-    /// `403`: an edit of a published post, which cannot be edited yet.
+    /// `403`: publishing a post, or a save of a published one, also to
+    /// unpublish it, by an account without `publish posts`.
     #[serde(rename = "post.published_locked")]
     PostPublishedLocked,
+    /// `403`: a save that changes whether a post is featured, by an account
+    /// without `publish posts`.
+    #[serde(rename = "post.featured_requires_publish")]
+    PostFeaturedRequiresPublish,
+    /// `422`: a save of a post as published without an author, or with one
+    /// that does not exist or is in the trash. `field`: `author_id`.
+    #[serde(rename = "post.author_required")]
+    PostAuthorRequired,
+    /// `422`: a save of a post as published without an index image. `field`:
+    /// `index_image`.
+    #[serde(rename = "post.index_image_required")]
+    PostIndexImageRequired,
     /// `409`: another account, one in the trash included, already has the
     /// e-mail address, compared without regard to case. `field`: `email`;
     /// `params`: `email`, the address as sent, trimmed.
@@ -358,6 +375,7 @@ impl ErrorCode {
             | Self::PasswordChangeRequired
             | Self::OriginMismatch
             | Self::PostPublishedLocked
+            | Self::PostFeaturedRequiresPublish
             | Self::UserOwnEmail => 403,
             // ADR 0021 §4's 429 row.
             Self::TooManyAttempts => 429,
@@ -414,6 +432,8 @@ impl ErrorCode {
             | Self::FieldUnavailableRecord
             | Self::InvalidRevertOf
             | Self::PostDateRequired
+            | Self::PostAuthorRequired
+            | Self::PostIndexImageRequired
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
@@ -519,7 +539,16 @@ impl ErrorCode {
                 "The label cannot be restored: a live label has its name (compared without case)"
             }
             Self::PostDateRequired => "The post's date is required",
-            Self::PostPublishedLocked => "A published post cannot be edited",
+            Self::PostPublishedLocked => {
+                "Publishing a post and saving a published one need the permission `publish posts`"
+            }
+            Self::PostFeaturedRequiresPublish => {
+                "Changing whether a post is featured needs the permission `publish posts`"
+            }
+            // The refusal sends its own text, which names the field
+            // (`dtos::admin::posts`); these are the fallbacks.
+            Self::PostAuthorRequired => "A published post needs an author that is not in the trash",
+            Self::PostIndexImageRequired => "A published post needs an index image",
             Self::UserEmailTaken => {
                 "Another account already has this e-mail address, compared without regard to case"
             }
@@ -691,6 +720,17 @@ mod tests {
             ),
             (ErrorCode::PostDateRequired, 422, "post.date_required"),
             (ErrorCode::PostPublishedLocked, 403, "post.published_locked"),
+            (
+                ErrorCode::PostFeaturedRequiresPublish,
+                403,
+                "post.featured_requires_publish",
+            ),
+            (ErrorCode::PostAuthorRequired, 422, "post.author_required"),
+            (
+                ErrorCode::PostIndexImageRequired,
+                422,
+                "post.index_image_required",
+            ),
             (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
             (ErrorCode::UserOwnEmail, 403, "user.own_email"),
             (ErrorCode::MediaInvalidPath, 422, "media.invalid_path"),
@@ -764,7 +804,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "user.email_taken" | "user.own_email" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");
