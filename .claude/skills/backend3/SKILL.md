@@ -1288,8 +1288,11 @@ outside the table; its documentation lists what a text check cannot see.
    password on the own account page, such as turning two-factor sign-in off
    (`controllers/admin/two_factor.rs`), and ADR 0066 the use of a one-time
    reset link (`controllers/admin/credentials.rs`; research: DECISIONS R50
-   (D219)). The steps of any other check of a password may run on only once
-   an ADR names that check, with the maintainer's answer. `Busy` and
+   (D219)). The sign-in's TOTP step (`controllers/admin/totp_step.rs`) runs
+   its steps the same way, as the end of a password sign-in; that reading of
+   ADR 0057 §1 is pending until the maintainer answers and an ADR names the
+   step. The steps of any other check of a password may run on only once an
+   ADR names that check, with the maintainer's answer. `Busy` and
    `NoConnection` are answered with `server_busy_response` and count as no
    failure.
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,

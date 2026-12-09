@@ -118,7 +118,7 @@ fn session_claims(tv: i32, scope: SessionScope) -> Value {
 /// How [`hand_made`] signs a token: the `alg` of its header and the
 /// signature that goes with it.
 #[derive(Debug, Clone, Copy)]
-enum Signing {
+pub(super) enum Signing {
     /// HMAC-SHA-512, the algorithm Loco signs and accepts.
     Hs512,
     /// HMAC-SHA-256 with the same key: another algorithm of the same family,
@@ -132,7 +132,7 @@ enum Signing {
 /// makes one, signed as `signing` says. It lets a test choose `exp`, which
 /// Loco always sets to the wall clock plus a lifetime, and the algorithm,
 /// which Loco fixes. [`sessions_outlive_a_loco_update`] pins its form.
-fn hand_made(signing: Signing, secret: &str, claims: &Value) -> String {
+pub(super) fn hand_made(signing: Signing, secret: &str, claims: &Value) -> String {
     let key = STANDARD.decode(secret).expect("a base64 secret");
     let alg = match signing {
         Signing::Hs512 => "HS512",
@@ -325,7 +325,7 @@ fn unauthorized() -> Value {
 
 /// A key made at run time, not the configured one: every byte of the
 /// configured key flipped.
-fn other_secret(secret: &str) -> String {
+pub(super) fn other_secret(secret: &str) -> String {
     let flipped: Vec<u8> = STANDARD
         .decode(secret)
         .expect("base64")

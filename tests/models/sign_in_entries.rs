@@ -20,6 +20,7 @@ use backend3::{
     controllers::admin::auth::sign_in_rules,
     domain::{
         activity::{Action, Actor, EntryError},
+        password_step::PasswordStep as Step,
         throttle::ThrottleKey,
     },
     models::{
@@ -150,6 +151,60 @@ fn entry_error(error: &ModelError) -> &EntryError {
 }
 
 #[tokio::test]
+async fn authenticate_leads_a_right_password_with_two_factor_on_to_the_code() {
+    // ADR 0006 §4: the right password of an account with two-factor on
+    // opens no session; the code comes next, with the step that the
+    // password rules decided. A wrong password, and a password that the
+    // rules refuse, fail as they do without two-factor.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let on = |new: &mut ActiveModel| {
+            new.totp_enabled_at = ActiveValue::Set(Some(instant()));
+        };
+        let two_factor = account(db, "ketlepcsos@example.test", on).await;
+        let due = account(db, "ketlepcsos-csere@example.test", |new| {
+            on(new);
+            new.must_change_password = ActiveValue::Set(true);
+        })
+        .await;
+        let expired = account(db, "ketlepcsos-lejart@example.test", |new| {
+            on(new);
+            new.temp_password_expires_at = ActiveValue::Set(Some(instant()));
+        })
+        .await;
+        for (user, step) in [(&two_factor, Step::Done), (&due, Step::ChangePassword)] {
+            let email = user.email.clone().expect("an address");
+            let found = authenticate(db, &email, PASSWORD, true, instant()).await;
+            let expected = SignInOutcome::TwoFactorDue {
+                sign_in: Box::new(AcceptedSignIn {
+                    user: user.clone(),
+                    rehashed_password: None,
+                }),
+                step,
+            };
+            assert_eq!(found, expected, "{email}");
+            // Only `Accepted` hands out the account.
+            assert_eq!(found.accepted(), None, "{email}");
+        }
+        for (case, user, password) in [
+            ("wrong password", &two_factor, "rossz"),
+            ("expired temporary password", &expired, PASSWORD),
+        ] {
+            let email = user.email.clone().expect("an address");
+            assert_eq!(
+                authenticate(db, &email, password, true, instant()).await,
+                SignInOutcome::Refused {
+                    account_id: user.id
+                },
+                "{case}"
+            );
+        }
+        assert_eq!(entries(db).await, NO_ENTRIES);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn authenticate_tells_a_known_account_from_an_unknown_address() {
     // A known account is one the sign-in finds by its address: live, in any
     // other state (ADR 0006 §4). Its failures are `Refused` with its id; an
@@ -164,10 +219,6 @@ async fn authenticate_tells_a_known_account_from_an_unknown_address() {
         .await;
         let pending = account(db, "fuggo@example.test", |new| {
             new.password_hash = ActiveValue::Set(None);
-        })
-        .await;
-        let two_factor = account(db, "ketlepcsos@example.test", |new| {
-            new.totp_enabled_at = ActiveValue::Set(Some(instant()));
         })
         .await;
         let must_change = account(db, "csere@example.test", |new| {
@@ -198,12 +249,6 @@ async fn authenticate_tells_a_known_account_from_an_unknown_address() {
             ("wrong password", "elo@example.test", "rossz", &live),
             ("inactive", "inaktiv@example.test", PASSWORD, &inactive),
             ("no password yet", "fuggo@example.test", PASSWORD, &pending),
-            (
-                "two-factor on",
-                "ketlepcsos@example.test",
-                PASSWORD,
-                &two_factor,
-            ),
             (
                 "expired temporary password",
                 "lejart@example.test",

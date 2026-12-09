@@ -111,7 +111,7 @@ impl TwoFactorSettings {
 ///
 /// [`Error::Message`] when the context carries none: every context Loco
 /// builds has one (`App::after_context`), one built by hand does not.
-fn two_factor_settings(ctx: &AppContext) -> Result<TwoFactorSettings> {
+pub(super) fn two_factor_settings(ctx: &AppContext) -> Result<TwoFactorSettings> {
     ctx.shared_store.get::<TwoFactorSettings>().ok_or_else(|| {
         Error::string(
             "the two-factor handle is missing from the shared store; App::after_context \

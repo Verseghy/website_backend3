@@ -384,6 +384,33 @@ pub fn renewed_session_cookie(
     renewed: Renewal,
     ctx: &AppContext,
 ) -> Result<String> {
+    scoped_session_cookie(user, SessionScope::Admin, times, renewed, ctx)
+}
+
+/// The `Set-Cookie` value of a session of `scope` for `user`, with the
+/// `auth_time` of `times`, that expires as `renewed` says: what
+/// [`renewed_session_cookie`] builds for a full session, and what the
+/// sign-in's TOTP step builds for the session that its code opens, a full
+/// or a `password_change` one (ADR 0006 §4), whose `auth_time` is the
+/// password step's.
+///
+/// - `user`: the account; the token carries its current `token_version`.
+/// - `scope`: the session's scope, [`SessionScope::Admin`] or
+///   [`SessionScope::PasswordChange`].
+/// - `times`: the times whose `auth_time` the token keeps.
+/// - `renewed`: the expiry from `crate::domain::session::renewal`.
+/// - `ctx`: the app context, for the `auth.jwt` configuration.
+///
+/// # Errors
+///
+/// Those of [`renewed_session_cookie`].
+pub fn scoped_session_cookie(
+    user: &users::Model,
+    scope: SessionScope,
+    times: SessionTimes,
+    renewed: Renewal,
+    ctx: &AppContext,
+) -> Result<String> {
     let auth_time = DateTime::from_timestamp(times.auth_time, 0).ok_or_else(|| {
         Error::string(&format!(
             "the session's auth_time {} is outside chrono's range",
@@ -391,7 +418,6 @@ pub fn renewed_session_cookie(
         ))
     })?;
     let jwt = ctx.config.get_jwt_config()?;
-    let scope = SessionScope::Admin;
     let token =
         user.generate_session_token(scope, &jwt.secret, renewed.lifetime_secs, auth_time)?;
     session_cookie(&token, renewed.lifetime_secs).map_err(Error::wrap)

@@ -273,9 +273,16 @@ ADR 0005 (bindings) before changing anything here.
   session (`requireAuth` in `src/App.tsx`), except two, which both carry the
   source link: the Hungarian sign-in screen `src/auth/SignInPage.tsx`, which
   replaces the kit's login page, and the page of a one-time reset link,
-  `src/auth/ResetPasswordPage.tsx` (below). A refused request's message
-  comes from its error envelope through `src/api/error-envelope.ts`
-  (`errors.<code>`, or the server's text for an unknown code, ADR 0021 §4).
+  `src/auth/ResetPasswordPage.tsx` (below). With two-factor sign-in on, the
+  right password is answered with the `totp` step: the provider's `login`
+  rejects with `TotpStepRequired`, because ra-core's `useLogin` navigates
+  whenever `login` resolves, and the screen then asks for the code, which
+  `login({ code })` posts to `/auth/totp` (ADR 0006 §4). A code step whose
+  time ran out, or whose account changed since the password, goes back to
+  the password with the address kept (`SignInError.restart`). A refused
+  request's message comes from its error envelope through
+  `src/api/error-envelope.ts` (`errors.<code>`, or the server's text for
+  an unknown code, ADR 0021 §4).
   A data-provider handler rejects a refused answer with `refusalError`
   from there, an ra-core `HttpError` whose message ra-core's notification
   shows in Hungarian: a list the account may not see shows
@@ -395,9 +402,13 @@ ADR 0005 (bindings) before changing anything here.
   provider's access answer, so `canAccess` goes on answering the open
   page's questions, and a resumed session replaces it with the answer that
   `resumeSession` read. A `change_password` step in the dialog is a
-  `restart` (rule b). `/auth/login` does not answer the `totp` step yet: it
-  is a failed sign-in in the dialog as on the sign-in screen, until the slice
-  that adds it handles it in both.
+  `restart` (rule b). For an account with two-factor sign-in on (the
+  `totp_enabled` of the kept `/auth/me` answer, `SessionAccount.totpEnabled`)
+  the dialog also asks for the authenticator app's code, and
+  `resumeSession` posts it to `/auth/totp` when `/auth/login` answers the
+  `totp` step, before it reads `/auth/me`, all under the one
+  `RESUME_TIMEOUT_MS` signal (ADR 0006 §4). Without a code that step is
+  `TotpStepRequired`, and the dialog then shows the code input.
 - **One sign-out.** A sign-out, the user's own or after a session that
   ended, is one navigation to the sign-in page, with no further `/auth/me`
   and no notification from the page being left, and nothing of the old

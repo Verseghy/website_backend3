@@ -8,7 +8,8 @@
 //! digits is refused at its field before anything is checked
 //! ([`code_format_envelope`]). A wrong code of a set-up is
 //! [`wrong_setup_code_envelope`]; one that should turn two-factor off is a
-//! failed attempt on the sign-in throttle, [`wrong_current_code_envelope`].
+//! failed attempt on the sign-in throttle, [`wrong_current_code_envelope`],
+//! as is a wrong code at the sign-in's TOTP step.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -150,13 +151,16 @@ pub fn wrong_setup_code_envelope() -> ErrorEnvelope {
     }
 }
 
-/// The `401 invalid_credentials` envelope of a code that should turn
-/// two-factor off but is wrong or used already, on the field `code`.
+/// The `401 invalid_credentials` envelope of a current code that is wrong or
+/// used already, on the field `code`: one that should turn two-factor off, or
+/// complete a sign-in at its TOTP step (`POST /api/admin/auth/totp`,
+/// ADR 0006 §4).
 ///
 /// The code is the sign-in's, as for a wrong current password
 /// (`super::auth::wrong_current_password_envelope`): the attempt counts on
-/// the sign-in throttle, and the session holds, so the admin shows the error
-/// at the input and asks nobody to sign in again.
+/// the sign-in throttle. What holds stays: the session of a turn-off, and the
+/// `mfa` cookie of the TOTP step, so the admin shows the error at the input
+/// and asks nobody to start again.
 #[must_use]
 pub fn wrong_current_code_envelope() -> ErrorEnvelope {
     ErrorEnvelope {
