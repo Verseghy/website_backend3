@@ -2,12 +2,13 @@
 //! §11.3), run as Loco runs it: `run_task::<App>` with the task's
 //! arguments, on the test's own database.
 //!
-//! A run that completes reads the MySQL source of compose.yaml (profile
-//! `import`; the CI Test job starts it), whose legacy schema matches the
-//! expected DDL and holds no rows, so the run writes no row but the activity
+//! A run that completes reads a legacy database of its own
+//! ([`with_importable_source`]) in the MySQL server of compose.yaml (profile
+//! `import`; the CI Test job starts it). It matches the expected DDL and holds
+//! only the roles and permissions, so the run writes no row but the activity
 //! entry of each table, and its source session finds no timestamp. Runs over
 //! synthetic rows are in the test file of each table step
-//! (`import_authors.rs`, `import_labels.rs`). The tests of refusals before
+//! (`import_accounts.rs`, `import_authors.rs`, `import_labels.rs`). The tests of refusals before
 //! the task lock use a URL on the discard port, where nothing listens: they
 //! never connect. Each test sets the source in its own copy of the app
 //! context, because config/test.yaml configures none.
@@ -53,8 +54,8 @@ use loco_rs::{app::AppContext, boot::run_task, task::Vars};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use serde_json::{Value, json};
 
-use super::import_mysql_source::compose_source;
-use crate::support::{ScratchDir, hold_task_lock, with_app, with_app_at};
+use super::{import_mysql_source::compose_source, legacy_rows::with_legacy_rows};
+use crate::support::{ScratchDir, hold_task_lock, with_app_at};
 
 /// The task's registered name, which is also its lock name.
 const TASK: &str = "import_mysql";
@@ -148,6 +149,25 @@ pub(crate) fn with_source(ctx: &AppContext, source: &str) -> AppContext {
     ctx
 }
 
+/// Runs `test` with the app's clock at [`start`] and a source that the import
+/// accepts: a legacy database with the roles, the permissions and `rows`.
+///
+/// - `rows`: SQL statements with the test's legacy rows; may be empty.
+/// - `test`: the test, which receives the context, with the source set, and
+///   the source's URL.
+pub(crate) async fn with_importable_source<F, Fut, T>(rows: &str, test: F) -> T
+where
+    F: FnOnce(AppContext, String) -> Fut,
+    Fut: Future<Output = T>,
+{
+    with_legacy_rows(rows, |url| {
+        with_app_at(start(), |_router, ctx, _clock| {
+            test(with_source(&ctx, &url), url)
+        })
+    })
+    .await
+}
+
 /// Runs the task as Loco's CLI does.
 pub(crate) async fn run(
     ctx: &AppContext,
@@ -219,20 +239,37 @@ impl Clock for SteppingClock {
     }
 }
 
-/// The `tables` part of `summary.json` after a run over the empty source: the
-/// table steps in the insert order of data-migration.md §4.3, each with no
-/// row and its checks passed.
+/// The `tables` part of `summary.json` after a run over a source with only
+/// the roles and permissions: the table steps in the insert order of
+/// data-migration.md §4.3, each with no row and its checks passed.
 fn empty_tables() -> Value {
+    let join = |table: &str, source: &str| {
+        json!({
+            "table": table, "source_table": source, "source_rows": 0, "rows": 0, "dropped": [],
+            "dropped_rows": 0, "merged": [], "refused": [], "exempted": [], "next_id": null,
+            "checks": { "V1": "passed" }, "files": null,
+        })
+    };
     json!([
         {
+            "table": "users", "source_table": "users", "source_rows": 0, "rows": 0,
+            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
+            "next_id": 1, "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
+            "files": null,
+        },
+        join("user_roles", "model_has_roles"),
+        join("user_permissions", "model_has_permissions"),
+        {
             "table": "authors", "source_table": "posts_authors", "source_rows": 0, "rows": 0,
-            "dropped": [], "merged": [], "refused": [], "exempted": [], "next_id": 1,
+            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
+            "next_id": 1,
             "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V7": "passed" },
             "files": { "checked": 0, "missing": [] },
         },
         {
             "table": "labels", "source_table": "posts_labels", "source_rows": 0, "rows": 0,
-            "dropped": [], "merged": [], "refused": [], "exempted": [], "next_id": 1,
+            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
+            "next_id": 1,
             "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
             "files": null,
         },
@@ -241,8 +278,7 @@ fn empty_tables() -> Value {
 
 #[tokio::test]
 async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
-    compose_source().await;
-    with_app(|_router, ctx| async move {
+    with_importable_source("", |ctx, _url| async move {
         for mode in ["dry-run", "apply"] {
             let paths = Paths::new();
             // The task reads the clock twice: at the start of the run and at
@@ -258,7 +294,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());
 
-            run(&with_source(&ctx, COMPOSE_SOURCE_URL), arguments)
+            run(&ctx, arguments)
                 .await
                 .unwrap_or_else(|error| panic!("{mode}: {error}"));
 
@@ -280,8 +316,8 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 "2022-01-21T00:00:00Z"
             );
             assert_eq!(summary["tables"], empty_tables(), "{mode}");
-            // The source session's part: the empty compose source matched
-            // the expected DDL and holds no timestamp.
+            // The source session's part: the source matched the expected DDL
+            // and holds no timestamp.
             assert_eq!(summary["source"]["fingerprint"], "matched", "{mode}");
             assert_eq!(summary["source"]["latest_timestamp"], Value::Null);
             assert_eq!(
@@ -336,12 +372,9 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
 
 #[tokio::test]
 async fn a_run_at_a_standing_clock_takes_no_time() {
-    compose_source().await;
-    with_app_at(start(), |_router, ctx, _clock| async move {
+    with_importable_source("", |ctx, _url| async move {
         let paths = Paths::new();
-        run(&with_source(&ctx, COMPOSE_SOURCE_URL), paths.arguments())
-            .await
-            .expect("the run");
+        run(&ctx, paths.arguments()).await.expect("the run");
         let text = fs::read_to_string(paths.report().join("summary.json")).expect("summary");
         let summary: Value = serde_json::from_str(&text).expect("JSON");
         assert_eq!(summary["started_at"], summary["finished_at"]);
@@ -858,15 +891,13 @@ async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> T
 }
 
 /// data-migration.md §11.1: a dry run leaves every table the import writes
-/// empty, so a later run is not refused. An `apply` run over the empty source
-/// commits its activity entries alone, one per table, and they are enough to
-/// refuse every later run (§4.2).
+/// empty, so a later run is not refused. An `apply` run over a source without
+/// a row to import commits its activity entries alone, one per table, and
+/// they are enough to refuse every later run (§4.2).
 #[tokio::test]
 async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
-    compose_source().await;
-    with_app_at(start(), |_router, ctx, _clock| async move {
-        let ctx = with_source(&ctx, COMPOSE_SOURCE_URL);
-        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 2)] {
+    with_importable_source("", |ctx, _url| async move {
+        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 5)] {
             let paths = Paths::new();
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());
@@ -960,9 +991,7 @@ async fn the_task_refuses_a_target_whose_roles_differ_from_the_code() {
 /// none of the work; here, it writes no report.
 #[tokio::test]
 async fn the_task_exits_successfully_without_its_work_while_another_run_holds_the_lock() {
-    compose_source().await;
-    with_app_at(start(), |_router, ctx, _clock| async move {
-        let ctx = with_source(&ctx, COMPOSE_SOURCE_URL);
+    with_importable_source("", |ctx, _url| async move {
         let paths = Paths::new();
 
         let other_run = hold_task_lock(&ctx.db, TASK).await;
@@ -988,9 +1017,7 @@ async fn the_task_exits_successfully_without_its_work_while_another_run_holds_th
 
 #[tokio::test]
 async fn a_second_run_into_the_same_report_directory_is_refused() {
-    compose_source().await;
-    with_app_at(start(), |_router, ctx, _clock| async move {
-        let ctx = with_source(&ctx, COMPOSE_SOURCE_URL);
+    with_importable_source("", |ctx, _url| async move {
         let paths = Paths::new();
         run(&ctx, paths.arguments()).await.expect("the first run");
         let first = fs::read_to_string(paths.report().join("summary.json")).expect("summary");
@@ -1028,12 +1055,9 @@ fn mode_of(path: &Path) -> u32 {
 /// own user may read its files.
 #[tokio::test]
 async fn the_report_files_are_readable_by_the_task_user_only() {
-    compose_source().await;
-    with_app_at(start(), |_router, ctx, _clock| async move {
+    with_importable_source("", |ctx, _url| async move {
         let paths = Paths::new();
-        run(&with_source(&ctx, COMPOSE_SOURCE_URL), paths.arguments())
-            .await
-            .expect("the run");
+        run(&ctx, paths.arguments()).await.expect("the run");
         for file in ["report.md", "signoff.md", "summary.json"] {
             assert_eq!(
                 mode_of(&paths.report().join(file)),

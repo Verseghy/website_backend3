@@ -53,6 +53,9 @@
 //!   V1 to V3 (§4.2, §4.3, §5.1, §5.4, §10);
 //! - [`files`]: V7, the files that the rows of a table name and what the
 //!   report says about a missing one (§10);
+//! - [`accounts`]: the accounts step: the rules that the legacy accounts,
+//!   roles and permissions must meet, the accounts' rows, roles and grants,
+//!   and V10 (§6.12-§6.15, §10);
 //! - [`authors`]: the authors step's row (§6.4);
 //! - [`labels`]: the labels step's row (§6.2);
 //! - [`report`]: the run report's `summary.json` and its Markdown skeleton
@@ -71,6 +74,7 @@
 //! removes the importer (data-migration.md §13 item 9) removes them with the
 //! task.
 
+pub mod accounts;
 pub mod authors;
 pub mod defects;
 pub mod files;

@@ -7,10 +7,10 @@
 //! [`Model::count_live_users`]. They are written with the account: the
 //! development seed gives its account the `admin` role
 //! (`users::Model::seed_account`), the user editor's save replaces them
-//! ([`Model::replace_roles`]), and the importer writes them in a later slice.
-//! A role change is recorded in the account's revision
-//! and activity log, never as a history of its own (ADR 0011 §1, the
-//! join-table row).
+//! ([`Model::replace_roles`]), and the importer writes the legacy ones
+//! (`tasks::import_mysql::accounts`). A role change is recorded in the
+//! account's revision and activity log, never as a history of its own
+//! (ADR 0011 §1, the join-table row).
 
 use std::collections::{BTreeMap, BTreeSet};
 

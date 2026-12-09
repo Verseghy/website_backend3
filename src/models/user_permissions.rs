@@ -9,8 +9,8 @@
 //! (ADR 0007 §5, "Fresh data"), counted per permission for the
 //! „Jogosultságok” list by [`Model::count_live_users`], replaced by the user
 //! editor's save ([`Model::replace_permissions`]), and written by the importer
-//! in a later slice. A grant change is recorded in the account's revision and
-//! activity log (ADR 0011 §1, the join-table row).
+//! (`tasks::import_mysql::accounts`). A grant change is recorded in the
+//! account's revision and activity log (ADR 0011 §1, the join-table row).
 
 use std::collections::{BTreeMap, BTreeSet};
 

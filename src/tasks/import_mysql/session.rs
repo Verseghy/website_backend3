@@ -52,12 +52,16 @@ use sqlx::{
 };
 
 use super::{
-    authors,
+    accounts, authors,
     expected_schema::EXPECTED_SCHEMA,
     labels,
     source::{select_rows, source_error},
 };
 use crate::domain::import_mysql::{
+    accounts::{
+        LEGACY_PERMISSIONS, LEGACY_ROLE_LINKS, LEGACY_ROLES, LEGACY_USER_PERMISSIONS,
+        LEGACY_USER_ROLES, LEGACY_USERS,
+    },
     authors::LEGACY_TABLE as LEGACY_AUTHORS,
     fingerprint::{self, ExpectedTable, FoundColumn},
     labels::{LEGACY_LINK_TABLE as LEGACY_POST_LABELS, LEGACY_TABLE as LEGACY_LABELS},
@@ -233,6 +237,20 @@ impl SourceSession {
 pub struct SourceRead {
     /// What the session established about the source.
     pub facts: SourceFacts,
+    /// `users`, with the columns of `accounts::USER_COLUMNS`.
+    pub users: Vec<MySqlRow>,
+    /// `roles`, with the columns of `accounts::NAME_COLUMNS`.
+    pub roles: Vec<MySqlRow>,
+    /// `permissions`, with the columns of `accounts::NAME_COLUMNS`.
+    pub permissions: Vec<MySqlRow>,
+    /// `role_has_permissions`, with the columns of
+    /// `accounts::ROLE_LINK_COLUMNS`.
+    pub role_links: Vec<MySqlRow>,
+    /// `model_has_roles`, with the columns of `accounts::USER_ROLE_COLUMNS`.
+    pub user_roles: Vec<MySqlRow>,
+    /// `model_has_permissions`, with the columns of
+    /// `accounts::USER_PERMISSION_COLUMNS`.
+    pub user_permissions: Vec<MySqlRow>,
     /// `posts_authors`, with the columns of `authors::COLUMNS`.
     pub authors: Vec<MySqlRow>,
     /// `posts_labels`, with the columns of `labels::COLUMNS`.
@@ -268,6 +286,48 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
         // The only way to the facts runs the check of `snapshot_at`.
         let facts = SourceFacts::checked(auto_increments, latest_timestamp, options.snapshot_at)
             .map_err(Error::msg)?;
+        let users = select_rows(
+            session.connection(),
+            LEGACY_USERS,
+            &accounts::USER_COLUMNS,
+            &["id"],
+        )
+        .await?;
+        let roles = select_rows(
+            session.connection(),
+            LEGACY_ROLES,
+            &accounts::NAME_COLUMNS,
+            &["id"],
+        )
+        .await?;
+        let permissions = select_rows(
+            session.connection(),
+            LEGACY_PERMISSIONS,
+            &accounts::NAME_COLUMNS,
+            &["id"],
+        )
+        .await?;
+        let role_links = select_rows(
+            session.connection(),
+            LEGACY_ROLE_LINKS,
+            &accounts::ROLE_LINK_COLUMNS,
+            &accounts::ROLE_LINK_COLUMNS,
+        )
+        .await?;
+        let user_roles = select_rows(
+            session.connection(),
+            LEGACY_USER_ROLES,
+            &accounts::USER_ROLE_COLUMNS,
+            &accounts::USER_ROLE_COLUMNS,
+        )
+        .await?;
+        let user_permissions = select_rows(
+            session.connection(),
+            LEGACY_USER_PERMISSIONS,
+            &accounts::USER_PERMISSION_COLUMNS,
+            &accounts::USER_PERMISSION_COLUMNS,
+        )
+        .await?;
         let authors = select_rows(
             session.connection(),
             LEGACY_AUTHORS,
@@ -292,6 +352,12 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
         .await?;
         Ok(SourceRead {
             facts,
+            users,
+            roles,
+            permissions,
+            role_links,
+            user_roles,
+            user_permissions,
             authors,
             labels,
             label_groups,

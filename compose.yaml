@@ -87,10 +87,11 @@ services:
 
   # The legacy import's source (data-migration.md §3.3, §12): a throwaway
   # MySQL with the legacy schema and no rows, which the import_mysql tests
-  # read and which local import runs use (a test with rows makes a database
-  # of its own, below). It is under the profile `import`,
-  # so a plain `up -d` leaves it out; the CI Test job and the local gate
-  # start it (AGENTS.md, "Before you call it done").
+  # read. The import refuses that database, because it has no roles
+  # (data-migration.md §6.13): a test or a local import run that goes
+  # through reads a database of its own in this server (below). It is under
+  # the profile `import`, so a plain `up -d` leaves it out; the CI Test job
+  # and the local gate start it (AGENTS.md, "Before you call it done").
   #
   # - The server matches production's: the official image at the tag that
   #   website_k8s runs (website_k8s@f0286dc:verseghy-website/mysql/kustomization.yaml),
@@ -108,10 +109,12 @@ services:
   #   (MYSQL_ROOT_HOST), with a random password that the image prints to its
   #   log at the start; nothing needs it, and the CI step that shows this
   #   log on a failure drops that line.
-  # - `verseghy` stays empty. A test that needs legacy rows makes a database
-  #   of its own, `verseghy_test_<random>`, loads the same schema and its own
-  #   synthetic rows into it, and runs the import on it
-  #   (tests/tasks/legacy_rows.rs), so tests run in parallel and new rows
+  # - `verseghy` stays empty. A test that needs legacy rows, or whose run
+  #   goes through, makes a database of its own, `verseghy_test_<random>`,
+  #   loads the same schema, the legacy roles and permissions
+  #   (tests/fixtures/legacy/access.sql) and its own synthetic rows into it,
+  #   and runs the import on it (tests/tasks/legacy_rows.rs; AGENTS.md gives
+  #   the command for a local run), so tests run in parallel and new rows
   #   never need a new container. The account for that is `loco_rows`. It has
   #   no password, so no further credential is committed (CLAUDE.md,
   #   public-safety rule 1), and the port is open on loopback only. It may

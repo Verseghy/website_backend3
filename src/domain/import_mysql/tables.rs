@@ -17,7 +17,8 @@
 //!   flag.
 //! - **The next id** of a table's identity sequence ([`next_id`], §5.1).
 //! - **The activity entry** of a table ([`import_entry_details`], §5.4).
-//! - **The checks V1, V2 and V3** of a table ([`verify_table`], §10).
+//! - **The checks V1, V2 and V3** of an entity table ([`verify_table`], §10),
+//!   and V1 of a join table ([`verify_links`]), which has no id.
 //! - **The table's part of the run report** ([`TableReport`], §11.3), with
 //!   V7 for a table whose rows name files ([`super::files`]).
 
@@ -141,7 +142,7 @@ impl fmt::Display for TargetRule {
 pub struct RowRefusal {
     /// The target table.
     pub table: &'static str,
-    /// The row's key, the same in the source and in the target.
+    /// The key of the legacy row. An entity row keeps it as its id.
     pub key: RowKey,
     /// The rule.
     pub rule: TargetRule,
@@ -336,11 +337,26 @@ pub struct TableChecks {
     pub v3: CheckOutcome,
 }
 
+/// The kind of a target table, which decides what its report holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableKind {
+    /// An entity table: its rows keep their ids.
+    Entity,
+    /// A join table. It has no id (data-migration.md §5.1), so no sequence
+    /// and no V2 and V3.
+    Join {
+        /// How many legacy rows a rule of data-migration.md §6 leaves out.
+        dropped: usize,
+    },
+}
+
 /// What the import did with one target table, for the run report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableReport {
     /// The target table.
     pub table: &'static str,
+    /// Whether it is an entity table or a join table.
+    pub kind: TableKind,
     /// The legacy table it comes from.
     pub source: SourceTable,
     /// How many rows the legacy table has.
@@ -348,7 +364,8 @@ pub struct TableReport {
     /// How many rows the import wrote; 0 when it stopped before the table
     /// was written.
     pub rows: usize,
-    /// The ids of the legacy rows that a resolution drops (D6, D8).
+    /// The ids of the legacy rows that a resolution drops (D6, D8); empty for
+    /// a join table, which counts them ([`TableKind::Join`]).
     pub dropped: BTreeSet<i64>,
     /// The dropped rows that a resolution merges into another row (D8), each
     /// with the id of the row that is kept instead.
@@ -370,7 +387,7 @@ pub struct TableReport {
 }
 
 impl TableReport {
-    /// The report of a table that nothing is written into yet.
+    /// The report of an entity table that nothing is written into yet.
     ///
     /// - `table`: the target table.
     /// - `source`: the legacy table.
@@ -379,6 +396,7 @@ impl TableReport {
     pub const fn new(table: &'static str, source: SourceTable, source_rows: usize) -> Self {
         Self {
             table,
+            kind: TableKind::Entity,
             source,
             source_rows,
             rows: 0,
@@ -393,6 +411,33 @@ impl TableReport {
                 v3: CheckOutcome::NotRun,
             },
             files: None,
+        }
+    }
+
+    /// The report of a join table that nothing is written into yet.
+    ///
+    /// - `table`: the target table.
+    /// - `source`: the legacy table.
+    /// - `source_rows`: how many rows the legacy table has.
+    /// - `dropped`: how many of them a rule leaves out.
+    #[must_use]
+    pub const fn join(
+        table: &'static str,
+        source: SourceTable,
+        source_rows: usize,
+        dropped: usize,
+    ) -> Self {
+        let mut report = Self::new(table, source, source_rows);
+        report.kind = TableKind::Join { dropped };
+        report
+    }
+
+    /// How many legacy rows were dropped.
+    #[must_use]
+    pub fn dropped_rows(&self) -> usize {
+        match self.kind {
+            TableKind::Entity => self.dropped.len(),
+            TableKind::Join { dropped } => dropped,
         }
     }
 }
@@ -509,6 +554,38 @@ pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationF
     }
 }
 
+/// Runs V1 of data-migration.md §10 on one join table: it has the rows of its
+/// legacy table, without those that a rule drops and those that a dry run
+/// left out ([`verify_table`]).
+///
+/// - `report`: the table's report, with its counts and refused rows.
+/// - `target_rows`: how many rows were read back from the table.
+///
+/// # Errors
+///
+/// [`VerificationFailure`] when the counts differ.
+pub fn verify_links(
+    report: &TableReport,
+    target_rows: usize,
+) -> Result<TableChecks, VerificationFailure> {
+    let (dropped, refused) = (report.dropped_rows(), report.refused.len());
+    let checks = |v1| TableChecks {
+        v1,
+        ..TableChecks::default()
+    };
+    if target_rows + dropped + refused == report.source_rows {
+        return Ok(checks(CheckOutcome::Passed));
+    }
+    Err(VerificationFailure {
+        checks: checks(CheckOutcome::Failed),
+        failures: vec![format!(
+            "V1 failed for `{}`: it has {target_rows} rows, but its legacy table has {}, of which \
+             {dropped} are dropped and {refused} refused",
+            report.table, report.source_rows
+        )],
+    })
+}
+
 /// The first [`SHOWN_IDS`] of `ids` and a count of the rest, or `none`.
 fn first_ids<'a>(ids: impl Iterator<Item = &'a i64>) -> String {
     let ids: Vec<String> = ids.map(ToString::to_string).collect();
@@ -535,6 +612,37 @@ mod tests {
 
     fn ids(ids: &[i64]) -> BTreeSet<i64> {
         ids.iter().copied().collect()
+    }
+
+    #[test]
+    fn v1_of_a_join_table_counts_the_dropped_and_the_refused_rows() {
+        let source = SourceTable::from_name("model_has_roles").expect("allow-listed");
+        let mut report = TableReport::join("user_roles", source, 44, 1);
+        assert_eq!(report.dropped_rows(), 1);
+        report.refused = vec![RowRefusal {
+            table: "user_roles",
+            key: RowKey::new(vec![("role_id", 1), ("model_id", 5)]),
+            rule: TargetRule::ForeignKey {
+                constraint: "user_roles_user_id_fkey".to_owned(),
+            },
+        }];
+        let checks = |v1| TableChecks {
+            v1,
+            ..TableChecks::default()
+        };
+        assert_eq!(verify_links(&report, 42), Ok(checks(CheckOutcome::Passed)));
+        for target_rows in [0, 41, 43] {
+            let failure = verify_links(&report, target_rows).expect_err("another count");
+            assert_eq!(failure.checks, checks(CheckOutcome::Failed));
+            assert_eq!(
+                failure.to_string(),
+                format!(
+                    "refusing to import: V1 failed for `user_roles`: it has {target_rows} rows, \
+                     but its legacy table has 44, of which 1 are dropped and 1 refused \
+                     (data-migration.md §10)"
+                )
+            );
+        }
     }
 
     #[test]
@@ -801,6 +909,47 @@ mod tests {
                 next_id,
             });
             prop_assert_eq!(result.is_ok(), change.is_none());
+        }
+
+        /// V1 of a join table passes exactly when the target holds every
+        /// legacy row that no rule dropped and no dry run refused, and its
+        /// outcome says so either way.
+        #[test]
+        fn v1_of_a_join_table_passes_exactly_on_the_expected_count(
+            kept in 0usize..40,
+            dropped in 0usize..5,
+            refused in 0usize..5,
+            other in proptest::option::of(0usize..50),
+        ) {
+            let source = SourceTable::from_name("model_has_roles").expect("allow-listed");
+            let source_rows = kept + dropped + refused;
+            let mut report = TableReport::join("user_roles", source, source_rows, dropped);
+            report.refused = (0..refused)
+                .map(|at| RowRefusal {
+                    table: "user_roles",
+                    key: RowKey::new(vec![
+                        ("role_id", 1),
+                        ("model_id", i64::try_from(at).expect("small")),
+                    ]),
+                    rule: TargetRule::ForeignKey {
+                        constraint: "user_roles_user_id_fkey".to_owned(),
+                    },
+                })
+                .collect();
+            let target_rows = other.unwrap_or(kept);
+            let result = verify_links(&report, target_rows);
+            prop_assert_eq!(result.is_ok(), target_rows == kept);
+            let checks = match &result {
+                Ok(checks) => *checks,
+                Err(failure) => failure.checks,
+            };
+            let outcome = if target_rows == kept {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Failed
+            };
+            // A join table has no id, so V2 and V3 never run.
+            prop_assert_eq!(checks, TableChecks { v1: outcome, ..TableChecks::default() });
         }
     }
 }

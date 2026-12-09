@@ -630,8 +630,9 @@ is its specification; each slice adds the step for its own tables.
    precondition mismatch, and each exemption flag of section 4.3; proptests cover
    round trips and idempotence.
 3. **The step** in `src/tasks/import_mysql/<table>.rs` (code that only the
-   task uses, ADR 0008 rule 5; `authors.rs` is the model, and `labels.rs`
-   for a step with a defect), called from
+   task uses, ADR 0008 rule 5; `authors.rs` is the model, `labels.rs` for a
+   step with a defect, and `accounts.rs` for one with join tables or a check
+   of its own), called from
    `run(&source_db, &target_db, &ImportOptions, &LoadedResolutions, &mut
    ReportParts)` in `src/tasks/import_mysql/mod.rs`, inside the one
    target transaction that `run` opens (`target::in_import_transaction`,
@@ -669,7 +670,8 @@ is its specification; each slice adds the step for its own tables.
    The step decodes the rows after the session, and `run` decodes those of
    every step before the first table is written, with a `LegacyRow`
    (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`, `text`,
-   `optional_text` and `boolean` apply the global rules of section 5.3
+   `optional_text`, `optional_instant` (a `TIMESTAMP`, section 5.2) and
+   `boolean` apply the global rules of section 5.3
    (`domain::import_mysql::values`) and stop the run, naming table, row and
    column; a new kind of value gets its rule and its method there. Read a
    legacy column that admits NULL with an `optional_` method, whatever its
@@ -699,9 +701,15 @@ is its specification; each slice adds the step for its own tables.
    (`FILE_OWNERS`, read from the row's revision snapshot), so a table whose
    columns are registered needs no code for it; a missing file fails the run
    in both modes, after its last table (section 10). A body that the
-   normaliser changed also needs its `import_original` revision first, and a
-   join table has neither an id nor revisions: the first step that needs one
-   of them extends the writer.
+   normaliser changed also needs its `import_original` revision first: the
+   first step that needs one extends the writer.
+
+   A join table goes to `TableWriter::write_links` as a `JoinTable`, after
+   the tables it joins. It has neither an id nor revisions (its rows are in
+   their parent's snapshot, section 5.4), so the writer inserts the rows,
+   writes the activity entry and checks V1. `JoinTable::new` takes the number
+   of legacy rows; each is `add`ed, with its legacy key for a refusal, or
+   counted by `drop_rows` when a rule of section 6 leaves it out.
 4. **Refusals** (section 4.2): in `apply`, an uncovered defect instance
    (where the defect needs an entry), a precondition mismatch (a changed
    row, or an entry for a row that the rule no longer finds, except a D3
@@ -743,9 +751,12 @@ is its specification; each slice adds the step for its own tables.
 6. **Fixtures**: test the step through the whole task on synthetic rows
    (`tests/tasks/import_labels.rs` is the model): `with_legacy_rows`
    (`tests/tasks/legacy_rows.rs`) makes a MySQL database of the test's own
-   with the legacy schema and the test's SQL, so the compose source stays
-   empty and tests with different rows run in parallel. The tests assert the
-   imported rows, the second run refused by the step's own table, the
+   with the legacy schema, the legacy roles and permissions
+   (`tests/fixtures/legacy/access.sql`), without which the import refuses a
+   source, and the test's SQL, so the compose source stays empty and tests
+   with different rows run in parallel. `with_importable_source`
+   (`tests/tasks/import_mysql.rs`) adds the app, with that source set. The
+   tests assert the imported rows, the second run refused by the step's own table, the
    collected and the stopping refusals, and, when the legacy table has
    write-instant columns, a `snapshot_at` earlier than its rows refused. The
    rows cover every production shape of the table that `public-api.md`
@@ -761,9 +772,12 @@ is its specification; each slice adds the step for its own tables.
    refused. Never point a run at the production database; the operator
    runs the production import in the cut-over window.
 8. **Run it**: start the source, `podman-compose --profile import up -d
-   mysql` (the legacy schema of `tests/fixtures/legacy/schema.sql`, without
-   rows), then
-   `IMPORT_SOURCE_DATABASE_URL=mysql://loco:loco@127.0.0.1:3306/verseghy
+   mysql`, and load `schema.sql` and `access.sql` of `tests/fixtures/legacy/`
+   into a database of your own, `verseghy_test_<name>`, as `loco_rows`, with
+   the container's own client (the command is in `AGENTS.md`, "Commands";
+   the compose source's `verseghy` has no roles, so the import refuses it),
+   then
+   `IMPORT_SOURCE_DATABASE_URL=mysql://loco_rows@127.0.0.1:3306/verseghy_test_<name>
    cargo loco task import_mysql mode:dry-run snapshot_at:<RFC 3339, UTC>
    resolutions:data/import/resolutions.toml storage_root:<dir> report:<empty
    dir>` against the local databases (the default `resolutions` path is the
@@ -777,9 +791,10 @@ is its specification; each slice adds the step for its own tables.
    `user_permissions` CHECK differ from the code, or in which a table it
    writes holds a row (recreate the local database to start over, as the
    `AGENTS.md` commands say), a source whose schema differs from the
-   expected DDL, and a `snapshot_at` earlier than the latest timestamp in the
-   source. The task and its MySQL driver exist only with the default
-   Cargo feature `import-mysql`; code and tests that use the driver are
+   expected DDL, a `snapshot_at` earlier than the latest timestamp in the
+   source, and legacy accounts, roles or permissions that break an assertion
+   of sections 6.12 to 6.15. The task and its MySQL driver exist only with
+   the default Cargo feature `import-mysql`; code and tests that use the driver are
    behind it, and the CI `Test` job builds and tests once without it. Its
    tests set the source in the context they run the task with
    (`tests/tasks/import_mysql.rs`), because `config/test.yaml` names none;

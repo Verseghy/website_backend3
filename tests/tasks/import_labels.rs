@@ -131,7 +131,8 @@ async fn apply_imports_the_labels_verbatim_with_the_snapshot_instant() {
                 run.table("labels"),
                 json!({
                     "table": "labels", "source_table": "posts_labels", "source_rows": 3,
-                    "rows": 3, "dropped": [], "merged": [], "refused": [], "next_id": 42,
+                    "rows": 3, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
+                    "next_id": 42,
                     "exempted": [{
                         "row": "id 12", "field": "name", "exemption": "length_limit",
                         "detail": "91 characters, over the limit of 64",
@@ -272,7 +273,7 @@ async fn apply_merges_the_duplicate_names_as_signed() {
                 run.table("labels"),
                 json!({
                     "table": "labels", "source_table": "posts_labels", "source_rows": 6,
-                    "rows": 3, "dropped": [5, 9, 31],
+                    "rows": 3, "dropped": [5, 9, 31], "dropped_rows": 3,
                     "merged": [
                         { "id": 5, "into": 22 }, { "id": 9, "into": 4 },
                         { "id": 31, "into": 22 },

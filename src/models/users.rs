@@ -1554,15 +1554,7 @@ impl Model {
     ///   transaction of the save ([`Model::grants`]).
     #[must_use]
     pub fn revision_snapshot(&self, grants: &AccountGrants) -> UserRevision {
-        let roles = grants.roles.iter().map(|role| role.name().to_owned());
-        let extra = grants.extra.iter().map(|grant| grant.name().to_owned());
-        UserRevision {
-            name: self.name.clone(),
-            email: self.email.clone(),
-            active: self.active,
-            roles: roles.collect(),
-            extra_permissions: extra.collect(),
-        }
+        UserRevision::of(&self.name, self.email.as_deref(), self.active, grants)
     }
 
     /// Creates the seed account `account`, with its roles, unless an account
