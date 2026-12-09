@@ -11,12 +11,12 @@
  * writes stays in the local E2E database, without an author; its title holds
  * none of the terms that `posts.spec.ts` searches for.
  */
-import { mkdir, readFile } from "node:fs/promises"
-import { fileURLToPath } from "node:url"
+import { readFile } from "node:fs/promises"
 
 import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
+import { createMediaRoot, imageFixture } from "./image-field.ts"
 import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
 
 /** A written author. */
@@ -32,11 +32,17 @@ const button = (page: Page, name: string) =>
 /** The ids of the authors that the running test has created. */
 let written: number[] = []
 
-/**
- * The path below `/api/admin` of the draft that has an author, until its test
- * has taken it off.
- */
-let draftWithAuthor: string | undefined
+/** What the test needs of a written draft. */
+interface Draft {
+  readonly id: number
+  /** The address of its index image, which every save sends. */
+  readonly index_image: string
+}
+
+/** The draft that has an author, until its test has taken it off. */
+let draftWithAuthor: Draft | undefined
+
+test.beforeAll(createMediaRoot)
 
 test.afterEach(async ({ page }) => {
   const [ids, draft] = [written, draftWithAuthor]
@@ -54,14 +60,16 @@ test.afterEach(async ({ page }) => {
  * @param page - the signed-in page.
  * @param method - the HTTP method.
  * @param path - the path below `/api/admin`.
- * @param body - the JSON body, or the file of an upload.
+ * @param body - the JSON body, or the parts of an upload.
  * @returns the answer's JSON.
  */
 async function write(
   page: Page,
   method: "POST" | "PUT",
   path: string,
-  body: { readonly data: object } | { readonly multipart: { file: UploadFile } }
+  body:
+    | { readonly data: object }
+    | { readonly multipart: { fields?: string; file: UploadFile } }
 ) {
   const response = await page.request.fetch(`/api/admin${path}`, {
     method,
@@ -78,6 +86,16 @@ interface UploadFile {
   readonly name: string
   readonly mimeType: string
   readonly buffer: Buffer
+}
+
+/**
+ * A small image to upload.
+ *
+ * @returns the file.
+ */
+async function gif(): Promise<UploadFile> {
+  const buffer = await readFile(imageFixture("gif/still.gif"))
+  return { name: "kep.gif", mimeType: "image/gif", buffer }
 }
 
 /**
@@ -98,13 +116,18 @@ async function createAuthor(page: Page, name: string): Promise<Author> {
  * Saves the draft that a test has written without its author.
  *
  * @param page - the signed-in page.
- * @param path - the draft's path below `/api/admin`.
+ * @param draft - the draft.
  */
-async function takeAuthorOff(page: Page, path: string): Promise<void> {
-  await write(page, "PUT", path, { data: draftOf("E2E lomtárteszt", null) })
+async function takeAuthorOff(
+  page: Page,
+  { id, index_image }: Draft
+): Promise<void> {
+  await write(page, "PUT", `/posts/${id}`, {
+    data: { ...draftOf("E2E lomtárteszt", null), index_image },
+  })
 }
 
-/** The request of a draft with a title and an author. */
+/** The fields of a draft with a title and an author. */
 const draftOf = (title: string, author_id: number | null) => ({
   title,
   description: null,
@@ -153,20 +176,10 @@ async function confirmDelete(page: Page): Promise<void> {
 test("an admin deletes an author, brings it back twice and deletes it for good, with its image", async ({
   page,
 }) => {
-  // The media root of `config/e2e.yaml`, which a fresh checkout does not have.
-  await mkdir(
-    fileURLToPath(new URL("../../target/media/e2e/public/", import.meta.url)),
-    { recursive: true }
-  )
-  const buffer = await readFile(
-    fileURLToPath(
-      new URL("../../tests/fixtures/images/gif/still.gif", import.meta.url)
-    )
-  )
   await signIn(page)
   const { id, name } = await createAuthor(page, writtenAuthorName())
   const { image } = await write(page, "POST", `/authors/${id}/image`, {
-    multipart: { file: { name: "kep.gif", mimeType: "image/gif", buffer } },
+    multipart: { file: await gif() },
   })
   const imageStatus = async () => (await page.request.get(image)).status()
 
@@ -223,10 +236,11 @@ test.describe("an author with a post", () => {
     const busy = await createAuthor(page, `${start} a`)
     const free = await createAuthor(page, `${start} b`)
     const title = `E2E lomtárteszt ${start.slice(-8)}`
-    const post = await write(page, "POST", "/posts", {
-      data: draftOf(title, busy.id),
-    })
-    draftWithAuthor = `/posts/${post.id}`
+    // A new post brings its index image with it (POS-H13).
+    const fields = JSON.stringify(draftOf(title, busy.id))
+    draftWithAuthor = (await write(page, "POST", "/posts", {
+      multipart: { fields, file: await gif() },
+    })) as Draft
     const reason = `A szerző nem törölhető, mert 1 bejegyzésnél szerepel. Előbb adj meg ott másik szerzőt! Bejegyzések: „${title}”`
 
     await openList(page, start)

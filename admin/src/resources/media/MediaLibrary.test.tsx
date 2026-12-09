@@ -336,6 +336,9 @@ describe("the „Médiatár” screen", () => {
     const dialog = await screen.findByRole("dialog")
     expect(dialog).toHaveTextContent("Az új mappa ide kerül: uploads/posts")
     const input = within(dialog).getByRole("textbox", { name: "A mappa neve" })
+    // SHR-07: the marker for the eye, the state for a screen reader.
+    expect(input).toBeRequired()
+    expect(within(dialog).getByText("*")).toBeVisible()
     await userEvent.type(input, "2026{Enter}")
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "Ebben a mappában már van „2026” nevű elem."

@@ -34,7 +34,7 @@ const CLIENT: &str = "203.0.113.9";
 
 /// The log output of this thread.
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Log(Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for Log {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -49,7 +49,7 @@ impl io::Write for Log {
 impl Log {
     /// Captures what Loco's subscriber writes in production, until the guard
     /// drops. The test server answers on the test's own thread.
-    fn capture() -> (Self, DefaultGuard) {
+    pub(super) fn capture() -> (Self, DefaultGuard) {
         let log = Self::default();
         let writer = log.clone();
         let subscriber = registry()
@@ -59,7 +59,7 @@ impl Log {
     }
 
     /// Takes the lines written so far, each with its parsed form.
-    fn take(&self) -> Vec<(String, Value)> {
+    pub(super) fn take(&self) -> Vec<(String, Value)> {
         let bytes = std::mem::take(&mut *self.0.lock().expect("the log"));
         let text = String::from_utf8(bytes).expect("UTF-8");
         text.lines()

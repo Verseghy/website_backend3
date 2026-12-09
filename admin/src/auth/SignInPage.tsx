@@ -207,12 +207,15 @@ export function createSignInPage(
                   void submit(event)
                 }}
               >
+                {/* aria-required: the marker itself is hidden from screen
+                    readers. */}
                 <TextInput
                   label={EMAIL_LABEL}
                   source="email"
                   type="email"
                   autoComplete="username"
                   validate={REQUIRED}
+                  aria-required
                 />
                 <TextInput
                   label={PASSWORD_LABEL}
@@ -220,6 +223,7 @@ export function createSignInPage(
                   type="password"
                   autoComplete="current-password"
                   validate={REQUIRED}
+                  aria-required
                 />
                 <Button
                   type="submit"

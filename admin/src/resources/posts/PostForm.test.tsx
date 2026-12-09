@@ -1,15 +1,16 @@
 /**
- * The post forms (parity POS-F01, POS-H04, POS-H11, POS-H14; SHR-06, SHR-07,
- * SHR-08, SHR-18, NEW-06) in the whole admin over one `fetch` stub: the tabs,
- * the server's today on a new post and on an undated draft, the labels and the
- * author, what each save sends, the refusals at their inputs, the history with
- * a revert, the switches of the „Közzététel” tab, and a published post, which
- * is read only without „publish posts” (ADR 0018 §1.2). The picker itself is
- * tested in `RecordPicker.test.tsx`. What every resource form shares is
- * tested with the labels (`labels/LabelForm.test.tsx`, `history/`), and the
- * tabs in `FormTabs.test.tsx`. The rules are the server's
- * (`tests/requests/admin_posts_write.rs`, and `e2e/post-forms.spec.ts`
- * against backend3).
+ * The post forms (parity POS-F01, POS-F02, POS-H04, POS-H11, POS-H13, POS-H14;
+ * SHR-06, SHR-07, SHR-08, SHR-18, NEW-06) in the whole admin over one `fetch`
+ * stub: the tabs, the server's today on a new post and on an undated draft, the
+ * labels and the author, the required index image, what each save sends, the
+ * refusals at their inputs, the history with a revert, the switches of the
+ * „Közzététel” tab, and a published post, which is read only without „publish
+ * posts” (ADR 0018 §1.2). The picker and the image input themselves are tested
+ * in `RecordPicker.test.tsx` and `ImageInput.test.tsx`. What every resource
+ * form shares is tested with the labels (`labels/LabelForm.test.tsx`,
+ * `history/`), and the tabs in `FormTabs.test.tsx`. The rules are the server's
+ * (`tests/requests/admin_posts_write.rs`, and `e2e/post-forms.spec.ts` against
+ * backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
@@ -42,7 +43,7 @@ const DRAFT: PostResponse = {
   title: "Őszi hír",
   description: "Első sor\nMásodik sor",
   color: "#1E88E5",
-  index_image: null,
+  index_image: "/storage/posts_images/index/2a3b.png",
   label_ids: [2, 4],
   author_id: 8,
   author_name: "Alma szakkör",
@@ -110,6 +111,28 @@ const REVISION_FIELDS: RevisionFieldsResponse = {
 
 const { save_and_back, save_and_edit, save_and_new } = hu.app.form
 const { tabs, help } = hu.resources.posts
+const { choose, replace, remove } = hu.app.form.image
+
+/** An invented image to upload. */
+const IMAGE = new File(["x"], "kep.png", { type: "image/png" })
+
+/**
+ * The body of a save.
+ *
+ * @param body - the request's body: JSON, or the parts of a create.
+ * @returns the parsed JSON, or each part, with the file's name for a file.
+ */
+function sentBody(body: unknown): unknown {
+  if (!(body instanceof FormData)) {
+    return JSON.parse(String(body))
+  }
+  return Object.fromEntries(
+    [...body].map(([name, part]) => [
+      name,
+      part instanceof File ? part.name : JSON.parse(part),
+    ])
+  )
+}
 
 /**
  * Mounts the admin at `entry` over a stub that answers `post` to every read
@@ -122,7 +145,7 @@ const { tabs, help } = hu.resources.posts
  *   `defaults`: the answer to the question for today's date, {@link TODAY} by
  *   default.
  * @returns the memory router, the query client, the saves received so far,
- *   each as its method and path and its parsed body, and the paths read.
+ *   each as its method and path and its {@link sentBody}, and the paths read.
  */
 function mount(
   entry: string,
@@ -157,10 +180,10 @@ function mount(
     const path = pathname.replace(/^\/api\/admin/, "")
     const method = init?.method ?? "GET"
     if (method !== "GET") {
-      saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
+      saves.push([`${method} ${path}`, sentBody(init?.body)])
       return saves.length === 1 && refuse !== undefined
         ? refuse()
-        : Response.json(current(), { status: method === "POST" ? 201 : 200 })
+        : Response.json(current(), { status: path === "/posts" ? 201 : 200 })
     }
     reads.push(path)
     switch (path) {
@@ -251,6 +274,28 @@ async function openPublishing(): Promise<ReturnType<typeof switches>> {
   return switches()
 }
 
+/** The label of the index image, whether its tab is open or not. */
+const imageLabel = () =>
+  within(
+    screen.getByRole("group", { name: /^Indexkép/, hidden: true })
+  ).getByText("Indexkép")
+
+/**
+ * A button of the index image's input, whether its tab is open or not.
+ *
+ * @param name - the button's text.
+ */
+const imageButton = (name: string) =>
+  screen.getByRole("button", { name, hidden: true })
+
+/** Chooses {@link IMAGE}, which works on a closed tab too. */
+async function chooseImage(): Promise<void> {
+  await userEvent.upload(
+    screen.getByLabelText(/^Indexkép/, { selector: "input" }),
+    IMAGE
+  )
+}
+
 /** The button that opens the labels' popup. */
 const labelsButton = () => screen.getByRole("button", { name: /^Címkék / })
 
@@ -320,14 +365,19 @@ describe("creating a post", () => {
     expect(colorInput()).toBeRequired()
     expect(colorInput()).toHaveAccessibleDescription(help.color)
 
-    for (const name of [tabs.content, tabs.images]) {
+    const open = async (name: string) => {
       await userEvent.click(screen.getByRole("tab", { name }))
-      expect(
-        await within(screen.getByRole("tabpanel", { name })).findByText(
-          tabs.coming
-        )
-      ).toBeVisible()
+      return within(screen.getByRole("tabpanel", { name }))
     }
+    const content = await open(tabs.content)
+    expect(await content.findByText(tabs.coming)).toBeVisible()
+    const images = await open(tabs.images)
+    const button = await images.findByRole("button", { name: choose })
+    expect(button).toBeVisible()
+    expect(button).toHaveAccessibleDescription(help.index_image)
+    // SHR-07. The button has no state for it, so the help text says it too.
+    expect(imageLabel()).toHaveTextContent(/^Indexkép \*$/)
+    expect(help.index_image).toContain("Kötelező")
   })
 
   it("opens with the server's today and saves it, without a write before", async () => {
@@ -339,6 +389,7 @@ describe("creating a post", () => {
     await pick(authorButton(), "Őz szakkör")
     expect(picked("Címkék")).toEqual(["sport", "zene"])
     await userEvent.type(colorInput(), "#1E88E5")
+    await chooseImage()
     expect(saves).toEqual([])
     await click(save_and_back)
     await waitFor(() => {
@@ -348,14 +399,17 @@ describe("creating a post", () => {
       [
         "POST /posts",
         {
-          title: "Nyári hír",
-          description: null,
-          date: "2026-07-15",
-          label_ids: [2, 5],
-          author_id: 3,
-          color: "#1E88E5",
-          featured: false,
-          published: false,
+          fields: {
+            title: "Nyári hír",
+            description: null,
+            date: "2026-07-15",
+            label_ids: [2, 5],
+            author_id: 3,
+            color: "#1E88E5",
+            featured: false,
+            published: false,
+          },
+          file: "kep.png",
         },
       ],
     ])
@@ -380,10 +434,17 @@ describe("creating a post", () => {
       expect(reads.filter((path) => path === "/posts/defaults")).toHaveLength(1)
       await userEvent.type(dateInput(), "2026. 8. 1.")
       await userEvent.type(colorInput(), "#1E88E5")
+      await chooseImage()
       await click(save_and_back)
       await waitFor(() => {
         expect(saves).toEqual([
-          ["POST /posts", expect.objectContaining({ date: "2026-08-01" })],
+          [
+            "POST /posts",
+            {
+              fields: expect.objectContaining({ date: "2026-08-01" }),
+              file: "kep.png",
+            },
+          ],
         ])
       })
     }
@@ -396,6 +457,7 @@ describe("creating a post", () => {
     await userEvent.type(dateInput(), "2026. 8. 1.")
     await pick(labelsButton(), "zene")
     await userEvent.type(colorInput(), "#1E88E5")
+    await chooseImage()
     await click(save_and_new)
     await waitFor(async () => {
       expect(await titleInput()).toHaveValue("")
@@ -403,25 +465,71 @@ describe("creating a post", () => {
     expect(saves).toEqual([
       [
         "POST /posts",
-        expect.objectContaining({
-          date: "2026-08-01",
-          label_ids: [2],
-          author_id: null,
-        }),
+        {
+          fields: expect.objectContaining({
+            date: "2026-08-01",
+            label_ids: [2],
+            author_id: null,
+          }),
+          file: "kep.png",
+        },
       ],
     ])
+    // The next post needs an image of its own.
+    expect(imageButton(choose)).toBeInTheDocument()
     expect(dateInput()).toHaveValue("2026. 07. 15.")
     expect(screen.queryByRole("list", { name: "Címkék" })).toBeNull()
   })
 
-  it("refuses an empty title, date and colour without a request, from any tab", async () => {
+  it("opens the „Képek” tab when only the image is missing", async () => {
+    // POS-H13.
+    const { saves } = mount("/admin/posts/create")
+    await userEvent.type(await titleInput(), "Nyári hír")
+    await userEvent.type(colorInput(), "#1E88E5")
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(imageButton(choose)).toHaveFocus()
+    })
+    expect(imageButton(choose)).toBeVisible()
+    expect(imageButton(choose)).toHaveAccessibleDescription(
+      `${help.index_image} ${hu.ra.validation.required}`
+    )
+    expect(saves).toEqual([])
+  })
+
+  it("shows the server's refusal of the image at its input and keeps the form", async () => {
+    const { router, saves } = mount("/admin/posts/create", {
+      refuse: refusal(422, "image_corrupt", "file", { format: "PNG" }),
+    })
+    await userEvent.type(await titleInput(), "Nyári hír")
+    await userEvent.type(colorInput(), "#1E88E5")
+    await chooseImage()
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(imageButton(replace)).toBeVisible()
+    })
+    expect(imageButton(replace)).toBeInvalid()
+    expect(
+      await screen.findByRole("tab", { selected: true })
+    ).toHaveTextContent(tabs.images)
+    // Nothing was saved, so the same page saves again.
+    expect(router.state.location.pathname).toBe("/admin/posts/create")
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[1]).toEqual(saves[0])
+  })
+
+  it("refuses an empty title, date, colour and image without a request, from any tab", async () => {
     const { saves } = mount("/admin/posts/create")
     await titleInput()
     await userEvent.clear(dateInput())
     await userEvent.click(screen.getByRole("tab", { name: tabs.content }))
     await click(save_and_back)
     expect(await screen.findAllByText(hu.ra.validation.required)).toHaveLength(
-      3
+      4
     )
     await waitFor(async () => {
       expect(await titleInput()).toHaveFocus()
@@ -476,10 +584,53 @@ describe("editing a draft", () => {
             // are still sent.
             featured: DRAFT.featured,
             published: false,
+            index_image: DRAFT.index_image,
           },
         ],
       ])
     })
+  })
+
+  it("replaces the index image with the save, and cannot remove it", async () => {
+    // POS-F02, POS-H13.
+    const address = "/storage/posts_images/index/4c5d.png"
+    let post = DRAFT
+    const { saves } = mount("/admin/posts/7", { post: () => post })
+    await userEvent.type(await titleInput(), "!")
+    await userEvent.click(screen.getByRole("tab", { name: tabs.images }))
+    expect(
+      await screen.findByRole("img", { name: hu.app.form.image.current })
+    ).toHaveAttribute("src", DRAFT.index_image)
+    expect(screen.queryByRole("button", { name: remove })).toBeNull()
+    await chooseImage()
+    expect(saves).toEqual([])
+    post = { ...DRAFT, index_image: address }
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["POST /posts/7/index_image", { file: "kep.png" }],
+        [
+          "PUT /posts/7",
+          expect.objectContaining({
+            title: `${DRAFT.title}!`,
+            index_image: address,
+          }),
+        ],
+      ])
+    })
+  })
+
+  it("asks for an image at the next save of one that came without", async () => {
+    const { saves } = mount("/admin/posts/7", {
+      post: { ...DRAFT, index_image: null },
+    })
+    await titleInput()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(imageButton(choose)).toHaveFocus()
+    })
+    expect(imageButton(choose)).toBeInvalid()
+    expect(saves).toEqual([])
   })
 
   it("keeps the labels and the author that were changed when the post is read again", async () => {
@@ -555,6 +706,7 @@ describe("editing a draft", () => {
             color: "#FDD835",
             featured: true,
             published: false,
+            index_image: "/storage/posts_images/index/0f1e.jpg",
             revert_of: 1,
           },
         ],
@@ -586,7 +738,11 @@ describe("the switches of the „Közzététel” tab", () => {
     const { published, featured } = await openPublishing()
     await accessChecksAnswered(queryClient)
     expect(screen.queryByText(help.publish_posts_needed)).toBeNull()
+    const author = within(screen.getByText(/^Szerző/))
+    expect(author.queryByText("*", { exact: false })).toBeNull()
     await userEvent.click(published)
+    // SHR-07: a published post needs an author.
+    expect(author.getByText("*", { exact: false })).toBeInTheDocument()
     await userEvent.click(featured)
     expect(published).toBeChecked()
     expect(featured).toBeChecked()
@@ -708,6 +864,7 @@ describe("a published post", () => {
       authorButton(),
       screen.getByRole("button", { name: "„Alma szakkör” levétele" }),
       colorInput(),
+      imageButton(replace),
     ]) {
       expect(input).toBeDisabled()
     }
@@ -771,6 +928,13 @@ describe("a refused post", () => {
       authorButton,
       `${help.author} Közzétételhez szerző megadása szükséges.`,
     ],
+    [
+      "post.index_image_required",
+      "index_image",
+      {},
+      () => imageButton(replace),
+      `${help.index_image} Az indexkép megadása kötelező.`,
+    ],
   ])("shows %s at its input", async (code, field, params, input, message) => {
     const { router, saves } = mount("/admin/posts/7", {
       refuse: refusal(422, code, field, params),
@@ -811,8 +975,6 @@ describe("a refused post", () => {
     // Published meanwhile, or the permission taken away.
     [403, "post.published_locked", null],
     [403, "post.featured_requires_publish", null],
-    // No input yet.
-    [422, "post.index_image_required", "index_image"],
   ] as const)("shows %i %s as a notification", async (status, code, field) => {
     mount("/admin/posts/7", { refuse: refusal(status, code, field) })
     await titleInput()

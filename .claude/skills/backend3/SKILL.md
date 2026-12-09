@@ -166,12 +166,12 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    Hungarian `ErrorCode` and its status (ADR 0021 §4): an upload that would
    leave less than `media.min_free_bytes` free is `507 insufficient_storage`
    (research: DECISIONS R24 (D121)). It counts each request in the upload
-   metrics: `media_uploads(&ctx)?.metrics.start()` first, then `stored` or
-   `end` on that record (`AGENTS.md`, "Metrics"). `store_image_part` writes
-   no row and no activity entry: the handler stores `stored.stored_value` on
-   its entity in its own transaction, begun only after the file is stored,
-   so a slow upload holds no connection. That is the legacy rows' shape, the
-   bare `<32 hex>.<ext>`
+   metrics: `media_uploads(&ctx)?.metrics.start()` first (a create that brings
+   its image: recipe 12 step 9), then `stored` or `end` on that record
+   (`AGENTS.md`, "Metrics"). `store_image_part` writes no row and no activity
+   entry: the handler stores `stored.stored_value` on its entity in its own
+   transaction, begun only after the file is stored, so a slow upload holds no
+   connection. That is the legacy rows' shape, the bare `<32 hex>.<ext>`
    or `index/<32 hex>.<ext>` for a post's index image
    (`media_rules::stored_value`, data-migration.md §6), never `stored.path`,
    the path below the root: the public URL is
@@ -1696,11 +1696,12 @@ updates, and both answer the saved record as the record route sends it.
    `impl ActiveModel`, consuming `self` and reading only its `id`
    (`label.into_active_model().edit(txn, actor, &input, revert_of,
    request_id)`). Both take the checked input type and write its fields and
-   the audit columns, nothing else. The insert leaves `created_at` and
-   `updated_at` to their defaults; the update is one `UPDATE ... WHERE id =
-   $id AND deleted_at IS NULL RETURNING *` through `update_many().set(...)`
-   with `col_expr(Column::UpdatedAt, Expr::current_timestamp())` (recipe 7
-   step 6), and a row that matches nothing is `ModelError::EntityNotFound`.
+   the audit columns, nothing else (but for an image, step 9). The insert
+   leaves `created_at` and `updated_at` to their defaults; the update is one
+   `UPDATE ... WHERE id = $id AND deleted_at IS NULL RETURNING *` through
+   `update_many().set(...)` with `col_expr(Column::UpdatedAt,
+   Expr::current_timestamp())` (recipe 7 step 6), and a row that matches
+   nothing is `ModelError::EntityNotFound`.
    Then both call `revisions::record_save` with the snapshot built from the
    stored row and, for a content record, the entry's label. It also checks
    the update's `revert_of` against the record's revisions. A uniqueness
@@ -1824,10 +1825,21 @@ updates, and both answer the saved record as the record route sends it.
    (`ActiveModel::set_image`) and answers the record. That route needs the
    record's id, so the create's DTO has no image, and the update has a DTO of
    its own (`AuthorEditRequest`). An image that the create requires, as a
-   post's index image (parity POS-H13), cannot come this way: its slice
-   designs the create. In the update's DTO the image is a required nullable
-   member (`deserialize_with = "Option::deserialize"`): a client that leaves
-   it out must not clear it. It is the address that the record route sends, or
+   post's index image (parity POS-H13), cannot come this way, or a record would
+   exist without it: there the create itself is the upload
+   (`controllers::admin::posts::create`). It is one `multipart/form-data`
+   request, the create's DTO as JSON in the part `fields`, read with
+   `controllers::admin::media::fields_part`, and then the file, stored with
+   `store_next_image`. Everything that can be refused without the file is
+   refused before it is read (`posts::Model::check_new`), with `discard_rest`
+   for what is left of the request, so a refused title neither costs an
+   optimisation nor leaves a file behind. The upload's metrics start only
+   after these checks, before the file is read: a create that is refused or
+   cut off before that is no upload. The model's create takes the stored
+   value and checks again. An update refuses `null` there. In the update's
+   DTO the image is a required nullable member
+   (`deserialize_with = "Option::deserialize"`): a client that leaves it out
+   must not clear it. It is the address that the record route sends, or
    `null` to clear. The model turns it into the stored value with
    `models::owned_files::kept_image`, which takes only the row's own image or
    one of the record's revisions', after it has read the row under the
@@ -1836,8 +1848,10 @@ updates, and both answer the saved record as the record route sends it.
    admin the input is `resources/ImageInput.tsx`, and `createWriteHandlers`
    gets `toUpdateRequest` and `imageField`: an edit uploads a newly chosen
    file first, then sends the rest, and a create sends the rest first, then
-   uploads to the new record (research: DECISIONS R47 (D205)). When only that
-   upload fails, the record exists without an image: the create rejects with
+   uploads to the new record (research: DECISIONS R47 (D205)), or with
+   `createsWithImage` both at once, for a required image, whose input gets
+   `validate={required()}` and offers no removal. When only the later upload
+   fails, the record exists without an image: the create rejects with
    `SavedWithoutImageError`, and `ResourceCreate` says why and goes on to the
    edit page. Nothing of this is the screen's work, unless it passes
    `ResourceCreate` an `onError` of its own, which must then do the same.

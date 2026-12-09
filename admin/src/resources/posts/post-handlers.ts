@@ -6,12 +6,16 @@
  * reader of one post and the writer of its request, the date that the form
  * fills in, and the history of `src/data-provider/history-handlers.ts`.
  *
- * The server answers a post as the `PostResponse` binding, without its body,
- * and a save sends the `PostRequest` binding; every route asks for `edit
- * posts` (ADR 0007 §4), and a save that publishes or features a post for
- * `publish posts` too (ADR 0018 §1.2). The trash comes with its own slice.
+ * The server answers a post as the `PostResponse` binding, without its body.
+ * A create sends the `PostRequest` binding and the index image in one request,
+ * because no post may be without its image (POS-H13). An update uploads a newly
+ * chosen image and then sends the `PostEditRequest`. Every route asks for `edit
+ * posts` (ADR 0007 §4), and a save that publishes or features a post, or
+ * changes a published one, for `publish posts` too (ADR 0018 §1.2). The trash
+ * comes with its own slice.
  */
 import type { PostDefaultsResponse } from "@/bindings/PostDefaultsResponse"
+import type { PostEditRequest } from "@/bindings/PostEditRequest"
 import type { PostRequest } from "@/bindings/PostRequest"
 import type { PostResponse } from "@/bindings/PostResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
@@ -137,7 +141,8 @@ export function parsePostDefaults(
 }
 
 /**
- * The request that saves a post, from the post form's values.
+ * The request that creates a post, from the post form's values, without the
+ * index image, which is a file of its own.
  *
  * @param data - ra-core's form values: the eight properties and, on an edit,
  *   the rest of the record, which the server would refuse (SHR-10).
@@ -168,6 +173,25 @@ export function postRequest(
 }
 
 /**
+ * The request that updates a post, from the post form's values.
+ *
+ * @param data - ra-core's form values. A newly chosen image is uploaded first,
+ *   so `index_image` is its address by now.
+ * @returns the members of {@link postRequest}, and the address of the image to
+ *   keep or to bring back; `null` for a form without one, which the server
+ *   refuses at that field.
+ */
+export function postEditRequest(
+  data: Readonly<Record<string, unknown>>
+): PostEditRequest {
+  const { index_image } = data
+  return {
+    ...postRequest(data),
+    index_image: typeof index_image === "string" ? index_image : null,
+  }
+}
+
+/**
  * Builds the posts' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
@@ -178,7 +202,13 @@ export function createPostHandlers(): ResourceHandlers {
   const resource = { path: POSTS_PATH, parseRow: parsePost }
   return {
     ...createListHandlers(resource),
-    ...createWriteHandlers({ ...resource, toRequest: postRequest }),
+    ...createWriteHandlers({
+      ...resource,
+      toRequest: postRequest,
+      toUpdateRequest: postEditRequest,
+      imageField: "index_image",
+      createsWithImage: true,
+    }),
     ...createHistoryHandlers(POSTS_PATH),
     async getDefaults({ signal }, context) {
       const target = `${POSTS_PATH}/defaults`

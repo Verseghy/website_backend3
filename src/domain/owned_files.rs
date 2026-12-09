@@ -53,6 +53,7 @@ use super::{
     activity::is_snake_case,
     authors,
     media_rules::{EntityImageFolder, PathRuleError, relative_segments},
+    posts,
     storage_rules::entity_image_url,
 };
 
@@ -85,11 +86,7 @@ pub struct FileOwner {
 /// paths ([`require_owners`]).
 pub const FILE_OWNERS: &[FileOwner] = &[
     authors::IMAGE_OWNER,
-    FileOwner {
-        entity: "posts",
-        column: "index_image",
-        folder: EntityImageFolder::PostIndexImages,
-    },
+    posts::INDEX_IMAGE_OWNER,
     FileOwner {
         entity: "posts",
         column: "images",

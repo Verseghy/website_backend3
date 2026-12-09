@@ -1,6 +1,7 @@
 /**
- * The image of a record, in its form (parity AUT-03; ADR 0015 §6): shows the
- * current image, and replaces or clears it.
+ * The image of a record, in its form (parity AUT-03, POS-F02, POS-H13; ADR 0015
+ * §6): shows the current image, and replaces or clears it. A required image,
+ * one with `validate={required()}`, can only be replaced.
  *
  * The form's value is the image's address as the server sent it, `null` for
  * none, or the `File` that the editor chose. Nothing is sent before the form
@@ -8,14 +9,15 @@
  * (`src/data-provider/write-handlers.ts`) then uploads the file. So „Mégse”
  * drops a chosen image like any other change, and the history panel loads an
  * earlier image like any other value. A create page works the same way: its
- * save creates the record and then uploads the file.
+ * save creates the record and then uploads the file, or sends both at once for
+ * a required image (`createsWithImage`).
  *
  * A file that the server would refuse for its type or size is refused here at
  * once, and the form keeps the value it had. The message goes with the next
  * save or the next change of the value. What only the content tells, a
  * corrupt image for example, is the server's refusal after the save, shown at
- * this input, or, for a new record, in a notice on its edit page
- * (`ResourceForms.tsx`).
+ * this input, or, for a new record that was saved before its file, in a notice
+ * on its edit page (`ResourceForms.tsx`).
  *
  * Why not the kit's `ImageInput`: it makes an object of the value, has no text
  * of its own for a refused file, and its remove button drops the saved image
@@ -39,15 +41,25 @@ import {
   FormField,
   FormLabel,
 } from "@/components/admin"
+import { InputHelperText } from "@/components/admin/input-helper-text"
 import { Button } from "@/components/ui/button"
-import { useT } from "@/i18n/keys"
+import { useT, type MessageKey } from "@/i18n/keys"
 
 import { IMAGE_ACCEPT, imageProblem } from "./media/upload-rules"
 
 /** Props of {@link ImageInput}. */
-export interface ImageInputProps extends Pick<InputProps, "label"> {
+export interface ImageInputProps extends Pick<
+  InputProps,
+  "label" | "validate"
+> {
   /** The record's image field, the resource's `imageField`. */
   readonly source: string
+  /**
+   * The `hu.ts` key of the help text under the field. That of a required image
+   * says that it is required: ARIA has no such state for the button, and the
+   * marker is hidden from screen readers.
+   */
+  readonly helperText?: MessageKey
 }
 
 /**
@@ -56,7 +68,12 @@ export interface ImageInputProps extends Pick<InputProps, "label"> {
  * @param props - see {@link ImageInputProps}.
  * @returns the labelled image with its buttons.
  */
-export function ImageInput({ source, label }: ImageInputProps) {
+export function ImageInput({
+  source,
+  label,
+  validate,
+  helperText,
+}: ImageInputProps) {
   const t = useT()
   const resource = useResourceContext()
   const record = useRecordContext()
@@ -65,7 +82,8 @@ export function ImageInput({ source, label }: ImageInputProps) {
   const {
     id,
     field: { ref, name, value: held, onChange, onBlur },
-  } = useInput({ source, label })
+    isRequired,
+  } = useInput({ source, label, validate })
   // Why a file was refused, with the value that the form kept then.
   const [problem, setProblem] = useState<{
     message: UiMessage
@@ -78,6 +96,11 @@ export function ImageInput({ source, label }: ImageInputProps) {
   // ra-core shows an input `""` for `null`.
   const value: string | File = held
   const isChosen = value instanceof File
+  const saved: string | null = record?.[source] ?? null
+  // A required image cannot be removed. But the history can load another one,
+  // or none from before there was an image, and the saved one must be at hand.
+  const canUndo = isChosen || (isRequired && saved !== null && value !== saved)
+  const canRemove = !canUndo && !isRequired && value !== ""
 
   // Beside a saved form the message would read as the save's refusal. The
   // value also changes without this input, when the history loads a revision.
@@ -97,7 +120,12 @@ export function ImageInput({ source, label }: ImageInputProps) {
   return (
     <FormField id={id} name={name} aria-labelledby={labelId}>
       <FormLabel id={labelId}>
-        <FieldTitle label={label} source={source} resource={resource} />
+        <FieldTitle
+          label={label}
+          source={source}
+          resource={resource}
+          isRequired={isRequired}
+        />
       </FormLabel>
       {value === "" ? null : (
         <Preview
@@ -126,21 +154,21 @@ export function ImageInput({ source, label }: ImageInputProps) {
             </span>
           </Button>
         </FormControl>
-        {value === "" ? null : (
+        {canUndo || canRemove ? (
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={() => {
               // A wrongly chosen file must not take the saved image with it.
-              onChange(isChosen ? (record?.[source] ?? null) : null)
+              onChange(canUndo ? saved : null)
               // This button may go away, and the focus with it.
               setFocus(source)
             }}
           >
-            {t(isChosen ? "app.form.image.undo" : "app.form.image.remove")}
+            {t(canUndo ? "app.form.image.undo" : "app.form.image.remove")}
           </Button>
-        )}
+        ) : null}
         <input
           ref={fileInput}
           type="file"
@@ -161,7 +189,9 @@ export function ImageInput({ source, label }: ImageInputProps) {
         <FormDescription className="break-words">
           {t("app.form.image.pending", { name: value.name })}
         </FormDescription>
-      ) : null}
+      ) : (
+        <InputHelperText helperText={helperText} />
+      )}
       {problem === undefined ? null : (
         <p role="alert" className="text-sm text-destructive">
           {problem.message.kind === "key"

@@ -4,7 +4,7 @@
  * and how each way out ends the waiting requests (ADR 0006, "Follow-up
  * work"; ADR 0021).
  */
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 
@@ -102,6 +102,9 @@ describe("SessionExpiryDialog", () => {
     const password = screen.getByLabelText("Jelszó")
     expect(password).toHaveAttribute("type", "password")
     expect(password).toHaveAttribute("autocomplete", "current-password")
+    // SHR-07: the marker for the eye, the state for a screen reader.
+    expect(password).toBeRequired()
+    expect(within(dialog).getByText("*")).toBeVisible()
     await waitFor(() => expect(password).toHaveFocus())
     expect(
       screen.getByText(

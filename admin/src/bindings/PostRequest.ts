@@ -2,8 +2,9 @@
 import type { CalendarDate } from "./CalendarDate";
 
 /**
- * The body of a post create and of a post update: the properties that a
- * save writes, and no other.
+ * The properties that a post save writes, and no other: the `fields` part of
+ * a create, whose `file` part is the index image, and, with the image's
+ * address, the body of an update (`PostEditRequest`).
  *
  * Read only from a JSON object with these members: any other member, such
  * as the record's `id` or `author_name`, is refused, so send only these. The
@@ -22,8 +23,7 @@ import type { CalendarDate } from "./CalendarDate";
  * form does not change them. Without `publish posts` the server refuses a
  * changed `featured`, `post.featured_requires_publish`, and any save of a
  * post that is published or would be, `post.published_locked`. A published
- * post needs an author that is not in the trash, `post.author_required`, and
- * an index image, `post.index_image_required`.
+ * post needs an author that is not in the trash, `post.author_required`.
  */
 export type PostRequest = { 
 /**

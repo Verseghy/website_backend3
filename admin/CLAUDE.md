@@ -148,8 +148,13 @@ ADR 0005 (bindings) before changing anything here.
   create rejects with `SavedWithoutImageError`, and `ResourceCreate` says so
   and goes on to the new record's edit page; nothing may send that create
   again, because the record exists. An image that the create requires
-  (POS-H13) needs another way. Every field the server requires has
-  `required()`, which shows the marker (SHR-07); the other rules are the
+  (POS-H13, a post's) has `validate={required()}`, which takes the removal
+  away, and `createsWithImage` in the handlers, which sends the record and the
+  file in one request. Every field the server requires has `required()`, which
+  shows the marker (SHR-07), and `aria-required`; outside ra-core's forms, in a
+  dialog, its label is a `RequiredLabel` (`src/resources/RequiredLabel.tsx`).
+  The button of an `ImageInput` or a `RecordPicker` takes no `aria-required`,
+  so its help text says that it is required. The other rules are the
   server's, whose refusal appears at its input in Hungarian through
   `createWriteHandlers` of `src/data-provider/write-handlers.ts`, or as a
   notification when the form has no input for it. Recipe 12 of the project

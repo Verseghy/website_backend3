@@ -4,9 +4,14 @@
 //! Every upload endpoint records into them: it takes the handle from
 //! `MediaUploads` (`crate::controllers::admin::media`), calls
 //! [`UploadMetrics::start`] before it reads the request, and ends the
-//! [`UploadRecord`] with what came of it. The one label of each family comes
-//! from this code, never from the request, and every series exists from the
-//! start, so a rate or an alert needs no first upload.
+//! [`UploadRecord`] with what came of it. A create that brings its record's
+//! image (`crate::controllers::admin::posts::create`) starts it later, once
+//! the fields are accepted and before it reads the file: a create that is
+//! refused or cut off before that is no upload and counts under no outcome.
+//!
+//! The one label of each family comes from this code, never from the request,
+//! and every series exists from the start, so a rate or an alert needs no
+//! first upload.
 
 use std::time::Duration;
 

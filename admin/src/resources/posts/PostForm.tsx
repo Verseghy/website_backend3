@@ -1,15 +1,19 @@
 /**
  * The create and edit pages of the posts, „bejegyzések” (parity POS-F01,
- * POS-H04, POS-H11, POS-H14, SHR-06, SHR-08; ADR 0018 §1): one form with the
- * old admin's tabs, „Tulajdonságok”, „Tartalom”, „Képek” and „Közzététel”. The
- * first one has the title, the short description, the date, the labels, the
- * author and the colour, the last one the switches „Közzétéve” and „Kiemelt”.
- * The other two come with their own slices.
+ * POS-F02, POS-H04, POS-H11, POS-H13, POS-H14, SHR-06 to SHR-08; ADR 0018 §1):
+ * one form with the old admin's tabs, „Tulajdonságok”, „Tartalom”, „Képek” and
+ * „Közzététel”. The first one has the title, the short description, the date,
+ * the labels, the author and the colour, „Képek” the index image, and the last
+ * one the switches „Közzétéve” and „Kiemelt”. The content and the gallery come
+ * with their own slices.
  *
  * - The date is required on every save. A new post, and a draft without a
  *   date, open with today's date in Europe/Budapest filled in (ADR 0018
  *   §1.3). It is the server's day: the browser's clock or zone may be wrong.
  *   That writes nothing: the date is stored with the first save.
+ * - The index image is required on every save, a draft's too, and it can be
+ *   replaced, never removed (POS-H13). A draft that came without one needs one
+ *   at its next save.
  * - The writer lock (ADR 0018 §1.2): without `publish posts` the two switches
  *   are disabled, every way here is hidden on a published post, and one opened
  *   by its address is shown read only. The form asks `canAccess` with the post
@@ -24,7 +28,9 @@
  * - The labels and the author are picked among the live ones. A draft may
  *   have neither. A label that went to the trash stays on the post until the
  *   editor takes it off, so a restore brings it back (ADR 0011 §3; research:
- *   DECISIONS R48 (D208)). A published post needs a live author.
+ *   DECISIONS R48 (D208)). A published post needs a live author, so the
+ *   author has the marker of a required field while „Közzétéve” is on
+ *   (SHR-07).
  *
  * Every other rule is the server's alone, shown at its input in Hungarian
  * (SHR-18), as on the label form.
@@ -37,7 +43,8 @@ import {
   useDataProvider,
   useRecordContext,
 } from "ra-core"
-import { useEffect } from "react"
+import { useEffect, type ReactNode } from "react"
+import { useWatch } from "react-hook-form"
 
 import { parseErrorEnvelope } from "@/api/error-envelope"
 import { invalidateAccessChecks } from "@/auth/access-checks"
@@ -50,6 +57,7 @@ import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
 import { ColorInput } from "@/resources/ColorInput"
 import { DateInput } from "@/resources/DateInput"
 import { FormTabs, type FormTabsProps } from "@/resources/FormTabs"
+import { ImageInput } from "@/resources/ImageInput"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { RecordPicker } from "@/resources/RecordPicker"
 import {
@@ -131,63 +139,100 @@ function useIsLocked(): boolean {
 }
 
 /**
+ * Why the form is read only, over every tab.
+ *
+ * @returns the notice; nothing for a post that may be edited.
+ */
+function LockNotice() {
+  const t = useT()
+  return useIsLocked() ? (
+    <p className="rounded-md border p-3 text-sm">
+      {t("errors.post.published_locked")}
+    </p>
+  ) : null
+}
+
+/**
+ * The inputs of a tab that the writer lock covers whole.
+ *
+ * @param props - `children`: the inputs.
+ * @returns the inputs, disabled for a post that may not be edited.
+ */
+function LockableInputs({ children }: { readonly children: ReactNode }) {
+  return (
+    <fieldset disabled={useIsLocked()} className="flex min-w-0 flex-col gap-4">
+      {children}
+    </fieldset>
+  )
+}
+
+/**
  * The „Tulajdonságok” tab.
  *
- * @returns the inputs, disabled under a notice for a post that may not be
- *   edited.
+ * @returns the inputs.
  */
 function PostProperties() {
-  const t = useT()
-  const isLocked = useIsLocked()
+  const published: unknown = useWatch({ name: "published" })
   return (
-    <>
-      {isLocked ? (
-        <p className="rounded-md border p-3 text-sm">
-          {t("errors.post.published_locked")}
-        </p>
-      ) : null}
-      <fieldset disabled={isLocked} className="flex min-w-0 flex-col gap-4">
-        {/* aria-required: the marker itself is hidden from screen readers. */}
-        <TextInput
-          source="title"
-          validate={REQUIRED}
-          autoComplete="off"
-          aria-required
-        />
-        {/* A textarea, as in the old admin: a single-line input would drop
-            the line breaks of a stored description. */}
-        <TextInput
-          source="description"
-          multiline
-          rows={4}
-          helperText="resources.posts.help.description"
-        />
-        <DateInput
-          source="date"
-          validate={REQUIRED}
-          invalidMessage="app.form.invalid_day"
-          helperText="resources.posts.help.date"
-        />
-        <RecordPicker
-          source="label_ids"
-          reference={LABELS_RESOURCE}
-          multiple
-          label="resources.posts.fields.labels"
-          helperText="resources.posts.help.labels"
-        />
-        <RecordPicker
-          source="author_id"
-          reference={AUTHORS_RESOURCE}
-          label="resources.posts.fields.author_name"
-          helperText="resources.posts.help.author"
-        />
-        <ColorInput
-          source="color"
-          validate={REQUIRED}
-          helperText="resources.posts.help.color"
-        />
-      </fieldset>
-    </>
+    <LockableInputs>
+      {/* aria-required: the marker itself is hidden from screen readers. */}
+      <TextInput
+        source="title"
+        validate={REQUIRED}
+        autoComplete="off"
+        aria-required
+      />
+      {/* A textarea, as in the old admin: a single-line input would drop the
+          line breaks of a stored description. */}
+      <TextInput
+        source="description"
+        multiline
+        rows={4}
+        helperText="resources.posts.help.description"
+      />
+      <DateInput
+        source="date"
+        validate={REQUIRED}
+        invalidMessage="app.form.invalid_day"
+        helperText="resources.posts.help.date"
+      />
+      <RecordPicker
+        source="label_ids"
+        reference={LABELS_RESOURCE}
+        multiple
+        label="resources.posts.fields.labels"
+        helperText="resources.posts.help.labels"
+      />
+      <RecordPicker
+        source="author_id"
+        reference={AUTHORS_RESOURCE}
+        label="resources.posts.fields.author_name"
+        isRequired={published === true}
+        helperText="resources.posts.help.author"
+      />
+      <ColorInput
+        source="color"
+        validate={REQUIRED}
+        helperText="resources.posts.help.color"
+      />
+    </LockableInputs>
+  )
+}
+
+/**
+ * The „Képek” tab.
+ *
+ * @returns the index image's input.
+ */
+function PostImages() {
+  return (
+    <LockableInputs>
+      <ImageInput
+        source="index_image"
+        validate={REQUIRED}
+        helperText="resources.posts.help.index_image"
+      />
+    </LockableInputs>
   )
 }
 
@@ -229,7 +274,7 @@ function PostPublishing() {
 }
 
 /**
- * What a tab shows until its slice fills it.
+ * What the „Tartalom” tab shows until its slice fills it.
  *
  * @returns the notice.
  */
@@ -257,7 +302,7 @@ const POST_TABS: FormTabsProps["tabs"] = [
   {
     name: "images",
     label: "resources.posts.tabs.images",
-    content: <ComingTab />,
+    content: <PostImages />,
   },
   {
     name: "publishing",
@@ -336,6 +381,7 @@ function PostForm() {
       // an undated draft goes into the form as a record with the date.
       record={post?.date === null ? { ...post, date: date ?? null } : post}
     >
+      <LockNotice />
       <FormTabs label="resources.posts.tabs.label" tabs={POST_TABS} />
     </ResourceForm>
   )

@@ -61,13 +61,14 @@
 //! writes add the first resource rule, `label.name_taken`, the `409` of a
 //! name that a live label already has (ADR 0021 §4's 409 row).
 //!
-//! The post writes add `post.date_required`, the `422` of a save without a
-//! date (ADR 0018 §1.3), and the two `403`s of the writer lock, a
-//! record-level rule (ADR 0018 §1.2): `post.published_locked` for publishing
-//! a post and for any save of a published one, `post.featured_requires_publish`
-//! for a changed `featured`. What a published post must have is a `422` each:
-//! `post.author_required` (ADR 0018 §1.3) and `post.index_image_required`
-//! (ADR 0009, "Post index image").
+//! The post writes add the two `422`s of a save, a draft's too, that lacks
+//! what every post must have: `post.date_required` for the date (ADR 0018
+//! §1.3) and `post.index_image_required` for the index image (parity POS-H13;
+//! ADR 0009, "Post index image"). `post.author_required` is the `422` of a
+//! published post without an author (ADR 0018 §1.3). The writer lock, a
+//! record-level rule (ADR 0018 §1.2), has two `403`s: `post.published_locked`
+//! for publishing a post and for any save of a published one, and
+//! `post.featured_requires_publish` for a changed `featured`.
 //!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
@@ -322,8 +323,8 @@ pub enum ErrorCode {
     /// that does not exist or is in the trash. `field`: `author_id`.
     #[serde(rename = "post.author_required")]
     PostAuthorRequired,
-    /// `422`: a save of a post as published without an index image. `field`:
-    /// `index_image`.
+    /// `422`: a post save without an index image, a draft's too: a create
+    /// without a file, or an edit that sends `null`. `field`: `index_image`.
     #[serde(rename = "post.index_image_required")]
     PostIndexImageRequired,
     /// `409`: another account, one in the trash included, already has the
@@ -619,7 +620,7 @@ impl ErrorCode {
             // The refusal sends its own text, which names the field
             // (`dtos::admin::posts`); these are the fallbacks.
             Self::PostAuthorRequired => "A published post needs an author that is not in the trash",
-            Self::PostIndexImageRequired => "A published post needs an index image",
+            Self::PostIndexImageRequired => "A post needs an index image",
             Self::UserEmailTaken => {
                 "Another account already has this e-mail address, compared without regard to case"
             }
