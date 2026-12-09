@@ -54,9 +54,10 @@
 //!
 //! The record-level rules of ADR 0007 §5 are functions of this module too:
 //! the writer lock of published posts ([`may_edit_post`],
-//! [`check_post_save`]), and [`check_grant_change`], the guards of §6 on an
-//! account's roles and extra grants. The guards on its state (deactivating,
-//! deleting) join them with the slices that need them.
+//! [`check_post_save`]), [`check_grant_change`], the guards of §6 on an
+//! account's roles and extra grants, and [`check_credential_issue`], the
+//! guards on issuing a credential for an account. The guards on its state
+//! (deactivating, deleting) join them with the slices that need them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1127,6 +1128,47 @@ pub fn check_grant_change(change: GrantChange<'_>) -> Result<(), GrantRefusal> {
     Ok(())
 }
 
+/// Why an account may not issue a credential for another one
+/// ([`check_credential_issue`]). Each has its own error code (ADR 0007 §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialGuard {
+    /// The account is the issuer's own.
+    OwnAccount,
+    /// The account has the `admin` role, and the issuer does not.
+    AdminAccount,
+}
+
+/// The record-level rule of issuing a credential, a reset link or a temporary
+/// password, for an account: whether an account with `edit users` may issue
+/// one for this account (ADR 0006 §5, ADR 0007 §6).
+///
+/// - `issuer`: the roles and grants of the account that issues it.
+/// - `own_account`: whether the issuer's own account gets it. It may not: a
+///   change of one's own password takes the current one (ADR 0006 §6), which
+///   a credential of one's own would get around. No ADR names this case: the
+///   refusal is the stricter reading, kept until the maintainer decides it.
+/// - `target`: the roles and grants of the account that gets it, as stored.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
+/// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The [`CredentialGuard`] that refuses it, the own account's first.
+pub fn check_credential_issue(
+    issuer: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> Result<(), CredentialGuard> {
+    if own_account {
+        Err(CredentialGuard::OwnAccount)
+    } else if target.is_admin() && !issuer.is_admin() {
+        Err(CredentialGuard::AdminAccount)
+    } else {
+        Ok(())
+    }
+}
+
 /// An account's access map: for each resource, the actions the account may
 /// take, in [`AccessAction`] order (ADR 0007 §7).
 ///
@@ -1807,6 +1849,32 @@ mod tests {
         ] {
             assert!(may_edit_post(false, &publisher), "{publisher:?}");
             assert!(may_edit_post(true, &publisher), "{publisher:?}");
+        }
+    }
+
+    #[test]
+    fn a_credential_is_issued_for_others_and_for_admins_by_admins() {
+        let admin = account(&[Role::Admin], &[]);
+        // Every permission at once is still not the role.
+        let all_permissions = account(&[], &Permission::ALL);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        for (issuer, target, expected) in [
+            (&admin, &admin, Ok(())),
+            (&admin, &editor, Ok(())),
+            (&editor, &editor, Ok(())),
+            (&editor, &all_permissions, Ok(())),
+            (&editor, &admin, Err(CredentialGuard::AdminAccount)),
+            (&all_permissions, &admin, Err(CredentialGuard::AdminAccount)),
+        ] {
+            assert_eq!(
+                check_credential_issue(issuer, false, target),
+                expected,
+                "{issuer:?} for {target:?}"
+            );
+            assert_eq!(
+                check_credential_issue(issuer, true, target),
+                Err(CredentialGuard::OwnAccount)
+            );
         }
     }
 

@@ -41,6 +41,8 @@
 //!   every read of them goes through (ADR 0011 §3) and the slug of a new one.
 //! - [`password_hashing`]: the few permits under which passwords are hashed,
 //!   off the request threads; a model module without an entity.
+//! - [`password_reset_tokens`]: the one-time reset links issued for the
+//!   accounts (ADR 0006 §5).
 //! - [`post_labels`]: the labels on each post (parity POS-H11).
 //! - [`posts`]: the news posts (ADR 0018 §1), with the live-row finders every
 //!   read of them goes through (ADR 0011 §3).
@@ -94,6 +96,7 @@ pub mod media_library;
 pub mod owned_files;
 pub mod pages;
 pub mod password_hashing;
+pub mod password_reset_tokens;
 pub mod post_labels;
 pub mod posts;
 pub mod revisions;

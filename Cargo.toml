@@ -238,7 +238,9 @@ cssparser = "0.38"
 #   hmac, sha1 - HMAC-SHA-1, the HOTP function under TOTP (RFC 4226,
 #             RFC 6238).
 #   sha2    - SHA-256 for HKDF, and for the weak ETag of every cacheable
-#             public answer (src/domain/etag.rs, public-api.md §9).
+#             public answer (src/domain/etag.rs, public-api.md §9), and for
+#             the stored hash of a reset link's token (ADR 0006 §5,
+#             src/domain/credentials.rs).
 # sha1 and sha2 need neither `alloc` nor `oid`, their default features.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
 hkdf = "0.13"
@@ -247,7 +249,8 @@ sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 # Decodes the TOTP_ENCRYPTION_KEY secret (ADR 0006 §6), and JWT_SECRET for
 # its boot check (ADR 0006 §1, src/domain/configured_key.rs), with the engine
-# that Loco's JWT decodes JWT_SECRET with (STANDARD, canonical padding).
+# that Loco's JWT decodes JWT_SECRET with (STANDARD, canonical padding). Also
+# encodes a reset link's token (ADR 0006 §5, src/domain/credentials.rs).
 # loco-rs 1.4.0 is on the 0.22 line; 0.23's STANDARD decodes exactly as
 # 0.22's (same alphabet and `=`, canonical padding, no trailing bits), and
 # bcrypt builds the 0.23 line too.
@@ -381,9 +384,10 @@ gif = { version = "0.14.2", default-features = false, features = ["std"] }
 # Rust on Linux. Licence: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
 rustix = { version = "1.1", features = ["fs"] }
 # The operating system's random source, for the 32-hex names of entity images
-# and of the upload staging files (ADR 0015 §6; the pure name rule takes the
-# bytes as an argument, ADR 0008). The 0.4 line that sqlx's rand 0.10 already
-# builds, so it adds no crate. No default features (it has none).
+# and of the upload staging files (ADR 0015 §6) and for the token of a reset
+# link (ADR 0006 §5); the pure rules take the bytes as an argument (ADR 0008).
+# The 0.4 line that sqlx's rand 0.10 already builds, so it adds no crate. No
+# default features (it has none).
 getrandom = "0.4"
 # The `Stream` trait over which the upload model reads a request body chunk by
 # chunk (an axum multipart field in production, a plain stream in the model

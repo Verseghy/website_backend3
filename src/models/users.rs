@@ -58,8 +58,9 @@
 //! Revocation is [`ActiveModel::revoke_sessions`]: it increments
 //! `token_version` in one `UPDATE`, which ends every session of the account
 //! on its next request (ADR 0006 §2). Logout ([`ActiveModel::log_out`]) uses
-//! it, the own password change too ([`Model::change_password`]), and so will
-//! the other events of that section.
+//! it, the own password change ([`Model::change_password`]) and the issue of a
+//! reset link ([`ActiveModel::issue_reset_link`]) too, and so will the other
+//! events of that section.
 //!
 //! Sign-in ([`Model::authenticate`]) and the session token
 //! ([`Model::generate_session_token`]) live here too, with the activity
@@ -74,7 +75,9 @@
 //! with it, and `account_locked` when it locks the account
 //! ([`record_failed_sign_in`]); a logout writes `logout`
 //! ([`ActiveModel::log_out`]), and the own password change
-//! `password_changed` ([`Model::change_password`]). Each entry is about the
+//! `password_changed` ([`Model::change_password`]). A reset link issued for an
+//! account writes `reset_link_issued` ([`ActiveModel::issue_reset_link`]), with
+//! the issuer as its actor. Each entry is about the
 //! account (`entity` `users/<id>`, never a label: ADR 0011 §5 keeps names of
 //! people out of the log) and holds the request id and the client address of
 //! the request ([`RequestContext`]). The entries of a completed sign-in, a
@@ -111,6 +114,7 @@ use super::{
     activity_log::{self, EntityRef, Entry, RequestContext},
     login_throttle,
     password_hashing::{Busy, PasswordHashing},
+    password_reset_tokens,
     revisions::{self, Save},
     roles,
     trash::Trashable,
@@ -862,6 +866,53 @@ impl ActiveModel {
         )
         .await?;
         Ok(user)
+    }
+
+    /// Issues a one-time reset link for the account on `txn`: ends every
+    /// session of the account ([`ActiveModel::revoke_sessions`]), voids its
+    /// unused links, stores the new one and writes the `reset_link_issued`
+    /// entry, and returns the stored link (ADR 0006 §2, §5; ADR 0011 §5).
+    ///
+    /// - `self`: the account, from [`Model::lock_live_by_id`], without changes.
+    /// - `txn`: the transaction of the issue, which the caller commits, or
+    ///   drops on any error.
+    /// - `issuer`: who issues the link, the entry's actor. The caller has
+    ///   asked `crate::domain::authz::check_credential_issue` whether they may.
+    /// - `token_sha256`: the SHA-256 of the link's token.
+    /// - `expires_at`: when the link stops working, from the app clock.
+    /// - `request`: the request id and the issuer's client address.
+    ///
+    /// The password stays, so it signs the person in until the link is used.
+    /// Like every account event, the issue writes no revision and leaves
+    /// `updated_at` and `updated_by` alone (ADR 0011 §4). The revocation comes
+    /// first: its row lock makes two issues for one account run one after the
+    /// other, so the later one voids the earlier one's link.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ActiveModel::revoke_sessions`] and
+    /// [`activity_log::record`], and [`ModelError::DbErr`] when another
+    /// statement fails.
+    pub async fn issue_reset_link(
+        self,
+        txn: &DatabaseTransaction,
+        issuer: Actor,
+        token_sha256: [u8; 32],
+        expires_at: DateTime<Utc>,
+        request: RequestContext,
+    ) -> ModelResult<password_reset_tokens::Model> {
+        let user = self.revoke_sessions(txn).await?;
+        password_reset_tokens::Model::void_unused(txn, user.id).await?;
+        let link =
+            password_reset_tokens::Model::store(txn, issuer, user.id, token_sha256, expires_at)
+                .await?;
+        activity_log::record(
+            txn,
+            issuer,
+            account_entry(Action::ResetLinkIssued, user.id, request),
+        )
+        .await?;
+        Ok(link)
     }
 
     /// Ends every session of this account: increments `token_version` by one

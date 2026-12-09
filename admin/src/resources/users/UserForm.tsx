@@ -2,8 +2,8 @@
  * The create and edit pages of the accounts, „felhasználók” (parity RBAC-02,
  * ADR 0006 §7): the name and the e-mail address, both required, and on the
  * edit page the roles and the extra permissions (`GrantInputs.tsx`). A new
- * account starts without either. Credentials, the deactivation and the trash
- * come with their own slices.
+ * account starts without either. The temporary password, the deactivation and
+ * the trash come with their own slices.
  *
  * - A new account has no password, so the create page says what comes next
  *   (ADR 0006 §5).
@@ -11,6 +11,8 @@
  *   the editor shows it read only. The server refuses the change in any case
  *   (`user.own_email`).
  * - An account in the trash has a page but no form: its edit page leads there.
+ * - The edit page also issues the „Jelszó-visszaállító link”, because „Mentés és
+ *   szerkesztés” of a new account leads here.
  *
  * Every other rule is the server's alone, shown at its input in Hungarian
  * (SHR-18), as on the label form. The browser's own check of an address is off
@@ -40,6 +42,7 @@ import {
 } from "@/resources/ResourceForms"
 
 import { GrantInputs } from "./GrantInputs"
+import { ResetLinkButton } from "./ResetLinkButton"
 import { USERS_RESOURCE } from "./user-handlers"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
@@ -210,6 +213,8 @@ export function UserEdit() {
   const ownEmail: string | undefined = identity?.email
   return (
     <ResourceEdit
+      // In place of „Törlés”: accounts have no trash yet.
+      actions={<ResetLinkButton />}
       mutationOptions={{
         // Not onSuccess, which would replace ra-core's notice and redirect,
         // and which „Mentés és szerkesztés” replaces with its own.

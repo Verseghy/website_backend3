@@ -157,6 +157,21 @@ describe("decideAccess", () => {
     expect(toggle("edit", "view logs")).toBe(false)
   })
 
+  it("asks the credential guards on an edit only, and refuses roles it cannot read", () => {
+    const issue = (action: AccessAction, roles: unknown, is_admin = false) =>
+      RECORD_RULES.users(
+        action,
+        { id: 7, email: "anna@example.test", roles, credential: true },
+        { ...WRITER, is_admin }
+      )
+    for (const unreadable of [undefined, null, "writer", ["owner"]]) {
+      expect(issue("edit", unreadable)).toBe(false)
+      expect(issue("edit", unreadable, true)).toBe(true)
+      expect(issue("show", unreadable)).toBe(true)
+    }
+    expect(issue("edit", ["writer"])).toBe(true)
+  })
+
   it("never allows what the map does not list, whatever the rule says", () => {
     const allowAll: RecordRule = () => true
     fc.assert(

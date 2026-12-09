@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use backend3::domain::authz::{
     AccessAction, AccountGrants, GrantChange, Permission, RESOURCE_ACCESS, ROLE_PERMISSIONS,
-    ResourceAccess, Role, access_map, check_grant_change, may_edit_post,
+    ResourceAccess, Role, access_map, check_credential_issue, check_grant_change, may_edit_post,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -169,10 +169,11 @@ fn record_rule_allows(
                 .expect("a post that may be edited or not says whether it is published");
             may_edit_post(published, grants)
         }
-        ("users", AccessAction::Edit) => record
-            .get("toggled")
-            .and_then(Value::as_str)
-            .is_none_or(|toggled| may_toggle(toggled, record, grants)),
+        ("users", AccessAction::Edit) => {
+            let toggled = record.get("toggled").and_then(Value::as_str);
+            toggled.is_none_or(|toggled| may_toggle(toggled, record, grants))
+                && (!record.contains_key("credential") || may_issue_credential(record, grants))
+        }
         _ => true,
     }
 }
@@ -208,6 +209,25 @@ fn may_toggle(toggled: &str, record: &Map<String, Value>, grants: &AccountGrants
         new: &new,
     };
     check_grant_change(change).is_ok()
+}
+
+/// Whether an account with `grants` may issue a credential for the user
+/// `record`.
+fn may_issue_credential(record: &Map<String, Value>, grants: &AccountGrants) -> bool {
+    let roles = record.get("roles").and_then(Value::as_array);
+    let target = AccountGrants {
+        roles: roles
+            .expect("a user has the list roles")
+            .iter()
+            .map(|role| {
+                let role = role.as_str().and_then(Role::from_name);
+                role.expect("a role of ADR 0007 §2")
+            })
+            .collect(),
+        extra: BTreeSet::new(),
+    };
+    let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
+    check_credential_issue(grants, own_account, &target).is_ok()
 }
 
 /// The server's answer to a case: the action is in the account's access

@@ -19,6 +19,7 @@ mod admin_origin;
 mod admin_pages;
 mod admin_posts;
 mod admin_posts_write;
+mod admin_reset_link;
 mod admin_routes;
 mod admin_trash;
 mod admin_ui;

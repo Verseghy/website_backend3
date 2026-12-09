@@ -65,6 +65,7 @@ pub mod auth;
 pub mod authors;
 pub mod authz;
 pub mod client_context;
+pub mod credentials;
 pub mod history;
 pub mod labels;
 pub mod media;

@@ -6,6 +6,7 @@ pub use super::labels::Entity as Labels;
 pub use super::login_throttle_accounts::Entity as LoginThrottleAccounts;
 pub use super::login_throttle_addresses::Entity as LoginThrottleAddresses;
 pub use super::pages::Entity as Pages;
+pub use super::password_reset_tokens::Entity as PasswordResetTokens;
 pub use super::post_labels::Entity as PostLabels;
 pub use super::posts::Entity as Posts;
 pub use super::revisions::Entity as Revisions;

@@ -95,6 +95,10 @@
 //! `user.own_grants`, `user.admin_role`, `user.grant_not_held` and
 //! `user.last_admin` (`dtos::admin::users::grant_refusal_envelope`).
 //!
+//! Issuing a credential for another account (ADR 0006 §5) adds the two `403`
+//! guards `user.admin_account` (ADR 0007 §6) and `user.own_credential`, for
+//! which `crate::domain::authz::check_credential_issue` gives the reason.
+//!
 //! The media library adds the refusals of its paths and new names (parity
 //! FILE-01, ADR 0015 §6): `media.invalid_path`, `media.invalid_name`,
 //! `media.name_too_long` and the `409` `media.name_taken`
@@ -349,6 +353,14 @@ pub enum ErrorCode {
     /// holder.
     #[serde(rename = "user.last_admin")]
     UserLastAdmin,
+    /// `403`: an account without the `admin` role issued a credential for an
+    /// account that has it.
+    #[serde(rename = "user.admin_account")]
+    UserAdminAccount,
+    /// `403`: an account issued a credential for itself. It changes its own
+    /// password with the current one, at `POST /api/admin/auth/change-password`.
+    #[serde(rename = "user.own_credential")]
+    UserOwnCredential,
     /// `422`: a path that is not one of the media library: outside
     /// `uploads/`, or not a plain relative path. `field`: `path` or `parent`.
     #[serde(rename = "media.invalid_path")]
@@ -420,7 +432,9 @@ impl ErrorCode {
             | Self::UserOwnGrants
             | Self::UserAdminRole
             | Self::UserGrantNotHeld
-            | Self::UserLastAdmin => 403,
+            | Self::UserLastAdmin
+            | Self::UserAdminAccount
+            | Self::UserOwnCredential => 403,
             // ADR 0021 §4's 429 row.
             Self::TooManyAttempts => 429,
             // ADR 0021 §4 has no row for it. 503 Service Unavailable with
@@ -622,6 +636,12 @@ impl ErrorCode {
                  that holds the permission"
             }
             Self::UserLastAdmin => "The last active admin cannot lose the admin role",
+            Self::UserAdminAccount => {
+                "Only an account with the admin role can do this to an account that has it"
+            }
+            Self::UserOwnCredential => {
+                "No account issues a credential for itself; it changes its own password"
+            }
             Self::MediaInvalidPath => "The path is not one of the media library",
             Self::MediaInvalidName => {
                 "The name holds a slash, a backslash or a control character, or starts with a dot"
@@ -811,6 +831,8 @@ mod tests {
             (ErrorCode::UserAdminRole, 403, "user.admin_role"),
             (ErrorCode::UserGrantNotHeld, 403, "user.grant_not_held"),
             (ErrorCode::UserLastAdmin, 403, "user.last_admin"),
+            (ErrorCode::UserAdminAccount, 403, "user.admin_account"),
+            (ErrorCode::UserOwnCredential, 403, "user.own_credential"),
             (ErrorCode::MediaInvalidPath, 422, "media.invalid_path"),
             (ErrorCode::MediaInvalidName, 422, "media.invalid_name"),
             (ErrorCode::MediaNameTooLong, 422, "media.name_too_long"),
@@ -883,7 +905,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

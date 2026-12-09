@@ -2,9 +2,10 @@
  * The data-provider handlers of the admin accounts, „felhasználók” (parity
  * RBAC-02, NEW-10): the generic list, write and history handlers over
  * `/api/admin/users`, with the reader of one account, the request of a save,
- * and the list's filter names.
+ * and the list's filter names; and the issue of a reset link (ADR 0006 §5).
  */
 import { isPermission, isRole, readPermissions, readRoles } from "@/auth/authz"
+import type { ResetLinkResponse } from "@/bindings/ResetLinkResponse"
 import type { Role } from "@/bindings/Role"
 import type { UserEditRequest } from "@/bindings/UserEditRequest"
 import type { UserRequest } from "@/bindings/UserRequest"
@@ -12,7 +13,12 @@ import type { UserResponse } from "@/bindings/UserResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
 import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
-import { createListHandlers } from "@/data-provider/list-handlers"
+import {
+  UnreadableAnswerError,
+  createListHandlers,
+  recordPath,
+  requestJson,
+} from "@/data-provider/list-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { isInstant } from "@/i18n/dates"
 import { filterSearch } from "@/resources/list-link"
@@ -132,10 +138,26 @@ export function userEditRequest(
 }
 
 /**
+ * Reads the answer to the issue of a reset link.
+ *
+ * @param value - the answer's body.
+ * @returns the link and its expiry, or `undefined` for anything else.
+ */
+export function parseResetLink(value: unknown): ResetLinkResponse | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined
+  }
+  const { link, expires_at } = value as Record<string, unknown>
+  return typeof link === "string" && isInstant(expires_at)
+    ? { link, expires_at }
+    : undefined
+}
+
+/**
  * Builds the accounts' handlers.
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the history
- *   methods for `users`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the history
+ *   methods and `issueResetLink` for `users`.
  */
 export function createUserHandlers(): ResourceHandlers {
   const resource = { path: USERS_PATH, parseRow: parseUser }
@@ -147,5 +169,18 @@ export function createUserHandlers(): ResourceHandlers {
       toUpdateRequest: userEditRequest,
     }),
     ...createHistoryHandlers(USERS_PATH),
+    async issueResetLink({ id }, context) {
+      const target = `${recordPath(USERS_PATH, id)}/reset-link`
+      // The route reads no body; the empty one makes it a POST.
+      const { status, body } = await requestJson(context, target, undefined, {})
+      const data = parseResetLink(body)
+      if (data === undefined) {
+        throw new UnreadableAnswerError(
+          `${context.apiBaseUrl}${target}`,
+          status
+        )
+      }
+      return { data }
+    },
   }
 }

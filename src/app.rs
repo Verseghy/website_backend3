@@ -19,7 +19,8 @@
 //!   which the sliding refresh of the admin session reads, the sign-in
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
 //!   §8 and the sign-in throttle of ADR 0023 §3), which the two password
-//!   sign-ins read, the permits under which passwords are hashed
+//!   sign-ins read, what the reset links take from the settings
+//!   ([`ResetLinks`]), the permits under which passwords are hashed
 //!   ([`PasswordHashing`]), the places under which the sign-ins use the
 //!   database pool ([`SignInConnections`]), and the admin origin
 //!   (`settings.admin_auth.origin`), which the admin route table's guard reads
@@ -145,8 +146,9 @@ use crate::{
     controllers::{
         self,
         admin::{
-            auth::SignInRules, media::MediaUploads, media_library::MediaLibrary,
-            origin::set_admin_origin, password_hashing, session::SessionLimits,
+            auth::SignInRules, credentials::ResetLinks, media::MediaUploads,
+            media_library::MediaLibrary, origin::set_admin_origin, password_hashing,
+            session::SessionLimits,
         },
         admin_ui::{self, DistRequirement},
         compression::Compression,
@@ -511,7 +513,8 @@ impl Hooks for App {
     /// file-owner registry it checks, the session limits that the sliding
     /// refresh reads ([`SessionLimits`]), the rule of a short legacy
     /// password and the throttle that the sign-ins read ([`SignInRules`]),
-    /// the sign-in metrics that they record ([`LoginMetrics`]),
+    /// the sign-in metrics that they record ([`LoginMetrics`]), what the reset
+    /// links take from the settings ([`ResetLinks`]),
     /// the hashing permits ([`PasswordHashing`]) and the sign-ins' share of
     /// the database pool ([`SignInConnections`]), one set of each per process,
     /// and the admin origin of `settings.admin_auth.origin`
@@ -559,6 +562,8 @@ impl Hooks for App {
         // The password sign-ins' legacy password rule (ADR 0006 §6, §8) and
         // throttle (ADR 0023 §3).
         ctx.shared_store.insert(SignInRules::new(&settings));
+        // The origin and the lifetime of the reset links (ADR 0006 §5, §8).
+        ctx.shared_store.insert(ResetLinks::new(&settings));
         // The permits under which this process hashes passwords, counted
         // from the CPUs it may use unless the settings say how many.
         ctx.shared_store.insert(PasswordHashing::new(
@@ -796,7 +801,8 @@ impl Hooks for App {
     ///
     /// `user_roles` and `user_permissions` stay with the accounts they
     /// belong to: emptying them alone would strip every kept account of its
-    /// roles and grants, a state no operation produces. `roles` holds the
+    /// roles and grants, a state no operation produces. The
+    /// `password_reset_tokens` stay with them too. `roles` holds the
     /// four rows that only its migration writes, which nothing would put
     /// back (ADR 0007 §3).
     ///
