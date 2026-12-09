@@ -28,7 +28,7 @@ import {
 } from "./use-bulk-trash-step"
 
 /** A step of the global trash. */
-type GlobalTrashStep = Exclude<BulkTrashStep, "delete">
+type GlobalTrashStep = Exclude<BulkTrashStep, "delete" | "deactivate">
 
 /** Props of {@link GlobalTrashButtons}. */
 export interface GlobalTrashButtonsProps {

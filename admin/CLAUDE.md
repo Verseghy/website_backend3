@@ -50,9 +50,11 @@ ADR 0005 (bindings) before changing anything here.
   from the same call, and `restoreMany` and `purgeMany` of the global trash,
   the activity log's `getActors`, the accounts its filter offers,
   `getDefaults`, what only the server can fill into a form
-  (`src/data-provider/defaults-methods.ts`), and `issueResetLink`, whose answer
+  (`src/data-provider/defaults-methods.ts`), `issueResetLink`, whose answer
   holds a credential and is never cached
-  (`src/data-provider/credential-methods.ts`). They are called through
+  (`src/data-provider/credential-methods.ts`), and `activate`, `deactivate`
+  and `deactivateMany` of the accounts
+  (`src/data-provider/account-state-methods.ts`). They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
@@ -108,9 +110,11 @@ ADR 0005 (bindings) before changing anything here.
   share: the table stands in a `LocalSelection` (`TrashDataTable` does), or
   the list passes `storeKey={false}`, which also makes it forget its page and
   search. Every other table passes `bulkActionButtons={false}`. A bulk request
-  answers `200` with one result per record, so a record refused as `forbidden`
-  reaches `checkError`, which reads `/auth/me` again, only if the caller passes
-  it on (`useBulkTrashStep`).
+  answers `200` with one result per record, so a record refused with a code
+  that its own route answers as a `403` (`forbidden`, or a guard of an
+  account such as `user.admin_account`: `FORBIDDING_CODES`) reaches
+  `checkError`, which reads `/auth/me` again, only if the caller passes it on
+  (`useBulkTrashStep`, which also deactivates the selected accounts).
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the
@@ -478,8 +482,8 @@ ADR 0005 (bindings) before changing anything here.
   `readOnly`, never `disabled`: react-hook-form leaves a disabled input out
   of the save. A question with more in its record than the stored fields
   (`toggled` or `credential` of a user) is a `useQuery` of its own under
-  `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx` and `ResetLinkButton.tsx`
-  of `src/resources/users/`.
+  `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx`, `ResetLinkButton.tsx` and
+  `AccountStateButtons.tsx` of `src/resources/users/`.
   No kit button asks `canAccess`, so the create, edit and bulk-delete
   buttons are the wrappers of `src/auth/access-buttons.tsx`
   (`CanAccessCreateButton`, `CanAccessEditButton`,

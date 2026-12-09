@@ -364,6 +364,18 @@ pub fn table() -> Vec<AdminRoute> {
             credentials::issue_reset_link,
         )
         .serving("users", &[AccessAction::Edit]),
+        // The account's state comes with `edit`; whose may change is the
+        // handlers' check (ADR 0007 §6).
+        AdminRoute::post("/users/{id}/deactivate", users::WRITE, users::deactivate)
+            .serving("users", &[AccessAction::Edit]),
+        AdminRoute::post("/users/{id}/activate", users::WRITE, users::activate)
+            .serving("users", &[AccessAction::Edit]),
+        AdminRoute::post(
+            "/users/bulk-deactivate",
+            users::WRITE,
+            users::bulk_deactivate,
+        )
+        .serving("users", &[AccessAction::Edit]),
         AdminRoute::get(
             "/users/{id}/revisions",
             users::HISTORY,
@@ -1063,8 +1075,8 @@ mod tests {
 
     #[test]
     fn every_user_route_asks_for_edit_users() {
-        // ADR 0007 §4, §5. The temporary password, the deactivation and the
-        // trash come with their own slices.
+        // ADR 0007 §4, §5. The temporary password and the trash come with
+        // their own slices.
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -1082,6 +1094,9 @@ mod tests {
             (Method::POST, ""),
             (Method::PUT, "/{id}"),
             (Method::POST, "/{id}/reset-link"),
+            (Method::POST, "/{id}/deactivate"),
+            (Method::POST, "/{id}/activate"),
+            (Method::POST, "/bulk-deactivate"),
             (Method::GET, "/{id}/revisions"),
             (Method::GET, "/{id}/revisions/{no}"),
             (Method::GET, "/{id}/activity"),

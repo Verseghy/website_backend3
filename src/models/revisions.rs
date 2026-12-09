@@ -133,8 +133,10 @@ pub enum ReadSnapshotError {
 ///
 /// Use it on its own for an importer's revision, which the importer's one
 /// entry per table records (ADR 0011 §5; [`append_imported`] writes the
-/// `import` revisions of a whole table). A save that the activity log
-/// records per record goes through [`record_save`] instead.
+/// `import` revisions of a whole table), and for a change whose one entry is
+/// an action of its own (an account's deactivation,
+/// `super::users::Model::set_active`, a reading that awaits the maintainer's
+/// answer). Every other save goes through [`record_save`] instead.
 ///
 /// # Errors
 ///

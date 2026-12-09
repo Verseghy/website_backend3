@@ -51,8 +51,10 @@
  * wait, the sign-out rule and the signal. A screen calls them through
  * `useDataProvider<AdminDataProvider>()`. The values that a form fills in and
  * only the server knows are a method like these too, `DEFAULTS_METHODS`
- * (`./defaults-methods.ts`), and so is the issue of a credential for another
- * account, `CREDENTIAL_METHODS` (`./credential-methods.ts`).
+ * (`./defaults-methods.ts`), and so are the issue of a credential for another
+ * account, `CREDENTIAL_METHODS` (`./credential-methods.ts`), and the steps
+ * that deactivate an account and activate it, `ACCOUNT_STATE_METHODS`
+ * (`./account-state-methods.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -67,6 +69,10 @@ import {
 } from "@/auth/session-expiry"
 import type { MessageKey } from "@/i18n/keys"
 
+import {
+  ACCOUNT_STATE_METHODS,
+  type AccountStateMethods,
+} from "./account-state-methods"
 import {
   CREDENTIAL_METHODS,
   type CredentialMethods,
@@ -107,6 +113,7 @@ export const ALL_METHODS = [
   ...TRASH_METHODS,
   ...BULK_TRASH_METHODS,
   ...CREDENTIAL_METHODS,
+  ...ACCOUNT_STATE_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
@@ -119,7 +126,8 @@ export type AdminDataProvider = DataProvider &
   ActivityLogMethods &
   TrashMethods &
   BulkTrashMethods &
-  CredentialMethods
+  CredentialMethods &
+  AccountStateMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

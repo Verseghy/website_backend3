@@ -42,7 +42,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use backend3::domain::authz::{
     AccessAction, AccountGrants, GrantChange, Permission, RESOURCE_ACCESS, ROLE_PERMISSIONS,
-    ResourceAccess, Role, access_map, check_credential_issue, check_grant_change, may_edit_post,
+    ResourceAccess, Role, access_map, check_credential_issue, check_grant_change,
+    check_state_change, may_edit_post,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -179,7 +180,8 @@ fn record_rule_allows(
 }
 
 /// Whether an account with `grants` may give `toggled`, a role or a
-/// permission, to the user `record`, or take it away when the record has it.
+/// permission, to the user `record`, or take it away when the record has it;
+/// for `active`, whether it may deactivate the user, or activate them.
 fn may_toggle(toggled: &str, record: &Map<String, Value>, grants: &AccountGrants) -> bool {
     let names = |member: &str| -> Vec<&str> {
         let list = record.get(member).and_then(Value::as_array);
@@ -194,6 +196,10 @@ fn may_toggle(toggled: &str, record: &Map<String, Value>, grants: &AccountGrants
     });
     let stored = AccountGrants::from_stored(roles, names("extra_permissions"))
         .expect("permissions of ADR 0007 §1");
+    let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
+    if toggled == "active" {
+        return check_state_change(grants, own_account, &stored).is_ok();
+    }
     let mut new = stored.clone();
     if let Some(role) = Role::from_name(toggled) {
         new.roles = &stored.roles ^ &BTreeSet::from([role]);
@@ -204,7 +210,7 @@ fn may_toggle(toggled: &str, record: &Map<String, Value>, grants: &AccountGrants
     }
     let change = GrantChange {
         actor: grants,
-        own_account: record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL),
+        own_account,
         stored: &stored,
         new: &new,
     };

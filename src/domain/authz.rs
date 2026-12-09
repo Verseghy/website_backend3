@@ -54,10 +54,11 @@
 //!
 //! The record-level rules of ADR 0007 §5 are functions of this module too:
 //! the writer lock of published posts ([`may_edit_post`],
-//! [`check_post_save`]), [`check_grant_change`], the guards of §6 on an
-//! account's roles and extra grants, and [`check_credential_issue`], the
-//! guards on issuing a credential for an account. The guards on its state
-//! (deactivating, deleting) join them with the slices that need them.
+//! [`check_post_save`]), and the guards of §6 on an account: on its roles and
+//! extra grants ([`check_grant_change`]), on whether it is active
+//! ([`check_state_change`]) and on issuing a credential for it
+//! ([`check_credential_issue`]). The guards on its delete join them with the
+//! slice that needs them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -727,8 +728,9 @@ pub struct ResourceAccess {
 ///   list and record routes also let in `edit posts` for the post form's
 ///   author picker, which is no screen, as for the labels (D153).
 /// - `users`: `list`, `show`, `create`, `edit` and `history`, for `edit
-///   users`. The deactivation and the trash add their actions with their
-///   routes.
+///   users`. Deactivating an account and activating it come with `edit`: whose
+///   account is a record rule, [`check_state_change`]. The trash adds its
+///   actions with its routes.
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
 ///   the trash add their actions with their routes.
@@ -1164,6 +1166,53 @@ pub fn check_credential_issue(
         Err(CredentialGuard::OwnAccount)
     } else if target.is_admin() && !issuer.is_admin() {
         Err(CredentialGuard::AdminAccount)
+    } else {
+        Ok(())
+    }
+}
+
+/// A guard of ADR 0007 §6 on whether an account is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateGuard {
+    /// Nobody deactivates their own account.
+    OwnAccount,
+    /// Only a holder of the `admin` role deactivates an account that holds it,
+    /// or activates it again.
+    AdminAccount,
+    /// The last active, live holder of the `admin` role stays active. The
+    /// stored accounts decide it, so the caller does
+    /// (`models::users::Model::is_last_admin`), after [`check_state_change`]
+    /// has passed.
+    LastAdmin,
+}
+
+/// The guards of ADR 0007 §6 on deactivating an account, and on activating it
+/// again, but for the last admin's ([`StateGuard::LastAdmin`]).
+///
+/// - `actor`: what the account that makes the change holds.
+/// - `own_account`: whether it changes itself.
+/// - `target`: what the changed account holds, as stored.
+///
+/// The activation asks for the same, because the account actions on an admin
+/// are an admin's (ADR 0007 §2): otherwise any `edit users` holder could bring
+/// back an admin that an admin had shut out. An own account that could be
+/// activated has no session to ask with.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
+/// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The [`StateGuard`] that refuses it, the own account's first.
+pub fn check_state_change(
+    actor: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> Result<(), StateGuard> {
+    if own_account {
+        Err(StateGuard::OwnAccount)
+    } else if target.is_admin() && !actor.is_admin() {
+        Err(StateGuard::AdminAccount)
     } else {
         Ok(())
     }
@@ -1651,6 +1700,32 @@ mod tests {
                 new,
             };
             assert_eq!(change.removes_admin_role(), removes, "{stored:?} {new:?}");
+        }
+    }
+
+    #[test]
+    fn an_account_s_state_is_changed_by_others_and_an_admin_s_by_admins() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        // Every permission as an extra grant is still not the role.
+        let everything = account(&[], &Permission::ALL);
+        for (actor, target, expected) in [
+            (&admin, &admin, Ok(())),
+            (&admin, &editor, Ok(())),
+            (&editor, &editor, Ok(())),
+            (&editor, &everything, Ok(())),
+            (&editor, &admin, Err(StateGuard::AdminAccount)),
+            (&everything, &admin, Err(StateGuard::AdminAccount)),
+        ] {
+            assert_eq!(
+                check_state_change(actor, false, target),
+                expected,
+                "{actor:?} {target:?}"
+            );
+            assert_eq!(
+                check_state_change(actor, true, target),
+                Err(StateGuard::OwnAccount)
+            );
         }
     }
 

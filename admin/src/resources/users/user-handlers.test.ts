@@ -1,12 +1,16 @@
 /**
  * The readers of one account and of an issued reset link, the request of a
- * save, and the address of a role's accounts.
+ * save, the address of a role's accounts, and the steps of an account's state.
  */
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
+import { createSessionExpiry } from "@/auth/session-expiry"
 import type { UserResponse } from "@/bindings/UserResponse"
+import { createDataProvider } from "@/data-provider/data-provider"
+import { UnreadableAnswerError } from "@/data-provider/list-handlers"
 
 import {
+  createUserHandlers,
   parseResetLink,
   parseUser,
   userEditRequest,
@@ -110,6 +114,66 @@ describe("parseResetLink", () => {
     ["an expiry that is no instant", { ...issued, expires_at: "holnap" }],
   ])("refuses %s", (_case, value) => {
     expect(parseResetLink(value)).toBeUndefined()
+  })
+})
+
+describe("the steps of an account's state", () => {
+  /**
+   * The accounts' provider over one canned answer.
+   *
+   * @param body - the answer's body.
+   * @returns the provider and the `fetch` stub.
+   */
+  const answering = (body: unknown) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(body)
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { users: createUserHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    return { fetch, provider }
+  }
+
+  it.each(["activate", "deactivate"] as const)(
+    "sends %s to its route and returns the account",
+    async (step) => {
+      const { fetch, provider } = answering({ ...USER, extra: 1 })
+      await expect(provider[step]("users", { id: "7" })).resolves.toEqual({
+        data: USER,
+      })
+      const [url, init] = fetch.mock.calls[0]
+      expect([init?.method, url]).toEqual([
+        "POST",
+        `/api/admin/users/7/${step}`,
+      ])
+      // Neither an id that names no record nor an answer that is no account.
+      await expect(provider[step]("users", { id: "x" })).rejects.toMatchObject({
+        status: 404,
+      })
+      expect(fetch).toHaveBeenCalledOnce()
+      const unreadable = answering({ results: [] }).provider
+      await expect(unreadable[step]("users", { id: 7 })).rejects.toThrow(
+        UnreadableAnswerError
+      )
+    }
+  )
+
+  it("deactivates several with their ids, and returns what became of each", async () => {
+    const records = [7, 3].map((id) => ({ resource: "users", id }))
+    const results = records.map((record) => ({ ...record, refusal: null }))
+    const { fetch, provider } = answering({ results })
+    await expect(
+      provider.deactivateMany("users", { records })
+    ).resolves.toEqual({ data: results })
+    const [url, init] = fetch.mock.calls[0]
+    expect([init?.method, url, init?.body]).toEqual([
+      "POST",
+      "/api/admin/users/bulk-deactivate",
+      JSON.stringify({ ids: [7, 3] }),
+    ])
   })
 })
 

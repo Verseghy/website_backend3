@@ -1,7 +1,10 @@
 //! The admin accounts, „Felhasználók”, of the admin API (parity RBAC-02,
 //! NEW-10): the list, `GET /api/admin/users`, one account,
-//! `GET /api/admin/users/{id}`, and the user editor's two writes,
-//! `POST /api/admin/users` (create) and `PUT /api/admin/users/{id}` (edit).
+//! `GET /api/admin/users/{id}`, the user editor's two writes,
+//! `POST /api/admin/users` (create) and `PUT /api/admin/users/{id}` (edit),
+//! and the account's state: `POST /api/admin/users/{id}/deactivate` and
+//! `.../activate`, and `POST /api/admin/users/bulk-deactivate` for the list's
+//! selected rows.
 //!
 //! The list follows the shared admin list contract (recipe 11 of the project
 //! skill) with the accounts' allow-list, [`crate::domain::users::LIST`],
@@ -35,6 +38,15 @@
 //!   account that is missing or in the trash is `404` before any field is
 //!   refused.
 //!
+//! A deactivation ends the account's sessions at once (ADR 0006 §2). Whose
+//! state may change is up to the guards of ADR 0007 §6
+//! ([`check_state_change`], [`users::Model::is_last_admin`]), each a `403`:
+//! `user.own_state`, `user.admin_account` and `user.last_admin`. The bulk
+//! deactivation works as the bulk delete does (ADR 0056): it takes the accounts
+//! one after the other, each in a transaction of its own and by the code of the
+//! single one, so a refused account keeps the others' results, and the entries
+//! share the request id.
+//!
 //! Who may call them: an account with `edit users` ([`READ`], [`WRITE`],
 //! [`HISTORY`]; ADR 0007 §4), and no other permission stands in for it (§5).
 //! An account's history (`super::history`) is the edit page's, so it answers
@@ -59,14 +71,14 @@ use sea_orm::DatabaseTransaction;
 
 use super::{
     client_context::ClientContext, envelope_response, error_response, json_rejection_response,
-    refusal_envelope, request_id_of, session::AdminSession,
+    refusal_envelope, request_id_of, session::AdminSession, trash::StepOutcome,
 };
 use crate::{
     domain::{
         activity::Actor,
         authz::{
             AccountGrants, GrantChange, GrantGuard, GrantList, GrantRefusal, Permission,
-            Requirement, check_grant_change,
+            Requirement, StateGuard, check_grant_change, check_state_change,
         },
         list_query,
         users::{LIST, UserInput, changes_own_email},
@@ -76,8 +88,10 @@ use crate::{
         account::email_taken_envelope,
         error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
+        trash::{TrashIdsRequest, TrashStepResponse, TrashStepResult},
         users::{
             UserEditRequest, UserRequest, UserResponse, grant_refusal_envelope, own_email_envelope,
+            state_refusal_envelope,
         },
         write::{UpdateRequest, field_error_envelope},
     },
@@ -87,8 +101,8 @@ use crate::{
 /// What both reads ask of the account: `edit users` (ADR 0007 §4).
 pub const READ: Requirement = Requirement::Permission(Permission::EditUsers);
 
-/// What the user editor's writes ask of the account: `edit users`, which only
-/// the `admin` role and an extra grant give (ADR 0007 §2, §5).
+/// What the writes ask of the account: `edit users`, which only the `admin`
+/// role and an extra grant give (ADR 0007 §2, §5).
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditUsers);
 
 /// What an account's history asks of the account: `edit users`, as the list
@@ -419,4 +433,164 @@ async fn refused_grant_change(
         }));
     }
     Ok(None)
+}
+
+/// `POST /api/admin/users/{id}/deactivate`: deactivates a live account, which
+/// ends its sessions, with its next revision and a `user_deactivated` entry,
+/// and answers `200` with the account.
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, and its
+///   roles are what the guards read.
+/// - `client`: Loco's request id, which the revision and the entry record,
+///   and the client address, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An account that is already deactivated answers the same, and nothing is
+/// written. The refusals, in order: `404 not_found` for an account that is
+/// missing, in the trash or anonymised, and the `403` of the first guard
+/// (`user.own_state`, `user.admin_account`, `user.last_admin`).
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// revision or activity entry, which rolls the change back.
+#[debug_handler]
+pub async fn deactivate(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    ClientContext(client): ClientContext,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<Response> {
+    answer_state_change(&ctx, &session, id, false, client).await
+}
+
+/// `POST /api/admin/users/{id}/activate`: lets a deactivated account sign in
+/// again, with its next revision and a `user_activated` entry, and answers
+/// `200` with the account. The sessions that the deactivation ended stay
+/// ended.
+///
+/// - `ctx`, `session`, `client`, `id`: as for [`deactivate`].
+///
+/// An account that is already active answers the same, and nothing is written.
+/// The refusals are those of [`deactivate`], but for `user.last_admin`.
+///
+/// # Errors
+///
+/// As [`deactivate`].
+#[debug_handler]
+pub async fn activate(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    ClientContext(client): ClientContext,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<Response> {
+    answer_state_change(&ctx, &session, id, true, client).await
+}
+
+/// `POST /api/admin/users/bulk-deactivate`: deactivates several accounts, each
+/// as [`deactivate`] does, and answers `200` with one result per account, in
+/// the request's order.
+///
+/// - `ctx`, `session`, `client`: as for [`deactivate`]. Every entry records
+///   the one request id.
+/// - `body`: the ids, a [`TrashIdsRequest`]; anything else is
+///   `422 invalid_body`.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails. The accounts before it
+/// stay deactivated, and the same request can be sent again.
+#[debug_handler]
+pub async fn bulk_deactivate(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    ClientContext(client): ClientContext,
+    body: std::result::Result<Json<TrashIdsRequest>, JsonRejection>,
+) -> Result<Response> {
+    let ids = match body {
+        Ok(Json(request)) => request.ids,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let mut results = Vec::with_capacity(ids.len());
+    for id in ids {
+        let outcome = change_state(&ctx.db, &session, id, false, client.clone()).await?;
+        results.push(TrashStepResult {
+            resource: users::ENTITY_TYPE.to_owned(),
+            id,
+            refusal: outcome.err(),
+        });
+    }
+    format::json(TrashStepResponse { results })
+}
+
+/// The answer of [`deactivate`] and [`activate`].
+///
+/// - `ctx`, `session`, `id`, `client`: the handler's.
+/// - `active`: whether the account is to be active.
+///
+/// # Errors
+///
+/// As [`deactivate`].
+async fn answer_state_change(
+    ctx: &AppContext,
+    session: &AdminSession,
+    id: std::result::Result<Path<String>, PathRejection>,
+    active: bool,
+    client: RequestContext,
+) -> Result<Response> {
+    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    match change_state(&ctx.db, session, id, active, client).await? {
+        Ok(user) => format::json(user),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// Deactivates or activates one account in a transaction of its own.
+///
+/// - `db`: the database.
+/// - `session`: the checked admin session of the actor.
+/// - `id`: the account.
+/// - `active`: whether it is to be active.
+/// - `client`: the request id and the client address.
+///
+/// Returns the account as stored, or the envelope of the refusal, in
+/// [`deactivate`]'s order.
+///
+/// # Errors
+///
+/// As [`deactivate`].
+async fn change_state(
+    db: &DatabaseConnection,
+    session: &AdminSession,
+    id: i64,
+    active: bool,
+    client: RequestContext,
+) -> Result<StepOutcome<UserResponse>> {
+    // A refusal drops the transaction, which wrote nothing.
+    let txn = db.begin().await?;
+    let user = match users::Model::lock_live_by_id(&txn, id).await {
+        Ok(user) => user,
+        Err(ModelError::EntityNotFound) => return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound))),
+        Err(error) => return Err(error.into()),
+    };
+    let grants = user.grants(&txn).await?;
+    let actor_id = session.user.id;
+    if let Err(guard) = check_state_change(&session.grants, actor_id == id, &grants) {
+        return Ok(Err(state_refusal_envelope(guard)));
+    }
+    // As for the roles, only a change since the request began can leave this
+    // account as the last admin: the actor was one too.
+    let loses_an_admin = !active && user.active && grants.is_admin();
+    if loses_an_admin && user.is_last_admin(&txn).await? {
+        return Ok(Err(state_refusal_envelope(StateGuard::LastAdmin)));
+    }
+    let user = user
+        .set_active(&txn, Actor::User(actor_id), active, client)
+        .await?;
+    txn.commit().await?;
+    Ok(Ok(user_response(user, grants)?))
 }

@@ -2,7 +2,9 @@
  * The one way the admin takes a trash step with several records (parity
  * NEW-05; ADR 0011 §6, §8, ADR 0056): the restore or the permanent delete in
  * the global trash, which also takes one record so, whatever the types; and
- * the delete of a list's selected rows, with its „Visszavonás”.
+ * the delete of a list's selected rows, with its „Visszavonás”. The
+ * deactivation of selected accounts is no trash step, but it is asked,
+ * answered and reported in the same way, so it goes through here too.
  *
  * It keeps the rules of `useTrashStep`: the server answers first, also when
  * the browser is offline, and every list that may hold one of the records is
@@ -13,11 +15,14 @@
  * The delete shows its own notice, with „Visszavonás”
  * (`DeleteSelectedButton.tsx`).
  *
- * A record refused as `forbidden` means that the account's access has changed
- * since `/auth/me` was read, as a `403` does (ADR 0007 §7). ra-core passes
- * only rejected calls to the auth provider's `checkError`, and this one
- * succeeded, so the hook passes it the refusal as the `403` that the
- * resource's own route would answer.
+ * A record refused with a code that the record's own route answers as a `403`
+ * ({@link FORBIDDING_CODES}) may mean that the account's access has changed
+ * since `/auth/me` was read, as such a `403` does (ADR 0007 §7): `forbidden`,
+ * or a guard of an account, such as `user.admin_account` after the admin role
+ * was taken away in another session. ra-core passes only rejected calls to the
+ * auth provider's `checkError`, and this one succeeded, so the hook passes it
+ * the refusal as the `403` that the record's own route would answer, which
+ * reads `/auth/me` again.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
@@ -29,6 +34,7 @@ import {
 import { toast } from "sonner"
 
 import { envelopeMessage, refusalError } from "@/api/error-envelope"
+import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import type { TrashStepOutcome } from "@/data-provider/trash-methods"
 import { useT } from "@/i18n/keys"
@@ -43,10 +49,28 @@ const METHODS = {
   delete: "trashMany",
   restore: "restoreMany",
   purge: "purgeMany",
+  deactivate: "deactivateMany",
 } as const
 
 /** A step that takes several records. */
 export type BulkTrashStep = keyof typeof METHODS
+
+/**
+ * The refusals of a bulk step that the record's own route answers with a
+ * `403` (the server's `ErrorCode::status`): `forbidden`, and the guards of
+ * ADR 0007 §6 on an account's state. The deactivation of one account meets the
+ * same codes as a `403`, which `checkError` turns into a new `/auth/me` read,
+ * so the selected rows' do too.
+ *
+ * A set of any text, because an envelope's code is any text from the network;
+ * `satisfies` keeps each entry a code that the server sends.
+ */
+const FORBIDDING_CODES: ReadonlySet<string> = new Set([
+  "forbidden",
+  "user.own_state",
+  "user.admin_account",
+  "user.last_admin",
+] satisfies ErrorCode[])
 
 /** A record of a bulk step, as the notices name it. */
 export interface BulkTrashRow {
@@ -237,8 +261,8 @@ export function useBulkTrashStep({
       readAgain(taken)
       const showOutcome = onOutcome ?? notifyOutcome
       showOutcome({ done, refused })
-      const forbidden = refused.find(
-        ({ refusal }) => refusal.error === "forbidden"
+      const forbidden = refused.find(({ refusal }) =>
+        FORBIDDING_CODES.has(refusal.error)
       )
       if (forbidden !== undefined) {
         // Signs out only if the session has ended meanwhile.

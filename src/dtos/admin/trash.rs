@@ -16,7 +16,9 @@
 //!
 //! **Several records of one resource** (ADR 0056). `POST
 //! /api/admin/<resource>/delete` and `.../restore` read a [`TrashIdsRequest`]
-//! and answer the same [`TrashStepResponse`].
+//! and answer the same [`TrashStepResponse`]. So does `POST
+//! /api/admin/users/bulk-deactivate`, which is no trash step but works on the
+//! selected rows in the same way.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
@@ -74,8 +76,8 @@ pub struct TrashStepRequest {
     pub records: Vec<TrashRecordRef>,
 }
 
-/// The body of a bulk delete or restore of one resource's records: 1 to 100
-/// ids.
+/// The body of a bulk delete or restore of one resource's records, or of the
+/// bulk deactivation of accounts: 1 to 100 ids.
 // The limit is `domain::trash::MAX_STEP_RECORDS`.
 #[derive(Debug, Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
@@ -85,7 +87,7 @@ pub struct TrashIdsRequest {
     pub ids: Vec<i64>,
 }
 
-/// What a bulk delete, restore or permanent delete did with one record.
+/// What a bulk step did with one record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct TrashStepResult {
@@ -98,7 +100,7 @@ pub struct TrashStepResult {
     pub refusal: Option<ErrorEnvelope>,
 }
 
-/// The answer to a bulk delete, restore or permanent delete.
+/// The answer to a bulk delete, restore, permanent delete or deactivation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct TrashStepResponse {

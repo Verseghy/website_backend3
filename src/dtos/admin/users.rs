@@ -15,6 +15,11 @@
 //! change of one's own with [`own_email_envelope`], and a change of the roles
 //! or the grants that a guard of ADR 0007 §6 refuses with
 //! [`grant_refusal_envelope`].
+//!
+//! `POST /api/admin/users/{id}/deactivate` and `.../activate` read no body and
+//! answer the account, or the guard that refuses the change
+//! ([`state_refusal_envelope`]). `POST /api/admin/users/bulk-deactivate` reads
+//! and answers what a resource's bulk delete does (`super::trash`).
 
 use std::collections::BTreeSet;
 
@@ -28,7 +33,7 @@ use super::{
     write::deserialize_object,
 };
 use crate::domain::{
-    authz::{AccountGrants, GrantGuard, GrantList, GrantRefusal},
+    authz::{AccountGrants, GrantGuard, GrantList, GrantRefusal, StateGuard},
     users::{EMAIL_FIELD, EXTRA_PERMISSIONS_FIELD, ROLES_FIELD},
 };
 
@@ -204,6 +209,20 @@ pub fn grant_refusal_envelope(refusal: GrantRefusal) -> ErrorEnvelope {
     }
 }
 
+/// The admin error envelope of a deactivation or an activation that a guard of
+/// ADR 0007 §6 refuses: a `403` with the guard's own code. It has no `field`,
+/// because no input asked for it.
+///
+/// - `guard`: the guard.
+#[must_use]
+pub fn state_refusal_envelope(guard: StateGuard) -> ErrorEnvelope {
+    ErrorEnvelope::new(match guard {
+        StateGuard::OwnAccount => ErrorCode::UserOwnState,
+        StateGuard::AdminAccount => ErrorCode::UserAdminAccount,
+        StateGuard::LastAdmin => ErrorCode::UserLastAdmin,
+    })
+}
+
 /// The admin error envelope for a save in the user editor that changes the
 /// e-mail address of the account that makes it (`403 user.own_email`,
 /// `crate::domain::users::changes_own_email`).
@@ -311,6 +330,17 @@ mod tests {
                 assert_eq!(envelope.field.as_deref(), Some(field));
                 assert!(envelope.params.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn a_refused_state_change_has_the_guard_s_code_and_no_field() {
+        for (guard, code) in [
+            (StateGuard::OwnAccount, ErrorCode::UserOwnState),
+            (StateGuard::AdminAccount, ErrorCode::UserAdminAccount),
+            (StateGuard::LastAdmin, ErrorCode::UserLastAdmin),
+        ] {
+            assert_eq!(state_refusal_envelope(guard), ErrorEnvelope::new(code));
         }
     }
 
