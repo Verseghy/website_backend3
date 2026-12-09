@@ -81,7 +81,9 @@ ADR 0005 (bindings) before changing anything here.
   boxes on live rows with „Törlés” for the selected ones (ADR 0056); and
   `MoveToTrashButton`, „Törlés”, which `ResourceEdit` shows by default. „Törlés”
   and „Végleges törlés” ask first, each with its own question, and the notice
-  of a delete offers „Visszavonás”. Never delete with the kit's button: it
+  of a delete offers „Visszavonás”. A step refused with a `409` says what is
+  in the way, in a notice at the top that stays until it is closed
+  (`refusal-notice.tsx`). Never delete with the kit's button: it
   asks nothing. `TrashFilter` shows only to an account that may restore, as
   the server lists the trash only to it. Recipe 13 of the project skill has
   the steps. The „Lomtár” screen lists the trash of every type

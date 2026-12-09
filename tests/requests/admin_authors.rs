@@ -7,7 +7,8 @@
 //! `{data, total}`, searched by name and description, with the image as a
 //! root-relative `/storage` address. The record route answers a live author,
 //! and `404` for anything else. Every account and author is invented. The
-//! writes are `admin_authors_write.rs`'s.
+//! writes are `admin_authors_write.rs`'s, and the trash is
+//! `admin_authors_trash.rs`'s.
 
 use axum::http::{StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -24,7 +25,6 @@ use sea_orm::ConnectionTrait;
 use serde_json::{Value, json};
 
 use crate::support::{
-    ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
     with_server,
 };
@@ -144,7 +144,9 @@ async fn edit_authors_or_edit_posts_may_read_authors_and_nobody_else() {
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
             let offered = if screens {
-                json!(["list", "show", "create", "edit", "history"])
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "history",
+                ])
             } else {
                 Value::Null
             };
@@ -292,20 +294,6 @@ async fn the_record_route_answers_a_live_author_and_404_for_anything_else() {
                 &Value::Null,
             );
         }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn authors_have_no_delete_route_yet() {
-    with_server(|server, ctx| async move {
-        let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
-        let response = server
-            .delete(&format!("{LIST}/1"))
-            .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
-            .add_header("origin", ADMIN_ORIGIN)
-            .await;
-        assert_eq!(response.status_code(), StatusCode::METHOD_NOT_ALLOWED);
     })
     .await;
 }

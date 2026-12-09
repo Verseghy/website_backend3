@@ -6,20 +6,16 @@
  * the server's refusals at their inputs in Hungarian. The console guard fails
  * on an image that does not load, a preview that the CSP blocks included.
  *
- * It needs the seed account. Authors have no trash yet, so the three authors
- * that a run writes stay in the local E2E database, without an image; their
- * names and descriptions hold none of the terms that `authors.spec.ts`
- * searches for. The list is only opened searched for that name: one seeded
- * author has an image that only `authors.spec.ts` writes, and the console
- * guard fails on a missing one.
+ * It needs the seed account. Each test's author is deleted for good when the
+ * test ends (`written-authors.ts`).
  */
-import { randomUUID } from "node:crypto"
 import { mkdir, readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 
 import type { FileChooser, Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
+import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
 
 /** The authors' endpoint. */
 const AUTHORS_PATH = "/api/admin/authors"
@@ -48,10 +44,20 @@ function inputs(page: Page) {
   }
 }
 
+/** The ids of the authors that the running test has created. */
+let written: number[] = []
+
+test.afterEach(async ({ page }) => {
+  const ids = written
+  written = []
+  await purgeAuthors(page, ids)
+})
+
 /**
  * Presses a save button and waits for the server's answer. With the keyboard,
  * as in `post-forms.spec.ts`: the notice of a refused save lies over the
- * buttons, and stays while the mouse is on it.
+ * buttons, and stays while the mouse is on it. A created author joins
+ * {@link written}.
  *
  * @param page - the test's page.
  * @param button - the button's label.
@@ -66,7 +72,11 @@ async function save(page: Page, button: string, method: "POST" | "PUT") {
   )
   await page.getByRole("button", { name: button, exact: true }).press("Enter")
   const response = await answer
-  return { status: response.status(), body: (await response.json()) as unknown }
+  const body = (await response.json()) as unknown
+  if (response.status() === 201) {
+    written.push((body as { id: number }).id)
+  }
+  return { status: response.status(), body }
 }
 
 /**
@@ -118,31 +128,11 @@ test.beforeAll(async () => {
   await mkdir(MEDIA_ROOT, { recursive: true })
 })
 
-/** The author that has an image, until its test has cleared it. */
-let withImage: { readonly id: number; readonly name: string } | undefined
-
-// Not at the end of the test, which a time limit can cut off. An image left
-// behind would fail the tests of every checkout that shares the database but
-// not the media folder.
-test.afterEach(async ({ page }) => {
-  if (withImage === undefined) {
-    return
-  }
-  const { id, name } = withImage
-  withImage = undefined
-  const cleared = await page.request.put(`${AUTHORS_PATH}/${id}`, {
-    data: { name, description: null, image: null },
-    // A write with the session cookie needs the admin's origin (ADR 0044).
-    headers: { Origin: new URL(page.url()).origin },
-  })
-  expect(cleared.status()).toBe(200)
-})
-
 test.describe("the author forms", () => {
   test("create an author, empty its description and bring it back from the history", async ({
     page,
   }) => {
-    const unique = `E2E próbaszerző ${randomUUID().slice(0, 8)}`
+    const unique = writtenAuthorName()
     const text = "Első sor\nMásodik sor"
     const { name, description } = inputs(page)
 
@@ -202,7 +192,7 @@ test.describe("the author forms", () => {
   test("create an author with an image, replace it, bring the first one back and clear it", async ({
     page,
   }) => {
-    const unique = `E2E próbaszerző ${randomUUID().slice(0, 8)}`
+    const unique = writtenAuthorName()
     const { field, choose, shown, chooseFile } = imageField(page)
     const goOn = "Mentés és szerkesztés"
 
@@ -213,9 +203,9 @@ test.describe("the author forms", () => {
     // One save creates the author and then uploads the image.
     const created = await save(page, goOn, "POST")
     expect(created).toMatchObject({ status: 201, body: { image: null } })
-    withImage = created.body as { id: number; name: string }
+    const { id } = created.body as { id: number }
     // Not `expect`, whose five seconds the upload may need for itself.
-    await page.waitForURL(`/admin/authors/${withImage.id}`)
+    await page.waitForURL(`/admin/authors/${id}`)
     await expect(shown).toHaveAttribute(
       "src",
       /^\/storage\/authors_images\/[0-9a-f]{32}\.jpg$/
@@ -253,7 +243,6 @@ test.describe("the author forms", () => {
       status: 200,
       body: { name: unique, image: null },
     })
-    withImage = undefined
     await expect(choose).toHaveText("Kép kiválasztása")
     await expect(field.getByRole("img")).toHaveCount(0)
   })
@@ -261,7 +250,7 @@ test.describe("the author forms", () => {
   test("go on to a new author whose image the server refuses, and take another there", async ({
     page,
   }) => {
-    const unique = `E2E próbaszerző ${randomUUID().slice(0, 8)}`
+    const unique = writtenAuthorName()
     const { choose, shown, chooseFile } = imageField(page)
     const still = fixture("gif/still.gif")
 
@@ -276,8 +265,8 @@ test.describe("the author forms", () => {
     })
     const created = await save(page, "Mentés és vissza", "POST")
     expect(created.status).toBe(201)
-    withImage = created.body as { id: number; name: string }
-    const editPage = `/admin/authors/${withImage.id}`
+    const { id } = created.body as { id: number }
+    const editPage = `/admin/authors/${id}`
     await page.waitForURL(editPage)
     await expect(
       page.getByText(
@@ -290,7 +279,7 @@ test.describe("the author forms", () => {
     await chooseFile(still)
     expect(await save(page, "Mentés és szerkesztés", "POST")).toMatchObject({
       status: 200,
-      body: { id: withImage.id },
+      body: { id },
     })
     await expect(shown).toHaveAttribute("src", /\.gif$/)
     await expect(page).toHaveURL(editPage)

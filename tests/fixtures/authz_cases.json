@@ -554,7 +554,7 @@
       "resource": "authors",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -564,7 +564,7 @@
       "resource": "authors",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -594,7 +594,7 @@
       "resource": "authors",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -614,7 +614,7 @@
       "resource": "authors",
       "action": "edit",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -634,7 +634,7 @@
       "resource": "authors",
       "action": "history",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -648,13 +648,106 @@
       "expected": false
     },
     {
-      "name": "the author delete is not offered before its route exists",
+      "name": "a writer may delete an author",
       "permissions": ["edit posts", "edit labels", "edit authors", "manage media"],
       "is_admin": false,
       "resource": "authors",
       "action": "delete",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit authors alone may restore an author",
+      "permissions": ["edit authors"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone, the picker's permission, may not delete an author",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a secretary may not restore an author",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the admin role may purge an author",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "authors",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "restore",
+        "purge",
+        "history"
+      ],
+      "expected": true
+    },
+    {
+      "name": "every permission without the admin role may not purge an author",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "authors",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {

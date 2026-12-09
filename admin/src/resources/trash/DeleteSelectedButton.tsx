@@ -18,10 +18,10 @@ import {
 import { Button } from "@/components/ui/button"
 import { useT } from "@/i18n/keys"
 
+import { LASTING_NOTICE } from "./refusal-notice"
 import { AskFirstButton } from "./TrashButtons"
 import { UNDO_NOTICE_DURATION } from "./UndoNotice"
 import {
-  LASTING_NOTICE,
   RefusedRecords,
   trashRowLabel,
   useBulkTrashStep,

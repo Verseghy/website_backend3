@@ -1,8 +1,10 @@
-//! The authors, „szerzők”, of the admin API (parity AUT-01 to AUT-03): the
+//! The authors, „szerzők”, of the admin API (parity AUT-01 to AUT-04): the
 //! list, `GET /api/admin/authors`, one author, `GET /api/admin/authors/{id}`,
-//! and the writes, `POST /api/admin/authors` (create),
+//! the writes, `POST /api/admin/authors` (create),
 //! `PUT /api/admin/authors/{id}` (edit) and
-//! `POST /api/admin/authors/{id}/image` (a new image).
+//! `POST /api/admin/authors/{id}/image` (a new image), and the trash:
+//! `DELETE /api/admin/authors/{id}`, `POST .../{id}/restore` and
+//! `POST .../{id}/purge`.
 //!
 //! The reads follow the shared admin list contract (recipe 11 of the project
 //! skill), as the labels do: the query is checked against
@@ -10,7 +12,8 @@
 //! that names the parameter. By default the authors come by name in the
 //! Hungarian alphabet (ADR 0020 §4), then by id descending (SHR-03), 25 to a
 //! page (SHR-02), and `q` searches their names and descriptions (SHR-04). An
-//! author in the trash is neither listed nor read.
+//! author in the trash is neither listed nor read, but for `trashed=true`,
+//! the list's „Lomtár” filter (ADR 0011 §8), as for the labels.
 //!
 //! An author's image goes out as the root-relative address that the admin
 //! loads it from, `/storage/authors_images/<file name>` (ADR 0015 §3).
@@ -31,11 +34,22 @@
 //! file. No write here removes the file of an image that it replaces or
 //! clears: the author's revisions still show it (ADR 0011 §6).
 //!
+//! **The trash** follows the shared convention (recipe 13) as the labels' does
+//! (`super::labels`, also for the bulk routes and the global trash), with the
+//! two rules of AUT-04: the delete is `409 author.has_live_posts` while a live
+//! post has the author, and the purge `409 author.has_posts` while any post
+//! has it, one in the trash included; both name the posts. A purge removes the
+//! files of the author's images after its commit, with a `DeleteOwnedFiles`
+//! job (`crate::workers::delete_owned_files`; ADR 0011 §6, parity SHR-15).
+//!
 //! Who may call them: the reads ([`READ`]) an account with `edit authors`, or
 //! with `edit posts`, whose post form picks an author from this list (ADR
-//! 0007 §4); the writes ([`WRITE`]) and the history ([`HISTORY`], served by
-//! `super::history`) `edit authors` only. The access map offers every author
-//! action to `edit authors` alone (`crate::domain::authz::RESOURCE_ACCESS`).
+//! 0007 §4), which shows live authors only, so the list of the trash asks for
+//! [`WRITE`]; the writes, the delete and the restore ([`WRITE`]) and the
+//! history ([`HISTORY`], served by `super::history`) `edit authors` only; the
+//! purge ([`PURGE`]) the `admin` role only. The access map offers every other
+//! author action to `edit authors` alone
+//! (`crate::domain::authz::RESOURCE_ACCESS`).
 
 use axum::{
     Extension, Json,
@@ -47,12 +61,16 @@ use axum::{
     http::StatusCode,
 };
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
+use sea_orm::sea_query::SelectStatement;
 
 use super::{
-    envelope_response, error_response, json_rejection_response,
+    envelope_response, error_response,
+    history::deletion_response,
+    json_rejection_response,
     media::{ImageFailure, MediaUploads, media_uploads, store_image_part},
     refusal_envelope, request_id_of,
     session::AdminSession,
+    trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
     domain::{
@@ -64,12 +82,17 @@ use crate::{
         storage_rules, v1_params,
     },
     dtos::admin::{
-        authors::{AuthorEditRequest, AuthorRequest, AuthorResponse},
-        error::ErrorCode,
+        authors::{AuthorEditRequest, AuthorRequest, AuthorResponse, has_posts_envelope},
+        error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
         write::{UpdateRequest, field_error_envelope},
     },
-    models::{authors, media::StoredImage},
+    models::{
+        authors::{self, posts_in_the_way},
+        global_trash::trashed_rows,
+        media::StoredImage,
+    },
+    workers::delete_owned_files::{commit_then_enqueue, owned_files},
 };
 
 /// What the author reads ask of the account: `edit authors`, or `edit posts`
@@ -77,13 +100,26 @@ use crate::{
 pub const READ: Requirement =
     Requirement::AnyPermission(&[Permission::EditAuthors, Permission::EditPosts]);
 
-/// What the author writes ask of the account: `edit authors` (ADR 0007 §4).
+/// What the author writes, the delete and the restore among them, ask of the
+/// account: `edit authors` (ADR 0007 §4).
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditAuthors);
 
 /// What an author's history asks of the account: `edit authors`, which the
 /// access map offers the author list to (ADR 0007 §4, „Előzmények”). Its
 /// routes are the generic ones of `super::history`.
 pub const HISTORY: Requirement = Requirement::Permission(Permission::EditAuthors);
+
+/// What the permanent delete of an author asks of the account: the `admin`
+/// role, which no permission stands in for (ADR 0007 §2, ADR 0011 §6).
+pub const PURGE: Requirement = Requirement::AdminRole;
+
+/// The author id of a record route's path, or `None` when it cannot name an
+/// author (the public API's id rule, `crate::domain::v1_params::id`).
+///
+/// - `id`: the path's id, as text, or why axum could not read it.
+fn author_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> {
+    id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
+}
 
 /// The wire form of an author: the allow-listed columns only (ADR 0005).
 ///
@@ -109,29 +145,53 @@ fn author_response(author: authors::Model) -> AuthorResponse {
         name: author.name,
         description: author.description,
         image,
+        deleted: None,
     }
 }
 
-/// `GET /api/admin/authors`: one page of the live authors and their total.
+/// `GET /api/admin/authors`: one page of the live authors, or of those in the
+/// trash, and their total.
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
+/// - `session`: the checked admin session; its grants decide whether it may
+///   see the trash.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
-///   `order`, the `id` filter and the search `q`
+///   `order`, the `id` filter, the search `q` and the trash filter `trashed`
 ///   (`crate::domain::authors::LIST`).
 ///
 /// A query that the list contract refuses answers its `422` envelope before
-/// the database is asked anything.
+/// the database is asked anything, and so does `403 forbidden` for the trash
+/// when the account does not meet [`WRITE`]: the route lets `edit posts` in
+/// for the author picker, which never shows the trash (ADR 0011 §8).
 ///
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Result<Response> {
+pub async fn list(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    RawQuery(raw): RawQuery,
+) -> Result<Response> {
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
+    if query.in_trash() {
+        if !WRITE.is_met_by(&session.grants) {
+            return Ok(error_response(ErrorCode::Forbidden));
+        }
+        let page = authors::Model::list_trashed_page(&ctx.db, &query).await?;
+        let trashed = |(author, deletion)| AuthorResponse {
+            deleted: Some(deletion_response(deletion)),
+            ..author_response(author)
+        };
+        return format::json(ListResponse {
+            data: page.rows.into_iter().map(trashed).collect(),
+            total: page.total,
+        });
+    }
     let page = authors::Model::list_live_page(&ctx.db, &query).await?;
     format::json(ListResponse {
         data: page.rows.into_iter().map(author_response).collect(),
@@ -157,7 +217,7 @@ pub async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
 ) -> Result<Response> {
-    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+    let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     match authors::Model::find_live_by_id(&ctx.db, id).await {
@@ -247,7 +307,7 @@ pub async fn update(
     id: std::result::Result<Path<String>, PathRejection>,
     body: std::result::Result<Json<UpdateRequest<AuthorEditRequest>>, JsonRejection>,
 ) -> Result<Response> {
-    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+    let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     let UpdateRequest {
@@ -328,7 +388,7 @@ pub async fn upload_image(
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
     let record = uploads.metrics.start();
-    let id = id.ok().and_then(|Path(id)| v1_params::id(&id).ok());
+    let id = author_id(id);
     match save_image(&ctx.db, &uploads, actor, request_id, id, multipart).await {
         Ok((author, stored)) => {
             record.stored(
@@ -387,4 +447,297 @@ async fn save_image(
         );
     })?;
     Ok((saved, stored))
+}
+
+/// `DELETE /api/admin/authors/{id}`: moves a live author to the trash, with a
+/// `delete` entry and no revision, and answers `200` with the author. Its
+/// image's file stays.
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   author's `deleted_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no live author, or that
+/// cannot name one, and `409 author.has_live_posts` while a live post, a draft
+/// included, has the author; it names the posts. A refused delete writes
+/// nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the delete back.
+#[debug_handler]
+pub async fn delete(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<Response> {
+    let Some(id) = author_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match delete_author(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(author) => format::json(author_response(author)),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/authors/{id}/restore`: brings an author back from the
+/// trash, with a `restore` entry and no revision, and answers `200` with the
+/// author.
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   author's `updated_by`.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no author in the trash, or that cannot name one, answers
+/// `404 not_found`.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the restore back.
+#[debug_handler]
+pub async fn restore(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<Response> {
+    let Some(id) = author_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match restore_author(&ctx.db, actor, request_id_of(request_id), id).await? {
+        Ok(author) => format::json(author_response(author)),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/authors/{id}/purge`, „Végleges törlés”: deletes an author
+/// in the trash for good, with its revisions, writes a `purge` entry, and
+/// answers `204 No Content` (ADR 0011 §6). The files of its images go with a
+/// queue job after the commit; one that fails leaves them behind, and the
+/// author is deleted all the same.
+///
+/// - `ctx`: the application context; the handler takes the database, the
+///   file-owner registry and the queue from it.
+/// - `session`: the checked admin session, of an account with the `admin`
+///   role ([`PURGE`]); its account is the actor.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no author in the trash,
+/// a live author's included, or that cannot name one, and
+/// `409 author.has_posts` while a post, live or in the trash, has the author;
+/// it names the posts. A refused purge writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the purge back.
+#[debug_handler]
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<Response> {
+    let Some(id) = author_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match purge_author(&ctx, actor, request_id_of(request_id), id).await? {
+        Ok(()) => format::render().status(StatusCode::NO_CONTENT).empty(),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// The envelope of a trash step that the model refused: `404 not_found` for
+/// an author on the other side of the trash or missing, and a `409` for posts
+/// in the way.
+///
+/// - `error`: the model's error.
+/// - `has_posts`: the step's code for posts in the way.
+///
+/// # Errors
+///
+/// `error` itself, as an internal error, when it is no refusal.
+fn step_refusal(error: ModelError, has_posts: ErrorCode) -> Result<ErrorEnvelope> {
+    if matches!(error, ModelError::EntityNotFound) {
+        return Ok(ErrorEnvelope::new(ErrorCode::NotFound));
+    }
+    match posts_in_the_way(&error) {
+        Some(posts) => Ok(has_posts_envelope(has_posts, posts)),
+        None => Err(error.into()),
+    }
+}
+
+/// Moves one author to the trash in a transaction of its own, for [`delete`]
+/// and for the bulk delete ([`AuthorTrash`]): the deleted author, or the
+/// refusal that [`delete`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the author's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn delete_author(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<authors::Model>> {
+    let txn = db.begin().await?;
+    let deleted = match authors::Model::find_live_by_id(&txn, id).await {
+        Ok(author) => {
+            author
+                .into_active_model()
+                .move_to_trash(&txn, actor, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match deleted {
+        Ok(author) => {
+            txn.commit().await?;
+            Ok(Ok(author))
+        }
+        Err(error) => {
+            let refusal = step_refusal(error, ErrorCode::AuthorHasLivePosts)?;
+            txn.rollback().await?;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// Restores one author in a transaction of its own, for [`restore`], the bulk
+/// restore and the global trash ([`AuthorTrash`]): the restored author, or the
+/// refusal that [`restore`] documents.
+///
+/// - `db`: the pool.
+/// - `actor`: who restores it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the author's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn restore_author(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<authors::Model>> {
+    let txn = db.begin().await?;
+    let restored = match authors::Model::find_trashed_by_id(&txn, id).await {
+        Ok(author) => {
+            author
+                .into_active_model()
+                .restore(&txn, actor, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match restored {
+        Ok(author) => {
+            txn.commit().await?;
+            Ok(Ok(author))
+        }
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Deletes one author for good in a transaction of its own and enqueues the
+/// removal of its images' files, for [`purge`] and for the global trash
+/// ([`AuthorTrash`]), or says why not, as [`purge`] documents.
+///
+/// - `ctx`: the application context, whose queue takes the job.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the author's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn purge_author(
+    ctx: &AppContext,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<()>> {
+    let owners = owned_files(ctx)?.owners;
+    // The purge marks this transaction as a permanent delete, so it is the
+    // outermost one (`activity_log::with_permanent_delete_flag`).
+    let txn = ctx.db.begin().await?;
+    let purged = match authors::Model::find_trashed_by_id(&txn, id).await {
+        Ok(author) => {
+            author
+                .into_active_model()
+                .purge(&txn, actor, owners, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match purged {
+        Ok((_, files)) => {
+            commit_then_enqueue(ctx, txn, &files).await?;
+            Ok(Ok(()))
+        }
+        Err(error) => {
+            let refusal = step_refusal(error, ErrorCode::AuthorHasPosts)?;
+            txn.rollback().await?;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// The authors as a type with a trash (`super::trash::REGISTRY`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AuthorTrash;
+
+#[async_trait::async_trait]
+impl TrashedType for AuthorTrash {
+    fn resource(&self) -> &'static str {
+        "authors"
+    }
+
+    fn restore_requires(&self) -> Requirement {
+        WRITE
+    }
+
+    fn rows(&self) -> ModelResult<SelectStatement> {
+        trashed_rows::<authors::Entity>(self.resource())
+    }
+
+    async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let deleted = delete_author(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(deleted.map(|_| ()))
+    }
+
+    async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let restored = restore_author(&caller.ctx.db, caller.actor(), request_id, id).await?;
+        Ok(restored.map(|_| ()))
+    }
+
+    async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        purge_author(caller.ctx, caller.actor(), request_id, id).await
+    }
 }

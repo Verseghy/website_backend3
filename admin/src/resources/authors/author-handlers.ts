@@ -1,16 +1,18 @@
 /**
  * The data-provider handlers of the authors, „szerzők” (parity AUT-01 to
- * AUT-03): the generic list reads of `src/data-provider/list-handlers.ts` and
+ * AUT-04): the generic list reads of `src/data-provider/list-handlers.ts` and
  * saves of `src/data-provider/write-handlers.ts` over `/api/admin/authors`,
- * with the reader of one author and the writer of its request, and the
- * history of `src/data-provider/history-handlers.ts`.
+ * with the reader of one author and the writer of its request, the trash of
+ * `src/data-provider/trash-handlers.ts` and the history of
+ * `src/data-provider/history-handlers.ts`.
  *
  * The server answers an author as the `AuthorResponse` binding; the list and
  * the record routes let in `edit authors`, and `edit posts` for the post
- * form's author picker (ADR 0007 §4). A create sends the `AuthorRequest`
- * binding, and then uploads a chosen image; an update sends the
- * `AuthorEditRequest` after the upload. They need `edit authors`, as the
- * history does. The trash comes with its own slice.
+ * form's author picker (ADR 0007 §4), which may not list the trash. A create
+ * sends the `AuthorRequest` binding, and then uploads a chosen image; an
+ * update sends the `AuthorEditRequest` after the upload. They need `edit
+ * authors`, as the delete, the restore and the history do. The permanent
+ * delete needs the `admin` role.
  */
 import type { AuthorEditRequest } from "@/bindings/AuthorEditRequest"
 import type { AuthorRequest } from "@/bindings/AuthorRequest"
@@ -19,6 +21,10 @@ import type { ResourceHandlers } from "@/data-provider/data-provider"
 import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
+import {
+  createTrashHandlers,
+  parseDeletion,
+} from "@/data-provider/trash-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 
 /** The ra-core resource name of the authors, as the access map names it. */
@@ -37,16 +43,20 @@ const AUTHOR_IMAGES = "/storage/authors_images/"
  * Reads one author of an answer.
  *
  * @param value - one row of the list's `data`, or the record route's body.
- * @returns the author, with exactly the binding's four fields, when `id` is
- *   a record id, `name` a string, `description` a string or `null`, and
- *   `image` an address below `/storage/authors_images/` or `null`;
- *   otherwise `undefined`.
+ * @returns the author, with exactly the binding's fields, when `id` is a
+ *   record id, `name` a string, `description` a string or `null`, `image` an
+ *   address below `/storage/authors_images/` or `null`, and `deleted`, which
+ *   only the list of the trash sends, a deletion if it is there; otherwise
+ *   `undefined`.
  */
 export function parseAuthor(value: unknown): AuthorResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined
   }
-  const { id, name, description, image } = value as Record<string, unknown>
+  const { id, name, description, image, deleted } = value as Record<
+    string,
+    unknown
+  >
   if (
     !isRecordId(id) ||
     typeof name !== "string" ||
@@ -56,7 +66,12 @@ export function parseAuthor(value: unknown): AuthorResponse | undefined {
   ) {
     return undefined
   }
-  return { id, name, description, image }
+  const author = { id, name, description, image }
+  if (deleted === undefined) {
+    return author
+  }
+  const deletion = parseDeletion(deleted)
+  return deletion && { ...author, deleted: deletion }
 }
 
 /**
@@ -100,8 +115,8 @@ export function authorEditRequest(
  * Builds the authors' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the history
- *   methods for `authors`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `delete`,
+ *   `restore`, `purge` and the history methods for `authors`.
  */
 export function createAuthorHandlers(): ResourceHandlers {
   const resource = { path: AUTHORS_PATH, parseRow: parseAuthor }
@@ -113,6 +128,7 @@ export function createAuthorHandlers(): ResourceHandlers {
       toUpdateRequest: authorEditRequest,
       imageField: "image",
     }),
+    ...createTrashHandlers(resource),
     ...createHistoryHandlers(AUTHORS_PATH),
   }
 }

@@ -1865,13 +1865,21 @@ anonymised instead of purged.
    `Expr::current_timestamp()` (recipe 7 step 6). The entity's method adds
    only its own rules, in the same transaction: `restore` maps the refusal
    of a live-row unique index with `models::unique_index::conflict_or_error`
-   (recipe 12 step 3); a delete refused while live rows depend on the record
-   and a restore refused while a row it depends on is in the trash lock
-   those rows first. Add `find_trashed_by_id` beside `find_live_by_id`.
+   (recipe 12 step 3); a restore refused while a row it depends on is in the
+   trash locks that row first. A delete refused while live rows depend on the
+   record, and a purge refused while any row does, lock **the record's** row
+   first and read the dependent rows in the next statement, which then sees
+   those of a save that the lock waited for; every save that names the record
+   holds its row `FOR SHARE` (the authors, `models::authors`, with the posts).
+   The refusal is an error type of the model with
+   `domain::trash::Dependents`, the first few names and the number of all, a
+   reading of ADR 0011 §3 and §6 (`MAX_NAMED_DEPENDENTS`).
+   Add `find_trashed_by_id` beside `find_live_by_id`.
    `purge` sets the permanent-delete flag, so its transaction is the
-   outermost one, never a savepoint. An entity with files collects them
-   before the purge and ends with `commit_then_enqueue` instead of
-   `commit` (recipe 2 step 7).
+   outermost one, never a savepoint. The `purge` of an entity with files
+   also takes the file-owner registry and returns the files, which it collects
+   under the lock, and its handler ends with `commit_then_enqueue` instead of
+   `commit` (recipe 2 step 7; `controllers::admin::authors::purge_author`).
 3. **The handlers** read no body: the id as in recipe 12 step 4, one
    transaction, `find_live_by_id(&txn, id)` for the delete or
    `find_trashed_by_id(&txn, id)` for the other two, then the step. Delete
@@ -1894,6 +1902,11 @@ anonymised instead of purged.
    is `null`: the create's `409` asks for another value at a field, and a
    restore has no field. The index's refusal aborts the transaction, so roll
    it back first and look the live row up on the pool.
+
+   A delete or a purge that other rows are in the way of is a `409` too, with
+   a code for each, because only the purge's message speaks of rows in the
+   trash: `author.has_live_posts` and `author.has_posts`, whose `params` are
+   `count` and the names (`dtos::admin::authors::has_posts_envelope`).
 4. **The routes** (recipe 10): delete and restore with the resource's write
    permission, purge with `Requirement::AdminRole`, marked
    `.serving("<resource>", &[AccessAction::Delete])`, `Restore` and `Purge`.

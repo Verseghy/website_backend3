@@ -1146,6 +1146,13 @@ export const hu = {
     // live label's name, whose case may differ from the trashed label's.
     "label.restore_name_taken":
       "A címke nem állítható vissza, mert már van „%{name}” nevű címke (a kis- és nagybetűk nem számítanak). Előbb azt nevezd át vagy töröld!",
+    // An author that posts have (ADR 0011 §3, §6). `posts` is the titles of
+    // the first few, in quotation marks, with „…” at the end when there are
+    // more, so it ends the text; `count` is the number of all.
+    "author.has_live_posts":
+      "A szerző nem törölhető, mert %{count} bejegyzésnél szerepel. Előbb adj meg ott másik szerzőt! Bejegyzések: %{posts}",
+    "author.has_posts":
+      "A szerző nem törölhető véglegesen, mert %{count} bejegyzésnél szerepel, a lomtárban lévőket is számítva. Bejegyzések: %{posts}",
     // ADR 0018 §1.3 gives this text.
     "post.date_required": "A dátum megadása kötelező.",
     // The writer lock, for publishing a post and for every save of a published

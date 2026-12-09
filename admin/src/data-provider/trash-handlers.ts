@@ -10,9 +10,10 @@
  * Those of one record send no body. A delete and a restore answer the record,
  * a purge `204`. They refuse as the reads of `./list-handlers.ts` do: a
  * refusal's message may have placeholders for the envelope's `params` (the
- * `409` of a restore names the record in the way), which `useNotifyRejection`
- * fills. The two that take several records send their ids, and answer what
- * became of each ({@link takeBulkStep}, which the global trash uses too).
+ * `409` of a restore names the record in the way), which the step's notice
+ * fills (`src/resources/trash/refusal-notice.tsx`). The two that take several
+ * records send their ids, and answer what became of each
+ * ({@link takeBulkStep}, which the global trash uses too).
  *
  * There is no `deleteMany`: ra-core's cannot say that some records were
  * refused.

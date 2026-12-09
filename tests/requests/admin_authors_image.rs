@@ -50,7 +50,7 @@ use crate::support::{
 };
 
 /// The folder of the authors' images on the volume and in their addresses.
-const FOLDER: &str = "authors_images";
+pub(super) const FOLDER: &str = "authors_images";
 
 /// Uploads `content` as `file_name` for author `id`.
 async fn upload(
@@ -65,7 +65,7 @@ async fn upload(
 }
 
 /// Uploads a small PNG for author `id` and returns its address.
-async fn new_image(app: (&TestServer, &AppContext), user: &User, id: i64) -> String {
+pub(super) async fn new_image(app: (&TestServer, &AppContext), user: &User, id: i64) -> String {
     let png = image_fixture("png/rgb.png");
     let response = upload(app, Some(user), id, "kep.png", &png).await;
     assert_eq!(response.status_code(), StatusCode::OK);
@@ -74,14 +74,14 @@ async fn new_image(app: (&TestServer, &AppContext), user: &User, id: i64) -> Str
 }
 
 /// The file name in an author image's address.
-fn name_in(address: &str) -> &str {
+pub(super) fn name_in(address: &str) -> &str {
     address
         .strip_prefix("/storage/authors_images/")
         .unwrap_or_else(|| panic!("{address} is no author image"))
 }
 
 /// The files of the volume's root, as paths below it.
-fn files(volume: &TempMedia) -> Vec<PathBuf> {
+pub(super) fn files(volume: &TempMedia) -> Vec<PathBuf> {
     TempMedia::files(&volume.settings().root)
 }
 

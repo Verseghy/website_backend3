@@ -9,11 +9,9 @@
  * read again, after a refusal too. The server takes each record on its own,
  * so one request can end with some records done and others refused. The
  * notice then says how many were done, and a second one names each refused
- * record with its reason. That one stays until it is closed: there may be
- * much to read, and what it asks for, such as the new name of a label that is
- * in the way, is done on another page. It also stays out of the way of the
- * toolbar, at the top: the refused records are still selected. The delete
- * shows its own notice, with „Visszavonás” (`DeleteSelectedButton.tsx`).
+ * record with its reason and stays until it is closed (`refusal-notice.tsx`).
+ * The delete shows its own notice, with „Visszavonás”
+ * (`DeleteSelectedButton.tsx`).
  *
  * A record refused as `forbidden` means that the account's access has changed
  * since `/auth/me` was read, as a `403` does (ADR 0007 §7). ra-core passes
@@ -36,6 +34,7 @@ import type { TrashStepOutcome } from "@/data-provider/trash-methods"
 import { useT } from "@/i18n/keys"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 
+import { LASTING_NOTICE, ScrollingText } from "./refusal-notice"
 import { dropUnusedCopy, readListsAgain } from "./trash-cache"
 import type { TrashStepState } from "./use-trash-step"
 
@@ -74,15 +73,6 @@ export interface BulkTrashOutcome {
   /** The records that the server refused. */
   readonly refused: readonly RefusedRow[]
 }
-
-/**
- * How a notice about refused records is shown: at the top, until it is
- * closed (the module documentation says why).
- */
-export const LASTING_NOTICE = {
-  duration: Infinity,
-  position: "top-center",
-} as const
 
 /** Options of {@link useBulkTrashStep}. */
 export interface BulkTrashStepOptions {
@@ -149,7 +139,7 @@ export function RefusedRecords({
   const t = useT()
   const nameOf = useTrashRowName()
   return (
-    <div className="max-h-[40vh] overflow-y-auto wrap-anywhere">
+    <ScrollingText>
       <p>{t(`trash.${step}.refused`)}</p>
       <ul className="list-disc pl-4">
         {refused.map(({ row, refusal }) => {
@@ -167,7 +157,7 @@ export function RefusedRecords({
           )
         })}
       </ul>
-    </div>
+    </ScrollingText>
   )
 }
 
@@ -210,9 +200,6 @@ export function useBulkTrashStep({
       })
     }
     if (refused.length > 0) {
-      // Sonner's own toast, as `UndoNotice.tsx`: `notify` takes no position.
-      // At the bottom it would cover the toolbar of the rows that are still
-      // selected.
       toast.error(
         <RefusedRecords step={step} refused={refused} />,
         LASTING_NOTICE

@@ -43,7 +43,11 @@ fn input(name: &str, description: Option<&str>) -> AuthorInput {
 }
 
 /// Creates and commits an author as the system, and returns the stored row.
-async fn create(db: &DatabaseConnection, name: &str, description: Option<&str>) -> Model {
+pub(super) async fn create(
+    db: &DatabaseConnection,
+    name: &str,
+    description: Option<&str>,
+) -> Model {
     let txn = db.begin().await.expect("begin");
     let author = Model::create(&txn, Actor::System, &input(name, description), None)
         .await
@@ -78,7 +82,7 @@ async fn edit(db: &DatabaseConnection, id: i64, next: &AuthorInput) -> Model {
 }
 
 /// Gives the live author `id` the stored image `value` as the system.
-async fn set_image(db: &DatabaseConnection, id: i64, value: &str) -> Model {
+pub(super) async fn set_image(db: &DatabaseConnection, id: i64, value: &str) -> Model {
     let txn = db.begin().await.expect("begin");
     let author = Model::find_live_by_id(&txn, id)
         .await
@@ -120,7 +124,7 @@ async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
 
 /// The authors under the safety-net helper: each update a longer name, and a
 /// description where there was none, or none where there was one.
-struct AuthorSaves;
+pub(super) struct AuthorSaves;
 
 impl SafetyNetEntity for AuthorSaves {
     type Snapshot = AuthorRevision;

@@ -22,8 +22,13 @@ const AUTHOR = {
 }
 
 describe("parseAuthor", () => {
-  it("reads an author with exactly the binding's four fields", () => {
+  it("reads an author with exactly the binding's fields", () => {
     expect(parseAuthor({ ...AUTHOR, created_by: 1 })).toEqual(AUTHOR)
+    const trashed = {
+      ...AUTHOR,
+      deleted: { at: "2026-12-01T08:00:00Z", by: { kind: "system" } },
+    }
+    expect(parseAuthor(trashed)).toEqual(trashed)
     const bare = { id: 1, name: "", description: null, image: null }
     expect(parseAuthor(bare)).toEqual(bare)
   })
@@ -50,6 +55,7 @@ describe("parseAuthor", () => {
       "an image of another folder",
       { ...AUTHOR, image: "/storage/uploads/a.png" },
     ],
+    ["a deletion of another shape", { ...AUTHOR, deleted: true }],
   ])("refuses %s", (_what, value) => {
     expect(parseAuthor(value)).toBeUndefined()
   })
@@ -138,6 +144,20 @@ describe("the authors' handlers", () => {
     ).toEqual([
       ["POST", `/api/admin${AUTHORS_PATH}`, body],
       ["PUT", `/api/admin${AUTHORS_PATH}/7`, { ...body, image: AUTHOR.image }],
+    ])
+  })
+
+  it("move an author to the trash, and back", async () => {
+    const { fetch, provider } = providerAnswering(AUTHOR)
+    await expect(
+      provider.delete(AUTHORS_RESOURCE, { id: 7, previousData: AUTHOR })
+    ).resolves.toEqual({ data: AUTHOR })
+    await expect(
+      provider.restore(AUTHORS_RESOURCE, { id: 7 })
+    ).resolves.toEqual({ data: AUTHOR })
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["DELETE", `/api/admin${AUTHORS_PATH}/7`],
+      ["POST", `/api/admin${AUTHORS_PATH}/7/restore`],
     ])
   })
 

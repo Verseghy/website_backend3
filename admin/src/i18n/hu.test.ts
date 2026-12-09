@@ -54,14 +54,15 @@ const UPLOAD_REFUSAL_PARAMS = {
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 /**
- * The `params` of each refusal of a create, an update or a restore (the
- * write contract and the trash convention), as src/dtos/admin/error.rs
+ * The `params` of each refusal of a create, an update or a step of the trash
+ * (the write contract and the trash convention), as src/dtos/admin/error.rs
  * documents them and src/dtos/admin/write.rs, src/dtos/admin/labels.rs,
- * src/dtos/admin/account.rs, src/dtos/admin/users.rs and, for the password
- * rule, src/dtos/admin/auth.rs send them; the Rust tests of those modules,
+ * src/dtos/admin/authors.rs, src/dtos/admin/account.rs,
+ * src/dtos/admin/users.rs and, for the password rule, src/dtos/admin/auth.rs
+ * send them; the Rust tests of those modules,
  * tests/requests/admin_labels_write.rs, tests/requests/admin_labels_trash.rs,
- * tests/requests/account.rs and tests/requests/auth_change_password.rs pin the
- * same names.
+ * tests/requests/admin_authors_trash.rs, tests/requests/account.rs and
+ * tests/requests/auth_change_password.rs pin the same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
@@ -75,6 +76,8 @@ const WRITE_REFUSAL_PARAMS = {
   invalid_revert_of: [],
   "label.name_taken": ["name"],
   "label.restore_name_taken": ["name"],
+  "author.has_live_posts": ["count", "posts"],
+  "author.has_posts": ["count", "posts"],
   "post.date_required": [],
   "post.published_locked": [],
   "post.featured_requires_publish": [],
