@@ -1,9 +1,14 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+
+import { createSessionExpiry } from "@/auth/session-expiry"
+import { createDataProvider } from "@/data-provider/data-provider"
 
 import {
+  createPostHandlers,
   parsePost,
   parsePostDefaults,
+  parsePostLink,
   postEditRequest,
   postRequest,
 } from "./post-handlers"
@@ -178,4 +183,113 @@ describe("postRequest", () => {
   it("sends an emptied date input as no date", () => {
     expect(postRequest({ ...POST, date: "" }).date).toBeNull()
   })
+})
+
+describe("parsePostLink", () => {
+  it.each([
+    {
+      kind: "preview",
+      url: "https://www.example.test/posts/preview/7?token=Proba%2B1",
+    },
+    { kind: "preview", url: null },
+    { kind: "public", url: "http://localhost:5150/posts/7" },
+  ])("reads %j with exactly the binding's fields", (link) => {
+    expect(parsePostLink({ ...link, token: "Proba" })).toEqual(link)
+  })
+
+  it.each([
+    null,
+    "https://www.example.test/posts/7",
+    {},
+    { kind: "public", url: null },
+    { kind: "draft", url: "https://www.example.test/posts/7" },
+    { kind: "preview" },
+    { kind: "preview", url: 7 },
+    { kind: "preview", url: "/posts/preview/7?token=a" },
+    { kind: "public", url: "javascript:alert(1)" },
+    { kind: "public", url: "ftp://www.example.test/posts/7" },
+  ])("refuses %j", (value) => {
+    expect(parsePostLink(value)).toBeUndefined()
+  })
+
+  it("needs no URL.canParse, which Safari 16 lacks", () => {
+    const canParse = vi.spyOn(URL, "canParse").mockImplementation(() => {
+      throw new TypeError("URL.canParse is not a function")
+    })
+    const link = { kind: "public", url: "https://www.example.test/posts/7" }
+    expect(parsePostLink(link)).toEqual(link)
+    expect(parsePostLink({ kind: "public", url: "/posts/7" })).toBeUndefined()
+    expect(canParse).not.toHaveBeenCalled()
+  })
+})
+
+describe("the link methods", () => {
+  /**
+   * The real provider with the posts' handlers over one canned answer.
+   *
+   * @param body - the answer's body.
+   * @param status - its status.
+   * @returns the provider and the `fetch` stub.
+   */
+  function provider(body: unknown, status = 200) {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(new Response(JSON.stringify(body), { status }))
+    )
+    return {
+      fetch,
+      provider: createDataProvider({
+        apiBaseUrl: "/api/admin",
+        resources: { posts: createPostHandlers() },
+        fetch,
+        sessionExpiry: createSessionExpiry(),
+      }),
+    }
+  }
+
+  const LINK = {
+    kind: "preview",
+    url: "https://www.example.test/posts/preview/7?token=Uj2",
+  }
+
+  it("reads the post's link with the caller's signal", async () => {
+    const { signal } = new AbortController()
+    const { provider: data, fetch } = provider(LINK)
+    await expect(
+      data.getPostLink("posts", { id: "7", signal })
+    ).resolves.toEqual({ data: LINK })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/posts/7/link",
+      expect.objectContaining({ method: "GET", signal })
+    )
+  })
+
+  it("posts a new token without a body of its own", async () => {
+    const { provider: data, fetch } = provider(LINK)
+    await expect(
+      data.regeneratePreviewToken("posts", { id: 7 })
+    ).resolves.toEqual({ data: LINK })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/posts/7/preview-token",
+      expect.objectContaining({ method: "POST", body: "{}" })
+    )
+  })
+
+  it.each(["getPostLink", "regeneratePreviewToken"] as const)(
+    "%s refuses an answer that is no link",
+    async (method) => {
+      const { provider: data } = provider({ kind: "public", url: null })
+      await expect(data[method]("posts", { id: 7 })).rejects.toThrow()
+    }
+  )
+
+  it.each(["getPostLink", "regeneratePreviewToken"] as const)(
+    "%s sends nothing for an id that names no post",
+    async (method) => {
+      const { provider: data, fetch } = provider(LINK)
+      await expect(data[method]("posts", { id: "abc" })).rejects.toMatchObject({
+        status: 404,
+      })
+      expect(fetch).not.toHaveBeenCalled()
+    }
+  )
 })

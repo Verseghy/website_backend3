@@ -12,6 +12,11 @@
 //! [`post_input_envelope`] is the answer to a save that cannot be stored,
 //! [`post_save_refusal_code`] to one that the account may not make, and
 //! [`publish_error_envelope`] to a published post that lacks something.
+//!
+//! `GET /api/admin/posts/{id}/link` answers the [`PostLinkResponse`], the
+//! address at which the post can be seen outside the admin, and so does
+//! `POST /api/admin/posts/{id}/preview-token`, which replaces a draft's
+//! preview token (parity POS-H06, POS-H07).
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -23,6 +28,7 @@ use super::{
 use crate::{
     domain::{
         authz::PostSaveRefusal,
+        post_links::PostLink,
         posts::{DATE_FIELD, INDEX_IMAGE_FIELD, PostInputError, PublishError},
     },
     dtos::shared::CalendarDate,
@@ -85,6 +91,60 @@ pub struct PostDefaultsResponse {
     /// Today in Europe/Budapest by the server's clock: the date of a new post
     /// and of a draft that has none. Never use the browser's day for it.
     pub date: CalendarDate,
+}
+
+/// Which address a [`PostLinkResponse`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub enum PostLinkKind {
+    /// A draft's preview link.
+    Preview,
+    /// A published post's public address.
+    Public,
+}
+
+/// The address at which a post can be seen outside the admin, on the public
+/// website: what the post form's „Közzététel” tab shows and copies.
+///
+/// A draft's is its preview link, `{site}/posts/preview/{id}?token=…`, with
+/// which anybody who has it reads the draft without signing in, so pass it on
+/// only to those who should. It is answered only here and never kept: replacing
+/// the token (`POST /api/admin/posts/{id}/preview-token`) ends the old link. A
+/// draft without an author gets `url: null`: the public site cannot show its
+/// preview, so no link is offered until an author is saved. A published
+/// post's is its public address, `{site}/posts/{id}`.
+// The doc comment above is exported into the TypeScript binding. The site is
+// `settings.public_site_url` (`domain::public_urls`). `url: null` is the
+// maintainer's answer to public-api.md O-6 (research: DECISIONS R9 (D14)).
+// The token stays out of `PostResponse`, and so out of the list, which would
+// otherwise hand out every draft's link at once. No `Debug` on purpose, as on
+// `ResetLinkResponse`: a draft's link lets anybody read the draft, so a derived
+// one would print a credential, and without it a `tracing` call that tries to
+// log the answer does not compile. (The generated `posts::Model` still prints
+// the token; nothing logs a post row.)
+#[derive(Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct PostLinkResponse {
+    /// Whether the post is a draft (`preview`) or published (`public`), as
+    /// stored.
+    pub kind: PostLinkKind,
+    /// The address, or `null` for a draft without an author.
+    pub url: Option<String>,
+}
+
+impl From<PostLink> for PostLinkResponse {
+    /// The wire form of a post's address.
+    ///
+    /// - `link`: the address that `domain::post_links::post_link` chose.
+    fn from(link: PostLink) -> Self {
+        let (kind, url) = match link {
+            PostLink::Preview(url) => (PostLinkKind::Preview, Some(url)),
+            PostLink::PreviewNeedsAuthor => (PostLinkKind::Preview, None),
+            PostLink::Public(url) => (PostLinkKind::Public, Some(url)),
+        };
+        Self { kind, url }
+    }
 }
 
 /// The properties that a post save writes, and no other: the `fields` part of
@@ -627,6 +687,40 @@ mod tests {
                 "field": "author_id",
                 "params": {},
             })
+        );
+    }
+
+    #[test]
+    fn a_link_is_its_kind_and_its_address_which_a_draft_without_an_author_lacks() {
+        let preview = "https://example.org/posts/preview/7?token=Ab1";
+        for (link, body) in [
+            (
+                PostLink::Preview(preview.to_owned()),
+                json!({ "kind": "preview", "url": preview }),
+            ),
+            (
+                PostLink::PreviewNeedsAuthor,
+                json!({ "kind": "preview", "url": null }),
+            ),
+            (
+                PostLink::Public("https://example.org/posts/7".to_owned()),
+                json!({ "kind": "public", "url": "https://example.org/posts/7" }),
+            ),
+        ] {
+            let response = PostLinkResponse::from(link.clone());
+            assert_eq!(
+                serde_json::to_value(&response).expect("serializes"),
+                body,
+                "{link:?}"
+            );
+        }
+        let declaration = PostLinkResponse::decl(&ts_rs::Config::default());
+        for member in ["kind: PostLinkKind", "url: string | null"] {
+            assert!(declaration.contains(member), "{member}: {declaration}");
+        }
+        assert_eq!(
+            PostLinkKind::decl(&ts_rs::Config::default()),
+            r#"type PostLinkKind = "preview" | "public";"#
         );
     }
 

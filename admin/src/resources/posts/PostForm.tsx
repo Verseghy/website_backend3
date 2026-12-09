@@ -4,8 +4,9 @@
  * one form with the old admin's tabs, „Tulajdonságok”, „Tartalom”, „Képek” and
  * „Közzététel”. The first one has the title, the short description, the date,
  * the labels, the author and the colour, „Képek” the index image and the
- * gallery, and the last one the switches „Közzétéve” and „Kiemelt”. The content
- * comes with its own slice.
+ * gallery, and the last one the switches „Közzétéve” and „Kiemelt” and the
+ * post's address on the public website, a draft's preview link
+ * (`./PostLink.tsx`, POS-H06, POS-H07). The content comes with its own slice.
  *
  * - The date is required on every save. A new post, and a draft without a
  *   date, open with today's date in Europe/Budapest filled in (ADR 0018
@@ -78,6 +79,7 @@ import {
 } from "@/resources/ResourceForms"
 
 import { POSTS_RESOURCE } from "./post-handlers"
+import { PostLink } from "./PostLink"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
 const REQUIRED = required()
@@ -267,9 +269,12 @@ function PostImages() {
 }
 
 /**
- * The „Közzététel” tab: the two switches that `publish posts` may change.
+ * The „Közzététel” tab: the two switches that `publish posts` may change, and
+ * the post's address on the public website, which every editor of the post
+ * sees.
  *
- * @returns the switches, disabled under a notice for an editor without it.
+ * @returns the switches, disabled under a notice for an editor without it,
+ *   and the address.
  */
 function PostPublishing() {
   const t = useT()
@@ -299,6 +304,7 @@ function PostPublishing() {
         helperText="resources.posts.help.featured"
         readOnly={readOnly}
       />
+      <PostLink />
     </>
   )
 }

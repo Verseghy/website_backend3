@@ -19,6 +19,7 @@ mod media_library_upload;
 mod owned_files;
 mod pages;
 mod posts;
+mod posts_preview_token;
 mod posts_write;
 mod reset_links;
 mod revisions;
