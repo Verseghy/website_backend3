@@ -34,9 +34,10 @@
 //!   the place at once, while its connection stays in use until the database
 //!   has answered the statement and the rollback, so the number of places
 //!   would bound nothing. ADR 0057 §1 accepts this for the sign-ins and the
-//!   own password change, ADR 0060 for the own e-mail address change, and
-//!   ADR 0065 for every check of the current password on the own account page,
-//!   such as turning two-factor sign-in off. The steps of any other check of a
+//!   own password change, ADR 0060 for the own e-mail address change, ADR 0065
+//!   for every check of the current password on the own account page, such as
+//!   turning two-factor sign-in off, and ADR 0066 for the use of a reset link
+//!   (research: DECISIONS R50 (D219)). The steps of any other check of a
 //!   password may run on only once an ADR names that check.
 //!
 //! Three rules for callers:
@@ -111,10 +112,10 @@ impl SignInConnections {
         self.wait
     }
 
-    /// Runs `work`, one step of a sign-in or of an own password or e-mail
-    /// address change in the database, under a place, and returns its result,
-    /// or [`NoConnection`] when no place became free in time or the pool had
-    /// no connection for it.
+    /// Runs `work`, one step of a sign-in, of an own password or e-mail address
+    /// change or of the use of a reset link in the database, under a place, and
+    /// returns its result, or [`NoConnection`] when no place became free in time
+    /// or the pool had no connection for it.
     ///
     /// - `work`: the step. It owns what it needs, a clone of the pool
     ///   included, and uses one connection at a time (the module documentation
@@ -126,9 +127,9 @@ impl SignInConnections {
     ///
     /// The request normally awaits the work. After a disconnect it runs on and
     /// nobody awaits it: the one exception to ADR 0016 §3, accepted in ADR 0057
-    /// §1, ADR 0060 and ADR 0065. No job is handed over that has to be done later: the
-    /// client was promised nothing, and work that the end of the process cuts
-    /// short is rolled back and needs no retry.
+    /// §1, ADR 0060, ADR 0065 and ADR 0066. No job is handed over that has to
+    /// be done later: the client was promised nothing, and work that the end of
+    /// the process cuts short is rolled back and needs no retry.
     ///
     /// # Errors
     ///

@@ -1,5 +1,6 @@
-//! The sign-in metrics (ADR 0023 §9, PLT-24): failed checks of a password,
-//! the locks they cause, and the attempts that the throttle refuses.
+//! The sign-in metrics (ADR 0023 §9, PLT-24): failed checks of a password, a
+//! two-factor code or a reset link, the locks they cause, and the attempts
+//! that the throttle refuses.
 //!
 //! An address without an account is counted exactly like one with an
 //! account. The activity log has no entry for it, so these counters and the
@@ -20,7 +21,7 @@ use prometheus_client::{
 use crate::domain::throttle::CountedFailure;
 
 /// The `target` label of a lock: an e-mail address, whether an account has
-/// it or not.
+/// it or not, or a reset link.
 const ACCOUNT: Label = [("target", "account")];
 /// The `target` label of a lock: a client address, for IPv6 its /64 network.
 const ADDRESS: Label = [("target", "address")];
@@ -56,13 +57,15 @@ impl LoginMetrics {
         }
         registry.register(
             "backend3_login_failures",
-            "Failed password checks that the sign-in throttle counted, with or without an account",
+            "Failed checks of a password, a two-factor code or a reset link that the sign-in \
+             throttle counted, with or without an account",
             metrics.failures.clone(),
         );
         registry.register(
             "backend3_login_locks",
-            "Locks that failed password checks started, by target: account (an e-mail address, \
-             with or without an account) or address (a client address, or an IPv6 /64 network)",
+            "Locks that failed checks of a password, a two-factor code or a reset link started, \
+             by target: account (an e-mail address, with or without an account, or a reset \
+             link) or address (a client address, or an IPv6 /64 network)",
             metrics.locks.clone(),
         );
         registry.register(

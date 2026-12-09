@@ -50,11 +50,16 @@ impl Log {
     /// Captures what Loco's subscriber writes in production, until the guard
     /// drops. The test server answers on the test's own thread.
     pub(super) fn capture() -> (Self, DefaultGuard) {
+        Self::capture_at(&LogLevel::Info)
+    }
+
+    /// [`Log::capture`] at `level`, another than production's.
+    pub(super) fn capture_at(level: &LogLevel) -> (Self, DefaultGuard) {
         let log = Self::default();
         let writer = log.clone();
         let subscriber = registry()
             .with(init_layer(move || writer.clone(), &Format::Json, false))
-            .with(init_env_filter::<App>(None, &LogLevel::Info));
+            .with(init_env_filter::<App>(None, level));
         (log, set_default(subscriber))
     }
 

@@ -49,7 +49,7 @@ const CLIENT: &str = "198.51.100.7";
 
 /// Issues a link for the account `id` as `user`, or without a session, as the
 /// admin does: without a body.
-async fn issue(
+pub(super) async fn issue(
     server: &TestServer,
     ctx: &AppContext,
     user: Option<&User>,
@@ -82,13 +82,13 @@ async fn session_status(server: &TestServer, token: &str) -> StatusCode {
 }
 
 /// The stored account `id`.
-async fn stored(ctx: &AppContext, id: i64) -> User {
+pub(super) async fn stored(ctx: &AppContext, id: i64) -> User {
     let user = Entity::find_by_id(id).one(&ctx.db).await;
     user.expect("read the account").expect("the account exists")
 }
 
 /// The stored links, oldest first.
-async fn links(ctx: &AppContext) -> Vec<password_reset_tokens::Model> {
+pub(super) async fn links(ctx: &AppContext) -> Vec<password_reset_tokens::Model> {
     password_reset_tokens::Entity::find()
         .order_by_asc(password_reset_tokens::Column::Id)
         .all(&ctx.db)
@@ -97,7 +97,7 @@ async fn links(ctx: &AppContext) -> Vec<password_reset_tokens::Model> {
 }
 
 /// The token of the link that `response` answers.
-fn token_of(response: &TestResponse) -> String {
+pub(super) fn token_of(response: &TestResponse) -> String {
     assert_eq!(response.status_code(), StatusCode::OK);
     let body = response.json::<Value>();
     let link = body["link"].as_str().expect("a link");

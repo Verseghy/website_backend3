@@ -151,6 +151,9 @@
  *   and then reads `/auth/me` again, whose `totp_enabled` the page shows. A
  *   wrong password or code of a turn-off answers `401 invalid_credentials`,
  *   which is no ended session either.
+ * - `resetPassword` posts the use of a one-time reset link (ADR 0006 §5). It
+ *   needs no session and opens none, so it changes nothing that the provider
+ *   keeps. The token goes in the body, never in a URL.
  *
  * Configuration arrives as explicit options ({@link AuthProviderOptions}),
  * the `fetch` function included, so tests drive the provider against a stub
@@ -171,6 +174,7 @@ import type { LoginRequest } from "@/bindings/LoginRequest"
 import type { LoginResponse } from "@/bindings/LoginResponse"
 import type { LoginStep } from "@/bindings/LoginStep"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { ResetPasswordRequest } from "@/bindings/ResetPasswordRequest"
 import type { TotpConfirmRequest } from "@/bindings/TotpConfirmRequest"
 import type { TotpDisableRequest } from "@/bindings/TotpDisableRequest"
 import type { TotpStartResponse } from "@/bindings/TotpStartResponse"
@@ -197,6 +201,8 @@ export const LOGOUT_PATH = "/auth/logout"
 export const REFRESH_PATH = "/auth/refresh"
 /** The own password change, relative to the API base path. */
 export const CHANGE_PASSWORD_ENDPOINT = "/auth/change-password"
+/** The use of a reset link, relative to the API base path. */
+export const RESET_PASSWORD_ENDPOINT = "/auth/reset-password"
 /** The own name and e-mail address, relative to the API base path. */
 export const ACCOUNT_ENDPOINT = "/account"
 /** A new two-factor secret, relative to the API base path. */
@@ -232,6 +238,12 @@ export const SIGN_OUT_FAILED_KEY = "auth.sign_out.failed" satisfies MessageKey
  */
 export const CHANGE_PASSWORD_FAILED_KEY =
   "auth.change_password.failed" satisfies MessageKey
+/**
+ * The message of the use of a reset link that the server neither confirmed
+ * nor refused with a readable error envelope.
+ */
+export const RESET_PASSWORD_FAILED_KEY =
+  "auth.reset_password.failed" satisfies MessageKey
 /**
  * The message of a save of the own account that the server neither confirmed
  * nor refused with a readable error envelope.
@@ -420,7 +432,10 @@ export class SignOutError extends Error {
   }
 }
 
-/** The rejection of a password change that the server did not confirm. */
+/**
+ * The rejection of a password change, or of the use of a reset link, that the
+ * server did not confirm.
+ */
 export class ChangePasswordError extends Error {
   /** The request member that the message belongs to, or `null`. */
   readonly field: keyof ChangePasswordRequest | null
@@ -640,6 +655,15 @@ export interface BackendAuthProvider extends AuthProvider {
    *   the message to show and the input it belongs to.
    */
   changePassword(request: ChangePasswordRequest): Promise<void>
+  /**
+   * Posts `/auth/reset-password`: sets a new password with a one-time reset
+   * link, without a session. It signs nobody in.
+   *
+   * @param request - the link's token, and the new password as typed.
+   * @throws {ChangePasswordError} unless the server answered `204`, with
+   *   the message to show, at `new_password` when it is about the password.
+   */
+  resetPassword(request: ResetPasswordRequest): Promise<void>
   /**
    * Whether the signed-in account must set a new password before it can do
    * anything else; a snapshot for `useSyncExternalStore`.
@@ -913,18 +937,23 @@ export function signOutFailureMessage(body: unknown): UiMessage {
 }
 
 /**
- * The rejection for an answer of `/auth/change-password` that was not `204`.
+ * The rejection for an answer of `/auth/change-password` or
+ * `/auth/reset-password` that was not `204`.
  *
  * @param body - the parsed JSON body, or `undefined` when it was not JSON.
+ * @param failed - the message without a readable envelope.
  * @returns `auth.change_password.current_wrong` at `current_password` for an
- *   `invalid_credentials`; the envelope's message for any other envelope, at
- *   `new_password` when it names that field; otherwise
- *   `auth.change_password.failed`.
+ *   `invalid_credentials`, which only the change answers; the envelope's
+ *   message for any other envelope, at `new_password` when it names that
+ *   field; otherwise `failed`.
  */
-export function changePasswordError(body: unknown): ChangePasswordError {
+export function changePasswordError(
+  body: unknown,
+  failed: MessageKey = CHANGE_PASSWORD_FAILED_KEY
+): ChangePasswordError {
   const envelope = parseErrorEnvelope(body)
   if (envelope === undefined) {
-    return new ChangePasswordError(null, keyMessage(CHANGE_PASSWORD_FAILED_KEY))
+    return new ChangePasswordError(null, keyMessage(failed))
   }
   if (envelope.error === "invalid_credentials") {
     return new ChangePasswordError(
@@ -1237,6 +1266,7 @@ export function createAuthProvider(
     request?:
       | AccountRequest
       | ChangePasswordRequest
+      | ResetPasswordRequest
       | TotpConfirmRequest
       | TotpDisableRequest
   ): Promise<Response | undefined> => {
@@ -1718,6 +1748,17 @@ export function createAuthProvider(
         }
       }
       await answerUnlessLeft(send(), sessionExpiry, began)
+    },
+
+    async resetPassword(request: ResetPasswordRequest): Promise<void> {
+      // The route is public, so no `401` makes this wait for a sign-in.
+      const response = await sendForm("POST", RESET_PASSWORD_ENDPOINT, request)
+      if (response?.status !== 204) {
+        throw changePasswordError(
+          response && (await readJson(response)),
+          RESET_PASSWORD_FAILED_KEY
+        )
+      }
     },
 
     passwordChangeDue: () => passwordChangeDue,

@@ -1,31 +1,74 @@
 //! The credentials that an `edit users` holder issues for another account
-//! (ADR 0006 §5): so far the one-time reset link,
-//! `POST /api/admin/users/{id}/reset-link` (parity AUTH-05, AUTH-09).
+//! (ADR 0006 §5): so far the one-time reset link (parity AUTH-05, AUTH-09),
+//! which `POST /api/admin/users/{id}/reset-link` issues and
+//! `POST /api/admin/auth/reset-password` uses.
 //!
 //! The server makes the credential and shows it once, in the answer. Who may
 //! issue one for which account is
 //! [`check_credential_issue`](crate::domain::authz::check_credential_issue):
 //! never for one's own account, and only for an account none of whose
 //! permissions the issuer lacks (ADR 0062).
+//!
+//! The person who got the link has no session, so its use is a public route,
+//! behind the sign-in throttle (ADR 0023 §3). It counts on the token's hash
+//! and on the client address, with the sign-ins' failures from there. A link
+//! that cannot be used answers `422 reset.invalid_or_expired` with the same
+//! body whatever the reason ([`users::Model::redeem_reset_link`] lists them),
+//! and counts in the sign-in metrics. It writes no activity entry: it is no
+//! failed sign-in of an account, and ADR 0050 §4 keeps other failures in the
+//! throttle's storage and the metrics only, which the maintainer confirmed
+//! for reset links ("No, as built", research: DECISIONS R50 (D220);
+//! ADR 0066 §4).
+//!
+//! A used link also ends a lock that failed sign-ins put on its account's
+//! e-mail address, on the transaction of the new password, so that the
+//! person signs in with it at once; locks of client addresses stay
+//! (ADR 0066 §3; research: DECISIONS R50 (D221)).
+//!
+//! The use of a link reads and writes the database in the sign-ins' steps,
+//! as the own password change does
+//! ([`SignInConnections::step`](crate::models::sign_in_connections::SignInConnections::step),
+//! ADR 0066 §1; research: DECISIONS R50 (D219)): the throttle check with the
+//! lookup of the link, and then one step that records the outcome, the new
+//! password or the counted refusal. They share the sign-ins' places in the
+//! pool and answer `503 server_busy` when none is free in time (ADR 0057 §2).
+//! A step that has started runs to its end after the client disconnects: the
+//! password is set and the link used, or the refusal counted, without the
+//! browser learning of it. A client that disconnects before a step starts
+//! (while it waits for a place, or while its password is hashed) changes and
+//! counts nothing.
 
 use std::num::NonZeroU64;
 
-use axum::extract::rejection::PathRejection;
+use axum::{
+    Json,
+    extract::rejection::{JsonRejection, PathRejection},
+    http::StatusCode,
+};
 use loco_rs::prelude::*;
 
-use super::{client_context::ClientContext, error_response, session::AdminSession};
+use super::{
+    auth::Attempt, client_context::ClientContext, envelope_response, error_response,
+    json_rejection_response, password_hashing, server_busy_response, session::AdminSession,
+};
 use crate::{
     app::clock,
     controllers::error::HandlerResult,
     domain::{
         activity::Actor,
         authz::{CredentialGuard, check_credential_issue},
-        credentials::{RESET_TOKEN_BYTES, ResetToken, expires_at},
+        credentials::{RESET_TOKEN_BYTES, ResetToken, expires_at, reset_token_sha256},
         origin::AdminOrigin,
+        password_rule::check_new_password,
+        throttle::{Locked, ThrottleKey},
         v1_params,
     },
-    dtos::admin::{credentials::ResetLinkResponse, error::ErrorCode},
-    models::users,
+    dtos::admin::{
+        auth::password_rule_envelope,
+        credentials::{ResetLinkResponse, ResetPasswordRequest},
+        error::ErrorCode,
+    },
+    models::{activity_log::RequestContext, password_reset_tokens, users},
     settings::Settings,
 };
 
@@ -161,6 +204,176 @@ pub async fn issue_reset_link(
         link: token.link(&links.origin),
         expires_at,
     })?)
+}
+
+/// `POST /api/admin/auth/reset-password`: sets a new password with a one-time
+/// reset link, and answers `204 No Content`. It starts no session: the person
+/// signs in with the new password, also when failed sign-ins had locked the
+/// account's e-mail address ([`users::Model::redeem_reset_link`]).
+///
+/// - `ctx`: the application context; the handler takes the database, the app
+///   clock, the sign-in rules, places and metrics and the hashing permits from
+///   it.
+/// - `client`: the request id and the client address, for the throttle and
+///   the entry.
+/// - `body`: the JSON body, or why it could not be read.
+///
+/// The refusals, in this order; none of them uses the link up:
+///
+/// - `422 invalid_body` or `413 body_too_large` for a body that is not a JSON
+///   `{token, new_password}`;
+/// - `422 password.too_short` or `password.too_long`, on `new_password`. The
+///   rule of ADR 0061 is for a forced change only;
+/// - `503 server_busy` when no place in the database, or no connection, became
+///   free in time for the throttle check, with nothing counted (ADR 0057 §2,
+///   ADR 0066 §2);
+/// - `429 too_many_attempts` while the link or the client address is locked,
+///   also when others locked it while the password was being hashed;
+/// - `422 reset.invalid_or_expired` for a link that is not open, once it is
+///   counted in a step of its own, or `503 server_busy`, with nothing
+///   counted, when no place or connection became free in time for that
+///   count. It takes no hashing permit, so a flood of made-up tokens leaves
+///   the hashing of the sign-ins alone; its two steps take the sign-ins'
+///   places like a sign-in's, so such a flood holds no more of the pool than
+///   those places (ADR 0066 §2). Its time tells nothing that a guesser could
+///   use: a token has 256 random bits;
+/// - `503 server_busy` when no hashing permit became free in time, or no place
+///   or connection for the step that uses the link, with nothing counted;
+/// - `422 reset.invalid_or_expired` again for a link that
+///   [`users::Model::redeem_reset_link`] refuses, once it is counted. The
+///   body is the one above. The answer comes after a hash, so its time shows
+///   the holder of a link that was open that it was refused at its use, but
+///   never why; nobody else holds such a link.
+///
+/// A link is judged open at the instant the request came in, on the app
+/// clock, which a request reads once (recipe 7 step 1 of the project skill),
+/// as a sign-in judges a temporary password. A request that came before the
+/// link's end may therefore still use it once it has waited for a hashing
+/// permit (at most `crate::domain::hashing_limits::MAX_WAIT_SECS`) and hashed.
+///
+/// The steps in the database are the sign-ins' (ADR 0066 §1): a client that
+/// disconnects during one does not stop it, so the password is set and the
+/// link used, or the refusal counted, without an answer.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database or the hashing fails, a
+/// refused `password_changed` entry or a failure that cannot be counted
+/// included, or when the context lacks one of the parts above. The link and
+/// the old password stay as they were then. A failure in the database is
+/// logged by its kind and constraint, never with the refused row
+/// ([`HandlerResult`]).
+#[debug_handler]
+pub async fn reset_password(
+    State(ctx): State<AppContext>,
+    ClientContext(client): ClientContext,
+    body: std::result::Result<Json<ResetPasswordRequest>, JsonRejection>,
+) -> HandlerResult {
+    let ResetPasswordRequest {
+        token,
+        new_password,
+    } = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    if let Err(error) = check_new_password(&new_password) {
+        let envelope = password_rule_envelope(error, "new_password");
+        return Ok(envelope_response(envelope));
+    }
+    let token = reset_token_sha256(&token);
+    let hashing = password_hashing(&ctx)?;
+    let attempt = Attempt::with_key(&ctx, ThrottleKey::reset_link(token), client.clone())?;
+    // The one reading of the app clock, for the lookup here and the
+    // redemption after the hash alike (the handler's documentation says why).
+    let now = attempt.now();
+    let lookup = {
+        let (attempt, db) = (attempt.clone(), ctx.db.clone());
+        async move {
+            let find = || password_reset_tokens::Model::find_open(&db, token, now);
+            attempt.check(find).await
+        }
+    };
+    match attempt.step(lookup).await? {
+        Ok(Some(_)) => {}
+        Ok(None) => return refused_link(attempt).await,
+        Err(refusal) => return Ok(refusal),
+    }
+    let hashed = hashing.run(move || users::hash_password(&new_password));
+    let password_hash = match hashed.await? {
+        Ok(hash) => hash?,
+        Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
+    };
+    // Boxed, as the sign-in's record is.
+    let redemption = Box::pin(redeem(attempt.clone(), token, password_hash, client));
+    match attempt.step(redemption).await? {
+        Ok(true) => Ok(format::render().status(StatusCode::NO_CONTENT).empty()?),
+        Ok(false) => Ok(error_response(ErrorCode::ResetInvalidOrExpired)),
+        Err(refusal) => Ok(refusal),
+    }
+}
+
+/// Counts the use of a link that is not open, in a step of its own, and
+/// answers it: `422 reset.invalid_or_expired`, or the `429` when the link or
+/// the client address was locked meanwhile, or the `503` when no place or
+/// connection was free in time.
+///
+/// - `attempt`: the attempt to use the link.
+///
+/// # Errors
+///
+/// An internal error when the failure cannot be counted.
+async fn refused_link(attempt: Attempt) -> HandlerResult {
+    // Without an account, so that it leaves no `login_failed` entry.
+    let record = attempt.clone().record_failure(None);
+    Ok(match attempt.step(record).await? {
+        Ok(()) => error_response(ErrorCode::ResetInvalidOrExpired),
+        Err(refusal) => refusal,
+    })
+}
+
+/// The step of [`reset_password`] that records its outcome, in one place of
+/// the sign-ins: on one transaction, it resets the link's throttle counter
+/// ([`Attempt::begin_accepted`]), uses the link
+/// ([`users::Model::redeem_reset_link`], which also ends the lock of the
+/// account's e-mail address) and commits. A link that the redemption refuses
+/// is counted instead, in the same step: waiting for a second place could
+/// take long enough to tell why.
+///
+/// - `attempt`: the attempt to use the link, whose lookup found it open.
+/// - `token_sha256`: the hash of the token as sent.
+/// - `password_hash`: the new password's hash.
+/// - `client`: the request id and the client address, for the entry.
+///
+/// Returns `true` once the new password is committed, and `false` once the
+/// refusal is counted. Returns [`Locked`], with nothing written or counted,
+/// when others locked the link or the client address while the password was
+/// being hashed.
+///
+/// # Errors
+///
+/// [`ModelError`] when a statement fails, a refused entry included, or when
+/// the refusal cannot be counted. Nothing is committed then.
+async fn redeem(
+    attempt: Attempt,
+    token_sha256: [u8; 32],
+    password_hash: String,
+    client: RequestContext,
+) -> ModelResult<Result<bool, Locked>> {
+    let txn = match attempt.begin_accepted().await? {
+        Ok(txn) => txn,
+        Err(locked) => return Ok(Err(locked)),
+    };
+    let now = attempt.now();
+    let redeemed =
+        users::Model::redeem_reset_link(&txn, token_sha256, now, password_hash, client).await?;
+    if redeemed.is_some() {
+        txn.commit().await?;
+        return Ok(Ok(true));
+    }
+    // Before the failure is counted: it takes the throttle's row locks, which
+    // this transaction holds, on another connection.
+    txn.rollback().await?;
+    Ok(attempt.record_failure(None).await?.map(|()| false))
 }
 
 #[cfg(test)]

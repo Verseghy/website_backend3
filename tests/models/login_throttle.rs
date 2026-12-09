@@ -7,7 +7,10 @@
 //! named, and a success does not empty it; the addresses of one IPv6 /64
 //! network share a window (ADR 0050 §3). A counted failure says what it
 //! locked. The purge removes exactly the rows that no longer count, and keeps
-//! one that a failure renews at the same time.
+//! one that a failure renews at the same time. The use of a reset link ends
+//! the lock of its account's address with its transaction, and no other
+//! counter, keeps the failures of the client, and never waits for a counter
+//! that another transaction holds (ADR 0066 §3).
 //!
 //! The rules themselves are tested in `src/domain/throttle.rs`, and the
 //! sign-ins through HTTP in `tests/requests/auth_throttle.rs`. Every e-mail
@@ -17,13 +20,14 @@
 use std::{
     net::IpAddr,
     num::{NonZeroU16, NonZeroU32},
+    time::Duration,
 };
 
 use backend3::{
     app::App,
     domain::throttle::{AccountThrottle, AddressThrottle, Failures, Locked, ThrottleKey},
     models::{
-        login_throttle::{Purged, purge_expired, record_failure, reset, throttle_check},
+        login_throttle::{Purged, end_lock, purge_expired, record_failure, reset, throttle_check},
         login_throttle_accounts, login_throttle_addresses,
     },
     settings::LoginThrottleSettings,
@@ -33,10 +37,11 @@ use loco_rs::app::Hooks;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, EntityTrait, IntoActiveModel, TransactionTrait,
 };
+use tokio::time::timeout;
 
 use crate::support::{
     concurrent::{commit_once_one_waits, with_second_pool},
-    with_app,
+    time_limit, with_app,
 };
 
 /// The values of ADR 0023 §3, as every committed configuration writes them.
@@ -375,6 +380,92 @@ async fn an_ipv4_address_and_an_ipv6_64_have_one_row_each() {
         ]
         .map(|(network, failures)| (network.to_owned(), failures));
         assert_eq!(stored, expected);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ending_a_lock_forgets_its_failures_with_its_transaction_and_waits_for_nobody() {
+    // The use of a reset link ends the lock of its account's address
+    // (ADR 0066 §3).
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let client: IpAddr = "192.0.2.7".parse().expect("IPv4");
+        let key = ThrottleKey::email("zarolt@example.test");
+        for _ in 0..5 {
+            fail_from(db, Some(client), &key, now())
+                .await
+                .expect("counted");
+        }
+        let until = now() + TimeDelta::minutes(1);
+        assert_eq!(attempt(db, &key, now()).await, (0, Err(Locked { until })));
+
+        // In another spelling of the address, and only with the transaction
+        // of the success it belongs to.
+        let spelt = ThrottleKey::email("ZAROLT@Example.Test");
+        for (commit, left) in [(false, 1), (true, 0)] {
+            let txn = db.begin().await.expect("begin");
+            assert!(end_lock(&txn, &spelt).await.expect("write"));
+            if commit {
+                txn.commit().await.expect("commit");
+            } else {
+                txn.rollback().await.expect("roll back");
+            }
+            assert_eq!(counters(db).await.len(), left, "commit: {commit}");
+        }
+        assert_eq!(attempt(db, &key, now()).await, (1, Ok(())));
+        // The failures of the client stay.
+        assert_eq!(clients(db).await[0].failed_at, [now(); 5]);
+        // Without a counter there is nothing to end.
+        let txn = db.begin().await.expect("begin");
+        assert!(!end_lock(&txn, &key).await.expect("write"));
+        txn.rollback().await.expect("roll back");
+
+        // A failure that is being recorded holds the counter's row: the
+        // counter is left as that failure leaves it, at once.
+        fail(db, &key, now()).await.expect("counted");
+        let holder = db.begin().await.expect("begin");
+        let counted = record_failure(&holder, rules(), now(), &key, None).await;
+        let counted = counted.expect("write").expect("not locked");
+        assert_eq!(counted.failures.count, 2);
+        let txn = db.begin().await.expect("begin");
+        let ended = timeout(time_limit(Duration::from_secs(5)), end_lock(&txn, &key)).await;
+        assert!(!ended.expect("no wait for the row").expect("write"));
+        txn.rollback().await.expect("roll back");
+        holder.commit().await.expect("commit");
+        assert_eq!(counters(db).await[0].failures, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ending_a_lock_leaves_every_other_counter() {
+    // Only the counter of the account's own address goes (ADR 0066 §3):
+    // another address and a reset link keep their locks and their failures.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let key = ThrottleKey::email("zarolt@example.test");
+        let others = [
+            ThrottleKey::email("masik@example.test"),
+            ThrottleKey::reset_link([7; 32]),
+        ];
+        for locked in std::iter::once(&key).chain(&others) {
+            for _ in 0..5 {
+                fail(db, locked, now()).await.expect("counted");
+            }
+        }
+        let until = now() + TimeDelta::minutes(1);
+
+        let txn = db.begin().await.expect("begin");
+        assert!(end_lock(&txn, &key).await.expect("write"));
+        txn.commit().await.expect("commit");
+
+        assert_eq!(attempt(db, &key, now()).await, (1, Ok(())));
+        for other in &others {
+            assert_eq!(attempt(db, other, now()).await, (0, Err(Locked { until })));
+        }
+        let failures: Vec<_> = counters(db).await.iter().map(|c| c.failures).collect();
+        assert_eq!(failures, [5, 5]);
     })
     .await;
 }

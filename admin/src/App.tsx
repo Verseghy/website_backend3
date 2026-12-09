@@ -8,8 +8,10 @@
  * Every page needs a session (`requireAuth`, ADR 0006): before it renders
  * the layout, ra-core asks the auth provider's `checkAuth`, and without a
  * session it sends the visitor to the Hungarian sign-in screen
- * (`/admin/login`), which is the only page outside the session. After the
- * sign-in it returns to the page the visitor asked for.
+ * (`/admin/login`). After the sign-in it returns to the page the visitor
+ * asked for. Only that screen and the page of a reset link
+ * (`src/auth/ResetPasswordPage.tsx`), which is for someone who cannot sign
+ * in, are outside the session.
  *
  * The signed-in pages keep the session alive while the user types or
  * clicks (ADR 0006 §1): the layout mounts the activity tracker, which calls
@@ -64,6 +66,10 @@ import {
   CHANGE_PASSWORD_PATH,
   ChangePasswordPage,
 } from "@/auth/ChangePasswordPage"
+import {
+  RESET_PASSWORD_PATH,
+  ResetPasswordPage,
+} from "@/auth/ResetPasswordPage"
 import type { SessionExpiry } from "@/auth/session-expiry"
 import { withForcedPasswordChange } from "@/auth/ForcedPasswordChange"
 import { useAdminRouterProvider } from "@/auth/sign-in-navigation"
@@ -297,6 +303,19 @@ export function AdminApp({
           }
         />
         {developmentRoutes}
+      </CustomRoutes>
+      {/* Outside the layout, so ra-core shows it with and without a
+          session. */}
+      <CustomRoutes noLayout>
+        <Route
+          path={RESET_PASSWORD_PATH}
+          element={
+            <ResetPasswordPage
+              sourceCommit={sourceCommit}
+              resetPassword={(request) => authProvider.resetPassword(request)}
+            />
+          }
+        />
       </CustomRoutes>
     </Admin>
   )

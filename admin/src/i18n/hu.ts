@@ -1062,6 +1062,20 @@ export const hu = {
       failed:
         "Nem tudjuk, sikerült-e a módosítás. Próbáld újra! Ha a jelenlegi jelszavadat már nem fogadjuk el, az új jelszó érvényes.",
     },
+    // The page of a one-time reset link (ADR 0006 §5). Its inputs reuse
+    // `auth.change_password.*`, and its link to the sign-in page
+    // `auth.sign_in.submit`.
+    reset_password: {
+      title: "Jelszó visszaállítása",
+      intro:
+        "Adj meg új jelszót a fiókodhoz! Ezután minden eszközön újra be kell jelentkezned, már az új jelszóval.",
+      submit: "Új jelszó beállítása",
+      done: "Az új jelszavad érvényes. Most már bejelentkezhetsz vele.",
+      // No answer, or one without a readable envelope: the server may have
+      // set the password all the same, and the link works only once.
+      failed:
+        "Nem tudjuk, sikerült-e beállítani az új jelszót. Próbálj meg bejelentkezni vele! Ha nem megy, nyisd meg újra a linket.",
+    },
   },
   // The development-only clipboard recorder (editor.md §13.1). Its route is
   // left out of the default build (src/recorder/recorder-flag.ts); these
@@ -1372,6 +1386,10 @@ export const hu = {
     // A wrong first code of a set-up; it is not counted as a failed sign-in.
     "totp.code_wrong":
       "A kód hibás. Írd be a hitelesítő alkalmazás által most mutatott kódot!",
+    // Every reset link that sets no password, whatever the reason (ADR 0006
+    // §5), and the reset page without a token.
+    "reset.invalid_or_expired":
+      "Ez a link érvénytelen vagy lejárt. Kérj új linket attól, akitől ezt kaptad!",
   } satisfies Record<ErrorCode, string>,
 } as const satisfies MessageTree
 

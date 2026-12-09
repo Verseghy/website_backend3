@@ -55,8 +55,9 @@ async fn create_label(server: &TestServer, ctx: &AppContext) -> TestResponse {
 }
 
 /// The one `controller_error` line among `lines`, and checks that none of
-/// them shows the row or the server's report.
-fn failure_line(lines: &[(String, Value)]) -> Value {
+/// them shows the row or the server's report. The tests of other routes
+/// whose writes fail use it too.
+pub(super) fn failure_line(lines: &[(String, Value)]) -> Value {
     for (text, _) in lines {
         assert!(!text.contains(MARKER), "a line shows the row: {text}");
         // The `Debug` form of the driver's report, and its parts.
