@@ -998,7 +998,8 @@ interface is `Clock` in `src/domain/clock.rs`.
 
 Every data change, sign-in or account event and media operation writes one
 entry to the append-only `activity_log` (ADR 0011 section 5); publishing a
-post is the exception so far (step 1, `revision_id`). The pure parts
+post and changing an account's roles or extra grants are the exceptions so
+far (step 1, `revision_id`). The pure parts
 are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
 `changed_field_names`); the model is `src/models/activity_log.rs`.
 
@@ -1013,12 +1014,20 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      `models::revisions::record_save`, which sets the record and the
      revision for it (recipe 2 step 3), so an entry is built by hand only
      for an action that writes no revision, such as a delete or a restore.
-     One save so far writes a second entry: a post's save that changes
-     `published` adds a `publish` or `unpublish` entry about the same
-     revision (`record_save` in `src/models/posts.rs`). ADR 0011 section 5
-     names these actions and does not say whether they replace the save's
-     entry, so this is a reading that awaits the maintainer's answer: copy
-     it to no other resource before that;
+     Three saves so far write an entry of a named action about their
+     revision. A post's save that changes `published` adds a `publish` or
+     `unpublish` entry beside its own (`record_save` in
+     `src/models/posts.rs`). An account's edit that changes its roles or
+     extra grants adds a `roles_changed` or `grants_changed` entry, or
+     both, beside its own (`users::ActiveModel::edit`). An account's
+     deactivation or activation writes its revision with
+     `revisions::append` and one `user_deactivated` or `user_activated`
+     entry, with no `update` entry beside it (`users::Model::set_active`).
+     ADR 0011 section 5 names these actions and does not say whether they
+     replace the save's entry, and its section 4 does not say whether
+     `active` is content or an account event, so these are readings that
+     await the maintainer's answer: copy none of them to another resource
+     or action before that;
    - `label`: the display label of a content record (its title or name), so
      the log stays readable after a purge. Only with an `entity`, and never
      on a sign-in or account entry or for `users`, `authors` or

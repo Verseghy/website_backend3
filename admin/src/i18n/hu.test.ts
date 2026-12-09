@@ -101,6 +101,7 @@ const WRITE_REFUSAL_PARAMS = {
   "user.last_admin": [],
   "user.admin_account": [],
   "user.own_credential": [],
+  "user.own_state": [],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {

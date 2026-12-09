@@ -92,6 +92,8 @@ test("the list shows the seed account, finds it without accents, and opens its p
   await openUsers(page)
   const cells = seedRow(page).locator("td")
   await expect(cells).toHaveText([
+    // The checkbox.
+    "",
     SEED_ACCOUNT.name,
     SEED_ACCOUNT.email,
     "Adminisztrátor",
@@ -99,6 +101,8 @@ test("the list shows the seed account, finds it without accents, and opens its p
     "Aktív",
     // Signed in by this test: a Budapest date and time.
     /^\d{4}\. \d{2}\. \d{2}\. \d{2}:\d{2}$/,
+    // No „Deaktiválás” on one's own account.
+    "",
   ])
   expect(
     await listed(page, "q", "PROBA adminisztrator", () =>
@@ -176,8 +180,9 @@ test.describe("in an English browser", () => {
 
 test("the last sign-in sorts both ways", async ({ page }) => {
   await openUsers(page)
-  // The accounts that `user-forms.spec.ts` leaves behind never signed in, so a
-  // local database can have a page of them before the seed account.
+  // The accounts that `user-forms.spec.ts` and `user-state.spec.ts` leave behind
+  // never signed in, so a local database can have a page of them before the
+  // seed account.
   await page.getByRole("textbox", { name: "Keresés" }).fill(SEED_ACCOUNT.email)
   await expect(page.locator("table tbody tr")).toHaveCount(1)
   const header = page

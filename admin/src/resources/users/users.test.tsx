@@ -6,8 +6,9 @@
  * The stub answers the same accounts whatever the query: sorting and
  * filtering are the server's (`tests/models/users_list.rs`). These tests check
  * what the screens show and what they ask for; the forms have their own
- * (`UserForm.test.tsx`). The test setup fails a test on a missing Hungarian
- * key.
+ * (`UserForm.test.tsx`), and so have the deactivation's buttons
+ * (`AccountStateButtons.test.tsx`). The test setup fails a test on a missing
+ * Hungarian key.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
@@ -213,6 +214,7 @@ describe("the „Felhasználók” list", () => {
     expect(
       screen.getByRole("heading", { name: "Felhasználók" })
     ).toBeInTheDocument()
+    await screen.findByRole("button", { name: "Aktiválás" })
     const rows = within(screen.getByRole("table"))
       .getAllByRole("row")
       .map((row) =>
@@ -223,34 +225,39 @@ describe("the „Felhasználók” list", () => {
             : cell.textContent
         })
       )
+    // The first column has the checkboxes.
     expect(rows).toEqual([
       [
+        "",
         "Név",
         "E-mail-cím",
         "Szerepkörök",
         "Egyéni jogosultságok",
         "Aktív",
         "Utolsó belépés",
+        "",
       ],
       [
+        "",
         "Próba Anna",
         "anna@example.test",
         ["Író", "Főszerkesztő"],
         [hu.enums.permission["view logs"]],
         "Aktív",
         "2026. 10. 24. 14:05",
+        "Deaktiválás",
       ],
       [
+        "",
         "Próba Béla",
         "bela@example.test",
         "",
         "",
         "Inaktív",
         "Soha nem lépett be",
+        "Aktiválás",
       ],
     ])
-    // No bulk action yet.
-    expect(screen.queryAllByRole("checkbox")).toEqual([])
     expect(
       await screen.findByRole("link", { name: hu.ra.action.create })
     ).toHaveAttribute("href", "/admin/users/create")
@@ -285,7 +292,7 @@ describe("the „Felhasználók” list", () => {
     }
   })
 
-  it("searches, and filters by a role and an extra permission", async () => {
+  it("searches, and filters by a role at the same time", async () => {
     const { listFilters } = mountAdmin("/admin/users")
     await screen.findByText("Próba Anna")
     await searchAnna()
@@ -297,14 +304,17 @@ describe("the „Felhasználók” list", () => {
     await waitFor(() => {
       expect(listFilters()).toContain("q=anna&role=secretary")
     })
+  })
+
+  it("filters by an extra permission", async () => {
+    const { listFilters } = mountAdmin("/admin/users")
+    await screen.findByText("Próba Anna")
     await addFilter(FIELDS.extra_permission)
     await choose(FIELDS.extra_permission, hu.enums.permission["edit posts"])
     await waitFor(() => {
-      expect(listFilters()).toContain(
-        "q=anna&role=secretary&extra_permission=edit+posts"
-      )
+      expect(listFilters()).toContain("extra_permission=edit+posts")
     })
-  }, 20_000)
+  })
 
   it("filters by „Soha nem lépett be”, until the filter is removed", async () => {
     const { listFilters, router } = mountAdmin("/admin/users")

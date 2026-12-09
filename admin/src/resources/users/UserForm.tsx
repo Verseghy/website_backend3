@@ -2,8 +2,9 @@
  * The create and edit pages of the accounts, „felhasználók” (parity RBAC-02,
  * ADR 0006 §7): the name and the e-mail address, both required, and on the
  * edit page the roles and the extra permissions (`GrantInputs.tsx`). A new
- * account starts without either. The temporary password, the deactivation and
- * the trash come with their own slices.
+ * account starts without either. An account is deactivated in the list and on
+ * its page (`AccountStateButtons.tsx`). The temporary password and the trash
+ * come with their own slices.
  *
  * - A new account has no password, so the create page says what comes next
  *   (ADR 0006 §5).

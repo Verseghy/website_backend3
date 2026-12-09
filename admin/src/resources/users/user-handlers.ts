@@ -2,15 +2,21 @@
  * The data-provider handlers of the admin accounts, „felhasználók” (parity
  * RBAC-02, NEW-10): the generic list, write and history handlers over
  * `/api/admin/users`, with the reader of one account, the request of a save,
- * and the list's filter names; and the issue of a reset link (ADR 0006 §5).
+ * and the list's filter names; the issue of a reset link (ADR 0006 §5); and
+ * the steps that deactivate an account and activate it.
  */
+import type { Identifier } from "ra-core"
+
 import { isPermission, isRole, readPermissions, readRoles } from "@/auth/authz"
 import type { ResetLinkResponse } from "@/bindings/ResetLinkResponse"
 import type { Role } from "@/bindings/Role"
 import type { UserEditRequest } from "@/bindings/UserEditRequest"
 import type { UserRequest } from "@/bindings/UserRequest"
 import type { UserResponse } from "@/bindings/UserResponse"
-import type { ResourceHandlers } from "@/data-provider/data-provider"
+import type {
+  DataProviderContext,
+  ResourceHandlers,
+} from "@/data-provider/data-provider"
 import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import {
@@ -19,6 +25,7 @@ import {
   recordPath,
   requestJson,
 } from "@/data-provider/list-handlers"
+import { takeBulkStep } from "@/data-provider/trash-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { isInstant } from "@/i18n/dates"
 import { filterSearch } from "@/resources/list-link"
@@ -154,10 +161,36 @@ export function parseResetLink(value: unknown): ResetLinkResponse | undefined {
 }
 
 /**
+ * Deactivates one account, or activates it.
+ *
+ * @param context - the provider's context, whose `request` sends it.
+ * @param id - the account's id.
+ * @param step - the step, as the route names it.
+ * @returns the account as stored afterwards.
+ * @throws as `requestJson` and `recordPath` do, and
+ *   {@link UnreadableAnswerError} for an answer that is not an account.
+ */
+async function takeStateStep(
+  context: DataProviderContext,
+  id: Identifier,
+  step: "activate" | "deactivate"
+): Promise<{ data: UserResponse }> {
+  const target = `${recordPath(USERS_PATH, id)}/${step}`
+  // The route reads no body; the empty one makes it a POST.
+  const { status, body } = await requestJson(context, target, undefined, {})
+  const data = parseUser(body)
+  if (data === undefined) {
+    throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
+  }
+  return { data }
+}
+
+/**
  * Builds the accounts' handlers.
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the history
- *   methods and `issueResetLink` for `users`.
+ *   methods, `issueResetLink` and the steps of the accounts' state for
+ *   `users`.
  */
 export function createUserHandlers(): ResourceHandlers {
   const resource = { path: USERS_PATH, parseRow: parseUser }
@@ -182,5 +215,11 @@ export function createUserHandlers(): ResourceHandlers {
       }
       return { data }
     },
+    activate: ({ id }, context) => takeStateStep(context, id, "activate"),
+    deactivate: ({ id }, context) => takeStateStep(context, id, "deactivate"),
+    deactivateMany: ({ records }, context) =>
+      takeBulkStep(context, `${USERS_PATH}/bulk-deactivate`, records, {
+        ids: records.map(({ id }) => id),
+      }),
   }
 }

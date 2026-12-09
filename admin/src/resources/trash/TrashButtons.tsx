@@ -12,7 +12,7 @@
  * The kit's `DeleteButton` is not used: it deletes without asking. The global
  * trash has its own buttons (`GlobalTrashButtons.tsx`).
  */
-import { ArchiveRestore, Trash } from "lucide-react"
+import { ArchiveRestore, Trash, type LucideIcon } from "lucide-react"
 import {
   useCreatePath,
   useNavigate,
@@ -71,6 +71,8 @@ function useSurroundingRecord(): RecordProps {
 export interface AskFirstButtonProps {
   /** The text of the button, and of the dialog's confirming one. */
   readonly label: MessageKey
+  /** Both buttons' icon; by default the delete's. */
+  readonly icon?: LucideIcon
   /** The dialog's question. */
   readonly question: MessageKey
   /** The question's values: a record's `name`, or the `count` of several. */
@@ -87,13 +89,14 @@ export interface AskFirstButtonProps {
 
 /**
  * A button that takes its step only after a dialog confirmed it: a delete, of
- * one record or of several.
+ * one record or of several, or the deactivation of accounts.
  *
  * @param props - see {@link AskFirstButtonProps}.
  * @returns the button and its dialog.
  */
 export function AskFirstButton({
   label,
+  icon: Icon = Trash,
   question,
   values,
   consequence,
@@ -117,7 +120,7 @@ export function AskFirstButton({
           setIsOpen(true)
         }}
       >
-        <Trash />
+        <Icon />
         {t(label)}
       </Button>
       <Confirm
@@ -133,7 +136,7 @@ export function AskFirstButton({
         }
         confirm={label}
         confirmColor="warning"
-        ConfirmIcon={Trash}
+        ConfirmIcon={Icon}
         loading={step.isPending}
         onClose={close}
         onConfirm={() => {

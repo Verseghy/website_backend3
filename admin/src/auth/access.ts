@@ -72,20 +72,21 @@ export type RecordRule = (
 ) => boolean
 
 /**
- * The guards of ADR 0007 §6 on one role or extra permission of an account
- * (`check_grant_change`): whether `subject` may give it to the account, or take
- * it away when the account has it.
+ * The guards of ADR 0007 §6 on an account. On one role or extra permission of
+ * it (`check_grant_change`): whether `subject` may give it to the account, or
+ * take it away when the account has it. On its state (`check_state_change`):
+ * whether `subject` may deactivate the account, or activate it.
  *
- * That the last active admin keeps the role is the server's check alone: only
- * the stored accounts can tell.
+ * That the last active admin keeps the role and stays active is the server's
+ * check alone: only the stored accounts can tell.
  *
- * @param record - the account as stored, with the role or permission in
- *   `toggled`. A question without it is about the account's other fields,
- *   which no guard holds.
+ * @param record - the account as stored, with the role, the permission or, for
+ *   its state, `active` in `toggled`. A question without it is about the
+ *   account's other fields, which no guard holds.
  * @param subject - the signed-in account.
  * @returns whether the guards allow it.
  */
-function mayToggleGrant(
+function mayToggle(
   record: Readonly<Record<string, unknown>>,
   subject: AccessSubject
 ): boolean {
@@ -95,6 +96,11 @@ function mayToggleGrant(
   }
   if (record.email === subject.email) {
     return false
+  }
+  if (toggled === "active") {
+    // Roles that cannot be read may hold the admin role.
+    const roles = readRoles(record.roles)
+    return subject.is_admin || roles?.includes("admin") === false
   }
   if (isRole(toggled)) {
     const roles = readRoles(record.roles) ?? []
@@ -145,8 +151,10 @@ function mayIssueCredential(
  *
  * - `posts`: a published post is edited only with `publish posts`, the writer
  *   lock (`may_edit_post`; ADR 0018 §1.2).
- * - `users`: {@link mayToggleGrant}, which the edit page asks about each role
- *   and permission of its checklists (`resources/users/GrantInputs.tsx`), and
+ * - `users`: {@link mayToggle}, which the edit page asks about each role and
+ *   permission of its checklists (`resources/users/GrantInputs.tsx`) and
+ *   „Deaktiválás” and „Aktiválás” about the state
+ *   (`resources/users/AccountStateButtons.tsx`), and
  *   {@link mayIssueCredential}, which `resources/users/ResetLinkButton.tsx`
  *   asks. Each lets a question through that is not its own.
  *
@@ -170,7 +178,7 @@ export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
     permissions.includes("publish posts"),
   users: (action, record, subject) =>
     action !== "edit" ||
-    (mayIssueCredential(record, subject) && mayToggleGrant(record, subject)),
+    (mayIssueCredential(record, subject) && mayToggle(record, subject)),
 }
 
 /**

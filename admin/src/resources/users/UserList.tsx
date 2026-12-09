@@ -12,8 +12,11 @@
  * A row opens the account's page; so does its name, a link that the keyboard
  * reaches. A name or e-mail address longer than 40 characters is cut
  * (SHR-05); the account's page shows it whole, and leads to its form. „Új”
- * opens the form of a new account. The deactivation and the trash come with
- * their own slices.
+ * opens the form of a new account. The trash comes with its own slice.
+ *
+ * Each row has „Deaktiválás” or „Aktiválás”, and the selected rows can be
+ * deactivated together (`AccountStateButtons.tsx`). The selection is of the
+ * page on screen (`usePageSelection`) and of this tab (`LocalSelection`).
  */
 import { LinkBase, useCreatePath, type SortPayload } from "ra-core"
 import type { MouseEvent } from "react"
@@ -28,9 +31,15 @@ import { SEARCH_PARAM } from "@/data-provider/list-contract"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { PermissionBadges, RoleBadges } from "@/resources/authz-badges"
 import { DateInput } from "@/resources/DateInput"
+import { LocalSelection } from "@/resources/LocalSelection"
 import { ResourceList } from "@/resources/ResourceList"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
+import { usePageSelection } from "@/resources/use-page-selection"
 
+import {
+  AccountStateButton,
+  DeactivateSelectedButton,
+} from "./AccountStateButtons"
 import { LastLogin, UserStatusBadge } from "./user-fields"
 import { USERS_RESOURCE, USER_FILTERS } from "./user-handlers"
 
@@ -128,6 +137,58 @@ function UserNameLink({ user }: { readonly user: UserResponse }) {
 }
 
 /**
+ * The list's table, inside its selection.
+ *
+ * @returns the table, with the toolbar of the selected rows.
+ */
+function UserTable() {
+  const selected = usePageSelection<UserResponse>()
+  return (
+    <DataTable<UserResponse>
+      bulkActionButtons={<DeactivateSelectedButton users={selected} />}
+    >
+      <DataTable.Col<UserResponse>
+        source="name"
+        render={(user) => <UserNameLink user={user} />}
+      />
+      <DataTable.Col<UserResponse> source="email" field={TruncatedTextField} />
+      <DataTable.Col<UserResponse>
+        source="roles"
+        disableSort
+        render={({ roles }) => <RoleBadges roles={roles} />}
+      />
+      <DataTable.Col<UserResponse>
+        source="extra_permissions"
+        disableSort
+        render={({ extra_permissions }) => (
+          <PermissionBadges permissions={extra_permissions} />
+        )}
+      />
+      <DataTable.Col<UserResponse>
+        source="active"
+        render={(user) => <UserStatusBadge user={user} />}
+      />
+      <DataTable.Col<UserResponse>
+        source="last_login_at"
+        render={(user) => <LastLogin user={user} />}
+      />
+      <DataTable.Col cellClassName="text-right">
+        <div
+          className="flex justify-end"
+          // A click on the button must not open the row, nor one on its
+          // dialog's backdrop, which React passes up through the button.
+          onClick={(event: MouseEvent) => {
+            event.stopPropagation()
+          }}
+        >
+          <AccountStateButton />
+        </div>
+      </DataTable.Col>
+    </DataTable>
+  )
+}
+
+/**
  * The list screen of the `users` resource.
  *
  * @returns the list page.
@@ -138,36 +199,9 @@ export function UserList() {
       sort={USER_LIST_SORT}
       filters={USER_LIST_FILTERS}
     >
-      <DataTable<UserResponse> bulkActionButtons={false}>
-        <DataTable.Col<UserResponse>
-          source="name"
-          render={(user) => <UserNameLink user={user} />}
-        />
-        <DataTable.Col<UserResponse>
-          source="email"
-          field={TruncatedTextField}
-        />
-        <DataTable.Col<UserResponse>
-          source="roles"
-          disableSort
-          render={({ roles }) => <RoleBadges roles={roles} />}
-        />
-        <DataTable.Col<UserResponse>
-          source="extra_permissions"
-          disableSort
-          render={({ extra_permissions }) => (
-            <PermissionBadges permissions={extra_permissions} />
-          )}
-        />
-        <DataTable.Col<UserResponse>
-          source="active"
-          render={(user) => <UserStatusBadge user={user} />}
-        />
-        <DataTable.Col<UserResponse>
-          source="last_login_at"
-          render={(user) => <LastLogin user={user} />}
-        />
-      </DataTable>
+      <LocalSelection>
+        <UserTable />
+      </LocalSelection>
     </ResourceList>
   )
 }

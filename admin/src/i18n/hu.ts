@@ -768,6 +768,24 @@ export const hu = {
       done_many: "%{count} elem véglegesen törölve.",
       refused: "Nem sikerült véglegesen törölni:",
     },
+    // The accounts' deactivation and activation (ADR 0006 §7): no trash steps,
+    // but asked and reported as they are.
+    deactivate: {
+      action: "Deaktiválás",
+      question: "Deaktiválod ezt a fiókot: „%{name}”?",
+      consequence:
+        "A fiókkal az újbóli aktiválásig nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük.",
+      done: "Deaktiválva: „%{name}”.",
+      question_many: "Deaktiválod a kijelölt aktív fiókokat (%{count})?",
+      consequence_many:
+        "A fiókokkal az újbóli aktiválásig nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük őket.",
+      done_many: "%{count} fiók deaktiválva.",
+      refused: "Nem sikerült deaktiválni:",
+    },
+    activate: {
+      action: "Aktiválás",
+      done: "Aktiválva: „%{name}”.",
+    },
   },
   // The history panel of every edit page (ADR 0011 §8, ADR 0021 §6).
   history: {
@@ -1214,7 +1232,8 @@ export const hu = {
     "user.own_email":
       "A saját e-mail-címedet itt nem módosíthatod, csak a Fiókom oldalon, a jelenlegi jelszavaddal.",
     // The guards on an account's roles and extra permissions (ADR 0007 §6),
-    // each shown at the refused checklist.
+    // each shown at the refused checklist. The last one is also the refusal of
+    // the last admin's deactivation.
     "user.own_grants":
       "A saját szerepköreidet és egyéni jogosultságaidat nem módosíthatod. Kérj meg rá egy másik felhasználókezelőt!",
     "user.admin_role":
@@ -1222,15 +1241,19 @@ export const hu = {
     "user.grant_not_held":
       "Csak olyan jogosultságot adhatsz, amely neked is megvan, és csak olyan szerepkört, amelynek minden jogosultsága neked is megvan.",
     "user.last_admin":
-      "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle. Előbb adj másnak is ilyen szerepkört!",
+      "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle, és a fiókja nem deaktiválható. Előbb adj másnak is ilyen szerepkört!",
     // An action on an account with the admin role by someone without it, such
-    // as the issue of a reset link (ADR 0007 §6).
+    // as the issue of a reset link or a change of the account's state (ADR 0007
+    // §6).
     "user.admin_account":
       "Egy adminisztrátor fiókjával ezt csak adminisztrátor teheti meg.",
     // A reset link for one's own account: one's own password changes with the
     // current one (ADR 0006 §6).
     "user.own_credential":
       "A saját fiókodhoz nem adhatsz ki linket. A jelszavadat a Jelszó módosítása oldalon cserélheted le, a jelenlegi jelszavaddal.",
+    // Deactivating or activating one's own account (ADR 0007 §6).
+    "user.own_state":
+      "A saját fiókod állapotát nem módosíthatod. Kérj meg rá egy másik felhasználókezelőt!",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",

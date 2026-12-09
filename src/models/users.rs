@@ -55,12 +55,19 @@
 //! `crate::domain::authz::check_grant_change`; [`Model::is_last_admin`]
 //! answers the one guard that the stored accounts decide.
 //!
+//! Whether an account is `active` is read as content as well: a snapshot has
+//! it, and ADR 0011 §4 does not list it among the account events. So
+//! [`Model::set_active`] writes a revision and the audit columns, and one
+//! entry, `user_deactivated` or `user_activated`, without an `update` entry
+//! beside it. ADR 0011 settles neither point, so both are readings that
+//! await the maintainer's answer; copy them nowhere else before it.
+//!
 //! Revocation is [`ActiveModel::revoke_sessions`]: it increments
 //! `token_version` in one `UPDATE`, which ends every session of the account
 //! on its next request (ADR 0006 §2). Logout ([`ActiveModel::log_out`]) uses
-//! it, the own password change ([`Model::change_password`]) and the issue of a
-//! reset link ([`ActiveModel::issue_reset_link`]) too, and so will the other
-//! events of that section.
+//! it, the own password change ([`Model::change_password`]), the issue of a
+//! reset link ([`ActiveModel::issue_reset_link`]) and the deactivation too,
+//! and so will the other events of that section.
 //!
 //! Sign-in ([`Model::authenticate`]) and the session token
 //! ([`Model::generate_session_token`]) live here too, with the activity
@@ -1905,7 +1912,7 @@ pub enum EditUserError {
     NoId,
 }
 
-/// The writes of the user editor, „Felhasználók” (parity RBAC-02).
+/// The writes of the user editor, „Felhasználók” (parity RBAC-02, NEW-10).
 impl Model {
     /// The live account with `id`, locked until `txn` ends: what the user
     /// editor saves.
@@ -2016,6 +2023,86 @@ impl Model {
         // A new account holds nothing.
         let grants = AccountGrants::default();
         record_save(txn, actor, &user, &grants, Reason::Create, None, request_id).await?;
+        Ok(user)
+    }
+
+    /// Deactivates this account as `actor`, or activates it again, in `txn`,
+    /// and returns the stored row (ADR 0006 §2, §7).
+    ///
+    /// - `self`: the account, from [`Model::lock_live_by_id`].
+    /// - `txn`: the transaction that holds the account locked; the caller
+    ///   commits it, or rolls it back on any error.
+    /// - `actor`: who does it; its user id becomes `updated_by`, NULL for
+    ///   [`Actor::System`].
+    /// - `active`: whether the account may sign in from now on.
+    /// - `request`: the request id, written on the revision and the entry, and
+    ///   the client address, written on the entry.
+    ///
+    /// The caller has checked who may do it
+    /// (`crate::domain::authz::check_state_change`, [`Model::is_last_admin`]).
+    ///
+    /// An account that is already so is left alone, without a revision and an
+    /// entry: a repeated request, or two editors at once, record one change.
+    ///
+    /// A deactivation ends the account's sessions. An activation does not
+    /// bring them back: the person signs in again, with the password they had.
+    ///
+    /// The revision is an `update`, and the one entry is `user_deactivated` or
+    /// `user_activated`, which names the revision. There is no `update` entry
+    /// beside it, which would say the same. Without the revision, the next edit
+    /// would list `active` among the fields that it changed.
+    ///
+    /// Both are readings, not rules: ADR 0011 §4 does not say whether `active`
+    /// is content or an account event, and §5 does not say whether an action
+    /// entry takes the place of the save's `update` entry (a role change and a
+    /// post's publishing write theirs beside it). They await the maintainer's
+    /// answer; copy them to no other action before it.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::EntityNotFound`] when the account is no longer live,
+    ///   which the lock rules out;
+    /// - every error of [`revisions::append`], [`activity_log::record`] and
+    ///   [`Model::grants`];
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn set_active(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        active: bool,
+        request: RequestContext,
+    ) -> ModelResult<Self> {
+        if self.active == active {
+            return Ok(self);
+        }
+        let id = self.id;
+        let changes = ActiveModel {
+            active: ActiveValue::Set(active),
+            updated_by: ActiveValue::Set(actor.user_id()),
+            ..Default::default()
+        };
+        if !active {
+            let mut revoked = changes.clone();
+            revoked.id = ActiveValue::Unchanged(id);
+            revoked.revoke_sessions(txn).await?;
+        }
+        // After a revocation, which leaves `updated_at` alone, this only adds
+        // the save's instant.
+        let user = update_live(txn, id, changes).await?;
+        let snapshot = user.revision_snapshot(&user.grants(txn).await?);
+        let request_id = request.request_id.as_deref();
+        let revision =
+            revisions::append(txn, actor, id, Reason::Update, &snapshot, request_id).await?;
+        let action = if active {
+            Action::UserActivated
+        } else {
+            Action::UserDeactivated
+        };
+        let entry = Entry {
+            revision_id: Some(revision.id),
+            ..account_entry(action, id, request)
+        };
+        activity_log::record(txn, actor, entry).await?;
         Ok(user)
     }
 }

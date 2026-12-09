@@ -152,6 +152,14 @@ describe("decideAccess", () => {
       expect(toggle("edit", unknown)).toBe(false)
       expect(toggle("show", unknown)).toBe(true)
     }
+    // Without its roles, an account may be an admin's: only an admin changes
+    // its state.
+    for (const is_admin of [true, false]) {
+      const record = { id: 7, email: "anna@example.test", toggled: "active" }
+      expect(RECORD_RULES.users("edit", record, { ...WRITER, is_admin })).toBe(
+        is_admin
+      )
+    }
     // A record without its lists has nothing: only what one holds is given.
     expect(toggle("edit", "writer")).toBe(true)
     expect(toggle("edit", "view logs")).toBe(false)

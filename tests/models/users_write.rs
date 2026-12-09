@@ -5,9 +5,9 @@
 //! an account is a person; a new account is pending; an address that another
 //! account has, in the trash too, is `EntityAlreadyExists`, also when the
 //! other save is not committed yet; an edit changes the name, the address, the
-//! roles and the grants only, of a live account only; and only an active, live
-//! holder of the `admin` role counts for the last admin's guard. Every account
-//! is invented.
+//! roles and the grants only, of a live account only; a change of the state is
+//! recorded once; and only an active, live holder of the `admin` role counts
+//! for the last admin's guard. Every account is invented.
 
 use backend3::{
     domain::{
@@ -16,14 +16,14 @@ use backend3::{
         users::{UserInput, UserRevision},
     },
     models::{
-        activity_log::RequestContext,
+        activity_log::{self, RequestContext},
         users::{ActiveModel, EditUserError, Entity, Model},
     },
 };
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
-    ActiveValue, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    IntoActiveModel, PaginatorTrait, TransactionTrait,
+    ActiveValue, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
+    EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, TransactionTrait,
 };
 
 use crate::support::{
@@ -81,7 +81,7 @@ async fn stored(db: &DatabaseConnection, id: i64) -> Model {
 
 /// The number of accounts, revisions and activity entries.
 async fn totals(db: &DatabaseConnection) -> [u64; 3] {
-    use backend3::models::{activity_log, revisions};
+    use backend3::models::revisions;
     [
         Entity::find().count(db).await.expect("accounts"),
         revisions::Entity::find()
@@ -224,6 +224,46 @@ async fn an_edit_changes_the_editor_s_four_fields_and_nothing_else() {
         assert!(saved.updated_at > user.updated_at);
         assert_eq!(saved, stored(&ctx.db, user.id).await);
         assert_eq!(grants, user.grants(&ctx.db).await.expect("the grants"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_change_of_the_state_is_recorded_once_with_its_request() {
+    // What the routes make of it is `tests/requests/admin_users_state.rs`.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let user = create(db, "anna@example.test").await;
+        let request = RequestContext {
+            request_id: Some("users-state".to_owned()),
+            ip: "203.0.113.9".parse().ok(),
+        };
+        let before = totals(db).await;
+        for (active, writes) in [(false, 1), (false, 1), (true, 2)] {
+            let txn = db.begin().await.expect("begin");
+            let locked = Model::lock_live_by_id(&txn, user.id).await.expect("live");
+            let changed = locked
+                .set_active(&txn, Actor::System, active, request.clone())
+                .await
+                .expect("set the state");
+            txn.commit().await.expect("commit");
+            assert_eq!(changed, stored(db, user.id).await);
+            // One revocation, by the deactivation.
+            assert_eq!((changed.active, changed.token_version), (active, 1));
+            assert_eq!(changed.updated_by, None);
+            let [accounts, revisions, entries] = before;
+            let expected = [accounts, revisions + writes, entries + writes];
+            assert_eq!(totals(db).await, expected, "{active}");
+        }
+        let entries = activity_log::Entity::find()
+            .filter(activity_log::Column::RequestId.eq("users-state"))
+            .all(db)
+            .await
+            .expect("the entries");
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert_eq!(entry.client_address(), request.ip);
+        }
     })
     .await;
 }
