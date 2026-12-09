@@ -45,6 +45,7 @@ const ME: MeResponse = {
     "manage media",
   ],
   is_admin: false,
+  totp_enabled: false,
   access: { users: ["list", "show", "create", "edit", "history"] },
 }
 

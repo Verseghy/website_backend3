@@ -1261,8 +1261,10 @@ outside the table; its documentation lists what a text check cannot see.
    `controllers/admin/auth.rs` does it and answers the refusals): one `step`
    for everything the answer records, and no hashing in it. Such a step runs
    on after a disconnect, which ADR 0057 allows a sign-in and an own password
-   change, and ADR 0060 an own e-mail address change
-   (`controllers/admin/account.rs`). The steps of any other check of a
+   change, ADR 0060 an own e-mail address change
+   (`controllers/admin/account.rs`), and ADR 0065 every check of the current
+   password on the own account page, such as turning two-factor sign-in off
+   (`controllers/admin/two_factor.rs`). The steps of any other check of a
    password may run on only once an ADR names that check, with the
    maintainer's answer. `Busy` and `NoConnection` are answered with
    `server_busy_response` and count as no failure.
@@ -1361,8 +1363,9 @@ outside the table; its documentation lists what a text check cannot see.
    permission but `edit users` (ADR 0007 §5); a slice that mounts a user,
    role or extra-grant write anywhere else extends `is_user_editor_write`
    of the harness to that route in the same PR, with a probe test. The own
-   account's save (`PUT /account`) is no such write: it reaches only the
-   caller's own name and address. The
+   account's save (`PUT /account`) and its two-factor steps
+   (`/account/totp/*`) are no such writes: they reach only the caller's own
+   name, address and two-factor sign-in. The
    global trash's restore is the exception: it refuses each record inside a
    `200`, which the trash helper checks as an account with every permission
    but the resource's own (recipe 13 step 5). A resource's own bulk delete

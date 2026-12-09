@@ -360,6 +360,10 @@ pub struct MeResponse {
     /// `password_change` session, which reaches no resource, gets `{}`.
     /// `authProvider.canAccess` answers from it without asking the server.
     pub access: BTreeMap<String, Vec<AccessAction>>,
+    /// Whether two-factor sign-in is on for the account (ADR 0006 §6), so
+    /// that „Fiókom” offers to turn it on or off. A set-up that no code has
+    /// confirmed yet does not count.
+    pub totp_enabled: bool,
 }
 
 /// Why a [`MeResponse`] could not be built. Either one is a defect, never a
@@ -420,6 +424,7 @@ impl MeResponse {
     /// - `table`: the access table the map is computed from:
     ///   `domain::authz::RESOURCE_ACCESS` in the application (the `auth/me`
     ///   handler passes it), a probe table in the tests.
+    /// - `totp_enabled`: whether the account's `totp_enabled_at` is set.
     ///
     /// It takes these values, never the account's row, so nothing else can
     /// go out: not the password hash, the TOTP secret or the database id
@@ -446,6 +451,7 @@ impl MeResponse {
         scope: session::SessionScope,
         grants: &AccountGrants,
         table: &[ResourceAccess],
+        totp_enabled: bool,
     ) -> Result<Self, MeResponseError> {
         let access = wire_access_map(session_access_map(scope, table, grants));
         let scope = SessionScope::try_from(scope)?;
@@ -466,6 +472,7 @@ impl MeResponse {
                 .collect(),
             is_admin: grants.is_admin(),
             access,
+            totp_enabled,
         })
     }
 }
@@ -779,6 +786,7 @@ mod tests {
             scope,
             grants,
             PROBE_ACCESS,
+            false,
         )
     }
 
@@ -827,8 +835,27 @@ mod tests {
                 "roles": [],
                 "permissions": [],
                 "is_admin": false,
-                "access": {}
+                "access": {},
+                "totp_enabled": false
             })
+        );
+        // The flag is the one that the caller read from the row.
+        let enrolled = MeResponse::new(
+            Uuid::parse_str(PID).expect("a UUID"),
+            "Próba Szerkesztő".to_owned(),
+            Some("szerkeszto@example.test".to_owned()),
+            session::SessionScope::Admin,
+            &AccountGrants::default(),
+            PROBE_ACCESS,
+            true,
+        )
+        .expect("an address and a full session");
+        assert_eq!(
+            enrolled,
+            MeResponse {
+                totp_enabled: true,
+                ..admin
+            }
         );
         let password_change = me(
             Some("szerkeszto@example.test"),
@@ -1041,6 +1068,7 @@ mod tests {
             "permissions: Array<Permission>",
             "is_admin: boolean",
             "access: { [key in string]: Array<AccessAction> }",
+            "totp_enabled: boolean",
         ] {
             assert!(me.contains(field), "{field}: {me}");
         }

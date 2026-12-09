@@ -262,6 +262,12 @@ describe("hu.ts", () => {
       origin_mismatch: [],
       too_many_attempts: [],
       server_busy: [],
+      // Two-factor sign-in's refusals send none (src/dtos/admin/two_factor.rs).
+      "totp.already_enabled": [],
+      "totp.not_enabled": [],
+      "totp.not_started": [],
+      "totp.code_malformed": [],
+      "totp.code_wrong": [],
       ...UPLOAD_REFUSAL_PARAMS,
       // The list contract's refusals name their parameter in `field` and
       // send no params (src/dtos/admin/list.rs).

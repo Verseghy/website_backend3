@@ -31,6 +31,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: [],
   is_admin: false,
+  totp_enabled: false,
   access: {},
 }
 const NEW_EMAIL = "uj@example.test"

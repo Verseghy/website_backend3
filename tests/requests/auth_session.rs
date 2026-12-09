@@ -186,7 +186,7 @@ fn observable(response: &TestResponse) -> (StatusCode, HeaderMap, Vec<u8>) {
 }
 
 /// The `/auth/me` answer for `user` with `scope`, holding no role and no
-/// grant.
+/// grant. Its two-factor flag follows `totp_enabled_at`.
 fn me_body(user: &Model, scope: &str) -> Value {
     json!({
         "pid": user.pid.to_string(),
@@ -196,7 +196,8 @@ fn me_body(user: &Model, scope: &str) -> Value {
         "roles": [],
         "permissions": [],
         "is_admin": false,
-        "access": {}
+        "access": {},
+        "totp_enabled": user.totp_enabled_at.is_some()
     })
 }
 

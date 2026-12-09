@@ -33,6 +33,7 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit labels"],
   is_admin: false,
+  totp_enabled: false,
   access: { probes: ["list", "edit"] },
 }
 

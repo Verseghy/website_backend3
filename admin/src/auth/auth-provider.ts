@@ -144,6 +144,13 @@
  *   the same rule for a wrong current password. It keeps the saved account,
  *   so that the in-place sign-in signs in with the new address, and a read
  *   of `/auth/me` that was on its way meanwhile never brings the old one back.
+ * - `startTotp`, `confirmTotp` and `disableTotp` turn two-factor sign-in on
+ *   and off on the same page (ADR 0006 §6). A start answers the new secret
+ *   once, and the provider keeps none of it. Turning it on or off ends every
+ *   other session and sets this one's new cookie, as a password change does,
+ *   and then reads `/auth/me` again, whose `totp_enabled` the page shows. A
+ *   wrong password or code of a turn-off answers `401 invalid_credentials`,
+ *   which is no ended session either.
  *
  * Configuration arrives as explicit options ({@link AuthProviderOptions}),
  * the `fetch` function included, so tests drive the provider against a stub
@@ -164,6 +171,9 @@ import type { LoginRequest } from "@/bindings/LoginRequest"
 import type { LoginResponse } from "@/bindings/LoginResponse"
 import type { LoginStep } from "@/bindings/LoginStep"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { TotpConfirmRequest } from "@/bindings/TotpConfirmRequest"
+import type { TotpDisableRequest } from "@/bindings/TotpDisableRequest"
+import type { TotpStartResponse } from "@/bindings/TotpStartResponse"
 import type { MessageKey } from "@/i18n/keys"
 
 import { decideAccess } from "./access"
@@ -189,6 +199,12 @@ export const REFRESH_PATH = "/auth/refresh"
 export const CHANGE_PASSWORD_ENDPOINT = "/auth/change-password"
 /** The own name and e-mail address, relative to the API base path. */
 export const ACCOUNT_ENDPOINT = "/account"
+/** A new two-factor secret, relative to the API base path. */
+export const TOTP_START_ENDPOINT = "/account/totp/start"
+/** Turning two-factor sign-in on, relative to the API base path. */
+export const TOTP_CONFIRM_ENDPOINT = "/account/totp/confirm"
+/** Turning two-factor sign-in off, relative to the API base path. */
+export const TOTP_DISABLE_ENDPOINT = "/account/totp/disable"
 
 /** The message of a sign-in that failed for any reason but a refusal. */
 export const SIGN_IN_FAILED_KEY = "auth.sign_in.failed" satisfies MessageKey
@@ -221,9 +237,21 @@ export const CHANGE_PASSWORD_FAILED_KEY =
  * nor refused with a readable error envelope.
  */
 export const ACCOUNT_FAILED_KEY = "auth.account.failed" satisfies MessageKey
-/** The message of a wrong current password, in either form that asks for it. */
+/** The message of a wrong current password, in every form that asks for it. */
 export const CURRENT_PASSWORD_WRONG_KEY =
   "auth.change_password.current_wrong" satisfies MessageKey
+/**
+ * The message of a step of two-factor sign-in that the server neither
+ * confirmed nor refused with a readable error envelope.
+ */
+export const TWO_FACTOR_FAILED_KEY =
+  "auth.two_factor.failed" satisfies MessageKey
+/**
+ * The message of a turn-off's `401 invalid_credentials` at `code`: the code
+ * is wrong, or its 30 seconds were used already.
+ */
+export const TOTP_CODE_WRONG_KEY =
+  "auth.two_factor.code_wrong" satisfies MessageKey
 
 /**
  * The `params` that ask `logout` to end the session on the server: what the
@@ -441,6 +469,29 @@ export class AccountError extends Error {
 }
 
 /**
+ * The rejection of a step of two-factor sign-in that the server did not
+ * confirm.
+ */
+export class TwoFactorError extends Error {
+  /** The request member that the message belongs to, or `null`. */
+  readonly field: keyof TotpDisableRequest | null
+  /** What the account page shows, at the field's input if there is one. */
+  readonly display: UiMessage
+
+  /**
+   * @param field - the refused request member, or `null` for a failure of
+   *   the whole request.
+   * @param display - the message to show.
+   */
+  constructor(field: keyof TotpDisableRequest | null, display: UiMessage) {
+    super(display.kind === "key" ? display.key : display.text)
+    this.name = "TwoFactorError"
+    this.field = field
+    this.display = display
+  }
+}
+
+/**
  * The rejection of `checkAuth`, `checkError` and `getIdentity` when there is
  * no usable session or the server could not be asked. ra-core translates its
  * `message`, a `hu.ts` key.
@@ -619,6 +670,37 @@ export interface BackendAuthProvider extends AuthProvider {
    *   the message to show and the input it belongs to.
    */
   updateAccount(request: AccountRequest): Promise<SessionAccount>
+  /**
+   * Posts `/account/totp/start`: a new two-factor secret for the signed-in
+   * account, which replaces one that a set-up left unconfirmed. Two-factor
+   * stays as it is, and so does every session. When this session has
+   * ended, the request waits for the in-place sign-in and is sent again.
+   *
+   * @returns the secret, which no later answer shows again.
+   * @throws {TwoFactorError} unless the server answered the secret.
+   */
+  startTotp(): Promise<TotpStartResponse>
+  /**
+   * Posts `/account/totp/confirm`: turns two-factor sign-in on with one code
+   * of the started secret. The account's other sessions end; this one goes
+   * on with the cookie that the answer sets. It then reads `/auth/me` again,
+   * as {@link BackendAuthProvider.disableTotp} does.
+   *
+   * @param request - the code as typed.
+   * @throws {TwoFactorError} unless the server answered `204`, with the
+   *   message to show and the input it belongs to.
+   */
+  confirmTotp(request: TotpConfirmRequest): Promise<void>
+  /**
+   * Posts `/account/totp/disable`: turns two-factor sign-in off with the
+   * current password and a current code. The sessions end and go on as for
+   * {@link BackendAuthProvider.confirmTotp}.
+   *
+   * @param request - the password and the code as typed.
+   * @throws {TwoFactorError} unless the server answered `204`, with the
+   *   message to show and the input it belongs to.
+   */
+  disableTotp(request: TotpDisableRequest): Promise<void>
 }
 
 /**
@@ -645,6 +727,8 @@ export interface AdminIdentity extends UserIdentity {
   readonly email: string
   /** What the session may do (ADR 0006 §4). */
   readonly scope: MeResponse["scope"]
+  /** Whether two-factor sign-in is on for the account (ADR 0006 §6). */
+  readonly totpEnabled: boolean
 }
 
 /**
@@ -717,7 +801,7 @@ export function parseMeResponse(body: unknown): MeResponse | undefined {
     return undefined
   }
   const member = body as Record<string, unknown>
-  const { pid, name, email, scope, is_admin } = member
+  const { pid, name, email, scope, is_admin, totp_enabled } = member
   const roles = readRoles(member.roles)
   const permissions = readPermissions(member.permissions)
   const access = readAccess(member.access)
@@ -730,11 +814,52 @@ export function parseMeResponse(body: unknown): MeResponse | undefined {
     roles === undefined ||
     permissions === undefined ||
     typeof is_admin !== "boolean" ||
-    access === undefined
+    access === undefined ||
+    typeof totp_enabled !== "boolean"
   ) {
     return undefined
   }
-  return { pid, name, email, scope, roles, permissions, is_admin, access }
+  return {
+    pid,
+    name,
+    email,
+    scope,
+    roles,
+    permissions,
+    is_admin,
+    access,
+    totp_enabled,
+  }
+}
+
+/** The characters of RFC 4648 base32, which a new secret is sent in. */
+const BASE32_TEXT = /^[A-Z2-7]+$/
+
+/**
+ * Reads a `200` answer of `/account/totp/start`.
+ *
+ * @param body - the parsed JSON body.
+ * @returns the new secret as an `otpauth://totp/` URI and as base32 text,
+ *   or `undefined` when the body is not a `TotpStartResponse`: a member is
+ *   missing or of the wrong type, the URI is not a TOTP key URI, or the
+ *   text is not base32. The page would show a QR code that no app reads.
+ */
+export function parseTotpStartResponse(
+  body: unknown
+): TotpStartResponse | undefined {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return undefined
+  }
+  const { otpauth_uri, secret } = body as Record<string, unknown>
+  if (
+    typeof otpauth_uri !== "string" ||
+    !otpauth_uri.startsWith("otpauth://totp/") ||
+    typeof secret !== "string" ||
+    !BASE32_TEXT.test(secret)
+  ) {
+    return undefined
+  }
+  return { otpauth_uri, secret }
 }
 
 /**
@@ -843,6 +968,37 @@ export function accountError(body: unknown): AccountError {
 }
 
 /**
+ * The rejection for an answer of a step of two-factor sign-in that was not
+ * the expected one.
+ *
+ * @param body - the parsed JSON body, or `undefined` when it was not JSON.
+ * @returns for an `invalid_credentials`: `auth.two_factor.code_wrong` at
+ *   `code` when the envelope names the code, otherwise
+ *   `auth.change_password.current_wrong` at `current_password`; the
+ *   envelope's message for any other envelope, at the input of the field
+ *   that it names; otherwise `auth.two_factor.failed`.
+ */
+export function twoFactorError(body: unknown): TwoFactorError {
+  const envelope = parseErrorEnvelope(body)
+  if (envelope === undefined) {
+    return new TwoFactorError(null, keyMessage(TWO_FACTOR_FAILED_KEY))
+  }
+  const { field } = envelope
+  if (envelope.error === "invalid_credentials") {
+    return field === "code"
+      ? new TwoFactorError("code", keyMessage(TOTP_CODE_WRONG_KEY))
+      : new TwoFactorError(
+          "current_password",
+          keyMessage(CURRENT_PASSWORD_WRONG_KEY)
+        )
+  }
+  return new TwoFactorError(
+    field === "code" || field === "current_password" ? field : null,
+    envelopeMessage(envelope)
+  )
+}
+
+/**
  * The status of an error that ra-core hands to `checkError`: the data
  * provider's `HttpError` carries it as `status`.
  *
@@ -904,8 +1060,8 @@ function timeoutOption(
  * @returns an ra-core `AuthProvider` with `login`, `logout`, `checkAuth`,
  *   `checkError`, `getIdentity` and `canAccess`, and backend3's
  *   `refreshSession`, `sessionAccount`, `hadSession`, `resumeSession`,
- *   `changePassword`, `passwordChangeDue`, `subscribePasswordChangeDue` and
- *   `updateAccount`. It has no
+ *   `changePassword`, `passwordChangeDue`, `subscribePasswordChangeDue`,
+ *   `updateAccount`, `startTotp`, `confirmTotp` and `disableTotp`. It has no
  *   `getPermissions`: the access map of `/auth/me` answers every access
  *   question, and the admin API decides every request itself (ADR 0007).
  * @throws {AuthProviderConfigError} when the options are invalid.
@@ -1078,25 +1234,70 @@ export function createAuthProvider(
   const sendForm = async (
     method: "POST" | "PUT",
     endpoint: string,
-    request: AccountRequest | ChangePasswordRequest
+    request?:
+      | AccountRequest
+      | ChangePasswordRequest
+      | TotpConfirmRequest
+      | TotpDisableRequest
   ): Promise<Response | undefined> => {
+    // A request without a body (a two-factor start) sends no content type
+    // either.
+    const body =
+      request === undefined
+        ? {}
+        : {
+            headers: {
+              Accept: "application/json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(request),
+          }
     try {
       return await sendWithSignIn(
         () =>
           fetch(`${apiBaseUrl}${endpoint}`, {
             method,
             credentials: "same-origin",
-            headers: {
-              Accept: "application/json",
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(request),
+            headers: { Accept: "application/json" },
+            ...body,
           }),
         sessionExpiry
       )
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * Turns two-factor sign-in on or off, then reads `/auth/me` again: the
+   * answer's cookie holds the account's new session, and the kept answer
+   * still says what was before.
+   *
+   * @param endpoint - {@link TOTP_CONFIRM_ENDPOINT} or
+   *   {@link TOTP_DISABLE_ENDPOINT}.
+   * @param request - the form's values.
+   * @throws {TwoFactorError} unless the server answered `204`.
+   */
+  const changeTwoFactor = async (
+    endpoint: string,
+    request: TotpConfirmRequest | TotpDisableRequest
+  ): Promise<void> => {
+    const began = sessionExpiry.round()
+    const send = async () => {
+      const response = await sendForm("POST", endpoint, request)
+      if (response?.status !== 204) {
+        throw twoFactorError(response && (await readJson(response)))
+      }
+      // A read still on its way may carry the old state.
+      dropReads()
+      try {
+        await readMe()
+      } catch {
+        // The change holds all the same; the page asks `/auth/me` again by
+        // itself.
+      }
+    }
+    await answerUnlessLeft(send(), sessionExpiry, began)
   }
 
   /**
@@ -1430,7 +1631,13 @@ export function createAuthProvider(
       // Never waits for the in-place sign-in (see the module
       // documentation): its 401 rejects at once and ends nothing.
       const me = await readMe()
-      return { id: me.pid, fullName: me.name, email: me.email, scope: me.scope }
+      return {
+        id: me.pid,
+        fullName: me.name,
+        email: me.email,
+        scope: me.scope,
+        totpEnabled: me.totp_enabled,
+      }
     },
 
     sessionAccount: () => account,
@@ -1541,6 +1748,26 @@ export function createAuthProvider(
       }
       return answerUnlessLeft(send(), sessionExpiry, began)
     },
+
+    async startTotp(): Promise<TotpStartResponse> {
+      const began = sessionExpiry.round()
+      const send = async () => {
+        const response = await sendForm("POST", TOTP_START_ENDPOINT)
+        const body = response && (await readJson(response))
+        const started = response?.ok ? parseTotpStartResponse(body) : undefined
+        if (started === undefined) {
+          throw twoFactorError(body)
+        }
+        return started
+      }
+      return answerUnlessLeft(send(), sessionExpiry, began)
+    },
+
+    confirmTotp: (request: TotpConfirmRequest) =>
+      changeTwoFactor(TOTP_CONFIRM_ENDPOINT, request),
+
+    disableTotp: (request: TotpDisableRequest) =>
+      changeTwoFactor(TOTP_DISABLE_ENDPOINT, request),
 
     async refreshSession(): Promise<RefreshOutcome> {
       let response: Response

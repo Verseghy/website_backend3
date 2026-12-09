@@ -973,6 +973,37 @@ export const hu = {
       failed:
         "Nem tudjuk, sikerült-e a mentés. Frissítsd az oldalt, és nézd meg, hogy az új adatok látszanak-e!",
     },
+    // Two-factor sign-in on the same page (ADR 0006 §6): a set-up with a QR
+    // code or a typed key, one code to turn it on, and the password and a
+    // code to turn it off.
+    two_factor: {
+      title: "Kétlépcsős azonosítás",
+      on: "A kétlépcsős azonosítás be van kapcsolva: a jelszavad mellett a hitelesítő alkalmazásod hatjegyű kódjával jelentkezel be.",
+      off: "A kétlépcsős azonosítás ki van kapcsolva. Bekapcsolása után a jelszavad mellett a telefonodon futó hitelesítő alkalmazás hatjegyű kódja is kell a bejelentkezéshez.",
+      start: "Bekapcsolás",
+      scan: "Olvasd be a QR-kódot a hitelesítő alkalmazással, vagy írd be kézzel a kulcsot. A kulcsot csak most mutatjuk meg.",
+      qr: "QR-kód a hitelesítő alkalmazásnak",
+      secret: "Kulcs",
+      code: "Hatjegyű kód",
+      code_hint: "Az a kód, amelyet a hitelesítő alkalmazás most mutat.",
+      confirm: "Megerősítés",
+      cancel: "Mégse",
+      enabled:
+        "Bekapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
+      disable_intro:
+        "A kikapcsoláshoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot.",
+      disable: "Kikapcsolás",
+      disabled:
+        "Kikapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
+      // The `401 invalid_credentials` at `code` of a turn-off: a wrong code,
+      // or one whose 30 seconds were used already (ADR 0006 §6, "Replay").
+      code_wrong:
+        "A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját!",
+      // No answer, or one without a readable envelope: a turn-on or turn-off
+      // may have happened all the same.
+      failed:
+        "Nem tudjuk, sikerült-e a művelet. Frissítsd az oldalt, és nézd meg, be van-e kapcsolva a kétlépcsős azonosítás!",
+    },
     // The own password change, from the user menu (ADR 0006 §6), and the
     // forced one, which replaces every page (§4).
     change_password: {
@@ -1291,6 +1322,19 @@ export const hu = {
     // A forced change that sends the current password again (ADR 0061 §1).
     "password.unchanged":
       "Az új jelszó nem lehet ugyanaz, mint a jelenlegi. Adj meg másik jelszót!",
+    // Two-factor sign-in on the own account page (ADR 0006 §6). The first
+    // three say that another tab or device changed the state meanwhile; the
+    // page reads the state again by itself, so they ask for no reload.
+    "totp.already_enabled":
+      "A kétlépcsős azonosítást közben bekapcsolták, például egy másik lapon.",
+    "totp.not_enabled":
+      "A kétlépcsős azonosítást közben kikapcsolták, például egy másik lapon.",
+    "totp.not_started":
+      "A beállítást újra kell kezdeni. Kattints a Bekapcsolás gombra!",
+    "totp.code_malformed": "A kód hat számjegyből áll.",
+    // A wrong first code of a set-up; it is not counted as a failed sign-in.
+    "totp.code_wrong":
+      "A kód hibás. Írd be a hitelesítő alkalmazás által most mutatott kódot!",
   } satisfies Record<ErrorCode, string>,
 } as const satisfies MessageTree
 

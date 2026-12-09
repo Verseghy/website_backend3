@@ -54,4 +54,10 @@ is_admin: boolean,
  * `password_change` session, which reaches no resource, gets `{}`.
  * `authProvider.canAccess` answers from it without asking the server.
  */
-access: { [key in string]: Array<AccessAction> }, };
+access: { [key in string]: Array<AccessAction> }, 
+/**
+ * Whether two-factor sign-in is on for the account (ADR 0006 §6), so
+ * that „Fiókom” offers to turn it on or off. A set-up that no code has
+ * confirmed yet does not count.
+ */
+totp_enabled: boolean, };

@@ -89,6 +89,14 @@
 //! (`dtos::admin::account`), which adds `user.email_taken`, the `409` of an
 //! e-mail address that another account has.
 //!
+//! Two-factor sign-in on the own account page (ADR 0006 §6) adds the `409`s
+//! of a state that another tab may have changed, `totp.already_enabled`,
+//! `totp.not_enabled` and `totp.not_started`, and the `422`s of a typed code,
+//! `totp.code_malformed` and the set-up's `totp.code_wrong`. A wrong code
+//! that should turn two-factor off is `invalid_credentials` with the `field`
+//! `code`, a failed attempt on the sign-in throttle like a wrong current
+//! password (`dtos::admin::two_factor`).
+//!
 //! The user editor adds `user.own_email`, the `403` of a save that changes the
 //! e-mail address of the account that makes it: that takes the current
 //! password, so it is done in „Fiókom” (ADR 0006 §7). It also adds the `403`s
@@ -419,6 +427,25 @@ pub enum ErrorCode {
     /// password gets this answer. `field`: the new password.
     #[serde(rename = "password.unchanged")]
     PasswordUnchanged,
+    /// `409`: two-factor sign-in is on already, so a new set-up cannot start
+    /// or be confirmed; it has to be turned off first.
+    #[serde(rename = "totp.already_enabled")]
+    TotpAlreadyEnabled,
+    /// `409`: two-factor sign-in is off already, so there is nothing to turn
+    /// off.
+    #[serde(rename = "totp.not_enabled")]
+    TotpNotEnabled,
+    /// `409`: no set-up was started, so there is no secret to confirm.
+    #[serde(rename = "totp.not_started")]
+    TotpNotStarted,
+    /// `422`: a code is not six digits, once its white space is dropped.
+    /// `field`: the code.
+    #[serde(rename = "totp.code_malformed")]
+    TotpCodeMalformed,
+    /// `422`: the code that should confirm a set-up is not the new secret's
+    /// code now. `field`: the code.
+    #[serde(rename = "totp.code_wrong")]
+    TotpCodeWrong,
 }
 
 impl ErrorCode {
@@ -515,7 +542,10 @@ impl ErrorCode {
             // The password rule (ADR 0006 §6).
             | Self::PasswordTooShort
             | Self::PasswordTooLong
-            | Self::PasswordUnchanged => 422,
+            | Self::PasswordUnchanged
+            // A typed code of two-factor sign-in (ADR 0006 §6).
+            | Self::TotpCodeMalformed
+            | Self::TotpCodeWrong => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
             // rows, or the folder on the volume, decide, not the submitted
             // value alone, and rows that depend on the target.
@@ -525,7 +555,12 @@ impl ErrorCode {
             | Self::AuthorHasPosts
             | Self::UserEmailTaken
             | Self::MediaNameTaken
-            | Self::MediaFileExists => 409,
+            | Self::MediaFileExists
+            // The stored state of the account's two-factor sign-in, which
+            // another tab or browser may have changed meanwhile.
+            | Self::TotpAlreadyEnabled
+            | Self::TotpNotEnabled
+            | Self::TotpNotStarted => 409,
             // ADR 0021 §4 has no row for it, and ADR 0015 §6 asks only for
             // a clear message. 507 Insufficient Storage (RFC 4918 §11.5):
             // the server cannot store what the request needs, and nothing
@@ -678,6 +713,15 @@ impl ErrorCode {
             Self::PasswordTooShort => "The new password has fewer than 12 characters",
             Self::PasswordTooLong => "The new password has more than 128 characters",
             Self::PasswordUnchanged => "The new password is the same as the current one",
+            Self::TotpAlreadyEnabled => {
+                "Two-factor sign-in is on already; turn it off before a new set-up"
+            }
+            Self::TotpNotEnabled => "Two-factor sign-in is off already",
+            Self::TotpNotStarted => "No two-factor set-up was started; start one first",
+            Self::TotpCodeMalformed => "The code is not six digits",
+            Self::TotpCodeWrong => {
+                "The code is not the authenticator app's current code for the new secret"
+            }
         }
     }
 }
@@ -871,6 +915,11 @@ mod tests {
             (ErrorCode::PasswordTooShort, 422, "password.too_short"),
             (ErrorCode::PasswordTooLong, 422, "password.too_long"),
             (ErrorCode::PasswordUnchanged, 422, "password.unchanged"),
+            (ErrorCode::TotpAlreadyEnabled, 409, "totp.already_enabled"),
+            (ErrorCode::TotpNotEnabled, 409, "totp.not_enabled"),
+            (ErrorCode::TotpNotStarted, 409, "totp.not_started"),
+            (ErrorCode::TotpCodeMalformed, 422, "totp.code_malformed"),
+            (ErrorCode::TotpCodeWrong, 422, "totp.code_wrong"),
         ] {
             assert_eq!(code.status(), status, "{code:?}");
             assert_eq!(serde_json::to_value(code).expect("serializes"), json!(wire));
@@ -930,7 +979,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

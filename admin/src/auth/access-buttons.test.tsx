@@ -659,6 +659,7 @@ describe("with backend3's auth provider", () => {
       roles: [],
       permissions: ["edit posts"],
       is_admin: false,
+      totp_enabled: false,
       access: { [RESOURCE]: ["list", "create", "edit"] },
     }
     const fetch = vi.fn<typeof globalThis.fetch>(

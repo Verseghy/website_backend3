@@ -149,6 +149,7 @@ pub async fn update(
         Ok(saved) => saved,
         Err(refusal) => return Ok(envelope_response(refusal)),
     };
+    let totp_enabled = user.totp_enabled_at.is_some();
     let me = MeResponse::new(
         user.pid,
         user.name,
@@ -156,6 +157,7 @@ pub async fn update(
         session.scope,
         &grants,
         RESOURCE_ACCESS,
+        totp_enabled,
     )
     .map_err(Error::wrap)?;
     format::json(me)

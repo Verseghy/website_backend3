@@ -131,7 +131,7 @@ async fn assert_unchanged(ctx: &AppContext, user: &Model) {
 }
 
 /// How many e-mail addresses have a throttle counter.
-async fn counters(ctx: &AppContext) -> u64 {
+pub(super) async fn counters(ctx: &AppContext) -> u64 {
     let counters = login_throttle_accounts::Entity::find().count(&ctx.db).await;
     counters.expect("count")
 }
@@ -149,7 +149,7 @@ fn request(ctx: &AppContext, user: &Model, body: &Value) -> Request<Body> {
 
 /// Sends `request` to `router` and drops it, as a disconnect does, once
 /// `reached` has ended.
-async fn disconnect_once(
+pub(super) async fn disconnect_once(
     router: Router,
     request: Request<Body>,
     reached: impl Future<Output = ()>,
@@ -162,7 +162,7 @@ async fn disconnect_once(
 
 /// Locks the row of `user` on a transaction of `pool`, so that a save of the
 /// account waits until that transaction ends.
-async fn lock_account(pool: &DatabaseConnection, user: &Model) -> DatabaseTransaction {
+pub(super) async fn lock_account(pool: &DatabaseConnection, user: &Model) -> DatabaseTransaction {
     let txn = pool.begin().await.expect("begin");
     let row = backend3::models::users::Entity::find_by_id(user.id);
     let row = row.lock(LockType::NoKeyUpdate).one(&txn).await;
@@ -173,7 +173,7 @@ async fn lock_account(pool: &DatabaseConnection, user: &Model) -> DatabaseTransa
 /// Polls until `done`; panics after about ten seconds.
 ///
 /// - `what`: what `done` waits for, for the panic.
-async fn until(what: &str, done: impl AsyncFn() -> bool) {
+pub(super) async fn until(what: &str, done: impl AsyncFn() -> bool) {
     let limit = time_limit(Duration::from_secs(10));
     let start = Instant::now();
     while !done().await {
