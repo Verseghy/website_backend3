@@ -237,7 +237,7 @@ describe("„Törlés” in a list", () => {
     expect(screen.queryByRole("button", { name: UNDO })).toBeNull()
   })
 
-  it("says why „Visszavonás” was refused, with the name in the way", async () => {
+  it("says why „Visszavonás” was refused, with the name in the way, until the notice is closed", async () => {
     expectLoggedRejection()
     const { api } = mount("/admin/labels")
     await clickInRow("Sport", DELETE)
@@ -251,9 +251,12 @@ describe("„Törlés” in a list", () => {
         hu.errors["label.restore_name_taken"].replace("%{name}", "SPORT")
       )
     ).toBeInTheDocument()
+    expect(toast.getToasts()).toEqual([
+      expect.objectContaining({ duration: Infinity, position: "top-center" }),
+    ])
   })
 
-  it("says why a delete was refused, and reads the list again", async () => {
+  it("says why a delete was refused, for the usual time, and reads the list again", async () => {
     expectLoggedRejection()
     const { api } = mount("/admin/labels")
     await rowOf("Sport")
@@ -262,6 +265,13 @@ describe("„Törlés” in a list", () => {
     await clickInRow("Sport", DELETE)
     await confirm(DELETE)
     expect(await screen.findByText(hu.errors.not_found)).toBeInTheDocument()
+    // Without a duration of its own the notice closes by itself.
+    expect(toast.getToasts()).toEqual([
+      expect.objectContaining({
+        title: hu.errors.not_found,
+        duration: undefined,
+      }),
+    ])
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(api.listQueries().length).toBeGreaterThan(before)
     expect(screen.queryByRole("button", { name: UNDO })).toBeNull()

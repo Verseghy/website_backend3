@@ -11,12 +11,14 @@ import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
+import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { AuthorResponse } from "@/bindings/AuthorResponse"
+import type { DeletionResponse } from "@/bindings/DeletionResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
@@ -24,6 +26,7 @@ import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
+import { refusal } from "@/test/labels-admin"
 
 /** Two invented authors: one with every field, one with a name only. */
 const AUTHORS: readonly AuthorResponse[] = [
@@ -36,7 +39,7 @@ const AUTHORS: readonly AuthorResponse[] = [
   { id: 1, name: "Barack szakkör", description: null, image: null },
 ]
 
-/** An invented account that may list, read, create and edit authors. */
+/** An invented account with every author action but the permanent delete. */
 const ME: MeResponse = {
   pid: "5d2f8b61-90c3-4e7a-b1d4-6c8e0f2a3b4c",
   name: "Próba Szerkesztő",
@@ -45,7 +48,9 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit authors"],
   is_admin: false,
-  access: { authors: ["list", "show", "create", "edit"] },
+  access: {
+    authors: ["list", "show", "create", "edit", "delete", "restore"],
+  },
 }
 
 /** The default first request: page 1 of 25, by name, A to Zs. */
@@ -57,11 +62,17 @@ const FIRST_PAGE = "/api/admin/authors?page=1&perPage=25&sort=name&order=ASC"
  * @param entry - the initial path.
  * @param me - the signed-in account.
  * @param authors - the authors that the list answers.
+ * @param refuse - the answer to a delete of the first author.
  * @returns the memory router, the query client, and a function that gives
  *   the author requests sent so far (path and query).
  */
-function mountAdmin(entry: string, me: MeResponse = ME, authors = AUTHORS) {
-  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+function mountAdmin(
+  entry: string,
+  me: MeResponse = ME,
+  authors = AUTHORS,
+  refuse?: () => Response
+) {
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     switch (pathname) {
       case "/api/admin/auth/me":
@@ -69,7 +80,9 @@ function mountAdmin(entry: string, me: MeResponse = ME, authors = AUTHORS) {
       case "/api/admin/authors":
         return Response.json({ data: authors, total: authors.length })
       case "/api/admin/authors/2":
-        return Response.json(authors[0])
+        return init?.method === "DELETE" && refuse !== undefined
+          ? refuse()
+          : Response.json(authors[0])
       default:
         throw new Error(`unexpected request: ${pathname}`)
     }
@@ -129,6 +142,7 @@ beforeEach(() => {
   // ra-core keeps the list parameters in localStorage, which every test of
   // this file shares.
   localStorage.clear()
+  toast.dismiss()
 })
 
 describe("the „Szerzők” list", () => {
@@ -146,7 +160,10 @@ describe("the „Szerzők” list", () => {
       .getAllByRole("row")
       .map((row) => [...row.querySelectorAll<HTMLElement>("th, td")])
     const { fields } = hu.resources.authors
+    // The first column selects the rows, the last one has their buttons.
+    const buttons = hu.ra.action.edit + hu.ra.action.delete
     expect(header.map((cell) => cell.textContent)).toEqual([
+      "",
       fields.name,
       fields.description,
       fields.image,
@@ -154,22 +171,24 @@ describe("the „Szerzők” list", () => {
     ])
     // Markup in a description is shown as text.
     expect(full.map((cell) => cell.textContent)).toEqual([
+      "",
       "Alma szakkör",
       "<b>Kitalált</b> diákok",
       "",
-      hu.ra.action.edit,
+      buttons,
     ])
     expect(
-      within(full[2]).getByRole("img", { name: "Alma szakkör képe" })
+      within(full[3]).getByRole("img", { name: "Alma szakkör képe" })
     ).toHaveAttribute("src", "/storage/authors_images/0f1e.png")
     // No description and no image: two empty cells, no broken picture.
     expect(bare.map((cell) => cell.textContent)).toEqual([
+      "",
       "Barack szakkör",
       "",
       "",
-      hu.ra.action.edit,
+      buttons,
     ])
-    expect(within(bare[2]).queryByRole("img")).toBeNull()
+    expect(within(bare[3]).queryByRole("img")).toBeNull()
   })
 
   it("cuts a name and a description longer than 40 characters (SHR-05)", async () => {
@@ -190,7 +209,9 @@ describe("the „Szerzők” list", () => {
     const table = within(screen.getByRole("table"))
     const { fields } = hu.resources.authors
     expect(
-      table.getAllByRole("button").map((button) => button.textContent)
+      within(table.getAllByRole("row")[0])
+        .getAllByRole("button")
+        .map((button) => button.textContent)
     ).toEqual([fields.name, fields.description, fields.image])
 
     for (const field of ["description", "image"] as const) {
@@ -219,7 +240,7 @@ describe("the „Szerzők” list", () => {
     })
   })
 
-  it("offers „Új” and opens a row's edit page, by a click or its link, and no export or row selection", async () => {
+  it("offers „Új” and opens a row's edit page, by a click or its link, and no export", async () => {
     const { router } = mountAdmin("/admin/authors")
     const cell = await screen.findByText("Alma szakkör")
     expect(
@@ -233,11 +254,62 @@ describe("the „Szerzők” list", () => {
     expect(
       screen.queryByRole("button", { name: hu.ra.action.export })
     ).toBeNull()
-    expect(screen.queryAllByRole("checkbox")).toEqual([])
     await userEvent.click(cell)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/admin/authors/2")
     })
+  })
+
+  it("lists the trash, with „Visszaállítás” and, for an admin, „Végleges törlés”", async () => {
+    const deleted: DeletionResponse = {
+      at: "2026-12-01T08:00:00Z",
+      by: { kind: "user", name: "Másik Szerkesztő", active: true },
+    }
+    const { listRequests } = mountAdmin(
+      "/admin/authors",
+      {
+        ...ME,
+        access: { authors: [...(ME.access.authors ?? []), "purge"] },
+      },
+      [{ ...AUTHORS[1], deleted }]
+    )
+    await userEvent.click(
+      await screen.findByRole("button", { name: hu.trash.name })
+    )
+    await waitFor(() => {
+      expect(listRequests()).toContain(`${FIRST_PAGE}&trashed=true`)
+    })
+    const row = screen.getByRole("row", { name: /Barack szakkör/ })
+    expect(row).toHaveTextContent("Másik Szerkesztő")
+    for (const name of [hu.trash.restore.action, hu.trash.purge.action]) {
+      expect(await within(row).findByRole("button", { name })).toBeVisible()
+    }
+    expect(screen.queryAllByRole("checkbox")).toEqual([])
+  })
+
+  it("names the posts in the way of a delete, in a notice that stays (AUT-04)", async () => {
+    // ra-core logs the rejection.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const posts = "„Őszi hír”, „Téli hír”, …"
+    mountAdmin(
+      "/admin/authors",
+      ME,
+      AUTHORS,
+      refusal(409, "author.has_live_posts", null, { count: 6, posts })
+    )
+    const row = await screen.findByRole("row", { name: /Alma szakkör/ })
+    const button = { name: hu.ra.action.delete }
+    await userEvent.click(await within(row).findByRole("button", button))
+    await userEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", button)
+    )
+    const text = hu.errors["author.has_live_posts"]
+      .replace("%{count}", "6")
+      .replace("%{posts}", posts)
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    expect(toast.getToasts()).toEqual([
+      expect.objectContaining({ duration: Infinity, position: "top-center" }),
+    ])
   })
 
   it("offers neither form to an account that may only read", async () => {

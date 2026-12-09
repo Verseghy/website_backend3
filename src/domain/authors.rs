@@ -151,8 +151,9 @@ impl RevisionSnapshot for AuthorRevision {
 /// - Default order: by name, A to Zs (AUT-01, "ordered by name"; ADR 0020
 ///   §4), then by id descending (SHR-03).
 /// - Filters: `id`, the author a post form refers to, read through ra-core's
-///   `getMany` for the author picker; and the search box, `q`, over the name
-///   and the description (AUT-01, "search by name and description"; SHR-04).
+///   `getMany` for the author picker; the search box, `q`, over the name
+///   and the description (AUT-01, "search by name and description"; SHR-04);
+///   and `trashed`, the „Lomtár” filter (ADR 0011 §8).
 ///
 /// The field names are those of the author DTO
 /// (`dtos::admin::authors::AuthorResponse`), because ra-core sorts on a
@@ -169,6 +170,7 @@ pub const LIST: ListSpec = ListSpec {
     filters: &[
         FilterKey::ids("id", "id"),
         FilterKey::search(&["name", "description"]),
+        FilterKey::trash(),
     ],
 };
 
@@ -230,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_reads_authors_by_id_and_the_search_box_by_name_and_description() {
+    fn the_ids_the_search_box_and_the_trash_filter_the_authors_and_nothing_else() {
         let query = parse(&LIST, Some("id=4&id=2")).expect("the picker's getMany");
         assert_eq!(query.filters.len(), 1);
         assert_eq!(query.filters[0].key.kind.columns(), ["id"]);
@@ -240,7 +242,9 @@ mod tests {
             searched.filters[0].key.kind.columns(),
             ["name", "description"]
         );
-        // The trash filter comes with the trash (ADR 0011 §8).
+        assert!(!query.in_trash() && !searched.in_trash());
+        let trashed = parse(&LIST, Some("trashed=true&q=szakkor")).expect("the trash filter");
+        assert!(trashed.in_trash());
         for param in ["name", "description", "deleted"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=x"))),

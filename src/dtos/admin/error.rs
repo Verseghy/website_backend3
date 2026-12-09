@@ -72,7 +72,11 @@
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
 //! It is a code of its own, because its message names the live label and
-//! cannot ask for another name at a field, as `label.name_taken` does.
+//! cannot ask for another name at a field, as `label.name_taken` does. The
+//! authors' trash adds the first refusals for rows that depend on the record
+//! (ADR 0011 §3, §6), `author.has_live_posts` of a delete and
+//! `author.has_posts` of a purge: two codes, because only the second message
+//! speaks of the posts in the trash.
 //!
 //! The own password change adds the two refusals of the password rule
 //! (ADR 0006 §6), `password.too_short` and `password.too_long`
@@ -285,6 +289,15 @@ pub enum ErrorCode {
     /// `name`, the live label's name.
     #[serde(rename = "label.restore_name_taken")]
     LabelRestoreNameTaken,
+    /// `409`: an author cannot be deleted while a post that is not in the
+    /// trash has it, a draft included. `params`: `posts`, the titles of the
+    /// first few, and `count`, how many there are.
+    #[serde(rename = "author.has_live_posts")]
+    AuthorHasLivePosts,
+    /// `409`: an author cannot be deleted for good while any post has it, one
+    /// in the trash included. `params`: as for `author.has_live_posts`.
+    #[serde(rename = "author.has_posts")]
+    AuthorHasPosts,
     /// `422`: a post save without a date. `field`: `date`.
     #[serde(rename = "post.date_required")]
     PostDateRequired,
@@ -443,9 +456,11 @@ impl ErrorCode {
             | Self::PasswordTooLong => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
             // rows, or the folder on the volume, decide, not the submitted
-            // value alone.
+            // value alone, and rows that depend on the target.
             Self::LabelNameTaken
             | Self::LabelRestoreNameTaken
+            | Self::AuthorHasLivePosts
+            | Self::AuthorHasPosts
             | Self::UserEmailTaken
             | Self::MediaNameTaken
             | Self::MediaFileExists => 409,
@@ -537,6 +552,12 @@ impl ErrorCode {
             }
             Self::LabelRestoreNameTaken => {
                 "The label cannot be restored: a live label has its name (compared without case)"
+            }
+            Self::AuthorHasLivePosts => {
+                "The author cannot be deleted: posts that are not in the trash have it"
+            }
+            Self::AuthorHasPosts => {
+                "The author cannot be deleted for good: posts, live or in the trash, have it"
             }
             Self::PostDateRequired => "The post's date is required",
             Self::PostPublishedLocked => {
@@ -650,6 +671,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a table, not logic: one row per error code, all in one place for review"
+    )]
     fn codes_map_to_statuses() {
         for (code, status, wire) in [
             (ErrorCode::NotFound, 404, "not_found"),
@@ -718,6 +743,8 @@ mod tests {
                 409,
                 "label.restore_name_taken",
             ),
+            (ErrorCode::AuthorHasLivePosts, 409, "author.has_live_posts"),
+            (ErrorCode::AuthorHasPosts, 409, "author.has_posts"),
             (ErrorCode::PostDateRequired, 422, "post.date_required"),
             (ErrorCode::PostPublishedLocked, 403, "post.published_locked"),
             (
@@ -804,7 +831,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

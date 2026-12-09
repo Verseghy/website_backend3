@@ -18,7 +18,8 @@
  *   page is open the copy stays: a new reading would be a `404`. The list of
  *   the trash caches a copy again, with its `deleted`, which `ResourceEdit`
  *   does not keep a form for.
- * - **A refusal is a notification** with the envelope's values, and reads the
+ * - **A refusal is a notification** with the envelope's values, which stays
+ *   when the answer is a `409` (`./refusal-notice.tsx`), and reads the
  *   lists again: the record may have changed sides meanwhile.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query"
@@ -26,8 +27,8 @@ import { useDataProvider, type RaRecord } from "ra-core"
 import { useEffect, useRef } from "react"
 
 import type { AdminDataProvider } from "@/data-provider/data-provider"
-import { useNotifyRejection } from "@/resources/notify-rejection"
 
+import { useNotifyRefusedStep } from "./refusal-notice"
 import { dropUnusedCopy, readListsAgain } from "./trash-cache"
 
 /** A step of the trash, by its data-provider method. */
@@ -75,7 +76,7 @@ export function useTrashStep({
 }: TrashStepOptions): TrashStepState {
   const dataProvider = useDataProvider<AdminDataProvider>()
   const queryClient = useQueryClient()
-  const notifyRejection = useNotifyRejection()
+  const notifyRefusal = useNotifyRefusedStep()
   const id = String(record.id)
   const isDone = useRef(false)
 
@@ -111,7 +112,7 @@ export function useTrashStep({
       onDone()
     },
     onError: (error) => {
-      notifyRejection(error)
+      notifyRefusal(error)
       readListsAgain(queryClient, [resource])
     },
   })

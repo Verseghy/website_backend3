@@ -1,0 +1,305 @@
+/**
+ * The author trash in a real browser against backend3 (parity AUT-04, NEW-05,
+ * SHR-15; ADR 0011 §3, §6, §8): an author deleted from its edit page and from
+ * the list, brought back, and deleted for good together with its image; one
+ * that a post has, which is refused by name, alone and among others, whose
+ * delete is undone; and an editor, who is offered no permanent delete. What every resource's trash
+ * shares is tested with the labels (`label-trash.spec.ts`).
+ *
+ * It needs the seed account, an admin, and writes authors of its own
+ * (`written-authors.ts`). Posts have no trash yet, so the draft that a run
+ * writes stays in the local E2E database, without an author; its title holds
+ * none of the terms that `posts.spec.ts` searches for.
+ */
+import { mkdir, readFile } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
+
+import type { Page } from "@playwright/test"
+
+import { expect, signIn, test } from "./fixtures.ts"
+import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
+
+/** A written author. */
+interface Author {
+  readonly id: number
+  readonly name: string
+}
+
+/** The button of that exact name. */
+const button = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true })
+
+/** The ids of the authors that the running test has created. */
+let written: number[] = []
+
+/**
+ * The path below `/api/admin` of the draft that has an author, until its test
+ * has taken it off.
+ */
+let draftWithAuthor: string | undefined
+
+test.afterEach(async ({ page }) => {
+  const [ids, draft] = [written, draftWithAuthor]
+  written = []
+  draftWithAuthor = undefined
+  if (draft !== undefined) {
+    await takeAuthorOff(page, draft)
+  }
+  await purgeAuthors(page, ids)
+})
+
+/**
+ * Sends a write of the admin API with the page's session.
+ *
+ * @param page - the signed-in page.
+ * @param method - the HTTP method.
+ * @param path - the path below `/api/admin`.
+ * @param body - the JSON body, or the file of an upload.
+ * @returns the answer's JSON.
+ */
+async function write(
+  page: Page,
+  method: "POST" | "PUT",
+  path: string,
+  body: { readonly data: object } | { readonly multipart: { file: UploadFile } }
+) {
+  const response = await page.request.fetch(`/api/admin${path}`, {
+    method,
+    // A write with the session cookie needs the admin's origin (ADR 0044).
+    headers: { Origin: new URL(page.url()).origin },
+    ...body,
+  })
+  expect(response.ok(), `${method} ${path}: ${response.status()}`).toBe(true)
+  return response.json()
+}
+
+/** A file of a multipart upload, as Playwright takes it. */
+interface UploadFile {
+  readonly name: string
+  readonly mimeType: string
+  readonly buffer: Buffer
+}
+
+/**
+ * Creates an author through the API.
+ *
+ * @param page - the signed-in page.
+ * @param name - its name, of `writtenAuthorName`.
+ * @returns the author.
+ */
+async function createAuthor(page: Page, name: string): Promise<Author> {
+  const data = { name, description: null }
+  const { id } = await write(page, "POST", "/authors", { data })
+  written.push(id)
+  return { id, name }
+}
+
+/**
+ * Saves the draft that a test has written without its author.
+ *
+ * @param page - the signed-in page.
+ * @param path - the draft's path below `/api/admin`.
+ */
+async function takeAuthorOff(page: Page, path: string): Promise<void> {
+  await write(page, "PUT", path, { data: draftOf("E2E lomtárteszt", null) })
+}
+
+/** The request of a draft with a title and an author. */
+const draftOf = (title: string, author_id: number | null) => ({
+  title,
+  description: null,
+  date: "2026-12-01",
+  label_ids: [],
+  author_id,
+  color: "#8E24AA",
+  featured: false,
+  published: false,
+})
+
+/**
+ * An author's row of the list on screen.
+ *
+ * @param page - the test's page.
+ * @param name - the author's name.
+ * @returns the row.
+ */
+const rowOf = (page: Page, name: string) =>
+  page
+    .locator("tbody tr")
+    .filter({ has: page.getByRole("cell", { name, exact: true }) })
+
+/**
+ * Opens the list of the live authors, searched for a term.
+ *
+ * @param page - the test's page.
+ * @param q - the term: a written author's name, or the start of several.
+ */
+async function openList(page: Page, q: string): Promise<void> {
+  const filter = encodeURIComponent(JSON.stringify({ q }))
+  await page.goto(`/admin/authors?filter=${filter}`)
+}
+
+/**
+ * Answers the open question of „Törlés” with yes.
+ *
+ * @param page - the test's page.
+ */
+async function confirmDelete(page: Page): Promise<void> {
+  const dialog = page.getByRole("dialog")
+  await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+}
+
+test("an admin deletes an author, brings it back twice and deletes it for good, with its image", async ({
+  page,
+}) => {
+  // The media root of `config/e2e.yaml`, which a fresh checkout does not have.
+  await mkdir(
+    fileURLToPath(new URL("../../target/media/e2e/public/", import.meta.url)),
+    { recursive: true }
+  )
+  const buffer = await readFile(
+    fileURLToPath(
+      new URL("../../tests/fixtures/images/gif/still.gif", import.meta.url)
+    )
+  )
+  await signIn(page)
+  const { id, name } = await createAuthor(page, writtenAuthorName())
+  const { image } = await write(page, "POST", `/authors/${id}/image`, {
+    multipart: { file: { name: "kep.gif", mimeType: "image/gif", buffer } },
+  })
+  const imageStatus = async () => (await page.request.get(image)).status()
+
+  // From the edit page, and back with the notice's „Visszavonás”. The delete
+  // leads to the list, which is still searched, as it was before.
+  const row = rowOf(page, name)
+  await openList(page, name)
+  await row.getByRole("cell", { name, exact: true }).click()
+  await expect(page).toHaveURL(new RegExp(`/admin/authors/${id}$`))
+  await button(page, "Törlés").click()
+  await confirmDelete(page)
+  await expect(page.getByText(`A lomtárba került: „${name}”.`)).toBeVisible()
+  await button(page, "Visszavonás").click()
+  await expect(page.getByText(`Visszaállítva: „${name}”.`)).toBeVisible()
+
+  // From the list, and back from the trash, which keeps the image.
+  await row.getByRole("button", { name: "Törlés", exact: true }).click()
+  await confirmDelete(page)
+  await expect(row).toHaveCount(0)
+  await button(page, "Lomtár").click()
+  await row.getByRole("button", { name: "Visszaállítás" }).click()
+  await expect(row).toHaveCount(0)
+  await button(page, "Lomtár").click()
+  await expect(row.getByRole("img")).toHaveAttribute("src", image)
+  expect(await imageStatus()).toBe(200)
+
+  // For good.
+  await row.getByRole("button", { name: "Törlés", exact: true }).click()
+  await confirmDelete(page)
+  await button(page, "Lomtár").click()
+  await row.getByRole("button", { name: "Végleges törlés" }).click()
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Végleges törlés" })
+    .click()
+  await expect(page.getByText(`Véglegesen törölve: „${name}”.`)).toBeVisible()
+  await expect(row).toHaveCount(0)
+  await expect.poll(imageStatus).toBe(404)
+})
+
+test.describe("an author with a post", () => {
+  test.use({
+    expectedHttpErrors: [
+      [{ status: 409, path: /^\/api\/admin\/authors\/\d+$/ }],
+      { scope: "test" },
+    ],
+  })
+
+  test("is refused with the post's title, alone and among others", async ({
+    page,
+  }) => {
+    await signIn(page)
+    const start = writtenAuthorName()
+    const busy = await createAuthor(page, `${start} a`)
+    const free = await createAuthor(page, `${start} b`)
+    const title = `E2E lomtárteszt ${start.slice(-8)}`
+    const post = await write(page, "POST", "/posts", {
+      data: draftOf(title, busy.id),
+    })
+    draftWithAuthor = `/posts/${post.id}`
+    const reason = `A szerző nem törölhető, mert 1 bejegyzésnél szerepel. Előbb adj meg ott másik szerzőt! Bejegyzések: „${title}”`
+
+    await openList(page, start)
+    await rowOf(page, busy.name)
+      .getByRole("button", { name: "Törlés", exact: true })
+      .click()
+    await confirmDelete(page)
+    const notice = page.locator("[data-sonner-toast]")
+    await expect(notice).toHaveText(reason)
+    await notice.getByRole("button", { name: "Bezárás" }).click()
+    await expect(notice).toHaveCount(0)
+
+    await page.getByRole("checkbox", { name: "Összes kijelölése" }).click()
+    await page
+      .locator('[data-slot="card"]')
+      .filter({ hasText: "2 elem kijelölve" })
+      .getByRole("button", { name: "Törlés", exact: true })
+      .click()
+    await confirmDelete(page)
+    await expect(notice.getByRole("listitem")).toHaveText([
+      `Szerző: ${busy.name} – ${reason}`,
+    ])
+    await expect(rowOf(page, free.name)).toHaveCount(0)
+    await expect(rowOf(page, busy.name)).toBeVisible()
+    // „Visszavonás” brings back the one that moved.
+    await notice.getByRole("button", { name: "Visszavonás" }).click()
+    await expect(page.getByText(`Visszaállítva: „${free.name}”.`)).toBeVisible()
+    await expect(rowOf(page, free.name)).toBeVisible()
+
+    // Once the post has no author, it goes.
+    await takeAuthorOff(page, draftWithAuthor)
+    draftWithAuthor = undefined
+    await openList(page, start)
+    await rowOf(page, busy.name)
+      .getByRole("button", { name: "Törlés", exact: true })
+      .click()
+    await confirmDelete(page)
+    await expect(rowOf(page, busy.name)).toHaveCount(0)
+  })
+})
+
+test("an editor deletes and restores an author, and is offered no permanent delete", async ({
+  page,
+}) => {
+  // The E2E database has no second account (ADR 0040), so the admin UI is
+  // told that this one is a writer. What the server refuses a writer is in
+  // `tests/requests/admin_authors_trash.rs`.
+  await page.route("**/api/admin/auth/me", async (route) => {
+    const response = await route.fetch()
+    const me = await response.json()
+    const authors = (me.access.authors as string[]).filter(
+      (action) => action !== "purge"
+    )
+    await route.fulfill({
+      response,
+      json: {
+        ...me,
+        roles: ["writer"],
+        is_admin: false,
+        access: { ...me.access, authors, trash: [] },
+      },
+    })
+  })
+  await signIn(page)
+  const { name } = await createAuthor(page, writtenAuthorName())
+  const row = rowOf(page, name)
+  await openList(page, name)
+  await row.getByRole("button", { name: "Törlés", exact: true }).click()
+  await confirmDelete(page)
+  await button(page, "Lomtár").click()
+  await expect(row.getByRole("button")).toHaveText(["Visszaállítás"])
+  await row.getByRole("button", { name: "Visszaállítás" }).click()
+  await expect(row).toHaveCount(0)
+  await button(page, "Lomtár").click()
+  await expect(row).toBeVisible()
+})

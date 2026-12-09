@@ -29,7 +29,6 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
-import { accessChecksAnswered } from "@/test/access-checks"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
 
 /** An invented author with every field. */
@@ -40,7 +39,7 @@ const AUTHOR: AuthorResponse = {
   image: "/storage/authors_images/0f1e.png",
 }
 
-/** An invented account with every author action that has a route. */
+/** An invented account with every author action but the permanent delete. */
 const ME: MeResponse = {
   pid: "3c1e7a90-52d4-4b68-8f0a-9e7d6c5b4a32",
   name: "Próba Szerkesztő",
@@ -49,7 +48,9 @@ const ME: MeResponse = {
   roles: [],
   permissions: ["edit authors"],
   is_admin: false,
-  access: { authors: ["list", "show", "create", "edit", "history"] },
+  access: {
+    authors: ["list", "show", "create", "edit", "delete", "restore", "history"],
+  },
 }
 
 /** The image that the author had at revision 1. */
@@ -83,8 +84,8 @@ const { save_and_back, save_and_edit, save_and_new } = hu.app.form
  * @param refuse - the answer to the first save that is no upload, if it is
  *   refused.
  * @param upload - the answer to the first upload, if it is not the author.
- * @returns the memory router, the query client and the saves received so far,
- *   each as its method and path and its body, parsed, or the uploaded file.
+ * @returns the memory router and the saves received so far, each as its
+ *   method and path and its body, parsed, or the uploaded file.
  */
 function mount(
   entry: string,
@@ -155,7 +156,7 @@ function mount(
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, queryClient, saves }
+  return { router, saves }
 }
 
 /** The name input, once the form is on screen. */
@@ -447,13 +448,11 @@ describe("editing an author", () => {
     expect(router.state.location.pathname).toBe(ELSEWHERE)
   })
 
-  it("offers no „Törlés” before authors have a trash", async () => {
-    const { queryClient } = mount("/admin/authors/7")
-    await nameInput()
-    await accessChecksAnswered(queryClient)
+  it("offers „Törlés”, which the trash's own tests click", async () => {
+    mount("/admin/authors/7")
     expect(
-      screen.queryByRole("button", { name: hu.ra.action.delete })
-    ).toBeNull()
+      await screen.findByRole("button", { name: hu.ra.action.delete })
+    ).toBeInTheDocument()
   })
 
   it("loads a revision from the history, with its image, and saves it as a revert", async () => {

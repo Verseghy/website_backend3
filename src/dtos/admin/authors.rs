@@ -1,4 +1,4 @@
-//! Wire types of the authors, „szerzők” (parity AUT-01 to AUT-03).
+//! Wire types of the authors, „szerzők” (parity AUT-01 to AUT-04).
 //!
 //! `GET /api/admin/authors` answers a `ListResponse<AuthorResponse>`
 //! (`super::list`), and `GET /api/admin/authors/{id}` one
@@ -7,20 +7,33 @@
 //! write contract of `super::write`. Both answer the saved author as an
 //! [`AuthorResponse`], and so does the image upload,
 //! `POST /api/admin/authors/{id}/image`, whose body is no JSON.
+//!
+//! The list of the trash (`trashed=true`) sends each author with `deleted`,
+//! when and by whom it was deleted (`super::trash`); no other answer has the
+//! member. The delete and the restore read no body and answer the author; a
+//! delete or a purge that posts stand in the way of is answered with
+//! [`has_posts_envelope`].
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
-use super::write::deserialize_object;
+use super::{
+    error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    trash::DeletionResponse,
+    write::deserialize_object,
+};
+use crate::domain::trash::Dependents;
 
 /// An author as the admin reads it: in the author list, in the author picker
 /// of the post form, and on the author's own form.
 ///
 /// Its field names are the ones the author list sorts on (`sort=name`,
 /// `sort=description`, `sort=id`).
-// The doc comment above is exported into the TypeScript binding. The audit
-// columns are left out until a screen shows them: the history panel reads
-// them from the revisions (ADR 0011 §8).
+// The doc comment above is exported into the TypeScript binding. The other
+// audit columns are left out: the history panel reads them from the revisions
+// (ADR 0011 §8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct AuthorResponse {
@@ -36,6 +49,10 @@ pub struct AuthorResponse {
     // Root-relative, never built from `media.public_base_url` (ADR 0015 §3):
     // the admin's CSP loads images from its own host only.
     pub image: Option<String>,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
 }
 
 /// The body of an author create: the fields that it writes, and no other.
@@ -138,12 +155,85 @@ impl<'de> Deserialize<'de> for AuthorEditRequest {
     }
 }
 
+/// The admin error envelope for a delete or a purge of an author that posts
+/// still have (ADR 0011 §3, §6).
+///
+/// - `error`: [`ErrorCode::AuthorHasLivePosts`] for the delete,
+///   [`ErrorCode::AuthorHasPosts`] for the purge.
+/// - `posts`: the posts, which the Hungarian message names.
+///
+/// `field` is `null`: neither step sends a field, so the admin shows the
+/// message as a notification.
+#[must_use]
+pub fn has_posts_envelope(error: ErrorCode, posts: &Dependents) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([
+            ("count".to_owned(), ErrorParam::Number(posts.total)),
+            ("posts".to_owned(), ErrorParam::Text(posts.named())),
+        ]),
+        ..ErrorEnvelope::new(error)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::authors::{DESCRIPTION_FIELD, IMAGE_FIELD, NAME_FIELD};
+    use crate::{
+        domain::authors::{DESCRIPTION_FIELD, IMAGE_FIELD, NAME_FIELD},
+        dtos::admin::history::ActorResponse,
+    };
+
+    #[test]
+    fn an_author_serializes_with_its_four_fields_and_a_trashed_one_with_its_deletion() {
+        let author = AuthorResponse {
+            id: 7,
+            name: "Alma szakkör".to_owned(),
+            description: None,
+            image: Some("/storage/authors_images/a.png".to_owned()),
+            deleted: None,
+        };
+        let mut json = json!({
+            "id": 7,
+            "name": "Alma szakkör",
+            "description": null,
+            "image": "/storage/authors_images/a.png",
+        });
+        assert_eq!(serde_json::to_value(&author).expect("serializes"), json);
+        let trashed = AuthorResponse {
+            deleted: Some(DeletionResponse {
+                at: "2026-11-15T08:30:00Z".parse().expect("RFC 3339"),
+                by: ActorResponse::System,
+            }),
+            ..author
+        };
+        json["deleted"] = json!({"at": "2026-11-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(serde_json::to_value(trashed).expect("serializes"), json);
+    }
+
+    #[test]
+    fn posts_in_the_way_are_a_409_with_their_titles_and_their_number() {
+        let posts = Dependents {
+            total: 12,
+            names: vec!["Őszi hír".to_owned(), "Téli hír".to_owned()],
+        };
+        for (code, wire) in [
+            (ErrorCode::AuthorHasLivePosts, "author.has_live_posts"),
+            (ErrorCode::AuthorHasPosts, "author.has_posts"),
+        ] {
+            assert_eq!(code.status(), 409);
+            assert_eq!(
+                serde_json::to_value(has_posts_envelope(code, &posts)).expect("serializes"),
+                json!({
+                    "error": wire,
+                    "description": code.default_description(),
+                    "field": null,
+                    "params": {"count": 12, "posts": "„Őszi hír”, „Téli hír”, …"},
+                })
+            );
+        }
+    }
 
     #[test]
     fn a_request_has_exactly_the_name_and_the_description() {

@@ -2,6 +2,7 @@
 
 mod activity_log;
 mod authors;
+mod authors_trash;
 mod authors_write;
 mod global_trash;
 mod grants;

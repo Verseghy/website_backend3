@@ -1,7 +1,8 @@
-//! Authors, „szerzők”, the by-lines of posts (parity AUT-01 to AUT-03), on top
+//! Authors, „szerzők”, the by-lines of posts (parity AUT-01 to AUT-04), on top
 //! of the generated `authors` entity: the live-row finders that every read of
-//! authors goes through (ADR 0011 §3), and the create, the edit and the new
-//! image, which write an author under the safety net (ADR 0011 §7).
+//! authors goes through (ADR 0011 §3), the create, the edit and the new
+//! image, which write an author under the safety net (ADR 0011 §7), and the
+//! three steps of the trash.
 //!
 //! An author in the trash has `deleted_at` set. [`Model::find_live`] is the
 //! one place that leaves such rows out, and every other finder here starts
@@ -24,8 +25,27 @@
 //! removes the file of the image it replaces: the author's revisions still
 //! show it, and a revert needs it (ADR 0011 §6; parity SHR-15).
 //!
+//! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+//! [`ActiveModel::purge`]) follows `super::trash`, and refuses to take an
+//! author away from its posts (parity AUT-04; ADR 0011 §3, §6): a delete while
+//! a live post has the author, drafts included, and a purge while any post
+//! has it, one in the trash included. The refusal names the posts
+//! ([`PostsInTheWay`]).
+//!
+//! - Both lock the author's row first and read the posts in the next
+//!   statement. A post save holds the row of the author that it names `FOR
+//!   SHARE` (`super::posts`), so the delete waits for it and then sees its
+//!   post, and a save that comes later waits for the delete and then finds no
+//!   live author. No post row is locked.
+//! - The foreign key `posts.author_id` is `ON DELETE RESTRICT` (ADR 0009), so
+//!   even a purge that forgot the check could not leave a post without its
+//!   author.
+//! - A purge also gives the caller the files of the author's images, those
+//!   that only an old revision names included, to remove after the commit
+//!   (parity SHR-15).
+//!
 //! **The history** reads an author through [`Trashable`], which names its
-//! snapshot type. The steps of the trash come with their own slice.
+//! snapshot type.
 //!
 //! [`Model::seed_authors`] is the one write outside the safety net: the
 //! invented authors of the development, test and E2E seed, which, like the
@@ -38,23 +58,27 @@
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, PaginatorTrait, Select, TransactionSession,
+    DatabaseConnection, DatabaseTransaction, PaginatorTrait, QueryOrder, QuerySelect, Select,
+    TransactionSession,
     sea_query::{Expr, LockType},
 };
 
 pub use super::_entities::authors::{ActiveModel, Column, Entity, Model};
 use super::{
     list_page::{self, Page},
-    owned_files::kept_image,
+    owned_files::{files_of_record, kept_image},
+    posts,
     revisions::{self, Save},
-    trash::Trashable,
+    trash::{self, Deletion, Trashable},
 };
 use crate::domain::{
     activity::Actor,
     authors::{AuthorInput, AuthorRevision, IMAGE_OWNER},
     list_query::ListQuery,
+    owned_files::{FileOwner, OwnedPath},
     revision::Reason,
     seed::SeedAuthor,
+    trash::{Dependents, MAX_NAMED_DEPENDENTS},
 };
 
 /// The `authors` entity, under the name Loco's generated models use.
@@ -76,9 +100,8 @@ impl Trashable for Entity {
     }
 }
 
-/// Why [`ActiveModel::edit`] or [`ActiveModel::set_image`] refused an author
-/// before it read or wrote anything. A programming error of the caller, never
-/// of the request.
+/// Why a write of an [`ActiveModel`] refused an author before it read or
+/// wrote anything. A programming error of the caller, never of the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EditAuthorError {
     /// The active model has no `id`, so no row can be addressed.
@@ -87,6 +110,33 @@ pub enum EditAuthorError {
          (`into_active_model`)"
     )]
     NoId,
+}
+
+/// The refusal of a delete or a purge of an author that posts still have
+/// (ADR 0011 §3, §6). [`posts_in_the_way`] reads it from the error.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{} posts have the author", posts.total)]
+pub struct PostsInTheWay {
+    /// The posts, the newest first: the live ones for a delete, and those in
+    /// the trash too for a purge.
+    pub posts: Dependents,
+}
+
+/// The posts that kept an author from being deleted or purged, for the
+/// caller's `409` (`crate::dtos::admin::authors::has_posts_envelope`).
+///
+/// - `error`: the error of [`ActiveModel::move_to_trash`] or
+///   [`ActiveModel::purge`].
+///
+/// `None` for every other error.
+#[must_use]
+pub fn posts_in_the_way(error: &ModelError) -> Option<&Dependents> {
+    match error {
+        ModelError::Any(source) => source
+            .downcast_ref::<PostsInTheWay>()
+            .map(|refusal| &refusal.posts),
+        _ => None,
+    }
 }
 
 #[async_trait::async_trait]
@@ -138,6 +188,32 @@ impl Model {
             .ok_or(ModelError::EntityNotFound)
     }
 
+    /// The select of every author in the trash.
+    #[must_use]
+    pub fn find_trashed() -> Select<Entity> {
+        Entity::find().filter(Column::DeletedAt.is_not_null())
+    }
+
+    /// The author with `id` in the trash.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the author's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no author has the id or it is
+    /// live; a database error otherwise.
+    pub async fn find_trashed_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_trashed()
+            .filter(Column::Id.eq(id))
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
     /// One page of the live authors and their total, as a checked list
     /// request asks (the shared admin list contract,
     /// `crate::domain::list_query`; the request was checked against
@@ -155,6 +231,23 @@ impl Model {
         query: &ListQuery,
     ) -> ModelResult<Page<Self>> {
         list_page::fetch(db, Self::find_live(), query).await
+    }
+
+    /// One page of the authors in the trash and their total, each with when
+    /// and by whom it was deleted, as a checked list request with the trash
+    /// filter asks ([`trash::trashed_page`]).
+    ///
+    /// - `db`: the pool; the page and the total are read in one snapshot.
+    /// - `query`: the checked request.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &ListQuery,
+    ) -> ModelResult<Page<(Self, Deletion)>> {
+        trash::trashed_page::<Entity>(db, query).await
     }
 
     /// Creates the seed's authors that no live author names yet: the
@@ -296,14 +389,7 @@ impl ActiveModel {
         request_id: Option<String>,
     ) -> ModelResult<Model> {
         let id = self.stored_id()?;
-        let current = Model::find_live()
-            .filter(Column::Id.eq(id))
-            // The lock that the UPDATE takes: a stronger one would hold up the
-            // posts that are being given this author.
-            .lock(LockType::NoKeyUpdate)
-            .one(txn)
-            .await?
-            .ok_or(ModelError::EntityNotFound)?;
+        let current = lock_live(txn, id).await?;
         let stored =
             kept_image::<AuthorRevision>(txn, IMAGE_OWNER, id, current.image.as_deref(), image)
                 .await?;
@@ -354,6 +440,111 @@ impl ActiveModel {
         Ok(author)
     }
 
+    /// Moves this live author to the trash as `actor`, with a `delete` entry
+    /// ([`trash::move_to_trash`]), and returns the stored row. The image's
+    /// file stays, so a restore brings the author back with it.
+    ///
+    /// - `self`: the author, from a stored row; only its `id` is read.
+    /// - `txn`: the delete's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditAuthorError::NoId`] when `self` has
+    ///   no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live author has the id;
+    /// - [`ModelError::Any`] with [`PostsInTheWay`] while a live post, a
+    ///   draft included, has the author; nothing was written then;
+    /// - every other error of [`trash::move_to_trash`].
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = self.stored_id()?;
+        lock_live(txn, id).await?;
+        refuse_with_posts(txn, posts::Model::find_live(), id).await?;
+        trash::move_to_trash::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Brings this trashed author back as `actor`, with a `restore` entry
+    /// ([`trash::restore`]), and returns the stored row. Nothing refuses it:
+    /// two authors may share a name.
+    ///
+    /// - `self`: the author, from a stored row; only its `id` is read.
+    /// - `txn`: the restore's transaction; the caller commits it, or rolls
+    ///   it back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no trashed author has the id, and
+    /// every other error of [`trash::restore`].
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::restore::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Deletes this trashed author for good as `actor`, with its revisions
+    /// and a `purge` entry ([`trash::purge`]), and returns the row as it was
+    /// and the files of the images that the row and the revisions named.
+    ///
+    /// - `self`: the author, from a stored row; only its `id` is read.
+    /// - `txn`: the **outermost** transaction of the purge, which becomes a
+    ///   permanent-delete transaction. The caller ends it with
+    ///   `crate::workers::delete_owned_files::commit_then_enqueue` and the
+    ///   returned files, or rolls it back on any error.
+    /// - `actor`: who purges it.
+    /// - `owners`: the file-owner registry
+    ///   (`crate::workers::delete_owned_files::OwnedFiles`).
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditAuthorError::NoId`] when `self` has
+    ///   no `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no trashed author has the id;
+    /// - [`ModelError::Any`] with [`PostsInTheWay`] while a post, live or in
+    ///   the trash, has the author; nothing was written then;
+    /// - [`ModelError::Any`] with an `OwnedFilesError` of
+    ///   [`files_of_record`];
+    /// - every other error of [`trash::purge`].
+    pub async fn purge(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        owners: &[FileOwner],
+        request_id: Option<String>,
+    ) -> ModelResult<(Model, Vec<OwnedPath>)> {
+        let id = self.stored_id()?;
+        // The lock that the DELETE takes, from here on: a restore, after which
+        // the author could get another image, waits.
+        Model::find_trashed()
+            .filter(Column::Id.eq(id))
+            .lock_exclusive()
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)?;
+        refuse_with_posts(txn, posts::Entity::find(), id).await?;
+        // Nothing names the files any more once the purge has run.
+        let files = files_of_record::<AuthorRevision>(txn, owners, id)
+            .await
+            .map_err(ModelError::wrap)?;
+        let author = trash::purge::<Entity>(txn, actor, self, request_id).await?;
+        Ok((author, files))
+    }
+
     /// The id of the stored row that this active model was built from.
     ///
     /// # Errors
@@ -365,6 +556,64 @@ impl ActiveModel {
             ActiveValue::NotSet => Err(ModelError::wrap(EditAuthorError::NoId)),
         }
     }
+}
+
+/// Reads the live author `id` and locks its row until `txn` ends.
+///
+/// - `txn`: the transaction of the edit or the delete.
+/// - `id`: the author's id.
+///
+/// The lock is the one that an `UPDATE` takes: a stronger one would also hold
+/// up the foreign key check of a post that names this author.
+///
+/// # Errors
+///
+/// [`ModelError::EntityNotFound`] when no live author has the id, and
+/// [`ModelError::DbErr`].
+async fn lock_live(txn: &DatabaseTransaction, id: i64) -> ModelResult<Model> {
+    Model::find_live()
+        .filter(Column::Id.eq(id))
+        .lock(LockType::NoKeyUpdate)
+        .one(txn)
+        .await?
+        .ok_or(ModelError::EntityNotFound)
+}
+
+/// Refuses a step of the trash while one of `posts` has the author.
+///
+/// - `txn`: the step's transaction, which has locked the author's row. This
+///   statement comes after the lock, so it sees the post of a save that the
+///   lock waited for (READ COMMITTED).
+/// - `posts`: the posts that stand in the step's way.
+/// - `author_id`: the author's id.
+///
+/// # Errors
+///
+/// [`ModelError::Any`] with [`PostsInTheWay`], and [`ModelError::DbErr`].
+async fn refuse_with_posts(
+    txn: &DatabaseTransaction,
+    posts: Select<posts::Entity>,
+    author_id: i64,
+) -> ModelResult<()> {
+    let rows: Vec<(String, i64)> = posts
+        .select_only()
+        .column(posts::Column::Title)
+        // PostgreSQL counts the window before it applies the LIMIT, so each
+        // row carries the number of all the posts.
+        .expr_as(Expr::cust("COUNT(*) OVER ()"), "total")
+        .filter(posts::Column::AuthorId.eq(author_id))
+        .order_by_desc(posts::Column::Id)
+        .limit(MAX_NAMED_DEPENDENTS)
+        .into_tuple()
+        .all(txn)
+        .await?;
+    let Some(&(_, total)) = rows.first() else {
+        return Ok(());
+    };
+    let names = rows.into_iter().map(|(title, _)| title).collect();
+    Err(ModelError::wrap(PostsInTheWay {
+        posts: Dependents { total, names },
+    }))
 }
 
 /// Writes `columns` and the save's instant on the live author `id`, and

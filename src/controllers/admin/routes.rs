@@ -254,6 +254,25 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::post("/authors/{id}/image", authors::WRITE, authors::upload_image)
             .upload()
             .serving("authors", &[AccessAction::Edit]),
+        // The author trash (AUT-04, NEW-05), as the labels' is.
+        AdminRoute::delete("/authors/{id}", authors::WRITE, authors::delete)
+            .serving("authors", &[AccessAction::Delete]),
+        AdminRoute::post("/authors/{id}/restore", authors::WRITE, authors::restore)
+            .serving("authors", &[AccessAction::Restore]),
+        AdminRoute::post("/authors/{id}/purge", authors::PURGE, authors::purge)
+            .serving("authors", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/authors/delete",
+            authors::WRITE,
+            trash::delete_ids::<authors::AuthorTrash>,
+        )
+        .serving("authors", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/authors/restore",
+            authors::WRITE,
+            trash::restore_ids::<authors::AuthorTrash>,
+        )
+        .serving("authors", &[AccessAction::Restore]),
         AdminRoute::get(
             "/authors/{id}/revisions",
             authors::HISTORY,
@@ -989,10 +1008,10 @@ mod tests {
     }
 
     #[test]
-    fn authors_are_read_with_edit_authors_or_edit_posts_and_the_rest_needs_edit_authors() {
+    fn authors_are_read_with_edit_authors_or_edit_posts_and_purged_by_admins() {
         // ADR 0007 §4: `edit posts` for the post form's author picker, which
-        // neither writes an author nor reads its history. The trash comes with
-        // its own slice.
+        // neither writes an author nor reads its history. The permanent delete
+        // asks for the `admin` role (ADR 0007 §2).
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -1010,6 +1029,11 @@ mod tests {
             (Method::POST, "", edit),
             (Method::PUT, "/{id}", edit),
             (Method::POST, "/{id}/image", edit),
+            (Method::DELETE, "/{id}", edit),
+            (Method::POST, "/{id}/restore", edit),
+            (Method::POST, "/{id}/purge", Requirement::AdminRole),
+            (Method::POST, "/delete", edit),
+            (Method::POST, "/restore", edit),
             (Method::GET, "/{id}/revisions", edit),
             (Method::GET, "/{id}/revisions/{no}", edit),
             (Method::GET, "/{id}/activity", edit),

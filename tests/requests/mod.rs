@@ -5,6 +5,7 @@ mod account;
 mod admin_activity;
 mod admin_authors;
 mod admin_authors_image;
+mod admin_authors_trash;
 mod admin_authors_write;
 mod admin_authz;
 mod admin_history;

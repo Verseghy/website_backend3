@@ -15,16 +15,21 @@
  * title and the sidebar entry are `resources.authors.name`. A name or
  * description longer than 40 characters is cut (SHR-05). A click on a row
  * opens the author's edit page; so does the row's „Szerkesztés” link, which
- * the keyboard reaches too. As in the old admin, the list has no bulk action,
- * so it selects no rows. The trash comes with its own slice.
+ * the keyboard reaches too.
+ *
+ * „Törlés”, the selection and the „Lomtár” filter are those of the label list
+ * (ADR 0011 §8, ADR 0056; `src/resources/trash/`). The server refuses to
+ * delete an author that a post has, and the notice names the posts (AUT-04).
  */
 import type { SortPayload } from "ra-core"
 
 import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { AuthorResponse } from "@/bindings/AuthorResponse"
 import { DataTable, SearchInput } from "@/components/admin"
-import { SEARCH_PARAM } from "@/data-provider/list-contract"
+import { SEARCH_PARAM, TRASH_PARAM } from "@/data-provider/list-contract"
 import { ResourceList } from "@/resources/ResourceList"
+import { TrashDataTable } from "@/resources/trash/TrashDataTable"
+import { TrashFilter } from "@/resources/trash/TrashFilter"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { AuthorImageField } from "./AuthorImageField"
@@ -35,9 +40,10 @@ import { AuthorImageField } from "./AuthorImageField"
  */
 const AUTHOR_LIST_SORT: SortPayload = { field: "name", order: "ASC" }
 
-/** The authors' filters: the search box, always in view. */
+/** The authors' filters, always in view. */
 const AUTHOR_LIST_FILTERS = [
   <SearchInput key={SEARCH_PARAM} source={SEARCH_PARAM} alwaysOn />,
+  <TrashFilter key={TRASH_PARAM} source={TRASH_PARAM} alwaysOn />,
 ]
 
 /**
@@ -51,16 +57,13 @@ export function AuthorList() {
       sort={AUTHOR_LIST_SORT}
       filters={AUTHOR_LIST_FILTERS}
     >
-      <DataTable<AuthorResponse> bulkActionButtons={false}>
+      <TrashDataTable rowButtons={<CanAccessEditButton />}>
         <DataTable.Col source="name" field={TruncatedTextField} />
         <DataTable.Col source="description" field={TruncatedTextField} />
         <DataTable.Col source="image">
           <AuthorImageField />
         </DataTable.Col>
-        <DataTable.Col cellClassName="text-right">
-          <CanAccessEditButton />
-        </DataTable.Col>
-      </DataTable>
+      </TrashDataTable>
     </ResourceList>
   )
 }

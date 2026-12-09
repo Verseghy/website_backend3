@@ -49,10 +49,11 @@ const BY_NAME = [
  * The name cells of the table's rows, top to bottom.
  *
  * @param page - the test's page.
- * @returns the locator of the first cell of every body row.
+ * @returns the locator of the second cell of every body row; the first one
+ *   has the checkbox.
  */
 function nameCells(page: Page): Locator {
-  return page.locator("table tbody tr td:first-child")
+  return page.locator("table tbody tr td:nth-child(2)")
 }
 
 /**
