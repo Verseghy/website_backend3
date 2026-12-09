@@ -38,7 +38,8 @@
  * - The edit page ends with the history panel, „Előzmények”, which ra-core
  *   does not have (ADR 0011 §8; `history/HistoryPanel.tsx`). Its
  *   „Visszaállítás erre a változatra” loads a revision into the page's form,
- *   which says so above its inputs (`history/LoadedRevision.tsx`).
+ *   which says so above its inputs (`history/LoadedRevision.tsx`). A form may
+ *   keep some fields as they are (`keepOnRevert`; ADR 0063).
  * - The edit page's „Törlés” asks first, and its notice offers the way back
  *   (`trash/TrashButtons.tsx`). The kit's deletes without asking. It shows
  *   only to an account whose access map offers `delete` on the resource.
@@ -75,6 +76,7 @@ import { HistoryPanel } from "./history/HistoryPanel"
 import {
   LoadedRevisionNotice,
   RevisionLoaderContext,
+  type KeptField,
   type RevisionLoader,
 } from "./history/LoadedRevision"
 import { rejectionValues, useNotifyRejection } from "./notify-rejection"
@@ -258,19 +260,34 @@ export function ResourceEdit({
  */
 const KEEP_TYPED_VALUES = { keepDirtyValues: true }
 
+/** The props of {@link ResourceForm}. */
+export interface ResourceFormProps extends Omit<
+  SimpleFormProps,
+  "toolbar" | "resetOptions"
+> {
+  /**
+   * The fields that „Visszaállítás erre a változatra” leaves as the form
+   * holds them, none by default: those that say who sees the record, not what
+   * it holds, such as a post's `published` and `featured` (ADR 0063). Each
+   * with the `label` of its input, if it has one of its own.
+   */
+  readonly keepOnRevert?: readonly KeptField[]
+}
+
 /**
  * The form of a resource's create and edit pages, with the `SaveToolbar`.
  *
  * @param props - the kit `SimpleForm`'s props, without `toolbar` and
- *   `resetOptions`.
+ *   `resetOptions`, and `keepOnRevert`.
  * @returns the form, wide enough for the toolbar's four buttons in a row; on
  *   an edit page it starts with the notice of a loaded revision.
  */
 export function ResourceForm({
   className,
   children,
+  keepOnRevert,
   ...props
-}: Omit<SimpleFormProps, "toolbar" | "resetOptions">) {
+}: ResourceFormProps) {
   return (
     <SimpleForm
       className={cn("max-w-xl", className)}
@@ -278,7 +295,7 @@ export function ResourceForm({
       resetOptions={KEEP_TYPED_VALUES}
       toolbar={<SaveToolbar />}
     >
-      <LoadedRevisionNotice />
+      <LoadedRevisionNotice keeps={keepOnRevert} />
       {children}
     </SimpleForm>
   )

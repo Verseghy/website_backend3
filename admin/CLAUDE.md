@@ -130,7 +130,14 @@ ADR 0005 (bindings) before changing anything here.
   project skill has the steps. Its „Visszaállítás erre a változatra” only
   fills the form; the loaded revision's number is a value of the form
   (`src/data-provider/loaded-revision.ts`), which `createWriteHandlers` sends
-  as `revert_of` with the next save.
+  as `revert_of` with the next save. It fills every field of the revision
+  but those that the form lists in `keepOnRevert` of `ResourceForm`, each
+  with its input's `label` when that is not the field's own: the post form
+  keeps `published` and `featured`, which say who sees the post, so that a
+  restore never takes a post off the website (ADR 0063; research: DECISIONS
+  R49 (D209)). Such a field keeps what the form holds, „Betöltés
+  visszavonása” leaves it alone, and the notice above the form names those
+  whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
   access gates. A colour is a `ColorInput`. A field that names other records

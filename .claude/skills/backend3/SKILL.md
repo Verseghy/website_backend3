@@ -2093,10 +2093,10 @@ one revision. The handlers are generic over the entity
    step 6) with a `recordRepresentation`: it links an entry to the resource's
    edit page, or its show page when there is none, and its type filter offers
    the resource.
-4. **The revert**, „Visszaállítás erre a változatra” (ADR 0011 §4), comes
-   with the panel and `createWriteHandlers`: the button sets each field of
-   the revision in the edit form
-   (`admin/src/resources/history/LoadedRevision.tsx`) and writes nothing, and
+4. **The revert**, „Visszaállítás erre a változatra” (ADR 0011 §4, ADR
+   0063), comes with the panel and `createWriteHandlers`: the button sets
+   each field of the revision, but those the form keeps (below), in the edit
+   form (`admin/src/resources/history/LoadedRevision.tsx`) and writes nothing, and
    the next save of the form is an update with `revert_of`. Each value
    goes, as the snapshot holds it, to the input whose `source` is the
    snapshot field's name, so the two have one name and the same shape. A
@@ -2107,10 +2107,20 @@ one revision. The handlers are generic over the entity
    answer leaves out, which is rich text (step 2), keeps what its input
    holds. An id that names no row any more is dropped, and the notice above
    the form names its field; that needs the type's `REFERENCES` (recipe 2
-   step 6). A row in the trash keeps its id.
+   step 6). A row in the trash keeps its id. A field that says who sees the
+   record rather than what it holds may stay out of the revert: the form
+   lists it in `keepOnRevert` of `ResourceForm`, with its input's `label`
+   when that differs from `resources.<resource>.fields.<field>`, and the
+   notice names it while the form holds another value than the revision.
+   Only the post form does, for `published` and `featured` (ADR 0063;
+   research: DECISIONS R49 (D209)); keeping a field of another resource out
+   needs the maintainer's answer and an ADR, since ADR 0011 §4 loads every
+   field.
 5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
    the resource's request tests. It checks who may read the three routes,
    their `404`s and the list contract's `422`s. What the answers hold is
    tested once, over the labels (`tests/requests/admin_history.rs`), and so is
    the revert in the admin (`LoadedRevision.test.tsx`). A resource with a list
-   or a picker in its form tests that a revert fills it, in the list's order.
+   or a picker in its form tests that a revert fills it, in the list's order,
+   and one with `keepOnRevert` tests that a revert leaves those fields as the
+   form holds them and fills the others (`posts/PostForm.test.tsx`).
