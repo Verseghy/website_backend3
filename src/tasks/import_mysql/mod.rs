@@ -47,7 +47,8 @@
 //!    steps import ([`session`]);
 //! 4. decodes the rows of every step, before any is written ([`row`]: a value
 //!    that breaks a global rule of §5.3 stops the run), and runs the table
-//!    steps in the insert order of data-migration.md §4.3, so far the authors
+//!    steps in the insert order of data-migration.md §4.3, so far the accounts
+//!    with their roles and grants ([`accounts`], with V10), the authors
 //!    ([`authors`]) and the labels ([`labels`], with D8's merge of duplicate
 //!    names). A step builds the target rows with pure functions and hands
 //!    them to the shared [`writer`], which writes them with their revisions
@@ -76,6 +77,7 @@
 //! The whole module, and the MySQL driver, exist only with the default Cargo
 //! feature `import-mysql` (data-migration.md §3.3).
 
+pub mod accounts;
 pub mod authors;
 pub mod expected_schema;
 pub mod files;
@@ -92,6 +94,7 @@ pub mod writer;
 use loco_rs::{
     Error, Result,
     app::AppContext,
+    prelude::Uuid,
     task::{Task, TaskInfo, Vars},
 };
 use sea_orm::DatabaseConnection;
@@ -210,7 +213,8 @@ impl Task for ImportMysql {
 /// `roles` table or a permission CHECK that differs from the code, a
 /// target table that holds a row, a source whose schema differs from the
 /// expected DDL, a `snapshot_at` earlier than the latest timestamp in the
-/// source, a legacy value that breaks a global rule (§5.3), a defect problem
+/// source, a legacy value that breaks a global rule (§5.3), legacy accounts,
+/// roles or permissions that break a rule of §6.12-§6.15, a defect problem
 /// or a row that a rule of the target refuses (`apply`), a failed check of
 /// §10, and the problems that the run collected (`RunProblems`); and any
 /// failed exchange with either database.
@@ -239,10 +243,12 @@ pub async fn run(
         let detector = DefectDetector::new(options.mode, &resolutions.file);
         // Decoded before the first table is written, so that a legacy value
         // which no mode can import stops the run at once.
+        let legacy_accounts = accounts::decode(&read)?;
         let legacy_authors = authors::decode(&read)?;
         let legacy_labels = labels::decode(&read)?;
         // In the insert order of data-migration.md §4.3. The labels step
         // returns D8's merge map, which the `post_labels` step will take.
+        accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
         authors::import(&writer, &legacy_authors, parts).await?;
         labels::import(&writer, &detector, &legacy_labels, parts).await?;
         // Last, so that a dry run has gone through every step before it

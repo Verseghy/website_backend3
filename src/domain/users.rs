@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    authz::AccountGrants,
     input::{self, FieldError, FieldRule},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::{RevisionSnapshot, SnapshotObject, UpcastStep, UpcastStepError},
@@ -237,6 +238,29 @@ pub struct UserRevision {
     /// The names of the account's extra grants
     /// (`super::authz::Permission::name`), without what its roles give.
     pub extra_permissions: BTreeSet<String>,
+}
+
+impl UserRevision {
+    /// The snapshot of an account: of a stored row
+    /// (`models::users::Model::revision_snapshot`) or of an imported one
+    /// (`super::import_mysql::accounts`), so that both keep to one allow-list.
+    ///
+    /// - `name`: the account's name.
+    /// - `email`: its e-mail address; `None` only for an anonymised row.
+    /// - `active`: whether it may sign in.
+    /// - `grants`: its roles and extra grants.
+    #[must_use]
+    pub fn of(name: &str, email: Option<&str>, active: bool, grants: &AccountGrants) -> Self {
+        let roles = grants.roles.iter().map(|role| role.name().to_owned());
+        let extra = grants.extra.iter().map(|grant| grant.name().to_owned());
+        Self {
+            name: name.to_owned(),
+            email: email.map(ToOwned::to_owned),
+            active,
+            roles: roles.collect(),
+            extra_permissions: extra.collect(),
+        }
+    }
 }
 
 /// The name of the extra grants in version 1 of [`UserRevision`].
@@ -624,7 +648,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_snapshot_of_an_account_names_its_roles_and_extra_grants() {
+        let grants = AccountGrants {
+            roles: BTreeSet::from([Role::Supervisor, Role::Writer]),
+            extra: BTreeSet::from([Permission::EditEvents]),
+        };
+        assert_eq!(
+            UserRevision::of("Próba Elek", Some("egy@example.test"), false, &grants),
+            UserRevision {
+                name: "Próba Elek".to_owned(),
+                email: Some("egy@example.test".to_owned()),
+                active: false,
+                roles: ["supervisor".to_owned(), "writer".to_owned()].into(),
+                extra_permissions: ["edit events".to_owned()].into(),
+            }
+        );
+        // An anonymised account has no address, and an account may have no
+        // role and no grant.
+        assert_eq!(
+            UserRevision::of("Törölt", None, false, &AccountGrants::default()),
+            UserRevision {
+                name: "Törölt".to_owned(),
+                email: None,
+                active: false,
+                roles: BTreeSet::new(),
+                extra_permissions: BTreeSet::new(),
+            }
+        );
+    }
+
     proptest! {
+        /// A snapshot keeps the account's fields as they are, and the names
+        /// of exactly its roles and extra grants, which read back as them.
+        #[test]
+        fn a_snapshot_of_any_account_keeps_its_fields_and_names_its_grants(
+            name in any::<String>(),
+            email in proptest::option::of(any::<String>()),
+            active in any::<bool>(),
+            roles in proptest::sample::subsequence(Role::ALL.to_vec(), 0..=Role::ALL.len()),
+            extra in proptest::sample::subsequence(
+                Permission::ALL.to_vec(),
+                0..=Permission::ALL.len(),
+            ),
+        ) {
+            let grants = AccountGrants {
+                roles: roles.into_iter().collect(),
+                extra: extra.into_iter().collect(),
+            };
+            let snapshot = UserRevision::of(&name, email.as_deref(), active, &grants);
+            prop_assert_eq!(&snapshot.name, &name);
+            prop_assert_eq!(&snapshot.email, &email);
+            prop_assert_eq!(snapshot.active, active);
+            let roles: Option<BTreeSet<Role>> =
+                snapshot.roles.iter().map(|role| Role::from_name(role)).collect();
+            prop_assert_eq!(roles, Some(grants.roles));
+            let extra: Option<BTreeSet<Permission>> = snapshot
+                .extra_permissions
+                .iter()
+                .map(|grant| Permission::from_name(grant))
+                .collect();
+            prop_assert_eq!(extra, Some(grants.extra));
+        }
+
         #[test]
         fn an_accepted_save_is_trimmed_and_storable(
             name in any::<String>(),

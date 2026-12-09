@@ -15,8 +15,8 @@
 -- - compose.yaml's `mysql` service (profile `import`) loads it into its
 --   `verseghy` database when the container initialises, so CI and local
 --   runs read a source with production's schema;
--- - tests/tasks/legacy_rows.rs loads it into the database of a test that
---   needs legacy rows;
+-- - tests/tasks/legacy_rows.rs loads it, and then access.sql beside it, into
+--   the database of a test that needs legacy rows;
 -- - tests/domain/import_source_tables.rs checks that its tables are the 17
 --   of the import's source allow-list plus the 3 that the import never
 --   reads (`newsletter`, `password_resets`, `migrations`; §9.1).

@@ -38,8 +38,11 @@ use backend3::{
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Value as Json, json};
 
-use super::{import_mysql::target_row_counts, import_mysql_source::compose_source};
-use crate::support::{ScratchDir, with_app};
+use super::{
+    import_mysql::{target_row_counts, with_importable_source},
+    import_mysql_source::task_pool,
+};
+use crate::support::ScratchDir;
 
 /// The synthetic resolution file: posts 12, 14 and 16 signed for D1. Post
 /// 14's date changed after the sign-off, and post 16 is gone from the
@@ -375,16 +378,14 @@ fn the_empty_list_leaves_every_instance_uncovered() {
     );
 }
 
-/// Compose source: the task's own `run` concludes the defect check last.
-/// A dry run whose detectors collected a problem goes through every step
-/// (the source session included), then fails naming the problem, with its
-/// Defects part complete, and leaves the target empty (ADR 0047 §2,
-/// data-migration.md §4.2).
+/// The task's own `run` concludes the defect check last. A dry run whose
+/// detectors collected a problem goes through every step (the source session
+/// included), then fails naming the problem, with its Defects part complete,
+/// and leaves the target empty (ADR 0047 §2, data-migration.md §4.2).
 #[tokio::test]
 async fn the_tasks_run_fails_a_dry_run_that_collected_a_problem_at_its_end() {
-    let pool = compose_source().await;
-    let source = &pool;
-    with_app(|_router, ctx| async move {
+    with_importable_source("", |ctx, url| async move {
+        let source = task_pool(&url);
         let scratch = ScratchDir::new("import-defects-task-dry-run");
         let loaded = loaded_from(&scratch, "version = 1\n");
         let options = options(Mode::DryRun, scratch.path().join("report"));
@@ -394,7 +395,7 @@ async fn the_tasks_run_fails_a_dry_run_that_collected_a_problem_at_its_end() {
             .run(&EarlyDates, &rows()[..1], &mut parts.defects)
             .expect("a dry run goes on");
 
-        let error = run(source, &ctx.db, &options, &loaded, &mut parts)
+        let error = run(&source, &ctx.db, &options, &loaded, &mut parts)
             .await
             .expect_err("the dry run fails at its end")
             .to_string();
@@ -415,18 +416,17 @@ async fn the_tasks_run_fails_a_dry_run_that_collected_a_problem_at_its_end() {
         for (table, rows) in target_row_counts(&ctx.db).await {
             assert_eq!(rows, 0, "{table}");
         }
+        source.close().await;
     })
     .await;
-    pool.close().await;
 }
 
-/// Compose source: an `apply` run whose every instance is signed passes the
-/// task's own `run`, and its Defects part is complete.
+/// An `apply` run whose every instance is signed passes the task's own `run`,
+/// and its Defects part is complete.
 #[tokio::test]
 async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
-    let pool = compose_source().await;
-    let source = &pool;
-    with_app(|_router, ctx| async move {
+    with_importable_source("", |ctx, url| async move {
+        let source = task_pool(&url);
         let scratch = ScratchDir::new("import-defects-task-apply");
         let loaded = loaded_from(
             &scratch,
@@ -442,13 +442,13 @@ async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
             Some(&Decision::Entry(day("2019-05-03")))
         );
 
-        run(source, &ctx.db, &options, &loaded, &mut parts)
+        run(&source, &ctx.db, &options, &loaded, &mut parts)
             .await
             .expect("nothing to refuse");
         assert!(parts.defects.is_complete());
         assert_eq!(parts.defects.records().len(), 1);
         assert!(parts.source.is_some());
+        source.close().await;
     })
     .await;
-    pool.close().await;
 }

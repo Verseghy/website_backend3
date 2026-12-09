@@ -3,17 +3,19 @@
 mod import_feature;
 // The legacy import exists only with its Cargo feature (data-migration.md §3.3).
 #[cfg(feature = "import-mysql")]
+mod import_accounts;
+#[cfg(feature = "import-mysql")]
 mod import_authors;
 #[cfg(feature = "import-mysql")]
 mod import_defects;
 #[cfg(feature = "import-mysql")]
 mod import_labels;
 #[cfg(feature = "import-mysql")]
-mod import_mysql;
+pub(crate) mod import_mysql;
 #[cfg(feature = "import-mysql")]
 mod import_mysql_session;
 #[cfg(feature = "import-mysql")]
-pub(crate) mod import_mysql_source;
+mod import_mysql_source;
 #[cfg(feature = "import-mysql")]
 mod import_mysql_target;
 #[cfg(feature = "import-mysql")]

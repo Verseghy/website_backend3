@@ -141,7 +141,8 @@ async fn apply_imports_the_authors_and_finds_their_photos() {
                 run.table("authors"),
                 json!({
                     "table": "authors", "source_table": "posts_authors", "source_rows": 4,
-                    "rows": 4, "dropped": [], "merged": [], "refused": [], "next_id": 61,
+                    "rows": 4, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
+                    "next_id": 61,
                     "exempted": [{
                         "row": "id 30", "field": "description", "exemption": "length_limit",
                         "detail": "1025 characters, over the limit of 1024",

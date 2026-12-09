@@ -154,12 +154,14 @@ async fn a_join_table_s_row_is_named_by_both_of_its_ids() {
     );
 }
 
-/// The legacy column types, `int unsigned`, `tinyint(1)`, `varchar` and a
-/// nullable `longtext`, read through the source layer.
+/// The legacy column types, `int unsigned`, `tinyint(1)`, `varchar`, a
+/// nullable `longtext` and a `TIMESTAMP`, read through the source layer.
 #[tokio::test]
 async fn the_legacy_column_types_decode() {
     with_legacy_rows(
-        "INSERT INTO posts_labels (id, name, color) VALUES (4294967295, 'Őszi hír', '#1e88E5'); \
+        "INSERT INTO users (id, name, email, password, created_at) VALUES (5, 'Próba Elek', \
+         'elek@example.test', '', '2024-10-27 00:30:15'); \
+         INSERT INTO posts_labels (id, name, color) VALUES (4294967295, 'Őszi hír', '#1e88E5'); \
          INSERT INTO colleagues_data (id, name, jobs, category) VALUES (7, NULL, 'tanár', 1); \
          INSERT INTO posts_data (id, title, color, images, created_at, updated_at, featured, \
          published) VALUES (9, 'Hír', '#000000', '[]', '2021-01-01', '2021-01-01', 2, 1);",
@@ -197,6 +199,20 @@ async fn the_legacy_column_types_decode() {
             let message = post.boolean("featured").expect_err("2").to_string();
             assert!(
                 message.contains("`posts_data`, id 9, column `featured`: the value is 2"),
+                "{message}"
+            );
+
+            // A UTC instant, in an hour that a Budapest clock shows twice.
+            let row = read("users", &["id", "name", "created_at", "updated_at"]).await;
+            let user = LegacyRow::new(table("users"), &row, &["id"]).expect("a key");
+            assert_eq!(
+                user.optional_instant("created_at").expect("TIMESTAMP"),
+                Some("2024-10-27T00:30:15Z".parse().expect("RFC 3339"))
+            );
+            assert_eq!(user.optional_instant("updated_at").expect("NULL"), None);
+            let message = user.optional_instant("name").expect_err("text").to_string();
+            assert!(
+                message.starts_with("reading `users`.`name` (id 5) from the source failed: "),
                 "{message}"
             );
             source.close().await;

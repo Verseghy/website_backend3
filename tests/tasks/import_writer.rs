@@ -3,9 +3,9 @@
 //! migrated database: what it writes beside the rows, how each rule of the
 //! target refuses a row in both modes, and where the identity sequence ends.
 //!
-//! The tests write into `labels`, the first table the import fills, with rows
-//! made here, so that a row can break a rule that the labels step itself
-//! would have checked; no MySQL source is read. Every name is invented.
+//! The tests write into `labels`, and into `user_roles` for a join table, with
+//! rows made here, so that a row can break a rule that the step itself would
+//! have checked; no MySQL source is read. Every name is invented.
 
 use std::{num::NonZeroU32, path::Path};
 
@@ -23,10 +23,10 @@ use backend3::{
         input::{FieldError, FieldRule},
         labels::LabelRevision,
     },
-    models::{activity_log, labels, revisions},
+    models::{activity_log, labels, revisions, user_roles},
     tasks::import_mysql::{
         target::in_import_transaction,
-        writer::{BATCH_ROWS, EntityRow, EntityTable, TableWriter},
+        writer::{BATCH_ROWS, EntityRow, EntityTable, JoinRow, JoinTable, TableWriter},
     },
 };
 use chrono::{DateTime, Utc};
@@ -497,6 +497,159 @@ async fn a_failed_check_stops_the_run_and_shows_in_the_report() {
         );
         assert_eq!(label_ids(db).await, Vec::<i64>::new(), "rolled back");
         assert_eq!(take_next_id(db).await, 1, "the sequence too");
+    })
+    .await;
+}
+
+/// The assignment of the role `role_id` to the account `user_id`.
+fn assignment(role_id: i64, user_id: i64) -> JoinRow<user_roles::ActiveModel> {
+    JoinRow {
+        key: RowKey::new(vec![("role_id", role_id), ("model_id", user_id)]),
+        row: user_roles::ActiveModel {
+            user_id: Set(user_id),
+            role_id: Set(role_id),
+        },
+    }
+}
+
+/// Writes `rows` into `user_roles`, from a legacy table of `source_rows` rows
+/// of which one is dropped, beside the accounts 1 to 600, in an import
+/// transaction of `mode`.
+async fn write_assignments(
+    db: &DatabaseConnection,
+    mode: Mode,
+    source_rows: usize,
+    rows: impl IntoIterator<Item = JoinRow<user_roles::ActiveModel>>,
+) -> (Result<()>, TableReport) {
+    let source = SourceFacts::checked(Vec::new(), None, snapshot_at()).expect("no timestamp");
+    let legacy = SourceTable::from_name("model_has_roles").expect("allow-listed");
+    let mut table = JoinTable::new(legacy, source_rows);
+    table.drop_rows(1);
+    for row in rows {
+        table.add(row);
+    }
+    let mut reports = Vec::new();
+    let result = in_import_transaction(db, mode, async |txn| {
+        txn.execute_unprepared(
+            "INSERT INTO users (id, pid, name, email) OVERRIDING SYSTEM VALUE \
+             SELECT n, gen_random_uuid(), 'Próba', n || '@example.test' \
+             FROM generate_series(1, 600) n",
+        )
+        .await?;
+        TableWriter {
+            txn,
+            mode,
+            snapshot_at: snapshot_at(),
+            resolutions: FileDigest::of(b"version = 1\n"),
+            source: &source,
+            storage_root: Path::new("no-such-storage-root"),
+        }
+        .write_links(table, &mut reports)
+        .await
+    })
+    .await;
+    assert_eq!(reports.len(), 1, "one report, also for a failed table");
+    (result, reports.remove(0))
+}
+
+/// A join table over more than one batch: its rows, one activity entry, V1,
+/// and no revision, sequence, V2 or V3 (data-migration.md §5.1, §5.4).
+#[tokio::test]
+async fn a_join_table_is_written_with_one_entry_and_no_revision() {
+    with_app(|_router, ctx| async move {
+        let rows = (1..=600).map(|user_id| assignment(1, user_id));
+        let (result, report) = write_assignments(&ctx.db, Mode::Apply, 601, rows).await;
+        result.expect("every row is written");
+        let legacy = SourceTable::from_name("model_has_roles").expect("allow-listed");
+        let mut expected = TableReport::join("user_roles", legacy, 601, 1);
+        expected.rows = 600;
+        expected.checks.v1 = CheckOutcome::Passed;
+        assert_eq!(report, expected);
+        assert_eq!(
+            scalar::<i64>(&ctx.db, "SELECT count(*) FROM user_roles").await,
+            600
+        );
+        assert_eq!(
+            scalar::<i64>(&ctx.db, "SELECT count(*) FROM revisions").await,
+            0
+        );
+        let entries = activity_log::Entity::find()
+            .all(&ctx.db)
+            .await
+            .expect("entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entity_type.as_deref(), Some("user_roles"));
+        let details = entries[0].details.as_ref().expect("details");
+        assert_eq!(
+            (&details["source_rows"], &details["rows"]),
+            (&json!(601), &json!(600))
+        );
+    })
+    .await;
+}
+
+/// A dry run goes on without the rows that a foreign key or the primary key
+/// refuses; `apply` stops at the first. A missing row and an unset column
+/// stop both.
+#[tokio::test]
+async fn a_join_table_collects_refused_rows_and_fails_on_a_wrong_count() {
+    with_app(|_router, ctx| async move {
+        let rows = || {
+            [
+                assignment(1, 5),
+                assignment(1, 601),
+                assignment(1, 5),
+                assignment(9, 6),
+                assignment(2, 5),
+            ]
+        };
+        let (result, report) = write_assignments(&ctx.db, Mode::DryRun, 6, rows()).await;
+        result.expect("a dry run goes on");
+        assert_eq!((report.rows, report.checks.v1), (2, CheckOutcome::Passed));
+        let expected = [
+            "`user_roles` role_id 1, model_id 601 is refused by FOREIGN KEY",
+            "`user_roles` role_id 1, model_id 5 is refused by UNIQUE",
+            "`user_roles` role_id 9, model_id 6 is refused by FOREIGN KEY",
+        ];
+        let found = refused(&report);
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (found, expected) in found.iter().zip(expected) {
+            assert!(found.starts_with(expected), "{found}");
+        }
+
+        let (result, report) = write_assignments(&ctx.db, Mode::Apply, 6, rows()).await;
+        let message = result.expect_err("apply stops").to_string();
+        assert!(
+            message.starts_with(&format!("refusing to import: {}", expected[0])),
+            "{message}"
+        );
+        assert_eq!(report.refused.len(), 1);
+
+        for mode in [Mode::DryRun, Mode::Apply] {
+            let one = [assignment(1, 5)];
+            let (result, report) = write_assignments(&ctx.db, mode, 3, one).await;
+            let message = result.expect_err("a legacy row is missing").to_string();
+            assert!(
+                message
+                    .starts_with("refusing to import: V1 failed for `user_roles`: it has 1 rows"),
+                "{message}"
+            );
+            assert_eq!(report.checks.v1, CheckOutcome::Failed);
+
+            let mut unset = assignment(1, 5);
+            unset.row.role_id = NotSet;
+            let (result, _) = write_assignments(&ctx.db, mode, 2, [unset]).await;
+            let message = result.expect_err("an unset column").to_string();
+            assert!(
+                message.contains("leaves the column `role_id` of role_id 1, model_id 5 unset"),
+                "{message}"
+            );
+        }
+        assert_eq!(
+            scalar::<i64>(&ctx.db, "SELECT count(*) FROM users").await,
+            0,
+            "nothing is left"
+        );
     })
     .await;
 }

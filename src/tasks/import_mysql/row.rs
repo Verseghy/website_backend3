@@ -19,6 +19,7 @@
 
 use std::num::NonZeroU32;
 
+use chrono::{DateTime, Utc};
 use loco_rs::{Error, Result};
 use sqlx::{MySql, Row, mysql::MySqlRow};
 
@@ -122,6 +123,20 @@ impl<'r> LegacyRow<'r> {
         self.value::<Vec<u8>>(column)?
             .map(|bytes| self.cell(column).text(bytes).map_err(Error::msg))
             .transpose()
+    }
+
+    /// The instant in the `TIMESTAMP` column `column`, or `None` for NULL,
+    /// which the step replaces with `snapshot_at` and counts in the report
+    /// (data-migration.md §5.2).
+    ///
+    /// - `column`: a `TIMESTAMP` column, read in the `+00:00` source session,
+    ///   so that the value the server returns is UTC.
+    ///
+    /// # Errors
+    ///
+    /// A column that is missing or of another type.
+    pub fn optional_instant(&self, column: &'static str) -> Result<Option<DateTime<Utc>>> {
+        self.value(column)
     }
 
     /// The flag in the `tinyint(1)` column `column`.

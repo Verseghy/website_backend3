@@ -150,16 +150,34 @@ loaded at every start with the legacy schema of
 `tests/fixtures/legacy/schema.sql` and no rows, on `127.0.0.1:3306`. Its
 account `loco`/`loco` (throwaway values, not secrets) has exactly the
 cut-over source account's grants, `SELECT` and `LOCK TABLES` on `verseghy`.
-A test that needs legacy rows makes a database of its own in that server
-with `with_legacy_rows` (`tests/tasks/legacy_rows.rs`), through the second
-account `loco_rows` (no password), which may write only
+The import refuses that database, because it has no roles
+(data-migration.md §6.13). A test whose run goes through, or that needs
+legacy rows, makes a database of its own in that server with
+`with_legacy_rows` (`tests/tasks/legacy_rows.rs`), which also loads the
+legacy roles and permissions of `tests/fixtures/legacy/access.sql`, through
+the second account `loco_rows` (no password), which may write only
 databases named `verseghy_test_...`. A container made before that account
 existed refuses those tests; `podman-compose --profile import up -d mysql`
 makes it again from the changed `compose.yaml`.
 The import_mysql tests read it, so the test suite needs it running; a test
 that cannot reach it fails and says how to start it. Its URL is
-`mysql://loco:loco@127.0.0.1:3306/verseghy`; set it as
-`IMPORT_SOURCE_DATABASE_URL` for a local `cargo loco task import_mysql`.
+`mysql://loco:loco@127.0.0.1:3306/verseghy`. For a local
+`cargo loco task import_mysql` that goes through, load `schema.sql` and
+`access.sql` into a database `verseghy_test_<name>` of your own with the
+container's own client, from the checkout that started it (or with
+`docker compose`):
+
+```sh
+{ echo 'CREATE DATABASE verseghy_test_local; USE verseghy_test_local;'
+  cat tests/fixtures/legacy/schema.sql tests/fixtures/legacy/access.sql; } \
+  | podman-compose --profile import exec -T mysql mysql -h 127.0.0.1 -u loco_rows
+```
+
+Then set
+`IMPORT_SOURCE_DATABASE_URL=mysql://loco_rows@127.0.0.1:3306/verseghy_test_local`.
+Add your own legacy rows the same way; the next start of the container
+empties the server, or drop the database with
+`DROP DATABASE verseghy_test_local` through the same client.
 In `test`, `development` and `e2e` the task refuses a source that is not
 local (localhost, 127.0.0.1, ::1 or a Unix socket), the container-network
 name `mysql` included (ADR 0024 §4, layer 3), and it reads only the legacy
@@ -191,17 +209,22 @@ entry pins the index image that editors set in the source, and an N7
 entry whose unchanged body no longer has an unplanned removal is listed
 as no longer needed, not a problem (research: DECISIONS R38 (D161)).
 The steps write their tables through one writer
-(`src/tasks/import_mysql/writer.rs`), so far `authors` from `posts_authors`
+(`src/tasks/import_mysql/writer.rs`), so far `users`, `user_roles` and
+`user_permissions` from the legacy accounts, `authors` from `posts_authors`
 and `labels` from `posts_labels`, whose duplicate names D8 merges as the
 resolution list says: bulk inserts with every value explicit, an `import`
 revision per row, one `import` activity entry per table, also for an empty
 one, the identity sequence above every id MySQL issued, the checks V1 to V3
 of data-migration.md §10, and V7, which looks below `storage_root` for every
 file that a row names in a column of `FILE_OWNERS` and fails either mode
-after the last table, naming every missing one. A row that a constraint or
-a kept field rule refuses, a NULL for a `NOT NULL` target column included,
-stops `apply` with its table, id and rule; a dry run leaves it out, lists
-it and fails at its end. A legacy value that cannot be read (§5.3: invalid
+after the last table, naming every missing one. A join table gets its rows,
+its activity entry and V1. The accounts step
+(`src/tasks/import_mysql/accounts.rs`) first checks the legacy accounts,
+roles and permissions as a whole, which stops both modes, and ends with V10;
+no message or report shows an account's name, address or hash. A row that a
+constraint or a kept field rule refuses, a NULL for a `NOT NULL` target
+column included, stops `apply` with its table, id and rule; a dry run leaves
+it out, lists it and fails at its end. A legacy value that cannot be read (§5.3: invalid
 UTF-8, U+0000, a `tinyint(1)` other than 0 or 1, a row id out of range)
 stops both.
 Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
