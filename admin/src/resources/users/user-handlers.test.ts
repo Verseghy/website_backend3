@@ -1,12 +1,13 @@
 /**
- * The reader of one account, the request of a save, and the address of a
- * role's accounts.
+ * The readers of one account and of an issued reset link, the request of a
+ * save, and the address of a role's accounts.
  */
 import { describe, expect, it } from "vitest"
 
 import type { UserResponse } from "@/bindings/UserResponse"
 
 import {
+  parseResetLink,
   parseUser,
   userEditRequest,
   userRequest,
@@ -91,6 +92,25 @@ describe("userEditRequest", () => {
       )
     }
   )
+})
+
+describe("parseResetLink", () => {
+  const issued = {
+    link: "https://admin.example.test/admin/jelszo-visszaallitas#token=a",
+    expires_at: "2026-12-10T10:00:00Z",
+  }
+
+  it("reads the link and its expiry, and nothing else", () => {
+    expect(parseResetLink({ ...issued, id: 7 })).toEqual(issued)
+  })
+
+  it.each([
+    ["no object", null],
+    ["no link", { ...issued, link: undefined }],
+    ["an expiry that is no instant", { ...issued, expires_at: "holnap" }],
+  ])("refuses %s", (_case, value) => {
+    expect(parseResetLink(value)).toBeUndefined()
+  })
 })
 
 describe("usersWithRoleSearch", () => {

@@ -48,9 +48,11 @@ ADR 0005 (bindings) before changing anything here.
   by `createTrashHandlers`, the trash steps of several records, which
   answer what became of each: `trashMany` and `restoreMany` of a resource,
   from the same call, and `restoreMany` and `purgeMany` of the global trash,
-  the activity log's `getActors`, the accounts its filter offers, and
+  the activity log's `getActors`, the accounts its filter offers,
   `getDefaults`, what only the server can fill into a form
-  (`src/data-provider/defaults-methods.ts`). They are called through
+  (`src/data-provider/defaults-methods.ts`), and `issueResetLink`, whose answer
+  holds a credential and is never cached
+  (`src/data-provider/credential-methods.ts`). They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
@@ -470,8 +472,9 @@ ADR 0005 (bindings) before changing anything here.
   sending the old values. A switch that the account may not change gets
   `readOnly`, never `disabled`: react-hook-form leaves a disabled input out
   of the save. A question with more in its record than the stored fields
-  (`toggled` of a user) is a `useQuery` of its own under
-  `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx`.
+  (`toggled` or `credential` of a user) is a `useQuery` of its own under
+  `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx` and `ResetLinkButton.tsx`
+  of `src/resources/users/`.
   No kit button asks `canAccess`, so the create, edit and bulk-delete
   buttons are the wrappers of `src/auth/access-buttons.tsx`
   (`CanAccessCreateButton`, `CanAccessEditButton`,

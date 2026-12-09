@@ -549,6 +549,20 @@ export const hu = {
         own_grants:
           "A saját szerepköreidet és egyéni jogosultságaidat nem módosíthatod.",
       },
+      // The one-time link for another account (ADR 0006 §5): the question, then
+      // the link itself, shown once.
+      reset_link: {
+        title: "Jelszó-visszaállító link",
+        ask: "Egyszer használható linket adsz ki, amellyel %{name} új jelszót állíthat be. A korábban kiadott, még fel nem használt link érvényét veszti, és a fiókot minden eszközön kijelentkeztetjük. Ha a fióknak már van jelszava, az a link felhasználásáig érvényes marad.",
+        issue: "Link kiadása",
+        once: "Másold ki most, mert többször nem jelenik meg! Személyesen vagy iskolai csatornán add át neki: %{name}.",
+        link: "Link",
+        copy: "Másolás",
+        copied: "A link a vágólapon van.",
+        copy_failed:
+          "Nem sikerült a másolás. Jelöld ki a linket, és másold ki kézzel!",
+        expires: "Eddig használható: %{until}",
+      },
     },
     media: {
       name: "Médiatár |||| Médiatár",
@@ -1207,6 +1221,14 @@ export const hu = {
       "Csak olyan jogosultságot adhatsz, amely neked is megvan, és csak olyan szerepkört, amelynek minden jogosultsága neked is megvan.",
     "user.last_admin":
       "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle. Előbb adj másnak is ilyen szerepkört!",
+    // An action on an account with the admin role by someone without it, such
+    // as the issue of a reset link (ADR 0007 §6).
+    "user.admin_account":
+      "Egy adminisztrátor fiókjával ezt csak adminisztrátor teheti meg.",
+    // A reset link for one's own account: one's own password changes with the
+    // current one (ADR 0006 §6).
+    "user.own_credential":
+      "A saját fiókodhoz nem adhatsz ki linket. A jelszavadat a Jelszó módosítása oldalon cserélheted le, a jelenlegi jelszavaddal.",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",

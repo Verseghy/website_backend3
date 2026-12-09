@@ -119,6 +119,10 @@ const NEVER_WRITTEN: &[(&str, &str)] = &[
         "login_throttle_addresses",
         "the sign-in throttle's failures per client address, written by the same attempts",
     ),
+    (
+        "password_reset_tokens",
+        "the one-time reset links, which are issued in backend3 only",
+    ),
 ];
 
 /// Every table of the migrated schema is on one of the lists, so an entity

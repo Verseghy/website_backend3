@@ -20,6 +20,7 @@ mod owned_files;
 mod pages;
 mod posts;
 mod posts_write;
+mod reset_links;
 mod revisions;
 mod roles;
 mod safety_net;

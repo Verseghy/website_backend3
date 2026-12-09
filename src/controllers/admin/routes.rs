@@ -122,8 +122,8 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, account, activity, auth, authors, authz, error_response, history, labels,
-    media_library, origin, pages, posts,
+    JSON_BODY_LIMIT, account, activity, auth, authors, authz, credentials, error_response, history,
+    labels, media_library, origin, pages, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -345,6 +345,15 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("users", &[AccessAction::Create]),
         AdminRoute::put("/users/{id}", users::WRITE, users::update)
             .serving("users", &[AccessAction::Edit]),
+        // The issue of a credential (ADR 0006 §5), an action of the account's
+        // page that comes with `edit`; the guards of ADR 0007 §6 are the
+        // handler's.
+        AdminRoute::post(
+            "/users/{id}/reset-link",
+            users::WRITE,
+            credentials::issue_reset_link,
+        )
+        .serving("users", &[AccessAction::Edit]),
         AdminRoute::get(
             "/users/{id}/revisions",
             users::HISTORY,
@@ -1044,8 +1053,8 @@ mod tests {
 
     #[test]
     fn every_user_route_asks_for_edit_users() {
-        // ADR 0007 §4, §5. The roles and grants, the credentials, the
-        // deactivation and the trash come with their own slices.
+        // ADR 0007 §4, §5. The temporary password, the deactivation and the
+        // trash come with their own slices.
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -1062,6 +1071,7 @@ mod tests {
             (Method::GET, "/{id}"),
             (Method::POST, ""),
             (Method::PUT, "/{id}"),
+            (Method::POST, "/{id}/reset-link"),
             (Method::GET, "/{id}/revisions"),
             (Method::GET, "/{id}/revisions/{no}"),
             (Method::GET, "/{id}/activity"),

@@ -29,6 +29,7 @@ mod m20261207_230000_pages;
 mod m20261208_000000_login_throttle_addresses;
 mod m20261208_000100_activity_account_locked;
 mod m20261208_060400_activity_media_folder_create;
+mod m20261209_010000_password_reset_tokens;
 // Generated `mod` lines go above the first line naming `pub struct Migrator`,
 // which is this one, so the doc comment below stays attached to the struct
 // (the `missing_docs` lint requires that).
@@ -54,6 +55,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261208_000000_login_throttle_addresses::Migration),
             Box::new(m20261208_000100_activity_account_locked::Migration),
             Box::new(m20261208_060400_activity_media_folder_create::Migration),
+            Box::new(m20261209_010000_password_reset_tokens::Migration),
             // inject-above (do not remove this comment)
         ]
     }

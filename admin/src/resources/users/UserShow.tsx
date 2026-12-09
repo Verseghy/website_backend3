@@ -1,8 +1,9 @@
 /**
  * An account's page (parity RBAC-02, NEW-10): what the list shows of it, read
- * only, with „Szerkesztés” beside the title. It also opens for an account in
- * the trash, which the list leaves out, and says so: other records keep naming
- * the account (ADR 0006 §7). Such an account cannot be edited.
+ * only, with „Jelszó-visszaállító link” and „Szerkesztés” beside the title. It
+ * also opens for an account in the trash, which the list leaves out, and says
+ * so: other records keep naming the account (ADR 0006 §7). Such an account
+ * cannot be edited and gets no link.
  */
 import { useRecordContext } from "ra-core"
 
@@ -11,6 +12,7 @@ import type { UserResponse } from "@/bindings/UserResponse"
 import { RecordField, Show } from "@/components/admin"
 import { PermissionBadges, RoleBadges } from "@/resources/authz-badges"
 
+import { ResetLinkButton } from "./ResetLinkButton"
 import { LastLogin, UserStatusBadge } from "./user-fields"
 
 /**
@@ -30,7 +32,14 @@ function EditAction() {
  */
 export function UserShow() {
   return (
-    <Show actions={<EditAction />}>
+    <Show
+      actions={
+        <div className="flex flex-wrap justify-end gap-2">
+          <ResetLinkButton />
+          <EditAction />
+        </div>
+      }
+    >
       <div className="flex flex-col gap-4">
         <RecordField<UserResponse> source="name" />
         <RecordField<UserResponse> source="email" />

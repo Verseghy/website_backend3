@@ -35,9 +35,9 @@ import {
 /**
  * The part of a `/auth/me` answer that an access question reads: the
  * access map, and what a record-level rule may need about the account (its
- * e-mail address for the "no self-changes" guard, its effective permissions,
- * and whether it holds the `admin` role). An account's record has no `pid`, and
- * an address names one account.
+ * e-mail address, which tells its own record, its effective permissions, and
+ * whether it holds the `admin` role). An account's record has no `pid`, and an
+ * address names one account.
  */
 export type AccessSubject = Pick<
   MeResponse,
@@ -116,13 +116,39 @@ function mayToggleGrant(
 }
 
 /**
+ * The guards on issuing a credential for an account, such as a reset link
+ * (`check_credential_issue`): not for one's own, and for an account with the
+ * `admin` role only with that role (ADR 0006 §5, ADR 0007 §6).
+ *
+ * @param record - the account as stored, with a `credential` member. A
+ *   question without it is about the account's fields, which these guards do
+ *   not hold.
+ * @param subject - the signed-in account.
+ * @returns whether the guards allow it.
+ */
+function mayIssueCredential(
+  record: Readonly<Record<string, unknown>>,
+  subject: AccessSubject
+): boolean {
+  return (
+    record.credential === undefined ||
+    (record.email !== subject.email &&
+      (subject.is_admin ||
+        // Roles that cannot be read may hold the admin role.
+        readRoles(record.roles)?.includes("admin") === false))
+  )
+}
+
+/**
  * The record-level rules, by ra-core resource name: the admin's mirror of
  * the rules in `src/domain/authz.rs` (ADR 0007 §5, §7).
  *
  * - `posts`: a published post is edited only with `publish posts`, the writer
  *   lock (`may_edit_post`; ADR 0018 §1.2).
- * - `users`: {@link mayToggleGrant}. The edit page asks about each role and
- *   permission of its checklists (`resources/users/GrantInputs.tsx`).
+ * - `users`: {@link mayToggleGrant}, which the edit page asks about each role
+ *   and permission of its checklists (`resources/users/GrantInputs.tsx`), and
+ *   {@link mayIssueCredential}, which `resources/users/ResetLinkButton.tsx`
+ *   asks. Each lets a question through that is not its own.
  *
  * A rule comes with the same rule in Rust and the cases with a record in
  * `tests/fixtures/authz_cases.json`; `./authz-cases.test.ts` fails for a rule
@@ -143,7 +169,8 @@ export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
     record.published !== true ||
     permissions.includes("publish posts"),
   users: (action, record, subject) =>
-    action !== "edit" || mayToggleGrant(record, subject),
+    action !== "edit" ||
+    (mayIssueCredential(record, subject) && mayToggleGrant(record, subject)),
 }
 
 /**
