@@ -67,8 +67,8 @@ export type RecordRule = (
  * The record-level rules, by ra-core resource name: the admin's mirror of
  * the rules in `src/domain/authz.rs` (ADR 0007 §5, §7).
  *
- * - `posts`: a published post is not edited (`may_edit_post`). The publishing
- *   slice lets `publish posts` edit it.
+ * - `posts`: a published post is edited only with `publish posts`, the writer
+ *   lock (`may_edit_post`; ADR 0018 §1.2).
  *
  * The users slice adds the guards of ADR 0007 §6. A rule comes with the same
  * rule in Rust and the cases with a record in
@@ -78,13 +78,17 @@ export type RecordRule = (
  * ra-core caches each answer under the record's id only (`useCanAccess`'s
  * query key holds `recordId`, not the record), so a rule that reads a field
  * that can change, such as a post's `published`, keeps its old answer for
- * that record until the question is asked again. The slice whose screens
- * change such a field (publishing) calls `invalidateAccessChecks`
- * (`./access-checks.ts`) after the record changed, for example in the save's
- * `onSuccess`, and tests it.
+ * that record until the question is asked again. A screen that shows such a
+ * field calls `invalidateAccessChecks` (`./access-checks.ts`) once it renders
+ * the changed record, as the post form does, and tests it. In the save's
+ * `onSuccess` it would be too early: the question would be asked with the
+ * record of the last render.
  */
 export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
-  posts: (action, record) => action !== "edit" || record.published !== true,
+  posts: (action, record, { permissions }) =>
+    action !== "edit" ||
+    record.published !== true ||
+    permissions.includes("publish posts"),
 }
 
 /**

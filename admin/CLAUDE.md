@@ -456,8 +456,15 @@ ADR 0005 (bindings) before changing anything here.
   cases with a record to `../tests/fixtures/authz_cases.json`, which
   `src/auth/authz-cases.test.ts` and the Rust test
   `tests/domain/authz_cases.rs` both run; a rule that reads a field that
-  can change also invalidates the cached answers after a save, since
-  ra-core keys them by the record's id only.
+  can change also invalidates the cached answers once the changed record is
+  rendered, since ra-core keys them by the record's id only
+  (`useAccessOfShownState` of the post form). ra-core's page components ask
+  without a record, so a form that such a rule may lock asks `useCanAccess`
+  with it. A save that such a rule refuses makes the page read the record
+  again (`useReadAgainWhenLocked` of the post form), or the form would go on
+  sending the old values. A switch that the account may not change gets
+  `readOnly`, never `disabled`: react-hook-form leaves a disabled input out
+  of the save.
   No kit button asks `canAccess`, so the create, edit and bulk-delete
   buttons are the wrappers of `src/auth/access-buttons.tsx`
   (`CanAccessCreateButton`, `CanAccessEditButton`,

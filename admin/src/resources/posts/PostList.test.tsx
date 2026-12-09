@@ -55,7 +55,7 @@ const POSTS: readonly PostResponse[] = [
   },
 ]
 
-/** An invented account with every post action that has a route. */
+/** An invented writer: `edit posts` without `publish posts`. */
 const ME: MeResponse = {
   pid: "5d2f8b61-90c3-4e7a-b1d4-6c8e0f2a3b4c",
   name: "Próba Szerkesztő",
@@ -71,19 +71,20 @@ const ME: MeResponse = {
 const FIRST_PAGE = "/api/admin/posts?page=1&perPage=25&sort=date&order=DESC"
 
 /**
- * Mounts the admin at `entry`, signed in as {@link ME}.
+ * Mounts the admin at `entry`, signed in as {@link ME} unless told otherwise.
  *
  * @param entry - the initial path.
  * @param posts - the posts that the list answers.
+ * @param me - the account.
  * @returns the memory router, the query client, and a function that gives the
  *   post requests sent so far (path and query).
  */
-function mountAdmin(entry: string, posts = POSTS) {
+function mountAdmin(entry: string, posts = POSTS, me = ME) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     switch (pathname) {
       case "/api/admin/auth/me":
-        return Response.json(ME)
+        return Response.json(me)
       case "/api/admin/posts":
         return Response.json({ data: posts, total: posts.length })
       case "/api/admin/posts/defaults":
@@ -302,11 +303,21 @@ describe("the ways to the form", () => {
     })
   })
 
-  it("leave out the page of a published post", async () => {
+  it("leave out the page of a published post for a writer", async () => {
     const { queryClient } = mountAdmin("/admin/posts/2/show")
     expect(await screen.findByText("Csiga szakkör")).toBeInTheDocument()
     await accessChecksAnswered(queryClient)
     expect(screen.queryByRole("link", { name: hu.ra.action.edit })).toBeNull()
+  })
+
+  it("have the page of a published post with „publish posts”", async () => {
+    mountAdmin("/admin/posts/2/show", POSTS, {
+      ...ME,
+      permissions: ["edit posts", "publish posts"],
+    })
+    expect(
+      await screen.findByRole("link", { name: hu.ra.action.edit })
+    ).toHaveAttribute("href", "/admin/posts/2")
   })
 })
 

@@ -1,9 +1,10 @@
 /**
- * The post forms (parity POS-F01, POS-H11, POS-H14; SHR-06, SHR-07, SHR-08,
- * SHR-18, NEW-06) in the whole admin over one `fetch` stub: the tabs, the
- * server's today on a new post and on an undated draft, the labels and the
+ * The post forms (parity POS-F01, POS-H04, POS-H11, POS-H14; SHR-06, SHR-07,
+ * SHR-08, SHR-18, NEW-06) in the whole admin over one `fetch` stub: the tabs,
+ * the server's today on a new post and on an undated draft, the labels and the
  * author, what each save sends, the refusals at their inputs, the history with
- * a revert, and a published post, which is read only. The picker itself is
+ * a revert, the switches of the „Közzététel” tab, and a published post, which
+ * is read only without „publish posts” (ADR 0018 §1.2). The picker itself is
  * tested in `RecordPicker.test.tsx`. What every resource form shares is
  * tested with the labels (`labels/LabelForm.test.tsx`, `history/`), and the
  * tabs in `FormTabs.test.tsx`. The rules are the server's
@@ -62,7 +63,7 @@ const AUTHORS = [
   { id: 8, name: "Alma szakkör" },
 ].map((author) => ({ ...author, description: null, image: null }))
 
-/** An invented account with every post action that has a route. */
+/** An invented writer: `edit posts` without `publish posts`. */
 const ME: MeResponse = {
   pid: "8e4b1c27-6d95-4f3a-a0c8-2b7f9d1e5c46",
   name: "Próba Szerkesztő",
@@ -72,6 +73,13 @@ const ME: MeResponse = {
   permissions: ["edit posts"],
   is_admin: false,
   access: { posts: ["list", "show", "create", "edit", "history"] },
+}
+
+/** An invented editor who may publish. */
+const PUBLISHER: MeResponse = {
+  ...ME,
+  permissions: ["edit posts", "publish posts"],
+  access: { posts: ["list", "show", "create", "edit", "publish", "history"] },
 }
 
 /** The post's two revisions, newest first. */
@@ -108,9 +116,11 @@ const { tabs, help } = hu.resources.posts
  * and save of a post.
  *
  * @param entry - the initial path.
- * @param options - `post`: the post, {@link DRAFT} by default; `refuse`: the
- *   answer to the first save, if it is refused; `defaults`: the answer to the
- *   question for today's date, {@link TODAY} by default.
+ * @param options - `post`: the post, {@link DRAFT} by default, or a function
+ *   that gives it for each answer; `me`: the signed-in account, {@link ME} by
+ *   default; `refuse`: the answer to the first save, if it is refused;
+ *   `defaults`: the answer to the question for today's date, {@link TODAY} by
+ *   default.
  * @returns the memory router, the query client, the saves received so far,
  *   each as its method and path and its parsed body, and the paths read.
  */
@@ -118,16 +128,19 @@ function mount(
   entry: string,
   {
     post = DRAFT,
+    me = ME,
     refuse,
     defaults = () => Response.json({ date: TODAY }),
   }: {
-    readonly post?: PostResponse
+    readonly post?: PostResponse | (() => PostResponse)
+    readonly me?: MeResponse
     readonly refuse?: () => Response
     readonly defaults?: () => Response
   } = {}
 ) {
   const saves: [string, unknown][] = []
   const reads: string[] = []
+  const current = () => (typeof post === "function" ? post() : post)
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname, searchParams } = new URL(
       String(input),
@@ -147,12 +160,12 @@ function mount(
       saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
       return saves.length === 1 && refuse !== undefined
         ? refuse()
-        : Response.json(post, { status: method === "POST" ? 201 : 200 })
+        : Response.json(current(), { status: method === "POST" ? 201 : 200 })
     }
     reads.push(path)
     switch (path) {
       case "/auth/me":
-        return Response.json(ME)
+        return Response.json(me)
       case "/posts/defaults":
         return defaults()
       case "/labels":
@@ -160,9 +173,9 @@ function mount(
       case "/authors":
         return page(AUTHORS)
       case "/posts":
-        return Response.json({ data: [post], total: 1 })
+        return Response.json({ data: [current()], total: 1 })
       case "/posts/7":
-        return Response.json(post)
+        return Response.json(current())
       case "/posts/7/revisions":
         return Response.json({ data: REVISIONS, total: REVISIONS.length })
       case "/posts/7/revisions/1":
@@ -216,6 +229,27 @@ const dateInput = () => screen.getByRole("textbox", { name: /^Dátum/ })
 
 /** The colour's text field. */
 const colorInput = () => screen.getByRole("textbox", { name: /^Szín/ })
+
+/** The switches of the „Közzététel” tab, whether it is open or not. */
+const switches = () => ({
+  published: screen.getByRole("switch", {
+    name: hu.enums.post_state.published,
+    hidden: true,
+  }),
+  featured: screen.getByRole("switch", { name: "Kiemelt", hidden: true }),
+})
+
+/**
+ * Opens the „Közzététel” tab once the form is on screen.
+ *
+ * @returns its switches.
+ */
+async function openPublishing(): Promise<ReturnType<typeof switches>> {
+  await userEvent.click(
+    await screen.findByRole("tab", { name: tabs.publishing })
+  )
+  return switches()
+}
 
 /** The button that opens the labels' popup. */
 const labelsButton = () => screen.getByRole("button", { name: /^Címkék / })
@@ -286,7 +320,7 @@ describe("creating a post", () => {
     expect(colorInput()).toBeRequired()
     expect(colorInput()).toHaveAccessibleDescription(help.color)
 
-    for (const name of [tabs.content, tabs.images, tabs.publishing]) {
+    for (const name of [tabs.content, tabs.images]) {
       await userEvent.click(screen.getByRole("tab", { name }))
       expect(
         await within(screen.getByRole("tabpanel", { name })).findByText(
@@ -320,6 +354,8 @@ describe("creating a post", () => {
           label_ids: [2, 5],
           author_id: 3,
           color: "#1E88E5",
+          featured: false,
+          published: false,
         },
       ],
     ])
@@ -436,6 +472,10 @@ describe("editing a draft", () => {
             label_ids: [2, 4],
             author_id: 8,
             color: DRAFT.color,
+            // As stored: a writer's switches are disabled, and their values
+            // are still sent.
+            featured: DRAFT.featured,
+            published: false,
           },
         ],
       ])
@@ -484,7 +524,8 @@ describe("editing a draft", () => {
   })
 
   it("loads a revision from the history and saves it as a revert", async () => {
-    const { saves } = mount("/admin/posts/7")
+    // The revision is a featured one, which only a publisher can save here.
+    const { saves } = mount("/admin/posts/7", { me: PUBLISHER })
     await click(hu.history.title)
     // The days of both revisions, in the Hungarian form, and their titles.
     expect(
@@ -512,6 +553,8 @@ describe("editing a draft", () => {
             label_ids: [2, 5],
             author_id: 3,
             color: "#FDD835",
+            featured: true,
+            published: false,
             revert_of: 1,
           },
         ],
@@ -520,8 +563,137 @@ describe("editing a draft", () => {
   })
 })
 
+describe("the switches of the „Közzététel” tab", () => {
+  it("are disabled without „publish posts”, also on a new post", async () => {
+    mount("/admin/posts/create")
+    const { published, featured } = await openPublishing()
+    expect(await screen.findByText(help.publish_posts_needed)).toBeVisible()
+    for (const [input, text] of [
+      [published, help.published],
+      [featured, help.featured],
+    ] as const) {
+      expect(input).toBeVisible()
+      expect(input).toHaveAttribute("aria-disabled", "true")
+      expect(input).not.toBeChecked()
+      expect(screen.getByText(text)).toBeVisible()
+      await userEvent.click(input)
+      expect(input).not.toBeChecked()
+    }
+  })
+
+  it("publish and feature a post, and the save sends both", async () => {
+    const { saves, queryClient } = mount("/admin/posts/7", { me: PUBLISHER })
+    const { published, featured } = await openPublishing()
+    await accessChecksAnswered(queryClient)
+    expect(screen.queryByText(help.publish_posts_needed)).toBeNull()
+    await userEvent.click(published)
+    await userEvent.click(featured)
+    expect(published).toBeChecked()
+    expect(featured).toBeChecked()
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({ published: true, featured: true }),
+        ],
+      ])
+    })
+  })
+
+  it("take a loaded revision's values, and go back with it", async () => {
+    // ADR 0011 §4 loads the whole snapshot. The revision is a featured
+    // draft's, the post is published and is not featured.
+    const { saves } = mount("/admin/posts/7", {
+      me: PUBLISHER,
+      post: { ...DRAFT, published: true, featured: false },
+    })
+    await click(hu.history.title)
+    const load = "Visszaállítás erre a változatra: 1. változat"
+    await click(load)
+    await waitFor(() => {
+      expect(switches().published).not.toBeChecked()
+    })
+    expect(switches().featured).toBeChecked()
+    await click(hu.history.revert.undo)
+    await waitFor(() => {
+      expect(switches().published).toBeChecked()
+    })
+    expect(switches().featured).not.toBeChecked()
+    await click(load)
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({
+            title: "2026-01-05",
+            featured: true,
+            published: false,
+            revert_of: 1,
+          }),
+        ],
+      ])
+    })
+  })
+})
+
 describe("a published post", () => {
-  it("is read only at its form's address, with its history", async () => {
+  it("is edited with „publish posts”", async () => {
+    const { queryClient, saves } = mount("/admin/posts/7", {
+      me: PUBLISHER,
+      post: { ...DRAFT, published: true },
+    })
+    expect(await titleInput()).toBeEnabled()
+    await accessChecksAnswered(queryClient)
+    expect(screen.queryByText(hu.errors["post.published_locked"])).toBeNull()
+    await userEvent.type(await titleInput(), "!")
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({
+            title: `${DRAFT.title}!`,
+            published: true,
+          }),
+        ],
+      ])
+    })
+  })
+
+  it("locks a writer's open form when another editor publishes it, and opens it again", async () => {
+    let post: PostResponse = DRAFT
+    const { queryClient } = mount("/admin/posts/7", { post: () => post })
+    expect(await titleInput()).toBeEnabled()
+    await accessChecksAnswered(queryClient)
+    expect(
+      screen.getByRole("button", { name: save_and_back })
+    ).toBeInTheDocument()
+
+    post = { ...DRAFT, published: true }
+    // What react-query does when the window gets the focus again, for the
+    // post alone: the access question is the form's to ask again.
+    const readAgain = () =>
+      act(() => queryClient.refetchQueries({ queryKey: ["posts", "getOne"] }))
+    await readAgain()
+    expect(
+      await screen.findByText(hu.errors["post.published_locked"])
+    ).toBeVisible()
+    expect(await titleInput()).toBeDisabled()
+    expect(screen.queryByRole("button", { name: save_and_back })).toBeNull()
+
+    post = DRAFT
+    await readAgain()
+    await waitFor(async () => {
+      expect(await titleInput()).toBeEnabled()
+    })
+    expect(
+      screen.getByRole("button", { name: save_and_back })
+    ).toBeInTheDocument()
+  })
+
+  it("is read only at its form's address without it, with its history", async () => {
     const { queryClient } = mount("/admin/posts/7", {
       post: { ...DRAFT, published: true },
     })
@@ -539,6 +711,10 @@ describe("a published post", () => {
     ]) {
       expect(input).toBeDisabled()
     }
+    for (const input of Object.values(switches())) {
+      expect(input).toHaveAttribute("aria-disabled", "true")
+    }
+    expect(switches().published).toBeChecked()
     await accessChecksAnswered(queryClient)
     for (const name of [save_and_back, save_and_edit, save_and_new]) {
       expect(screen.queryByRole("button", { name })).toBeNull()
@@ -588,6 +764,13 @@ describe("a refused post", () => {
       authorButton,
       `${help.author} ${hu.errors.field_unavailable_record}`,
     ],
+    [
+      "post.author_required",
+      "author_id",
+      {},
+      authorButton,
+      `${help.author} Közzétételhez szerző megadása szükséges.`,
+    ],
   ])("shows %s at its input", async (code, field, params, input, message) => {
     const { router, saves } = mount("/admin/posts/7", {
       refuse: refusal(422, code, field, params),
@@ -603,16 +786,104 @@ describe("a refused post", () => {
     expect(saves).toHaveLength(1)
   })
 
-  it("says that a post was published meanwhile", async () => {
+  it("opens the author's tab when a post to publish has none", async () => {
     mount("/admin/posts/7", {
-      refuse: refusal(403, "post.published_locked", null),
+      me: PUBLISHER,
+      refuse: refusal(422, "post.author_required", "author_id"),
     })
+    const { published } = await openPublishing()
+    await waitFor(() => {
+      expect(published).not.toHaveAttribute("aria-disabled", "true")
+    })
+    await userEvent.click(published)
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_back)
+    await waitFor(() => {
+      expect(authorButton()).toHaveAccessibleDescription(
+        `${help.author} ${hu.errors["post.author_required"]}`
+      )
+    })
+    expect(authorButton()).toBeVisible()
+    expect(switches().published).toBeChecked()
+  })
+
+  it.each([
+    // Published meanwhile, or the permission taken away.
+    [403, "post.published_locked", null],
+    [403, "post.featured_requires_publish", null],
+    // No input yet.
+    [422, "post.index_image_required", "index_image"],
+  ] as const)("shows %i %s as a notification", async (status, code, field) => {
+    mount("/admin/posts/7", { refuse: refusal(status, code, field) })
     await titleInput()
     vi.spyOn(console, "error").mockImplementation(() => undefined)
     await click(save_and_back)
-    expect(
-      await screen.findByText(hu.errors["post.published_locked"])
-    ).toBeInTheDocument()
+    expect(await screen.findByText(hu.errors[code])).toBeInTheDocument()
     expect(await titleInput()).toHaveValue(DRAFT.title)
+  })
+
+  it("is read again when another editor featured it, so the next save passes", async () => {
+    let post: PostResponse = DRAFT
+    const { saves } = mount("/admin/posts/7", {
+      post: () => post,
+      refuse: refusal(403, "post.featured_requires_publish", null),
+    })
+    await userEvent.type(await titleInput(), "!")
+    post = { ...DRAFT, featured: !DRAFT.featured }
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(switches().featured.getAttribute("aria-checked")).toBe(
+        String(post.featured)
+      )
+    })
+    // What was typed is still there, and goes out with the stored switch.
+    expect(await titleInput()).toHaveValue(`${DRAFT.title}!`)
+    await click(save_and_edit)
+    const title = `${DRAFT.title}!`
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({ title, featured: DRAFT.featured }),
+        ],
+        [
+          "PUT /posts/7",
+          expect.objectContaining({ title, featured: post.featured }),
+        ],
+      ])
+    })
+  })
+
+  it("becomes read only when another editor published it, with what was typed", async () => {
+    let post: PostResponse = DRAFT
+    mount("/admin/posts/7", {
+      post: () => post,
+      refuse: refusal(403, "post.published_locked", null),
+    })
+    await userEvent.type(await titleInput(), "!")
+    post = { ...DRAFT, published: true }
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_back)
+    await waitFor(async () => {
+      expect(await titleInput()).toBeDisabled()
+    })
+    expect(await titleInput()).toHaveValue(`${DRAFT.title}!`)
+    expect(screen.queryByRole("button", { name: save_and_back })).toBeNull()
+  })
+
+  it("is not read again after another refusal", async () => {
+    const { reads } = mount("/admin/posts/7", {
+      refuse: refusal(422, "post.index_image_required", "index_image"),
+    })
+    await titleInput()
+    const readings = () => reads.filter((path) => path === "/posts/7").length
+    await waitFor(() => {
+      expect(readings()).toBe(1)
+    })
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_back)
+    await screen.findByText(hu.errors["post.index_image_required"])
+    expect(readings()).toBe(1)
   })
 })

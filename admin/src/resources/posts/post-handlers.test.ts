@@ -90,7 +90,7 @@ describe("parsePostDefaults", () => {
 })
 
 describe("postRequest", () => {
-  it("sends the six properties as typed, and nothing else of the record", () => {
+  it("sends the eight properties as typed, and nothing else of the record", () => {
     expect(postRequest({ ...POST, title: " Hír " })).toEqual({
       title: " Hír ",
       description: "Rövid leírás",
@@ -98,19 +98,23 @@ describe("postRequest", () => {
       label_ids: [2, 5],
       author_id: 3,
       color: "#1E88E5",
+      featured: true,
+      published: true,
     })
   })
 
   it.each([{}, { title: null, description: null, date: null, color: null }])(
     "sends emptied inputs so that the server refuses them at their fields: %j",
     (data) => {
-      expect(postRequest({ ...data, label_ids: [], author_id: null })).toEqual({
+      const links = { label_ids: [], author_id: null }
+      const flags = { featured: false, published: false }
+      expect(postRequest({ ...data, ...links, ...flags })).toEqual({
         title: "",
         description: null,
         date: null,
-        label_ids: [],
-        author_id: null,
         color: "",
+        ...links,
+        ...flags,
       })
     }
   )
@@ -127,6 +131,15 @@ describe("postRequest", () => {
       })
     }
   )
+
+  it("leaves a missing flag to the server instead of unpublishing the post", () => {
+    const { featured, published } = postRequest({
+      ...POST,
+      featured: undefined,
+      published: undefined,
+    })
+    expect([featured, published]).toEqual([undefined, undefined])
+  })
 
   it("sends an emptied date input as no date", () => {
     expect(postRequest({ ...POST, date: "" }).date).toBeNull()

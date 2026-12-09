@@ -1,13 +1,15 @@
 /**
- * The post forms in a real browser against backend3 (parity POS-F01, POS-H14,
- * POS-H16; SHR-06, SHR-08, SHR-11, SHR-18, NEW-06): the tabs, a draft created
- * with the server's today, whatever the browser's clock says, edited from the
- * list and brought back from the history, a draft saved together with its
- * labels and author, whose labels alone change and come back, and the server's
- * refusals at their inputs in Hungarian.
+ * The post forms in a real browser against backend3 (parity POS-F01, POS-H04,
+ * POS-H14, POS-H16; SHR-06, SHR-08, SHR-11, SHR-18, NEW-06): the tabs, a draft
+ * created with the server's today, whatever the browser's clock says, edited
+ * from the list and brought back from the history, a draft saved together with
+ * its labels and author, whose labels alone change and come back, the server's
+ * refusals at their inputs in Hungarian, and a post that is published, featured
+ * and unpublished, and that a writer sees read only (ADR 0018 §1.2).
  *
- * It needs the seed account, labels and authors. Posts have no trash yet, so
- * the two drafts that a run writes stay in the local E2E database; their titles
+ * It needs the seed account, labels and authors, and `psql` for the index
+ * image of the published post, which no form sets yet. Posts have no trash yet,
+ * so the drafts that a run writes stay in the local E2E database; their titles
  * hold none of the terms that `posts.spec.ts` searches for. The list is only
  * opened searched for such a title: the seeded posts have an image that only
  * `posts.spec.ts` writes, and the console guard fails on a missing one.
@@ -16,14 +18,19 @@ import { randomUUID } from "node:crypto"
 
 import type { Page } from "@playwright/test"
 
+import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
+import { SEED_POST_IMAGE } from "./seed-posts.ts"
 
 /** The posts' endpoint. */
 const POSTS_PATH = "/api/admin/posts"
 
 test.use({
-  // The refusals that the second test provokes; the first one gets none.
-  expectedHttpErrors: [[{ status: 422, path: POSTS_PATH }], { scope: "test" }],
+  // The refusals that the tests provoke: of a create, and of an edit.
+  expectedHttpErrors: [
+    [{ status: 422, path: /^\/api\/admin\/posts(\/\d+)?$/ }],
+    { scope: "test" },
+  ],
 })
 
 /**
@@ -252,6 +259,93 @@ test.describe("the post forms", () => {
       body: { label_ids: both, author_name: "Őz szakkör" },
     })
     await expect(entry).toContainText("Visszaállítás egy korábbi változatra")
+  })
+
+  test("publish, feature and unpublish a post, which a writer cannot change", async ({
+    page,
+  }) => {
+    const { title, color } = inputs(page)
+    const tab = page.getByRole("tab", { name: "Közzététel", exact: true })
+    const published = page.getByRole("switch", { name: "Közzétéve" })
+    const featured = page.getByRole("switch", { name: "Kiemelt" })
+    await signIn(page)
+    await page.goto("/admin/posts/create")
+    await title.fill(`E2E piszkozat ${randomUUID().slice(0, 8)}`)
+    await color.fill("#1e88e5")
+    await pick(page, CHOOSE_AUTHOR, "Őz szakkör")
+    const created = await save(page, "Mentés és szerkesztés", "POST")
+    expect(created).toMatchObject({
+      status: 201,
+      body: { published: false, featured: false },
+    })
+    const { id } = created.body as { readonly id: number }
+    await expect(page).toHaveURL(`/admin/posts/${id}`)
+
+    // A published post needs an index image, which no form sets yet.
+    await tab.click()
+    await published.click()
+    await featured.click()
+    expect((await save(page, "Mentés és szerkesztés", "PUT")).status).toBe(422)
+    await expect(
+      page.getByText("Közzétételhez indexkép szükséges.")
+    ).toBeVisible()
+    await expect(published).toBeChecked()
+    await updateOneRow(
+      `UPDATE posts SET index_image = '${SEED_POST_IMAGE}' WHERE id = ${id}`
+    )
+    expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
+      status: 200,
+      body: { published: true, featured: true },
+    })
+    await page.getByRole("button", { name: "Előzmények", exact: true }).click()
+    const entry = page
+      .getByRole("table", { name: "Tevékenységnapló", exact: true })
+      .locator("tbody tr")
+      .first()
+    await expect(entry).toContainText("Közzététel")
+
+    // The seed creates one account (ADR 0040 §2), so the test plays a writer
+    // by what /auth/me answers. The server's own answers to a writer are
+    // tested in `tests/requests/admin_posts_write.rs`.
+    const me = "**/api/admin/auth/me"
+    await page.route(me, async (route) => {
+      const response = await route.fetch()
+      const json = {
+        ...((await response.json()) as object),
+        roles: ["writer"],
+        is_admin: false,
+        permissions: ["edit posts"],
+        access: { posts: ["list", "show", "create", "edit", "history"] },
+      }
+      await route.fulfill({ response, json })
+    })
+    await page.reload()
+    await expect(
+      page.getByText(
+        "Közzétett bejegyzést csak a »Bejegyzések közzététele« jogosultsággal lehet módosítani."
+      )
+    ).toBeVisible()
+    await expect(title).toBeDisabled()
+    await expect(page.getByRole("button", { name: /^Mentés/ })).toHaveCount(0)
+    await tab.click()
+    for (const input of [published, featured]) {
+      await expect(input).toBeChecked()
+      await expect(input).toBeDisabled()
+    }
+
+    // Back to a draft, so that the local database keeps no such post.
+    await page.unroute(me)
+    await page.reload()
+    await expect(title).toBeEnabled()
+    await tab.click()
+    await published.click()
+    await featured.click()
+    expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
+      status: 200,
+      body: { published: false, featured: false },
+    })
+    await page.getByRole("button", { name: "Előzmények", exact: true }).click()
+    await expect(entry).toContainText("Közzététel visszavonása")
   })
 
   test("show the server's refusals at their inputs and keep the form", async ({

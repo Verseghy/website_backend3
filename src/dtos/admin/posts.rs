@@ -6,7 +6,9 @@
 //! `POST /api/admin/posts` and `PUT /api/admin/posts/{id}` read a
 //! [`PostRequest`] through the write contract of `super::write` and answer
 //! the saved post as a [`PostResponse`]; [`post_input_envelope`] is the
-//! answer to one that cannot be stored.
+//! answer to one that cannot be stored, [`post_save_refusal_code`] to one that
+//! the account may not save so, and [`publish_error_envelope`] to a published
+//! one that lacks something.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -16,7 +18,10 @@ use super::{
     write::{deserialize_object, field_error_envelope},
 };
 use crate::{
-    domain::posts::{DATE_FIELD, PostInputError},
+    domain::{
+        authz::PostSaveRefusal,
+        posts::{DATE_FIELD, PostInputError, PublishError},
+    },
     dtos::shared::CalendarDate,
 };
 
@@ -79,7 +84,7 @@ pub struct PostDefaultsResponse {
 /// save writes, and no other.
 ///
 /// Read only from a JSON object with these members: any other member, such
-/// as the record's `id` or `published`, is refused, so send only these. The
+/// as the record's `id` or `author_name`, is refused, so send only these. The
 /// server trims the texts; the title has 1 to 255 characters and the
 /// description at most 1024, and a description that is `null`, empty or only
 /// white space is stored as none. The date is required: a `null` is refused
@@ -90,6 +95,13 @@ pub struct PostDefaultsResponse {
 /// author that does not exist or is in the trash is refused on its field,
 /// `field_unavailable_record`. A label that the post already has stays
 /// accepted while it is in the trash.
+///
+/// `featured` and `published` are always sent, with the stored value when the
+/// form does not change them. Without `publish posts` the server refuses a
+/// changed `featured`, `post.featured_requires_publish`, and any save of a
+/// post that is published or would be, `post.published_locked`. A published
+/// post needs an author that is not in the trash, `post.author_required`, and
+/// an index image, `post.index_image_required`.
 // The doc comment above is exported into the TypeScript binding. The members
 // are spelt as the `*_FIELD` constants of `domain::posts`, the `field` of a
 // refusal; the tests below hold the two together.
@@ -115,12 +127,17 @@ pub struct PostRequest {
     pub author_id: Option<i64>,
     /// The post's colour, `#rrggbb`.
     pub color: String,
+    /// Whether the public site features the post („kiemelt”).
+    pub featured: bool,
+    /// Whether the post is published; `false` saves it as a draft.
+    pub published: bool,
 }
 
 /// The members of a [`PostRequest`], read by serde's derive, which refuses a
 /// repeated or wrongly typed member, a missing `title`, `label_ids`,
-/// `author_id` or `color`, a date that is not `YYYY-MM-DD`, and, through
-/// `deny_unknown_fields`, an unknown member (parity SHR-10).
+/// `author_id`, `color`, `featured` or `published`, a date that is not
+/// `YYYY-MM-DD`, and, through `deny_unknown_fields`, an unknown member
+/// (parity SHR-10).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PostFields {
@@ -134,6 +151,10 @@ struct PostFields {
     #[serde(deserialize_with = "Option::deserialize")]
     author_id: Option<i64>,
     color: String,
+    // Required too: a script that does not know them must not unpublish a
+    // post or take it off the featured ones.
+    featured: bool,
+    published: bool,
 }
 
 impl<'de> Deserialize<'de> for PostRequest {
@@ -149,10 +170,12 @@ impl<'de> Deserialize<'de> for PostRequest {
             label_ids,
             author_id,
             color,
+            featured,
+            published,
         } = deserialize_object(
             deserializer,
-            "a JSON object with the members title, description, date, label_ids, author_id and \
-             color",
+            "a JSON object with the members title, description, date, label_ids, author_id, \
+             color, featured and published",
         )?;
         Ok(Self {
             title,
@@ -161,6 +184,8 @@ impl<'de> Deserialize<'de> for PostRequest {
             label_ids,
             author_id,
             color,
+            featured,
+            published,
         })
     }
 }
@@ -184,6 +209,39 @@ pub fn post_input_envelope(error: &PostInputError) -> ErrorEnvelope {
     }
 }
 
+/// The code of a post save that the writer lock refused (ADR 0018 §1.2), a
+/// `403`.
+///
+/// - `refusal`: the refusal of `domain::authz::check_post_save`.
+#[must_use]
+pub const fn post_save_refusal_code(refusal: PostSaveRefusal) -> ErrorCode {
+    match refusal {
+        PostSaveRefusal::PublishedLocked => ErrorCode::PostPublishedLocked,
+        PostSaveRefusal::FeaturedRequiresPublish => ErrorCode::PostFeaturedRequiresPublish,
+    }
+}
+
+/// The admin error envelope for a post that lacks what a published one must
+/// have (ADR 0018 §1.3 for the author, ADR 0009 for the index image): a `422`
+/// on the field to fill in.
+///
+/// - `error`: what it lacks.
+///
+/// `index_image` is no member of a [`PostRequest`] yet, so the admin shows
+/// that message as a notification and not at an input.
+#[must_use]
+pub fn publish_error_envelope(error: PublishError) -> ErrorEnvelope {
+    let code = match error {
+        PublishError::AuthorRequired => ErrorCode::PostAuthorRequired,
+        PublishError::IndexImageRequired => ErrorCode::PostIndexImageRequired,
+    };
+    ErrorEnvelope {
+        description: error.to_string(),
+        field: Some(error.field().to_owned()),
+        ..ErrorEnvelope::new(code)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -191,11 +249,14 @@ mod tests {
     use super::*;
     use crate::domain::{
         input::{FieldError, FieldRule},
-        posts::{AUTHOR_ID_FIELD, COLOR_FIELD, DESCRIPTION_FIELD, LABEL_IDS_FIELD, TITLE_FIELD},
+        posts::{
+            AUTHOR_ID_FIELD, COLOR_FIELD, DESCRIPTION_FIELD, FEATURED_FIELD, LABEL_IDS_FIELD,
+            PUBLISHED_FIELD, TITLE_FIELD,
+        },
     };
 
     #[test]
-    fn a_request_has_exactly_the_six_properties() {
+    fn a_request_has_exactly_the_eight_properties() {
         // Read as sent: trimming and checking are the domain's
         // (`PostInput::check`).
         let day = || "2026-10-24".parse::<CalendarDate>().expect("a day");
@@ -208,6 +269,8 @@ mod tests {
                     LABEL_IDS_FIELD: [5, 2, 5],
                     AUTHOR_ID_FIELD: 7,
                     COLOR_FIELD: "kék",
+                    FEATURED_FIELD: true,
+                    PUBLISHED_FIELD: false,
                 }),
                 Some(" Rövid"),
                 Some(day()),
@@ -222,6 +285,8 @@ mod tests {
                     "label_ids": [],
                     "author_id": null,
                     "color": "kék",
+                    "featured": true,
+                    "published": false,
                 }),
                 None,
                 None,
@@ -229,7 +294,14 @@ mod tests {
                 None,
             ),
             (
-                json!({"title": " Hír ", "label_ids": [], "author_id": null, "color": "kék"}),
+                json!({
+                    "title": " Hír ",
+                    "label_ids": [],
+                    "author_id": null,
+                    "color": "kék",
+                    "featured": true,
+                    "published": false,
+                }),
                 None,
                 None,
                 vec![],
@@ -245,6 +317,8 @@ mod tests {
                     label_ids,
                     author_id,
                     color: "kék".to_owned(),
+                    featured: true,
+                    published: false,
                 }
             );
         }
@@ -252,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_request_refuses_every_member_it_does_not_declare() {
-        // SHR-10: what ra-core's record holds besides the six properties,
+        // SHR-10: what ra-core's record holds besides the eight properties,
         // the columns of other slices, the audit and trash columns, and a
         // typo.
         for extra in [
@@ -261,8 +335,6 @@ mod tests {
             "labels",
             "content",
             "index_image",
-            "featured",
-            "published",
             "preview_token",
             "created_by",
             "deleted_at",
@@ -274,6 +346,8 @@ mod tests {
                 "label_ids": [],
                 "author_id": null,
                 "color": "#1E88E5",
+                "featured": false,
+                "published": false,
             });
             body[extra] = json!(null);
             let error = serde_json::from_value::<PostRequest>(body).expect_err(extra);
@@ -288,7 +362,7 @@ mod tests {
 
     #[test]
     fn a_request_refuses_a_missing_repeated_or_mistyped_member_and_non_objects() {
-        const VALID: &str = r##"{"title":"Hír","date":"2026-10-24","label_ids":[2],"author_id":7,"color":"#1E88E5"}"##;
+        const VALID: &str = r##"{"title":"Hír","date":"2026-10-24","label_ids":[2],"author_id":7,"color":"#1E88E5","featured":false,"published":true}"##;
         serde_json::from_str::<PostRequest>(VALID).expect("valid");
         // One member of the valid body replaced at a time.
         for (member, replacement) in [
@@ -314,6 +388,12 @@ mod tests {
             (r#""author_id":7"#, r#""author_id":"7""#),
             (r#""author_id":7"#, r#""author_id":[7]"#),
             (r##","color":"#1E88E5""##, ""),
+            // Left out, they would unpublish the post or take its star off.
+            (r#","featured":false"#, ""),
+            (r#","published":true"#, ""),
+            (r#""featured":false"#, r#""featured":null"#),
+            (r#""published":true"#, r#""published":1"#),
+            (r#""published":true"#, r#""published":"true""#),
         ] {
             let body = VALID.replacen(member, replacement, 1);
             assert_ne!(body, VALID, "{member}");
@@ -324,7 +404,7 @@ mod tests {
         }
         for body in [
             "{}",
-            r##"["Hír",null,"2026-10-24",[2],null,"#1E88E5"]"##,
+            r##"["Hír",null,"2026-10-24",[2],null,"#1E88E5",false,false]"##,
             "null",
         ] {
             assert!(serde_json::from_str::<PostRequest>(body).is_err(), "{body}");
@@ -352,6 +432,47 @@ mod tests {
     }
 
     #[test]
+    fn the_writer_lock_is_a_403_and_what_a_published_post_lacks_a_422_on_its_field() {
+        for (refusal, code) in [
+            (
+                PostSaveRefusal::PublishedLocked,
+                ErrorCode::PostPublishedLocked,
+            ),
+            (
+                PostSaveRefusal::FeaturedRequiresPublish,
+                ErrorCode::PostFeaturedRequiresPublish,
+            ),
+        ] {
+            assert_eq!(post_save_refusal_code(refusal), code);
+            assert_eq!(code.status(), 403);
+        }
+        for (error, code, field) in [
+            (
+                PublishError::AuthorRequired,
+                "post.author_required",
+                "author_id",
+            ),
+            (
+                PublishError::IndexImageRequired,
+                "post.index_image_required",
+                "index_image",
+            ),
+        ] {
+            let envelope = publish_error_envelope(error);
+            assert_eq!(envelope.error.status(), 422);
+            assert_eq!(
+                serde_json::to_value(&envelope).expect("serializes"),
+                json!({
+                    "error": code,
+                    "description": error.to_string(),
+                    "field": field,
+                    "params": {},
+                })
+            );
+        }
+    }
+
+    #[test]
     fn the_request_binding_takes_a_null_description_date_and_author() {
         let declaration = PostRequest::decl(&ts_rs::Config::default());
         for member in [
@@ -361,6 +482,8 @@ mod tests {
             "label_ids: Array<number>",
             "author_id: number | null",
             "color: string",
+            "featured: boolean",
+            "published: boolean",
         ] {
             assert!(declaration.contains(member), "{member}: {declaration}");
         }

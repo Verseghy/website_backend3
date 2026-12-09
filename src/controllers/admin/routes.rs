@@ -281,11 +281,13 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::get("/posts/defaults", posts::WRITE, posts::defaults)
             .serving("posts", &[AccessAction::Create, AccessAction::Edit]),
         // The post writes (POS-F01) and a post's history: `edit posts` too.
-        // The update's handler refuses a published post (ADR 0018 §1.2).
+        // Publishing and featuring are part of a save, so the handlers ask
+        // for `publish posts` by what the save changes (POS-H04, ADR 0018
+        // §1.2).
         AdminRoute::post("/posts", posts::WRITE, posts::create)
-            .serving("posts", &[AccessAction::Create]),
+            .serving("posts", &[AccessAction::Create, AccessAction::Publish]),
         AdminRoute::put("/posts/{id}", posts::WRITE, posts::update)
-            .serving("posts", &[AccessAction::Edit]),
+            .serving("posts", &[AccessAction::Edit, AccessAction::Publish]),
         AdminRoute::get(
             "/posts/{id}/revisions",
             posts::HISTORY,

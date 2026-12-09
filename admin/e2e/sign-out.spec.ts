@@ -23,10 +23,9 @@
  * server has migrated `backend3_e2e` (the E2E CI job does both). The forced
  * password change also needs `psql` on the PATH.
  */
-import { execFile } from "node:child_process"
 import { createServer } from "node:http"
-import { promisify } from "node:util"
 
+import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 
@@ -97,24 +96,9 @@ async function serveSiblingPage(): Promise<SiblingPage> {
  * @throws {Error} when `psql` is missing or did not update one account.
  */
 async function setPasswordChangeDue(due: boolean): Promise<void> {
-  const sql = `UPDATE users SET must_change_password = ${String(due)} WHERE email = '${SEED_ACCOUNT.email}'`
-  const { stdout } = await promisify(execFile)(
-    "psql",
-    [
-      "postgres://loco:loco@localhost:5432/backend3_e2e",
-      "--no-psqlrc",
-      "--command",
-      sql,
-    ],
-    // Only the PATH: a PGHOSTADDR of the shell would win over the URL's host.
-    { env: { PATH: process.env.PATH } }
-  ).catch((cause: unknown) => {
-    throw new Error(
-      "psql could not write backend3_e2e: this test needs the PostgreSQL client and the compose database on localhost:5432",
-      { cause }
-    )
-  })
-  expect(stdout.trim(), "the seed account's row").toBe("UPDATE 1")
+  await updateOneRow(
+    `UPDATE users SET must_change_password = ${String(due)} WHERE email = '${SEED_ACCOUNT.email}'`
+  )
 }
 
 test.describe.configure({ mode: "serial" })

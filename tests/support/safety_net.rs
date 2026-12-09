@@ -554,6 +554,9 @@ pub async fn entries_of<E: SafetyNetEntity>(
 }
 
 /// The one entry about record `id` written since it had `before` entries.
+///
+/// No save of these checks changes a post's `published`, which would write a
+/// second entry (`models::posts`).
 async fn only_new_entry<E: SafetyNetEntity>(
     db: &DatabaseConnection,
     id: i64,

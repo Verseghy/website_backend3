@@ -4,17 +4,19 @@
 //! - The list contract of `GET /api/admin/posts` ([`LIST`]): the fields a
 //!   list of posts may be sorted on and the filters it takes.
 //! - The properties of a post save ([`PostInput::check`]): the title, the
-//!   short description, the date, the labels, the author and the colour,
-//!   checked with the shared input rules of `super::input`. The date is
-//!   required on every save, also of a draft (ADR 0018 §1.3). The limits are
-//!   the legacy ones. Whether the labels and the author are live ones only
-//!   the database knows: `models::posts` checks it (POS-H11).
+//!   short description, the date, the labels, the author, the colour and the
+//!   two flags ([`PostFlags`]), checked with the shared input rules of
+//!   `super::input`. The date is required on every save, also of a draft (ADR
+//!   0018 §1.3). The limits are the legacy ones. Whether the labels and the
+//!   author are live ones only the database knows: `models::posts` checks it
+//!   (POS-H11), and with it what a published post must have
+//!   ([`PublishError`]).
 //! - The revision snapshot of a post ([`PostRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4).
 //!
-//! A save does not write the content, the images, `featured` and `published`
-//! yet: they come with their own slices. Who may edit a published post is a
-//! record rule of `super::authz`.
+//! A save does not write the content and the images yet: they come with their
+//! own slices. Who may publish or feature a post and edit a published one is
+//! a record rule of `super::authz` (`check_post_save`).
 
 use std::collections::BTreeSet;
 
@@ -52,6 +54,19 @@ pub const AUTHOR_ID_FIELD: &str = "author_id";
 /// column it is stored in.
 pub const COLOR_FIELD: &str = "color";
 
+/// The index image as the revision snapshot spells it, and the column it is
+/// stored in. No save writes it yet, but publishing needs one
+/// ([`PublishError::IndexImageRequired`]).
+pub const INDEX_IMAGE_FIELD: &str = "index_image";
+
+/// The featured flag of a post save, as the request DTO and the revision
+/// snapshot spell it, and the column it is stored in.
+pub const FEATURED_FIELD: &str = "featured";
+
+/// The published flag of a post save, as the request DTO and the revision
+/// snapshot spell it, and the column it is stored in.
+pub const PUBLISHED_FIELD: &str = "published";
+
 /// The most characters a post's title has, once trimmed: the limit of the
 /// old admin (parity POS-F01; ADR 0009, "Column types": the length limit
 /// lives in domain validation, not in the schema).
@@ -72,6 +87,44 @@ pub enum PostInputError {
     /// post without one.
     #[error("{DATE_FIELD} is required: every save of a post sets its date")]
     DateRequired,
+}
+
+/// What a post lacks to be published. The table's CHECKs ask for the same, so
+/// the database never has to refuse such a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum PublishError {
+    /// The post has no author, or one that does not exist or is in the trash
+    /// (ADR 0018 §1.3).
+    #[error(
+        "{AUTHOR_ID_FIELD} must name an author that is not in the trash: the post is published"
+    )]
+    AuthorRequired,
+    /// The post has no index image (ADR 0009, "Post index image": the domain
+    /// validation beside the CHECK).
+    #[error("{INDEX_IMAGE_FIELD} is required: the post is published")]
+    IndexImageRequired,
+}
+
+impl PublishError {
+    /// The field that the editor has to fill in.
+    #[must_use]
+    pub const fn field(self) -> &'static str {
+        match self {
+            Self::AuthorRequired => AUTHOR_ID_FIELD,
+            Self::IndexImageRequired => INDEX_IMAGE_FIELD,
+        }
+    }
+}
+
+/// The two flags of a post that only an account with `publish posts` may
+/// change (ADR 0018 §1.2; `super::authz::check_post_save`). The default is a
+/// new draft's: neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct PostFlags {
+    /// Whether the public site features the post.
+    pub featured: bool,
+    /// Whether the post is published; a post that is not is a draft.
+    pub published: bool,
 }
 
 /// The properties of a post save, checked and trimmed: what a create or an
@@ -95,6 +148,8 @@ pub struct PostInput {
     author_id: Option<i64>,
     /// The trimmed colour, `#rrggbb`.
     color: String,
+    /// Whether the post is featured and published after the save.
+    flags: PostFlags,
 }
 
 impl PostInput {
@@ -111,11 +166,14 @@ impl PostInput {
     ///   in any order. An id that is there twice counts once.
     /// - `author_id`: the id of the post's author; `None` for none.
     /// - `color`: the colour as the request sent it.
+    /// - `flags`: whether the post is featured and published after the save.
     ///
     /// The texts are trimmed, and the description keeps its line breaks. A
     /// description that is empty once trimmed is none (SHR-09). The ids have
     /// no rule of their own here: the model refuses one that names no live
-    /// record, whatever number it is.
+    /// record, whatever number it is. Nor have the flags: the caller asks
+    /// `super::authz::check_post_save` first, and only then may the model
+    /// answer what a published post lacks ([`PublishError`]).
     ///
     /// # Errors
     ///
@@ -132,6 +190,7 @@ impl PostInput {
         label_ids: impl IntoIterator<Item = i64>,
         author_id: Option<i64>,
         color: &str,
+        flags: PostFlags,
     ) -> Result<Self, PostInputError> {
         Ok(Self {
             title: input::required_text(TITLE_FIELD, title, TITLE_MAX_CHARS)?,
@@ -144,6 +203,7 @@ impl PostInput {
             label_ids: label_ids.into_iter().collect(),
             author_id,
             color: input::color(COLOR_FIELD, color)?,
+            flags,
         })
     }
 
@@ -182,6 +242,12 @@ impl PostInput {
     #[must_use]
     pub fn color(&self) -> &str {
         &self.color
+    }
+
+    /// Whether the post is featured and published after the save.
+    #[must_use]
+    pub const fn flags(&self) -> PostFlags {
+        self.flags
     }
 }
 
@@ -232,10 +298,10 @@ impl RevisionSnapshot for PostRevision {
         LABEL_IDS_FIELD,
         AUTHOR_ID_FIELD,
         COLOR_FIELD,
-        "index_image",
+        INDEX_IMAGE_FIELD,
         "images",
-        "featured",
-        "published",
+        FEATURED_FIELD,
+        PUBLISHED_FIELD,
     ];
     const REFERENCES: &'static [Reference] = &[
         Reference {
@@ -414,7 +480,8 @@ mod tests {
         date: Option<NaiveDate>,
         color: &str,
     ) -> Result<PostInput, PostInputError> {
-        PostInput::check(title, description, date, [], None, color)
+        let flags = PostFlags::default();
+        PostInput::check(title, description, date, [], None, color, flags)
     }
 
     /// The refusal of `field` for `rule`.
@@ -454,10 +521,43 @@ mod tests {
             [5, 2, 5, -1, 2],
             Some(0),
             COLOR,
+            PostFlags::default(),
         )
         .expect("valid");
         assert_eq!(input.label_ids(), &BTreeSet::from([-1, 2, 5]));
         assert_eq!(input.author_id(), Some(0));
+    }
+
+    #[test]
+    fn a_published_post_needs_an_author_and_an_index_image() {
+        for (error, field, text) in [
+            (
+                PublishError::AuthorRequired,
+                "author_id",
+                "author_id must name an author that is not in the trash: the post is published",
+            ),
+            (
+                PublishError::IndexImageRequired,
+                "index_image",
+                "index_image is required: the post is published",
+            ),
+        ] {
+            assert_eq!((error.field(), error.to_string().as_str()), (field, text));
+        }
+        // The check itself asks for neither: the writer lock comes first.
+        let flags = PostFlags {
+            featured: false,
+            published: true,
+        };
+        let input = PostInput::check("Hír", None, Some(valid_day()), [], None, COLOR, flags);
+        assert_eq!(input.expect("valid").flags(), flags);
+        assert_eq!(
+            PostFlags::default(),
+            PostFlags {
+                featured: false,
+                published: false,
+            }
+        );
     }
 
     #[test]
@@ -614,7 +714,9 @@ mod tests {
             label_ids in any::<Vec<i64>>(),
             author_id in any::<Option<i64>>(),
             color in "( )?#[0-9a-fA-F]{5,7}",
+            (featured, published) in any::<(bool, bool)>(),
         ) {
+            let flags = PostFlags { featured, published };
             let date = NaiveDate::from_num_days_from_ce_opt(days).expect("a day");
             if let Ok(input) = PostInput::check(
                 &title,
@@ -623,6 +725,7 @@ mod tests {
                 label_ids.iter().copied(),
                 author_id,
                 &color,
+                flags,
             ) {
                 prop_assert_eq!(input.title(), trim(&title));
                 prop_assert!((1..=TITLE_MAX_CHARS).contains(&char_count(input.title())));
@@ -631,6 +734,7 @@ mod tests {
                 prop_assert_eq!(input.color(), trim(&color));
                 prop_assert_eq!(input.label_ids(), &label_ids.into_iter().collect());
                 prop_assert_eq!(input.author_id(), author_id);
+                prop_assert_eq!(input.flags(), flags);
                 // The stored midnight reads back as the day that was sent.
                 prop_assert_eq!(midnight_to_date(input.midnight()), Ok(date));
                 // A stored post checks again to itself.
@@ -641,7 +745,8 @@ mod tests {
                         Some(date),
                         input.label_ids().iter().copied(),
                         input.author_id(),
-                        input.color()
+                        input.color(),
+                        input.flags()
                     ),
                     Ok(input.clone())
                 );

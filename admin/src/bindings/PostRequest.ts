@@ -6,7 +6,7 @@ import type { CalendarDate } from "./CalendarDate";
  * save writes, and no other.
  *
  * Read only from a JSON object with these members: any other member, such
- * as the record's `id` or `published`, is refused, so send only these. The
+ * as the record's `id` or `author_name`, is refused, so send only these. The
  * server trims the texts; the title has 1 to 255 characters and the
  * description at most 1024, and a description that is `null`, empty or only
  * white space is stored as none. The date is required: a `null` is refused
@@ -17,6 +17,13 @@ import type { CalendarDate } from "./CalendarDate";
  * author that does not exist or is in the trash is refused on its field,
  * `field_unavailable_record`. A label that the post already has stays
  * accepted while it is in the trash.
+ *
+ * `featured` and `published` are always sent, with the stored value when the
+ * form does not change them. Without `publish posts` the server refuses a
+ * changed `featured`, `post.featured_requires_publish`, and any save of a
+ * post that is published or would be, `post.published_locked`. A published
+ * post needs an author that is not in the trash, `post.author_required`, and
+ * an index image, `post.index_image_required`.
  */
 export type PostRequest = { 
 /**
@@ -42,4 +49,12 @@ author_id: number | null,
 /**
  * The post's colour, `#rrggbb`.
  */
-color: string, };
+color: string, 
+/**
+ * Whether the public site features the post („kiemelt”).
+ */
+featured: boolean, 
+/**
+ * Whether the post is published; `false` saves it as a draft.
+ */
+published: boolean, };

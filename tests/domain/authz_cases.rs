@@ -138,7 +138,7 @@ fn account_of(case: &Case) -> AccountGrants {
 /// - `resource`: the case's resource.
 /// - `action`: the case's action, one the access map allowed.
 /// - `record`: the case's record.
-/// - `_grants`: the case's account; no rule reads it yet.
+/// - `grants`: the case's account.
 ///
 /// Each arm reads the case's record into the rule's input and calls the
 /// rule's function in `src/domain/authz.rs`, the one the resource's handlers
@@ -149,7 +149,7 @@ fn record_rule_allows(
     resource: &str,
     action: AccessAction,
     record: &Map<String, Value>,
-    _grants: &AccountGrants,
+    grants: &AccountGrants,
 ) -> bool {
     match (resource, action) {
         ("posts", AccessAction::Edit) => {
@@ -157,7 +157,7 @@ fn record_rule_allows(
                 .get("published")
                 .and_then(Value::as_bool)
                 .expect("a post that may be edited or not says whether it is published");
-            may_edit_post(published)
+            may_edit_post(published, grants)
         }
         _ => true,
     }

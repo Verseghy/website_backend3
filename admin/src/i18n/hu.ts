@@ -460,6 +460,14 @@ export const hu = {
           "A honlapon a bejegyzésnél látszanak, és rájuk kattintva a többi ilyen bejegyzés is megjelenik.",
         author: "A honlapon a bejegyzésnél látszik. A közzétételhez kötelező.",
         color: "A bejegyzés kártyájának színe a honlapon.",
+        published:
+          "Bekapcsolva a bejegyzés a mentés után megjelenik a honlapon, kikapcsolva piszkozat. A közzétételhez szerző és indexkép is kell.",
+        featured:
+          "A közzétett bejegyzés a honlap kiemelt hírei között is megjelenik.",
+        // Above the switches, for an editor who may not change them; the
+        // permission as `enums.permission` names it.
+        publish_posts_needed:
+          "Ezeket a »Bejegyzések közzététele« jogosultsággal lehet átállítani.",
       },
       tabs: {
         // What a screen reader calls the row of tabs.
@@ -1140,9 +1148,17 @@ export const hu = {
       "A címke nem állítható vissza, mert már van „%{name}” nevű címke (a kis- és nagybetűk nem számítanak). Előbb azt nevezd át vagy töröld!",
     // ADR 0018 §1.3 gives this text.
     "post.date_required": "A dátum megadása kötelező.",
-    // An edit of a published post. Nobody can edit one yet, so the text names
-    // no permission; ADR 0018 §1.2's comes with publishing.
-    "post.published_locked": "A közzétett bejegyzést nem lehet módosítani.",
+    // The writer lock, for publishing a post and for every save of a published
+    // one, and for a changed „Kiemelt”. ADR 0018 §1.2 gives both texts.
+    "post.published_locked":
+      "Közzétett bejegyzést csak a »Bejegyzések közzététele« jogosultsággal lehet módosítani.",
+    "post.featured_requires_publish":
+      "Bejegyzés kiemeléséhez a »Bejegyzések közzététele« jogosultság szükséges.",
+    // What a published post lacks. ADR 0018 §1.3 gives the first text. The
+    // second is about the rule of ADR 0009 ("Post index image"), and it
+    // belongs to no input yet, so it is a notification.
+    "post.author_required": "Közzétételhez szerző megadása szükséges.",
+    "post.index_image_required": "Közzétételhez indexkép szükséges.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":

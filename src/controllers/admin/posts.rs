@@ -20,14 +20,20 @@
 //! do, in this order: the body is a [`PostRequest`] (an edit's may also have
 //! `revert_of`), or `422 invalid_body`; its fields pass [`PostInput::check`],
 //! or the first refused one is a `422` on that field, a missing date as `422
-//! post.date_required` (ADR 0018 §1.3); an edited post passes
-//! [`may_edit_post`], or `403 post.published_locked`; its labels and its
-//! author are live ones, or `422 field_unavailable_record` on `label_ids` or
-//! `author_id` (POS-H11; `models::posts` says which labels it asks about); and
-//! the model writes the row, its labels, its revision and its activity entry
-//! in one transaction (SHR-11, ADR 0011 §7), with the signed-in account as
-//! the actor. They write the title, the description, the date, the labels,
-//! the author and the colour, and a new post is a draft.
+//! post.date_required` (ADR 0018 §1.3); the account may make the save
+//! ([`check_post_save`], the writer lock of ADR 0018 §1.2), or `403
+//! post.published_locked` or `403 post.featured_requires_publish`; its labels
+//! and its author are live ones, or `422 field_unavailable_record` on
+//! `label_ids` or `author_id` (POS-H11; `models::posts` says which labels it
+//! asks about); a published post has a live author and an index image, or
+//! `422 post.author_required` or `422 post.index_image_required`; and the
+//! model writes the row, its labels, its revision and its activity entries in
+//! one transaction (SHR-11, ADR 0011 §7), with the signed-in account as the
+//! actor. They write the title, the description, the date, the labels, the
+//! author, the colour, `featured` and `published`.
+//!
+//! The lock comes before what publishing needs, so that a writer learns that
+//! the post is not theirs to publish and not which author is missing.
 //!
 //! The form opens a new post and an undated draft with today's date, which
 //! [`defaults`] computes from the app clock in Europe/Budapest (ADR 0018 §1.3,
@@ -56,17 +62,20 @@ use crate::{
     app::clock,
     domain::{
         activity::Actor,
-        authz::{Permission, Requirement, may_edit_post},
+        authz::{Permission, Requirement, check_post_save},
         budapest, list_query,
         media_rules::EntityImageFolder,
-        posts::{LIST, PostInput, PostInputError},
+        posts::{LIST, PostFlags, PostInput, PostInputError},
         storage_rules, v1_params,
     },
     dtos::{
         admin::{
-            error::ErrorCode,
+            error::{ErrorCode, ErrorEnvelope},
             list::{ListResponse, list_query_error_envelope},
-            posts::{PostDefaultsResponse, PostRequest, PostResponse, post_input_envelope},
+            posts::{
+                PostDefaultsResponse, PostRequest, PostResponse, post_input_envelope,
+                post_save_refusal_code, publish_error_envelope,
+            },
             write::UpdateRequest,
         },
         shared::{CalendarDate, WireTimeError},
@@ -77,8 +86,8 @@ use crate::{
 /// What the post reads ask of the account: `edit posts` (ADR 0007 §4).
 pub const READ: Requirement = Requirement::Permission(Permission::EditPosts);
 
-/// What the post writes ask of the account: `edit posts` (ADR 0007 §4). An
-/// edit also asks [`may_edit_post`] of the post.
+/// What the post writes ask of the account: `edit posts` (ADR 0007 §4). Each
+/// save also passes [`check_post_save`], which asks for `publish posts`.
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditPosts);
 
 /// What a post's history asks of the account: `edit posts`, as the post list
@@ -229,7 +238,24 @@ fn checked(request: &PostRequest) -> std::result::Result<PostInput, PostInputErr
         request.label_ids.iter().copied(),
         request.author_id,
         &request.color,
+        PostFlags {
+            featured: request.featured,
+            published: request.published,
+        },
     )
+}
+
+/// The `422` envelope of a save that the model refused for what the request
+/// asked: what a published post lacks, or a refusal that every resource
+/// shares ([`refusal_envelope`]).
+///
+/// - `error`: the error of the model's write method.
+///
+/// `None` for every other error.
+fn save_refusal_envelope(error: &ModelError) -> Option<ErrorEnvelope> {
+    posts::refused_publish(error)
+        .map(publish_error_envelope)
+        .or_else(|| refusal_envelope(error))
 }
 
 /// The wire form of a post that `txn` has just saved, read with its author's
@@ -247,7 +273,7 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
     post_response(post).map_err(Error::wrap)
 }
 
-/// `POST /api/admin/posts`: creates a draft, with its revision 1 and its
+/// `POST /api/admin/posts`: creates a post, with its revision 1 and its
 /// `create` entry, and answers `201 Created` with the saved post.
 ///
 /// - `ctx`: the application context; the handler takes the database from
@@ -259,8 +285,11 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 /// - `body`: the JSON body, or why axum could not read it.
 ///
 /// The refusals, in order: `422 invalid_body` (or `413 body_too_large`), a
-/// `422` on the first refused field, and `422 field_unavailable_record` on
-/// the labels or the author. A refused save writes nothing.
+/// `422` on the first refused field, the writer lock's `403` for an account
+/// without `publish posts` that publishes or features the post
+/// ([`check_post_save`]), `422 field_unavailable_record` on the labels or the
+/// author, and what a published post lacks, `422 post.author_required` or
+/// `422 post.index_image_required`. A refused save writes nothing.
 ///
 /// # Errors
 ///
@@ -281,6 +310,10 @@ pub async fn create(
         Ok(input) => input,
         Err(error) => return Ok(envelope_response(post_input_envelope(&error))),
     };
+    // A new post starts as a draft that is not featured.
+    if let Err(refusal) = check_post_save(&session.grants, PostFlags::default(), input.flags()) {
+        return Ok(error_response(post_save_refusal_code(refusal)));
+    }
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
     // A failed write drops `txn`, which rolls the row, its labels, the
@@ -288,7 +321,7 @@ pub async fn create(
     let txn = ctx.db.begin().await?;
     let post = match posts::Model::create(&txn, actor, &input, request_id).await {
         Ok(post) => post,
-        Err(error) => match refusal_envelope(&error) {
+        Err(error) => match save_refusal_envelope(&error) {
             Some(envelope) => {
                 txn.rollback().await?;
                 return Ok(envelope_response(envelope));
@@ -301,10 +334,11 @@ pub async fn create(
     format::render().status(StatusCode::CREATED).json(response)
 }
 
-/// `PUT /api/admin/posts/{id}`: saves the properties of a live draft, with
+/// `PUT /api/admin/posts/{id}`: saves the properties of a live post, with
 /// its next revision and an `update` entry that lists the changed fields, and
 /// answers `200` with the saved post. With `revert_of` in the body, the
-/// revision and the entry are a `revert` (ADR 0011 §4).
+/// revision and the entry are a `revert` (ADR 0011 §4). A save that publishes
+/// or unpublishes the post also writes a `publish` or `unpublish` entry.
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
@@ -317,11 +351,14 @@ pub async fn create(
 ///
 /// The refusals, in order: `404 not_found` for an id that cannot name a post,
 /// `422 invalid_body` (or `413 body_too_large`), a `422` on the first refused
-/// field, `404 not_found` for a post that is missing or in the trash, `403
-/// post.published_locked` for a published one ([`may_edit_post`]), `422
-/// field_unavailable_record` on the labels or the author, and `422
-/// invalid_revert_of` for a revision that the post does not have. A refused
-/// save writes nothing.
+/// field, `404 not_found` for a post that is missing or in the trash, and for
+/// an account without `publish posts` the writer lock ([`check_post_save`]):
+/// `403 post.published_locked` for a post that is published or would be, and
+/// `403 post.featured_requires_publish` for a changed `featured`. Then `422
+/// field_unavailable_record` on the labels or the author, what a published
+/// post lacks, `422 post.author_required` or `422 post.index_image_required`,
+/// and `422 invalid_revert_of` for a revision that the post does not have. A
+/// refused save writes nothing.
 ///
 /// # Errors
 ///
@@ -352,13 +389,18 @@ pub async fn update(
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
     let txn = ctx.db.begin().await?;
-    // The row is locked, so a draft stays one until this save is committed.
+    // The row is locked, so the flags that the rule compares stay as they are
+    // until this save is committed.
     let saved = match posts::Model::lock_live_by_id(&txn, id).await {
-        Ok(post) if !may_edit_post(post.published) => {
-            txn.rollback().await?;
-            return Ok(error_response(ErrorCode::PostPublishedLocked));
-        }
         Ok(post) => {
+            let stored = PostFlags {
+                featured: post.featured,
+                published: post.published,
+            };
+            if let Err(refusal) = check_post_save(&session.grants, stored, input.flags()) {
+                txn.rollback().await?;
+                return Ok(error_response(post_save_refusal_code(refusal)));
+            }
             post.into_active_model()
                 .edit(&txn, actor, &input, revert_of, request_id)
                 .await
@@ -375,7 +417,7 @@ pub async fn update(
             txn.rollback().await?;
             Ok(error_response(ErrorCode::NotFound))
         }
-        Err(error) => match refusal_envelope(&error) {
+        Err(error) => match save_refusal_envelope(&error) {
             Some(envelope) => {
                 txn.rollback().await?;
                 Ok(envelope_response(envelope))

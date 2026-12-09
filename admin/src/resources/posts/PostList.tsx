@@ -107,7 +107,7 @@ export function PostList() {
           source="published"
           render={(post) => <PostState post={post} />}
         />
-        {/* Nothing on a published post (`RECORD_RULES`). */}
+        {/* On a published post only with `publish posts` (`RECORD_RULES`). */}
         <DataTable.Col cellClassName="text-right">
           <CanAccessEditButton />
         </DataTable.Col>
