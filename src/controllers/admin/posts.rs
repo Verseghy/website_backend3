@@ -309,7 +309,7 @@ fn save_refusal_envelope(error: &ModelError) -> Option<ErrorEnvelope> {
 /// (the public API's id rule, `crate::domain::v1_params::id`).
 ///
 /// - `id`: the path's id, as text, or why axum could not read it.
-fn post_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> {
+pub(super) fn post_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> {
     id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
 }
 

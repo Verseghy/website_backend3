@@ -4,7 +4,9 @@
 //! [`public_url`] builds one from its path segments and is the only place
 //! that joins the site address and a path; a new kind of link gets a function
 //! of its own here, as [`media_url`] is the media library's „URL másolása”
-//! (ADR 0015 §5).
+//! (ADR 0015 §5), [`post_url`] a published post's address and
+//! [`post_preview_url`] a draft's preview link (ADR 0018 §1.5, parity
+//! POS-H07).
 //!
 //! These are never the media URLs of the public API, which start with
 //! `media.public_base_url` (public-api.md §2.3), nor the URLs that the admin
@@ -45,6 +47,55 @@ pub fn media_url(site: &BaseUrl, path: &UploadsPath) -> String {
         .split('/')
         .filter(|segment| !segment.is_empty());
     public_url(site, prefix.chain(path.segments()))
+}
+
+/// The path segment of the public site under which a post is served, as the
+/// Angular router of the public site has it (`/posts/:id`, public-api.md
+/// §7.3).
+const POSTS_SEGMENT: &str = "posts";
+
+/// The path segment of a draft's preview below [`POSTS_SEGMENT`]
+/// (`/posts/preview/:id?token=`, public-api.md §7.3).
+const PREVIEW_SEGMENT: &str = "preview";
+
+/// The query parameter of a preview link that carries the token, the one that
+/// the public API reads too (public-api.md §7.3).
+pub const PREVIEW_TOKEN_PARAMETER: &str = "token";
+
+/// The public address of a published post, `{site}/posts/{id}` (parity
+/// POS-H07): what the post form's „Közzététel” tab shows for a published post,
+/// and what the sitemap lists (parity SITE-01).
+///
+/// - `site`: `settings.public_site_url`.
+/// - `id`: the post's id. Any `i64` gives a valid address; posts' ids are
+///   positive.
+#[must_use]
+pub fn post_url(site: &BaseUrl, id: i64) -> String {
+    public_url(site, [POSTS_SEGMENT, &id.to_string()])
+}
+
+/// The preview link of a draft, `{site}/posts/preview/{id}?token={token}`
+/// (ADR 0018 §1.5, parity POS-H07, MEDIA-03): with it, the public site shows
+/// the draft to whoever has the link, without a sign-in.
+///
+/// - `site`: `settings.public_site_url`.
+/// - `id`: the post's id, as for [`post_url`].
+/// - `token`: the post's preview token as stored, a legacy one of 80
+///   characters included (POS-H05).
+///
+/// The token is percent-encoded with [`SEGMENT`], so every byte but the
+/// RFC 3986 unreserved characters is. A stored token is ASCII letters and
+/// digits, which need no encoding, but ADR 0018 §1.5 asks for it anyway: a
+/// `+` that slipped in would reach the public site as a space, which every
+/// hop on the way reads it as (public-api.md §7.3).
+#[must_use]
+pub fn post_preview_url(site: &BaseUrl, id: i64, token: &str) -> String {
+    let mut url = public_url(site, [POSTS_SEGMENT, PREVIEW_SEGMENT, &id.to_string()]);
+    url.push('?');
+    url.push_str(PREVIEW_TOKEN_PARAMETER);
+    url.push('=');
+    url.extend(utf8_percent_encode(token, SEGMENT));
+    url
 }
 
 #[cfg(test)]
@@ -94,7 +145,119 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_post_url_is_the_posts_address_on_the_public_site() {
+        assert_eq!(
+            post_url(&site("https://verseghy-gimnazium.net"), 1234),
+            "https://verseghy-gimnazium.net/posts/1234"
+        );
+        // A site under a path keeps it, as every link does.
+        assert_eq!(
+            post_url(&site("http://localhost:5150/site"), 7),
+            "http://localhost:5150/site/posts/7"
+        );
+    }
+
+    #[test]
+    fn a_preview_url_carries_the_token_percent_encoded() {
+        let production = site("https://verseghy-gimnazium.net");
+        // A legacy token of 80 letters and digits stays as it is (POS-H05).
+        let legacy = "aB3".repeat(26) + "xY";
+        assert_eq!(legacy.len(), 80);
+        assert_eq!(
+            post_preview_url(&production, 99, &legacy),
+            format!("https://verseghy-gimnazium.net/posts/preview/99?token={legacy}")
+        );
+        for (token, encoded) in [
+            // What the public site would read as a space or as the end of the
+            // parameter: ADR 0018 §1.5 encodes the token anyway.
+            ("a+b", "a%2Bb"),
+            ("a b", "a%20b"),
+            ("a&b=c#d", "a%26b%3Dc%23d"),
+            ("a/b?c%d", "a%2Fb%3Fc%25d"),
+            ("-._~", "-._~"),
+            ("é", "%C3%A9"),
+            ("", ""),
+        ] {
+            assert_eq!(
+                post_preview_url(&production, 5, token),
+                format!("https://verseghy-gimnazium.net/posts/preview/5?token={encoded}"),
+                "{token:?}"
+            );
+        }
+    }
+
+    /// The sites that the properties below build on: a bare host, a port,
+    /// and a path.
+    const SITES: [&str; 3] = [
+        "https://verseghy-gimnazium.net",
+        "http://localhost:5150",
+        "https://example.org/a/b",
+    ];
+
+    /// The path segments of `url` below the path of `site`, decoded.
+    fn segments_below(site: &str, url: &Url) -> Vec<String> {
+        let skip = Url::parse(site)
+            .expect("a URL")
+            .path_segments()
+            .map_or(0, |segments| segments.filter(|s| !s.is_empty()).count());
+        url.path_segments()
+            .expect("a path")
+            .skip(skip)
+            .map(|segment| percent_decode_str(segment).decode_utf8_lossy().into_owned())
+            .collect()
+    }
+
     proptest! {
+        #[test]
+        fn a_post_url_is_canonical_and_names_the_post(
+            site_index in 0..SITES.len(),
+            id in any::<i64>(),
+        ) {
+            let text = SITES[site_index];
+            let url = post_url(&site(text), id);
+            let parsed = Url::parse(&url).expect("a URL");
+            prop_assert_eq!(parsed.as_str(), url.as_str());
+            prop_assert!(url.starts_with(text));
+            prop_assert_eq!(parsed.query(), None);
+            prop_assert_eq!(
+                segments_below(text, &parsed),
+                vec!["posts".to_owned(), id.to_string()]
+            );
+        }
+
+        #[test]
+        fn a_preview_url_is_canonical_and_gives_its_token_back(
+            site_index in 0..SITES.len(),
+            id in any::<i64>(),
+            token in "\\PC{0,100}",
+        ) {
+            let text = SITES[site_index];
+            let url = post_preview_url(&site(text), id, &token);
+            let parsed = Url::parse(&url).expect("a URL");
+            // A browser keeps the link byte for byte, so the copied link is
+            // the one that is opened.
+            prop_assert_eq!(parsed.as_str(), url.as_str());
+            prop_assert!(url.starts_with(text));
+            prop_assert_eq!(parsed.fragment(), None);
+            prop_assert_eq!(
+                segments_below(text, &parsed),
+                vec!["posts".to_owned(), "preview".to_owned(), id.to_string()]
+            );
+            // Read as a form query, as the public site's router reads it: a
+            // `+` would be a space there, so none is left unencoded.
+            let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+            prop_assert_eq!(pairs, vec![(PREVIEW_TOKEN_PARAMETER.to_owned(), token.clone())]);
+            let query = parsed.query().expect("a query");
+            prop_assert!(
+                query[PREVIEW_TOKEN_PARAMETER.len() + 1..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~%".contains(&byte)),
+                "{}",
+                query
+            );
+        }
+
         #[test]
         fn a_url_is_canonical_and_decodes_to_its_segments(
             segments in proptest::collection::vec(

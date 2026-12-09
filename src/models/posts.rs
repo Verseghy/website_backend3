@@ -64,7 +64,17 @@
 //!
 //! **The preview token** is made by the insert, in `before_save`: every post
 //! has one from its first moment, and opening a form or saving a post again
-//! writes none (ADR 0018 §1.5, parity POS-H09).
+//! writes none (ADR 0018 §1.5, parity POS-H09). [`Model::find_live_link_row`]
+//! reads what the post's address outside the admin is made of (POS-H07), and
+//! [`ActiveModel::regenerate_preview_token`] gives a draft a new token, which
+//! ends its old preview link, with a `preview_link_regenerated` entry (POS-H06).
+//! That writes no revision and leaves `updated_at` and `updated_by` alone: the
+//! token is a secret, no content field, and never in a revision (ADR 0011 §4,
+//! `PostRevision`), and ADR 0018 §1.5 has the activity log record who replaced
+//! it. ADR 0011 §2 and §4 set `updated_at` and write a revision on every update
+//! but the account events, which keep their secrets (`token_version`, the reset
+//! tokens) out the same way; this write is not among them by name, so treating
+//! it like them is a reading that awaits the maintainer's answer.
 //!
 //! **The history** reads a post through [`Trashable`], which names its
 //! snapshot type. The steps of the trash come with their own slice.
@@ -76,7 +86,7 @@
 //! Nothing here may use `publish_at`, which is reserved for scheduled
 //! publishing (ADR 0018 §1.6); `tests/architecture/publish_at.rs` checks it.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fmt};
 
 use loco_rs::{hash, prelude::*};
 use sea_orm::{
@@ -100,6 +110,7 @@ use crate::domain::{
     budapest,
     input::{FieldError, FieldRule},
     list_query::ListQuery,
+    post_links::{LinkedPost, PreviewTokenRefusal, check_preview_regeneration},
     posts::{
         AUTHOR_ID_FIELD, GALLERY_OWNER, INDEX_IMAGE_OWNER, LABEL_IDS_FIELD, PostInput,
         PostRevision, PublishError,
@@ -115,6 +126,16 @@ pub type Posts = Entity;
 /// §1.5, parity POS-H09). An imported post keeps its legacy token of 80
 /// (POS-H05).
 const PREVIEW_TOKEN_CHARS: usize = 32;
+
+/// A new preview token: [`PREVIEW_TOKEN_CHARS`] random ASCII letters and
+/// digits from `loco_rs::hash::random_string` (rand's thread generator, a
+/// cryptographic one), about 190 bits, which survive any decoding of a query
+/// string (ADR 0018 §1.5, POS-H09). It is not checked against the other posts'
+/// tokens: the unique index `posts_preview_token_key` refuses the
+/// astronomically unlikely repeat.
+fn new_preview_token() -> String {
+    hash::random_string(PREVIEW_TOKEN_CHARS)
+}
 
 /// The ids of a post's labels in a select of `posts`, ascending, those of
 /// trashed labels included: [`post_labels::Model::label_ids`] for every row
@@ -174,6 +195,79 @@ pub struct EditedImages<'a> {
     pub gallery: &'a [String],
 }
 
+/// Why a preview token was not replaced, when that is why
+/// [`ActiveModel::regenerate_preview_token`] failed: the posts' counterpart of
+/// `revisions::refused_field`.
+///
+/// - `error`: the error of the write method.
+///
+/// `None` for every other error.
+#[must_use]
+pub fn refused_regeneration(error: &ModelError) -> Option<PreviewTokenRefusal> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref().copied(),
+        _ => None,
+    }
+}
+
+/// What the address of a post outside the admin is made of (parity POS-H07):
+/// the columns that `crate::domain::post_links::post_link` reads, and no
+/// other, so the body is not read for it.
+///
+/// Its `Debug` form hides the token, which lets anybody read the draft, as
+/// `LinkedPost`'s does (`crate::domain::post_links`).
+#[derive(Clone, PartialEq, Eq, FromQueryResult)]
+pub struct LinkRow {
+    /// `posts.id`.
+    pub id: i64,
+    /// `posts.published`.
+    pub published: bool,
+    /// `posts.author_id`.
+    pub author_id: Option<i64>,
+    /// `posts.preview_token`, which only a draft's link shows.
+    pub preview_token: String,
+}
+
+impl fmt::Debug for LinkRow {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LinkRow")
+            .field("id", &self.id)
+            .field("published", &self.published)
+            .field("author_id", &self.author_id)
+            .field("preview_token", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
+impl LinkRow {
+    /// The stored post as `post_link` reads it.
+    #[must_use]
+    pub fn linked(&self) -> LinkedPost<'_> {
+        LinkedPost {
+            id: self.id,
+            published: self.published,
+            has_author: self.author_id.is_some(),
+            preview_token: &self.preview_token,
+        }
+    }
+}
+
+impl From<Model> for LinkRow {
+    /// The link columns of a stored row, such as the one that a write
+    /// returns.
+    ///
+    /// - `post`: the row.
+    fn from(post: Model) -> Self {
+        Self {
+            id: post.id,
+            published: post.published,
+            author_id: post.author_id,
+            preview_token: post.preview_token,
+        }
+    }
+}
+
 /// A post as the admin list, the post's page and its form show it (parity
 /// POS-L01, POS-F01): never its body, which may be long and which no list
 /// shows.
@@ -229,7 +323,7 @@ impl ActiveModelBehavior for ActiveModel {
         C: ConnectionTrait,
     {
         if insert && self.preview_token.is_not_set() {
-            self.preview_token = ActiveValue::Set(hash::random_string(PREVIEW_TOKEN_CHARS));
+            self.preview_token = ActiveValue::Set(new_preview_token());
         }
         Ok(self)
     }
@@ -343,6 +437,35 @@ impl Model {
         Self::find_live_rows()
             .filter(Column::Id.eq(id))
             .into_model::<PostRow>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// What the address of the live post `id` outside the admin is made of
+    /// (parity POS-H07). It writes nothing: the token is the one that the
+    /// insert made, or the last regeneration (POS-H06).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the post's id.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Model::find_live_by_id`].
+    pub async fn find_live_link_row<C>(db: &C, id: i64) -> ModelResult<LinkRow>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_live()
+            .select_only()
+            .columns([
+                Column::Id,
+                Column::Published,
+                Column::AuthorId,
+                Column::PreviewToken,
+            ])
+            .filter(Column::Id.eq(id))
+            .into_model::<LinkRow>()
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
@@ -683,6 +806,65 @@ impl ActiveModel {
         // The flags are not written, so the post was published if it is.
         let reason = Reason::Update;
         record_save(txn, actor, &post, post.published, reason, None, request_id).await?;
+        Ok(post)
+    }
+
+    /// Gives this live draft a new preview token as `actor`, so that its old
+    /// preview link stops working, and writes the `preview_link_regenerated`
+    /// entry, labelled with the title, in `txn` (ADR 0018 §1.5, parity
+    /// POS-H06), and returns the stored row.
+    ///
+    /// - `self`: the post. Only its `id` is read, so an active model with
+    ///   nothing but the id, `ActiveModel { id: Unchanged(id), ..Default::default() }`,
+    ///   is enough; the method locks and reads the row itself, so the caller
+    ///   neither locks it nor reads it first.
+    /// - `txn`: the write's transaction; the caller commits it, or rolls it
+    ///   back on any error, so the token and the entry go together.
+    /// - `actor`: who replaces it, the entry's actor.
+    /// - `request_id`: Loco's request id, written on the entry; `None`
+    ///   outside a request.
+    ///
+    /// The row is locked first, so a save that publishes the post at the same
+    /// time either comes before, and the post is refused as published, or
+    /// after. Every account that may edit posts may replace a draft's token
+    /// (ADR 0018 §1.2), so the caller asks no writer lock. No revision is
+    /// written and `updated_at` and `updated_by` stay as they are (the module
+    /// documentation says why), so the post's history shows the entry only.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditPostError::NoId`] when `self` has no
+    ///   `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live post has the id;
+    /// - [`ModelError::Any`] with [`PreviewTokenRefusal::NotDraft`] for a
+    ///   published post ([`refused_regeneration`]), before any write;
+    /// - every error of `activity_log::record`, among them a refused entry;
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn regenerate_preview_token(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = self.stored_id()?;
+        let stored = Model::lock_live_by_id(txn, id).await?;
+        check_preview_regeneration(stored.published).map_err(ModelError::wrap)?;
+        let post = Entity::update_many()
+            .col_expr(Column::PreviewToken, Expr::value(new_preview_token()))
+            .filter(Column::Id.eq(id))
+            .filter(Column::DeletedAt.is_null())
+            .exec_with_returning(txn)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(ModelError::EntityNotFound)?;
+        let entry = Entry {
+            entity: Some(EntityRef::record(PostRevision::ENTITY_TYPE, id)),
+            label: Entity::entry_label(&post),
+            request_id,
+            ..Entry::new(Action::PreviewLinkRegenerated)
+        };
+        activity_log::record(txn, actor, entry).await?;
         Ok(post)
     }
 

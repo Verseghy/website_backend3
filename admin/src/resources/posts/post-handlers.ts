@@ -4,7 +4,10 @@
  * `src/data-provider/list-handlers.ts` and saves of
  * `src/data-provider/write-handlers.ts` over `/api/admin/posts`, with the
  * reader of one post and the writer of its request, the date that the form
- * fills in, and the history of `src/data-provider/history-handlers.ts`.
+ * fills in, the history of `src/data-provider/history-handlers.ts`, and the
+ * post's address outside the admin with a draft's new preview link (POS-H06,
+ * POS-H07), which no list or record answer holds: whoever has a draft's
+ * preview link reads the draft without signing in.
  *
  * The server answers a post as the `PostResponse` binding, without its body.
  * A create sends the `PostRequest` binding and the index image in one request,
@@ -17,6 +20,7 @@
  */
 import type { PostDefaultsResponse } from "@/bindings/PostDefaultsResponse"
 import type { PostEditRequest } from "@/bindings/PostEditRequest"
+import type { PostLinkResponse } from "@/bindings/PostLinkResponse"
 import type { PostRequest } from "@/bindings/PostRequest"
 import type { PostResponse } from "@/bindings/PostResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
@@ -26,6 +30,7 @@ import {
   UnreadableAnswerError,
   createListHandlers,
   isRecord,
+  recordPath,
   requestJson,
 } from "@/data-provider/list-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
@@ -209,11 +214,53 @@ export function postEditRequest(
 }
 
 /**
+ * Whether `value` is an address on the web, as the server builds the public
+ * site's: `http:` or `https:`, and nothing that a link could run.
+ *
+ * @param value - a member of a JSON answer.
+ * @returns `true` for such an address.
+ */
+function isWebAddress(value: unknown): value is string {
+  if (typeof value !== "string") {
+    return false
+  }
+  // `new URL` in a `try`, not `URL.canParse`: that needs Safari 17 or
+  // Chrome 120, newer than any other API the admin uses, and Vite does not
+  // polyfill it.
+  try {
+    const { protocol } = new URL(value)
+    return protocol === "http:" || protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Reads a post's address outside the admin.
+ *
+ * @param value - the body of the link route, or of a new preview token.
+ * @returns the binding's two fields when `kind` is `preview` with a web
+ *   address or `null` (a draft without an author has no link yet), or
+ *   `public` with a web address; otherwise `undefined`.
+ */
+export function parsePostLink(value: unknown): PostLinkResponse | undefined {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const { kind, url } = value
+  if (kind === "preview" && (url === null || isWebAddress(url))) {
+    return { kind, url }
+  }
+  return kind === "public" && isWebAddress(url) ? { kind, url } : undefined
+}
+
+/**
  * Builds the posts' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `getDefaults`
- *   and the history methods for `posts`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `getDefaults`,
+ *   the history methods, `getPostLink` and `regeneratePreviewToken` for
+ *   `posts`.
  */
 export function createPostHandlers(): ResourceHandlers {
   const resource = { path: POSTS_PATH, parseRow: parsePost }
@@ -232,6 +279,31 @@ export function createPostHandlers(): ResourceHandlers {
       const target = `${POSTS_PATH}/defaults`
       const { status, body } = await requestJson(context, target, signal)
       const data = parsePostDefaults(body)
+      if (data === undefined) {
+        throw new UnreadableAnswerError(
+          `${context.apiBaseUrl}${target}`,
+          status
+        )
+      }
+      return { data }
+    },
+    async getPostLink({ id, signal }, context) {
+      const target = `${recordPath(POSTS_PATH, id)}/link`
+      const { status, body } = await requestJson(context, target, signal)
+      const data = parsePostLink(body)
+      if (data === undefined) {
+        throw new UnreadableAnswerError(
+          `${context.apiBaseUrl}${target}`,
+          status
+        )
+      }
+      return { data }
+    },
+    async regeneratePreviewToken({ id }, context) {
+      const target = `${recordPath(POSTS_PATH, id)}/preview-token`
+      // The route reads no body; the empty one makes it a POST.
+      const { status, body } = await requestJson(context, target, undefined, {})
+      const data = parsePostLink(body)
       if (data === undefined) {
         throw new UnreadableAnswerError(
           `${context.apiBaseUrl}${target}`,

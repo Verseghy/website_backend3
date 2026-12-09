@@ -68,7 +68,10 @@
 //! published post without an author (ADR 0018 §1.3). The writer lock, a
 //! record-level rule (ADR 0018 §1.2), has two `403`s: `post.published_locked`
 //! for publishing a post and for any save of a published one, and
-//! `post.featured_requires_publish` for a changed `featured`.
+//! `post.featured_requires_publish` for a changed `featured`. The preview
+//! links (parity POS-H06) add `post.not_draft`, the `409` of a new preview
+//! token for a post that is published: only a draft has a preview link (ADR
+//! 0018 §1.5), whoever asks, so it is no `403` of the writer lock.
 //!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
@@ -340,6 +343,10 @@ pub enum ErrorCode {
     /// without a file, or an edit that sends `null`. `field`: `index_image`.
     #[serde(rename = "post.index_image_required")]
     PostIndexImageRequired,
+    /// `409`: a new preview token for a post that is published. Only a draft
+    /// has a preview link; a published post is seen at its public address.
+    #[serde(rename = "post.not_draft")]
+    PostNotDraft,
     /// `409`: another account, one in the trash included, already has the
     /// e-mail address, compared without regard to case. `field`: `email`;
     /// `params`: `email`, the address as sent, trimmed.
@@ -553,6 +560,7 @@ impl ErrorCode {
             | Self::LabelRestoreNameTaken
             | Self::AuthorHasLivePosts
             | Self::AuthorHasPosts
+            | Self::PostNotDraft
             | Self::UserEmailTaken
             | Self::MediaNameTaken
             | Self::MediaFileExists
@@ -671,6 +679,9 @@ impl ErrorCode {
             // (`dtos::admin::posts`); these are the fallbacks.
             Self::PostAuthorRequired => "A published post needs an author that is not in the trash",
             Self::PostIndexImageRequired => "A post needs an index image",
+            Self::PostNotDraft => {
+                "Only a draft has a preview link to replace; the post is published"
+            }
             Self::UserEmailTaken => {
                 "Another account already has this e-mail address, compared without regard to case"
             }
@@ -892,6 +903,7 @@ mod tests {
                 422,
                 "post.index_image_required",
             ),
+            (ErrorCode::PostNotDraft, 409, "post.not_draft"),
             (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
             (ErrorCode::UserOwnEmail, 403, "user.own_email"),
             (ErrorCode::UserOwnGrants, 403, "user.own_grants"),
@@ -979,7 +991,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

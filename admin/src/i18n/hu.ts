@@ -500,6 +500,39 @@ export const hu = {
         // A tab whose inputs are not there yet.
         coming: "Ez a lap még készül.",
       },
+      // The post's address on the public website, on the „Közzététel” tab
+      // (POS-H06, POS-H07; ADR 0018 §1.5): a draft's preview link, or a
+      // published post's own address. It shows the stored post. Both are a
+      // „link”, never a „cím”, which on the same form is the post's title
+      // (`fields.title`; ADR 0021 §6: one term per concept); the copy's
+      // status lines are those of the reset link, which is a link too.
+      link: {
+        preview: "Előnézeti link",
+        public: "Nyilvános link",
+        // ADR 0018 §1.5 ("Admin actions") names the preview link's buttons.
+        copy_preview: "Előnézeti link másolása",
+        copy_public: "Link másolása",
+        copied: "A link a vágólapon van.",
+        copy_failed:
+          "Nem sikerült a másolás. Jelöld ki a linket, és másold ki kézzel!",
+        preview_help:
+          "Ezzel a linkkel bejelentkezés nélkül is megnézhető a piszkozat a honlapon. Csak annak add tovább, akinek látnia kell!",
+        public_help: "Itt olvasható a közzétett bejegyzés a honlapon.",
+        // A draft without an author: the public site cannot show its
+        // preview (public-api.md O-6, the maintainer's answer D14).
+        needs_author:
+          "Az előnézeti link akkor használható, ha a piszkozatnak van mentett szerzője. Válassz szerzőt a „Tulajdonságok” lapon, és mentsd a bejegyzést!",
+        // On a new post, which has no address yet.
+        after_save: "A bejegyzés linkje az első mentés után jelenik meg itt.",
+        // The link shows the stored post, not the form's switches.
+        saved_state:
+          "A link a bejegyzés mentett állapotát mutatja: a változtatások a mentés után látszanak.",
+        load_failed: "A linket nem sikerült betölteni.",
+        regenerate: "Előnézeti link újragenerálása",
+        regenerate_ask:
+          "Új előnézeti link készül, és az eddigi nem működik tovább. Akinek a régit elküldted, annak az újat kell elküldened.",
+        regenerated: "Új előnézeti link készült. Az eddigi már nem működik.",
+      },
       // The thumbnail's alternative text; `title` is the post's title.
       image_alt: "A(z) „%{title}” bejegyzés képe",
     },
@@ -1264,6 +1297,10 @@ export const hu = {
     // Every post needs one, a draft too (POS-H13; ADR 0009, "Post index
     // image").
     "post.index_image_required": "Az indexkép megadása kötelező.",
+    // A new preview link for a post that is published by now (POS-H06; ADR
+    // 0018 §1.5).
+    "post.not_draft":
+      "Előnézeti linkje csak piszkozatnak van, ez a bejegyzés már közzé van téve.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":

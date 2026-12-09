@@ -84,6 +84,7 @@ const WRITE_REFUSAL_PARAMS = {
   "post.featured_requires_publish": [],
   "post.author_required": [],
   "post.index_image_required": [],
+  "post.not_draft": [],
   "media.invalid_path": [],
   "media.invalid_name": [],
   "media.name_too_long": ["max"],

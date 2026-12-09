@@ -52,9 +52,13 @@ ADR 0005 (bindings) before changing anything here.
   `getDefaults`, what only the server can fill into a form
   (`src/data-provider/defaults-methods.ts`), `issueResetLink`, whose answer
   holds a credential and is never cached
-  (`src/data-provider/credential-methods.ts`), and `activate`, `deactivate`
-  and `deactivateMany` of the accounts
-  (`src/data-provider/account-state-methods.ts`). They are called through
+  (`src/data-provider/credential-methods.ts`), `activate`, `deactivate` and
+  `deactivateMany` of the accounts
+  (`src/data-provider/account-state-methods.ts`), and `getPostLink` and
+  `regeneratePreviewToken`, a post's address on the public website and a
+  draft's new preview link, which the post form keeps only while it is open,
+  because whoever has a draft's link reads the draft
+  (`src/data-provider/post-link-methods.ts`). They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource

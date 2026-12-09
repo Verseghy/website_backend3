@@ -25,6 +25,7 @@ import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { PostLinkResponse } from "@/bindings/PostLinkResponse"
 import type { PostResponse } from "@/bindings/PostResponse"
 import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
@@ -143,6 +144,22 @@ function sentBody(body: unknown): unknown {
 }
 
 /**
+ * What the server answers for the address of `post` (`PostLink.test.tsx`
+ * tests the field itself).
+ *
+ * @param post - the stored post.
+ * @returns its public address, its preview link, or none for a draft without
+ *   an author.
+ */
+function linkOf({ id, published, author_id }: PostResponse): PostLinkResponse {
+  if (published) {
+    return { kind: "public", url: `https://www.example.test/posts/${id}` }
+  }
+  const url = `https://www.example.test/posts/preview/${id}?token=Proba1`
+  return { kind: "preview", url: author_id === null ? null : url }
+}
+
+/**
  * Mounts the admin at `entry` over a stub that answers `post` to every read
  * and save of a post.
  *
@@ -221,6 +238,8 @@ function mount(
         })
       case "/posts/7/activity":
         return Response.json({ data: [], total: 0 })
+      case "/posts/7/link":
+        return Response.json(linkOf(current()))
       default:
         throw new Error(`unexpected request: ${method} ${path}`)
     }

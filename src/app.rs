@@ -12,8 +12,9 @@
 //!   handles ([`MediaUploads`]: the media settings and the process's one
 //!   image optimiser permit, ADR 0015 §7), which upload handlers take from
 //!   there, the media library's handle ([`MediaLibrary`]: the media settings
-//!   and the public site address, ADR 0015 §5), the handles of the
-//!   `DeleteOwnedFiles` worker ([`OwnedFiles`]:
+//!   and the public site address, ADR 0015 §5), the post links' handle
+//!   ([`PostLinks`]: the public site address, ADR 0018 §1.5), the handles
+//!   of the `DeleteOwnedFiles` worker ([`OwnedFiles`]:
 //!   the media settings and the file-owner registry, ADR 0011 §6), the
 //!   session limits ([`SessionLimits`]: the absolute limit of ADR 0006 §8),
 //!   which the sliding refresh of the admin session reads, the sign-in
@@ -151,7 +152,7 @@ use crate::{
         admin::{
             auth::SignInRules, credentials::ResetLinks, media::MediaUploads,
             media_library::MediaLibrary, origin::set_admin_origin, password_hashing,
-            session::SessionLimits, two_factor::TwoFactorSettings,
+            post_links::PostLinks, session::SessionLimits, two_factor::TwoFactorSettings,
         },
         admin_ui::{self, DistRequirement},
         compression::Compression,
@@ -511,11 +512,13 @@ impl Hooks for App {
     /// the clock and the registry are there before any other hook,
     /// initializer, route or worker runs. Tasks get a registry as well; an
     /// unused one costs a few allocations. Last, it stores the upload
-    /// handles ([`MediaUploads`]), one optimiser permit per process, and the
-    /// handles of the `DeleteOwnedFiles` worker ([`OwnedFiles`]), whose
-    /// file-owner registry it checks, the session limits that the sliding
-    /// refresh reads ([`SessionLimits`]), the rule of a short legacy
-    /// password and the throttle that the sign-ins read ([`SignInRules`]),
+    /// handles ([`MediaUploads`]), one optimiser permit per process, the
+    /// media library's and the post links' handles ([`MediaLibrary`],
+    /// [`PostLinks`]), the handles of the `DeleteOwnedFiles` worker
+    /// ([`OwnedFiles`]), whose file-owner registry it checks, the session
+    /// limits that the sliding refresh reads ([`SessionLimits`]), the rule of
+    /// a short legacy password and the throttle that the sign-ins read
+    /// ([`SignInRules`]),
     /// the sign-in metrics that they record ([`LoginMetrics`]), what the reset
     /// links take from the settings ([`ResetLinks`]), what two-factor sign-in
     /// takes from them ([`TwoFactorSettings`]),
@@ -555,6 +558,9 @@ impl Hooks for App {
         // The media library's volume and the public site address of its
         // copied URLs (ADR 0015 §5).
         ctx.shared_store.insert(MediaLibrary::new(&settings));
+        // The public site address of the posts' preview links and public
+        // addresses (ADR 0018 §1.5).
+        ctx.shared_store.insert(PostLinks::new(&settings));
         // The handles of the DeleteOwnedFiles worker: the media settings and
         // the file-owner registry, refused here when a name in it is not a
         // plain identifier, because the worker writes the names into SQL.

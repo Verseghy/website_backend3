@@ -21,6 +21,7 @@ mod admin_pages;
 mod admin_posts;
 mod admin_posts_gallery;
 mod admin_posts_image;
+mod admin_posts_links;
 mod admin_posts_write;
 mod admin_reset_link;
 mod admin_routes;

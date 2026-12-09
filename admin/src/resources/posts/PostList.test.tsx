@@ -94,6 +94,9 @@ function mountAdmin(entry: string, posts = POSTS, me = ME) {
         return Response.json({ date: "2026-07-15" })
       case "/api/admin/posts/1":
         return Response.json(POSTS[1])
+      // The edit page shows the post's address (`PostLink.test.tsx`).
+      case "/api/admin/posts/1/link":
+        return Response.json({ kind: "preview", url: null })
       case "/api/admin/posts/2":
         return Response.json(POSTS[0])
       default:

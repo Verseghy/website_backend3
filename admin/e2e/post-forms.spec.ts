@@ -6,10 +6,12 @@
  * a draft saved together with its labels and author, whose labels alone change
  * and come back, the required index image, which is refused, replaced and
  * brought back, a gallery whose images are added in order, taken out and
- * brought back, the server's refusals at their inputs in Hungarian, and a post
+ * brought back, the server's refusals at their inputs in Hungarian, a post
  * that is published and featured, stays so when its draft's version is
  * restored (ADR 0063), is unpublished, and that a writer sees read only (ADR
- * 0018 §1.2).
+ * 0018 §1.2), and the post's address on the „Közzététel” tab: none before the
+ * first save, a draft's preview link once it has an author, copied and
+ * replaced, and a published post's address (POS-H06, POS-H07; D14).
  *
  * It needs the seed account, labels and authors. Posts have no trash yet, so
  * the drafts that a run writes stay in the local E2E database; their titles
@@ -547,6 +549,106 @@ test.describe("the post forms", () => {
     })
     await page.getByRole("button", { name: "Előzmények", exact: true }).click()
     await expect(entry).toContainText("Közzététel visszavonása")
+  })
+
+  test("offer a draft's preview link once it has an author, copy and replace it, and a published post's address", async ({
+    page,
+  }) => {
+    const { title, color } = inputs(page)
+    const tab = page.getByRole("tab", { name: "Közzététel", exact: true })
+    const preview = page.getByRole("textbox", { name: "Előnézeti link" })
+    const copy = page.getByRole("button", {
+      name: "Előnézeti link másolása",
+      exact: true,
+    })
+    const regenerate = page.getByRole("button", {
+      name: "Előnézeti link újragenerálása",
+      exact: true,
+    })
+    await signIn(page)
+    await page.goto("/admin/posts/create")
+    await tab.click()
+    await expect(
+      page.getByText("A bejegyzés linkje az első mentés után jelenik meg itt.")
+    ).toBeVisible()
+    await page.getByRole("tab", { name: "Tulajdonságok", exact: true }).click()
+    await title.fill(`E2E piszkozat ${randomUUID().slice(0, 8)}`)
+    await color.fill("#1e88e5")
+    await (await openImages(page)).chooseFile(GIF)
+    const created = await save(page, "Mentés és szerkesztés", "POST")
+    expect(created.status).toBe(201)
+    const { id } = created.body as { readonly id: number }
+    await expect(page).toHaveURL(`/admin/posts/${id}`)
+
+    // No author yet: no link to copy (public-api.md O-6, D14).
+    await tab.click()
+    await expect(copy).toBeDisabled()
+    await expect(copy).toHaveAccessibleDescription(
+      /^Az előnézeti link akkor használható, ha a piszkozatnak van mentett szerzője\./
+    )
+    await expect(preview).toHaveCount(0)
+
+    await page.getByRole("tab", { name: "Tulajdonságok", exact: true }).click()
+    await pick(page, CHOOSE_AUTHOR, "Őz szakkör")
+    expect((await save(page, "Mentés és szerkesztés", "PUT")).status).toBe(200)
+    await tab.click()
+    // The E2E configuration's public site is backend3's own address.
+    const link = new RegExp(
+      `^http://localhost:5150/posts/preview/${id}\\?token=[A-Za-z0-9]{32}$`
+    )
+    await expect(preview).toHaveValue(link)
+    const first = await preview.inputValue()
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
+    await copy.click()
+    await expect(page.getByText("A link a vágólapon van.")).toBeVisible()
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      first
+    )
+
+    // A new link ends the old one, after a question.
+    await regenerate.click()
+    const dialog = page.getByRole("dialog")
+    await expect(dialog).toContainText("az eddigi nem működik tovább")
+    const answer = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `${POSTS_PATH}/${id}/preview-token`
+    )
+    await dialog
+      .getByRole("button", { name: "Előnézeti link újragenerálása" })
+      .click()
+    expect((await answer).status()).toBe(200)
+    await expect(preview).toHaveValue(link)
+    await expect(preview).not.toHaveValue(first)
+    await expect(
+      page.getByText("Új előnézeti link készült. Az eddigi már nem működik.")
+    ).toBeVisible()
+    await page.getByRole("button", { name: "Előzmények", exact: true }).click()
+    await expect(
+      page
+        .getByRole("table", { name: "Tevékenységnapló", exact: true })
+        .locator("tbody tr")
+        .first()
+    ).toContainText("Új előnézeti link")
+
+    // Published, the post shows its own address and no preview link.
+    await page.getByRole("switch", { name: "Közzétéve" }).click()
+    expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
+      status: 200,
+      body: { published: true },
+    })
+    await expect(
+      page.getByRole("textbox", { name: "Nyilvános link", exact: true })
+    ).toHaveValue(`http://localhost:5150/posts/${id}`)
+    await expect(regenerate).toHaveCount(0)
+    await expect(preview).toHaveCount(0)
+
+    // Back to a draft, so that the local database keeps no such post.
+    await page.getByRole("switch", { name: "Közzétéve" }).click()
+    expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
+      status: 200,
+      body: { published: false },
+    })
+    await expect(preview).toHaveValue(link)
   })
 
   test("show the server's refusals at their inputs and keep the form", async ({

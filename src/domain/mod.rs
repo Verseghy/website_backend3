@@ -54,6 +54,7 @@ pub mod pages;
 pub mod password_hash;
 pub mod password_rule;
 pub mod password_step;
+pub mod post_links;
 pub mod posts;
 pub mod proc_stat;
 pub mod public_urls;

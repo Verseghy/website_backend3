@@ -123,7 +123,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
     JSON_BODY_LIMIT, account, activity, auth, authors, authz, credentials, error_response, history,
-    labels, media_library, origin, pages, posts,
+    labels, media_library, origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -343,6 +343,17 @@ pub fn table() -> Vec<AdminRoute> {
             posts::upload_gallery_image,
         )
         .upload()
+        .serving("posts", &[AccessAction::Edit]),
+        // The post's address outside the admin, and a draft's new preview
+        // token, which ends its old link (POS-H06, POS-H07; ADR 0018 §1.5):
+        // the post form's „Közzététel” tab, `edit posts`, writers included.
+        AdminRoute::get("/posts/{id}/link", post_links::READ, post_links::show)
+            .serving("posts", &[AccessAction::Edit]),
+        AdminRoute::post(
+            "/posts/{id}/preview-token",
+            post_links::WRITE,
+            post_links::regenerate_preview_token,
+        )
         .serving("posts", &[AccessAction::Edit]),
         AdminRoute::get(
             "/posts/{id}/revisions",
@@ -1156,6 +1167,8 @@ mod tests {
             (Method::PUT, "/{id}"),
             (Method::POST, "/{id}/index_image"),
             (Method::POST, "/{id}/images"),
+            (Method::GET, "/{id}/link"),
+            (Method::POST, "/{id}/preview-token"),
             (Method::GET, "/{id}/revisions"),
             (Method::GET, "/{id}/revisions/{no}"),
             (Method::GET, "/{id}/activity"),
