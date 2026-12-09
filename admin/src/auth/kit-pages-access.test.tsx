@@ -72,7 +72,7 @@ const PROBE_RULES: Readonly<Record<string, RecordRule>> = {
  */
 function account(actions: readonly AccessAction[]): AccessSubject {
   return {
-    pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
+    email: "proba@example.test",
     permissions: ["edit posts"],
     is_admin: false,
     access: { [RESOURCE]: [...actions] },

@@ -518,8 +518,8 @@ export const hu = {
         email: "E-mail-cím",
         roles: "Szerepkörök",
         extra_permissions: "Egyéni jogosultságok",
-        // The same in an account's revisions, whose changed fields the
-        // activity log names.
+        // The same in the changed fields of the activity entries that were
+        // written before the revisions took the name above.
         grants: "Egyéni jogosultságok",
         active: "Aktív",
         // The account's page: active, deactivated or in the trash.
@@ -540,6 +540,14 @@ export const hu = {
         // §7).
         own_email:
           "A saját e-mail-címedet a Fiókom oldalon módosíthatod, a jelenlegi jelszavaddal.",
+        // Under the two checklists (ADR 0007 §6), another person's and one's
+        // own.
+        roles:
+          "Csak olyan szerepkört adhatsz, amelynek minden jogosultsága neked is megvan. Az Adminisztrátor szerepkört csak adminisztrátor adhatja meg vagy veheti el, és adminisztrátor szerepköreit is csak adminisztrátor módosíthatja.",
+        extra_permissions:
+          "Ezek a szerepkörök jogosultságain felül járnak. Csak olyat adhatsz, amely neked is megvan.",
+        own_grants:
+          "A saját szerepköreidet és egyéni jogosultságaidat nem módosíthatod.",
       },
     },
     media: {
@@ -1189,6 +1197,16 @@ export const hu = {
     // A save of the user editor that changes one's own address (ADR 0006 §7).
     "user.own_email":
       "A saját e-mail-címedet itt nem módosíthatod, csak a Fiókom oldalon, a jelenlegi jelszavaddal.",
+    // The guards on an account's roles and extra permissions (ADR 0007 §6),
+    // each shown at the refused checklist.
+    "user.own_grants":
+      "A saját szerepköreidet és egyéni jogosultságaidat nem módosíthatod. Kérj meg rá egy másik felhasználókezelőt!",
+    "user.admin_role":
+      "Az Adminisztrátor szerepkört csak adminisztrátor adhatja meg vagy veheti el, és adminisztrátor szerepköreit is csak adminisztrátor módosíthatja.",
+    "user.grant_not_held":
+      "Csak olyan jogosultságot adhatsz, amely neked is megvan, és csak olyan szerepkört, amelynek minden jogosultsága neked is megvan.",
+    "user.last_admin":
+      "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle. Előbb adj másnak is ilyen szerepkört!",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",

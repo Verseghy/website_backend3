@@ -54,8 +54,9 @@
 //!
 //! The record-level rules of ADR 0007 §5 are functions of this module too:
 //! the writer lock of published posts ([`may_edit_post`],
-//! [`check_post_save`]). The user guards of §6 join with the slice that needs
-//! them.
+//! [`check_post_save`]), and [`check_grant_change`], the guards of §6 on an
+//! account's roles and extra grants. The guards on its state (deactivating,
+//! deleting) join them with the slices that need them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1014,6 +1015,118 @@ pub fn check_post_save(
     Ok(())
 }
 
+/// A change of an account's roles and extra grants, as the user editor asks
+/// for it: what [`check_grant_change`] decides.
+#[derive(Debug, Clone, Copy)]
+pub struct GrantChange<'a> {
+    /// What the account that makes the change holds.
+    pub actor: &'a AccountGrants,
+    /// Whether it changes itself.
+    pub own_account: bool,
+    /// What the changed account holds, as stored.
+    pub stored: &'a AccountGrants,
+    /// What it would hold.
+    pub new: &'a AccountGrants,
+}
+
+impl GrantChange<'_> {
+    /// Whether the change takes the `admin` role from the account: only then
+    /// does the last admin matter ([`GrantGuard::LastAdmin`]).
+    #[must_use]
+    pub fn removes_admin_role(&self) -> bool {
+        self.stored.is_admin() && !self.new.is_admin()
+    }
+}
+
+/// A guard of ADR 0007 §6 on an account's roles and extra grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantGuard {
+    /// Nobody changes their own roles or extra grants.
+    OwnAccount,
+    /// Only a holder of the `admin` role assigns or removes that role, or
+    /// changes another role of an account that holds it (§2, "role changes
+    /// to, accounts that hold the `admin` role").
+    AdminRole,
+    /// An added role or extra grant gives a permission that the actor does
+    /// not hold.
+    NotHeld,
+    /// The last active, live holder of the `admin` role keeps it. The stored
+    /// accounts decide it, so the caller does
+    /// (`models::users::Model::is_last_admin`), after
+    /// [`check_grant_change`] has passed.
+    LastAdmin,
+}
+
+/// Which of an account's two lists a [`GrantGuard`] refused a change of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantList {
+    /// The roles.
+    Roles,
+    /// The extra grants.
+    Extra,
+}
+
+/// Why an account's roles or extra grants may not be changed as asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrantRefusal {
+    /// The guard that refused it.
+    pub guard: GrantGuard,
+    /// The list that the editor has to put back.
+    pub list: GrantList,
+}
+
+/// The guards of ADR 0007 §6 on a change of an account's roles and extra
+/// grants, but for the last admin's ([`GrantGuard::LastAdmin`]).
+///
+/// - `change`: who changes what.
+///
+/// Only a difference is looked at, so a save that sends both lists back as
+/// they are passes, whatever they hold: an editor without `edit posts` still
+/// renames a writer. Taking another account's role or grant away asks for
+/// nothing but the admin-role guard, because nobody gains a permission by it.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule
+/// for one role or one permission at a time, which comes to the same: a change
+/// passes exactly when each of its differences passes alone. The case table
+/// (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The first refusal, in the order of [`GrantGuard`], the roles before the
+/// extra grants.
+pub fn check_grant_change(change: GrantChange<'_>) -> Result<(), GrantRefusal> {
+    let GrantChange {
+        actor,
+        own_account,
+        stored,
+        new,
+    } = change;
+    let refused = |guard, list| Err(GrantRefusal { guard, list });
+    let roles_differ = stored.roles != new.roles;
+    if own_account && roles_differ {
+        return refused(GrantGuard::OwnAccount, GrantList::Roles);
+    }
+    if own_account && stored.extra != new.extra {
+        return refused(GrantGuard::OwnAccount, GrantList::Extra);
+    }
+    if roles_differ && (stored.is_admin() || new.is_admin()) && !actor.is_admin() {
+        return refused(GrantGuard::AdminRole, GrantList::Roles);
+    }
+    let held = actor.effective();
+    let mut given = new.roles.difference(&stored.roles);
+    if given.any(|role| !role.permissions().iter().all(|given| held.contains(given))) {
+        return refused(GrantGuard::NotHeld, GrantList::Roles);
+    }
+    if !new
+        .extra
+        .difference(&stored.extra)
+        .all(|given| held.contains(given))
+    {
+        return refused(GrantGuard::NotHeld, GrantList::Extra);
+    }
+    Ok(())
+}
+
 /// An account's access map: for each resource, the actions the account may
 /// take, in [`AccessAction`] order (ADR 0007 §7).
 ///
@@ -1338,6 +1451,218 @@ mod tests {
         AccountGrants {
             roles: roles.iter().copied().collect(),
             extra: extra.iter().copied().collect(),
+        }
+    }
+
+    /// What [`check_grant_change`] says about a change of another account.
+    fn change_of_another(
+        actor: &AccountGrants,
+        stored: &AccountGrants,
+        new: &AccountGrants,
+    ) -> Result<(), GrantRefusal> {
+        check_grant_change(GrantChange {
+            actor,
+            own_account: false,
+            stored,
+            new,
+        })
+    }
+
+    /// The refusal of `list` by `guard`.
+    const fn refused(guard: GrantGuard, list: GrantList) -> Result<(), GrantRefusal> {
+        Err(GrantRefusal { guard, list })
+    }
+
+    #[test]
+    fn nobody_changes_their_own_roles_or_grants() {
+        let stored = account(&[Role::Admin], &[Permission::ViewLogs]);
+        let own = |new: &AccountGrants| {
+            check_grant_change(GrantChange {
+                actor: &stored,
+                own_account: true,
+                stored: &stored,
+                new,
+            })
+        };
+        assert_eq!(own(&stored), Ok(()));
+        // Neither given nor taken away, the admin role's holder included.
+        let (roles, extra) = (
+            refused(GrantGuard::OwnAccount, GrantList::Roles),
+            refused(GrantGuard::OwnAccount, GrantList::Extra),
+        );
+        let logs = &[Permission::ViewLogs];
+        assert_eq!(own(&account(&[], logs)), roles);
+        assert_eq!(own(&account(&[Role::Admin, Role::Writer], logs)), roles);
+        assert_eq!(own(&account(&[Role::Writer], &[])), roles);
+        assert_eq!(own(&account(&[Role::Admin], &[])), extra);
+        assert_eq!(
+            own(&account(
+                &[Role::Admin],
+                &[Permission::ViewLogs, Permission::EditMenu]
+            )),
+            extra
+        );
+    }
+
+    #[test]
+    fn only_an_admin_gives_or_takes_the_admin_role() {
+        let nothing = AccountGrants::default();
+        let admin = account(&[Role::Admin], &[]);
+        let writing_admin = account(&[Role::Admin, Role::Writer], &[]);
+        // Every permission as an extra grant is still not the role.
+        let everything = account(&[], &Permission::ALL);
+        for (stored, new) in [
+            (&nothing, &admin),
+            (&admin, &nothing),
+            (&admin, &writing_admin),
+            (&writing_admin, &admin),
+        ] {
+            assert_eq!(change_of_another(&admin, stored, new), Ok(()));
+            assert_eq!(
+                change_of_another(&everything, stored, new),
+                refused(GrantGuard::AdminRole, GrantList::Roles),
+                "{stored:?} {new:?}"
+            );
+        }
+        // ADR 0007 §2 and §6 keep an admin's roles, not its extra grants.
+        let with_logs = account(&[Role::Admin], &[Permission::ViewLogs]);
+        assert_eq!(change_of_another(&everything, &admin, &with_logs), Ok(()));
+        assert_eq!(change_of_another(&everything, &with_logs, &admin), Ok(()));
+    }
+
+    #[test]
+    fn each_role_is_given_only_by_who_holds_all_of_it() {
+        // Every actor with one role or with one role's permissions as extra
+        // grants, against every role but `admin`, which the test above has.
+        let not_held = refused(GrantGuard::NotHeld, GrantList::Roles);
+        for actor_role in Role::ALL {
+            for role in [Role::Writer, Role::Secretary, Role::Supervisor] {
+                let expected = if actor_role == Role::Admin
+                    || actor_role == role
+                    || (actor_role == Role::Supervisor && role == Role::Writer)
+                {
+                    Ok(())
+                } else {
+                    not_held
+                };
+                let given = account(&[role], &[]);
+                for actor in [
+                    account(&[actor_role], &[]),
+                    account(&[], actor_role.permissions()),
+                ] {
+                    assert_eq!(
+                        change_of_another(&actor, &AccountGrants::default(), &given),
+                        expected,
+                        "{actor:?} {role}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_extra_grant_is_given_only_by_who_holds_it_and_taken_by_every_editor() {
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        let nothing = AccountGrants::default();
+        for permission in Permission::ALL {
+            let given = account(&[], &[permission]);
+            let expected = if editor.effective().contains(&permission) {
+                Ok(())
+            } else {
+                refused(GrantGuard::NotHeld, GrantList::Extra)
+            };
+            assert_eq!(
+                change_of_another(&editor, &nothing, &given),
+                expected,
+                "{permission}"
+            );
+            assert_eq!(change_of_another(&editor, &given, &nothing), Ok(()));
+        }
+        // A role that the actor does not hold may be taken away too, and is
+        // named first when both lists are refused.
+        let secretary = account(&[Role::Secretary], &[]);
+        assert_eq!(change_of_another(&editor, &secretary, &nothing), Ok(()));
+        assert_eq!(
+            change_of_another(
+                &editor,
+                &nothing,
+                &account(&[Role::Secretary], &[Permission::ViewLogs])
+            ),
+            refused(GrantGuard::NotHeld, GrantList::Roles)
+        );
+    }
+
+    #[test]
+    fn only_a_change_that_takes_the_admin_role_asks_about_the_last_admin() {
+        let admin = account(&[Role::Admin, Role::Writer], &[]);
+        let writer = account(&[Role::Writer], &Permission::ALL);
+        for (stored, new, removes) in [
+            (&admin, &writer, true),
+            (&admin, &admin, false),
+            (&writer, &admin, false),
+            (&writer, &writer, false),
+        ] {
+            let change = GrantChange {
+                actor: &admin,
+                own_account: false,
+                stored,
+                new,
+            };
+            assert_eq!(change.removes_admin_role(), removes, "{stored:?} {new:?}");
+        }
+    }
+
+    proptest! {
+        /// The admin asks about one role or permission at a time
+        /// (`RECORD_RULES`), and the server about the whole change.
+        #[test]
+        fn a_change_passes_exactly_when_each_of_its_differences_does(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (stored_roles, stored_extra) in (roles(), grants()),
+            (new_roles, new_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let stored = account(&stored_roles, &stored_extra);
+            let new = account(&new_roles, &new_extra);
+            let check = |new: &AccountGrants| {
+                check_grant_change(GrantChange {
+                    actor: &actor,
+                    own_account,
+                    stored: &stored,
+                    new,
+                })
+            };
+            let roles = stored.roles.symmetric_difference(&new.roles).map(|role| AccountGrants {
+                roles: &stored.roles ^ &BTreeSet::from([*role]),
+                ..stored.clone()
+            });
+            let extra = stored.extra.symmetric_difference(&new.extra).map(|grant| AccountGrants {
+                extra: &stored.extra ^ &BTreeSet::from([*grant]),
+                ..stored.clone()
+            });
+            let alone = roles.chain(extra).all(|one| check(&one).is_ok());
+            prop_assert_eq!(check(&new).is_ok(), alone);
+        }
+
+        /// ADR 0007 §6: no sequence of saves by an editor without the `admin`
+        /// role gives anybody more than the editor holds.
+        #[test]
+        fn a_non_admin_gives_no_permission_beyond_their_own(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (stored_roles, stored_extra) in (roles(), grants()),
+            (new_roles, new_extra) in (roles(), grants()),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let stored = account(&stored_roles, &stored_extra);
+            let new = account(&new_roles, &new_extra);
+            if change_of_another(&actor, &stored, &new).is_ok() {
+                let allowed = &actor.effective() | &stored.effective();
+                prop_assert!(new.effective().is_subset(&allowed));
+                prop_assert!(actor.is_admin() || new.is_admin() == stored.is_admin());
+            }
+            // And what stays as it is may always be saved.
+            prop_assert_eq!(change_of_another(&actor, &stored, &stored), Ok(()));
         }
     }
 

@@ -7,8 +7,10 @@
 //! `401`, before the body is read. What a write answers: the saved account
 //! (`201` for a create, `200` for an edit), with its revision, whose snapshot
 //! has the allow-listed keys and no secret, and its one activity entry without
-//! a label, in one transaction. A new account is pending, so it cannot sign
-//! in. Every refusal (`invalid_body`, a field, `409 user.email_taken`, `404`,
+//! a label, in one transaction. The edits here send the roles and the extra
+//! grants back as they are; a change of them is `super::admin_users_grants`.
+//! A new account is pending, so it cannot sign in. Every refusal
+//! (`invalid_body`, a field, `409 user.email_taken`, `404`,
 //! `invalid_revert_of`) writes nothing.
 //!
 //! **One's own address** is `403 user.own_email` here, whatever the new one
@@ -60,6 +62,17 @@ async fn user_editor(ctx: &AppContext) -> User {
     granted(ctx, OWN, &[Permission::EditUsers]).await
 }
 
+/// The body `fields` as `method` takes it: an edit also sends the lists of an
+/// account that holds nothing.
+fn body_of(method: &Method, fields: &Value) -> Value {
+    let mut body = fields.clone();
+    if method == Method::PUT {
+        body["roles"] = json!([]);
+        body["extra_permissions"] = json!([]);
+    }
+    body
+}
+
 /// Creates an account through the API as `user` and returns its id.
 async fn create(server: &TestServer, ctx: &AppContext, user: &User, email: &str) -> i64 {
     let body = json!({"name": "Próba Anna", "email": email});
@@ -69,7 +82,7 @@ async fn create(server: &TestServer, ctx: &AppContext, user: &User, email: &str)
 }
 
 /// The number of accounts, revisions and activity entries.
-async fn totals(ctx: &AppContext) -> [u64; 3] {
+pub async fn totals(ctx: &AppContext) -> [u64; 3] {
     let db = &ctx.db;
     [
         Entity::find().count(db).await.expect("accounts"),
@@ -82,13 +95,16 @@ async fn totals(ctx: &AppContext) -> [u64; 3] {
 }
 
 /// The stored account `id`.
-async fn stored(ctx: &AppContext, id: i64) -> User {
+pub async fn stored(ctx: &AppContext, id: i64) -> User {
     let user = Entity::find_by_id(id).one(&ctx.db).await;
     user.expect("read the account").expect("the account exists")
 }
 
 /// The revisions of account `id` and its activity entries, oldest first.
-async fn history(ctx: &AppContext, id: i64) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
+pub async fn history(
+    ctx: &AppContext,
+    id: i64,
+) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
     let entries = activity_log::Entity::find()
         .filter(activity_log::Column::EntityType.eq("users"))
         .filter(activity_log::Column::EntityId.eq(id))
@@ -128,7 +144,13 @@ async fn every_account_without_edit_users_is_refused_before_the_body_is_read() {
                 (Method::PUT, format!("{LIST}/{id}")),
                 (Method::PUT, format!("{LIST}/{}", refused[0].id)),
             ] {
-                for body in [r#"{"name":"Tilos","email":"t@example.test"}"#, "not JSON"] {
+                for body in [
+                    r#"{"name":"Tilos","email":"t@example.test"}"#,
+                    // A change of the roles or the grants (§5's own case).
+                    r#"{"name":"a","email":"b","roles":["admin"],"extra_permissions":[]}"#,
+                    r#"{"name":"a","email":"b","roles":[],"extra_permissions":["view logs"]}"#,
+                    "not JSON",
+                ] {
                     assert_envelope(
                         &send_raw(&server, &ctx, &method, &path, user, body.to_owned()).await,
                         status,
@@ -179,7 +201,7 @@ async fn a_create_answers_201_with_a_pending_account_and_writes_its_safety_net()
         let ([revision], [entry]) = (&revisions[..], &entries[..]) else {
             panic!("{revisions:?} {entries:?}");
         };
-        assert_eq!((revision.revision_no, revision.schema_version), (1, 1));
+        assert_eq!((revision.revision_no, revision.schema_version), (1, 2));
         assert_eq!(revision.reason(), Ok(Reason::Create));
         assert_eq!(revision.created_by, Some(editor.id));
         assert_eq!(
@@ -189,7 +211,7 @@ async fn a_create_answers_201_with_a_pending_account_and_writes_its_safety_net()
                 "email": "Anna@example.test",
                 "active": true,
                 "roles": [],
-                "grants": [],
+                "extra_permissions": [],
             })
         );
         assert_eq!(entry.action(), Ok(Action::Create));
@@ -236,7 +258,12 @@ async fn an_edit_answers_200_and_its_revision_holds_no_secret() {
         .await;
         let before = stored(&ctx, user.id).await;
         let path = format!("{LIST}/{}", user.id);
-        let body = json!({"name": " Próba Béla ", "email": "Uj@example.test"});
+        // The roles go back as they are, although the editor holds neither
+        // them nor the grant (ADR 0007 §6 guards a change only).
+        let lists = json!({"roles": ["writer"], "extra_permissions": ["view logs"]});
+        let mut body = lists.clone();
+        body["name"] = json!(" Próba Béla ");
+        body["email"] = json!("Uj@example.test");
         let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
@@ -281,7 +308,7 @@ async fn an_edit_answers_200_and_its_revision_holds_no_secret() {
                 "email": "Uj@example.test",
                 "active": true,
                 "roles": ["writer"],
-                "grants": ["view logs"],
+                "extra_permissions": ["view logs"],
             })
         );
         assert_eq!(entry.action(), Ok(Action::Update));
@@ -290,7 +317,7 @@ async fn an_edit_answers_200_and_its_revision_holds_no_secret() {
         assert_eq!(entry.request_id, Some(request_id(&response)));
 
         // The next entry names what changed, never a value.
-        let body = json!({"name": "Próba Béla", "email": "uj@example.test"});
+        body["email"] = json!("uj@example.test");
         let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         let (_, entries) = history(&ctx, user.id).await;
@@ -308,9 +335,21 @@ async fn ones_own_address_is_refused_and_ones_own_name_is_saved() {
         let editor = user_editor(&ctx).await;
         // The `admin` role is no exception (ADR 0006 §7).
         let admin = account_with(&ctx, "Admin@example.test", &[Role::Admin], &[], |_| {}).await;
-        for (user, own, other_case) in [
-            (&editor, OWN, "felhasznalok@example.test"),
-            (&admin, "Admin@example.test", "admin@example.test"),
+        for (user, own, other_case, roles, extra) in [
+            (
+                &editor,
+                OWN,
+                "felhasznalok@example.test",
+                json!([]),
+                json!(["edit users"]),
+            ),
+            (
+                &admin,
+                "Admin@example.test",
+                "admin@example.test",
+                json!(["admin"]),
+                json!([]),
+            ),
         ] {
             let path = format!("{LIST}/{}", user.id);
             let before = totals(&ctx).await;
@@ -330,7 +369,8 @@ async fn ones_own_address_is_refused_and_ones_own_name_is_saved() {
                     },
                 ),
             ] {
-                let body = json!({"name": name, "email": email});
+                // Before the guards on the lists, too.
+                let body = body_of(&Method::PUT, &json!({"name": name, "email": email}));
                 assert_envelope(
                     &send(&server, &ctx, &Method::PUT, &path, user, &body).await,
                     StatusCode::FORBIDDEN,
@@ -343,7 +383,12 @@ async fn ones_own_address_is_refused_and_ones_own_name_is_saved() {
             assert_eq!(stored(&ctx, user.id).await, *user);
             assert_eq!(totals(&ctx).await, before, "a refused save writes nothing");
 
-            let body = json!({"name": "Új Név", "email": format!(" {own} ")});
+            let body = json!({
+                "name": "Új Név",
+                "email": format!(" {own} "),
+                "roles": roles,
+                "extra_permissions": extra,
+            });
             let response = send(&server, &ctx, &Method::PUT, &path, user, &body).await;
             assert_eq!(response.status_code(), StatusCode::OK, "{own}");
             let saved = response.json::<Value>();
@@ -356,7 +401,12 @@ async fn ones_own_address_is_refused_and_ones_own_name_is_saved() {
         // ADR 0007 §6 has no guard for another account's fields: `edit users`
         // alone changes an admin's address.
         let path = format!("{LIST}/{}", admin.id);
-        let body = json!({"name": "Új Név", "email": "fo@example.test"});
+        let body = json!({
+            "name": "Új Név",
+            "email": "fo@example.test",
+            "roles": ["admin"],
+            "extra_permissions": [],
+        });
         let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         let saved = stored(&ctx, admin.id).await;
@@ -381,7 +431,7 @@ async fn an_own_address_that_changes_meanwhile_is_not_put_back_without_the_passw
                 );
                 account.execute_unprepared(&sql).await.expect(&sql);
                 let path = format!("{LIST}/{}", editor.id);
-                let body = json!({"name": "Új Név", "email": OWN});
+                let body = body_of(&Method::PUT, &json!({"name": "Új Név", "email": OWN}));
                 let (response, ()) = tokio::join!(
                     send(server, ctx, &Method::PUT, &path, editor, &body),
                     commit_once_one_waits(&ctx.db, account)
@@ -439,11 +489,12 @@ async fn every_field_rule_is_a_422_on_its_field_and_writes_nothing() {
                 json!({"max": 254}),
             ),
         ] {
-            let body = json!({"name": name, "email": email});
+            let fields = json!({"name": name, "email": email});
             for (method, path) in [
                 (Method::POST, LIST.to_owned()),
                 (Method::PUT, format!("{LIST}/{id}")),
             ] {
+                let body = body_of(&method, &fields);
                 assert_envelope(
                     &send(&server, &ctx, &method, &path, &editor, &body).await,
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -464,7 +515,8 @@ async fn every_field_rule_is_a_422_on_its_field_and_writes_nothing() {
         )
         .await;
         let path = format!("{LIST}/{id}");
-        let body = json!({"name": "Új Név", "email": "régi cím"});
+        let fields = json!({"name": "Új Név", "email": "régi cím"});
+        let body = body_of(&Method::PUT, &fields);
         let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.json::<Value>()["email"], json!("régi cím"));
@@ -474,8 +526,8 @@ async fn every_field_rule_is_a_422_on_its_field_and_writes_nothing() {
 
 #[tokio::test]
 async fn a_body_that_is_not_the_user_request_is_refused_whole() {
-    // SHR-10: roles, grants, the state and the credentials are not written
-    // here.
+    // SHR-10: the state and the credentials are not written here, and the
+    // roles and the grants only by an edit, which must send both.
     with_server(|server, ctx| async move {
         let editor = user_editor(&ctx).await;
         let id = create(&server, &ctx, &editor, "anna@example.test").await;
@@ -484,41 +536,62 @@ async fn a_body_that_is_not_the_user_request_is_refused_whole() {
         let head = r#"{"name":"Anna""#;
         // Above the admin API's 4 MiB JSON limit (ADR 0023 §5).
         let oversized = format!("{head}{}}}", " ".repeat(JSON_BODY_LIMIT - head.len()));
-        let mut cases = vec![
+        let (create, edit) = (
+            (Method::POST, LIST.to_owned()),
+            (Method::PUT, format!("{LIST}/{id}")),
+        );
+        let mut cases = vec![];
+        for (body, refusal) in [
             (json!({"name": "Anna"}).to_string(), invalid),
-            (json!({"name": "Anna", "email": null}).to_string(), invalid),
             (json!(["Anna", "x@example.test"]).to_string(), invalid),
             (r#"{"name":"#.to_owned(), invalid),
             (oversized, (StatusCode::PAYLOAD_TOO_LARGE, "body_too_large")),
-        ];
+        ] {
+            cases.push((&create, body.clone(), refusal));
+            cases.push((&edit, body, refusal));
+        }
+        let fields = json!({"name": "Anna", "email": "x@example.test"});
+        // A create takes neither list, and an edit needs both, with names that
+        // exist.
         for (member, value) in [
-            ("id", json!(id)),
-            ("roles", json!(["admin"])),
+            ("roles", json!(["writer"])),
             ("extra_permissions", json!(["edit users"])),
+        ] {
+            let mut one_list = fields.clone();
+            one_list[member] = value;
+            cases.push((&create, one_list.to_string(), invalid));
+            cases.push((&edit, one_list.to_string(), invalid));
+            for unknown in [json!(["edit newsletter"]), json!([1]), Value::Null] {
+                let mut body = body_of(&Method::PUT, &fields);
+                body[member] = unknown;
+                cases.push((&edit, body.to_string(), invalid));
+            }
+        }
+        for (member, value) in [
+            ("email", Value::Null),
+            ("id", json!(id)),
+            ("grants", json!([])),
             ("active", json!(false)),
             ("password", json!("invented-password")),
             ("password_hash", json!("invented-hash")),
             ("token_version", json!(0)),
         ] {
-            let mut body = json!({"name": "Anna", "email": "x@example.test"});
-            body[member] = value;
-            cases.push((body.to_string(), invalid));
-        }
-        for (body, (status, code)) in cases {
-            for (method, path) in [
-                (Method::POST, LIST.to_owned()),
-                (Method::PUT, format!("{LIST}/{id}")),
-            ] {
-                let start: String = body.chars().take(60).collect();
-                assert_envelope(
-                    &send_raw(&server, &ctx, &method, &path, Some(&editor), body.clone()).await,
-                    status,
-                    code,
-                    &Value::Null,
-                    &json!({}),
-                    &format!("{method} {start}"),
-                );
+            for route in [&create, &edit] {
+                let mut body = body_of(&route.0, &fields);
+                body[member] = value.clone();
+                cases.push((route, body.to_string(), invalid));
             }
+        }
+        for ((method, path), body, (status, code)) in cases {
+            let start: String = body.chars().take(90).collect();
+            assert_envelope(
+                &send_raw(&server, &ctx, method, path, Some(&editor), body).await,
+                status,
+                code,
+                &Value::Null,
+                &json!({}),
+                &format!("{method} {start}"),
+            );
         }
         let after = (totals(&ctx).await, stored(&ctx, id).await);
         assert_eq!(after, before, "a refused body writes nothing");
@@ -539,11 +612,12 @@ async fn a_taken_address_is_a_409_on_the_field_also_when_its_account_is_in_the_t
         let id = create(&server, &ctx, &editor, "bela@example.test").await;
         let before = (totals(&ctx).await, stored(&ctx, id).await);
         for taken in ["Anna@Example.test", "LOMTAR@example.test", OWN] {
-            let body = json!({"name": "Próba Béla", "email": format!(" {taken} ")});
+            let fields = json!({"name": "Próba Béla", "email": format!(" {taken} ")});
             for (method, path) in [
                 (Method::POST, LIST.to_owned()),
                 (Method::PUT, format!("{LIST}/{id}")),
             ] {
+                let body = body_of(&method, &fields);
                 assert_envelope(
                     &send(&server, &ctx, &method, &path, &editor, &body).await,
                     StatusCode::CONFLICT,
@@ -579,13 +653,17 @@ async fn an_edit_of_an_account_that_is_missing_trashed_or_unnamable_is_404() {
             write(&ctx, &sql).await;
         }
         let before = totals(&ctx).await;
-        let valid = r#"{"name":"Új Név","email":"uj@example.test"}"#;
+        let body = |name: &str, email: &str| {
+            body_of(&Method::PUT, &json!({"name": name, "email": email})).to_string()
+        };
+        let valid = body("Új Név", "uj@example.test");
+        let (valid, empty) = (valid.as_str(), body("", ""));
         for (id, body) in [
             (trashed.to_string().as_str(), valid),
             (anonymised.to_string().as_str(), valid),
             ("999999", valid),
             // The account is looked up before its fields are checked.
-            ("999999", r#"{"name":"","email":""}"#),
+            ("999999", empty.as_str()),
             ("0", valid),
             ("abc", valid),
             ("%FF", valid),
@@ -609,36 +687,52 @@ async fn an_edit_of_an_account_that_is_missing_trashed_or_unnamable_is_404() {
 }
 
 #[tokio::test]
-async fn a_revert_brings_back_the_name_and_the_address_only() {
+async fn a_revert_brings_back_every_field_of_the_editor_and_never_the_state() {
     with_server(|server, ctx| async move {
         let editor = user_editor(&ctx).await;
         let id = create(&server, &ctx, &editor, "anna@example.test").await;
         let path = format!("{LIST}/{id}");
-        // Given and deactivated since revision 1: a revert takes neither back.
-        for sql in [
-            format!("INSERT INTO user_roles (user_id, role_id) VALUES ({id}, 1)"),
-            format!("UPDATE users SET active = false WHERE id = {id}"),
-        ] {
-            write(&ctx, &sql).await;
-        }
-        let edit = json!({"name": "Próba Béla", "email": "bela@example.test"});
+        // Deactivated since revision 1: a revert does not take it back.
+        write(
+            &ctx,
+            &format!("UPDATE users SET active = false WHERE id = {id}"),
+        )
+        .await;
+        let edit = json!({
+            "name": "Próba Béla",
+            "email": "bela@example.test",
+            "roles": [],
+            "extra_permissions": ["edit users"],
+        });
         let saved = send(&server, &ctx, &Method::PUT, &path, &editor, &edit).await;
         assert_eq!(saved.status_code(), StatusCode::OK);
 
-        let revert = |revert_of: Value| json!({"name": "Próba Anna", "email": "anna@example.test", "revert_of": revert_of});
-        let saved = send(&server, &ctx, &Method::PUT, &path, &editor, &revert(json!(1))).await;
+        let fields = json!({"name": "Próba Anna", "email": "anna@example.test"});
+        let revert = |method: &Method, revert_of: Value| {
+            let mut body = body_of(method, &fields);
+            body["revert_of"] = revert_of;
+            body
+        };
+        let body = revert(&Method::PUT, json!(1));
+        let saved = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(saved.status_code(), StatusCode::OK);
         let saved = saved.json::<Value>();
         assert_eq!(saved["email"], json!("anna@example.test"));
         assert_eq!(saved["active"], json!(false));
-        assert_eq!(saved["roles"], json!(["writer"]));
+        assert_eq!(saved["extra_permissions"], json!([]));
         let (revisions, entries) = history(&ctx, id).await;
         assert_eq!(revisions[2].reason(), Ok(Reason::Revert));
-        assert_eq!(entries[2].action(), Ok(Action::Revert));
+        // After the create, and the update with its `grants_changed`.
+        assert_eq!(entries[3].action(), Ok(Action::Revert));
         assert_eq!(
-            entries[2].details,
-            Some(json!({ CHANGED_FIELDS_KEY: ["email", "name"], REVERT_OF_KEY: 1 }))
+            entries[3].details,
+            Some(json!({
+                CHANGED_FIELDS_KEY: ["email", "extra_permissions", "name"],
+                REVERT_OF_KEY: 1,
+            }))
         );
+        assert_eq!(entries[4].action(), Ok(Action::GrantsChanged));
+        assert_eq!(entries[4].revision_id, Some(revisions[2].id));
 
         let before = totals(&ctx).await;
         for (method, path, revert_of, code, field) in [
@@ -652,7 +746,7 @@ async fn a_revert_brings_back_the_name_and_the_address_only() {
             (Method::PUT, &path, json!("1"), "invalid_body", Value::Null),
             (Method::POST, LIST, json!(1), "invalid_body", Value::Null),
         ] {
-            let body = revert(revert_of);
+            let body = revert(&method, revert_of);
             assert_envelope(
                 &send(&server, &ctx, &method, path, &editor, &body).await,
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -662,7 +756,11 @@ async fn a_revert_brings_back_the_name_and_the_address_only() {
                 &format!("{method} {body}"),
             );
         }
-        assert_eq!(totals(&ctx).await, before, "a refused revert writes nothing");
+        assert_eq!(
+            totals(&ctx).await,
+            before,
+            "a refused revert writes nothing"
+        );
     })
     .await;
 }
@@ -694,7 +792,7 @@ async fn an_accounts_history_is_read_with_edit_users_only_and_holds_no_secret() 
                 {"name": "email", "value": "anna@example.test", "purged_ids": []},
                 {"name": "active", "value": true, "purged_ids": []},
                 {"name": "roles", "value": [], "purged_ids": []},
-                {"name": "grants", "value": [], "purged_ids": []},
+                {"name": "extra_permissions", "value": [], "purged_ids": []},
             ])
         );
     })

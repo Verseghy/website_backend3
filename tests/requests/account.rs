@@ -225,7 +225,7 @@ async fn a_new_name_needs_no_password_and_writes_a_revision_and_an_entry() {
             };
             assert_eq!(
                 (revision.reason.as_str(), revision.schema_version),
-                ("update", 1)
+                ("update", 2)
             );
             assert_eq!(revision.created_by, Some(user.id));
             assert_eq!(
@@ -235,7 +235,7 @@ async fn a_new_name_needs_no_password_and_writes_a_revision_and_an_entry() {
                     "email": EMAIL,
                     "active": true,
                     "roles": ["writer"],
-                    "grants": ["view logs"],
+                    "extra_permissions": ["view logs"],
                 })
             );
             let log = activity_log::Entity::find().all(&ctx.db).await;

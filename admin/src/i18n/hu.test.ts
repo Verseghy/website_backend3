@@ -93,6 +93,10 @@ const WRITE_REFUSAL_PARAMS = {
   "password.too_long": ["max"],
   "user.email_taken": ["email"],
   "user.own_email": [],
+  "user.own_grants": [],
+  "user.admin_role": [],
+  "user.grant_not_held": [],
+  "user.last_admin": [],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {

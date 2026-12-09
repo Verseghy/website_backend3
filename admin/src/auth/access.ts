@@ -13,9 +13,8 @@
  * The record-level rules of ADR 0007 §5 (a published post, the user guards of
  * §6) are the one part the admin has to compute itself, because they read
  * the record. {@link RECORD_RULES} mirrors them, one function per resource,
- * each beside the Rust rule it mirrors; the users slice adds its own. The
- * case table that the Rust and the Vitest tests
- * both run (`tests/fixtures/authz_cases.json`; `./authz-cases.test.ts`)
+ * each beside the Rust rule it mirrors. The case table that the Rust and the
+ * Vitest tests both run (`tests/fixtures/authz_cases.json`; `./authz-cases.test.ts`)
  * keeps the two sides from drifting apart.
  *
  * Everything here is pure: the caller passes the `/auth/me` answer.
@@ -23,17 +22,26 @@
 import type { AccessAction } from "@/bindings/AccessAction"
 import type { MeResponse } from "@/bindings/MeResponse"
 
-import { accessActionsOf, isAccessAction } from "./authz"
+import {
+  accessActionsOf,
+  isAccessAction,
+  isPermission,
+  isRole,
+  readPermissions,
+  readRoles,
+  ROLE_PERMISSIONS,
+} from "./authz"
 
 /**
  * The part of a `/auth/me` answer that an access question reads: the
  * access map, and what a record-level rule may need about the account (its
- * public id for the "no self-changes" guard, its effective permissions,
- * and whether it holds the `admin` role).
+ * e-mail address for the "no self-changes" guard, its effective permissions,
+ * and whether it holds the `admin` role). An account's record has no `pid`, and
+ * an address names one account.
  */
 export type AccessSubject = Pick<
   MeResponse,
-  "pid" | "permissions" | "is_admin" | "access"
+  "email" | "permissions" | "is_admin" | "access"
 >
 
 /**
@@ -64,14 +72,59 @@ export type RecordRule = (
 ) => boolean
 
 /**
+ * The guards of ADR 0007 §6 on one role or extra permission of an account
+ * (`check_grant_change`): whether `subject` may give it to the account, or take
+ * it away when the account has it.
+ *
+ * That the last active admin keeps the role is the server's check alone: only
+ * the stored accounts can tell.
+ *
+ * @param record - the account as stored, with the role or permission in
+ *   `toggled`. A question without it is about the account's other fields,
+ *   which no guard holds.
+ * @param subject - the signed-in account.
+ * @returns whether the guards allow it.
+ */
+function mayToggleGrant(
+  record: Readonly<Record<string, unknown>>,
+  subject: AccessSubject
+): boolean {
+  const { toggled } = record
+  if (toggled === undefined) {
+    return true
+  }
+  if (record.email === subject.email) {
+    return false
+  }
+  if (isRole(toggled)) {
+    const roles = readRoles(record.roles) ?? []
+    if (!subject.is_admin && [toggled, ...roles].includes("admin")) {
+      return false
+    }
+    return (
+      roles.includes(toggled) ||
+      ROLE_PERMISSIONS[toggled].every((permission) =>
+        subject.permissions.includes(permission)
+      )
+    )
+  }
+  return (
+    isPermission(toggled) &&
+    (readPermissions(record.extra_permissions)?.includes(toggled) === true ||
+      subject.permissions.includes(toggled))
+  )
+}
+
+/**
  * The record-level rules, by ra-core resource name: the admin's mirror of
  * the rules in `src/domain/authz.rs` (ADR 0007 §5, §7).
  *
  * - `posts`: a published post is edited only with `publish posts`, the writer
  *   lock (`may_edit_post`; ADR 0018 §1.2).
+ * - `users`: {@link mayToggleGrant}. The edit page asks about each role and
+ *   permission of its checklists (`resources/users/GrantInputs.tsx`).
  *
- * The users slice adds the guards of ADR 0007 §6. A rule comes with the same
- * rule in Rust and the cases with a record in
+ * A rule comes with the same rule in Rust and the cases with a record in
  * `tests/fixtures/authz_cases.json`; `./authz-cases.test.ts` fails for a rule
  * without such a case.
  *
@@ -89,6 +142,8 @@ export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
     action !== "edit" ||
     record.published !== true ||
     permissions.includes("publish posts"),
+  users: (action, record, subject) =>
+    action !== "edit" || mayToggleGrant(record, subject),
 }
 
 /**

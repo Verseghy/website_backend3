@@ -1,11 +1,14 @@
 /**
  * The account forms (parity RBAC-02; ADR 0006 §5, §7; SHR-07, SHR-18, NEW-06)
- * in the whole admin over one `fetch` stub: the two fields, what each save
- * sends, the refusals at their inputs, one's own address, which is read only,
- * and the history with a revert. What every resource form shares is tested
- * with the labels (`labels/LabelForm.test.tsx`, `history/`). The rules are the
- * server's (`tests/requests/admin_users_write.rs`, and
- * `e2e/user-forms.spec.ts` against backend3).
+ * in the whole admin over one `fetch` stub: the fields, what each save sends,
+ * the refusals at their inputs, the roles and permissions that the editor may
+ * not give, which are locked (ADR 0007 §6), one's own account, whose address,
+ * roles and permissions are read only, and the history with a revert. What
+ * every resource form shares is tested with the labels
+ * (`labels/LabelForm.test.tsx`, `history/`). The rules are the server's
+ * (`tests/requests/admin_users_write.rs` and
+ * `tests/requests/admin_users_grants.rs`, and `e2e/user-forms.spec.ts` against
+ * backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
@@ -15,10 +18,14 @@ import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AdminApp } from "@/App"
+import { invalidateAccessChecks } from "@/auth/access-checks"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
+import { KNOWN_PERMISSIONS } from "@/auth/authz"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { Permission } from "@/bindings/Permission"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
+import type { Role } from "@/bindings/Role"
 import type { UserResponse } from "@/bindings/UserResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
@@ -38,6 +45,14 @@ const ME: MeResponse = {
   permissions: ["edit users"],
   is_admin: false,
   access: { users: ["list", "show", "create", "edit", "history"] },
+}
+
+/** The same account with the admin role, and so with every permission. */
+const ADMIN: MeResponse = {
+  ...ME,
+  roles: ["admin"],
+  permissions: Object.keys(KNOWN_PERMISSIONS) as Permission[],
+  is_admin: true,
 }
 
 /** Another person's account. */
@@ -68,16 +83,17 @@ const REVISIONS: readonly RevisionResponse[] = [2, 1].map((revision_no) => ({
  *
  * @param revision_no - 1, the account as it was created, or 2, with a role
  *   and an extra permission.
+ * @param firstRoles - the roles of revision 1.
  * @returns the server's answer.
  */
-function revision(revision_no: number) {
+function revision(revision_no: number, firstRoles: readonly Role[]) {
   const isFirst = revision_no === 1
   const values = {
     name: "Régi Név",
     email: "regi@example.test",
     active: !isFirst,
-    roles: isFirst ? [] : ["writer"],
-    grants: isFirst ? [] : ["view logs"],
+    roles: isFirst ? firstRoles : ["writer"],
+    extra_permissions: isFirst ? [] : ["view logs"],
   }
   return {
     revision_no,
@@ -101,16 +117,18 @@ const { help } = hu.resources.users
  * @param me - the signed-in account as it is at first.
  * @returns the memory router, the query client, the saves received so far,
  *   each as its method and path and its parsed body, and the session, whose
- *   `me` a test replaces when the signed-in account changes on the server.
+ *   `me` a test replaces when the signed-in account changes on the server,
+ *   `anna` for another state of her account, and `firstRoles` for other roles
+ *   in revision 1.
  */
 function mount(entry: string, refuse?: () => Response, me = ME) {
   const saves: [string, unknown][] = []
-  const session = { me }
+  const session = { me, anna: ANNA, firstRoles: [] as readonly Role[] }
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     const path = pathname.replace(/^\/api\/admin/, "")
     const method = init?.method ?? "GET"
-    const user = path.startsWith("/users/8") ? OWN : ANNA
+    const user = path.startsWith("/users/8") ? OWN : session.anna
     if (method !== "GET") {
       saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
       return saves.length === 1 && refuse !== undefined
@@ -128,7 +146,7 @@ function mount(entry: string, refuse?: () => Response, me = ME) {
         return Response.json({ data: REVISIONS, total: REVISIONS.length })
       case "/users/{id}/revisions/1":
       case "/users/{id}/revisions/2":
-        return Response.json(revision(Number(path.at(-1))))
+        return Response.json(revision(Number(path.at(-1)), session.firstRoles))
       case "/users/{id}/activity":
         return Response.json({ data: [], total: 0 })
       default:
@@ -146,7 +164,13 @@ function mount(entry: string, refuse?: () => Response, me = ME) {
           ...providers,
           resources: createResourceHandlers(),
         })}
-        authProvider={createAuthProvider(providers)}
+        authProvider={createAuthProvider({
+          ...providers,
+          // As main.tsx has it.
+          onAccessChange: () => {
+            void invalidateAccessChecks(queryClient)
+          },
+        })}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
         queryClient={queryClient}
         sourceCommit={undefined}
@@ -166,6 +190,25 @@ const nameInput = () => screen.findByRole("textbox", { name: /^Név/ })
 
 /** The e-mail address's input. */
 const emailInput = () => screen.getByRole("textbox", { name: /^E-mail-cím/ })
+
+/** The checkboxes that are not locked, by name, once the page knows. */
+async function unlocked(): Promise<string[]> {
+  await waitFor(() => {
+    expect(screen.getAllByRole("checkbox")).toHaveLength(20)
+  })
+  return screen
+    .getAllByRole("checkbox")
+    .filter((box) => box.getAttribute("aria-disabled") !== "true")
+    .map((box) => box.closest("label")?.textContent ?? "")
+}
+
+/**
+ * The checkbox of a role or a permission.
+ *
+ * @param name - its Hungarian name.
+ * @returns the checkbox.
+ */
+const checkbox = (name: string) => screen.getByRole("checkbox", { name })
 
 /** The user menu's button, which shows the initials of one's name. */
 const userMenu = () =>
@@ -249,7 +292,7 @@ describe("creating an account", () => {
 })
 
 describe("editing an account", () => {
-  it("sends the two fields, and not the rest of the record", async () => {
+  it("sends the four fields, and not the rest of the record", async () => {
     const { queryClient, saves } = mount("/admin/users/7")
     expect(await nameInput()).toHaveValue(ANNA.name)
     expect(emailInput()).toHaveValue(ANNA.email)
@@ -261,7 +304,15 @@ describe("editing an account", () => {
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
-        ["PUT /users/7", { name: ANNA.name, email: "uj@example.test" }],
+        [
+          "PUT /users/7",
+          {
+            name: ANNA.name,
+            email: "uj@example.test",
+            roles: ["writer"],
+            extra_permissions: [],
+          },
+        ],
       ])
     })
     // The trash comes with its own slice.
@@ -271,7 +322,155 @@ describe("editing an account", () => {
     ).toBeNull()
   })
 
-  it("compares revisions with the Hungarian names of roles and permissions, and reverts the two fields", async () => {
+  it("unlocks what the editor may give or take away, and sends what they ticked", async () => {
+    const { role, permission } = hu.enums
+    const { queryClient, saves } = mount("/admin/users/7")
+    await nameInput()
+    // The writer's role may be taken away, although the editor could not give
+    // it.
+    await accessChecksAnswered(queryClient)
+    expect(await unlocked()).toEqual([role.writer, permission["edit users"]])
+    expect(checkbox(role.writer)).toBeChecked()
+    expect(
+      screen.getByRole("group", { name: /^Szerepkörök/ })
+    ).toHaveTextContent(help.roles)
+    await userEvent.click(checkbox(role.admin))
+    expect(checkbox(role.admin)).not.toBeChecked()
+    // By its text too.
+    await userEvent.click(screen.getByText(role.writer))
+    await userEvent.click(checkbox(permission["edit users"]))
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /users/7",
+          {
+            name: ANNA.name,
+            email: ANNA.email,
+            roles: [],
+            extra_permissions: ["edit users"],
+          },
+        ],
+      ])
+    })
+  })
+
+  it("unlocks everything to an admin, and sends the server's order", async () => {
+    const { role } = hu.enums
+    const { queryClient, saves } = mount("/admin/users/7", undefined, ADMIN)
+    await nameInput()
+    await accessChecksAnswered(queryClient)
+    expect(await unlocked()).toHaveLength(20)
+    await userEvent.click(checkbox(role.admin))
+    await userEvent.click(checkbox(role.secretary))
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toMatchObject([
+        ["PUT /users/7", { roles: ["writer", "secretary", "admin"] }],
+      ])
+    })
+  })
+
+  it("shows the server's refusal at its checklist", async () => {
+    const text = hu.errors["user.last_admin"]
+    const { queryClient } = mount(
+      "/admin/users/7",
+      refusal(403, "user.last_admin", "roles"),
+      ADMIN
+    )
+    await nameInput()
+    await accessChecksAnswered(queryClient)
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(
+        screen.getByRole("group", { name: /^Szerepkörök/ })
+      ).toHaveAccessibleDescription(`${help.roles} ${text}`)
+    })
+    expect(checkbox(hu.enums.role.writer)).toBeInvalid()
+    expect(checkbox(hu.enums.permission["edit posts"])).toBeValid()
+  })
+
+  it("locks what the editor may no longer give after a refusal", async () => {
+    const { queryClient, session } = mount(
+      "/admin/users/7",
+      refusal(403, "user.admin_role", "roles"),
+      ADMIN
+    )
+    const { role, permission } = hu.enums
+    await nameInput()
+    await accessChecksAnswered(queryClient)
+    expect(await unlocked()).toHaveLength(20)
+    await userEvent.click(checkbox(role.admin))
+    // Another admin takes the editor's role away before the save.
+    session.me = ME
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    await waitFor(async () => {
+      expect(await unlocked()).toEqual([role.writer, permission["edit users"]])
+    })
+    expect(checkbox(role.admin)).not.toBeChecked()
+  })
+
+  it("keeps a loaded revision's roles when the record is read again", async () => {
+    const { queryClient, saves, session } = mount(
+      "/admin/users/7",
+      undefined,
+      ADMIN
+    )
+    const { role } = hu.enums
+    // The same roles: the server answers an account's in the order of ADR
+    // 0007 §2, and a revision's in the alphabet's.
+    session.anna = { ...ANNA, roles: ["writer", "admin"] }
+    session.firstRoles = ["admin", "writer"]
+    await nameInput()
+    await click(hu.history.title)
+    await click("Visszaállítás erre a változatra: 1. változat")
+    await waitFor(async () => {
+      expect(await nameInput()).toHaveValue("Régi Név")
+    })
+    await accessChecksAnswered(queryClient)
+    // Another admin takes a role away and gives a permission.
+    session.anna = { ...ANNA, extra_permissions: ["view logs"] }
+    await act(() => queryClient.invalidateQueries())
+    await accessChecksAnswered(queryClient)
+    expect(checkbox(role.writer)).toBeChecked()
+    expect(checkbox(role.admin)).toBeChecked()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(1)
+    })
+    const body = saves[0]?.[1] as { readonly roles: readonly Role[] }
+    expect(body).toMatchObject({ extra_permissions: [], revert_of: 1 })
+    expect(new Set(body.roles)).toEqual(new Set(["writer", "admin"]))
+  })
+
+  it("keeps what the editor may not take away when a revision without it is loaded", async () => {
+    const { saves, session } = mount("/admin/users/7")
+    session.anna = {
+      ...ANNA,
+      roles: ["writer", "admin"],
+      extra_permissions: ["view logs"],
+    }
+    await nameInput()
+    await click(hu.history.title)
+    await click("Visszaállítás erre a változatra: 1. változat")
+    await waitFor(async () => {
+      expect(await nameInput()).toHaveValue("Régi Név")
+    })
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toMatchObject([
+        [
+          "PUT /users/7",
+          // An admin's roles are locked, not their extra permissions.
+          { roles: ["writer", "admin"], extra_permissions: [], revert_of: 1 },
+        ],
+      ])
+    })
+  })
+
+  it("compares revisions with the Hungarian names of roles and permissions, and reverts the four fields", async () => {
     const { saves } = mount("/admin/users/7")
     await nameInput()
     await click(hu.history.title)
@@ -293,7 +492,13 @@ describe("editing an account", () => {
       expect(saves).toEqual([
         [
           "PUT /users/7",
-          { name: "Régi Név", email: "regi@example.test", revert_of: 1 },
+          {
+            name: "Régi Név",
+            email: "regi@example.test",
+            roles: [],
+            extra_permissions: [],
+            revert_of: 1,
+          },
         ],
       ])
     })
@@ -301,9 +506,14 @@ describe("editing an account", () => {
 })
 
 describe("editing one's own account", () => {
-  it("shows the address read only, with the way to „Fiókom”, and saves the name", async () => {
-    const { saves } = mount("/admin/users/8")
+  it("shows the address read only, with the way to „Fiókom”, locks the checklists, and saves the name", async () => {
+    // The admin role is no exception (ADR 0007 §6).
+    const { queryClient, saves } = mount("/admin/users/8", undefined, ADMIN)
     const name = await nameInput()
+    await accessChecksAnswered(queryClient)
+    expect(await unlocked()).toEqual([])
+    expect(checkbox(hu.enums.role.writer)).toBeChecked()
+    expect(screen.getAllByText(help.own_grants)).toHaveLength(2)
     expect(emailInput()).toHaveValue(OWN.email)
     expect(emailInput()).toHaveAttribute("readonly")
     expect(emailInput()).toHaveAccessibleDescription(help.own_email)
@@ -317,12 +527,20 @@ describe("editing one's own account", () => {
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
-        ["PUT /users/8", { name: "Új Név", email: OWN.email }],
+        [
+          "PUT /users/8",
+          {
+            name: "Új Név",
+            email: OWN.email,
+            roles: ["writer"],
+            extra_permissions: [],
+          },
+        ],
       ])
     })
   })
 
-  it("keeps the address when a revision with another one is loaded", async () => {
+  it("keeps the address and the roles when a revision with others is loaded", async () => {
     const { saves } = mount("/admin/users/8")
     await nameInput()
     await click(hu.history.title)
@@ -334,7 +552,16 @@ describe("editing one's own account", () => {
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
-        ["PUT /users/8", { name: "Régi Név", email: OWN.email, revert_of: 1 }],
+        [
+          "PUT /users/8",
+          {
+            name: "Régi Név",
+            email: OWN.email,
+            roles: ["writer"],
+            extra_permissions: [],
+            revert_of: 1,
+          },
+        ],
       ])
     })
   })

@@ -4,16 +4,21 @@
 //! user and for the system, with activity entries that have no label, because
 //! an account is a person; a new account is pending; an address that another
 //! account has, in the trash too, is `EntityAlreadyExists`, also when the
-//! other save is not committed yet; and an edit changes the name and the
-//! address only, of a live account only. Every account is invented.
+//! other save is not committed yet; an edit changes the name, the address, the
+//! roles and the grants only, of a live account only; and only an active, live
+//! holder of the `admin` role counts for the last admin's guard. Every account
+//! is invented.
 
 use backend3::{
     domain::{
         activity::Actor,
-        authz::{Permission, Role},
+        authz::{AccountGrants, Permission, Role},
         users::{UserInput, UserRevision},
     },
-    models::users::{ActiveModel, EditUserError, Entity, Model},
+    models::{
+        activity_log::RequestContext,
+        users::{ActiveModel, EditUserError, Entity, Model},
+    },
 };
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
@@ -44,16 +49,20 @@ async fn create(db: &DatabaseConnection, email: &str) -> Model {
     user
 }
 
-/// Saves `next` over the account `id` as the system on a transaction of its
-/// own, committed only when the save succeeds.
+/// Saves `next` over the account `id`, which then holds nothing, as the system
+/// on a transaction of its own, committed only when the save succeeds.
 async fn edit(db: &DatabaseConnection, id: i64, next: &UserInput) -> ModelResult<Model> {
     let txn = db.begin().await?;
     let account = ActiveModel {
         id: ActiveValue::Unchanged(id),
         ..Default::default()
     };
-    match account.edit(&txn, Actor::System, next, None, None).await {
-        Ok((user, _)) => {
+    let (none, request) = (AccountGrants::default(), RequestContext::default());
+    match account
+        .edit(&txn, Actor::System, next, &none, None, request)
+        .await
+    {
+        Ok(user) => {
             txn.commit().await?;
             Ok(user)
         }
@@ -109,9 +118,13 @@ impl SafetyNetEntity for UserSaves {
         let current = Model::lock_live_by_id(txn, id).await?;
         let email = current.email.as_deref().expect("a live account has one");
         let next = input(&format!("{} +", current.name), &format!("a{email}"));
+        // The roles and the grants go back as they are: a change of them adds
+        // entries of its own (`tests/requests/admin_users_grants.rs`).
+        let grants = current.grants(txn).await?;
+        let request = RequestContext::default();
         current
             .into_active_model()
-            .edit(txn, actor, &next, revert_of, None)
+            .edit(txn, actor, &next, &grants, revert_of, request)
             .await
             .map(|_| ())
     }
@@ -159,7 +172,7 @@ async fn a_new_account_is_pending_and_holds_nothing() {
         assert_eq!((user.last_login_at, user.token_version), (None, 0));
         assert_eq!((user.deleted_at, user.anonymised_at), (None, None));
         let grants = user.grants(&ctx.db).await.expect("the grants");
-        assert_eq!(grants, backend3::domain::authz::AccountGrants::default());
+        assert_eq!(grants, AccountGrants::default());
         assert!(!user.verify_password(""));
         let other = create(&ctx.db, "masik@example.test").await;
         assert_ne!(user.pid, other.pid);
@@ -168,7 +181,7 @@ async fn a_new_account_is_pending_and_holds_nothing() {
 }
 
 #[tokio::test]
-async fn an_edit_changes_the_name_and_the_address_and_nothing_else() {
+async fn an_edit_changes_the_editor_s_four_fields_and_nothing_else() {
     with_app(|_router, ctx| async move {
         let user = account_with(
             &ctx,
@@ -189,8 +202,13 @@ async fn an_edit_changes_the_name_and_the_address_and_nothing_else() {
         changed.password_hash = ActiveValue::Set(None);
         let next = input("Új Név", "uj@example.test");
         let txn = ctx.db.begin().await.expect("begin");
-        let (saved, grants) = changed
-            .edit(&txn, Actor::System, &next, None, None)
+        let grants = AccountGrants {
+            roles: [Role::Writer, Role::Supervisor].into(),
+            extra: [Permission::EditMenu].into(),
+        };
+        let request = RequestContext::default();
+        let saved = changed
+            .edit(&txn, Actor::System, &next, &grants, None, request)
             .await
             .expect("save");
         txn.commit().await.expect("commit");
@@ -206,7 +224,38 @@ async fn an_edit_changes_the_name_and_the_address_and_nothing_else() {
         assert!(saved.updated_at > user.updated_at);
         assert_eq!(saved, stored(&ctx.db, user.id).await);
         assert_eq!(grants, user.grants(&ctx.db).await.expect("the grants"));
-        assert!(grants.roles.contains(&Role::Writer));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_an_active_live_admin_counts_for_the_last_one() {
+    // ADR 0007 §6: "the last active, live holder of the `admin` role".
+    with_app(|_router, ctx| async move {
+        let at = || ActiveValue::Set(Some("2026-11-15T08:00:00Z".parse().expect("RFC 3339")));
+        let last = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
+        let inactive = account_with(&ctx, "volt@example.test", &[Role::Admin], &[], |row| {
+            row.active = ActiveValue::Set(false);
+        })
+        .await;
+        account_with(&ctx, "lomtar@example.test", &[Role::Admin], &[], |row| {
+            row.deleted_at = at();
+        })
+        .await;
+        // Every permission is not the role.
+        let everything =
+            account_with(&ctx, "minden@example.test", &[], &Permission::ALL, |_| {}).await;
+        let txn = ctx.db.begin().await.expect("begin");
+        for (user, expected) in [(&last, true), (&inactive, false), (&everything, false)] {
+            let answer = user.is_last_admin(&txn).await.expect("the holders");
+            assert_eq!(answer, expected, "{:?}", user.email);
+        }
+        txn.rollback().await.expect("roll back");
+
+        account_with(&ctx, "masik@example.test", &[Role::Admin], &[], |_| {}).await;
+        let txn = ctx.db.begin().await.expect("begin");
+        assert!(!last.is_last_admin(&txn).await.expect("the holders"));
+        txn.rollback().await.expect("roll back");
     })
     .await;
 }
@@ -343,7 +392,10 @@ async fn only_a_live_account_is_locked_and_saved() {
 
         let txn = db.begin().await.expect("begin");
         let unnamed = ActiveModel::default();
-        let outcome = unnamed.edit(&txn, Actor::System, &next, None, None).await;
+        let (none, request) = (AccountGrants::default(), RequestContext::default());
+        let outcome = unnamed
+            .edit(&txn, Actor::System, &next, &none, None, request)
+            .await;
         let Err(ModelError::Any(error)) = outcome else {
             panic!("{outcome:?}");
         };

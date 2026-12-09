@@ -25,6 +25,10 @@
 //!    access map, and the resource's record-level rule, if any, allows the
 //!    record ([`record_rule_allows`]).
 //!
+//! The file's `roles` is what each role gives, against [`ROLE_PERMISSIONS`]:
+//! the admin has a copy of that constant, which its rule for giving a role
+//! reads, and its test compares the copy with the same member.
+//!
 //! The file itself is checked too: an unknown or a missing member (`record`
 //! included, which may be `null` but not left out), a repeated case name,
 //! an unknown or repeated permission, a permission list out of the order
@@ -37,8 +41,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use backend3::domain::authz::{
-    AccessAction, AccountGrants, Permission, RESOURCE_ACCESS, ResourceAccess, Role, access_map,
-    may_edit_post,
+    AccessAction, AccountGrants, GrantChange, Permission, RESOURCE_ACCESS, ROLE_PERMISSIONS,
+    ResourceAccess, Role, access_map, check_grant_change, may_edit_post,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -48,12 +52,18 @@ use crate::support::repository_root;
 /// The case table's path below the repository root.
 const CASES: &str = "tests/fixtures/authz_cases.json";
 
-/// The case table: what it is, and its cases.
+/// The e-mail address of every case's account, as the file's description
+/// says and the admin's test sends it in `/auth/me`.
+const OWN_EMAIL: &str = "proba@example.test";
+
+/// The case table: what it is, what the roles give, and its cases.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaseFile {
     /// What the file holds, for its readers.
     description: String,
+    /// The permissions of each role, in the order of ADR 0007 §1.
+    roles: BTreeMap<String, Vec<String>>,
     /// The cases, in no particular order.
     cases: Vec<Case>,
 }
@@ -142,9 +152,9 @@ fn account_of(case: &Case) -> AccountGrants {
 ///
 /// Each arm reads the case's record into the rule's input and calls the
 /// rule's function in `src/domain/authz.rs`, the one the resource's handlers
-/// call. A slice that adds a rule (the user guards of ADR 0007 §6) adds its
-/// arm here, and the same rule to the admin's mirror. Panics for a record
-/// without the member that its rule reads.
+/// call. A slice that adds a rule adds its arm here, and the same rule to the
+/// admin's mirror. Panics for a record without the member that its rule
+/// reads.
 fn record_rule_allows(
     resource: &str,
     action: AccessAction,
@@ -159,8 +169,45 @@ fn record_rule_allows(
                 .expect("a post that may be edited or not says whether it is published");
             may_edit_post(published, grants)
         }
+        ("users", AccessAction::Edit) => record
+            .get("toggled")
+            .and_then(Value::as_str)
+            .is_none_or(|toggled| may_toggle(toggled, record, grants)),
         _ => true,
     }
+}
+
+/// Whether an account with `grants` may give `toggled`, a role or a
+/// permission, to the user `record`, or take it away when the record has it.
+fn may_toggle(toggled: &str, record: &Map<String, Value>, grants: &AccountGrants) -> bool {
+    let names = |member: &str| -> Vec<&str> {
+        let list = record.get(member).and_then(Value::as_array);
+        list.unwrap_or_else(|| panic!("a user has the list {member}"))
+            .iter()
+            .map(|name| name.as_str().expect("a name"))
+            .collect()
+    };
+    let roles = names("roles").into_iter().map(|name| {
+        let role = Role::from_name(name);
+        role.unwrap_or_else(|| panic!("{name:?} is no role")).id()
+    });
+    let stored = AccountGrants::from_stored(roles, names("extra_permissions"))
+        .expect("permissions of ADR 0007 §1");
+    let mut new = stored.clone();
+    if let Some(role) = Role::from_name(toggled) {
+        new.roles = &stored.roles ^ &BTreeSet::from([role]);
+    } else {
+        let permission = Permission::from_name(toggled);
+        let permission = permission.unwrap_or_else(|| panic!("{toggled:?} cannot be given"));
+        new.extra = &stored.extra ^ &BTreeSet::from([permission]);
+    }
+    let change = GrantChange {
+        actor: grants,
+        own_account: record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL),
+        stored: &stored,
+        new: &new,
+    };
+    check_grant_change(change).is_ok()
 }
 
 /// The server's answer to a case: the action is in the account's access
@@ -184,6 +231,13 @@ fn the_case_table_agrees_with_the_server() {
         file.description.contains("ADR 0007"),
         "{CASES}: the description says what the file is"
     );
+    let roles = ROLE_PERMISSIONS.map(|(role, permissions)| {
+        let names = permissions
+            .iter()
+            .map(|permission| permission.name().to_owned());
+        (role.name().to_owned(), names.collect())
+    });
+    assert_eq!(file.roles, BTreeMap::from(roles), "{CASES}: roles");
     assert!(!file.cases.is_empty(), "{CASES} holds no case");
     let mut names = BTreeSet::new();
     for case in &file.cases {

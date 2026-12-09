@@ -13,17 +13,24 @@
 //! say what became of it (ADR 0006 §7, "marked as inactive"). It is the one
 //! record route that does (recipe 11 step 4).
 //!
-//! The writes save the name and the e-mail address, and follow the shared
-//! write contract (recipe 12 of the project skill). A new account is pending:
-//! it has no password, so nobody can sign in to it before a credential is
-//! issued (ADR 0006 §7), and no role. Two things are the accounts' own:
+//! The create saves the name and the e-mail address, and the edit also the
+//! roles and the extra grants. Both follow the shared write contract (recipe
+//! 12 of the project skill). A new account is pending: it has no password, so
+//! nobody can sign in to it before a credential is issued (ADR 0006 §7), and
+//! no role. Three things are the accounts' own:
 //!
 //! - One's own address changes only in „Fiókom”, with the current password
 //!   (ADR 0006 §7), so an edit that changes the signed-in account's own is
 //!   `403 user.own_email` ([`changes_own_email`]). It is a rule of a field, not
 //!   of the record: the editor may change their own name, so `edit` stays
 //!   offered. No other guard holds for the two fields (ADR 0007 §6 has none).
-//! - That rule and the check of the address both read the stored one, so an
+//! - The roles and the extra grants change only as the guards of ADR 0007 §6
+//!   let them ([`check_grant_change`], [`users::Model::is_last_admin`]), each
+//!   a `403` with its own code: `user.own_grants`, `user.admin_role`,
+//!   `user.grant_not_held` and `user.last_admin`. A save that sends both
+//!   lists back as they are meets no guard. The actor's own roles and grants
+//!   are the ones that the route guard read for this request.
+//! - These rules and the check of the address read the stored values, so an
 //!   edit checks its fields after it has read and locked the account, and an
 //!   account that is missing or in the trash is `404` before any field is
 //!   refused.
@@ -51,13 +58,16 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use sea_orm::DatabaseTransaction;
 
 use super::{
-    envelope_response, error_response, json_rejection_response, refusal_envelope, request_id_of,
-    session::AdminSession,
+    client_context::ClientContext, envelope_response, error_response, json_rejection_response,
+    refusal_envelope, request_id_of, session::AdminSession,
 };
 use crate::{
     domain::{
         activity::Actor,
-        authz::{AccountGrants, Permission, Requirement},
+        authz::{
+            AccountGrants, GrantChange, GrantGuard, GrantList, GrantRefusal, Permission,
+            Requirement, check_grant_change,
+        },
         list_query,
         users::{LIST, UserInput, changes_own_email},
         v1_params,
@@ -66,10 +76,12 @@ use crate::{
         account::email_taken_envelope,
         error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
-        users::{UserRequest, UserResponse, own_email_envelope},
+        users::{
+            UserEditRequest, UserRequest, UserResponse, grant_refusal_envelope, own_email_envelope,
+        },
         write::{UpdateRequest, field_error_envelope},
     },
-    models::users,
+    models::{activity_log::RequestContext, users},
 };
 
 /// What both reads ask of the account: `edit users` (ADR 0007 §4).
@@ -246,27 +258,32 @@ pub async fn create(
     }
 }
 
-/// `PUT /api/admin/users/{id}`: saves the name and the e-mail address of a
-/// live account, with its next revision and an `update` entry that lists the
-/// changed fields, and answers `200` with the saved account. With `revert_of`
-/// in the body, the revision and the entry are a `revert` (ADR 0011 §4), which
-/// brings back the name and the address only: the other fields of an account's
-/// revision have routes of their own.
+/// `PUT /api/admin/users/{id}`: saves the name, the e-mail address, the roles
+/// and the extra grants of a live account, with its next revision and an
+/// `update` entry that lists the changed fields, and answers `200` with the
+/// saved account. Changed roles also write a `roles_changed` entry, and
+/// changed grants a `grants_changed` one. With `revert_of` in the body, the
+/// revision and the `update` entry are a `revert` (ADR 0011 §4), under the same
+/// guards; whether the account is active is no field of this route.
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
 /// - `session`: the checked admin session; its account is the actor, the
-///   saved account's `updated_by`.
-/// - `request_id`: Loco's request id, which the revision and the entry
-///   record.
+///   saved account's `updated_by`, and its roles and grants are what the
+///   guards let it give.
+/// - `client`: Loco's request id, which the revision and the entries record,
+///   and the client address, which the two account entries record.
 /// - `id`: the path's id, as text, or why axum could not read it.
 /// - `body`: the JSON body, or why axum could not read it.
 ///
 /// The refusals, in order: `404 not_found` for an id that cannot name an
 /// account, `422 invalid_body` (or `413 body_too_large`), `404 not_found` for
 /// an account that is missing, in the trash or anonymised, `403
-/// user.own_email`, a `422` on the first refused field, `409 user.email_taken`
-/// and `422 invalid_revert_of`. A refused save writes nothing.
+/// user.own_email`, the `403` of the first guard on the roles and the grants
+/// (`user.own_grants`, `user.admin_role`, `user.grant_not_held`,
+/// `user.last_admin`), a `422` on the first refused field, `409
+/// user.email_taken` and `422 invalid_revert_of`. A refused save writes
+/// nothing.
 ///
 /// # Errors
 ///
@@ -276,9 +293,9 @@ pub async fn create(
 pub async fn update(
     State(ctx): State<AppContext>,
     session: AdminSession,
-    request_id: Option<Extension<LocoRequestId>>,
+    ClientContext(client): ClientContext,
     id: std::result::Result<Path<String>, PathRejection>,
-    body: std::result::Result<Json<UpdateRequest<UserRequest>>, JsonRejection>,
+    body: std::result::Result<Json<UpdateRequest<UserEditRequest>>, JsonRejection>,
 ) -> Result<Response> {
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
         return Ok(error_response(ErrorCode::NotFound));
@@ -288,15 +305,7 @@ pub async fn update(
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
     let txn = ctx.db.begin().await?;
-    match save_edit(
-        &txn,
-        session.user.id,
-        id,
-        request,
-        request_id_of(request_id),
-    )
-    .await?
-    {
+    match save_edit(&txn, &session, id, request, client).await? {
         Ok(saved) => {
             txn.commit().await?;
             format::json(saved)
@@ -312,10 +321,10 @@ pub async fn update(
 ///
 /// - `txn`: the save's transaction; the caller commits it on a saved account,
 ///   and rolls it back on a refusal.
-/// - `actor_id`: the signed-in account.
+/// - `session`: the checked admin session of the actor.
 /// - `id`: the account to save.
 /// - `request`: the body of the update.
-/// - `request_id`: Loco's request id, if any.
+/// - `client`: the request id and the client address.
 ///
 /// Returns the saved account, or the envelope of the refusal, in [`update`]'s
 /// order.
@@ -325,15 +334,13 @@ pub async fn update(
 /// As [`update`].
 async fn save_edit(
     txn: &DatabaseTransaction,
-    actor_id: i64,
+    session: &AdminSession,
     id: i64,
-    request: UpdateRequest<UserRequest>,
-    request_id: Option<String>,
+    request: UpdateRequest<UserEditRequest>,
+    client: RequestContext,
 ) -> Result<std::result::Result<UserResponse, ErrorEnvelope>> {
-    let UpdateRequest {
-        fields: UserRequest { name, email },
-        revert_of,
-    } = request;
+    let UpdateRequest { fields, revert_of } = request;
+    let actor_id = session.user.id;
     let user = match users::Model::lock_live_by_id(txn, id).await {
         Ok(user) => user,
         Err(ModelError::EntityNotFound) => return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound))),
@@ -342,23 +349,74 @@ async fn save_edit(
     let stored = stored_email(&user)?;
     // Before the field checks, so that the editor is sent to „Fiókom” instead
     // of being asked to correct an address that cannot be saved here.
-    if changes_own_email(actor_id, user.id, stored, &email) {
+    if changes_own_email(actor_id, user.id, stored, &fields.email) {
         return Ok(Err(own_email_envelope()));
     }
-    let input = match UserInput::check_edit(stored, &name, &email) {
+    let grants = fields.grants();
+    if let Some(refusal) = refused_grant_change(txn, session, &user, &grants).await? {
+        return Ok(Err(grant_refusal_envelope(refusal)));
+    }
+    let input = match UserInput::check_edit(stored, &fields.name, &fields.email) {
         Ok(input) => input,
         Err(error) => return Ok(Err(field_error_envelope(&error))),
     };
     let saved = user
         .into_active_model()
-        .edit(txn, Actor::User(actor_id), &input, revert_of, request_id)
+        .edit(
+            txn,
+            Actor::User(actor_id),
+            &input,
+            &grants,
+            revert_of,
+            client,
+        )
         .await;
     match saved {
-        Ok((user, grants)) => Ok(Ok(user_response(user, grants)?)),
+        Ok(user) => Ok(Ok(user_response(user, grants)?)),
         Err(ModelError::EntityAlreadyExists) => Ok(Err(email_taken_envelope(input.email()))),
         Err(error) => match refusal_envelope(&error) {
             Some(envelope) => Ok(Err(envelope)),
             None => Err(error.into()),
         },
     }
+}
+
+/// The guard of ADR 0007 §6 that refuses a save's change of the roles and the
+/// extra grants, if one does.
+///
+/// - `txn`: the save's transaction, which holds `user` locked.
+/// - `session`: the checked admin session of the actor.
+/// - `user`: the account to save.
+/// - `new`: what it is to hold.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, or holds a role or a
+/// permission that the code does not define.
+async fn refused_grant_change(
+    txn: &DatabaseTransaction,
+    session: &AdminSession,
+    user: &users::Model,
+    new: &AccountGrants,
+) -> Result<Option<GrantRefusal>> {
+    let stored = user.grants(txn).await?;
+    let change = GrantChange {
+        actor: &session.grants,
+        own_account: session.user.id == user.id,
+        stored: &stored,
+        new,
+    };
+    if let Err(refusal) = check_grant_change(change) {
+        return Ok(Some(refusal));
+    }
+    // The actor is an active admin here, and not this account. So only a
+    // change that took the role from the actor since the request began can
+    // leave this account as the last one.
+    if change.removes_admin_role() && user.is_last_admin(txn).await? {
+        return Ok(Some(GrantRefusal {
+            guard: GrantGuard::LastAdmin,
+            list: GrantList::Roles,
+        }));
+    }
+    Ok(None)
 }
