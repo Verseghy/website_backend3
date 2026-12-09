@@ -1,11 +1,22 @@
 /**
  * An account's state and last sign-in as the list and the account's page show
- * them (parity RBAC-02, NEW-10).
+ * them (parity RBAC-02, NEW-10), and what the question of an account's delete
+ * says will happen.
  */
 import type { UserResponse } from "@/bindings/UserResponse"
 import { Badge } from "@/components/ui/badge"
 import { formatInstant } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
+import type { DeleteConsequence } from "@/resources/trash/TrashButtons"
+
+/**
+ * What „Törlés” of accounts does: the move to the trash, and the end of their
+ * sessions, as a deactivation (ADR 0006 §7, ADR 0011 §3).
+ */
+export const ACCOUNT_DELETE: DeleteConsequence = {
+  one: "trash.delete.account_consequence",
+  many: "trash.delete.account_consequence_many",
+}
 
 /**
  * Shows whether an account is active, deactivated or in the trash, in words

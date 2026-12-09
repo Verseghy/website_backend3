@@ -15,6 +15,10 @@
  *   that may delete records of the resource. Rows of the trash cannot: the
  *   global trash restores and purges several at once. The selection is of the
  *   page on screen (`usePageSelection`) and of this tab (`LocalSelection`).
+ *   A resource may add its own buttons for the selected live rows, such as
+ *   the accounts' „Deaktiválás”, before „Törlés”; with them the rows can be
+ *   selected also by an account that may not delete, and each button decides
+ *   for itself whether it shows.
  */
 import {
   useCanAccess,
@@ -33,7 +37,12 @@ import { LocalSelection } from "@/resources/LocalSelection"
 import { usePageSelection } from "@/resources/use-page-selection"
 
 import { DeleteSelectedButton } from "./DeleteSelectedButton"
-import { MoveToTrashButton, PurgeButton, RestoreButton } from "./TrashButtons"
+import {
+  MoveToTrashButton,
+  PurgeButton,
+  RestoreButton,
+  type DeleteConsequence,
+} from "./TrashButtons"
 
 /** A record of a resource with a trash. */
 export interface TrashableRecord extends RaRecord {
@@ -45,9 +54,16 @@ export interface TrashableRecord extends RaRecord {
  * The buttons of one row.
  *
  * @param props.children - the resource's own buttons of a live record.
+ * @param props.consequence - what the question of „Törlés” says will happen.
  * @returns the buttons of a live or of a trashed record.
  */
-function RowButtons({ children }: { readonly children: ReactNode }) {
+function RowButtons({
+  children,
+  consequence,
+}: {
+  readonly children: ReactNode
+  readonly consequence?: DeleteConsequence
+}) {
   const record = useRecordContext<TrashableRecord>()
   return (
     <div
@@ -61,7 +77,7 @@ function RowButtons({ children }: { readonly children: ReactNode }) {
       {record?.deleted === undefined ? (
         <>
           {children}
-          <MoveToTrashButton />
+          <MoveToTrashButton consequence={consequence} />
         </>
       ) : (
         <>
@@ -74,11 +90,26 @@ function RowButtons({ children }: { readonly children: ReactNode }) {
 }
 
 /** Props of {@link TrashDataTable}. */
-export interface TrashDataTableProps {
+export interface TrashDataTableProps<
+  RecordType extends TrashableRecord = TrashableRecord,
+> {
   /** The resource's own columns. */
   readonly children: ReactNode
   /** The buttons of a live record before „Törlés”, such as „Szerkesztés”. */
   readonly rowButtons?: ReactNode
+  /**
+   * The resource's own buttons for the selected live rows, before „Törlés”.
+   *
+   * @param selected - the selected rows of the page on screen; empty while
+   *   none is, when the toolbar is hidden.
+   * @returns the buttons, each of which shows only when it may.
+   */
+  readonly bulkButtons?: (selected: readonly RecordType[]) => ReactNode
+  /**
+   * What the questions of „Törlés”, of a row and of the selected rows, say
+   * will happen; by default that the records go to the trash.
+   */
+  readonly deleteConsequence?: DeleteConsequence
 }
 
 /**
@@ -87,10 +118,12 @@ export interface TrashDataTableProps {
  * @param props - see {@link TrashDataTableProps}.
  * @returns the table, with the toolbar of the selected rows.
  */
-export function TrashDataTable(props: TrashDataTableProps) {
+export function TrashDataTable<
+  RecordType extends TrashableRecord = TrashableRecord,
+>(props: TrashDataTableProps<RecordType>) {
   return (
     <LocalSelection>
-      <TrashTable {...props} />
+      <TrashTable<RecordType> {...props} />
     </LocalSelection>
   )
 }
@@ -102,22 +135,37 @@ export function TrashDataTable(props: TrashDataTableProps) {
  * @returns the table, with the toolbar of the selected rows.
  * @throws {Error} outside a resource context, a mistake in the screen.
  */
-function TrashTable({ children, rowButtons }: TrashDataTableProps) {
+function TrashTable<RecordType extends TrashableRecord>({
+  children,
+  rowButtons,
+  bulkButtons,
+  deleteConsequence,
+}: TrashDataTableProps<RecordType>) {
   const resource = useResourceContext()
   if (resource === undefined) {
     throw new Error(
       "A TrashDataTable needs a resource context: use it in a list."
     )
   }
-  const { data } = useListContext<TrashableRecord>()
-  const selected = usePageSelection<TrashableRecord>()
+  const { data } = useListContext<RecordType>()
+  const selected = usePageSelection<RecordType>()
   const { canAccess } = useCanAccess({ action: "delete", resource })
   const showsTrash = data?.some(({ deleted }) => deleted !== undefined) === true
+  const mayDelete = canAccess === true
   return (
-    <DataTable<TrashableRecord>
+    <DataTable<RecordType>
       bulkActionButtons={
-        canAccess === true && !showsTrash ? (
-          <DeleteSelectedButton resource={resource} records={selected} />
+        !showsTrash && (mayDelete || bulkButtons !== undefined) ? (
+          <>
+            {bulkButtons?.(selected)}
+            {mayDelete ? (
+              <DeleteSelectedButton
+                resource={resource}
+                records={selected}
+                consequence={deleteConsequence}
+              />
+            ) : null}
+          </>
         ) : (
           false
         )
@@ -128,12 +176,12 @@ function TrashTable({ children, rowButtons }: TrashDataTableProps) {
       {children}
       {showsTrash ? (
         <>
-          <DataTable.Col<TrashableRecord>
+          <DataTable.Col<RecordType>
             label="trash.deleted_at"
             disableSort
             render={({ deleted }) => deleted && formatInstant(deleted.at)}
           />
-          <DataTable.Col<TrashableRecord>
+          <DataTable.Col<RecordType>
             label="trash.deleted_by"
             disableSort
             cellClassName="wrap-break-word whitespace-normal"
@@ -144,7 +192,7 @@ function TrashTable({ children, rowButtons }: TrashDataTableProps) {
         </>
       ) : null}
       <DataTable.Col cellClassName="text-right">
-        <RowButtons>{rowButtons}</RowButtons>
+        <RowButtons consequence={deleteConsequence}>{rowButtons}</RowButtons>
       </DataTable.Col>
     </DataTable>
   )

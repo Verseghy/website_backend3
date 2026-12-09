@@ -319,7 +319,10 @@ impl RevisionSnapshot for UserRevision {
 ///   - `never_signed_in=true`, the accounts without a sign-in;
 ///   - `last_login_before`, the accounts whose last sign-in was before a day
 ///     (Europe/Budapest). An account that never signed in has no last
-///     sign-in, so it does not match; it has the filter above.
+///     sign-in, so it does not match; it has the filter above;
+///   - `trashed=true`, the „Lomtár” filter (ADR 0011 §8): the accounts in the
+///     trash instead of the live ones, which the other filters narrow as
+///     well. An anonymised account is in neither (ADR 0006 §7).
 ///
 /// The field names are those of the account DTO
 /// (`dtos::admin::users::UserResponse`), and each is also the column's name.
@@ -340,6 +343,7 @@ pub const LIST: ListSpec = ListSpec {
         FilterKey::extra_permission("extra_permission", "id"),
         FilterKey::is_null("never_signed_in", "last_login_at"),
         FilterKey::before_day("last_login_before", "last_login_at"),
+        FilterKey::trash(),
     ],
 };
 
@@ -413,7 +417,7 @@ mod tests {
             &LIST,
             Some(
                 "last_login_before=2026-09-01&never_signed_in=true&extra_permission=view+logs\
-                 &role=writer&q=anna&id=7",
+                 &role=writer&q=anna&id=7&trashed=true",
             ),
         )
         .expect("every filter");
@@ -431,6 +435,7 @@ mod tests {
                 ("extra_permission", &["id"][..]),
                 ("never_signed_in", &["last_login_at"][..]),
                 ("last_login_before", &["last_login_at"][..]),
+                ("trashed", &["deleted_at"][..]),
             ]
         );
         assert_eq!(query.filters[2].value, FilterValue::Role(Role::Writer));

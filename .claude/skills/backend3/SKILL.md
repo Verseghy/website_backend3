@@ -1593,7 +1593,8 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    account still shows its name, marked (ADR 0006 §7), so
    `GET /api/admin/users/{id}` also answers an account in the trash, with its
    `deleted_at` (`users::Model::find_not_anonymised_by_id`), and only an
-   anonymised one is a `404`. The list leaves out both.
+   anonymised one is a `404`. The list leaves out both; its trash filter
+   (recipe 13 step 6) shows a trashed account, never an anonymised one.
 5. **The routes** (recipe 10): both with the resource's read requirement
    (`AnyPermission` when ADR 0007 §4 adds a picker), marked
    `.serving("<resource>", &[AccessAction::List])` and
@@ -1963,7 +1964,13 @@ anonymised instead of purged.
    `src/models/<name>.rs`, with the entity's revision snapshot type (recipe 2
    step 6), `entry_label`, the label of its entries: a content record's title
    or name, `None` for people (ADR 0011 §5), and `label_expr`, the same label
-   as an SQL expression, which the global trash reads.
+   as an SQL expression, which the global trash reads. A type whose trash
+   leaves out some rows that have a `deleted_at` also gives
+   `trash_condition`, what such a row must meet besides, over its own
+   columns: the accounts' is `anonymised_at IS NULL`, because an anonymised
+   account keeps its `deleted_at` and never appears in a trash (ADR 0006 §7,
+   ADR 0011 §8). Every step, the trash filter and the global trash read the
+   trash through `models::trash::in_trash`, which adds it.
 2. **The model methods** on `impl ActiveModel`: `move_to_trash`, `restore`
    and `purge`, each `(self, txn, actor, request_id)`, reading only the
    record's `id` and calling the function of the same name in
@@ -1987,6 +1994,18 @@ anonymised instead of purged.
    (`MAX_NAMED_DEPENDENTS`, five): ADR 0011 §3 and §6 set no limit, and the
    maintainer confirmed it (research: DECISIONS R49 (D212)).
    Add `find_trashed_by_id` beside `find_live_by_id`.
+   A step that changes more than the trash's columns passes them to
+   `models::trash::move_to_trash_with` or `restore_with`, which set them in
+   the same statement: an account's delete also sets `active` to false and
+   increments `token_version`, which ends its sessions, and its restore sets
+   `active` back to what the account's latest revision holds, because every
+   change of `active` writes a revision and the delete writes none
+   (ADR 0006 §7; `models::users`, where an account without a revision, only
+   a seed's or a test's, comes back deactivated). Those columns are the
+   `other_changed_columns` of its `TrashEntity` (step 5). They never include
+   one that the step sets itself, `models::trash::STEP_COLUMNS` (the `id`
+   and the audit columns): both refuse such a column with
+   `TrashError::OwnColumn` before any query.
    `purge` sets the permanent-delete flag, so its transaction is the
    outermost one, never a savepoint. The `purge` of an entity with files
    also takes the file-owner registry and returns the files, which it collects
@@ -2004,9 +2023,14 @@ anonymised instead of purged.
    unit struct in the resource's controller that derives `Default`
    (`LabelTrash`), with the requirement of the restore route, and one line in
    `REGISTRY` of `controllers::admin::trash`. A record-level rule (ADR 0007
-   §5) goes inside that function, so that every caller keeps it. Users have no
-   purge route, so their `TrashedType::purge` refuses every record as
-   `not_found`.
+   §5) goes inside that function, so that every caller keeps it: the
+   accounts' (`controllers::admin::users::delete_user`, `restore_user`) lock
+   the row, then check the guards of ADR 0007 §6 with
+   `domain::authz::check_state_change` (not one's own account, and an admin's
+   only with the `admin` role, for the restore too) and, for the delete of an
+   active admin, the last-admin rule, as the deactivation does, each a `403`
+   with the deactivation's codes. Users have no purge route, so their
+   `TrashedType::purge` refuses every record as `not_found`.
 
    A restore whose unique value a live row has taken is a `409` with a code of
    its own, `<resource>.restore_<value>_taken`, whose `params` name the live
@@ -2067,21 +2091,30 @@ anonymised instead of purged.
    the list handler first answers `403 forbidden` to an account that does not
    meet the write requirement, because the list's route may also let a picker
    in (the labels' `edit posts`), and a picker offers live rows only; then it
-   answers that page (`controllers::admin::labels::list`). A finder named
-   `live` filters the trash itself, so it never serves the filter.
+   answers that page (`controllers::admin::labels::list`). The accounts need
+   no such check: their list and their write ask for the same permission. A
+   finder named `live` filters the trash itself, so it never serves the
+   filter.
    `assert_trash_routes` checks the list before and after the purge; add the
    picker's `403`, and the filter with a search and with paging.
 7. **The admin** (`admin/src/resources/trash/`): read `deleted` in the
    resource's `parseRow` with `parseDeletion`, and spread
    `createTrashHandlers({ path, parseRow })` of
-   `data-provider/trash-handlers.ts` beside its other handlers. The list gets
-   `<TrashFilter source={TRASH_PARAM} alwaysOn />` in its `filters`, and a
-   `TrashDataTable` instead of the kit's `DataTable`, with the live row's
+   `data-provider/trash-handlers.ts` beside its other handlers, without its
+   `purge` for a resource that has no purge route (the accounts'). The list
+   gets `<TrashFilter source={TRASH_PARAM} alwaysOn />` in its `filters`, and
+   a `TrashDataTable` instead of the kit's `DataTable`, with the live row's
    other buttons as `rowButtons` (`LabelList`). The table brings the tick
-   boxes and „Törlés” for the selected rows (`DeleteSelectedButton`). „Törlés”
-   on the edit page comes with `ResourceEdit`. A delete asks „Az elem a
-   lomtárba kerül, onnan visszaállítható.”, and its notice offers
-   „Visszavonás”; „Végleges törlés” has its own question. The dialogs and
+   boxes and „Törlés” for the selected rows (`DeleteSelectedButton`), after
+   the resource's own buttons for them, its `bulkButtons` (the accounts'
+   „Deaktiválás”, `UserList`). „Törlés” on the edit page comes with
+   `ResourceEdit`; a screen with its own `actions`, or a show page, adds
+   `<MoveToTrashButton leadsToList />`. A delete asks „Az elem a lomtárba
+   kerül, onnan visszaállítható.”, and its notice offers „Visszavonás”;
+   „Végleges törlés” has its own question. A resource whose delete does more
+   says so in its question: its `DeleteConsequence`, passed to the table as
+   `deleteConsequence` and to `MoveToTrashButton` as `consequence` (the
+   accounts' `ACCOUNT_DELETE`: their sessions end). The dialogs and
    notices name the record with ra-core's `recordRepresentation`, by default
    its `name` or `title`. The shared parts are tested in
    `resources/trash/trash.test.tsx` and, for the selected rows,

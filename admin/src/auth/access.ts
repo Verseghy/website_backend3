@@ -98,9 +98,7 @@ function mayToggle(
     return false
   }
   if (toggled === "active") {
-    // Roles that cannot be read may hold the admin role.
-    const roles = readRoles(record.roles)
-    return subject.is_admin || roles?.includes("admin") === false
+    return mayChangeState(record, subject)
   }
   if (isRole(toggled)) {
     const roles = readRoles(record.roles) ?? []
@@ -119,6 +117,31 @@ function mayToggle(
     (readPermissions(record.extra_permissions)?.includes(toggled) === true ||
       subject.permissions.includes(toggled))
   )
+}
+
+/**
+ * The guards of ADR 0007 §6 on an account's state (`check_state_change`):
+ * whether `subject` may deactivate the account or move it to the trash, or
+ * activate it or restore it again. Not one's own account, and an account
+ * with the `admin` role only with that role.
+ *
+ * That the last active admin stays active and out of the trash is the
+ * server's check alone: only the stored accounts can tell.
+ *
+ * @param record - the account as stored, with its `email` and its `roles`.
+ * @param subject - the signed-in account.
+ * @returns whether the guards allow it.
+ */
+function mayChangeState(
+  record: Readonly<Record<string, unknown>>,
+  subject: AccessSubject
+): boolean {
+  if (record.email === subject.email) {
+    return false
+  }
+  // Roles that cannot be read may hold the admin role.
+  const roles = readRoles(record.roles)
+  return subject.is_admin || roles?.includes("admin") === false
 }
 
 /**
@@ -172,7 +195,8 @@ function mayIssueCredential(
  *   „Deaktiválás” and „Aktiválás” about the state
  *   (`resources/users/AccountStateButtons.tsx`), and
  *   {@link mayIssueCredential}, which `resources/users/ResetLinkButton.tsx`
- *   asks. Each lets a question through that is not its own.
+ *   asks. Each lets a question through that is not its own. „Törlés” and
+ *   „Visszaállítás” (`resources/trash/`) ask {@link mayChangeState}.
  *
  * A rule comes with the same rule in Rust and the cases with a record in
  * `tests/fixtures/authz_cases.json`; `./authz-cases.test.ts` fails for a rule
@@ -192,9 +216,17 @@ export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
     action !== "edit" ||
     record.published !== true ||
     permissions.includes("publish posts"),
-  users: (action, record, subject) =>
-    action !== "edit" ||
-    (mayIssueCredential(record, subject) && mayToggle(record, subject)),
+  users: (action, record, subject) => {
+    switch (action) {
+      case "edit":
+        return mayIssueCredential(record, subject) && mayToggle(record, subject)
+      case "delete":
+      case "restore":
+        return mayChangeState(record, subject)
+      default:
+        return true
+    }
+  },
 }
 
 /**

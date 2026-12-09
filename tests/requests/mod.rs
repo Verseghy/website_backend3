@@ -30,6 +30,7 @@ mod admin_ui;
 mod admin_users;
 mod admin_users_grants;
 mod admin_users_state;
+mod admin_users_trash;
 mod admin_users_write;
 mod auth_activity;
 mod auth_busy_database;
