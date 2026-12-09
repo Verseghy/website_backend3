@@ -1270,6 +1270,10 @@ export const hu = {
     // current one (ADR 0006 §6).
     "user.own_credential":
       "A saját fiókodhoz nem adhatsz ki linket. A jelszavadat a Jelszó módosítása oldalon cserélheted le, a jelenlegi jelszavaddal.",
+    // A reset link for an account with a permission that one lacks, from a
+    // role or an extra permission (ADR 0062 §2).
+    "user.more_rights":
+      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért nem adhatsz ki hozzá linket. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
     // Deactivating or activating one's own account (ADR 0007 §6).
     "user.own_state":
       "A saját fiókod állapotát nem módosíthatod. Kérj meg rá egy másik felhasználókezelőt!",

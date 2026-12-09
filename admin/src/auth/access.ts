@@ -123,12 +123,14 @@ function mayToggle(
 
 /**
  * The guards on issuing a credential for an account, such as a reset link
- * (`check_credential_issue`): not for one's own, and for an account with the
- * `admin` role only with that role (ADR 0006 §5, ADR 0007 §6).
+ * (`check_credential_issue`; ADR 0006 §5, ADR 0007 §6, ADR 0062): not for
+ * one's own, for an account with the `admin` role only with that role, and
+ * only for an account none of whose permissions, from its roles and its extra
+ * permissions, `subject` lacks.
  *
- * @param record - the account as stored, with a `credential` member. A
- *   question without it is about the account's fields, which these guards do
- *   not hold.
+ * @param record - the account as stored, with a `credential` member, its
+ *   `roles` and its `extra_permissions`. A question without `credential` is
+ *   about the account's fields, which these guards do not hold.
  * @param subject - the signed-in account.
  * @returns whether the guards allow it.
  */
@@ -136,12 +138,26 @@ function mayIssueCredential(
   record: Readonly<Record<string, unknown>>,
   subject: AccessSubject
 ): boolean {
-  return (
-    record.credential === undefined ||
-    (record.email !== subject.email &&
-      (subject.is_admin ||
-        // Roles that cannot be read may hold the admin role.
-        readRoles(record.roles)?.includes("admin") === false))
+  if (record.credential === undefined) {
+    return true
+  }
+  if (record.email === subject.email) {
+    return false
+  }
+  // The admin role holds every permission (ADR 0007 §2), so neither of the
+  // other two guards can refuse it, whatever the account holds.
+  if (subject.is_admin) {
+    return true
+  }
+  // Lists that cannot be read may hold the admin role or a permission that
+  // the subject lacks.
+  const roles = readRoles(record.roles)
+  const extra = readPermissions(record.extra_permissions)
+  if (roles === undefined || extra === undefined || roles.includes("admin")) {
+    return false
+  }
+  return [...roles.flatMap((role) => ROLE_PERMISSIONS[role]), ...extra].every(
+    (permission) => subject.permissions.includes(permission)
   )
 }
 

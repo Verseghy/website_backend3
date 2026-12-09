@@ -4,7 +4,9 @@
 //!
 //! The server makes the credential and shows it once, in the answer. Who may
 //! issue one for which account is
-//! [`check_credential_issue`](crate::domain::authz::check_credential_issue).
+//! [`check_credential_issue`](crate::domain::authz::check_credential_issue):
+//! never for one's own account, and only for an account none of whose
+//! permissions the issuer lacks (ADR 0062).
 
 use std::num::NonZeroU64;
 
@@ -85,6 +87,7 @@ const fn guard_code(guard: CredentialGuard) -> ErrorCode {
     match guard {
         CredentialGuard::OwnAccount => ErrorCode::UserOwnCredential,
         CredentialGuard::AdminAccount => ErrorCode::UserAdminAccount,
+        CredentialGuard::MoreRights => ErrorCode::UserMoreRights,
     }
 }
 
@@ -103,9 +106,11 @@ const fn guard_code(guard: CredentialGuard) -> ErrorCode {
 /// can get a link, which does not activate it.
 ///
 /// The refusals, which write nothing: `404 not_found` for an id that names no
-/// live account, `403 user.own_credential` for the issuer's own account, and
+/// live account, `403 user.own_credential` for the issuer's own account,
 /// `403 user.admin_account` for an account with the `admin` role when the
-/// issuer does not have it.
+/// issuer does not have it, and `403 user.more_rights` for an account with a
+/// permission, from a role or an extra grant, that the issuer does not hold
+/// (ADR 0062).
 ///
 /// # Errors
 ///
@@ -123,8 +128,9 @@ pub async fn issue_reset_link(
     let links = reset_links(&ctx)?;
     let expires_at = expires_at(clock(&ctx)?.now(), links.lifetime_secs);
     let txn = ctx.db.begin().await?;
-    // Locked before the grants are read: an edit of the account's roles takes
-    // the same lock, so the guard below judges the roles that the link meets.
+    // Locked before the grants are read: an edit of the account's roles and
+    // extra grants takes the same lock, so the guard below judges the
+    // permissions that the link meets.
     let user = match users::Model::lock_live_by_id(&txn, id).await {
         Ok(user) => user,
         Err(ModelError::EntityNotFound) => {
@@ -169,6 +175,10 @@ mod tests {
         assert_eq!(
             guard_code(CredentialGuard::AdminAccount),
             ErrorCode::UserAdminAccount
+        );
+        assert_eq!(
+            guard_code(CredentialGuard::MoreRights),
+            ErrorCode::UserMoreRights
         );
     }
 

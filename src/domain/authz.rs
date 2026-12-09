@@ -57,8 +57,9 @@
 //! [`check_post_save`]), and the guards of §6 on an account: on its roles and
 //! extra grants ([`check_grant_change`]), on whether it is active
 //! ([`check_state_change`]) and on issuing a credential for it
-//! ([`check_credential_issue`]). The guards on its delete join them with the
-//! slice that needs them.
+//! ([`check_credential_issue`], with ADR 0062's rule that a credential
+//! reaches no account with more rights than its issuer). The guards on its
+//! delete join them with the slice that needs them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1131,32 +1132,49 @@ pub fn check_grant_change(change: GrantChange<'_>) -> Result<(), GrantRefusal> {
 }
 
 /// Why an account may not issue a credential for another one
-/// ([`check_credential_issue`]). Each has its own error code (ADR 0007 §6).
+/// ([`check_credential_issue`]). Each has its own error code (ADR 0007 §6,
+/// ADR 0062).
+///
+/// The variants are declared in the order in which the rule asks them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialGuard {
-    /// The account is the issuer's own.
+    /// The account is the issuer's own (ADR 0062 §1).
     OwnAccount,
-    /// The account has the `admin` role, and the issuer does not.
+    /// The account has the `admin` role, and the issuer does not (ADR 0007
+    /// §6).
     AdminAccount,
+    /// The account holds a permission, through a role or an extra grant, that
+    /// the issuer does not hold (ADR 0062 §2).
+    MoreRights,
 }
 
 /// The record-level rule of issuing a credential, a reset link or a temporary
 /// password, for an account: whether an account with `edit users` may issue
-/// one for this account (ADR 0006 §5, ADR 0007 §6).
+/// one for this account (ADR 0006 §5, ADR 0007 §6, ADR 0062).
 ///
 /// - `issuer`: the roles and grants of the account that issues it.
-/// - `own_account`: whether the issuer's own account gets it. It may not: a
-///   change of one's own password takes the current one (ADR 0006 §6), which
-///   a credential of one's own would get around. No ADR names this case: the
-///   refusal is the stricter reading, kept until the maintainer decides it.
+/// - `own_account`: whether the issuer's own account gets it. It may not
+///   (ADR 0062 §1): a change of one's own password takes the current one
+///   (ADR 0006 §6), which a credential of one's own would get around.
 /// - `target`: the roles and grants of the account that gets it, as stored.
+///
+/// Whoever issues a credential sees it and could sign in with it, so it
+/// reaches only an account whose every effective permission, from its roles
+/// and its extra grants, the issuer holds too (ADR 0062 §2): the same bound
+/// as giving a role or a grant ([`check_grant_change`]). The `admin` role is
+/// asked about on its own, before that, because it unlocks what no
+/// permission gives (ADR 0007 §2): an account with every permission as extra
+/// grants still issues none for an admin.
 ///
 /// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
 /// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+/// The redemption of a reset link will ask it again, with the grants of both
+/// accounts at that time (ADR 0062 §2).
 ///
 /// # Errors
 ///
-/// The [`CredentialGuard`] that refuses it, the own account's first.
+/// The [`CredentialGuard`] that refuses it, the first in declaration order:
+/// the own account, then the `admin` role, then the permissions.
 pub fn check_credential_issue(
     issuer: &AccountGrants,
     own_account: bool,
@@ -1166,6 +1184,8 @@ pub fn check_credential_issue(
         Err(CredentialGuard::OwnAccount)
     } else if target.is_admin() && !issuer.is_admin() {
         Err(CredentialGuard::AdminAccount)
+    } else if !target.effective().is_subset(&issuer.effective()) {
+        Err(CredentialGuard::MoreRights)
     } else {
         Ok(())
     }
@@ -1936,8 +1956,12 @@ mod tests {
         for (issuer, target, expected) in [
             (&admin, &admin, Ok(())),
             (&admin, &editor, Ok(())),
+            (&admin, &all_permissions, Ok(())),
             (&editor, &editor, Ok(())),
-            (&editor, &all_permissions, Ok(())),
+            (&all_permissions, &editor, Ok(())),
+            (&editor, &all_permissions, Err(CredentialGuard::MoreRights)),
+            // The role's guard answers first, also for an issuer who lacks
+            // the admin's permissions too.
             (&editor, &admin, Err(CredentialGuard::AdminAccount)),
             (&all_permissions, &admin, Err(CredentialGuard::AdminAccount)),
         ] {
@@ -1951,6 +1975,63 @@ mod tests {
                 Err(CredentialGuard::OwnAccount)
             );
         }
+    }
+
+    #[test]
+    fn a_credential_needs_every_permission_of_the_account_from_wherever_it_comes() {
+        let manager = |extra: &[Permission]| {
+            let mut extra = extra.to_vec();
+            extra.push(Permission::EditUsers);
+            account(&[], &extra)
+        };
+        let writer = account(&[Role::Writer], &[]);
+        let issue = |issuer: &AccountGrants, target: &AccountGrants| {
+            check_credential_issue(issuer, false, target)
+        };
+        // A role of the account is covered by the issuer's role or grants.
+        assert_eq!(issue(&manager(Role::Writer.permissions()), &writer), Ok(()));
+        let supervisor = account(
+            &[Role::Supervisor, Role::Secretary],
+            &[Permission::EditUsers],
+        );
+        assert_eq!(issue(&supervisor, &writer), Ok(()));
+        // One permission of the role that the issuer lacks is enough to refuse.
+        let without_media = manager(&[
+            Permission::EditPosts,
+            Permission::EditLabels,
+            Permission::EditAuthors,
+        ]);
+        assert_eq!(
+            issue(&without_media, &writer),
+            Err(CredentialGuard::MoreRights)
+        );
+        // An extra grant of the account counts like a role's permission.
+        let logs = account(&[], &[Permission::ViewLogs]);
+        assert_eq!(
+            issue(&manager(&[]), &logs),
+            Err(CredentialGuard::MoreRights)
+        );
+        assert_eq!(issue(&manager(&[Permission::ViewLogs]), &logs), Ok(()));
+        // `edit users` of the account is a permission like the others.
+        assert_eq!(issue(&manager(&[]), &manager(&[])), Ok(()));
+        // An account with nothing gets one from every account manager.
+        assert_eq!(issue(&manager(&[]), &account(&[], &[])), Ok(()));
+    }
+
+    #[test]
+    fn the_credential_guards_are_asked_in_their_order() {
+        let admin = account(&[Role::Admin], &[]);
+        let manager = account(&[], &[Permission::EditUsers]);
+        // The own account first, whatever the grants say: its message tells
+        // what to do instead.
+        assert_eq!(
+            check_credential_issue(&manager, true, &admin),
+            Err(CredentialGuard::OwnAccount)
+        );
+        assert_eq!(
+            check_credential_issue(&manager, false, &admin),
+            Err(CredentialGuard::AdminAccount)
+        );
     }
 
     #[test]
@@ -2404,6 +2485,115 @@ mod tests {
             prop_assert_eq!(
                 AccountGrants::from_stored(roles.iter().map(|role| role.id()), names),
                 Err(StoredGrantError::UnknownPermission(unknown_name.clone()))
+            );
+        }
+    }
+
+    /// `grants` with `role` and `permission` added.
+    fn with(
+        grants: &AccountGrants,
+        role: Option<Role>,
+        permission: Option<Permission>,
+    ) -> AccountGrants {
+        let mut more = grants.clone();
+        more.roles.extend(role);
+        more.extra.extend(permission);
+        more
+    }
+
+    // The credential guards (ADR 0007 §6, ADR 0062).
+    proptest! {
+        /// ADR 0062 read from its words: not for one's own account, for an
+        /// admin's only with the role, and otherwise for an account none of
+        /// whose permissions the issuer lacks.
+        #[test]
+        fn a_credential_is_refused_by_the_first_guard_whose_words_hold(
+            (issuer_roles, issuer_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let issuer = account(&issuer_roles, &issuer_extra);
+            let target = account(&target_roles, &target_extra);
+            let held = issuer.effective();
+            let lacks_one = target.effective().iter().any(|permission| !held.contains(permission));
+            let expected = if target.is_admin() && !issuer.is_admin() {
+                Err(CredentialGuard::AdminAccount)
+            } else if lacks_one {
+                Err(CredentialGuard::MoreRights)
+            } else {
+                Ok(())
+            };
+            prop_assert_eq!(check_credential_issue(&issuer, false, &target), expected);
+            prop_assert_eq!(
+                check_credential_issue(&issuer, true, &target),
+                Err(CredentialGuard::OwnAccount)
+            );
+        }
+
+        /// The account itself, one with more roles or grants, and an admin
+        /// issue a credential for any other account that holds what it holds.
+        #[test]
+        fn whoever_holds_at_least_as_much_issues_one(
+            (roles, extra) in (roles(), grants()),
+            (more_roles, more_extra) in (roles(), grants()),
+        ) {
+            let target = account(&roles, &extra);
+            let more = account(&more_roles, &more_extra);
+            let issuer = AccountGrants {
+                roles: &target.roles | &more.roles,
+                extra: &target.extra | &more.extra,
+            };
+            let promoted = with(&issuer, Some(Role::Admin), None);
+            let admin = account(&[Role::Admin], &[]);
+            for issuer in [&target, &issuer, &promoted, &admin] {
+                prop_assert_eq!(check_credential_issue(issuer, false, &target), Ok(()));
+            }
+        }
+
+        /// A role or a grant more for the issuer never refuses a credential
+        /// that was allowed; one more for the account never allows one that
+        /// was refused.
+        #[test]
+        fn more_for_the_issuer_never_refuses_and_more_for_the_account_never_allows(
+            (issuer_roles, issuer_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            added_role in role(),
+            added_permission in permission(),
+        ) {
+            let issuer = account(&issuer_roles, &issuer_extra);
+            let target = account(&target_roles, &target_extra);
+            let allowed = check_credential_issue(&issuer, false, &target).is_ok();
+            for (role, permission) in [(Some(added_role), None), (None, Some(added_permission))] {
+                let more = with(&issuer, role, permission);
+                if allowed {
+                    prop_assert!(check_credential_issue(&more, false, &target).is_ok(), "{more:?}");
+                }
+                let more = with(&target, role, permission);
+                if !allowed {
+                    prop_assert!(check_credential_issue(&issuer, false, &more).is_err(), "{more:?}");
+                }
+            }
+        }
+
+        /// ADR 0062 §2's reason: a credential reaches exactly the accounts
+        /// whose roles and extra grants its issuer could have given to an
+        /// account with nothing (ADR 0007 §6), so whoever signs in with it
+        /// can do nothing that the issuer could not have let others do.
+        #[test]
+        fn a_credential_reaches_exactly_what_its_issuer_could_give(
+            (issuer_roles, issuer_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let issuer = account(&issuer_roles, &issuer_extra);
+            let target = account(&target_roles, &target_extra);
+            let could_give = check_grant_change(GrantChange {
+                actor: &issuer,
+                own_account: false,
+                stored: &AccountGrants::default(),
+                new: &target,
+            });
+            prop_assert_eq!(
+                check_credential_issue(&issuer, false, &target).is_ok(),
+                could_give.is_ok()
             );
         }
     }
