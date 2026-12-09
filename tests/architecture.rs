@@ -104,6 +104,12 @@
 //! code hashes a password only inside `PasswordHashing::run`, off the request
 //! threads and under a permit.
 //!
+//! A twelfth check, in [`handler_results`], covers `src/controllers/`: no type
+//! there is a `Result` of an answer with Loco's error, and every
+//! `#[debug_handler]` function returns `controllers::error::HandlerResult`,
+//! whose answer logs a database failure without the values of its row
+//! (ADR 0023 §9).
+//!
 //! The scan is a text check, so a determined bypass is possible (ADR 0008,
 //! Consequences); it exists to catch honest mistakes early.
 
@@ -130,6 +136,9 @@ mod publish_at;
 
 #[path = "architecture/password_hashing.rs"]
 mod password_hashing;
+
+#[path = "architecture/handler_results.rs"]
+mod handler_results;
 
 /// Identifiers that must not appear as tokens in `src/domain/`.
 const BANNED_IDENTIFIERS: &[&str] = &["loco_rs", "sea_orm", "sqlx", "tokio", "rand", "AppContext"];

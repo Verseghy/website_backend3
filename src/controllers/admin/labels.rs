@@ -96,6 +96,7 @@ use super::{
     trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
+    controllers::error::HandlerResult,
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
@@ -176,7 +177,7 @@ pub async fn list(
     State(ctx): State<AppContext>,
     session: AdminSession,
     RawQuery(raw): RawQuery,
-) -> Result<Response> {
+) -> HandlerResult {
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
@@ -190,16 +191,16 @@ pub async fn list(
             deleted: Some(deletion_response(deletion)),
             ..label_response(label)
         };
-        return format::json(ListResponse {
+        return Ok(format::json(ListResponse {
             data: page.rows.into_iter().map(trashed).collect(),
             total: page.total,
-        });
+        })?);
     }
     let page = labels::Model::list_live_page(&ctx.db, &query).await?;
-    format::json(ListResponse {
+    Ok(format::json(ListResponse {
         data: page.rows.into_iter().map(label_response).collect(),
         total: page.total,
-    })
+    })?)
 }
 
 /// `GET /api/admin/labels/{id}`: one live label.
@@ -218,12 +219,12 @@ pub async fn list(
 pub async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = label_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     match labels::Model::find_live_by_id(&ctx.db, id).await {
-        Ok(label) => format::json(label_response(label)),
+        Ok(label) => Ok(format::json(label_response(label))?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }
@@ -254,7 +255,7 @@ pub async fn create(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<LabelRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     // The write contract's first two refusals, before any query: a body
     // that is not the DTO, then the first field that cannot be stored.
     let request = match body {
@@ -272,9 +273,9 @@ pub async fn create(
     match labels::Model::create(&txn, actor, &input, request_id_of(request_id)).await {
         Ok(label) => {
             txn.commit().await?;
-            format::render()
+            Ok(format::render()
                 .status(StatusCode::CREATED)
-                .json(label_response(label))
+                .json(label_response(label))?)
         }
         Err(ModelError::EntityAlreadyExists) => {
             // The index's refusal aborted `txn`; nothing was written.
@@ -318,7 +319,7 @@ pub async fn update(
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
     body: std::result::Result<Json<UpdateRequest<LabelRequest>>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = label_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
@@ -351,7 +352,7 @@ pub async fn update(
     match saved {
         Ok(label) => {
             txn.commit().await?;
-            format::json(label_response(label))
+            Ok(format::json(label_response(label))?)
         }
         Err(ModelError::EntityNotFound) => {
             txn.rollback().await?;
@@ -395,13 +396,13 @@ pub async fn delete(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = label_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
     match delete_label(&ctx.db, actor, request_id_of(request_id), id).await? {
-        Ok(label) => format::json(label_response(label)),
+        Ok(label) => Ok(format::json(label_response(label))?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }
@@ -431,13 +432,13 @@ pub async fn restore(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = label_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
     match restore_label(&ctx.db, actor, request_id_of(request_id), id).await? {
-        Ok(label) => format::json(label_response(label)),
+        Ok(label) => Ok(format::json(label_response(label))?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }
@@ -467,13 +468,13 @@ pub async fn purge(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = label_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
     match purge_label(&ctx.db, actor, request_id_of(request_id), id).await? {
-        Ok(()) => format::render().status(StatusCode::NO_CONTENT).empty(),
+        Ok(()) => Ok(format::render().status(StatusCode::NO_CONTENT).empty()?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }

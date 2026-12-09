@@ -115,7 +115,7 @@ use axum::{
     extract::{DefaultBodyLimit, Request},
     handler::Handler,
     http::{HeaderValue, Method, header::CACHE_CONTROL},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{MethodFilter, MethodRouter, on},
 };
 use loco_rs::{app::AppContext, controller::Routes};
@@ -131,6 +131,7 @@ use super::{
     trash, two_factor, users,
 };
 use crate::{
+    controllers::error::loco_error_response,
     domain::{
         api_path::ADMIN_API_PREFIX,
         authz::{AccessAction, Requirement},
@@ -827,7 +828,7 @@ impl Guard {
         };
         let refresh = match passive_refresh_cookie(&session, ctx) {
             Ok(refresh) => refresh,
-            Err(error) => return Admission::Refused(error.into_response()),
+            Err(error) => return Admission::Refused(loco_error_response(error)),
         };
         if !self.requirement.is_met_by(&session.grants) {
             // DEBUG, like the 401: the admin hides what an account may not

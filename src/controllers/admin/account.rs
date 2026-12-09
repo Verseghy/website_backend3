@@ -32,6 +32,7 @@ use super::{
     session::AdminSession,
 };
 use crate::{
+    controllers::error::HandlerResult,
     domain::{
         authz::{AccountGrants, RESOURCE_ACCESS},
         users::OwnAccountInput,
@@ -85,7 +86,7 @@ pub async fn update(
     session: AdminSession,
     ClientContext(client): ClientContext,
     body: Result<Json<AccountRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -160,7 +161,7 @@ pub async fn update(
         totp_enabled,
     )
     .map_err(Error::wrap)?;
-    format::json(me)
+    Ok(format::json(me)?)
 }
 
 /// Saves the account on `txn` and ends it: commits the save, or rolls back

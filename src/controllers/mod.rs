@@ -7,6 +7,10 @@
 //! - [`admin_ui`]: the `/admin` static router (ADR 0004 §3).
 //! - [`compression`]: Loco's compression of answers, except those that a
 //!   handler marks, such as the files of the admin build (ADR 0055).
+//! - [`error`]: the error that a handler returns, [`error::HandlerError`],
+//!   and the one place where a `loco_rs::Error` becomes an answer, which logs
+//!   a database failure by its kind and constraint, never with the values of
+//!   its row (ADR 0023 §9).
 //! - [`metrics`]: `/metrics` on its own port, and the HTTP request metrics
 //!   (ADR 0023 §9).
 //! - [`not_found`]: the fallback for unknown paths, with the JSON `404` of
@@ -29,6 +33,7 @@
 pub mod admin;
 pub mod admin_ui;
 pub mod compression;
+pub mod error;
 pub mod metrics;
 pub mod not_found;
 pub mod request_id;

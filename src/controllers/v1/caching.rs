@@ -65,9 +65,12 @@ use loco_rs::{Result, app::AppContext, controller::middleware::MiddlewareLayer};
 use serde::Serialize;
 
 use super::ALLOW_ORIGIN;
-use crate::domain::{
-    api_path::{ApiFamily, api_family},
-    etag::weak_etag,
+use crate::{
+    controllers::error::HandlerResult,
+    domain::{
+        api_path::{ApiFamily, api_family},
+        etag::weak_etag,
+    },
 };
 
 /// `Cache-Control` of a cacheable `200`: a client may keep the answer but
@@ -91,10 +94,10 @@ const ACCEPT_ENCODING: HeaderValue = HeaderValue::from_static("accept-encoding")
 ///
 /// # Errors
 ///
-/// Returns the serialisation error as a `loco_rs::Error`, Loco's `500`. The
+/// Returns the serialisation error, which answers Loco's `500`. The
 /// DTOs of `crate::dtos::v1` have string keys only, so this does not happen
 /// in practice.
-pub fn cacheable_json<T: Serialize>(body: &T) -> Result<Response> {
+pub fn cacheable_json<T: Serialize>(body: &T) -> HandlerResult {
     cacheable_json_bytes(serde_json::to_vec(body)?)
 }
 
@@ -106,11 +109,11 @@ pub fn cacheable_json<T: Serialize>(body: &T) -> Result<Response> {
 ///
 /// # Errors
 ///
-/// Returns `loco_rs::Error::InvalidHeaderValue` if the tag were not a valid
-/// header value. [`weak_etag`] writes visible ASCII only, so this does not
-/// happen; the error is passed on rather than unwrapped, so that a change
-/// there cannot become a panic inside a request.
-pub fn cacheable_json_bytes(body: Vec<u8>) -> Result<Response> {
+/// Returns the handler error of `loco_rs::Error::InvalidHeaderValue` if the
+/// tag were not a valid header value. [`weak_etag`] writes visible ASCII
+/// only, so this does not happen; the error is passed on rather than
+/// unwrapped, so that a change there cannot become a panic inside a request.
+pub fn cacheable_json_bytes(body: Vec<u8>) -> HandlerResult {
     let etag = HeaderValue::try_from(weak_etag(&body))?;
     let mut response = Response::new(Body::from(body));
     let headers = response.headers_mut();
@@ -130,9 +133,8 @@ pub fn cacheable_json_bytes(body: Vec<u8>) -> Result<Response> {
 ///
 /// # Errors
 ///
-/// Returns the serialisation error as a `loco_rs::Error`, as
-/// [`cacheable_json`] does.
-pub fn preview_json<T: Serialize>(body: &T) -> Result<Response> {
+/// Returns the serialisation error, as [`cacheable_json`] does.
+pub fn preview_json<T: Serialize>(body: &T) -> HandlerResult {
     let mut response = Response::new(Body::from(serde_json::to_vec(body)?));
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, APPLICATION_JSON);

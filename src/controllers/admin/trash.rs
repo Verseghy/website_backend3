@@ -49,6 +49,7 @@ use super::{
     request_id_of, session::AdminSession,
 };
 use crate::{
+    controllers::error::HandlerResult,
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
@@ -185,7 +186,7 @@ enum Step {
 ///
 /// An internal error (`500`) when the database fails.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> Result<Response> {
+pub async fn list(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> HandlerResult {
     let query = match list_query::parse(&LIST, query.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
@@ -195,7 +196,7 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> R
         .map(|kind| kind.rows())
         .collect::<ModelResult<_>>()?;
     let page = global_trash::page(&ctx.db, types, &query).await?;
-    format::json(ListResponse {
+    Ok(format::json(ListResponse {
         total: page.total,
         data: page
             .rows
@@ -207,7 +208,7 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> R
                 deleted: deletion_response(record.deletion),
             })
             .collect(),
-    })
+    })?)
 }
 
 /// `POST /api/admin/trash/restore`: brings records back from the trash, each
@@ -230,7 +231,7 @@ pub async fn restore(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<TrashStepRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let caller = StepCaller {
         ctx: &ctx,
         session: &session,
@@ -259,7 +260,7 @@ pub async fn purge(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<TrashStepRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let caller = StepCaller {
         ctx: &ctx,
         session: &session,
@@ -289,7 +290,7 @@ pub async fn delete_ids<T: TrashedType + Default>(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<TrashIdsRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let caller = StepCaller {
         ctx: &ctx,
         session: &session,
@@ -316,7 +317,7 @@ pub async fn restore_ids<T: TrashedType + Default>(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<TrashIdsRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let caller = StepCaller {
         ctx: &ctx,
         session: &session,
@@ -357,7 +358,7 @@ async fn take_all(
     step: Step,
     caller: &StepCaller<'_>,
     records: std::result::Result<Vec<TrashRecordRef>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let records = match records {
         Ok(records) => records,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -371,7 +372,7 @@ async fn take_all(
             refusal,
         });
     }
-    format::json(TrashStepResponse { results })
+    Ok(format::json(TrashStepResponse { results })?)
 }
 
 /// Takes `step` with one record. A type that has not joined [`REGISTRY`] has

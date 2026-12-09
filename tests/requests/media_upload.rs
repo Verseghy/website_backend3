@@ -20,7 +20,7 @@ use axum::{
     body::{Body, Bytes, to_bytes},
     extract::{Multipart, State, multipart::MultipartRejection},
     http::{Request, StatusCode, header::CONTENT_TYPE},
-    response::{IntoResponse as _, Response},
+    response::IntoResponse as _,
     routing::post,
 };
 use backend3::{
@@ -29,6 +29,7 @@ use backend3::{
             FILE_PART, INVALID_UPLOAD_BODY, MediaUploads, media_uploads, store_image_part,
             upload_error_response,
         },
+        error::HandlerResult,
         metrics::uploads::UploadMetrics,
     },
     domain::{
@@ -55,7 +56,7 @@ pub(super) const BOUNDARY: &str = "backend3-test-boundary";
 async fn upload(
     State(uploads): State<MediaUploads>,
     multipart: Result<Multipart, MultipartRejection>,
-) -> loco_rs::Result<Response> {
+) -> HandlerResult {
     match store_image_part(multipart, EntityImageFolder::AuthorImages, &uploads).await {
         Ok(stored) => Ok(Json(json!({
             "storedValue": stored.stored_value,

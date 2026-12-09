@@ -74,6 +74,7 @@ use super::{
     refusal_envelope, request_id_of, session::AdminSession, trash::StepOutcome,
 };
 use crate::{
+    controllers::error::HandlerResult,
     domain::{
         activity::Actor,
         authz::{
@@ -167,7 +168,7 @@ fn user_response(user: users::Model, grants: AccountGrants) -> Result<UserRespon
 /// An internal error (`500`) when the database fails, or holds a role or a
 /// permission that the code does not define.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Result<Response> {
+pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
@@ -182,10 +183,10 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Res
             user_response(user, grants)
         })
         .collect::<Result<_>>()?;
-    format::json(ListResponse {
+    Ok(format::json(ListResponse {
         data,
         total: page.total,
-    })
+    })?)
 }
 
 /// `GET /api/admin/users/{id}`: one account, live or in the trash.
@@ -205,7 +206,7 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Res
 pub async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     // Read as text, so that a value that is no id is the admin's 404
     // envelope instead of axum's plain-text 400.
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
@@ -217,7 +218,7 @@ pub async fn show(
         Err(error) => return Err(error.into()),
     };
     let grants = user.grants(&ctx.db).await?;
-    format::json(user_response(user, grants)?)
+    Ok(format::json(user_response(user, grants)?)?)
 }
 
 /// `POST /api/admin/users`: creates a pending account, with its revision 1
@@ -245,7 +246,7 @@ pub async fn create(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<UserRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -261,7 +262,9 @@ pub async fn create(
             txn.commit().await?;
             // A new account holds no role and no grant.
             let response = user_response(user, AccountGrants::default())?;
-            format::render().status(StatusCode::CREATED).json(response)
+            Ok(format::render()
+                .status(StatusCode::CREATED)
+                .json(response)?)
         }
         Err(ModelError::EntityAlreadyExists) => {
             // The index's refusal aborted `txn`; nothing was written.
@@ -310,7 +313,7 @@ pub async fn update(
     ClientContext(client): ClientContext,
     id: std::result::Result<Path<String>, PathRejection>,
     body: std::result::Result<Json<UpdateRequest<UserEditRequest>>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
@@ -322,7 +325,7 @@ pub async fn update(
     match save_edit(&txn, &session, id, request, client).await? {
         Ok(saved) => {
             txn.commit().await?;
-            format::json(saved)
+            Ok(format::json(saved)?)
         }
         Err(refusal) => {
             txn.rollback().await?;
@@ -463,7 +466,7 @@ pub async fn deactivate(
     session: AdminSession,
     ClientContext(client): ClientContext,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     answer_state_change(&ctx, &session, id, false, client).await
 }
 
@@ -486,7 +489,7 @@ pub async fn activate(
     session: AdminSession,
     ClientContext(client): ClientContext,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     answer_state_change(&ctx, &session, id, true, client).await
 }
 
@@ -509,7 +512,7 @@ pub async fn bulk_deactivate(
     session: AdminSession,
     ClientContext(client): ClientContext,
     body: std::result::Result<Json<TrashIdsRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let ids = match body {
         Ok(Json(request)) => request.ids,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -523,7 +526,7 @@ pub async fn bulk_deactivate(
             refusal: outcome.err(),
         });
     }
-    format::json(TrashStepResponse { results })
+    Ok(format::json(TrashStepResponse { results })?)
 }
 
 /// The answer of [`deactivate`] and [`activate`].
@@ -540,12 +543,12 @@ async fn answer_state_change(
     id: std::result::Result<Path<String>, PathRejection>,
     active: bool,
     client: RequestContext,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     match change_state(&ctx.db, session, id, active, client).await? {
-        Ok(user) => format::json(user),
+        Ok(user) => Ok(format::json(user)?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }

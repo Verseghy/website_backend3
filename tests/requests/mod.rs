@@ -44,6 +44,7 @@ mod auth_session;
 mod auth_throttle;
 mod auth_token;
 mod authz_matrix;
+mod error_log;
 mod media_upload;
 mod metrics;
 mod not_found;

@@ -35,6 +35,7 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 
 use super::{error_response, posts::post_id, request_id_of, session::AdminSession};
 use crate::{
+    controllers::error::HandlerResult,
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
@@ -117,13 +118,13 @@ fn links(ctx: &AppContext) -> Result<PostLinks> {
 pub async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let links = links(&ctx)?;
     let Some(id) = post_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     match posts::Model::find_live_link_row(&ctx.db, id).await {
-        Ok(post) => format::json(links.response(&post)),
+        Ok(post) => Ok(format::json(links.response(&post))?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }
@@ -154,7 +155,7 @@ pub async fn regenerate_preview_token(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let links = links(&ctx)?;
     let Some(id) = post_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
@@ -175,7 +176,7 @@ pub async fn regenerate_preview_token(
     match replaced {
         Ok(post) => {
             txn.commit().await?;
-            format::json(links.response(&LinkRow::from(post)))
+            Ok(format::json(links.response(&LinkRow::from(post)))?)
         }
         Err(ModelError::EntityNotFound) => {
             txn.rollback().await?;
