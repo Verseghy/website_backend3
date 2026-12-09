@@ -188,6 +188,14 @@
 //! wrong one answers `401 invalid_credentials` with the `field`
 //! `current_password`, never `unauthorized`, because the session holds.
 //!
+//! A `password_change` session must set another password: the current one
+//! again answers `422 password.unchanged` with the `field` `new_password`
+//! (ADR 0061 §1). Whoever does not know the current password never gets that
+//! answer: a wrong one is the same `401`, counted, whatever the new one is, and
+//! a lock that others caused meanwhile is the `429`. The refusal counts no
+//! failure and writes nothing, so the throttle counter stays as it was and the
+//! session holds. A full session may keep its password.
+//!
 //! A success stores the Argon2id hash, ends every session of the account and
 //! writes `password_changed` on one transaction
 //! ([`users::Model::change_password`]), and answers `204 No Content` with a
@@ -231,7 +239,8 @@ use crate::{
     dtos::admin::{
         auth::{
             ChangePasswordRequest, LoginRequest, LoginResponse, MeResponse, TokenRequest,
-            TokenResponse, password_rule_envelope, wrong_current_password_envelope,
+            TokenResponse, password_rule_envelope, unchanged_password_envelope,
+            wrong_current_password_envelope,
         },
         error::ErrorCode,
     },
@@ -239,7 +248,7 @@ use crate::{
         activity_log::RequestContext,
         login_throttle,
         sign_in_connections::SignInConnections,
-        users::{self, AcceptedSignIn, SignInOutcome},
+        users::{self, AcceptedSignIn, PasswordChangeCheck, SignInOutcome},
     },
     settings::{LoginThrottleSettings, Settings},
 };
@@ -638,6 +647,29 @@ impl Attempt {
         Ok(Ok(txn))
     }
 
+    /// Confirms an attempt whose password was right but which changes nothing,
+    /// so that its refusal may tell so: [`Attempt::begin_accepted`], rolled
+    /// back, which keeps the throttle counter as it was.
+    ///
+    /// Returns [`Locked`] when other attempts locked the e-mail or the client
+    /// address while the password was being verified. Without this step, one
+    /// of many guesses sent at once would get the refusal after the lock.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError`] when a statement fails, also where no failure could be
+    /// counted (a read-only database): a wrong password gets no other answer
+    /// then.
+    async fn confirm_accepted(self) -> ModelResult<Result<(), Locked>> {
+        match self.begin_accepted().await? {
+            Ok(txn) => {
+                txn.rollback().await?;
+                Ok(Ok(()))
+            }
+            Err(locked) => Ok(Err(locked)),
+        }
+    }
+
     /// Records the outcome of a sign-in: the accepted one, or the failure.
     ///
     /// - `accepted`: the sign-in whose password was right, if it was, and how
@@ -931,6 +963,8 @@ pub async fn refresh(State(ctx): State<AppContext>, session: AdminSession) -> Re
 ///   the change became free in time;
 /// - `401 invalid_credentials` on `current_password` for a wrong one, once it
 ///   is counted;
+/// - `422 password.unchanged` on `new_password`, for a `password_change`
+///   session whose new password is the current one again;
 /// - `401 unauthorized` when the session ended while the passwords were being
 ///   hashed ([`users::Model::change_password`]).
 ///
@@ -979,16 +1013,24 @@ pub async fn change_password(
     if let Err(refusal) = attempt.step(check).await? {
         return Ok(refusal);
     }
+    let forced = session.scope == SessionScope::PasswordChange;
     let checked = user
-        .check_password_change(&hashing, current_password, new_password)
+        .check_password_change(&hashing, current_password, new_password, forced)
         .await?;
     let password_hash = match checked {
         Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
-        Ok(Some(password_hash)) => password_hash,
-        Ok(None) => {
+        Ok(PasswordChangeCheck::Accepted { password_hash }) => password_hash,
+        Ok(PasswordChangeCheck::WrongCurrent) => {
             let record = attempt.clone().record_failure(Some(user.id));
             return Ok(match attempt.step(record).await? {
                 Ok(()) => envelope_response(wrong_current_password_envelope()),
+                Err(refusal) => refusal,
+            });
+        }
+        Ok(PasswordChangeCheck::Unchanged) => {
+            let confirm = attempt.clone().confirm_accepted();
+            return Ok(match attempt.step(confirm).await? {
+                Ok(()) => envelope_response(unchanged_password_envelope()),
                 Err(refusal) => refusal,
             });
         }

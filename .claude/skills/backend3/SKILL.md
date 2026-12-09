@@ -1720,7 +1720,7 @@ updates, and both answer the saved record as the record route sends it.
    links, the update locks the record's row itself, so a second save waits.
    A link to a trashed record stays until an editor takes it off (ADR 0011
    §3), so the DTO holds the stored ids, trashed ones included, and an update
-   checks only the ids that it adds.
+   checks only the ids that it adds (research: DECISIONS R48 (D208)).
 4. **The handlers** take `AdminSession` (the actor,
    `Actor::User(session.user.id)`), Loco's request id as
    `Option<Extension<LocoRequestId>>` (it goes to the revision and the

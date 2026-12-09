@@ -508,7 +508,7 @@ async fn a_right_password_is_refused_when_its_client_filled_its_window_meanwhile
 
 /// Makes the database refuse every write to `table`, one of the throttle's
 /// two, while it still answers reads.
-async fn refuse_throttle_writes(ctx: &AppContext, table: &str) {
+pub(super) async fn refuse_throttle_writes(ctx: &AppContext, table: &str) {
     ctx.db
         .execute_unprepared(&format!(
             "CREATE FUNCTION refuse_write() RETURNS trigger LANGUAGE plpgsql AS \

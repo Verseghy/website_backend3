@@ -23,8 +23,8 @@
  *   other switches than the draft's is refused.
  * - The labels and the author are picked among the live ones. A draft may
  *   have neither. A label that went to the trash stays on the post until the
- *   editor takes it off, so a restore brings it back (ADR 0011 §3). A
- *   published post needs a live author.
+ *   editor takes it off, so a restore brings it back (ADR 0011 §3; research:
+ *   DECISIONS R48 (D208)). A published post needs a live author.
  *
  * Every other rule is the server's alone, shown at its input in Hungarian
  * (SHR-18), as on the label form.

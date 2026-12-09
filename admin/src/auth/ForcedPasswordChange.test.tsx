@@ -11,6 +11,7 @@ import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { describe, expect, it, vi } from "vitest"
 
 import { AdminApp } from "@/App"
+import type { ChangePasswordRequest } from "@/bindings/ChangePasswordRequest"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
 import { hu } from "@/i18n/hu"
@@ -38,11 +39,15 @@ const { change_password: TEXT, sign_in: SIGN_IN } = hu.auth
 /** A navigation renders as a transition, which a loaded machine holds back. */
 const AFTER_NAVIGATION = { timeout: 15_000 }
 
-/** A `401` with the error envelope of ADR 0021 §4. */
-function refusal(error: string, field: string | null = null): Response {
+/** A refusal with the error envelope of ADR 0021 §4. */
+function refusal(
+  status: number,
+  error: string,
+  field: string | null = null
+): Response {
   return Response.json(
     { error, description: "English text", field, params: {} },
-    { status: 401 }
+    { status }
   )
 }
 
@@ -65,14 +70,15 @@ function mountAdmin(entry: string, session?: MeResponse) {
       return Response.json({ step: "change_password" })
     }
     if (me === undefined) {
-      return refusal("unauthorized")
+      return refusal(401, "unauthorized")
     }
     if (path === "/auth/change-password") {
-      const { current_password } = JSON.parse(String(init?.body)) as {
-        current_password: string
+      const request = JSON.parse(String(init?.body)) as ChangePasswordRequest
+      if (request.current_password !== TEMPORARY) {
+        return refusal(401, "invalid_credentials", "current_password")
       }
-      if (current_password !== TEMPORARY) {
-        return refusal("invalid_credentials", "current_password")
+      if (request.new_password === TEMPORARY) {
+        return refusal(422, "password.unchanged", "new_password")
       }
       me = FULL
       return new Response(null, { status: 204 })
@@ -108,12 +114,12 @@ function forcedScreen(): Promise<HTMLElement> {
   return screen.findByTestId("forced-password-change", {}, AFTER_NAVIGATION)
 }
 
-/** Changes the password from `current`. */
-async function change(current: string): Promise<void> {
+/** Changes the password from `current` to `next`. */
+async function change(current: string, next = "új jelszó 2027"): Promise<void> {
   for (const [label, value] of [
     [TEXT.current, current],
-    [TEXT.new, "új jelszó 2027"],
-    [TEXT.repeat, "új jelszó 2027"],
+    [TEXT.new, next],
+    [TEXT.repeat, next],
   ]) {
     const input = screen.getByLabelText(`${label} *`)
     await userEvent.clear(input)
@@ -144,6 +150,19 @@ describe("the forced password change", () => {
         screen.getByLabelText(`${TEXT.current} *`)
       ).toHaveAccessibleDescription(TEXT.current_wrong)
     )
+    // The same password again: refused at the new one, and the screen stays.
+    await change(TEMPORARY, TEMPORARY)
+    const next = screen.getByLabelText(`${TEXT.new} *`)
+    await waitFor(() =>
+      expect(next).toHaveAccessibleDescription(
+        expect.stringContaining(hu.errors["password.unchanged"])
+      )
+    )
+    expect(next).toBeInvalid()
+    expect(screen.getByLabelText(`${TEXT.current} *`)).toBeValid()
+    expect(await forcedScreen()).toBeVisible()
+    expect(screen.queryByTestId("sign-in-page")).toBeNull()
+
     await change(TEMPORARY)
     expect(await screen.findByTestId("about-page")).toBeInTheDocument()
     expect(await screen.findByText(TEXT.changed)).toBeInTheDocument()

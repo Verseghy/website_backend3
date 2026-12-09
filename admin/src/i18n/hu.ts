@@ -1212,6 +1212,9 @@ export const hu = {
       "A jelszó túl rövid: legalább %{min} karakter legyen.",
     "password.too_long":
       "A jelszó túl hosszú: legfeljebb %{max} karakter lehet.",
+    // A forced change that sends the current password again (ADR 0061 §1).
+    "password.unchanged":
+      "Az új jelszó nem lehet ugyanaz, mint a jelenlegi. Adj meg másik jelszót!",
   } satisfies Record<ErrorCode, string>,
 } as const satisfies MessageTree
 

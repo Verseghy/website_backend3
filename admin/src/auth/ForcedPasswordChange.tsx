@@ -16,6 +16,9 @@
  * nothing could be saved under that session. A save of that page that is
  * refused gets no answer (`checkError` of `auth-provider.ts`), so it neither
  * signs out nor is reported as done.
+ *
+ * The new password must be another one (ADR 0061 §1): the server refuses the
+ * current one again, at the input of the new password, and the screen stays.
  */
 import { useEffect, useSyncExternalStore, type ComponentType } from "react"
 import { useLogout, type CoreLayoutProps } from "ra-core"

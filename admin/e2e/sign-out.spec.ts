@@ -229,8 +229,18 @@ test.describe("changing the own password", () => {
    */
   const NEW_PASSWORD = `${SEED_ACCOUNT.password}-changed`
 
-  // A wrong current password answers 401, which Chromium logs.
-  test.use({ expectedHttpErrors: [{ status: 401, path: CHANGE }] })
+  // A wrong current password answers 401, and the same password again in the
+  // forced change 422; Chromium logs both. Two answers, so in Playwright's
+  // `[value, options]` form (session-expiry.spec.ts says why).
+  test.use({
+    expectedHttpErrors: [
+      [
+        { status: 401, path: CHANGE },
+        { status: 422, path: CHANGE },
+      ],
+      { scope: "test" },
+    ],
+  })
 
   // Gives the seed account its password back, also after a failed test: the
   // next run signs in with it. A login that answers 401 means that the test
@@ -323,12 +333,24 @@ test.describe("changing the own password", () => {
     await expect(forced).toBeVisible()
     await expect(page.getByRole("table")).toHaveCount(0)
 
+    const next = forced.locator('input[name="new_password"]')
+    const repeated = forced.locator('input[name="repeated_password"]')
+    const submit = forced.getByRole("button", { name: "Jelszó módosítása" })
+    // The old password again is refused at its input (ADR 0061 §1).
     await forced
       .locator('input[name="current_password"]')
       .fill(SEED_ACCOUNT.password)
-    await forced.locator('input[name="new_password"]').fill(NEW_PASSWORD)
-    await forced.locator('input[name="repeated_password"]').fill(NEW_PASSWORD)
-    await forced.getByRole("button", { name: "Jelszó módosítása" }).click()
+    await next.fill(SEED_ACCOUNT.password)
+    await repeated.fill(SEED_ACCOUNT.password)
+    await submit.click()
+    await expect(
+      forced.getByText("Az új jelszó nem lehet ugyanaz, mint a jelenlegi.")
+    ).toBeVisible()
+    await expect(next).toHaveAttribute("aria-invalid", "true")
+
+    await next.fill(NEW_PASSWORD)
+    await repeated.fill(NEW_PASSWORD)
+    await submit.click()
     // The page that was asked for, in the same session.
     await expect(page.getByRole("table")).toBeVisible()
     await expect(page.getByText("A jelszavad megváltozott.")).toBeVisible()

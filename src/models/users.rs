@@ -123,6 +123,7 @@ use crate::domain::{
     password_hash::{
         self, DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH, PasswordHashKind, legacy_password_must_change,
     },
+    password_rule::is_same_password,
     password_step::{PasswordState, PasswordStep, password_step},
     revision::Reason,
     seed::SeedAccount,
@@ -481,6 +482,23 @@ impl IntoActiveModel<ActiveModel> for AcceptedSignIn {
         }
         active
     }
+}
+
+/// What [`Model::check_password_change`] found for an own password change
+/// (ADR 0006 §6).
+// `Debug` prints the new hash: for test assertions only, never for logging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordChangeCheck {
+    /// The current password is right, and the new one may replace it.
+    Accepted {
+        /// The new password's Argon2id hash, for [`Model::change_password`].
+        password_hash: String,
+    },
+    /// The current password is wrong, whatever the new one is.
+    WrongCurrent,
+    /// The current password is right, and the new one is the same again,
+    /// which a forced change refuses (ADR 0061 §1).
+    Unchanged,
 }
 
 /// The activity entry of the account event `action` about the account
@@ -1046,9 +1064,12 @@ fn check_current_password(stored: Option<&str>, current: &str) -> bool {
 /// - `stored`: the account's `users.password_hash`.
 /// - `current`: the current password as typed.
 /// - `new`: the new password, which met the password rule.
+/// - `must_differ`: whether `new` may not be `current` again.
 ///
-/// Returns the new password's hash, or `None` when `current` is wrong. Every
-/// path computes one bcrypt and two Argon2id hashes.
+/// Every path computes one bcrypt and two Argon2id hashes, but for a `new`
+/// that is refused as the same: nothing would store its hash, so a right and a
+/// wrong `current` both leave it out. The shorter time tells the caller only
+/// that the two passwords it sent are the same.
 ///
 /// # Errors
 ///
@@ -1057,9 +1078,18 @@ fn check_own_password(
     stored: Option<&str>,
     current: &str,
     new: &str,
-) -> ModelResult<Option<String>> {
-    let new_hash = hash_password(new)?;
-    Ok(check_current_password(stored, current).then_some(new_hash))
+    must_differ: bool,
+) -> ModelResult<PasswordChangeCheck> {
+    let new_hash = if must_differ && is_same_password(current, new) {
+        None
+    } else {
+        Some(hash_password(new)?)
+    };
+    Ok(match (check_current_password(stored, current), new_hash) {
+        (false, _) => PasswordChangeCheck::WrongCurrent,
+        (true, None) => PasswordChangeCheck::Unchanged,
+        (true, Some(password_hash)) => PasswordChangeCheck::Accepted { password_hash },
+    })
 }
 
 impl Model {
@@ -1257,17 +1287,20 @@ impl Model {
     }
 
     /// Checks an own password change: whether `current` is this account's
-    /// password, and if so the hash of the new one (ADR 0006 §6).
+    /// password, and if so whether `new` may replace it, with its hash
+    /// (ADR 0006 §6).
     ///
     /// - `hashing`: the process's hashing permits.
     /// - `current`: the current password as typed.
     /// - `new`: the new password as typed, which the caller has checked
     ///   against the password rule
     ///   ([`crate::domain::password_rule::check_new_password`]).
+    /// - `must_differ`: whether the new password may not be the current one
+    ///   again ([`is_same_password`]): for a forced change, never for one that
+    ///   a full session asks for (ADR 0061 §1).
     ///
-    /// Returns the Argon2id hash for [`Model::change_password`], `None` when
-    /// the current password is wrong, or [`Busy`] when no permit became free
-    /// in time; nothing is known about the password then.
+    /// Returns what the check found, or [`Busy`] when no permit became free in
+    /// time; nothing is known about the password then.
     ///
     /// The new password is hashed whether or not the current one is right,
     /// and a right one pays for the dummy of the other kind, in one
@@ -1275,6 +1308,13 @@ impl Model {
     /// because others locked the address meanwhile, and the time of that
     /// answer must not tell that the password was right, as at the sign-in
     /// ([`Model::authenticate`]; research: DECISIONS R39 (D171), R41 (D182)).
+    /// A new password that `must_differ` refuses is not hashed, also when the
+    /// current one is wrong, so the two still cost the same.
+    ///
+    /// The typed passwords are compared, not the new one with the stored hash.
+    /// That misses nothing: the sign-in before a forced change has replaced a
+    /// legacy hash, and bcrypt alone takes two passwords for one (it reads
+    /// only 72 bytes).
     ///
     /// It writes nothing. Call it through [`login_throttle::throttle_check`],
     /// like every check of a password (ADR 0023 §3).
@@ -1289,12 +1329,13 @@ impl Model {
         hashing: &PasswordHashing,
         current: String,
         new: String,
-    ) -> ModelResult<Result<Option<String>, Busy>> {
+        must_differ: bool,
+    ) -> ModelResult<Result<PasswordChangeCheck, Busy>> {
         let stored = self.password_hash.clone();
         let checked = hashing
-            .run(move || check_own_password(stored.as_deref(), &current, &new))
+            .run(move || check_own_password(stored.as_deref(), &current, &new, must_differ))
             .await?;
-        checked.map_or_else(|busy| Ok(Err(busy)), |hash| hash.map(Ok))
+        checked.map_or_else(|busy| Ok(Err(busy)), |check| check.map(Ok))
     }
 
     /// Gives this account a new password on `txn`, ends every session of the
