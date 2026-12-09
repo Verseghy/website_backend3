@@ -6,7 +6,12 @@ import { describe, expect, it } from "vitest"
 
 import type { UserResponse } from "@/bindings/UserResponse"
 
-import { parseUser, userRequest, usersWithRoleSearch } from "./user-handlers"
+import {
+  parseUser,
+  userEditRequest,
+  userRequest,
+  usersWithRoleSearch,
+} from "./user-handlers"
 
 /** An invented account, as the server sends it. */
 const USER: UserResponse = {
@@ -54,7 +59,7 @@ describe("parseUser", () => {
 describe("userRequest", () => {
   it("picks the two members, as typed, from the whole record (SHR-10)", () => {
     const typed = { name: " Próba ", email: " uj@example.test" }
-    expect(userRequest({ ...USER, grants: [], ...typed })).toEqual(typed)
+    expect(userRequest({ ...USER, ...typed })).toEqual(typed)
   })
 
   it("sends an emptied input as an empty text, which the server names", () => {
@@ -62,6 +67,30 @@ describe("userRequest", () => {
     expect(userRequest({ name: null, email: null })).toEqual(empty)
     expect(userRequest({})).toEqual(empty)
   })
+})
+
+describe("userEditRequest", () => {
+  it("picks the four members from the whole record (SHR-10)", () => {
+    const typed = {
+      name: " Próba ",
+      email: null,
+      roles: ["writer", "admin"],
+      extra_permissions: ["view logs"],
+    }
+    expect(userEditRequest({ ...USER, ...typed })).toEqual({
+      ...typed,
+      email: "",
+    })
+  })
+
+  it.each(["roles", "extra_permissions"])(
+    "never sends an empty list for a missing one: %s",
+    (member) => {
+      expect(() => userEditRequest({ ...USER, [member]: undefined })).toThrow(
+        TypeError
+      )
+    }
+  )
 })
 
 describe("usersWithRoleSearch", () => {

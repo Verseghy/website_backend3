@@ -9,7 +9,8 @@
  * that account and that `expected` is the server's own answer. This test
  * checks that the admin answers `expected` too, so a rule that changes on
  * one side only fails one of the two (ADR 0007 §7, "so the two cannot
- * drift"). The file's description says what each member holds.
+ * drift"). The file's `roles` does the same for the admin's copy of what each
+ * role gives. The file's description says what each member holds.
  */
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
@@ -20,7 +21,7 @@ import type { MeResponse } from "@/bindings/MeResponse"
 
 import { RECORD_RULES } from "./access"
 import { createAuthProvider } from "./auth-provider"
-import { readAccess, readPermissions } from "./authz"
+import { readAccess, readPermissions, ROLE_PERMISSIONS } from "./authz"
 import { createSessionExpiry } from "./session-expiry"
 
 /** One case of the table, as the file holds it. */
@@ -88,17 +89,17 @@ function readCase(value: unknown, index: number): AccessCase {
   }
 }
 
-/** Every case of the file, read and checked. */
-function readCases(): AccessCase[] {
+/** What the roles give, and every case of the file, read and checked. */
+function readFile(): { roles: unknown; cases: AccessCase[] } {
   const text = readFileSync(
     resolve(import.meta.dirname, "../../../tests/fixtures/authz_cases.json"),
     "utf8"
   )
-  const file = JSON.parse(text) as { description?: unknown; cases?: unknown }
-  expect(Object.keys(file).sort()).toEqual(["cases", "description"])
+  const file = JSON.parse(text) as Record<string, unknown>
+  expect(Object.keys(file).sort()).toEqual(["cases", "description", "roles"])
   expect(typeof file.description).toBe("string")
   expect(Array.isArray(file.cases)).toBe(true)
-  return (file.cases as unknown[]).map(readCase)
+  return { roles: file.roles, cases: (file.cases as unknown[]).map(readCase) }
 }
 
 /**
@@ -127,7 +128,7 @@ function meText(entry: AccessCase): string {
   return JSON.stringify({ ...me, access })
 }
 
-const CASES = readCases()
+const { roles: ROLES, cases: CASES } = readFile()
 
 describe("the access case table", () => {
   it("names each case once", () => {
@@ -162,6 +163,10 @@ describe("the access case table", () => {
       expect(fetch).toHaveBeenCalledTimes(1)
     }
   )
+
+  it("gives each role what the server gives it", () => {
+    expect(ROLE_PERMISSIONS).toEqual(ROLES)
+  })
 
   it("has a case with a record for every record-level rule of the mirror", () => {
     for (const resource of Object.keys(RECORD_RULES)) {

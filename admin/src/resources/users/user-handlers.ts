@@ -4,8 +4,9 @@
  * `/api/admin/users`, with the reader of one account, the request of a save,
  * and the list's filter names.
  */
-import { readPermissions, readRoles } from "@/auth/authz"
+import { isPermission, isRole, readPermissions, readRoles } from "@/auth/authz"
 import type { Role } from "@/bindings/Role"
+import type { UserEditRequest } from "@/bindings/UserEditRequest"
 import type { UserRequest } from "@/bindings/UserRequest"
 import type { UserResponse } from "@/bindings/UserResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
@@ -86,11 +87,10 @@ export function parseUser(value: unknown): UserResponse | undefined {
 }
 
 /**
- * The request that creates or updates an account, from the account form's
- * values.
+ * The request that creates an account, from the account form's values.
  *
- * @param data - ra-core's form values: the two fields and the rest of the
- *   record, which the server would refuse (SHR-10).
+ * @param data - ra-core's form values. The server would refuse any other
+ *   member of them (SHR-10).
  * @returns the DTO's two members and nothing else, as typed: the server trims
  *   and checks them. An emptied one (`null`) is sent as `""`, which the server
  *   refuses at that field.
@@ -106,6 +106,32 @@ export function userRequest(
 }
 
 /**
+ * The request that updates an account, from the account form's values.
+ *
+ * @param data - ra-core's form values: the four fields and the rest of the
+ *   record, which the server would refuse (SHR-10).
+ * @returns the DTO's four members and nothing else. The server replaces both
+ *   lists, so the form always holds them whole.
+ * @throws {TypeError} for values without one of the lists: an empty one in its
+ *   place would take everything from the account.
+ */
+export function userEditRequest(
+  data: Readonly<Record<string, unknown>>
+): UserEditRequest {
+  const { roles, extra_permissions } = data
+  if (!Array.isArray(roles) || !Array.isArray(extra_permissions)) {
+    throw new TypeError(
+      "an account is saved with its roles and extra_permissions; read the record first"
+    )
+  }
+  return {
+    ...userRequest(data),
+    roles: roles.filter(isRole),
+    extra_permissions: extra_permissions.filter(isPermission),
+  }
+}
+
+/**
  * Builds the accounts' handlers.
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the history
@@ -115,7 +141,11 @@ export function createUserHandlers(): ResourceHandlers {
   const resource = { path: USERS_PATH, parseRow: parseUser }
   return {
     ...createListHandlers(resource),
-    ...createWriteHandlers({ ...resource, toRequest: userRequest }),
+    ...createWriteHandlers({
+      ...resource,
+      toRequest: userRequest,
+      toUpdateRequest: userEditRequest,
+    }),
     ...createHistoryHandlers(USERS_PATH),
   }
 }

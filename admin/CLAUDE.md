@@ -129,7 +129,10 @@ ADR 0005 (bindings) before changing anything here.
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
   access gates. A colour is a `ColorInput`. A field that names other records
   by id is a `RecordPicker` (`src/resources/RecordPicker.tsx`), not the kit's
-  autocomplete inputs, which hide an id whose record is in the trash. A long
+  autocomplete inputs, which hide an id whose record is in the trash. An
+  account's roles and extra permissions are the checklists of
+  `src/resources/users/GrantInputs.tsx`, which lock what the signed-in
+  account may not give or take away (ADR 0007 §6). A long
   form puts its inputs into the tabs of `src/resources/FormTabs.tsx`, whose
   closed panels stay mounted, so every save sends all of them, and a refused
   save opens the tab of the refused input. A help text is the `helperText` of
@@ -466,7 +469,9 @@ ADR 0005 (bindings) before changing anything here.
   again (`useReadAgainWhenLocked` of the post form), or the form would go on
   sending the old values. A switch that the account may not change gets
   `readOnly`, never `disabled`: react-hook-form leaves a disabled input out
-  of the save.
+  of the save. A question with more in its record than the stored fields
+  (`toggled` of a user) is a `useQuery` of its own under
+  `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx`.
   No kit button asks `canAccess`, so the create, edit and bulk-delete
   buttons are the wrappers of `src/auth/access-buttons.tsx`
   (`CanAccessCreateButton`, `CanAccessEditButton`,

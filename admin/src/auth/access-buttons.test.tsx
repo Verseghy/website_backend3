@@ -74,7 +74,7 @@ function subject(
   publishes = false
 ): AccessSubject {
   return {
-    pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
+    email: "proba@example.test",
     permissions: publishes ? ["edit posts", "publish posts"] : ["edit posts"],
     is_admin: false,
     access: { [RESOURCE]: [...actions] },

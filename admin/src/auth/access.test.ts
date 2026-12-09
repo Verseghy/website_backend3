@@ -21,7 +21,7 @@ const ACTIONS = Object.keys(KNOWN_ACCESS_ACTIONS) as AccessAction[]
 
 /** An invented writer who may work on the probe resource `probes`. */
 const WRITER: AccessSubject = {
-  pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
+  email: "iro@example.test",
   permissions: ["edit posts", "edit labels", "edit authors", "manage media"],
   is_admin: false,
   access: { probes: ["list", "show", "edit", "history"], others: ["list"] },
@@ -136,8 +136,25 @@ describe("decideAccess", () => {
     ).toBe(true)
   })
 
-  it("has the posts' record rule; the users slice adds its own", () => {
-    expect(Object.keys(RECORD_RULES)).toEqual(["posts"])
+  it("has the record rules of the posts and the users", () => {
+    expect(Object.keys(RECORD_RULES)).toEqual(["posts", "users"])
+  })
+
+  // The guards themselves are cases of `tests/fixtures/authz_cases.json`.
+  it("refuses to toggle what is no role or permission, and asks on an edit only", () => {
+    const toggle = (action: AccessAction, toggled: unknown) =>
+      RECORD_RULES.users(
+        action,
+        { id: 7, email: "anna@example.test", toggled },
+        { ...WRITER, is_admin: true }
+      )
+    for (const unknown of ["owner", "edit newsletter", "toString", null, 4]) {
+      expect(toggle("edit", unknown)).toBe(false)
+      expect(toggle("show", unknown)).toBe(true)
+    }
+    // A record without its lists has nothing: only what one holds is given.
+    expect(toggle("edit", "writer")).toBe(true)
+    expect(toggle("edit", "view logs")).toBe(false)
   })
 
   it("never allows what the map does not list, whatever the rule says", () => {

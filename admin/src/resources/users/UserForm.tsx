@@ -1,8 +1,9 @@
 /**
  * The create and edit pages of the accounts, „felhasználók” (parity RBAC-02,
- * ADR 0006 §7): the name and the e-mail address, both required. Roles, extra
- * permissions, credentials, the deactivation and the trash come with their own
- * slices.
+ * ADR 0006 §7): the name and the e-mail address, both required, and on the
+ * edit page the roles and the extra permissions (`GrantInputs.tsx`). A new
+ * account starts without either. Credentials, the deactivation and the trash
+ * come with their own slices.
  *
  * - A new account has no password, so the create page says what comes next
  *   (ADR 0006 §5).
@@ -38,6 +39,7 @@ import {
   ResourceForm,
 } from "@/resources/ResourceForms"
 
+import { GrantInputs } from "./GrantInputs"
 import { USERS_RESOURCE } from "./user-handlers"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
@@ -193,6 +195,7 @@ function UserEditForm({ ownEmail, isPending }: UserEditFormProps) {
       ) : (
         <EmailInput />
       )}
+      <GrantInputs user={user} ownEmail={ownEmail} />
     </ResourceForm>
   )
 }

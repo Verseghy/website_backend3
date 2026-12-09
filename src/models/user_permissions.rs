@@ -7,15 +7,15 @@
 //! names of `crate::domain::authz::Permission`. The rows are read together
 //! with the account's roles by `users::Model::grants`, on every admin request
 //! (ADR 0007 §5, "Fresh data"), counted per permission for the
-//! „Jogosultságok” list by [`Model::count_live_users`], and written by the
-//! user editor and the importer in later slices. A grant change is recorded
-//! in the account's revision and activity log (ADR 0011 §1, the join-table
-//! row).
+//! „Jogosultságok” list by [`Model::count_live_users`], replaced by the user
+//! editor's save ([`Model::replace_permissions`]), and written by the importer
+//! in a later slice. A grant change is recorded in the account's revision and
+//! activity log (ADR 0011 §1, the join-table row).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use loco_rs::model::{ModelError, ModelResult};
-use sea_orm::{QuerySelect, entity::prelude::*};
+use sea_orm::{ActiveValue, DatabaseTransaction, QuerySelect, entity::prelude::*};
 
 pub use super::_entities::user_permissions::{ActiveModel, Column, Entity, Model};
 use super::users;
@@ -68,6 +68,44 @@ impl Model {
                 Ok((permission, u64::try_from(count).map_err(ModelError::wrap)?))
             })
             .collect()
+    }
+
+    /// Takes the extra grants of the account `user_id` from `stored` to
+    /// `permissions`, as `user_roles::Model::replace_roles` does its roles.
+    ///
+    /// - `txn`: the transaction of the account's save, which holds the
+    ///   account's row locked.
+    /// - `user_id`: the account's id.
+    /// - `stored`: its extra grants before the save.
+    /// - `permissions`: its extra grants after the save. The caller has
+    ///   checked the change (`crate::domain::authz::check_grant_change`).
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn replace_permissions(
+        txn: &DatabaseTransaction,
+        user_id: i64,
+        stored: &BTreeSet<Permission>,
+        permissions: &BTreeSet<Permission>,
+    ) -> ModelResult<()> {
+        let gone = stored
+            .difference(permissions)
+            .map(|grant| grant.name().to_owned());
+        Entity::delete_many()
+            .filter(Column::UserId.eq(user_id))
+            .filter(Column::Permission.eq_any(gone))
+            .exec(txn)
+            .await?;
+        let added = permissions.difference(stored).map(|grant| ActiveModel {
+            user_id: ActiveValue::Set(user_id),
+            permission: ActiveValue::Set(grant.name().to_owned()),
+        });
+        // sea-orm sends nothing for an empty list.
+        Entity::insert_many(added)
+            .exec_without_returning(txn)
+            .await?;
+        Ok(())
     }
 }
 

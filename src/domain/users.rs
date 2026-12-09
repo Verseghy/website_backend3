@@ -8,8 +8,11 @@
 //!   same limits.
 //! - Who may change an address: an account's own changes only in „Fiókom”,
 //!   with its current password ([`changes_own_email`]).
-//! - The revision snapshot of an account ([`UserRevision`], version 1), which
+//! - The revision snapshot of an account ([`UserRevision`], version 2), which
 //!   every content change of an account writes (ADR 0011 §4).
+//!
+//! Who may change an account's roles and extra grants is
+//! `super::authz::check_grant_change`.
 
 use std::collections::BTreeSet;
 
@@ -18,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     input::{self, FieldError, FieldRule},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
-    revision::RevisionSnapshot,
+    revision::{RevisionSnapshot, SnapshotObject, UpcastStep, UpcastStepError},
 };
 
 /// The name field of an account, as the request DTOs spell it, and its
@@ -28,6 +31,14 @@ pub const NAME_FIELD: &str = "name";
 /// The e-mail address field of an account, as the request DTOs spell it, and
 /// its column.
 pub const EMAIL_FIELD: &str = "email";
+
+/// The roles of an account, as the request DTO of an edit and the revision
+/// snapshot spell them.
+pub const ROLES_FIELD: &str = "roles";
+
+/// The extra grants of an account, „Egyéni jogosultságok”, as the request DTO
+/// of an edit and the revision snapshot spell them.
+pub const EXTRA_PERMISSIONS_FIELD: &str = "extra_permissions";
 
 /// The current password that a new e-mail address needs, as
 /// `dtos::admin::account::AccountRequest` spells it.
@@ -206,10 +217,12 @@ impl OwnAccountInput {
 /// of what the account screens edit, and never a password hash, a two-factor
 /// value, a code or `token_version`.
 ///
-/// Version 1. The model builds it from the stored row and the stored roles
-/// and grants (`models::users::Model::revision_snapshot`). Permanent delete
-/// anonymises an account and removes its revisions, because they hold the
-/// name and the address (§6).
+/// Version 2, which names the extra grants as the account DTOs do: a revert
+/// loads each field into the input of the same name. Version 1 called them
+/// `grants`. The model builds the snapshot from the stored row and the stored
+/// roles and grants (`models::users::Model::revision_snapshot`). Permanent
+/// delete anonymises an account and removes its revisions, because they hold
+/// the name and the address (§6).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserRevision {
     /// The account's name.
@@ -223,13 +236,40 @@ pub struct UserRevision {
     pub roles: BTreeSet<String>,
     /// The names of the account's extra grants
     /// (`super::authz::Permission::name`), without what its roles give.
-    pub grants: BTreeSet<String>,
+    pub extra_permissions: BTreeSet<String>,
+}
+
+/// The name of the extra grants in version 1 of [`UserRevision`].
+const GRANTS_FIELD_V1: &str = "grants";
+
+/// Upcasts version 1 of [`UserRevision`]: `grants` becomes
+/// [`EXTRA_PERMISSIONS_FIELD`].
+///
+/// - `v1`: the members of the stored snapshot.
+fn rename_grants(mut v1: SnapshotObject) -> Result<SnapshotObject, UpcastStepError> {
+    let grants = v1
+        .remove(GRANTS_FIELD_V1)
+        .ok_or_else(|| UpcastStepError::MissingField {
+            field: GRANTS_FIELD_V1.to_owned(),
+        })?;
+    v1.insert(EXTRA_PERMISSIONS_FIELD.to_owned(), grants);
+    Ok(v1)
 }
 
 impl RevisionSnapshot for UserRevision {
     const ENTITY_TYPE: &'static str = "users";
-    const SCHEMA_VERSION: i32 = 1;
-    const FIELDS: &'static [&'static str] = &[NAME_FIELD, EMAIL_FIELD, "active", "roles", "grants"];
+    const SCHEMA_VERSION: i32 = 2;
+    const FIELDS: &'static [&'static str] = &[
+        NAME_FIELD,
+        EMAIL_FIELD,
+        "active",
+        ROLES_FIELD,
+        EXTRA_PERMISSIONS_FIELD,
+    ];
+    const UPCASTS: &'static [UpcastStep] = &[UpcastStep {
+        from: 1,
+        apply: rename_grants,
+    }];
 }
 
 /// What the admin list of accounts accepts (the shared list contract of
@@ -533,17 +573,16 @@ mod tests {
     }
 
     #[test]
-    fn the_revision_snapshot_is_version_one_of_the_allow_list() {
+    fn the_revision_snapshot_is_version_two_of_the_allow_list() {
         check_snapshot_type::<UserRevision>().expect("a valid snapshot type");
         assert_eq!(UserRevision::ENTITY_TYPE, "users");
-        assert_eq!(UserRevision::SCHEMA_VERSION, 1);
-        assert!(UserRevision::UPCASTS.is_empty());
+        assert_eq!(UserRevision::SCHEMA_VERSION, 2);
         let stored = snapshot_object(&UserRevision {
             name: "Próba Anna".to_owned(),
             email: Some(STORED.to_owned()),
             active: true,
             roles: ["writer", "secretary"].map(str::to_owned).into(),
-            grants: ["view logs"].map(str::to_owned).into(),
+            extra_permissions: ["view logs"].map(str::to_owned).into(),
         })
         .expect("the allow-list");
         assert_eq!(
@@ -553,7 +592,34 @@ mod tests {
                 "email": "Anna@example.test",
                 "active": true,
                 "roles": ["secretary", "writer"],
-                "grants": ["view logs"],
+                "extra_permissions": ["view logs"],
+            })
+        );
+    }
+
+    #[test]
+    fn a_version_one_snapshot_is_read_with_its_grants_under_the_new_name() {
+        let v1 = json!({
+            "name": "Próba Anna",
+            "email": null,
+            "active": false,
+            "roles": ["writer"],
+            "grants": ["view logs"],
+        });
+        assert_eq!(
+            read_snapshot::<UserRevision>(1, v1),
+            Ok(UserRevision {
+                name: "Próba Anna".to_owned(),
+                email: None,
+                active: false,
+                roles: ["writer".to_owned()].into(),
+                extra_permissions: ["view logs".to_owned()].into(),
+            })
+        );
+        assert_eq!(
+            rename_grants(SnapshotObject::new()),
+            Err(UpcastStepError::MissingField {
+                field: "grants".to_owned()
             })
         );
     }
@@ -613,12 +679,12 @@ mod tests {
             email in proptest::option::of(any::<String>()),
             active in any::<bool>(),
             roles in proptest::collection::btree_set("[a-z]{1,8}", 0..4),
-            grants in proptest::collection::btree_set("[a-z ]{1,8}", 0..4),
+            extra_permissions in proptest::collection::btree_set("[a-z ]{1,8}", 0..4),
         ) {
-            let revision = UserRevision { name, email, active, roles, grants };
+            let revision = UserRevision { name, email, active, roles, extra_permissions };
             let stored = snapshot_object(&revision).expect("the allow-list");
             prop_assert_eq!(
-                read_snapshot::<UserRevision>(1, Value::Object(stored)),
+                read_snapshot::<UserRevision>(2, Value::Object(stored)),
                 Ok(revision)
             );
         }

@@ -1,9 +1,10 @@
 /**
  * The account forms in a real browser against backend3 (parity RBAC-02; ADR
  * 0006 §5, §7; SHR-18, NEW-06): an account created, its taken address refused
- * at the input in Hungarian, its name changed and brought back from the
- * history; and one's own address, which the form shows read only and the
- * server refuses to change.
+ * at the input in Hungarian, its name, roles and extra permissions changed and
+ * brought back from the history; and one's own address, roles and permissions,
+ * which the form shows read only and the server refuses to change (ADR 0007
+ * §6).
  *
  * It needs the seed account, which it never changes. Accounts have no trash
  * yet, so the one that a run creates stays in the local E2E database. Its name
@@ -69,7 +70,7 @@ async function openSearched(page: Page, term: string) {
 }
 
 test.describe("the account forms", () => {
-  test("create an account, refuse its address a second time, and bring its name back from the history", async ({
+  test("create an account, refuse its address a second time, give it a role and a permission, and take them back from the history", async ({
     page,
   }) => {
     const code = randomUUID().slice(0, 8)
@@ -77,6 +78,11 @@ test.describe("the account forms", () => {
     const renamed = `Zsuzsi Minta ${code}`
     const address = `zs-${code}@example.org`
     const { name, email } = inputs(page)
+    const writer = page.getByRole("checkbox", { name: "Író", exact: true })
+    const media = page.getByRole("checkbox", {
+      name: "Médiatár kezelése",
+      exact: true,
+    })
 
     await signIn(page)
     await openSearched(page, code)
@@ -111,9 +117,16 @@ test.describe("the account forms", () => {
     await expect(page).toHaveURL(/\/admin\/users\/\d+$/)
     await expect(email).toHaveValue(address)
     await name.fill(renamed)
+    await writer.check()
+    await media.check()
     expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
       status: 200,
-      body: { name: renamed, email: address },
+      body: {
+        name: renamed,
+        email: address,
+        roles: ["writer"],
+        extra_permissions: ["manage media"],
+      },
     })
 
     await page.getByRole("button", { name: "Előzmények", exact: true }).click()
@@ -123,22 +136,30 @@ test.describe("the account forms", () => {
       })
       .click()
     await expect(name).toHaveValue(created)
+    await expect(writer).not.toBeChecked()
+    await expect(media).not.toBeChecked()
     expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
       status: 200,
-      body: { name: created, email: address },
+      body: { name: created, email: address, roles: [], extra_permissions: [] },
     })
-    const entry = page
+    const entries = page
       .getByRole("table", { name: "Tevékenységnapló", exact: true })
       .locator("tbody tr")
-      .first()
-    await expect(entry).toContainText(
-      "Visszaállítás egy korábbi változatraNév3. változat"
-    )
+    // The newest first: an entry for each changed list, after the save's own.
+    for (const [index, text] of [
+      "Egyéni jogosultságok módosítása",
+      "Szerepkörök módosítása",
+      "Visszaállítás egy korábbi változatra",
+    ].entries()) {
+      await expect(entries.nth(index)).toContainText(text)
+      await expect(entries.nth(index)).toContainText("3. változat")
+    }
     await page.reload()
     await expect(name).toHaveValue(created)
+    await expect(writer).not.toBeChecked()
   })
 
-  test("show one's own address read only, and the server refuses to change it", async ({
+  test("show one's own address, roles and permissions read only, and the server refuses to change them", async ({
     page,
   }) => {
     const { name, email } = inputs(page)
@@ -151,18 +172,32 @@ test.describe("the account forms", () => {
     await expect(email).toHaveValue(SEED_ACCOUNT.email)
     await expect(email).toHaveAttribute("readonly")
     await expect(name).toBeEditable()
+    const boxes = page.getByRole("checkbox")
+    await expect(boxes).toHaveCount(20)
+    await expect(page.getByRole("checkbox", { disabled: false })).toHaveCount(0)
+    await expect(
+      page.getByRole("checkbox", { name: "Adminisztrátor", exact: true })
+    ).toBeChecked()
 
     const id = /\/(\d+)$/.exec(new URL(page.url()).pathname)?.[1]
-    const answer = await page.request.put(`${USERS_PATH}/${id}`, {
-      data: { name: SEED_ACCOUNT.name, email: "masik@example.org" },
-      // A write with the session cookie needs the admin's origin (ADR 0044).
-      headers: { Origin: new URL(page.url()).origin },
-    })
-    expect(answer.status()).toBe(403)
-    expect(await answer.json()).toMatchObject({
-      error: "user.own_email",
-      field: "email",
-    })
+    const own = {
+      name: SEED_ACCOUNT.name,
+      email: SEED_ACCOUNT.email,
+      roles: ["admin"],
+      extra_permissions: [],
+    }
+    for (const [change, error, field] of [
+      [{ email: "masik@example.org" }, "user.own_email", "email"],
+      [{ roles: [] }, "user.own_grants", "roles"],
+    ] as const) {
+      const answer = await page.request.put(`${USERS_PATH}/${id}`, {
+        data: { ...own, ...change },
+        // A write with the session cookie needs the admin's origin (ADR 0044).
+        headers: { Origin: new URL(page.url()).origin },
+      })
+      expect(answer.status()).toBe(403)
+      expect(await answer.json()).toMatchObject({ error, field })
+    }
 
     await page
       .getByRole("main")

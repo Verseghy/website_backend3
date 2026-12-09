@@ -6,15 +6,16 @@
 //! data"), and counted per role for the „Szerepkörök” list by
 //! [`Model::count_live_users`]. They are written with the account: the
 //! development seed gives its account the `admin` role
-//! (`users::Model::seed_account`), and the user editor and the importer write
-//! them in later slices. A role change is recorded in the account's revision
+//! (`users::Model::seed_account`), the user editor's save replaces them
+//! ([`Model::replace_roles`]), and the importer writes them in a later slice.
+//! A role change is recorded in the account's revision
 //! and activity log, never as a history of its own (ADR 0011 §1, the
 //! join-table row).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use loco_rs::model::{ModelError, ModelResult};
-use sea_orm::{QuerySelect, entity::prelude::*};
+use sea_orm::{ActiveValue, DatabaseTransaction, QuerySelect, entity::prelude::*};
 
 pub use super::_entities::user_roles::{ActiveModel, Column, Entity, Model};
 use super::users;
@@ -63,6 +64,43 @@ impl Model {
                 Ok((role, u64::try_from(count).map_err(ModelError::wrap)?))
             })
             .collect()
+    }
+
+    /// Takes the roles of the account `user_id` from `stored` to `roles`:
+    /// deletes the rows that are gone and inserts the new ones. A row that
+    /// stays is not written.
+    ///
+    /// - `txn`: the transaction of the account's save, which holds the
+    ///   account's row locked, so no other save changes its roles meanwhile.
+    /// - `user_id`: the account's id.
+    /// - `stored`: its roles before the save.
+    /// - `roles`: its roles after the save. The caller has checked the change
+    ///   (`crate::domain::authz::check_grant_change`).
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn replace_roles(
+        txn: &DatabaseTransaction,
+        user_id: i64,
+        stored: &BTreeSet<Role>,
+        roles: &BTreeSet<Role>,
+    ) -> ModelResult<()> {
+        let gone = stored.difference(roles).map(|role| role.id());
+        Entity::delete_many()
+            .filter(Column::UserId.eq(user_id))
+            .filter(Column::RoleId.eq_any(gone))
+            .exec(txn)
+            .await?;
+        let added = roles.difference(stored).map(|role| ActiveModel {
+            user_id: ActiveValue::Set(user_id),
+            role_id: ActiveValue::Set(role.id()),
+        });
+        // sea-orm sends nothing for an empty list.
+        Entity::insert_many(added)
+            .exec_without_returning(txn)
+            .await?;
+        Ok(())
     }
 }
 

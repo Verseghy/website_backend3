@@ -49,6 +49,12 @@
 //! has no label, in one transaction. Their history reads an account through
 //! [`Trashable`].
 //!
+//! An account's roles and extra grants are content too (ADR 0011 §4): the
+//! user editor's edit replaces them, and writes `roles_changed` and
+//! `grants_changed` beside its `update` entry. Who may change them is
+//! `crate::domain::authz::check_grant_change`; [`Model::is_last_admin`]
+//! answers the one guard that the stored accounts decide.
+//!
 //! Revocation is [`ActiveModel::revoke_sessions`]: it increments
 //! `token_version` in one `UPDATE`, which ends every session of the account
 //! on its next request (ADR 0006 §2). Logout ([`ActiveModel::log_out`]) uses
@@ -106,12 +112,13 @@ use super::{
     login_throttle,
     password_hashing::{Busy, PasswordHashing},
     revisions::{self, Save},
+    roles,
     trash::Trashable,
-    unique_index, user_roles,
+    unique_index, user_permissions, user_roles,
 };
 use crate::domain::{
     activity::{Action, Actor},
-    authz::AccountGrants,
+    authz::{AccountGrants, Role},
     email_address,
     password_hash::{
         self, DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH, PasswordHashKind, legacy_password_must_change,
@@ -1435,8 +1442,9 @@ impl Model {
             ..Default::default()
         };
         let user = update_live(txn, self.id, changes).await?;
+        let grants = user.grants(txn).await?;
         let actor = Actor::User(user.id);
-        let grants = record_save(txn, actor, &user, Reason::Update, None, request_id).await?;
+        record_save(txn, actor, &user, &grants, Reason::Update, None, request_id).await?;
         Ok(Some((user, grants)))
     }
 
@@ -1454,7 +1462,7 @@ impl Model {
             email: self.email.clone(),
             active: self.active,
             roles: roles.collect(),
-            grants: extra.collect(),
+            extra_permissions: extra.collect(),
         }
     }
 
@@ -1813,12 +1821,13 @@ impl Model {
     /// - `txn`: the save's transaction.
     /// - `id`: the account's id.
     ///
-    /// With the lock, the address that the save is checked against is the one
-    /// that it replaces. Without it, an editor's save of their own account could
-    /// put back the address that they are changing in „Fiókom”, without the
-    /// password (`crate::domain::users::changes_own_email`). It is the lock that
-    /// the `UPDATE` takes, so it does not hold up writes that name the account
-    /// as their actor.
+    /// With the lock, the address, the roles and the grants that the save is
+    /// checked against are the ones that it replaces. Without it, an editor's
+    /// save of their own account could put back the address that they are
+    /// changing in „Fiókom”, without the password
+    /// (`crate::domain::users::changes_own_email`). It is the lock that the
+    /// `UPDATE` takes, so it does not hold up writes that name the account as
+    /// their actor.
     ///
     /// # Errors
     ///
@@ -1831,6 +1840,48 @@ impl Model {
             .one(txn)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// Whether this account is the last active, live holder of the `admin`
+    /// role, who keeps it (ADR 0007 §6,
+    /// `crate::domain::authz::GrantGuard::LastAdmin`).
+    ///
+    /// - `txn`: the transaction of the change that would take the role from
+    ///   the account, before that change. It holds the account's row locked
+    ///   ([`Model::lock_live_by_id`]).
+    ///
+    /// Until `txn` ends, no other transaction gets an answer: each locks the
+    /// `admin` row of `roles` first, and then reads what the one before it
+    /// committed. Otherwise two admins who take the role from each other at
+    /// the same moment would each count the other, and nobody would be left.
+    /// Every change that can take an active admin away asks here, also one
+    /// that deactivates or deletes the account.
+    ///
+    /// Lock every account that the transaction changes before the first call,
+    /// or two such transactions can wait for each other.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when a query fails.
+    pub async fn is_last_admin(&self, txn: &DatabaseTransaction) -> ModelResult<bool> {
+        // `NO KEY UPDATE` lets other saves give roles meanwhile: their rows'
+        // foreign key takes `KEY SHARE`.
+        roles::Entity::find_by_id(Role::Admin.id())
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
+            .await?;
+        let holders: Vec<i64> = Self::find_live()
+            .select_only()
+            .column(Column::Id)
+            .inner_join(user_roles::Entity)
+            .filter(user_roles::Column::RoleId.eq(Role::Admin.id()))
+            .filter(Column::Active.eq(true))
+            // The second is enough to know that there are more.
+            .limit(2)
+            .into_tuple()
+            .all(txn)
+            .await?;
+        Ok(holders == [self.id])
     }
 
     /// Creates an account as `actor`: the row, then its revision 1 and its
@@ -1870,17 +1921,19 @@ impl Model {
         .insert(txn)
         .await
         .map_err(|error| unique_index::conflict_or_error(error, EMAIL_INDEX))?;
-        record_save(txn, actor, &user, Reason::Create, None, request_id).await?;
+        // A new account holds nothing.
+        let grants = AccountGrants::default();
+        record_save(txn, actor, &user, &grants, Reason::Create, None, request_id).await?;
         Ok(user)
     }
 }
 
 impl ActiveModel {
-    /// Saves `input` over this live account as `actor`: the row, then its next
-    /// revision and the `update` entry (`revert` for a save that was loaded
-    /// from an earlier revision) with the names of the changed fields, in
-    /// `txn` (ADR 0011 §7), and returns the stored row with its roles and
-    /// grants.
+    /// Saves `input` and `grants` over this live account as `actor`: the row,
+    /// its roles and extra grants, then its next revision and the `update`
+    /// entry (`revert` for a save that was loaded from an earlier revision)
+    /// with the names of the changed fields, in `txn` (ADR 0011 §7), and
+    /// returns the stored row.
     ///
     /// - `self`: the account, from [`Model::lock_live_by_id`]. Only its `id`
     ///   is read, so a column set on `self` is never written (parity SHR-10).
@@ -1891,14 +1944,22 @@ impl ActiveModel {
     /// - `input`: the name and the e-mail address, checked against the locked
     ///   row's. The caller has refused a change of the actor's own address
     ///   (`crate::domain::users::changes_own_email`).
+    /// - `grants`: every role and extra grant that the account is to hold. The
+    ///   caller has checked the change against the stored ones
+    ///   (`crate::domain::authz::check_grant_change`,
+    ///   [`Model::is_last_admin`]).
     /// - `revert_of`: the number of the revision that the editor loaded into
     ///   the form before this save, if any (ADR 0011 §4, "Revert").
-    /// - `request_id`: Loco's request id, written on the revision and the
-    ///   entry; `None` outside a request.
+    /// - `request`: the request id, written on the revision and the entries,
+    ///   and the client address, written on the account entries only.
     ///
-    /// The account's sessions hold, because ADR 0006 §2 ends them for neither
-    /// field, and its roles, grants and state stay as they are, also on a
-    /// revert.
+    /// A change of the roles also writes `roles_changed`, and one of the
+    /// grants `grants_changed` (ADR 0011 §5), both with the new revision, so
+    /// that the log can be read for them alone.
+    ///
+    /// The account's sessions hold, because ADR 0006 §2 ends them for none of
+    /// the fields: new roles apply on its next request. Its state stays as it
+    /// is, also on a revert.
     ///
     /// # Errors
     ///
@@ -1916,16 +1977,34 @@ impl ActiveModel {
         txn: &DatabaseTransaction,
         actor: Actor,
         input: &UserInput,
+        grants: &AccountGrants,
         revert_of: Option<i32>,
-        request_id: Option<String>,
-    ) -> ModelResult<(Model, AccountGrants)> {
+        request: RequestContext,
+    ) -> ModelResult<Model> {
         let (ActiveValue::Set(id) | ActiveValue::Unchanged(id)) = self.id else {
             return Err(ModelError::wrap(EditUserError::NoId));
         };
         let user = update_live(txn, id, saved_columns(actor, input)).await?;
+        let stored = user.grants(txn).await?;
+        user_roles::Model::replace_roles(txn, id, &stored.roles, &grants.roles).await?;
+        user_permissions::Model::replace_permissions(txn, id, &stored.extra, &grants.extra).await?;
         let reason = Reason::of_edit(revert_of);
-        let grants = record_save(txn, actor, &user, reason, revert_of, request_id).await?;
-        Ok((user, grants))
+        let request_id = request.request_id.clone();
+        let revision_id =
+            record_save(txn, actor, &user, grants, reason, revert_of, request_id).await?;
+        for (changed, action) in [
+            (stored.roles != grants.roles, Action::RolesChanged),
+            (stored.extra != grants.extra, Action::GrantsChanged),
+        ] {
+            if changed {
+                let entry = Entry {
+                    revision_id: Some(revision_id),
+                    ..account_entry(action, id, request.clone())
+                };
+                activity_log::record(txn, actor, entry).await?;
+            }
+        }
+        Ok(user)
     }
 }
 
@@ -1975,12 +2054,13 @@ async fn update_live(
 }
 
 /// Writes the revision of a save of `user` and its activity entry, without a
-/// label (ADR 0011 §4, §5), and returns the account's roles and grants, which
-/// the revision holds too: the second half of every content write here.
+/// label (ADR 0011 §4, §5), and returns the revision's id: the second half of
+/// every content write here.
 ///
 /// - `txn`: the save's transaction, which wrote `user`.
 /// - `actor`: who saved it.
 /// - `user`: the stored row after the write.
+/// - `grants`: the account's roles and extra grants after the write.
 /// - `reason`: [`Reason::Create`], [`Reason::Update`], or an edit's
 ///   [`Reason::of_edit`].
 /// - `revert_of`: the revision that a revert was loaded from.
@@ -1989,17 +2069,17 @@ async fn record_save(
     txn: &DatabaseTransaction,
     actor: Actor,
     user: &Model,
+    grants: &AccountGrants,
     reason: Reason,
     revert_of: Option<i32>,
     request_id: Option<String>,
-) -> ModelResult<AccountGrants> {
-    let grants = user.grants(txn).await?;
-    let snapshot = user.revision_snapshot(&grants);
+) -> ModelResult<i64> {
+    let snapshot = user.revision_snapshot(grants);
     let save = Save {
         revert_of,
         request_id,
         ..Save::new(user.id, reason, &snapshot)
     };
-    revisions::record_save(txn, actor, save).await?;
-    Ok(grants)
+    let saved = revisions::record_save(txn, actor, save).await?;
+    Ok(saved.revision.id)
 }

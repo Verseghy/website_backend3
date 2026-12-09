@@ -1279,6 +1279,10 @@ outside the table; its documentation lists what a text check cannot see.
    answers its own `403` code. A rule about what a save may change compares
    the submitted values with those of the locked row, as `check_post_save`
    does for the posts, and is asked before the model's own refusals.
+   A change that can take an active admin away
+   (its role, its state, its record) also asks
+   `users::Model::is_last_admin`, after it has locked every account that it
+   changes.
 3. **What the guard answers.** First, for every requirement, `Public`
    included: a write (`POST`, `PUT`, `PATCH`, `DELETE`) that carries the
    session cookie or the two-factor cookie without exactly one `Origin`
@@ -1416,7 +1420,9 @@ outside the table; its documentation lists what a text check cannot see.
    A record-level rule goes into `src/domain/authz.rs` for the handler,
    into the case table's Rust dispatcher (`record_rule_allows`), into
    `RECORD_RULES` of `admin/src/auth/access.ts`, and into cases with a
-   record, which `admin/src/auth/authz-cases.test.ts` requires.
+   record, which `admin/src/auth/authz-cases.test.ts` requires. A rule about
+   a change, not the record alone, reads the change from a member that only
+   the question has, as `toggled` of a user.
 
 ---
 
@@ -1730,7 +1736,10 @@ updates, and both answer the saved record as the record route sends it.
    in which an update reads the live row (`find_live_by_id(&txn, id)`) and
    edits it. An update whose check needs the stored row does it there instead,
    after the read, which locks the row: `users.rs`, whose own-address rule
-   (`403 user.own_email`) and address check compare with the stored one.
+   (`403 user.own_email`), guards on the roles and the grants (ADR 0007 §6)
+   and address check compare with the stored values. It takes `ClientContext`
+   instead of the request id, because a changed role or grant also writes an
+   account entry, which holds the address.
    `EntityNotFound` answers `404 not_found` and `EntityAlreadyExists` the
    resource's `409` code (`<resource>.<value>_taken`, with `field` and the
    value as sent, trimmed, in `params`, as

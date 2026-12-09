@@ -5,7 +5,9 @@
 //! a change to `crate::domain::authz::Role` in the same PR. What a role may
 //! do is not stored at all; it is `crate::domain::authz::ROLE_PERMISSIONS`.
 //! The table exists so that `user_roles.role_id` has a foreign key, and so
-//! that the importer can map backend1's role names to ids (ADR 0007 §9).
+//! that the importer can map backend1's role names to ids (ADR 0007 §9). The
+//! `admin` row is also the lock of the last admin's guard
+//! (`users::Model::is_last_admin`).
 //!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`); roles go out only through the DTOs of

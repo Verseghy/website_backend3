@@ -75,7 +75,7 @@ const DAY_FIELD = "date"
  */
 const IDENTIFIER_FIELDS: ReadonlyMap<string, string> = new Map([
   ["roles", "role"],
-  ["grants", "permission"],
+  ["extra_permissions", "permission"],
 ])
 
 /** A cell whose text may be long. */

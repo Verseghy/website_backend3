@@ -88,7 +88,10 @@
 //!
 //! The user editor adds `user.own_email`, the `403` of a save that changes the
 //! e-mail address of the account that makes it: that takes the current
-//! password, so it is done in „Fiókom” (ADR 0006 §7).
+//! password, so it is done in „Fiókom” (ADR 0006 §7). It also adds the `403`s
+//! of the guards on an account's roles and extra grants (ADR 0007 §6):
+//! `user.own_grants`, `user.admin_role`, `user.grant_not_held` and
+//! `user.last_admin` (`dtos::admin::users::grant_refusal_envelope`).
 //!
 //! The media library adds the refusals of its paths and new names (parity
 //! FILE-01, ADR 0015 §6): `media.invalid_path`, `media.invalid_name`,
@@ -327,6 +330,23 @@ pub enum ErrorCode {
     /// with the current password. `field`: `email`.
     #[serde(rename = "user.own_email")]
     UserOwnEmail,
+    /// `403`: a save in the user editor that changes the roles or the extra
+    /// grants of the account that makes it. `field`: the refused list,
+    /// `roles` or `extra_permissions`, as for the next three.
+    #[serde(rename = "user.own_grants")]
+    UserOwnGrants,
+    /// `403`: a save by an account without the `admin` role that gives or
+    /// takes that role, or changes the roles of an account that holds it.
+    #[serde(rename = "user.admin_role")]
+    UserAdminRole,
+    /// `403`: a save that gives a role or an extra grant with a permission
+    /// that the account that makes it does not hold.
+    #[serde(rename = "user.grant_not_held")]
+    UserGrantNotHeld,
+    /// `403`: a save that takes the `admin` role from its last active, live
+    /// holder.
+    #[serde(rename = "user.last_admin")]
+    UserLastAdmin,
     /// `422`: a path that is not one of the media library: outside
     /// `uploads/`, or not a plain relative path. `field`: `path` or `parent`.
     #[serde(rename = "media.invalid_path")]
@@ -389,7 +409,11 @@ impl ErrorCode {
             | Self::OriginMismatch
             | Self::PostPublishedLocked
             | Self::PostFeaturedRequiresPublish
-            | Self::UserOwnEmail => 403,
+            | Self::UserOwnEmail
+            | Self::UserOwnGrants
+            | Self::UserAdminRole
+            | Self::UserGrantNotHeld
+            | Self::UserLastAdmin => 403,
             // ADR 0021 §4's 429 row.
             Self::TooManyAttempts => 429,
             // ADR 0021 §4 has no row for it. 503 Service Unavailable with
@@ -476,6 +500,10 @@ impl ErrorCode {
     /// The English description sent with this code when the caller has no
     /// more specific text.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a table, not logic: one text per error code, all in one place for review"
+    )]
     pub const fn default_description(self) -> &'static str {
         match self {
             // The same text as Loco's `ErrorDetail` and the public API.
@@ -576,6 +604,16 @@ impl ErrorCode {
             Self::UserOwnEmail => {
                 "The own e-mail address changes only in the own account, with the current password"
             }
+            Self::UserOwnGrants => "An account cannot change its own roles or extra grants",
+            Self::UserAdminRole => {
+                "Only a holder of the admin role gives or takes it, or changes the roles of an \
+                 account that holds it"
+            }
+            Self::UserGrantNotHeld => {
+                "A role or an extra grant that gives a permission can be given only by an account \
+                 that holds the permission"
+            }
+            Self::UserLastAdmin => "The last active admin cannot lose the admin role",
             Self::MediaInvalidPath => "The path is not one of the media library",
             Self::MediaInvalidName => {
                 "The name holds a slash, a backslash or a control character, or starts with a dot"
@@ -760,6 +798,10 @@ mod tests {
             ),
             (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
             (ErrorCode::UserOwnEmail, 403, "user.own_email"),
+            (ErrorCode::UserOwnGrants, 403, "user.own_grants"),
+            (ErrorCode::UserAdminRole, 403, "user.admin_role"),
+            (ErrorCode::UserGrantNotHeld, 403, "user.grant_not_held"),
+            (ErrorCode::UserLastAdmin, 403, "user.last_admin"),
             (ErrorCode::MediaInvalidPath, 422, "media.invalid_path"),
             (ErrorCode::MediaInvalidName, 422, "media.invalid_name"),
             (ErrorCode::MediaNameTooLong, 422, "media.name_too_long"),
@@ -831,7 +873,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");
