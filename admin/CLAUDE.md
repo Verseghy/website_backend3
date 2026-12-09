@@ -154,16 +154,23 @@ ADR 0005 (bindings) before changing anything here.
   again, because the record exists. An image that the create requires
   (POS-H13, a post's) has `validate={required()}`, which takes the removal
   away, and `createsWithImage` in the handlers, which sends the record and the
-  file in one request. Every field the server requires has `required()`, which
-  shows the marker (SHR-07), and `aria-required`; outside ra-core's forms, in a
-  dialog, its label is a `RequiredLabel` (`src/resources/RequiredLabel.tsx`).
-  The button of an `ImageInput` or a `RecordPicker` takes no `aria-required`,
-  so its help text says that it is required. The other rules are the
-  server's, whose refusal appears at its input in Hungarian through
-  `createWriteHandlers` of `src/data-provider/write-handlers.ts`, or as a
-  notification when the form has no input for it. Recipe 12 of the project
-  skill (the write contract) has the steps;
-  `src/resources/resource-forms-usage.test.ts` fails on a screen that
+  file in one request. A list of images (POS-F02, a post's gallery) is a
+  `GalleryInput` (`src/resources/GalleryInput.tsx`) with `galleryField` in the
+  handlers: every new file is a request of its own, in the list's order, and a
+  refused one is shown at its place in the list. Each upload is a save of its
+  own on the server, so a file that a later refusal leaves in the form is in
+  the record already: `src/data-provider/stored-files.ts` notes it, the next
+  save sends its address, and both inputs say that it is saved, which
+  „Mégse” does not undo. Every field the server
+  requires has `required()`, which shows the marker (SHR-07), and
+  `aria-required`; outside ra-core's forms, in a dialog, its label is a
+  `RequiredLabel` (`src/resources/RequiredLabel.tsx`). The button of an
+  `ImageInput` or a `RecordPicker` takes no `aria-required`, so its help text
+  says that it is required. The other rules are the server's, whose refusal
+  appears at its input in Hungarian through `createWriteHandlers` of
+  `src/data-provider/write-handlers.ts`, or as a notification when the form has
+  no input for it. Recipe 12 of the project skill (the write contract) has the
+  steps; `src/resources/resource-forms-usage.test.ts` fails on a screen that
   imports the kit's `Create` or `Edit`.
 - **Dates.** Today is the server's Budapest day (ADR 0018 §1.3, ADR 0010
   point 7), which `getDefaults` reads when the post form opens, never the

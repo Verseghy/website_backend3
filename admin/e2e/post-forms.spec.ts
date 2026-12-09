@@ -5,6 +5,7 @@
  * browser's clock says, edited from the list and brought back from the history,
  * a draft saved together with its labels and author, whose labels alone change
  * and come back, the required index image, which is refused, replaced and
+ * brought back, a gallery whose images are added in order, taken out and
  * brought back, the server's refusals at their inputs in Hungarian, and a post
  * that is published, featured and unpublished, and that a writer sees read only
  * (ADR 0018 §1.2).
@@ -26,13 +27,17 @@ import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
 /** The address of a stored GIF, at a random name (ADR 0015 §6). */
 const INDEX_IMAGE = /^\/storage\/posts_images\/index\/[0-9a-f]{32}\.gif$/
 
+/** The same for an image of the gallery. */
+const GALLERY_IMAGE = /^\/storage\/posts_images\/[0-9a-f]{32}\.gif$/
+
 /** The posts' endpoint. */
 const POSTS_PATH = "/api/admin/posts"
 
 test.use({
-  // The refusals that the tests provoke: of a create, and of an edit.
+  // The refusals that the tests provoke: of a create, of an edit, and of a
+  // file in the gallery.
   expectedHttpErrors: [
-    [{ status: 422, path: /^\/api\/admin\/posts(\/\d+)?$/ }],
+    [{ status: 422, path: /^\/api\/admin\/posts(\/\d+(\/images)?)?$/ }],
     { scope: "test" },
   ],
 })
@@ -139,13 +144,14 @@ async function save(page: Page, button: string, method: "POST" | "PUT") {
 }
 
 /**
- * Opens the history of a post with two revisions and loads the first one into
- * the form.
+ * Opens the history of a post and loads an earlier revision into the form.
  *
  * @param page - the test's page.
+ * @param loaded - the number of the revision to load.
+ * @param newest - the number of the post's newest revision.
  * @returns the newest row of the activity log.
  */
-async function openFirstRevision(page: Page) {
+async function openRevision(page: Page, loaded = 1, newest = 2) {
   await page.getByRole("button", { name: "Előzmények", exact: true }).click()
   const entry = page
     .getByRole("table", { name: "Tevékenységnapló", exact: true })
@@ -153,10 +159,10 @@ async function openFirstRevision(page: Page) {
     .first()
   // Loaded before the next save: react-query does not ask again after a save
   // that ends while the first answer is still under way.
-  await expect(entry).toContainText("2. változat")
+  await expect(entry).toContainText(`${newest}. változat`)
   await page
     .getByRole("button", {
-      name: "Visszaállítás erre a változatra: 1. változat",
+      name: `Visszaállítás erre a változatra: ${loaded}. változat`,
     })
     .click()
   return entry
@@ -232,7 +238,7 @@ test.describe("the post forms", () => {
       body: { title: unique, description: null, date: "2031-08-20" },
     })
 
-    const entry = await openFirstRevision(page)
+    const entry = await openRevision(page)
     await expect(description).toHaveValue(text)
     await expect(date).toHaveValue(today)
     expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
@@ -278,7 +284,7 @@ test.describe("the post forms", () => {
     })
     await expect(labels).toHaveText(["cukor"])
 
-    const entry = await openFirstRevision(page)
+    const entry = await openRevision(page)
     await expect(labels).toHaveText(["cukor", "zsák"])
     expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
       status: 200,
@@ -337,7 +343,7 @@ test.describe("the post forms", () => {
     await expect(shown).not.toHaveAttribute("src", first)
 
     // The first file is still there for a revert.
-    await openFirstRevision(page)
+    await openRevision(page)
     await expect(shown).toHaveAttribute("src", first)
     expect(await save(page, goOn, "PUT")).toMatchObject({
       status: 200,
@@ -347,6 +353,99 @@ test.describe("the post forms", () => {
     await openImages(page)
     await expect(shown).toHaveAttribute("src", first)
     await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
+  })
+
+  test("add images to the gallery in order, take them out and bring them back", async ({
+    page,
+  }) => {
+    const { title, color } = inputs(page)
+    const goOn = "Mentés és szerkesztés"
+    const gallery = page.getByRole("group", { name: "Galéria", exact: true })
+    const images = gallery.getByRole("img")
+    const add = async (
+      ...files: { name: string; mimeType: string; buffer: Buffer }[]
+    ) => {
+      const dialog = page.waitForEvent("filechooser")
+      await gallery.getByRole("button", { name: "Képek hozzáadása" }).click()
+      await (await dialog).setFiles(files)
+    }
+    /** The addresses on the page, once none is a chosen file's any more. */
+    const addresses = async (count: number) => {
+      const saved: string[] = []
+      for (let index = 0; index < count; index++) {
+        const image = images.nth(index)
+        await expect(image).toHaveAttribute("src", GALLERY_IMAGE)
+        await image.scrollIntoViewIfNeeded()
+        await expect(image).not.toHaveJSProperty("naturalWidth", 0)
+        saved.push((await image.getAttribute("src")) ?? "")
+      }
+      await expect(images).toHaveCount(count)
+      return saved
+    }
+    const buffer = await readFile(GIF)
+    const gif = (name: string) => ({ name, mimeType: "image/gif", buffer })
+    const refused = "Csak JPEG, PNG, GIF vagy WebP kép tölthető fel."
+
+    await signIn(page)
+    await page.goto("/admin/posts/create")
+    await title.fill(`E2E piszkozat ${randomUUID().slice(0, 8)}`)
+    await color.fill("#1e88e5")
+    await (await openImages(page)).chooseFile(GIF)
+
+    // Only images: the others among the chosen files are still taken.
+    const pdf = Buffer.from("%PDF-1.7\n")
+    await add(
+      gif("b.gif"),
+      { name: "terv.pdf", mimeType: "application/pdf", buffer: pdf },
+      gif("a.gif")
+    )
+    await expect(gallery.getByRole("alert")).toHaveText(`terv.pdf: ${refused}`)
+    await expect(gallery.getByRole("list", { name: "Galéria" })).toHaveText(
+      /b\.gif: a mentéssel.*a\.gif: a mentéssel/
+    )
+    // The post comes first, then each image in the list's order.
+    const uploads: string[][] = []
+    page.on("response", (response) => {
+      if (/\/posts\/\d+\/images$/.test(response.url()) && response.ok()) {
+        void response.json().then(({ images }) => uploads.push(images))
+      }
+    })
+    expect((await save(page, goOn, "POST")).status).toBe(201)
+    await expect(page).toHaveURL(/\/admin\/posts\/\d+$/)
+    await openImages(page)
+    const [first, second] = await addresses(2)
+    expect(uploads).toEqual([[first], [first, second]])
+
+    // Only the server reads the content: a GIF under a PNG's name.
+    await add({ name: "kep.png", mimeType: "image/png", buffer })
+    expect((await save(page, goOn, "POST")).status).toBe(422)
+    await expect(gallery.getByRole("alert")).toHaveText(
+      /A fájl kiterjesztése \(\.png\)/
+    )
+    await gallery.getByRole("button", { name: "Eltávolítás: 3. kép" }).click()
+    await expect(gallery.getByRole("alert")).toHaveCount(0)
+
+    // One out and one in, with one press: revision 4 has all three.
+    await gallery.getByRole("button", { name: "Eltávolítás: 1. kép" }).click()
+    await add(gif("c.gif"))
+    const saved = await save(page, goOn, "PUT")
+    const [kept, third] = await addresses(2)
+    expect(kept).toBe(second)
+    expect(saved).toMatchObject({
+      status: 200,
+      body: { images: [second, third] },
+    })
+
+    // The file that was taken out is still there for a revert.
+    await openRevision(page, 3, 5)
+    expect(await addresses(2)).toEqual([first, second])
+    expect(await save(page, goOn, "PUT")).toMatchObject({
+      status: 200,
+      body: { images: [first, second] },
+    })
+    await page.reload()
+    await openImages(page)
+    expect(await addresses(2)).toEqual([first, second])
   })
 
   test("publish, feature and unpublish a post, which a writer cannot change", async ({

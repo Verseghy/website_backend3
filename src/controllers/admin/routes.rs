@@ -317,6 +317,14 @@ pub fn table() -> Vec<AdminRoute> {
         )
         .upload()
         .serving("posts", &[AccessAction::Edit]),
+        // The same for the end of its gallery.
+        AdminRoute::post(
+            "/posts/{id}/images",
+            posts::WRITE,
+            posts::upload_gallery_image,
+        )
+        .upload()
+        .serving("posts", &[AccessAction::Edit]),
         AdminRoute::get(
             "/posts/{id}/revisions",
             posts::HISTORY,
@@ -1125,6 +1133,7 @@ mod tests {
             (Method::POST, ""),
             (Method::PUT, "/{id}"),
             (Method::POST, "/{id}/index_image"),
+            (Method::POST, "/{id}/images"),
             (Method::GET, "/{id}/revisions"),
             (Method::GET, "/{id}/revisions/{no}"),
             (Method::GET, "/{id}/activity"),

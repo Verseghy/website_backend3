@@ -4,7 +4,7 @@
 //! The admin loads images from its own host, which its CSP allows and which
 //! works in every environment, so no answer may be built from
 //! `media.public_base_url`; that is the public API's. The test calls every
-//! `GET` route of the admin route table, and the two uploads, on records that
+//! `GET` route of the admin route table, and the uploads, on records that
 //! have images, and reads every text of every answer. The one absolute
 //! address is the media library's `public_url`, which an editor copies; it is
 //! built from `public_site_url`. Every account and record is invented.
@@ -137,6 +137,10 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
                 format!("{POSTS}/1/index_image"),
             ),
             (
+                "POST /api/admin/posts/{id}/images",
+                format!("{POSTS}/1/images"),
+            ),
+            (
                 "POST /api/admin/media/files",
                 format!("{FILES}?path=uploads"),
             ),
@@ -186,6 +190,7 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
                 "POST /api/admin/authors/{id}/image",
                 "POST /api/admin/media/files",
                 "POST /api/admin/posts",
+                "POST /api/admin/posts/{id}/images",
                 "POST /api/admin/posts/{id}/index_image",
             ]
         );

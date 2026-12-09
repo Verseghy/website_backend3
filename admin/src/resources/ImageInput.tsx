@@ -12,6 +12,13 @@
  * save creates the record and then uploads the file, or sends both at once for
  * a required image (`createsWithImage`).
  *
+ * The upload is a save of its own on the server. When the other values are
+ * refused after it, the record has the new image already, and „Mégse” leaves
+ * it there. The form still holds the file, which then says that it is saved
+ * (`src/data-provider/stored-files.ts`); the next save sends its address, and
+ * „Kiválasztás visszavonása” brings the image of the form's record back for
+ * it.
+ *
  * A file that the server would refuse for its type or size is refused here at
  * once, and the form keeps the value it had. The message goes with the next
  * save or the next change of the value. What only the content tells, a
@@ -30,7 +37,7 @@ import {
   useResourceContext,
   type InputProps,
 } from "ra-core"
-import { useCallback, useId, useRef, useState } from "react"
+import { useId, useRef, useState } from "react"
 import { useFormContext, useFormState } from "react-hook-form"
 
 import type { UiMessage } from "@/api/error-envelope"
@@ -43,8 +50,10 @@ import {
 } from "@/components/admin"
 import { InputHelperText } from "@/components/admin/input-helper-text"
 import { Button } from "@/components/ui/button"
+import { isStoredFor } from "@/data-provider/stored-files"
 import { useT, type MessageKey } from "@/i18n/keys"
 
+import { ImagePreview } from "./ImagePreview"
 import { IMAGE_ACCEPT, imageProblem } from "./media/upload-rules"
 
 /** Props of {@link ImageInput}. */
@@ -128,9 +137,10 @@ export function ImageInput({
         />
       </FormLabel>
       {value === "" ? null : (
-        <Preview
+        <ImagePreview
           image={value}
           alt={t(isChosen ? "app.form.image.chosen" : "app.form.image.current")}
+          className="max-h-48 justify-self-start"
         />
       )}
       <div className="flex flex-wrap gap-2">
@@ -187,7 +197,12 @@ export function ImageInput({
       </div>
       {isChosen ? (
         <FormDescription className="break-words">
-          {t("app.form.image.pending", { name: value.name })}
+          {t(
+            isStoredFor(value, record?.id)
+              ? "app.form.image.stored"
+              : "app.form.image.pending",
+            { name: value.name }
+          )}
         </FormDescription>
       ) : (
         <InputHelperText helperText={helperText} />
@@ -201,42 +216,5 @@ export function ImageInput({
       )}
       <FormError />
     </FormField>
-  )
-}
-
-/**
- * The image itself.
- *
- * @param props - `image`: its address, or the chosen file; `alt`: its
- *   alternative text.
- * @returns the image, scaled down to fit the form.
- */
-function Preview({
-  image,
-  alt,
-}: {
-  readonly image: string | File
-  readonly alt: string
-}) {
-  // A file has an address only while it is shown: it holds the file's memory
-  // until it is revoked. The CSP allows `blob:` images.
-  const showFile = useCallback(
-    (element: HTMLImageElement | null) => {
-      if (element === null || typeof image === "string") {
-        return undefined
-      }
-      const address = URL.createObjectURL(image)
-      element.src = address
-      return () => URL.revokeObjectURL(address)
-    },
-    [image]
-  )
-  return (
-    <img
-      ref={showFile}
-      src={typeof image === "string" ? image : undefined}
-      alt={alt}
-      className="max-h-48 max-w-full justify-self-start rounded-md border object-contain"
-    />
   )
 }

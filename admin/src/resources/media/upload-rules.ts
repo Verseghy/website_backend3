@@ -97,6 +97,29 @@ export function imageProblem(
 }
 
 /**
+ * Whether the browser can show the file at an address as an image, as far as
+ * its name tells: an old gallery also has files that are no images.
+ *
+ * @param address - the address of a record's stored file, without a query.
+ * @returns `true` for an address that ends in one of {@link IMAGE_EXTENSIONS}.
+ */
+export function isImageAddress(address: string): boolean {
+  return hasExtension(address, IMAGE_EXTENSIONS)
+}
+
+/**
+ * Whether a name ends in one of some extensions.
+ *
+ * @param name - a file name, or an address that ends in one.
+ * @param extensions - the extensions, in lower case.
+ * @returns `true` for one of them, in any case.
+ */
+function hasExtension(name: string, extensions: readonly string[]): boolean {
+  const extension = /\.([^.]*)$/.exec(name)?.[1]?.toLowerCase()
+  return extension !== undefined && extensions.includes(extension)
+}
+
+/**
  * The check of {@link uploadProblem} and {@link imageProblem}.
  *
  * @param file - the file.
@@ -110,8 +133,7 @@ function fileProblem(
   notAllowed: MessageKey
 ): UiMessage | undefined {
   // The server trims the name before it reads the extension.
-  const extension = /\.([^.]*)$/.exec(file.name.trim())?.[1]?.toLowerCase()
-  if (extension === undefined || !extensions.includes(extension)) {
+  if (!hasExtension(file.name.trim(), extensions)) {
     return keyMessage(notAllowed)
   }
   return file.size > MAX_BODY_BYTES - FORM_BYTES

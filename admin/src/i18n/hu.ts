@@ -343,10 +343,27 @@ export const hu = {
         chosen: "A kiválasztott kép",
         // `name` is the chosen file's.
         pending: "%{name}: a mentéssel töltődik fel.",
+        // A chosen file that a save uploaded before another part of it was
+        // refused: the record has it, and „Mégse” does not take it back.
+        stored: "%{name}: már feltöltve és elmentve.",
         // After a create whose upload failed; `reason` is the upload's own
         // message, whole sentences as a rule.
         saved_without:
           "A mentés sikerült, de a kép feltöltése nem. A képet a szerkesztőoldalon újra kiválaszthatod. %{reason}",
+      },
+      // The list of a record's images, such as a post's gallery.
+      gallery: {
+        add: "Képek hozzáadása",
+        // An image's name there; `number` is its place in the list, from 1.
+        item: "%{number}. kép",
+        // `name` is the image's, as above, or the file name of a file that is
+        // no image.
+        remove: "Eltávolítás: %{name}",
+        // A chosen file that cannot be uploaded; `reason` is a whole sentence.
+        refused: "%{name}: %{reason}",
+        // As `image.saved_without`; `names` are the files that are missing.
+        saved_without:
+          "A mentés sikerült, de ezeknek a képeknek a feltöltése nem: %{names}. A szerkesztőoldalon újra kiválaszthatod őket. %{reason}",
       },
       // The field that refers to other records, such as a post's labels
       // (`RecordPicker`). The first three are its button: for a field with
@@ -462,6 +479,8 @@ export const hu = {
         color: "A bejegyzés kártyájának színe a honlapon.",
         index_image:
           "A bejegyzés kártyáján jelenik meg a honlapon. Kötelező, és cserélni lehet, törölni nem.",
+        images:
+          "A honlapon a bejegyzésnél, a képnézegetőben láthatók, a hozzáadásuk sorrendjében.",
         published:
           "Bekapcsolva a bejegyzés a mentés után megjelenik a honlapon, kikapcsolva piszkozat. A közzétételhez szerző is kell.",
         featured:

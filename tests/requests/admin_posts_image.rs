@@ -9,15 +9,20 @@
 //! the file is read, so that no file is stored for it. The upload: the writer
 //! lock, also for a post that is published while the file arrives. The edit: it
 //! keeps the image or brings an earlier one back, names no other and cannot
-//! clear it. No step removes a file. `admin_authors_image.rs` covers what every
-//! entity's image upload shares, and `admin_posts_write.rs` the other fields.
+//! clear it. No step removes a file. What the index image's upload shares with
+//! the gallery's, `POST /api/admin/posts/{id}/images`, runs here over both
+//! routes (`UPLOAD_ROUTES`): a full volume, a refusal before the file, a post
+//! that the path cannot name, and a save that fails after its file is stored;
+//! `admin_posts_gallery.rs` has the rest of the gallery.
+//! `admin_authors_image.rs` covers what every entity's image upload shares,
+//! and `admin_posts_write.rs` the other fields.
 //! Every account and post is invented, and every test has a media volume of its
 //! own.
 
 use std::{
     convert::Infallible,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -67,18 +72,26 @@ use crate::support::{
 /// The folder of the posts' images on the volume and in their addresses.
 const FOLDER: &str = "posts_images";
 
+/// The last segment of a post's two upload routes, the index image's and the
+/// gallery's, with the folder below `media.root` that each stores its file in.
+/// They share their handler's body, so each shared test runs over both.
+const UPLOAD_ROUTES: [(&str, &str); 2] = [
+    ("index_image", "posts_images/index"),
+    ("images", "posts_images"),
+];
+
 /// Writes post 900, a draft without an image, as the seed and the legacy
 /// import bring one.
 const IMAGELESS_DRAFT: &str = "INSERT INTO posts (id, title, color, content_text, preview_token, \
      published, featured) VALUES (900, 'Hír', '#1E88E5', '', 'a', false, false)";
 
 /// A small GIF as the `file` part: the debug build needs long for a PNG.
-fn still_gif() -> Vec<u8> {
+pub(super) fn still_gif() -> Vec<u8> {
     part("file", "kep.gif", &image_fixture("gif/still.gif"))
 }
 
 /// A supervisor, who holds `publish posts` too (ADR 0007 §2).
-async fn supervisor(ctx: &AppContext) -> User {
+pub(super) async fn supervisor(ctx: &AppContext) -> User {
     account_with(ctx, "fo@example.test", &[Role::Supervisor], &[], |_| {}).await
 }
 
@@ -104,7 +117,7 @@ fn value_in(address: &str) -> &str {
 }
 
 /// Asserts that no upload left a file in the staging directory.
-fn assert_nothing_staged(volume: &TempMedia) {
+pub(super) fn assert_nothing_staged(volume: &TempMedia) {
     let staged = TempMedia::files(&volume.settings().tmp_dir);
     assert_eq!(staged, Vec::<PathBuf>::new());
 }
@@ -244,6 +257,28 @@ async fn a_create_on_a_full_volume_is_507_and_writes_nothing() {
     .await;
 }
 
+#[tokio::test]
+async fn an_upload_to_a_full_volume_is_507_and_writes_nothing() {
+    with_server(|server, ctx| async move {
+        // The post and its index image need room.
+        let _roomy = use_volume(&ctx, 0);
+        let user = writer(&ctx).await;
+        let id = create(&server, &ctx, &user, "Hír").await;
+        let before = (totals(&ctx).await, stored(&ctx, id).await);
+        let full = use_volume(&ctx, u64::MAX);
+        for (route, _) in UPLOAD_ROUTES {
+            let path = format!("{LIST}/{id}/{route}");
+            let response = post_parts((&server, &ctx), Some(&user), &path, &[still_gif()]).await;
+            assert_refused(&response, 507, "insufficient_storage", &Value::Null);
+        }
+        assert_eq!((totals(&ctx).await, stored(&ctx, id).await), before);
+        assert_eq!(files(&full), Vec::<PathBuf>::new());
+        assert_nothing_staged(&full);
+        assert_uploads(&ctx, "no_space", 2);
+    })
+    .await;
+}
+
 /// A multipart body of `head` and 4 MiB after it, and whether it was read to
 /// its end.
 fn long_body(head: Vec<u8>) -> (Body, Arc<AtomicBool>) {
@@ -278,26 +313,35 @@ async fn a_refusal_before_the_file_stores_nothing_and_reads_the_request_to_its_e
         labelled["label_ids"] = json!([999]);
         // The fields are a JSON body, with its limit.
         let huge = " ".repeat(JSON_BODY_LIMIT + 1);
-        let published = format!("{LIST}/900/index_image");
-        for (path, json, status, code) in [
-            (LIST, undated.to_string(), 422, "post.date_required"),
-            (LIST, labelled.to_string(), 422, "field_unavailable_record"),
+        let mut cases = vec![
             (
-                LIST,
+                LIST.to_owned(),
+                undated.to_string(),
+                422,
+                "post.date_required",
+            ),
+            (
+                LIST.to_owned(),
+                labelled.to_string(),
+                422,
+                "field_unavailable_record",
+            ),
+            (
+                LIST.to_owned(),
                 flagged("Hír", true, false).to_string(),
                 403,
                 "post.published_locked",
             ),
-            (LIST, "{".to_owned(), 422, "invalid_body"),
-            (LIST, huge, 413, "body_too_large"),
-            (&published, String::new(), 403, "post.published_locked"),
-            (
-                "/api/admin/posts/999999/index_image",
-                String::new(),
-                404,
-                "not_found",
-            ),
-        ] {
+            (LIST.to_owned(), "{".to_owned(), 422, "invalid_body"),
+            (LIST.to_owned(), huge, 413, "body_too_large"),
+        ];
+        for (route, _) in UPLOAD_ROUTES {
+            let published = format!("{LIST}/900/{route}");
+            cases.push((published, String::new(), 403, "post.published_locked"));
+            let missing = format!("{LIST}/999999/{route}");
+            cases.push((missing, String::new(), 404, "not_found"));
+        }
+        for (path, json, status, code) in cases {
             let mut head = if path == LIST {
                 fields(&json)
             } else {
@@ -307,7 +351,7 @@ async fn a_refusal_before_the_file_stores_nothing_and_reads_the_request_to_its_e
             // The file goes on after its first bytes.
             head.truncate(head.len() - 2);
             let (body, read) = long_body(head);
-            let request = Request::post(path)
+            let request = Request::post(&path)
                 .header(ORIGIN, ADMIN_ORIGIN)
                 .header(COOKIE, &cookie)
                 .header(
@@ -326,8 +370,9 @@ async fn a_refusal_before_the_file_stores_nothing_and_reads_the_request_to_its_e
         assert_eq!(totals(&ctx).await, before);
         assert_eq!(files(&volume), Vec::<PathBuf>::new());
         assert_nothing_staged(&volume);
-        // A create that is refused for its fields is no upload.
-        assert_uploads(&ctx, "refused", 2);
+        // A create that is refused for its fields is no upload; the four
+        // requests to the upload routes are.
+        assert_uploads(&ctx, "refused", 4);
     })
     .await;
 }
@@ -356,7 +401,7 @@ async fn a_label_trashed_while_a_new_posts_image_arrives_is_refused() {
 
 /// The answer to `request`, with `sql` run while its file is staged: the
 /// upload waits for the optimiser's permit then, after its first checks.
-async fn while_the_file_arrives(
+pub(super) async fn while_the_file_arrives(
     ctx: &AppContext,
     volume: &TempMedia,
     request: impl Future<Output = TestResponse>,
@@ -480,25 +525,33 @@ async fn an_image_for_a_post_that_is_missing_trashed_or_unnamable_is_404() {
         let volume = use_volume(&ctx, 0);
         let app = (&server, &ctx);
         let user = writer(&ctx).await;
-        let id = create(&server, &ctx, &user, "Lomtár").await;
-        let before = totals(&ctx).await;
-        // To the trash while the file arrives.
-        let path = format!("{LIST}/{id}/index_image");
         let parts = [still_gif()];
-        let request = post_parts(app, Some(&user), &path, &parts);
         let trash = "UPDATE posts SET deleted_at = CURRENT_TIMESTAMP";
-        let response = while_the_file_arrives(&ctx, &volume, request, trash).await;
-        assert_refused(&response, 404, "not_found", &Value::Null);
-        let left = files(&volume);
-        let id = id.to_string();
-        for id in [id.as_str(), "999999", "0", "abc", "9007199254740992", "%FF"] {
-            let path = format!("{LIST}/{id}/index_image");
-            let response = post_parts(app, Some(&user), &path, &parts).await;
+        let mut trashed = Vec::new();
+        for (route, _) in UPLOAD_ROUTES {
+            let id = create(&server, &ctx, &user, "Lomtár").await;
+            let before = totals(&ctx).await;
+            // To the trash while the file arrives.
+            let path = format!("{LIST}/{id}/{route}");
+            let request = post_parts(app, Some(&user), &path, &parts);
+            let response = while_the_file_arrives(&ctx, &volume, request, trash).await;
             assert_refused(&response, 404, "not_found", &Value::Null);
-            // Whatever the body is.
-            let text = "x".to_owned();
-            let response = send_raw(&server, &ctx, &Method::POST, &path, Some(&user), text).await;
-            assert_refused(&response, 404, "not_found", &Value::Null);
+            assert_eq!(totals(&ctx).await, before, "{route}");
+            trashed.push(id.to_string());
+        }
+        let (before, left) = (totals(&ctx).await, files(&volume));
+        let unnamable = ["999999", "0", "abc", "9007199254740992", "%FF"];
+        for (route, _) in UPLOAD_ROUTES {
+            for id in trashed.iter().map(String::as_str).chain(unnamable) {
+                let path = format!("{LIST}/{id}/{route}");
+                let response = post_parts(app, Some(&user), &path, &parts).await;
+                assert_refused(&response, 404, "not_found", &Value::Null);
+                // Whatever the body is.
+                let text = "x".to_owned();
+                let response =
+                    send_raw(&server, &ctx, &Method::POST, &path, Some(&user), text).await;
+                assert_refused(&response, 404, "not_found", &Value::Null);
+            }
         }
         assert_eq!((totals(&ctx).await, files(&volume)), (before, left));
     })
@@ -512,6 +565,8 @@ async fn a_save_that_fails_after_the_file_is_stored_is_500_and_changes_no_row() 
         let user = writer(&ctx).await;
         let id = create(&server, &ctx, &user, "Hír").await;
         let before = (totals(&ctx).await, stored(&ctx, id).await);
+        // The post has an index image, so the rule refuses every update of its
+        // row, the gallery's append included, and every new post.
         write(
             &ctx,
             "ALTER TABLE posts ADD CONSTRAINT no_image CHECK (index_image IS NULL) NOT VALID",
@@ -521,8 +576,11 @@ async fn a_save_that_fails_after_the_file_is_stored_is_500_and_changes_no_row() 
         let body = post("Hír");
         let response = send(&server, &ctx, &Method::POST, LIST, &user, &body).await;
         assert_eq!(response.status_code(), 500);
-        let response = upload((&server, &ctx), Some(&user), id).await;
-        assert_eq!(response.status_code(), 500);
+        for (route, _) in UPLOAD_ROUTES {
+            let path = format!("{LIST}/{id}/{route}");
+            let response = post_parts((&server, &ctx), Some(&user), &path, &[still_gif()]).await;
+            assert_eq!(response.status_code(), 500, "{route}");
+        }
         drop(guard);
         // Each warning names the file that may be left and the broken rule,
         // and no value of the row.
@@ -535,19 +593,24 @@ async fn a_save_that_fails_after_the_file_is_stored_is_500_and_changes_no_row() 
             .iter()
             .map(|(_, line)| line["fields"]["post_id"].as_i64())
             .collect();
-        assert_eq!(posts, [None, Some(id)]);
-        for (text, line) in &warnings {
+        assert_eq!(posts, [None, Some(id), Some(id)]);
+        let folders = ["posts_images/index"]
+            .into_iter()
+            .chain(UPLOAD_ROUTES.map(|(_, folder)| folder));
+        for ((text, line), folder) in warnings.iter().zip(folders) {
             assert_eq!(line["level"], "WARN", "{text}");
             let path = line["fields"]["path"].as_str().expect("a path");
-            assert!(files(&volume).iter().any(|file| file.ends_with(path)));
+            let path = PathBuf::from(path);
+            assert_eq!(path.parent(), Some(Path::new(folder)), "{text}");
+            assert!(files(&volume).contains(&path), "{text}");
             let error = line["fields"]["error"].as_str().expect("an error");
             assert!(error.contains("no_image"), "{text}");
             assert!(!text.contains("Hír"), "{text}");
         }
         assert_eq!((totals(&ctx).await, stored(&ctx, id).await), before);
         // The new files are harmless orphans (ADR 0011 §6).
-        assert_eq!(files(&volume).len(), 3);
-        assert_uploads(&ctx, "failed", 2);
+        assert_eq!(files(&volume).len(), 4);
+        assert_uploads(&ctx, "failed", 3);
     })
     .await;
 }

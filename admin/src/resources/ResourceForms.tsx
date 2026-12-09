@@ -20,9 +20,10 @@
  *   save would still call them to the list.
  * - A refusal that no input shows is a notification with the envelope's
  *   `params` filled in (ADR 0021 §4). ra-core's own leaves the placeholders.
- * - A new record whose image could not be uploaded exists, without it
- *   (`SavedWithoutImageError`). The create page says so and leads to the edit
- *   page, where the image can be chosen again. Its form is gone at once, so
+ * - A new record whose images could not be uploaded exists, without them
+ *   (`SavedWithoutImageError`). The create page says so, with the names of the
+ *   files that a gallery misses, and leads to the edit page, where they can be
+ *   chosen again. Its form is gone at once, so
  *   that it cannot create the record a second time: React may take seconds to
  *   show the next page on a busy computer.
  * - A record that cannot be read shows why, in the server's Hungarian
@@ -120,8 +121,14 @@ function useSaved(
   }
 }
 
-/** The notice of a new record whose image could not be uploaded. */
+/** The notice of a new record whose one image could not be uploaded. */
 const SAVED_WITHOUT_IMAGE: MessageKey = "app.form.image.saved_without"
+
+/** The notice of a new record whose gallery misses files. */
+const SAVED_WITHOUT_FILES: MessageKey = "app.form.gallery.saved_without"
+
+/** The most files that the notice names: a gallery can have a hundred. */
+const NAMED_FILES = 10
 
 /**
  * The create page of a resource.
@@ -132,7 +139,7 @@ const SAVED_WITHOUT_IMAGE: MessageKey = "app.form.image.saved_without"
  *   `mutationOptions.onError` to the notification of the refusal, or, for a
  *   {@link SavedWithoutImageError}, to the way on to the edit page.
  * @returns the page; without the form once a record was saved without its
- *   image.
+ *   images.
  */
 export function ResourceCreate({
   redirect: to = "list",
@@ -154,10 +161,17 @@ export function ResourceCreate({
       saveRejected(error)
       return
     }
-    const { cause, id } = error
-    notify(SAVED_WITHOUT_IMAGE, {
+    const { cause, id, missing } = error
+    const names = missing.slice(0, NAMED_FILES)
+    if (missing.length > NAMED_FILES) {
+      names.push("…")
+    }
+    notify(missing.length === 0 ? SAVED_WITHOUT_IMAGE : SAVED_WITHOUT_FILES, {
       type: "warning",
-      messageArgs: { reason: translate(cause.message, rejectionValues(cause)) },
+      messageArgs: {
+        names: names.join(", "),
+        reason: translate(cause.message, rejectionValues(cause)),
+      },
       // It is too long for the usual four seconds.
       autoHideDuration: 15_000,
     })

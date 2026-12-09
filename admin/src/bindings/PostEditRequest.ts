@@ -3,7 +3,7 @@ import type { CalendarDate } from "./CalendarDate";
 
 /**
  * The body of a post update: the members of `PostRequest`, under the same
- * rules, and the index image.
+ * rules, the index image and the gallery.
  *
  * The image is always sent: the address that the post's `index_image` has
  * keeps it, and the address that one of the post's revisions shows brings that
@@ -11,6 +11,13 @@ import type { CalendarDate } from "./CalendarDate";
  * `null` with `post.index_image_required`: an image can be replaced, never
  * cleared. A new image is uploaded on its own,
  * `POST /api/admin/posts/{id}/index_image`.
+ *
+ * The gallery is always sent whole, in the order to store: the addresses that
+ * the post's `images` has, without those to take out, and any that the
+ * `images` of one of the post's revisions shows, to bring them back. Any other
+ * address is refused with `field_unknown_image`, and a repeated one counts
+ * once. A new image is added to the end on its own,
+ * `POST /api/admin/posts/{id}/images`.
  */
 export type PostEditRequest = { 
 /**
@@ -18,6 +25,10 @@ export type PostEditRequest = {
  * that has none.
  */
 index_image: string | null, 
+/**
+ * The addresses of the gallery after the save, in order; `[]` for none.
+ */
+images: Array<string>, 
 /**
  * The post's title.
  */

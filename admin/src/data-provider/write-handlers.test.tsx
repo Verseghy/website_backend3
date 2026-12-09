@@ -8,7 +8,7 @@
  */
 import { screen } from "@testing-library/react"
 import { HttpError, ValidationError } from "ra-core"
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
 import { renderHungarian } from "@/test/render"
@@ -16,6 +16,7 @@ import { renderHungarian } from "@/test/render"
 import { DataProviderConfigError, createDataProvider } from "./data-provider"
 import { UnreadableAnswerError } from "./list-handlers"
 import { LOADED_REVISION } from "./loaded-revision"
+import { noteStoredFile, storedFile } from "./stored-files"
 import {
   SavedWithoutImageError,
   createWriteHandlers,
@@ -198,7 +199,14 @@ interface Pictured {
 const OLD: Pictured = { id: 7, title: "Régi", image: "/storage/a.png" }
 const UPLOADED: Pictured = { ...OLD, image: "/storage/b.png" }
 
-const FILE = new File(["x"], "kep.png", { type: "image/png" })
+/**
+ * The chosen file, a new one for each test: a stored file stays noted
+ * (`./stored-files.ts`), so a later test would not upload the same `File`.
+ */
+let FILE: File
+beforeEach(() => {
+  FILE = new File(["x"], "kep.png", { type: "image/png" })
+})
 
 /**
  * The data provider with the write handlers of a resource with an image.
@@ -503,6 +511,12 @@ describe("an update with an image", () => {
       json(200, { ...UPLOADED, id: 8 })
     )
     await expect(saved).rejects.toMatchObject({ status: 422 })
+    // For the input, which says that the file is saved.
+    expect(storedFile(FILE)).toEqual({
+      path: "/pictured",
+      id: 7,
+      address: UPLOADED.image,
+    })
     await save({ image: FILE, title: "Új" })
     await save({ image: FILE }, 8)
     expect(sentTo(fetch)).toEqual([
@@ -532,6 +546,261 @@ describe("an update with an image", () => {
       body: expect.not.objectContaining({ errors: expect.anything() }),
     })
   })
+})
+
+describe("a save with a gallery", () => {
+  /** The probe record: a title, an image of its own and a list of images. */
+  interface Album extends Pictured {
+    readonly images: readonly string[]
+  }
+
+  /** The record, as stored before each save. */
+  const ALBUM: Album = { ...OLD, images: ["/a.png"] }
+
+  /**
+   * A chosen file.
+   *
+   * @param name - its name.
+   * @returns the file.
+   */
+  const file = (name: string) => new File(["x"], name, { type: "image/png" })
+
+  /** A refusal of a file's content. */
+  const CORRUPT = {
+    error: "image_corrupt",
+    description: "d",
+    field: "file",
+    params: { format: "PNG" },
+  }
+
+  /**
+   * The provider of the albums, over a server that keeps one.
+   *
+   * @param refuse - answers the upload of a file, by its name, in the server's
+   *   place.
+   * @param createsWithImage - the option of the same name.
+   * @returns `create` and `update`, which take the form's values, and `sent`,
+   *   each request: its path, and the uploaded file's name or the JSON body.
+   */
+  function setUpAlbums(
+    refuse: (name: string) => Response | undefined = () => undefined,
+    createsWithImage = true
+  ) {
+    let album = ALBUM
+    const sent: [string, unknown][] = []
+    const provider = createDataProvider({
+      apiBaseUrl: "/api",
+      resources: {
+        albums: createWriteHandlers<Album>({
+          path: "/albums",
+          parseRow: (value) => value as Album,
+          toRequest: ({ title }) => ({ title }),
+          toUpdateRequest: ({ title, image, images }) => ({
+            title,
+            image,
+            images,
+          }),
+          imageField: "image",
+          createsWithImage,
+          galleryField: "images",
+        }),
+      },
+      fetch: async (url, init) => {
+        const path = String(url).replace("/api", "")
+        if (!(init?.body instanceof FormData)) {
+          const body = JSON.parse(String(init?.body)) as Partial<Album>
+          sent.push([path, body])
+          album = { ...album, ...body }
+          return json(200, album)()
+        }
+        const { name } = init.body.get("file") as File
+        sent.push([path, name])
+        const refusal = refuse(name)
+        if (refusal !== undefined) {
+          return refusal
+        }
+        album = path.endsWith("/images")
+          ? { ...album, images: [...album.images, `/new/${name}`] }
+          : { ...album, image: `/new/${name}` }
+        return json(200, album)()
+      },
+      sessionExpiry: createSessionExpiry(),
+    })
+    const rejection = (save: Promise<unknown>) =>
+      save.then(
+        () => undefined,
+        (reason: unknown) => reason
+      )
+    return {
+      sent,
+      rejection,
+      create: (data: Readonly<Record<string, unknown>>) => {
+        album = { ...ALBUM, images: [] }
+        return provider.create("albums", { data: { title: "Régi", ...data } })
+      },
+      update: (data: Readonly<Record<string, unknown>>) =>
+        provider.update("albums", {
+          id: ALBUM.id,
+          data: { ...ALBUM, ...data },
+          previousData: ALBUM,
+        }),
+    }
+  }
+
+  it("uploads the new files one by one, in their order, and nothing else when nothing else changed", async () => {
+    const { sent, update } = setUpAlbums()
+    const images = ["/a.png", file("c.png"), file("b.png")]
+    await expect(update({ image: file("i.png"), images })).resolves.toEqual({
+      data: {
+        ...ALBUM,
+        image: "/new/i.png",
+        images: ["/a.png", "/new/c.png", "/new/b.png"],
+      },
+    })
+    expect(sent).toEqual([
+      ["/albums/7/image", "i.png"],
+      ["/albums/7/images", "c.png"],
+      ["/albums/7/images", "b.png"],
+    ])
+  })
+
+  it("saves the form's list after the uploads when it differs from the server's", async () => {
+    const { sent, update } = setUpAlbums()
+    // One image is taken out, and one brought back behind the new one.
+    await update({ images: [file("b.png"), "/old.png"] })
+    expect(sent).toEqual([
+      ["/albums/7/images", "b.png"],
+      [
+        "/albums/7",
+        {
+          title: "Régi",
+          image: ALBUM.image,
+          images: ["/new/b.png", "/old.png"],
+        },
+      ],
+    ])
+  })
+
+  it("shows every refused file at its place, and sends only what is missing the next time", async () => {
+    const { sent, rejection, update } = setUpAlbums((name) =>
+      name.startsWith("bad") ? json(422, CORRUPT)() : undefined
+    )
+    const [first, good, second] = [file("bad1"), file("good"), file("bad2")]
+    const images = ["/a.png", first, good, second]
+    const error = await rejection(update({ title: "Új", images }))
+    expect(error).toBeInstanceOf(HttpError)
+    const message = expect.stringContaining("errors.image_corrupt")
+    expect(error).toMatchObject({ status: 422 })
+    expect((error as HttpError).body.errors).toEqual({
+      images: { 1: message, 3: message },
+    })
+    expect(sent.map(([, what]) => what)).toEqual(["bad1", "good", "bad2"])
+    // The album has the good one already, which its input says.
+    expect(storedFile(good)).toEqual({
+      path: "/albums",
+      id: 7,
+      address: "/new/good",
+    })
+    expect([first, second].map(storedFile)).toEqual([undefined, undefined])
+
+    sent.length = 0
+    await update({ title: "Új", images: ["/a.png", good] })
+    expect(sent).toEqual([
+      [
+        "/albums/7",
+        { title: "Új", image: ALBUM.image, images: ["/a.png", "/new/good"] },
+      ],
+    ])
+  })
+
+  it("uploads a file that was stored for another resource's record of the same id", async () => {
+    const { sent, update } = setUpAlbums()
+    const other = file("b.png")
+    noteStoredFile(other, { path: "/pictured", id: ALBUM.id, address: "/b" })
+    await update({ images: [other] })
+    expect(sent[0]).toEqual(["/albums/7/images", "b.png"])
+    expect(storedFile(other)).toMatchObject({ path: "/albums", id: 7 })
+  })
+
+  it.each([
+    [
+      "the writer lock",
+      json(403, {
+        error: "post.published_locked",
+        description: "d",
+        field: null,
+        params: {},
+      }),
+      { status: 403, message: "errors.post.published_locked" },
+    ],
+    [
+      "a lost network",
+      () => {
+        throw new TypeError("Failed to fetch")
+      },
+      { message: "ra.notification.http_error" },
+    ],
+  ])("sends nothing more after %s", async (_what, answer, expected) => {
+    const { sent, rejection, update } = setUpAlbums((name) =>
+      name === "b.png" ? answer() : undefined
+    )
+    const images = ["a.png", "b.png", "c.png"].map(file)
+    const error = await rejection(update({ images }))
+    expect(error).toMatchObject(expected)
+    expect(error).not.toHaveProperty("body.errors")
+    expect(sent.map(([, what]) => what)).toEqual(["a.png", "b.png"])
+  })
+
+  it.each([
+    [true, [["/albums", "i.png"]]],
+    [
+      false,
+      [
+        ["/albums", { title: "Régi" }],
+        ["/albums/7/image", "i.png"],
+      ],
+    ],
+  ])(
+    "uploads a new record's list after the record (with its image: %s)",
+    async (createsWithImage, first) => {
+      const { sent, create } = setUpAlbums(undefined, createsWithImage)
+      const images = [file("b.png"), file("a.png")]
+      const { data } = await create({ image: file("i.png"), images })
+      expect(data).toMatchObject({
+        image: "/new/i.png",
+        images: ["/new/b.png", "/new/a.png"],
+      })
+      expect(sent).toEqual([
+        ...first,
+        ["/albums/7/images", "b.png"],
+        ["/albums/7/images", "a.png"],
+      ])
+    }
+  )
+
+  it.each([
+    ["refused files", json(422, CORRUPT), 422, ["bad1", "bad2"]],
+    [
+      "a lost network",
+      () => {
+        throw new TypeError("Failed to fetch")
+      },
+      undefined,
+      ["bad1", "good2", "bad2"],
+    ],
+  ])(
+    "names the files that a new record misses after %s",
+    async (_what, answer, status, missing) => {
+      const { rejection, create } = setUpAlbums((name) =>
+        name.startsWith("bad") ? answer() : undefined
+      )
+      const images = ["good1", "bad1", "good2", "bad2"].map(file)
+      const error = await rejection(create({ image: file("i.png"), images }))
+      expect(error).toBeInstanceOf(SavedWithoutImageError)
+      expect(error).toMatchObject({ id: 7, status, missing })
+      expect(error).not.toHaveProperty("body")
+    }
+  )
 })
 
 describe("saveRefusalError", () => {
