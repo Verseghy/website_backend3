@@ -114,7 +114,10 @@
 //! guards `user.own_credential` (ADR 0062 §1), again `user.admin_account`
 //! (ADR 0007 §6), and `user.more_rights` for an account with a permission
 //! that the issuer lacks (ADR 0062 §2), for which
-//! `crate::domain::authz::check_credential_issue` gives the reason.
+//! `crate::domain::authz::check_credential_issue` gives the reason. Using
+//! a reset link adds `reset.invalid_or_expired`, the one `422` of every link
+//! that sets no password. It is no `401`, which tells the admin that a session
+//! ended.
 //!
 //! The media library adds the refusals of its paths and new names (parity
 //! FILE-01, ADR 0015 §6): `media.invalid_path`, `media.invalid_name`,
@@ -453,6 +456,13 @@ pub enum ErrorCode {
     /// code now. `field`: the code.
     #[serde(rename = "totp.code_wrong")]
     TotpCodeWrong,
+    /// `422`: a reset link sets no password. It is unknown, used or expired,
+    /// a newer one replaced it, or the account or its issuer changed
+    /// meanwhile; the body never says which
+    /// (`crate::controllers::admin::credentials::reset_password` says what its
+    /// time shows, and to whom).
+    #[serde(rename = "reset.invalid_or_expired")]
+    ResetInvalidOrExpired,
 }
 
 impl ErrorCode {
@@ -552,7 +562,9 @@ impl ErrorCode {
             | Self::PasswordUnchanged
             // A typed code of two-factor sign-in (ADR 0006 §6).
             | Self::TotpCodeMalformed
-            | Self::TotpCodeWrong => 422,
+            | Self::TotpCodeWrong
+            // A one-time reset link (ADR 0006 §5).
+            | Self::ResetInvalidOrExpired => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
             // rows, or the folder on the volume, decide, not the submitted
             // value alone, and rows that depend on the target.
@@ -733,6 +745,7 @@ impl ErrorCode {
             Self::TotpCodeWrong => {
                 "The code is not the authenticator app's current code for the new secret"
             }
+            Self::ResetInvalidOrExpired => "The reset link is invalid or has expired",
         }
     }
 }
@@ -932,6 +945,11 @@ mod tests {
             (ErrorCode::TotpNotStarted, 409, "totp.not_started"),
             (ErrorCode::TotpCodeMalformed, 422, "totp.code_malformed"),
             (ErrorCode::TotpCodeWrong, 422, "totp.code_wrong"),
+            (
+                ErrorCode::ResetInvalidOrExpired,
+                422,
+                "reset.invalid_or_expired",
+            ),
         ] {
             assert_eq!(code.status(), status, "{code:?}");
             assert_eq!(serde_json::to_value(code).expect("serializes"), json!(wire));
@@ -991,7 +1009,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

@@ -8,9 +8,13 @@
 //!   transaction.
 //! - [`reset`] forgets the failures of the key, on the transaction of the
 //!   success.
+//! - [`end_lock`] forgets the failures of another key, which the success
+//!   proves the right to: the use of a reset link ends the lock of its
+//!   account's e-mail address (ADR 0066 §3).
 //! - [`purge_expired`] removes the rows that no longer count, for the daily
 //!   `purge_login_throttle` task. Otherwise only a success removes a row: the
-//!   counter of its own key, never the row of a client network.
+//!   counter of its own key, or of the address whose account a reset link
+//!   gave a new password, never the row of a client network.
 //!
 //! The rules are `crate::domain::throttle`'s. The counters of the keys are
 //! rows of `login_throttle_accounts`, and the failures of the client
@@ -38,10 +42,13 @@
 //! secret like a wrong one. If only the failures failed, every guess would be
 //! answered and none counted.
 //!
-//! **Lock order.** A transaction of an attempt locks at most one row of each
-//! table, the key's first, so two of them never wait for each other. The
-//! purge locks many rows, but of one table per transaction, so it can wait
-//! for an attempt and never in a circle with one.
+//! **Lock order.** A transaction of an attempt waits for at most one row of
+//! each table, the key's first, so two of them never wait for each other.
+//! The use of a reset link takes a second counter later, that of its
+//! account's address ([`end_lock`]), but only when no other transaction holds
+//! it: it never waits for that row, so it closes no circle either. The purge
+//! locks many rows, but of one table per transaction, so it can wait for an
+//! attempt and never in a circle with one.
 //!
 //! **Connections.** Attempts of one key or one client address wait for each
 //! other's row locks, each with a connection of the pool. The handlers
@@ -112,6 +119,15 @@ const REMOVE: &str = concat!(
     "DELETE FROM login_throttle_accounts WHERE key_sha256 = ",
     key_sha256!(),
     " RETURNING failures, last_failed_at"
+);
+
+/// Removes the counter of the key `$1`, unless another transaction holds its
+/// row: `SKIP LOCKED` leaves that row to it instead of waiting.
+const REMOVE_UNLESS_HELD: &str = concat!(
+    "DELETE FROM login_throttle_accounts WHERE key_sha256 IN \
+     (SELECT key_sha256 FROM login_throttle_accounts WHERE key_sha256 = ",
+    key_sha256!(),
+    " FOR UPDATE SKIP LOCKED)"
 );
 
 /// Locks the failures of the client network `$1`, if it has any, and returns
@@ -381,6 +397,39 @@ pub async fn reset(
         None => Vec::new(),
     };
     Ok(locked(rules, now, counter, &failed_at).map_or(Ok(()), Err))
+}
+
+/// Ends a lock that failed attempts put on `key`, by forgetting its failures
+/// on `txn`, for a success that proves the right to the key's account without
+/// trying its secret: the use of a reset link ends the lock of its account's
+/// e-mail address (ADR 0066 §3; research: DECISIONS R50 (D221)). The failures
+/// of every client address stay, as after [`reset`].
+///
+/// - `txn`: the transaction of that success, so that the counter goes only
+///   when the success is recorded. The caller commits it.
+/// - `key`: the counter to forget, such as `ThrottleKey::email` of the
+///   account's stored address. PostgreSQL folds it as every attempt's, so
+///   every spelling that finds the account shares it.
+///
+/// It never waits: a counter whose row another transaction holds is left to
+/// that transaction. The caller has locked rows that a sign-in locks after
+/// this counter's (its client address and its account), so waiting could
+/// close a circle (the module documentation says why). Only an attempt that
+/// records its outcome on the same address at that very moment, or the
+/// purge, holds the row, and the counter then stays as that transaction
+/// leaves it.
+///
+/// Returns whether a counter was removed: `false` when there was none, or
+/// when another transaction held it.
+///
+/// # Errors
+///
+/// [`ModelError`] when the statement fails.
+pub async fn end_lock(txn: &DatabaseTransaction, key: &ThrottleKey) -> ModelResult<bool> {
+    let removed = txn
+        .execute_raw(statement(REMOVE_UNLESS_HELD, key, []))
+        .await?;
+    Ok(removed.rows_affected() > 0)
 }
 
 /// How many rows [`purge_expired`] removed.

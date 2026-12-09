@@ -1,6 +1,6 @@
 //! The password rule of ADR 0006 §6: the one rule of every path that sets a
-//! password (the own password change, and later the reset link and the
-//! change of a temporary password).
+//! password (the own password change, the reset link, and later the change of
+//! a temporary password).
 //!
 //! A new password has [`MIN_PASSWORD_CHARS`] to [`MAX_PASSWORD_CHARS`]
 //! characters, and that is all: there are no composition rules, and nothing

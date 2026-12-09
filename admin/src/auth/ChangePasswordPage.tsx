@@ -13,6 +13,9 @@
  * `401 invalid_credentials`, which is no ended session, so the in-place
  * sign-in does not open (`session-expiry.ts`).
  *
+ * The inputs of the new password are the reset page's too
+ * (`ResetPasswordPage.tsx`).
+ *
  * The form is react-hook-form's own, never ra-core's `Form`: that one fills
  * its inputs from the location (`?source=` and `state.record`), so a link
  * could choose the new password, which the user would see only as dots.
@@ -231,25 +234,7 @@ function PasswordInputs({ pending, submit }: PasswordInputsProps) {
           validate={REQUIRED}
           aria-required
         />
-        <TextInput
-          label={NEW_LABEL}
-          source="new_password"
-          type="password"
-          autoComplete="new-password"
-          helperText={t("auth.change_password.new_hint", {
-            ...PASSWORD_LIMITS,
-          })}
-          validate={REQUIRED}
-          aria-required
-        />
-        <TextInput
-          label={REPEAT_LABEL}
-          source="repeated_password"
-          type="password"
-          autoComplete="new-password"
-          validate={REPEATED}
-          aria-required
-        />
+        <NewPasswordInputs />
         <Button
           type="submit"
           className="cursor-pointer self-start"
@@ -259,5 +244,37 @@ function PasswordInputs({ pending, submit }: PasswordInputsProps) {
         </Button>
       </form>
     </FormProvider>
+  )
+}
+
+/**
+ * The inputs `new_password`, with the length limits below it, and
+ * `repeated_password`, which must be the same. They belong in a
+ * react-hook-form form with both values.
+ */
+export function NewPasswordInputs() {
+  const t = useT()
+  return (
+    <>
+      <TextInput
+        label={NEW_LABEL}
+        source="new_password"
+        type="password"
+        autoComplete="new-password"
+        helperText={t("auth.change_password.new_hint", {
+          ...PASSWORD_LIMITS,
+        })}
+        validate={REQUIRED}
+        aria-required
+      />
+      <TextInput
+        label={REPEAT_LABEL}
+        source="repeated_password"
+        type="password"
+        autoComplete="new-password"
+        validate={REPEATED}
+        aria-required
+      />
+    </>
   )
 }

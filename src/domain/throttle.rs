@@ -451,15 +451,16 @@ fn later(instant: DateTime<Utc>, delta: TimeDelta) -> DateTime<Utc> {
         .unwrap_or(DateTime::<Utc>::MAX_UTC)
 }
 
-/// What a throttle counter counts: the e-mail address that an attempt named.
+/// What a throttle counter counts: the e-mail address that an attempt named,
+/// or the reset link that it tried to use.
 ///
 /// The text goes to PostgreSQL, which folds it with `lower()` and stores
 /// only its SHA-256 (`crate::models::login_throttle` says why). It starts
-/// with the kind of secret it guards, so that a counter of another kind (a
-/// reset link, ADR 0023 §3) can never share a typed address's.
+/// with the kind of secret it guards, so that a reset link's counter can
+/// never be a typed address's (ADR 0023 §3).
 ///
-/// It holds what the caller typed, which may be anything, a password in the
-/// wrong field included: never log it.
+/// An address's key holds what the caller typed, which may be anything, a
+/// password in the wrong field included: never log a key.
 // No `Debug`, so that it cannot be logged by mistake.
 #[derive(Clone)]
 pub struct ThrottleKey(String);
@@ -485,6 +486,25 @@ impl ThrottleKey {
         let typed = email.chars().take(MAX_CHARS + 1);
         let bindable = typed.map(|c| if c == '\0' { '\u{fffd}' } else { c });
         Self("email:".chars().chain(bindable).collect())
+    }
+
+    /// The counter of the reset link whose token has the SHA-256
+    /// `token_sha256`, whether such a link was ever issued or not.
+    ///
+    /// - `token_sha256`: `super::credentials::reset_token_sha256` of the token
+    ///   as sent.
+    ///
+    /// Hex in lower case, which `lower()` leaves as it is: folding base64
+    /// would give two tokens one counter.
+    #[must_use]
+    pub fn reset_link(token_sha256: [u8; 32]) -> Self {
+        use std::fmt::Write as _;
+        let mut key = String::from("reset_link:");
+        for byte in token_sha256 {
+            // Writing to a String cannot fail.
+            let _ = write!(key, "{byte:02x}");
+        }
+        Self(key)
     }
 
     /// The text to bind as the query parameter.
@@ -707,6 +727,16 @@ mod tests {
         ] {
             assert_eq!(ThrottleKey::email(email).as_str(), key, "{email:?}");
         }
+    }
+
+    #[test]
+    fn a_reset_links_key_is_the_hash_in_lower_case_hex() {
+        let mut sha256 = [0xab; 32];
+        sha256[0] = 0x07;
+        assert_eq!(
+            ThrottleKey::reset_link(sha256).as_str(),
+            format!("reset_link:07{}", "ab".repeat(31))
+        );
     }
 
     #[test]
@@ -1091,6 +1121,31 @@ mod tests {
             if !email.contains('\0') {
                 prop_assert_eq!(key.as_str(), format!("email:{email}"));
             }
+        }
+
+        /// A reset link's key keeps every bit of its hash through PostgreSQL's
+        /// `lower()`, and is never an address's key.
+        #[test]
+        fn a_reset_links_key_keeps_its_hash_and_its_kind(
+            sha256 in any::<[u8; 32]>(),
+            other in any::<[u8; 32]>(),
+        ) {
+            let key = ThrottleKey::reset_link(sha256);
+            let hex = key.as_str().strip_prefix("reset_link:");
+            prop_assert!(hex.is_some(), "{}", key.as_str());
+            let hex = hex.unwrap_or_default();
+            prop_assert_eq!(hex.len(), 64);
+            prop_assert!(hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+            let decoded = (0..32)
+                .map(|at| u8::from_str_radix(hex.get(2 * at..2 * at + 2).unwrap_or_default(), 16))
+                .collect::<Result<Vec<u8>, _>>();
+            prop_assert_eq!(decoded, Ok(sha256.to_vec()));
+            // PostgreSQL folds a key with `lower()`, which leaves lower-case
+            // ASCII as it is.
+            prop_assert_eq!(key.as_str().to_lowercase(), key.as_str());
+            prop_assert!(!key.as_str().starts_with("email:"));
+            let other_key = ThrottleKey::reset_link(other);
+            prop_assert_eq!(other_key.as_str() == key.as_str(), other == sha256);
         }
     }
 }

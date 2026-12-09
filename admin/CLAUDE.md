@@ -270,9 +270,10 @@ ADR 0005 (bindings) before changing anything here.
   API type has one (ADR 0005), and `src/auth/scripts-sign-in.test.ts` fails
   on a source that names the path or imports them.
   `checkError` signs out on `401` only, never on `403`. Every page needs a
-  session (`requireAuth` in `src/App.tsx`); the only page without one is the
-  Hungarian sign-in screen `src/auth/SignInPage.tsx`, which replaces the
-  kit's login page and carries the source link. A refused request's message
+  session (`requireAuth` in `src/App.tsx`), except two, which both carry the
+  source link: the Hungarian sign-in screen `src/auth/SignInPage.tsx`, which
+  replaces the kit's login page, and the page of a one-time reset link,
+  `src/auth/ResetPasswordPage.tsx` (below). A refused request's message
   comes from its error envelope through `src/api/error-envelope.ts`
   (`errors.<code>`, or the server's text for an unknown code, ADR 0021 §4).
   A data-provider handler rejects a refused answer with `refusalError`
@@ -300,7 +301,12 @@ ADR 0005 (bindings) before changing anything here.
   around the layout, then shows the forced „Jelszó módosítása” at every
   address, as long as the auth provider's `passwordChangeDue` says so, and
   afterwards the page that was asked for. A page outside the layout
-  (`CustomRoutes noLayout`) would escape it.
+  (`CustomRoutes noLayout`) escapes it, so only the reset page is one.
+  „Jelszó visszaállítása” (`/admin/jelszo-visszaallitas#token=...`, ADR 0006
+  §5) sets a new password with a one-time link, without a session, through the
+  auth provider's `resetPassword`. The token is the credential: the page reads
+  it from the fragment, which browsers never send, and posts it in the body.
+  Never put it into a query, a path, a notification or storage.
   „Fiókom” opens `src/auth/AccountPage.tsx` (ADR 0006 §7), which saves the own
   name and e-mail address with the auth provider's `updateAccount` and links
   to the password change. A new address needs the current password. The

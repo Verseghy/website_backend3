@@ -158,6 +158,13 @@ pub fn table() -> Vec<AdminRoute> {
         // A script's sign-in: it issues the Bearer token, so it cannot ask
         // for one either (ADR 0006 §3).
         AdminRoute::post("/auth/token", Requirement::Public, auth::token),
+        // The use of a one-time reset link: whoever needs it cannot sign in
+        // (ADR 0006 §5).
+        AdminRoute::post(
+            "/auth/reset-password",
+            Requirement::Public,
+            credentials::reset_password,
+        ),
         // The account's own data: any signed-in account, also one that must
         // first set a new password (ADR 0006 §4, ADR 0007 §7).
         AdminRoute::get("/auth/me", Requirement::AnyActiveUser, auth::me)
@@ -911,16 +918,16 @@ mod tests {
             let path = path.to_owned();
             (Method::POST, path, requirement, scopes, RequestBody::Json)
         };
+        let public_post = |path: &str| {
+            let requirement = Requirement::Public;
+            let path = path.to_owned();
+            (Method::POST, path, requirement, full, RequestBody::Json)
+        };
         // The routes of the auth slices; later slices add theirs beside them
         // (`tests/requests/admin_routes.rs` checks the whole table).
         for expected in [
-            (
-                Method::POST,
-                "/api/admin/auth/login".to_owned(),
-                Requirement::Public,
-                &[SessionScope::Admin][..],
-                RequestBody::Json,
-            ),
+            public_post("/api/admin/auth/login"),
+            public_post("/api/admin/auth/reset-password"),
             (
                 Method::GET,
                 "/api/admin/auth/me".to_owned(),

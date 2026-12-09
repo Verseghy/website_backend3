@@ -534,12 +534,14 @@ where
     })
 }
 
-/// One attempt at a password behind the sign-in throttle, a sign-in or the
+/// One attempt at a secret behind the sign-in throttle: a sign-in, the
 /// confirmation of an own password or e-mail address change
-/// ([`super::account`]): what its steps in the database need.
+/// ([`super::account`]), turning two-factor sign-in off
+/// ([`super::two_factor`]), or the use of a reset link
+/// ([`super::credentials`]). It holds what its steps in the database need.
 ///
 /// A step owns a clone of it, because it outlives a request that is dropped
-/// ([`SignInConnections::step`]).
+/// ([`SignInConnections::step`]; ADR 0057 §1, ADR 0060, ADR 0065, ADR 0066).
 // No `Debug`, as for the `ThrottleKey` in it.
 #[derive(Clone)]
 pub(super) struct Attempt {
@@ -556,7 +558,7 @@ pub(super) struct Attempt {
     /// (recipe 7 step 1 of the project skill), the throttle's "now" and the
     /// `auth_time` of a sign-in's token.
     now: DateTime<Utc>,
-    /// The throttle key of the e-mail address.
+    /// The throttle key of the e-mail address or the reset link.
     key: ThrottleKey,
     /// The request id and the client address, for the activity entries; the
     /// throttle counts on the address too.
@@ -564,7 +566,7 @@ pub(super) struct Attempt {
 }
 
 impl Attempt {
-    /// An attempt that starts now.
+    /// An attempt at the password of an e-mail address that starts now.
     ///
     /// - `ctx`: the application context.
     /// - `email`: the address as typed, or the signed-in account's.
@@ -572,23 +574,41 @@ impl Attempt {
     ///
     /// # Errors
     ///
+    /// As [`Attempt::with_key`].
+    pub(super) fn new(ctx: &AppContext, email: &str, client: RequestContext) -> Result<Self> {
+        Self::with_key(ctx, ThrottleKey::email(email), client)
+    }
+
+    /// An attempt that starts now and counts on `key`.
+    ///
+    /// - `ctx`: the application context.
+    /// - `key`: the throttle key of the secret that the attempt tries.
+    /// - `client`: the request id and the client address of the attempt.
+    ///
+    /// # Errors
+    ///
     /// An internal error when the context has no sign-in rules, no sign-in
     /// connections, no sign-in metrics or no app clock.
-    pub(super) fn new(ctx: &AppContext, email: &str, client: RequestContext) -> Result<Self> {
+    pub(super) fn with_key(
+        ctx: &AppContext,
+        key: ThrottleKey,
+        client: RequestContext,
+    ) -> Result<Self> {
         Ok(Self {
             db: ctx.db.clone(),
             connections: sign_in_connections(ctx)?,
             metrics: login_metrics(ctx)?,
             throttle: sign_in_rules(ctx)?.throttle,
             now: clock(ctx)?.now(),
-            key: ThrottleKey::email(email),
+            key,
             client,
         })
     }
 
     /// The instant of the attempt, one reading of the app clock: what a
     /// later check of the same attempt compares with, such as the steps of a
-    /// two-factor code ([`super::two_factor`]).
+    /// two-factor code ([`super::two_factor`]) or the expiry of a reset link
+    /// after its hash ([`super::credentials`]).
     pub(super) const fn now(&self) -> DateTime<Utc> {
         self.now
     }

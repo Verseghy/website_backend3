@@ -54,8 +54,8 @@
  * (`ChangePasswordPage.tsx`).
  *
  * The footer carries the source link, so the AGPL-3.0 §13 offer reaches
- * visitors who are not signed in too (ADR 0012 §4): every other admin page
- * needs a session.
+ * visitors who are not signed in too (ADR 0012 §4). The one other page
+ * without a session, `ResetPasswordPage.tsx`, carries it as well.
  */
 import { useCallback, useEffect, useState, type ComponentType } from "react"
 import { useQueryClient } from "@tanstack/react-query"

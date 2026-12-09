@@ -63,13 +63,14 @@ use crate::support::{
 };
 
 /// The routes allowed to be `Public`: the sign-in steps, which issue the
-/// session and so cannot ask for one (ADR 0006 §3, §4): the browser's
-/// sign-in and the scripts' Bearer token endpoint. The two-factor step and
-/// the reset-link redemption join this list with their slices; nothing else
-/// ever does.
-const PUBLIC_ROUTES: [(&str, &str); 2] = [
+/// session and so cannot ask for one (ADR 0006 §3, §4), that is the browser's
+/// sign-in and the scripts' Bearer token endpoint, and the use of a reset link,
+/// by someone who cannot sign in (§5). The two-factor step joins this list
+/// with its slice; nothing else ever does.
+const PUBLIC_ROUTES: [(&str, &str); 3] = [
     ("POST", "/api/admin/auth/login"),
     ("POST", "/api/admin/auth/token"),
+    ("POST", "/api/admin/auth/reset-password"),
 ];
 
 /// The routes allowed to accept a `password_change` session (ADR 0006 §4); no

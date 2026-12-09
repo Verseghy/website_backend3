@@ -205,12 +205,13 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              image, without the wait for its turn.\n\
              # TYPE media_image_optimisation_seconds histogram\n\
              # UNIT media_image_optimisation_seconds seconds\n\
-             # HELP backend3_login_failures Failed password checks that the sign-in throttle \
-             counted, with or without an account.\n\
+             # HELP backend3_login_failures Failed checks of a password, a two-factor code or a \
+             reset link that the sign-in throttle counted, with or without an account.\n\
              # TYPE backend3_login_failures counter\n\
-             # HELP backend3_login_locks Locks that failed password checks started, by target: \
-             account (an e-mail address, with or without an account) or address (a client \
-             address, or an IPv6 /64 network).\n\
+             # HELP backend3_login_locks Locks that failed checks of a password, a two-factor \
+             code or a reset link started, by target: account (an e-mail address, with or \
+             without an account, or a reset link) or address (a client address, or an IPv6 /64 \
+             network).\n\
              # TYPE backend3_login_locks counter\n\
              # HELP backend3_login_throttled Attempts that the sign-in throttle refused with \
              429.\n\

@@ -2,8 +2,9 @@
  * „Jelszó-visszaállító link” in a real browser against backend3 (parity
  * AUTH-05, AUTH-09; ADR 0006 §5): a link issued for a new account is shown
  * once, can be copied, and is gone once the dialog is closed; the account's
- * activity names the issue; and one's own account gets no link, also when the
- * server is asked directly.
+ * activity names the issue; the link sets a password once, in a browser
+ * without a session, and the account signs in with it; and one's own account
+ * gets no link, also when the server is asked directly.
  *
  * It needs the seed account, which it never changes. Accounts have no trash
  * yet, so the one that a run creates stays in the local E2E database, under a
@@ -16,6 +17,8 @@ import { SEED_ACCOUNT } from "./seed-account.ts"
 
 /** The accounts' endpoint. */
 const USERS_PATH = "/api/admin/users"
+/** The use of a link. */
+const RESET_PATH = "/api/admin/auth/reset-password"
 
 /** The button, and the dialog that it opens. */
 const TITLE = "Jelszó-visszaállító link"
@@ -80,6 +83,94 @@ test.describe("the reset link", () => {
     await dialog.getByRole("button", { name: "Link kiadása" }).click()
     await expect(field).toHaveValue(link)
     expect(await field.inputValue()).not.toBe(first)
+  })
+
+  test.describe("in the browser of the person who got it", () => {
+    // Nobody is signed in there, and the link works once. Two answers or
+    // more go in a tuple of their own: Playwright reads a bare array of two
+    // as a value with its options.
+    test.use({
+      expectedHttpErrors: [
+        [
+          { status: 401, path: "/api/admin/auth/me" },
+          { status: 422, path: RESET_PATH },
+        ],
+        { scope: "test" },
+      ],
+    })
+
+    test("is issued in the admin and sets a password once, without a session", async ({
+      page,
+      browser,
+      baseURL,
+    }) => {
+      const code = randomUUID().slice(0, 8)
+      const email = `jolan-${code}@example.org`
+      const password = "új jelszó 2027"
+
+      // The issuer signs in in a browser context of its own, so the person's
+      // page has no session before the sign-in.
+      const issuerContext = await browser.newContext({ baseURL })
+      const issuer = await issuerContext.newPage()
+      await signIn(issuer)
+      await issuer.goto("/admin/users/create")
+      await issuer
+        .getByRole("textbox", { name: /^Név/ })
+        .fill(`Jolán Minta ${code}`)
+      await issuer.getByRole("textbox", { name: /^E-mail-cím/ }).fill(email)
+      await issuer
+        .getByRole("button", { name: "Mentés és szerkesztés" })
+        .click()
+      await expect(issuer).toHaveURL(/\/admin\/users\/\d+$/)
+      await issuer.getByRole("button", { name: TITLE, exact: true }).click()
+      const dialog = issuer.getByRole("dialog", { name: TITLE })
+      await dialog.getByRole("button", { name: "Link kiadása" }).click()
+      const field = dialog.getByRole("textbox", { name: "Link" })
+      await expect(field).toHaveValue(/#token=/)
+      const link = await field.inputValue()
+      await issuerContext.close()
+
+      // The token is in the body of one request and in no address that the
+      // browser sends: Playwright reports a navigation with its fragment.
+      const token = new URL(link).hash.replace("#token=", "")
+      const addresses: string[] = []
+      page.on("request", (request) => {
+        const sent = new URL(request.url())
+        sent.hash = ""
+        addresses.push(sent.href)
+      })
+
+      const submit = async () => {
+        await page
+          .getByRole("textbox", { name: "Új jelszó", exact: true })
+          .fill(password)
+        await page
+          .getByRole("textbox", { name: "Új jelszó még egyszer" })
+          .fill(password)
+        await page.getByRole("button", { name: "Új jelszó beállítása" }).click()
+      }
+      await page.goto(link)
+      await expect(
+        page.getByRole("heading", { name: "Jelszó visszaállítása" })
+      ).toBeVisible()
+      await submit()
+      await expect(page.getByRole("status")).toHaveText(
+        "Az új jelszavad érvényes. Most már bejelentkezhetsz vele."
+      )
+
+      await page.reload()
+      await submit()
+      await expect(page.getByRole("alert")).toContainText(
+        "Ez a link érvénytelen vagy lejárt."
+      )
+
+      await page.goto("/admin/login")
+      await page.getByLabel(/^E-mail-cím/).fill(email)
+      await page.getByLabel(/^Jelszó/).fill(password)
+      await page.getByRole("button", { name: "Bejelentkezés" }).click()
+      await expect(page.getByRole("button", { name: "Profil" })).toBeVisible()
+      expect(addresses.filter((url) => url.includes(token))).toEqual([])
+    })
   })
 
   test("is not offered for one's own account, and the server refuses it", async ({

@@ -58,8 +58,9 @@
 //! extra grants ([`check_grant_change`]), on whether it is active
 //! ([`check_state_change`]) and on issuing a credential for it
 //! ([`check_credential_issue`], with ADR 0062's rule that a credential
-//! reaches no account with more rights than its issuer). The guards on its
-//! delete join them with the slice that needs them.
+//! reaches no account with more rights than its issuer), which
+//! [`credential_still_stands`] asks again when the credential is used. The
+//! guards on its delete join them with the slice that needs them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1180,8 +1181,9 @@ pub enum CredentialGuard {
 ///
 /// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
 /// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
-/// The redemption of a reset link will ask it again, with the grants of both
-/// accounts at that time (ADR 0062 §2).
+/// The redemption of a reset link asks it again, through
+/// [`credential_still_stands`], with the grants of both accounts at that time
+/// (ADR 0062 §2).
 ///
 /// # Errors
 ///
@@ -1250,6 +1252,30 @@ pub fn check_state_change(
     } else {
         Ok(())
     }
+}
+
+/// Whether a credential that an account issued may still be used: whether
+/// that account could issue it again now.
+///
+/// - `issuer`: the roles and grants that the issuer holds now. The caller has
+///   checked that the issuer is live and active.
+/// - `own_account`: whether the credential is for the issuer's own account.
+/// - `target`: the roles and grants that the account of the credential holds
+///   now.
+///
+/// The issue asked for `edit users` and [`check_credential_issue`]. Both are
+/// asked again, because a credential lives for a day or more: an account that
+/// became an admin meanwhile or gained a permission that the issuer lacks, or
+/// an issuer who is no longer one, would otherwise turn it into a way around
+/// ADR 0007 §6 and ADR 0062 §2.
+#[must_use]
+pub fn credential_still_stands(
+    issuer: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> bool {
+    Requirement::Permission(Permission::EditUsers).is_met_by(issuer)
+        && check_credential_issue(issuer, own_account, target).is_ok()
 }
 
 /// An account's access map: for each resource, the actions the account may
@@ -2049,6 +2075,35 @@ mod tests {
     }
 
     #[test]
+    fn a_credential_stands_while_its_issuer_could_issue_it_again() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        let writer = account(&[Role::Writer], &[]);
+        let writer_with_logs = account(&[Role::Writer], &[Permission::ViewLogs]);
+        for (issuer, target, expected) in [
+            (&admin, &admin, true),
+            (&admin, &writer, true),
+            (&admin, &writer_with_logs, true),
+            (&editor, &writer, true),
+            // The account became an admin, or its issuer is none any more.
+            (&editor, &admin, false),
+            // The account gained a permission that the issuer lacks
+            // (ADR 0062 §2).
+            (&editor, &writer_with_logs, false),
+            // The issuer lost `edit users`.
+            (&writer, &writer, false),
+            (&writer, &admin, false),
+        ] {
+            assert_eq!(
+                credential_still_stands(issuer, false, target),
+                expected,
+                "{issuer:?} for {target:?}"
+            );
+            assert!(!credential_still_stands(issuer, true, target));
+        }
+    }
+
+    #[test]
     fn the_writer_lock_decides_every_pair_of_stored_and_submitted_flags() {
         let locked = Err(PostSaveRefusal::PublishedLocked);
         let featured = Err(PostSaveRefusal::FeaturedRequiresPublish);
@@ -2274,6 +2329,26 @@ mod tests {
     }
 
     proptest! {
+        /// A credential that its issuer could not issue now never stands: it
+        /// stands only for an issuer with `edit users`, for an account with
+        /// no more rights than the issuer (ADR 0062 §2), and where the issue
+        /// would pass.
+        #[test]
+        fn a_credential_stands_only_where_the_issue_would_pass(
+            (issuer_roles, issuer_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+        ) {
+            let issuer = account(&issuer_roles, &issuer_extra);
+            let target = account(&target_roles, &target_extra);
+            if credential_still_stands(&issuer, own_account, &target) {
+                prop_assert!(issuer.effective().contains(&Permission::EditUsers));
+                // ADR 0062 §2: the account has no more rights than the issuer.
+                prop_assert!(target.effective().is_subset(&issuer.effective()));
+                prop_assert_eq!(check_credential_issue(&issuer, own_account, &target), Ok(()));
+            }
+        }
+
         #[test]
         fn the_admin_role_holds_every_permission(roles in roles(), grants in grants()) {
             let mut roles = roles;

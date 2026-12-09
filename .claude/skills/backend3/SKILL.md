@@ -1284,12 +1284,14 @@ outside the table; its documentation lists what a text check cannot see.
    for everything the answer records, and no hashing in it. Such a step runs
    on after a disconnect, which ADR 0057 allows a sign-in and an own password
    change, ADR 0060 an own e-mail address change
-   (`controllers/admin/account.rs`), and ADR 0065 every check of the current
+   (`controllers/admin/account.rs`), ADR 0065 every check of the current
    password on the own account page, such as turning two-factor sign-in off
-   (`controllers/admin/two_factor.rs`). The steps of any other check of a
-   password may run on only once an ADR names that check, with the
-   maintainer's answer. `Busy` and `NoConnection` are answered with
-   `server_busy_response` and count as no failure.
+   (`controllers/admin/two_factor.rs`), and ADR 0066 the use of a one-time
+   reset link (`controllers/admin/credentials.rs`; research: DECISIONS R50
+   (D219)). The steps of any other check of a password may run on only once
+   an ADR names that check, with the maintainer's answer. `Busy` and
+   `NoConnection` are answered with `server_busy_response` and count as no
+   failure.
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
    and on a new blocking helper in `src/models/users.rs` that hashes until its
    `HASHING_FUNCTIONS` names it.
@@ -1305,7 +1307,8 @@ outside the table; its documentation lists what a text check cannot see.
      2); never a permission;
    - `Requirement::AnyActiveUser`: the account's own screens („Fiókom”);
    - `Requirement::Public`: only the sign-in steps of ADR 0006, which issue
-     a session. A new one goes into `PUBLIC_ROUTES` of
+     a session, and the use of a one-time reset link (section 5), by someone
+     who cannot sign in. A new one goes into `PUBLIC_ROUTES` of
      `tests/requests/admin_routes.rs` in the same PR, with its ADR.
    An ADR 0007 section 4 row that reads "or" (the labels and authors
    pickers that `edit posts` may read, the page picker of `edit menu`)

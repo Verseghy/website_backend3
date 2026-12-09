@@ -59,11 +59,12 @@ const UPLOAD_REFUSAL_PARAMS = {
  * documents them and src/dtos/admin/write.rs, src/dtos/admin/labels.rs,
  * src/dtos/admin/authors.rs, src/dtos/admin/account.rs,
  * src/dtos/admin/users.rs and, for the password rule, src/dtos/admin/auth.rs
- * send them; the Rust tests of those modules,
- * tests/requests/admin_labels_write.rs, tests/requests/admin_labels_trash.rs,
- * tests/requests/admin_authors_trash.rs, tests/requests/account.rs,
- * tests/requests/auth_change_password.rs and
- * tests/requests/auth_password_step.rs pin the same names.
+ * send them, and src/controllers/admin/credentials.rs for a reset link; the
+ * Rust tests of those modules, tests/requests/admin_labels_write.rs,
+ * tests/requests/admin_labels_trash.rs, tests/requests/admin_authors_trash.rs,
+ * tests/requests/account.rs, tests/requests/auth_change_password.rs,
+ * tests/requests/auth_password_step.rs and
+ * tests/requests/auth_reset_password.rs pin the same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
@@ -94,6 +95,7 @@ const WRITE_REFUSAL_PARAMS = {
   "password.too_short": ["min"],
   "password.too_long": ["max"],
   "password.unchanged": [],
+  "reset.invalid_or_expired": [],
   "user.email_taken": ["email"],
   "user.own_email": [],
   "user.own_grants": [],

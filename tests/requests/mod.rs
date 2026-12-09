@@ -40,6 +40,7 @@ mod auth_logout;
 mod auth_password_hashing;
 mod auth_password_step;
 mod auth_refresh;
+mod auth_reset_password;
 mod auth_session;
 mod auth_throttle;
 mod auth_token;

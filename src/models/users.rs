@@ -72,9 +72,10 @@
 //! Revocation is [`ActiveModel::revoke_sessions`]: it increments
 //! `token_version` in one `UPDATE`, which ends every session of the account
 //! on its next request (ADR 0006 §2). Logout ([`ActiveModel::log_out`]) uses
-//! it, the own password change ([`Model::change_password`]), the issue of a
-//! reset link ([`ActiveModel::issue_reset_link`]), the deactivation and turning
-//! two-factor sign-in on or off ([`Model::enable_two_factor`],
+//! it, the own password change ([`Model::change_password`]), the issue and
+//! the use of a reset link ([`ActiveModel::issue_reset_link`],
+//! [`Model::redeem_reset_link`]), the deactivation and turning two-factor
+//! sign-in on or off ([`Model::enable_two_factor`],
 //! [`Model::disable_two_factor`] in `users/two_factor.rs`) too, and so will the
 //! other events of that section.
 //!
@@ -93,7 +94,8 @@
 //! ([`ActiveModel::log_out`]), and the own password change
 //! `password_changed` ([`Model::change_password`]). A reset link issued for an
 //! account writes `reset_link_issued` ([`ActiveModel::issue_reset_link`]), with
-//! the issuer as its actor. Each entry is about the
+//! the issuer as its actor, and its use `password_changed`
+//! ([`Model::redeem_reset_link`]), with the account. Each entry is about the
 //! account (`entity` `users/<id>`, never a label: ADR 0011 §5 keeps names of
 //! people out of the log) and holds the request id and the client address of
 //! the request ([`RequestContext`]). The entries of a completed sign-in, a
@@ -138,7 +140,7 @@ use super::{
 };
 use crate::domain::{
     activity::{Action, Actor},
-    authz::{AccountGrants, Role},
+    authz::{AccountGrants, Role, credential_still_stands},
     email_address,
     password_hash::{
         self, DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH, PasswordHashKind, legacy_password_must_change,
@@ -610,6 +612,9 @@ const NO_ACCOUNT_ID: i64 = 0;
 /// guesses with a session is not known to be the account's owner. The
 /// maintainer decided so, also for the own e-mail change and for turning
 /// two-factor sign-in off (research: DECISIONS R43 (D192)).
+///
+/// The use of a reset link that cannot be used counts with it too, without an
+/// account and so without an entry: it is no failed sign-in of the account.
 ///
 /// A transaction does not compile:
 ///
@@ -1479,7 +1484,33 @@ impl Model {
         let Some(stored) = self.lock_unless_session_ended(txn).await? else {
             return Ok(None);
         };
-        let mut account = stored.into_active_model();
+        stored
+            .set_own_password(txn, password_hash, request)
+            .await
+            .map(Some)
+    }
+
+    /// The write of [`Model::change_password`] and
+    /// [`Model::redeem_reset_link`]: the new password, the end of the sessions
+    /// and the `password_changed` entry. Returns the account as stored
+    /// afterwards.
+    ///
+    /// - `self`: the account as stored, its row locked on `txn`.
+    /// - `txn`: the transaction of the change.
+    /// - `password_hash`: the new password's hash.
+    /// - `request`: the request id and the client address of the change.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ActiveModel::revoke_sessions`] and
+    /// [`activity_log::record`].
+    async fn set_own_password(
+        self,
+        txn: &DatabaseTransaction,
+        password_hash: String,
+        request: RequestContext,
+    ) -> ModelResult<Self> {
+        let mut account = self.into_active_model();
         account.password_hash = ActiveValue::Set(Some(password_hash));
         account.must_change_password = ActiveValue::Set(false);
         account.temp_password_expires_at = ActiveValue::Set(None);
@@ -1490,7 +1521,97 @@ impl Model {
             account_entry(Action::PasswordChanged, user.id, request),
         )
         .await?;
-        Ok(Some(user))
+        Ok(user)
+    }
+
+    /// Uses a one-time reset link on `txn`: marks it used, gives its account
+    /// the new password, ends every session of the account and writes the
+    /// `password_changed` entry, and returns the account as stored afterwards
+    /// (ADR 0006 §2, §5; ADR 0011 §5). The password is then the account's own,
+    /// as after [`Model::change_password`].
+    ///
+    /// It also ends a lock that failed sign-ins put on the account's e-mail
+    /// address, whatever spelling they typed ([`login_throttle::end_lock`],
+    /// ADR 0066 §3; research: DECISIONS R50 (D221)), so that the person signs
+    /// in with the new password at once. The failures of client addresses
+    /// stay. No `account_unlocked` entry: `password_changed` records the
+    /// redemption, and that action stays the unlock from the account's page.
+    ///
+    /// - `txn`: the transaction of the redemption, which has reset the link's
+    ///   own throttle counter. The caller commits it, and rolls it back on
+    ///   `None` or an error.
+    /// - `token_sha256`: `crate::domain::credentials::reset_token_sha256` of
+    ///   the token as sent.
+    /// - `now`: the app clock's instant, for the expiry.
+    /// - `password_hash`: the new password's hash ([`hash_password`]).
+    /// - `request`: the request id and the client address of the redemption.
+    ///
+    /// Returns `None` when the link may not be used:
+    ///
+    /// - it is not open ([`password_reset_tokens`]);
+    /// - its account is deactivated, in the trash or anonymised;
+    /// - the account that issued it could not issue it now: it is no longer
+    ///   live and active, or [`credential_still_stands`] refuses it. A link
+    ///   that the system issued (`issued_by` NULL) has no such account, and
+    ///   stands. NULL means nothing else: the foreign key keeps the issuer's
+    ///   row.
+    ///
+    /// The account's row is locked before its grants are read, as at the
+    /// issue, so a role given at the same moment is either seen here or comes
+    /// after the new password. The issuer's row is not locked: two people who
+    /// issued links for each other could deadlock.
+    ///
+    /// An account event: no revision, and `updated_at` and `updated_by` stay
+    /// as they are (ADR 0011 §4). The entry's actor is the account itself,
+    /// whose owner the link stands for.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Model::grants`], [`ActiveModel::revoke_sessions`] and
+    /// [`activity_log::record`], and [`ModelError::DbErr`] when another
+    /// statement fails.
+    pub async fn redeem_reset_link(
+        txn: &DatabaseTransaction,
+        token_sha256: [u8; 32],
+        now: DateTime<Utc>,
+        password_hash: String,
+        request: RequestContext,
+    ) -> ModelResult<Option<Self>> {
+        let link = password_reset_tokens::Model::find_open(txn, token_sha256, now).await?;
+        let Some(link) = link else {
+            return Ok(None);
+        };
+        let user = match Self::lock_live_by_id(txn, link.user_id).await {
+            Ok(user) if user.active => user,
+            Ok(_) | Err(ModelError::EntityNotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if let Some(issuer_id) = link.issued_by {
+            let issuer = Self::find_live()
+                .filter(Column::Id.eq(issuer_id))
+                .filter(Column::Active.eq(true))
+                .one(txn)
+                .await?;
+            let Some(issuer) = issuer else {
+                return Ok(None);
+            };
+            let (held, target) = (issuer.grants(txn).await?, user.grants(txn).await?);
+            if !credential_still_stands(&held, issuer.id == user.id, &target) {
+                return Ok(None);
+            }
+        }
+        if !link.mark_used(txn, now).await? {
+            return Ok(None);
+        }
+        // The address as stored now, under the account's row lock. An
+        // account without one is anonymised, and `lock_live_by_id` has
+        // refused it.
+        if let Some(email) = user.email.as_deref() {
+            login_throttle::end_lock(txn, &ThrottleKey::email(email)).await?;
+        }
+        user.set_own_password(txn, password_hash, request)
+            .await
+            .map(Some)
     }
 
     /// Locks this account's row on `txn` and returns it as stored, or `None`

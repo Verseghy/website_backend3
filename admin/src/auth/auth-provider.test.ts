@@ -2166,6 +2166,42 @@ describe("changePassword", () => {
   })
 })
 
+describe("resetPassword", () => {
+  const REQUEST = { token: "a-B_9", new_password: "új jelszó 2027" }
+
+  it("posts the token in the body and resolves on 204", async () => {
+    const { provider, fetch } = providerAnswering(
+      new Response(null, { status: 204 })
+    )
+    await expect(provider.resetPassword(REQUEST)).resolves.toBeUndefined()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe("/api/admin/auth/reset-password")
+    expect(init).toMatchObject({ method: "POST" })
+    expect(JSON.parse(String(init?.body))).toEqual(REQUEST)
+    expect(provider.hadSession()).toBe(false)
+  })
+
+  it.each([
+    [
+      json(422, envelope("reset.invalid_or_expired")),
+      "errors.reset.invalid_or_expired",
+    ],
+    [json(429, envelope("too_many_attempts")), "errors.too_many_attempts"],
+    [
+      json(500, { error: "internal_server_error" }),
+      "auth.reset_password.failed",
+    ],
+    [json(200, {}), "auth.reset_password.failed"],
+    [new TypeError("Failed to fetch"), "auth.reset_password.failed"],
+  ])("rejects anything else without a field: %#", async (answer, message) => {
+    const { provider } = providerAnswering(answer)
+    const error = await rejection(provider.resetPassword(REQUEST))
+    expect(error).toBeInstanceOf(ChangePasswordError)
+    expect(error).toMatchObject({ field: null, message })
+  })
+})
+
 describe("passwordChangeDue", () => {
   const DUE = { ...ME, scope: "password_change", permissions: [], access: {} }
   const REQUEST = { current_password: "régi", new_password: "új jelszó 2027" }
