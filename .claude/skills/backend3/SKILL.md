@@ -148,6 +148,21 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    update the shared write contract: recipe 12. Errors use the
    envelope and `ErrorCode` of ADR 0021 section 4
    (`controllers::admin::error_response`).
+   Every handler, admin and public, returns
+   `controllers::error::HandlerResult` (an answer, or `HandlerError`),
+   never Loco's `Result<Response>`, `Result<Json<T>>` or another `Result`
+   with Loco's error. `tests/architecture/handler_results.rs` refuses, in
+   `src/controllers/`, a `Result` of an answer with Loco's error and a
+   `#[debug_handler]` function that returns another `Result`; mark every
+   handler that is not generic with `#[debug_handler]`, so that the scan
+   sees it.
+   `?` turns every error into it, and its answer is Loco's own, but a
+   database failure is logged by its kind, its SQLSTATE and the names of
+   its constraint, table and column, never with the driver's report,
+   which can quote the refused row (ADR 0023 §9, "Logs"; `AGENTS.md`,
+   "Errors in the log"). Code that turns a `loco_rs::Error` into an answer
+   outside a handler, such as the route table's guard, calls
+   `controllers::error::loco_error_response`, never `.into_response()`.
    A handler that reads a JSON body takes `Result<Json<T>, JsonRejection>`
    and answers a refused body with `controllers::admin::json_rejection_response`:
    `422 invalid_body`, or `413 body_too_large` above the request body limit
@@ -501,7 +516,8 @@ public DTOs and operations that steps 2 and 5 follow.
    `Ok(error.into_response())` (a refused parameter with
    `Ok(Error::from(rejection).into_response())`), never turned into a
    `loco_rs::Error`, which Loco logs at `ERROR` level; a database failure
-   stays `?` and becomes Loco's `500`. Answer a `200` with
+   stays `?` and becomes Loco's `500`, logged by its kind and constraint
+   (step 7 of recipe 1). Answer a `200` with
    `controllers::v1::caching::cacheable_json` (`no-cache` and the weak
    `ETag` of section 9, which Loco's `etag` middleware turns into a `304`),
    or `caching::preview_json` for a preview (`no-store`, no `ETag`); never
@@ -1783,8 +1799,9 @@ updates, and both answer the saved record as the record route sends it.
    invalid_revert_of` (`revisions::unknown_revert_of`), each after
    `txn.rollback()`. A success commits and answers the record's DTO: `201
    Created` for a create, `200` for an update. Any other error is the `500` of
-   `?`, and the dropped transaction rolls the row, the revision and the entry
-   back together.
+   `?`, logged by its kind and constraint, never with the refused row (step 7
+   of recipe 1), and the dropped transaction rolls the row, the revision and
+   the entry back together.
 5. **The routes** (recipe 10): both with the resource's own write
    permission (`labels::WRITE`), never the read routes' picker "or", marked
    `.serving("<resource>", &[AccessAction::Create])` and

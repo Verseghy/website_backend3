@@ -20,6 +20,7 @@ use loco_rs::prelude::*;
 
 use super::{envelope_response, history::entry_response};
 use crate::{
+    controllers::error::HandlerResult,
     domain::{
         authz::{Permission, Requirement},
         history::LOG,
@@ -73,16 +74,16 @@ fn log_actor_response(actor: LogActor) -> LogActorResponse {
 ///
 /// An internal error (`500`) when the database fails.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> Result<Response> {
+pub async fn list(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> HandlerResult {
     let query = match list_query::parse(&LOG, query.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
     let page = history::log_page(&ctx.db, &query).await?;
-    format::json(ListResponse {
+    Ok(format::json(ListResponse {
         total: page.total,
         data: page.rows.into_iter().map(log_entry_response).collect(),
-    })
+    })?)
 }
 
 /// `GET /api/admin/activity/actors`: every account that the log names as an
@@ -97,12 +98,12 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> R
 ///
 /// An internal error (`500`) when the database fails.
 #[debug_handler]
-pub async fn actors(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> Result<Response> {
+pub async fn actors(State(ctx): State<AppContext>, RawQuery(query): RawQuery) -> HandlerResult {
     if let Err(error) = list_query::refuse_parameters(query.as_deref()) {
         return Ok(envelope_response(list_query_error_envelope(&error)));
     }
     let actors = history::log_actors(&ctx.db).await?;
-    format::json(ListResponse::whole(
+    Ok(format::json(ListResponse::whole(
         actors.into_iter().map(log_actor_response).collect(),
-    ))
+    ))?)
 }

@@ -71,11 +71,13 @@
 //! with the admin envelope instead of Loco's body, and without Loco's
 //! ERROR-level `controller_error` log line, because an expired session is
 //! routine. Loco still logs a token that fails validation itself, at
-//! ERROR level (loco-rs 1.4.0 `validate_jwt`). Any other error stays Loco's
-//! `500`: a database failure (also while reading the roles and grants), a
-//! stored role or grant that the code does not know (which the schema rules
-//! out), and an `auth` or `auth.jwt` section that is
-//! missing. An outage must not answer 401, which signs the admin UI out
+//! ERROR level (loco-rs 1.4.0 `validate_jwt`). Any other error is answered
+//! by `crate::controllers::error::loco_error_response` with Loco's `500`: a
+//! database failure (also while reading the roles and grants), whose line
+//! names its kind and constraint and never the values of a row, a stored
+//! role or grant that the code does not know (which the schema rules out),
+//! and an `auth` or `auth.jwt` section that is missing, each with Loco's own
+//! line. An outage must not answer 401, which signs the admin UI out
 //! (ADR 0006, follow-up work). A configured `auth.jwt.secret` that is not
 //! base64 is not one of them: loco-rs 1.4.0 decodes the key inside the
 //! token validation and reports the failure as a token that is not valid,
@@ -101,6 +103,7 @@ use loco_rs::{
 use super::error_response;
 use crate::{
     app::clock,
+    controllers::error::loco_error_response,
     domain::{
         authz::AccountGrants,
         session::{
@@ -251,8 +254,9 @@ pub(super) async fn open_session(
     };
     // After the check, so a refused session costs no query. A failure here
     // is a server fault, never a 401, which would sign the admin UI out:
-    // Loco's own answer logs it at ERROR and sends its 500. The model never
-    // answers `EntityNotFound` (Loco's 404) for an account without roles.
+    // `session_refusal_response` logs it at ERROR and sends Loco's 500. The
+    // model never answers `EntityNotFound` (Loco's 404) for an account
+    // without roles.
     let grants = user.grants(&ctx.db).await.map_err(Error::from)?;
     Ok(OpenedSession {
         user,
@@ -550,7 +554,7 @@ where
                  session for this request: mount the route through controllers::admin::routes \
                  with a requirement that needs a session (ADR 0007 §5)"
             );
-            return ready(Err(Error::InternalServerError.into_response()));
+            return ready(Err(loco_error_response(Error::InternalServerError)));
         };
         if !opened.scope.is_in(scopes) {
             tracing::debug!(
@@ -579,12 +583,13 @@ where
 /// `Unauthorized` (no token, a token that fails validation, an account that
 /// the `pid` does not name, or one of the session rules) becomes the admin
 /// `401 unauthorized` envelope; its reason was logged where it arose.
-/// Everything else, a database failure above all, keeps Loco's own answer
-/// and its log line, a `500`.
+/// Everything else, a database failure above all, is a `500` with its log
+/// line from [`loco_error_response`], which names a database failure by its
+/// kind and constraint, never with the values of a row (ADR 0023 §9).
 pub(super) fn session_refusal_response(error: Error) -> Response {
     match error {
         Error::Unauthorized(_) => error_response(ErrorCode::Unauthorized),
-        other => other.into_response(),
+        other => loco_error_response(other),
     }
 }
 

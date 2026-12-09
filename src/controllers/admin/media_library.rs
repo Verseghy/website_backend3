@@ -67,7 +67,7 @@ use super::{
     session::AdminSession,
 };
 use crate::{
-    controllers::metrics::uploads::UploadOutcome,
+    controllers::{error::HandlerResult, metrics::uploads::UploadOutcome},
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
@@ -167,7 +167,7 @@ fn library(ctx: &AppContext) -> Result<MediaLibrary> {
 /// not mounted), `uploads` is a file or a link, or the file system fails; the
 /// log names the setting.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Result<Response> {
+pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
     let path = match list_query::only_parameter(raw.as_deref(), PATH_PARAMETER) {
         Ok(path) => path,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
@@ -184,14 +184,14 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Res
         };
     let library = library(&ctx)?;
     match media_library::list(&library.media, &folder).await {
-        Ok(entries) => format::json(ListResponse::whole(
+        Ok(entries) => Ok(format::json(ListResponse::whole(
             entries
                 .iter()
                 .map(|entry| library.response(entry))
                 .collect(),
-        )),
+        ))?),
         Err(LibraryError::NotFound) => Ok(error_response(ErrorCode::NotFound)),
-        Err(error) => Err(Error::Message(error.to_string())),
+        Err(error) => Err(Error::Message(error.to_string()).into()),
     }
 }
 
@@ -214,7 +214,7 @@ pub async fn create_folder(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<MediaFolderRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -243,16 +243,19 @@ pub async fn create_folder(
     )
     .await;
     match created {
-        Ok(entry) => format::render()
+        Ok(entry) => Ok(format::render()
             .status(StatusCode::CREATED)
-            .json(library.response(&entry)),
+            .json(library.response(&entry))?),
         Err(LibraryError::NotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(LibraryError::NameTaken) => Ok(envelope_response(name_conflict_envelope(
             ErrorCode::MediaNameTaken,
             NAME_FIELD,
             name.as_str(),
         ))),
-        Err(error) => Err(Error::Message(error.to_string())),
+        // The entry's own error, so that a database failure is logged by its
+        // kind and constraint (`crate::controllers::error`).
+        Err(LibraryError::Entry(error)) => Err(error.into()),
+        Err(error) => Err(Error::Message(error.to_string()).into()),
     }
 }
 
@@ -294,7 +297,7 @@ impl UploadFailure {
     ///
     /// An internal error (`500`) for a failure inside backend3 or on the
     /// volume.
-    fn response(self) -> Result<Response> {
+    fn response(self) -> HandlerResult {
         let conflict = |code, name: &str| {
             Ok(envelope_response(name_conflict_envelope(
                 code, FILE_PART, name,
@@ -314,7 +317,9 @@ impl UploadFailure {
             Self::Store(StoreError::Library(LibraryError::NotFound), _) => {
                 Ok(error_response(ErrorCode::NotFound))
             }
-            Self::Store(error, _) => Err(Error::Message(error.to_string())),
+            // As in `create_folder`: the entry's own error, for its log line.
+            Self::Store(StoreError::Library(LibraryError::Entry(error)), _) => Err(error.into()),
+            Self::Store(error, _) => Err(Error::Message(error.to_string()).into()),
         }
     }
 }
@@ -341,7 +346,7 @@ pub async fn upload(
     request_id: Option<Extension<LocoRequestId>>,
     query: std::result::Result<Query<MediaUploadQuery>, QueryRejection>,
     multipart: std::result::Result<Multipart, MultipartRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let library = library(&ctx)?;
     let uploads = media_uploads(&ctx)?;
     let uploader = Uploader {
@@ -361,9 +366,9 @@ pub async fn upload(
             } else {
                 StatusCode::CREATED
             };
-            format::render()
+            Ok(format::render()
                 .status(status)
-                .json(library.response(&stored.entry))
+                .json(library.response(&stored.entry))?)
         }
         Err(failure) => {
             record.end(failure.outcome());

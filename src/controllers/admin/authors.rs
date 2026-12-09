@@ -73,6 +73,7 @@ use super::{
     trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
+    controllers::error::HandlerResult,
     domain::{
         activity::Actor,
         authors::{AuthorInput, LIST},
@@ -173,7 +174,7 @@ pub async fn list(
     State(ctx): State<AppContext>,
     session: AdminSession,
     RawQuery(raw): RawQuery,
-) -> Result<Response> {
+) -> HandlerResult {
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
@@ -187,16 +188,16 @@ pub async fn list(
             deleted: Some(deletion_response(deletion)),
             ..author_response(author)
         };
-        return format::json(ListResponse {
+        return Ok(format::json(ListResponse {
             data: page.rows.into_iter().map(trashed).collect(),
             total: page.total,
-        });
+        })?);
     }
     let page = authors::Model::list_live_page(&ctx.db, &query).await?;
-    format::json(ListResponse {
+    Ok(format::json(ListResponse {
         data: page.rows.into_iter().map(author_response).collect(),
         total: page.total,
-    })
+    })?)
 }
 
 /// `GET /api/admin/authors/{id}`: one live author.
@@ -216,12 +217,12 @@ pub async fn list(
 pub async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     match authors::Model::find_live_by_id(&ctx.db, id).await {
-        Ok(author) => format::json(author_response(author)),
+        Ok(author) => Ok(format::json(author_response(author))?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }
@@ -251,7 +252,7 @@ pub async fn create(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<AuthorRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -267,9 +268,9 @@ pub async fn create(
     let txn = ctx.db.begin().await?;
     let author = authors::Model::create(&txn, actor, &input, request_id).await?;
     txn.commit().await?;
-    format::render()
+    Ok(format::render()
         .status(StatusCode::CREATED)
-        .json(author_response(author))
+        .json(author_response(author))?)
 }
 
 /// `PUT /api/admin/authors/{id}`: saves the name, the description and the
@@ -306,7 +307,7 @@ pub async fn update(
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
     body: std::result::Result<Json<UpdateRequest<AuthorEditRequest>>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
@@ -339,7 +340,7 @@ pub async fn update(
     match saved {
         Ok(author) => {
             txn.commit().await?;
-            format::json(author_response(author))
+            Ok(format::json(author_response(author))?)
         }
         Err(ModelError::EntityNotFound) => {
             txn.rollback().await?;
@@ -383,7 +384,7 @@ pub async fn upload_image(
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
     multipart: std::result::Result<Multipart, MultipartRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let uploads = media_uploads(&ctx)?;
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
@@ -396,7 +397,7 @@ pub async fn upload_image(
                 stored.stored_bytes,
                 Some(stored.optimise_time),
             );
-            format::json(author_response(author))
+            Ok(format::json(author_response(author))?)
         }
         Err(failure) => {
             record.end(failure.outcome());
@@ -475,13 +476,13 @@ pub async fn delete(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
     match delete_author(&ctx.db, actor, request_id_of(request_id), id).await? {
-        Ok(author) => format::json(author_response(author)),
+        Ok(author) => Ok(format::json(author_response(author))?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }
@@ -510,13 +511,13 @@ pub async fn restore(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
     match restore_author(&ctx.db, actor, request_id_of(request_id), id).await? {
-        Ok(author) => format::json(author_response(author)),
+        Ok(author) => Ok(format::json(author_response(author))?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }
@@ -549,13 +550,13 @@ pub async fn purge(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = author_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     let actor = Actor::User(session.user.id);
     match purge_author(&ctx, actor, request_id_of(request_id), id).await? {
-        Ok(()) => format::render().status(StatusCode::NO_CONTENT).empty(),
+        Ok(()) => Ok(format::render().status(StatusCode::NO_CONTENT).empty()?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
 }

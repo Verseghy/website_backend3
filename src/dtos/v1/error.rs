@@ -16,9 +16,10 @@
 //! A handler never turns a client error into a `loco_rs::Error`: Loco's
 //! `IntoResponse` for its error logs every one at `ERROR` level as
 //! `controller_error` (loco-rs 1.4.0, `src/controller/mod.rs`), so a client's
-//! mistake would be logged as a server failure. A database failure stays a
-//! `loco_rs::Error` (`?`), which Loco logs on purpose and answers with the
-//! same bytes as [`ErrorCode::InternalServerError`]'s body.
+//! mistake would be logged as a server failure. A database failure stays an
+//! error (`?`), which `crate::controllers::error` logs on purpose, by its
+//! kind and constraint, and answers with the same bytes as
+//! [`ErrorCode::InternalServerError`]'s body.
 //!
 //! A parameter that `crate::domain::v1_params` refuses becomes an [`Error`]
 //! through `From`, so a handler answers it as

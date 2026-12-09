@@ -227,7 +227,7 @@ use super::{
 };
 use crate::{
     app::clock,
-    controllers::metrics::logins::LoginMetrics,
+    controllers::{error::HandlerResult, metrics::logins::LoginMetrics},
     domain::{
         authz::RESOURCE_ACCESS,
         password_rule::check_new_password,
@@ -340,7 +340,7 @@ pub async fn login(
     State(ctx): State<AppContext>,
     ClientContext(client): ClientContext,
     body: Result<Json<LoginRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -350,11 +350,11 @@ pub async fn login(
         // body (ADR 0006 §3).
         let lifetime = right.jwt.expiration;
         let cookie = session_cookie(&right.token()?, lifetime).map_err(Error::wrap)?;
-        format::render()
+        Ok(format::render()
             .header(SET_COOKIE, cookie)
             .json(LoginResponse {
                 step: right.step.into(),
-            })
+            })?)
     })
     .await
 }
@@ -393,7 +393,7 @@ pub async fn token(
     State(ctx): State<AppContext>,
     ClientContext(client): ClientContext,
     body: Result<Json<TokenRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -404,7 +404,7 @@ pub async fn token(
         }
         let token = right.token()?;
         let expires_at = token_expiry(&right.jwt.secret, &token)?;
-        format::json(TokenResponse { token, expires_at })
+        Ok(format::json(TokenResponse { token, expires_at })?)
     })
     .await
 }
@@ -478,9 +478,9 @@ async fn sign_in_with_password<F>(
     email: &str,
     password: String,
     answer: F,
-) -> Result<Response>
+) -> HandlerResult
 where
-    F: FnOnce(RightPassword<'_>) -> Result<Response>,
+    F: FnOnce(RightPassword<'_>) -> HandlerResult,
 {
     let hashing = password_hashing(ctx)?;
     let force_change_short = sign_in_rules(ctx)?.force_change_short_legacy_password;
@@ -833,7 +833,7 @@ fn token_expiry(secret: &str, token: &str) -> Result<DateTime<Utc>> {
 // `state` is named because the handler takes no `State`, from which the
 // macro would otherwise infer it; the guard reads the `AppContext`.
 #[debug_handler(state = AppContext)]
-pub async fn me(session: AdminSession<AdminOrPasswordChange>) -> Result<Response> {
+pub async fn me(session: AdminSession<AdminOrPasswordChange>) -> HandlerResult {
     // The model-to-DTO conversion happens here, at the controller boundary
     // (ADR 0005, ADR 0008 rule 6): only the allow-listed columns leave the
     // row, so the DTO never sees the password hash or the TOTP secret.
@@ -850,7 +850,7 @@ pub async fn me(session: AdminSession<AdminOrPasswordChange>) -> Result<Response
         user.totp_enabled_at.is_some(),
     )
     .map_err(Error::wrap)?;
-    format::json(me)
+    Ok(format::json(me)?)
 }
 
 /// `POST /api/admin/auth/logout`: ends every session of the signed-in
@@ -886,7 +886,7 @@ pub async fn logout(
     State(ctx): State<AppContext>,
     session: AdminSession<AdminOrPasswordChange>,
     ClientContext(client): ClientContext,
-) -> Result<Response> {
+) -> HandlerResult {
     // An account event: no revision, and `updated_at` stays as it is
     // (ADR 0011 §4). The active model holds no change, so the `UPDATE`
     // writes `token_version` alone. A failed write drops `txn`, which rolls
@@ -898,10 +898,10 @@ pub async fn logout(
         .log_out(&txn, client)
         .await?;
     txn.commit().await?;
-    format::render()
+    Ok(format::render()
         .status(StatusCode::NO_CONTENT)
         .header(SET_COOKIE, cleared_session_cookie())
-        .empty()
+        .empty()?)
 }
 
 /// `POST /api/admin/auth/refresh`: renews the signed-in session's cookie
@@ -929,7 +929,7 @@ pub async fn logout(
 /// still holds: on every admin route a `401` means no valid session
 /// (research: DECISIONS R35 (D155)).
 #[debug_handler]
-pub async fn refresh(State(ctx): State<AppContext>, session: AdminSession) -> Result<Response> {
+pub async fn refresh(State(ctx): State<AppContext>, session: AdminSession) -> HandlerResult {
     let times = session_times(&session.claims)?;
     let now = clock(&ctx)?.now();
     let limit = session_limits(&ctx)?.absolute;
@@ -940,10 +940,10 @@ pub async fn refresh(State(ctx): State<AppContext>, session: AdminSession) -> Re
             carrier = ?session.carrier,
             "explicit session refresh: nothing to renew (a Bearer token, or the absolute limit)"
         );
-        return answer.empty();
+        return Ok(answer.empty()?);
     };
     let cookie = renewed_session_cookie(&session.user, times, renewed, &ctx)?;
-    answer.header(SET_COOKIE, cookie).empty()
+    Ok(answer.header(SET_COOKIE, cookie).empty()?)
 }
 
 /// `POST /api/admin/auth/change-password`: gives the signed-in account a new
@@ -994,7 +994,7 @@ pub async fn change_password(
     session: AdminSession<AdminOrPasswordChange>,
     ClientContext(client): ClientContext,
     body: Result<Json<ChangePasswordRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let ChangePasswordRequest {
         current_password,
         new_password,
@@ -1055,10 +1055,10 @@ pub async fn change_password(
         Ok(None) => return Ok(error_response(ErrorCode::Unauthorized)),
         Err(refusal) => return Ok(refusal),
     };
-    format::render()
+    Ok(format::render()
         .status(StatusCode::NO_CONTENT)
         .header(SET_COOKIE, cookie)
-        .empty()
+        .empty()?)
 }
 
 /// The e-mail address of the signed-in account `user`.

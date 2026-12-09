@@ -50,6 +50,7 @@ use utoipa::{
 };
 
 use super::caching;
+use crate::controllers::error::HandlerResult;
 
 /// Where the document is served (public-api.md §7.18). It is the only route
 /// under `/api/v1` that the document does not describe (ADR 0005 §4).
@@ -314,7 +315,8 @@ pub fn routes() -> Routes {
 /// which needs no I/O. The CORS header comes from the layers of
 /// [`super::routes`], so browser-based API explorers on other origins can
 /// read the document too.
-async fn serve_document() -> Result<Response> {
+#[debug_handler]
+async fn serve_document() -> HandlerResult {
     caching::cacheable_json_bytes(document_json()?.into_bytes())
 }
 

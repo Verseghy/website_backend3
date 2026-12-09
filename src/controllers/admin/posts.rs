@@ -86,6 +86,7 @@ use super::{
 };
 use crate::{
     app::clock,
+    controllers::error::HandlerResult,
     domain::{
         activity::Actor,
         authz::{AccountGrants, Permission, PostSaveRefusal, Requirement, check_post_save},
@@ -203,7 +204,7 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
 /// An internal error (`500`) when the database fails or a stored date is no
 /// Budapest midnight.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Result<Response> {
+pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
@@ -215,10 +216,10 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Res
         .map(post_response)
         .collect::<std::result::Result<_, _>>()
         .map_err(Error::wrap)?;
-    format::json(ListResponse {
+    Ok(format::json(ListResponse {
         data,
         total: page.total,
-    })
+    })?)
 }
 
 /// `GET /api/admin/posts/{id}`: one live post, a draft or a published one.
@@ -238,12 +239,12 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Res
 pub async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = post_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     match posts::Model::find_live_row_by_id(&ctx.db, id).await {
-        Ok(post) => format::json(post_response(post).map_err(Error::wrap)?),
+        Ok(post) => Ok(format::json(post_response(post).map_err(Error::wrap)?)?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }
@@ -263,11 +264,11 @@ pub async fn show(
 /// An internal error (`500`) when the app clock is missing or gives an instant
 /// without a Budapest day of the years 0001 to 9999.
 #[debug_handler]
-pub async fn defaults(State(ctx): State<AppContext>) -> Result<Response> {
+pub async fn defaults(State(ctx): State<AppContext>) -> HandlerResult {
     let today = budapest::today(clock(&ctx)?.now()).map_err(Error::wrap)?;
-    format::json(PostDefaultsResponse {
+    Ok(format::json(PostDefaultsResponse {
         date: CalendarDate::new(today).map_err(Error::wrap)?,
-    })
+    })?)
 }
 
 /// The checked properties of a write's body.
@@ -389,7 +390,7 @@ pub async fn create(
     session: AdminSession,
     request_id: Option<Extension<LocoRequestId>>,
     multipart: std::result::Result<Multipart, MultipartRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let uploads = media_uploads(&ctx)?;
     let mut multipart = match opened(multipart) {
         Ok(multipart) => multipart,
@@ -414,7 +415,9 @@ pub async fn create(
                 Some(stored.optimise_time),
             );
             let response = post_response(post).map_err(Error::wrap)?;
-            format::render().status(StatusCode::CREATED).json(response)
+            Ok(format::render()
+                .status(StatusCode::CREATED)
+                .json(response)?)
         }
         Err(failure) => {
             record.end(failure.outcome());
@@ -521,7 +524,7 @@ pub async fn upload_index_image(
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
     multipart: std::result::Result<Multipart, MultipartRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let request_id = request_id_of(request_id);
     let target = ImageTarget::IndexImage;
     upload(&ctx, &session, request_id, post_id(id), multipart, target).await
@@ -546,7 +549,7 @@ pub async fn upload_gallery_image(
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
     multipart: std::result::Result<Multipart, MultipartRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let request_id = request_id_of(request_id);
     let target = ImageTarget::Gallery;
     upload(&ctx, &session, request_id, post_id(id), multipart, target).await
@@ -583,7 +586,7 @@ async fn upload(
     id: Option<i64>,
     multipart: std::result::Result<Multipart, MultipartRejection>,
     target: ImageTarget,
-) -> Result<Response> {
+) -> HandlerResult {
     let uploads = media_uploads(ctx)?;
     let db = &ctx.db;
     let record = uploads.metrics.start();
@@ -603,7 +606,7 @@ async fn upload(
                 stored.stored_bytes,
                 Some(stored.optimise_time),
             );
-            format::json(post_response(post).map_err(Error::wrap)?)
+            Ok(format::json(post_response(post).map_err(Error::wrap)?)?)
         }
         Err(failure) => {
             record.end(failure.outcome());
@@ -734,7 +737,7 @@ pub async fn update(
     request_id: Option<Extension<LocoRequestId>>,
     id: std::result::Result<Path<String>, PathRejection>,
     body: std::result::Result<Json<UpdateRequest<PostEditRequest>>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = post_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
@@ -781,7 +784,7 @@ pub async fn update(
         Ok(post) => {
             let response = saved_response(&txn, post.id).await?;
             txn.commit().await?;
-            format::json(response)
+            Ok(format::json(response)?)
         }
         Err(ModelError::EntityNotFound) => {
             txn.rollback().await?;

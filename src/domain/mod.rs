@@ -32,6 +32,7 @@ pub mod clock;
 pub mod configured_key;
 pub mod connection_share;
 pub mod credentials;
+pub mod database_failure;
 pub mod database_target;
 pub mod date_text;
 pub mod email_address;

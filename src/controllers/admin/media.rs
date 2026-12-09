@@ -52,7 +52,10 @@ use serde::de::DeserializeOwned;
 
 use super::{JSON_BODY_LIMIT, envelope_response, error_response};
 use crate::{
-    controllers::metrics::uploads::{UploadMetrics, UploadOutcome},
+    controllers::{
+        error::HandlerResult,
+        metrics::uploads::{UploadMetrics, UploadOutcome},
+    },
     domain::{
         image_optimise::{ImageError, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS},
         media_rules::{EntityImageFolder, MediaRuleError},
@@ -316,7 +319,7 @@ impl ImageFailure {
     ///
     /// An internal error (`500`) for a failure inside backend3 or on the
     /// volume.
-    pub fn response(self) -> Result<Response> {
+    pub fn response(self) -> HandlerResult {
         match self {
             Self::Upload(error) => upload_error_response(&error),
             Self::Record(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
@@ -440,13 +443,13 @@ fn multipart_error(error: &MultipartError) -> UploadError {
 ///
 /// # Errors
 ///
-/// [`Error::Message`] for [`UploadError::Storage`], [`UploadError::Optimiser`]
-/// and [`UploadError::Random`]: Loco logs it at `ERROR` level with the
-/// message, which names the setting and the path, and answers `500` without
-/// it.
-pub fn upload_error_response(error: &UploadError) -> Result<Response> {
+/// An [`Error::Message`] for [`UploadError::Storage`],
+/// [`UploadError::Optimiser`] and [`UploadError::Random`]: its answer, Loco's
+/// (`crate::controllers::error`), logs it at `ERROR` level with the message,
+/// which names the setting and the path, and answers `500` without it.
+pub fn upload_error_response(error: &UploadError) -> HandlerResult {
     let Some(envelope) = upload_error_envelope(error) else {
-        return Err(Error::Message(error.to_string()));
+        return Err(Error::Message(error.to_string()).into());
     };
     match error {
         UploadError::Refused(refusal) => {
@@ -878,7 +881,10 @@ mod tests {
         ] {
             assert_eq!(upload_error_envelope(&error), None, "{error}");
             let response = upload_error_response(&error).expect_err("an internal error");
-            assert!(matches!(response, Error::Message(message) if message == error.to_string()));
+            assert_eq!(
+                format!("{response:?}"),
+                format!("HandlerError({:?})", Error::Message(error.to_string()))
+            );
         }
     }
 

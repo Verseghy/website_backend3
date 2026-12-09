@@ -24,6 +24,7 @@ use loco_rs::prelude::*;
 
 use super::{envelope_response, error_response};
 use crate::{
+    controllers::error::HandlerResult,
     domain::{
         authz::{Permission, Requirement},
         list_query,
@@ -72,16 +73,16 @@ fn page_response(page: PageRow) -> PageResponse {
 ///
 /// An internal error (`500`) when the database fails.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Result<Response> {
+pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
     let page = pages::Model::list_live_page(&ctx.db, &query).await?;
-    format::json(ListResponse {
+    Ok(format::json(ListResponse {
         data: page.rows.into_iter().map(page_response).collect(),
         total: page.total,
-    })
+    })?)
 }
 
 /// `GET /api/admin/pages/{id}`: one live page, a published or a hidden one.
@@ -101,12 +102,12 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Res
 pub async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     match pages::Model::find_live_row_by_id(&ctx.db, id).await {
-        Ok(page) => format::json(page_response(page)),
+        Ok(page) => Ok(format::json(page_response(page))?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }

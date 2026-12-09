@@ -21,6 +21,7 @@ use loco_rs::prelude::*;
 
 use super::envelope_response;
 use crate::{
+    controllers::error::HandlerResult,
     domain::{
         authz::{Permission, Requirement, Role},
         list_query,
@@ -47,7 +48,7 @@ pub const READ: Requirement = Requirement::Permission(Permission::EditUsers);
 /// An internal error (`500`) when the database fails or holds a role that
 /// the code does not define.
 #[debug_handler]
-pub async fn roles(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Result<Response> {
+pub async fn roles(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
     if let Err(error) = list_query::refuse_parameters(raw.as_deref()) {
         return Ok(envelope_response(list_query_error_envelope(&error)));
     }
@@ -56,7 +57,7 @@ pub async fn roles(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Re
         .into_iter()
         .map(|role| RoleResponse::new(role, counts.get(&role).copied().unwrap_or(0)))
         .collect();
-    format::json(ListResponse::whole(rows))
+    Ok(format::json(ListResponse::whole(rows))?)
 }
 
 /// `GET /api/admin/permissions`: the sixteen permissions in the order of
@@ -72,10 +73,7 @@ pub async fn roles(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Re
 /// An internal error (`500`) when the database fails or holds a permission
 /// that the code does not define.
 #[debug_handler]
-pub async fn permissions(
-    State(ctx): State<AppContext>,
-    RawQuery(raw): RawQuery,
-) -> Result<Response> {
+pub async fn permissions(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
     if let Err(error) = list_query::refuse_parameters(raw.as_deref()) {
         return Ok(envelope_response(list_query_error_envelope(&error)));
     }
@@ -86,5 +84,5 @@ pub async fn permissions(
             PermissionResponse::new(permission, counts.get(&permission).copied().unwrap_or(0))
         })
         .collect();
-    format::json(ListResponse::whole(rows))
+    Ok(format::json(ListResponse::whole(rows))?)
 }

@@ -52,6 +52,7 @@ use super::{
 };
 use crate::{
     app::clock,
+    controllers::error::HandlerResult,
     domain::{
         input::{FieldError, FieldRule},
         session::{Renewal, SessionTimes, explicit_renewal},
@@ -169,11 +170,11 @@ fn reissued_cookie(
 /// # Errors
 ///
 /// An internal error when the answer cannot be built.
-fn changed_answer(cookie: String) -> Result<Response> {
-    format::render()
+fn changed_answer(cookie: String) -> HandlerResult {
+    Ok(format::render()
         .status(StatusCode::NO_CONTENT)
         .header(SET_COOKIE, cookie)
-        .empty()
+        .empty()?)
 }
 
 /// `POST /api/admin/account/totp/start`: makes a new two-factor secret for the
@@ -200,7 +201,7 @@ fn changed_answer(cookie: String) -> Result<Response> {
 /// when the account has no e-mail address (the session check rules it out)
 /// or when the context lacks the two-factor handle.
 #[debug_handler]
-pub async fn start(State(ctx): State<AppContext>, session: AdminSession) -> Result<Response> {
+pub async fn start(State(ctx): State<AppContext>, session: AdminSession) -> HandlerResult {
     let user = &session.user;
     if user.totp_enabled_at.is_some() {
         return Ok(error_response(ErrorCode::TotpAlreadyEnabled));
@@ -216,10 +217,10 @@ pub async fn start(State(ctx): State<AppContext>, session: AdminSession) -> Resu
     {
         StartOutcome::Started => {
             txn.commit().await?;
-            return format::json(TotpStartResponse {
+            return Ok(format::json(TotpStartResponse {
                 otpauth_uri: otpauth_uri(&settings.issuer, email, &secret),
                 secret: base32(secret.as_bytes()),
-            });
+            })?);
         }
         StartOutcome::AlreadyOn => ErrorCode::TotpAlreadyEnabled,
         StartOutcome::SessionEnded => ErrorCode::Unauthorized,
@@ -266,7 +267,7 @@ pub async fn confirm(
     session: AdminSession,
     ClientContext(client): ClientContext,
     body: Result<Json<TotpConfirmRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let TotpConfirmRequest { code } = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -353,7 +354,7 @@ pub async fn disable(
     session: AdminSession,
     ClientContext(client): ClientContext,
     body: Result<Json<TotpDisableRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let TotpDisableRequest {
         current_password,
         code,

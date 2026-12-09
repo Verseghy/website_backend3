@@ -16,6 +16,7 @@ use loco_rs::prelude::*;
 use super::{client_context::ClientContext, error_response, session::AdminSession};
 use crate::{
     app::clock,
+    controllers::error::HandlerResult,
     domain::{
         activity::Actor,
         authz::{CredentialGuard, check_credential_issue},
@@ -121,7 +122,7 @@ pub async fn issue_reset_link(
     session: AdminSession,
     ClientContext(client): ClientContext,
     id: std::result::Result<Path<String>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
@@ -156,10 +157,10 @@ pub async fn issue_reset_link(
         )
         .await?;
     txn.commit().await?;
-    format::json(ResetLinkResponse {
+    Ok(format::json(ResetLinkResponse {
         link: token.link(&links.origin),
         expires_at,
-    })
+    })?)
 }
 
 #[cfg(test)]
