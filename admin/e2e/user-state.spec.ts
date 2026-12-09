@@ -65,8 +65,11 @@ test("the selected accounts are deactivated together, and one is activated again
   await page.getByRole("link", { name: names[0], exact: true }).click()
   await expect(page).toHaveURL(/\/admin\/users\/\d+\/show$/)
   // The list can stay on screen for a moment after the address changes, and
-  // both of its rows say „Inaktív”, so wait for a button that only the
-  // account's page has before reading its state.
+  // each of its rows has its own „Inaktív” badge and „Aktiválás” button, so
+  // wait until the list is gone: only the list links to the other account.
+  await expect(
+    page.getByRole("link", { name: names[1], exact: true })
+  ).toHaveCount(0)
   const activate = page.getByRole("button", { name: "Aktiválás", exact: true })
   await expect(activate).toBeVisible()
   await expect(page.getByText("Inaktív", { exact: true })).toBeVisible()
