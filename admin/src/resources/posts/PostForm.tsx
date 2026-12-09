@@ -23,10 +23,17 @@
  * - The lock can refuse an open form: another editor has published or
  *   featured the post since it was read. The post is then read again, and the
  *   form shows the stored state beside what was typed.
- * - „Visszaállítás erre a változatra” loads the two switches like every other
- *   field (ADR 0011 §4). The save of a version from before the post was
- *   published therefore unpublishes it, and a writer's save of a version with
- *   other switches than the draft's is refused.
+ * - „Visszaállítás erre a változatra” loads every field of the version but the
+ *   two switches, which keep what the form holds: the post's stored state,
+ *   or what the editor has set since (ADR 0063, which amends ADR 0011 §4;
+ *   research: DECISIONS R49 (D209)). Restoring a version from before the post
+ *   was published therefore leaves it on the website, and a writer can save
+ *   an old version of a draft whatever its switches were then. The notice
+ *   above the form names a switch that the version had in the other
+ *   position; the editor changes it on purpose, on the „Közzététel” tab. A
+ *   draft's version without an author leaves a published post published, so
+ *   its save is refused at the author until the editor picks one or turns
+ *   „Közzétéve” off (ADR 0018 §1.3).
  * - The labels and the author are picked among the live ones. A draft may
  *   have neither. A label that went to the trash stays on the post until the
  *   editor takes it off, so a restore brings it back (ADR 0011 §3; research:
@@ -54,12 +61,13 @@ import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { PostResponse } from "@/bindings/PostResponse"
 import { BooleanInput, TextInput } from "@/components/admin"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
-import { useT } from "@/i18n/keys"
+import { useT, type MessageKey } from "@/i18n/keys"
 import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
 import { ColorInput } from "@/resources/ColorInput"
 import { DateInput } from "@/resources/DateInput"
 import { FormTabs, type FormTabsProps } from "@/resources/FormTabs"
 import { GalleryInput } from "@/resources/GalleryInput"
+import type { KeptField } from "@/resources/history/LoadedRevision"
 import { ImageInput } from "@/resources/ImageInput"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { RecordPicker } from "@/resources/RecordPicker"
@@ -73,6 +81,24 @@ import { POSTS_RESOURCE } from "./post-handlers"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
 const REQUIRED = required()
+
+/**
+ * The label of the „Közzétéve” switch, which the notice of a loaded revision
+ * shares. `resources.posts.fields.published` is „Állapot”, the draft or
+ * published state that the list and the history show.
+ */
+const PUBLISHED_LABEL: MessageKey = "enums.post_state.published"
+
+/**
+ * What „Visszaállítás erre a változatra” leaves as the form holds it (ADR
+ * 0063; research: DECISIONS R49 (D209)): the two switches, which say who sees
+ * the post, not what it says. Editors restore a version to get its text back,
+ * not to take the post off the website.
+ */
+const KEEP_ON_REVERT: readonly KeptField[] = [
+  { source: "published", label: PUBLISHED_LABEL },
+  { source: "featured" },
+]
 
 /** The refusals of the writer lock (ADR 0018 §1.2). */
 const LOCK_REFUSALS: readonly string[] = [
@@ -264,7 +290,7 @@ function PostPublishing() {
       ) : null}
       <BooleanInput
         source="published"
-        label="enums.post_state.published"
+        label={PUBLISHED_LABEL}
         helperText="resources.posts.help.published"
         readOnly={readOnly}
       />
@@ -385,6 +411,7 @@ function PostForm() {
       // ra-core's default values fill in a missing field, not a `null` one, so
       // an undated draft goes into the form as a record with the date.
       record={post?.date === null ? { ...post, date: date ?? null } : post}
+      keepOnRevert={KEEP_ON_REVERT}
     >
       <LockNotice />
       <FormTabs label="resources.posts.tabs.label" tabs={POST_TABS} />

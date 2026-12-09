@@ -7,8 +7,9 @@
  * and come back, the required index image, which is refused, replaced and
  * brought back, a gallery whose images are added in order, taken out and
  * brought back, the server's refusals at their inputs in Hungarian, and a post
- * that is published, featured and unpublished, and that a writer sees read only
- * (ADR 0018 §1.2).
+ * that is published and featured, stays so when its draft's version is
+ * restored (ADR 0063), is unpublished, and that a writer sees read only (ADR
+ * 0018 §1.2).
  *
  * It needs the seed account, labels and authors. Posts have no trash yet, so
  * the drafts that a run writes stay in the local E2E database; their titles
@@ -482,6 +483,27 @@ test.describe("the post forms", () => {
       .locator("tbody tr")
       .first()
     await expect(entry).toContainText("Közzététel")
+
+    // The draft's version leaves both switches on, says so, and its save keeps
+    // the post published and featured (ADR 0063).
+    await page
+      .getByRole("button", {
+        name: "Visszaállítás erre a változatra: 1. változat",
+      })
+      .click()
+    await expect(
+      page.getByText(
+        "Ezek a mezők a betöltött változatban másként álltak, de a mostani értékük maradt: Közzétéve, Kiemelt."
+      )
+    ).toBeVisible()
+    for (const input of [published, featured]) {
+      await expect(input).toBeChecked()
+    }
+    expect(await save(page, "Mentés és szerkesztés", "PUT")).toMatchObject({
+      status: 200,
+      body: { published: true, featured: true },
+    })
+    await expect(entry).toContainText("Visszaállítás egy korábbi változatra")
 
     // The seed creates one account (ADR 0040 §2), so the test plays a writer
     // by what /auth/me answers. The server's own answers to a writer are

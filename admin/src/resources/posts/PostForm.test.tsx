@@ -4,9 +4,11 @@
  * stub: the tabs, the server's today on a new post and on an undated draft, the
  * labels and the author, the required index image, what each save sends, the
  * refusals at their inputs, the history with a revert, the switches of the
- * „Közzététel” tab, and a published post, which is read only without „publish
- * posts” (ADR 0018 §1.2). The picker and the image input themselves are tested
- * in `RecordPicker.test.tsx` and `ImageInput.test.tsx`. What every resource
+ * „Közzététel” tab, which a revert leaves as they are (ADR 0063), also when
+ * the version lacks the author that a published post needs, and a published
+ * post, which is read only without „publish posts” (ADR 0018 §1.2). The
+ * picker and the image input themselves are tested in `RecordPicker.test.tsx`
+ * and `ImageInput.test.tsx`. What every resource
  * form shares is tested with the labels (`labels/LabelForm.test.tsx`,
  * `history/`), and the tabs in `FormTabs.test.tsx`. The rules are the server's
  * (`tests/requests/admin_posts_write.rs`, and `e2e/post-forms.spec.ts` against
@@ -148,7 +150,8 @@ function sentBody(body: unknown): unknown {
  *   that gives it for each answer; `me`: the signed-in account, {@link ME} by
  *   default; `refuse`: the answer to the first save, if it is refused;
  *   `defaults`: the answer to the question for today's date, {@link TODAY} by
- *   default.
+ *   default; `revision`: the fields of both revisions, {@link REVISION_FIELDS}
+ *   by default.
  * @returns the memory router, the query client, the saves received so far,
  *   each as its method and path and its {@link sentBody}, and the paths read.
  */
@@ -159,11 +162,13 @@ function mount(
     me = ME,
     refuse,
     defaults = () => Response.json({ date: TODAY }),
+    revision = REVISION_FIELDS,
   }: {
     readonly post?: PostResponse | (() => PostResponse)
     readonly me?: MeResponse
     readonly refuse?: () => Response
     readonly defaults?: () => Response
+    readonly revision?: RevisionFieldsResponse
   } = {}
 ) {
   const saves: [string, unknown][] = []
@@ -210,7 +215,7 @@ function mount(
       case "/posts/7/revisions/2":
         // The same fields for both: the comparison is the panel's own test's.
         return Response.json({
-          ...REVISION_FIELDS,
+          ...revision,
           revision_no: Number(path.at(-1)),
         })
       case "/posts/7/activity":
@@ -340,6 +345,38 @@ async function pick(button: HTMLElement, name: string): Promise<void> {
 async function click(name: string): Promise<void> {
   await userEvent.click(await screen.findByRole("button", { name }))
 }
+
+/** The name of the button that loads revision 1 into the form. */
+const LOAD_FIRST = "Visszaállítás erre a változatra: 1. változat"
+
+/**
+ * The two forms of the notice's line about the switches that a loaded
+ * revision left as they are (ADR 0063): for one switch, and for several.
+ */
+const KEPT_FORMS = hu.history.revert.kept.split(" |||| ")
+
+/**
+ * That line, as the notice shows it.
+ *
+ * @param fields - the labels that it names, in the form's order.
+ * @returns the line, in the singular for one label.
+ */
+const keptNotice = (...fields: readonly string[]) =>
+  String(KEPT_FORMS[fields.length === 1 ? 0 : 1]).replace(
+    "%{fields}",
+    fields.join(", ")
+  )
+
+/**
+ * Matches that line, whichever switches it names.
+ *
+ * @param content - the text of an element.
+ * @returns whether it is the line, in either form.
+ */
+const KEPT = (content: string) =>
+  KEPT_FORMS.some((form) =>
+    content.startsWith(form.slice(0, form.indexOf("%{")))
+  )
 
 beforeEach(() => {
   // Both outlive a test: ra-core's list parameters in localStorage, and
@@ -709,16 +746,17 @@ describe("editing a draft", () => {
     })
   })
 
-  it("loads a revision from the history and saves it as a revert", async () => {
-    // The revision is a featured one, which only a publisher can save here.
-    const { saves } = mount("/admin/posts/7", { me: PUBLISHER })
+  it("loads a revision from the history, and a writer saves it as a revert", async () => {
+    // The revision is a featured one. Its switch stays as stored (ADR 0063),
+    // so a writer, who may not change it, can save the old version.
+    const { saves } = mount("/admin/posts/7")
     await click(hu.history.title)
     // The days of both revisions, in the Hungarian form, and their titles.
     expect(
       await screen.findAllByRole("cell", { name: "2026. 01. 05." })
     ).toHaveLength(2)
     expect(screen.getAllByRole("cell", { name: "2026-01-05" })).toHaveLength(2)
-    await click("Visszaállítás erre a változatra: 1. változat")
+    await click(LOAD_FIRST)
     await waitFor(async () => {
       expect(await titleInput()).toHaveValue("2026-01-05")
     })
@@ -727,6 +765,11 @@ describe("editing a draft", () => {
       expect(picked("Címkék")).toEqual(["sport", "zene"])
       expect(picked("Szerző")).toEqual(["Őz szakkör"])
     })
+    // Only the switch that the revision had otherwise, in the singular.
+    const kept = screen.getByText(keptNotice("Kiemelt"))
+    expect(kept).toBeVisible()
+    expect(kept).toHaveTextContent(/^Ez a mező a betöltött változatban /)
+    expect(switches().featured).not.toBeChecked()
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
@@ -739,7 +782,7 @@ describe("editing a draft", () => {
             label_ids: [2, 5],
             author_id: 3,
             color: "#FDD835",
-            featured: true,
+            featured: false,
             published: false,
             index_image: "/storage/posts_images/index/0f1e.jpg",
             images: ["/storage/posts_images/2a3b.jpg"],
@@ -793,26 +836,87 @@ describe("the switches of the „Közzététel” tab", () => {
     })
   })
 
-  it("take a loaded revision's values, and go back with it", async () => {
-    // ADR 0011 §4 loads the whole snapshot. The revision is a featured
-    // draft's, the post is published and is not featured.
+  it("stay as they are when a revision is loaded, and the notice names those it had otherwise", async () => {
+    // ADR 0063: a revert loads every field but these two. The revision is a
+    // featured draft's; the post is published and is not featured.
     const { saves } = mount("/admin/posts/7", {
       me: PUBLISHER,
       post: { ...DRAFT, published: true, featured: false },
     })
     await click(hu.history.title)
-    const load = "Visszaállítás erre a változatra: 1. változat"
-    await click(load)
-    await waitFor(() => {
-      expect(switches().published).not.toBeChecked()
+    await click(LOAD_FIRST)
+    await waitFor(async () => {
+      expect(await titleInput()).toHaveValue("2026-01-05")
     })
-    expect(switches().featured).toBeChecked()
-    await click(hu.history.revert.undo)
-    await waitFor(() => {
-      expect(switches().published).toBeChecked()
-    })
+    // In the order of the form, by the labels of the switches, in the plural.
+    const kept = screen.getByText(keptNotice("Közzétéve", "Kiemelt"))
+    expect(kept).toBeVisible()
+    expect(kept).toHaveTextContent(/^Ezek a mezők a betöltött változatban /)
+    expect(switches().published).toBeChecked()
     expect(switches().featured).not.toBeChecked()
-    await click(load)
+
+    // A switch set as the revision has it leaves the notice.
+    const { published, featured } = await openPublishing()
+    await userEvent.click(featured)
+    expect(await screen.findByText(keptNotice("Közzétéve"))).toBeVisible()
+    await userEvent.click(screen.getByRole("tab", { name: tabs.properties }))
+
+    // The undo takes back the loaded fields and leaves the switches alone.
+    await click(hu.history.revert.undo)
+    await waitFor(async () => {
+      expect(await titleInput()).toHaveValue(DRAFT.title)
+    })
+    expect(screen.queryByText(KEPT)).toBeNull()
+    expect(published).toBeChecked()
+    expect(featured).toBeChecked()
+
+    // Loaded again, the switch that the editor set keeps that too.
+    await click(LOAD_FIRST)
+    expect(await screen.findByText(keptNotice("Közzétéve"))).toBeVisible()
+    expect(await titleInput()).toHaveValue("2026-01-05")
+    expect(published).toBeChecked()
+    expect(featured).toBeChecked()
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /posts/7",
+          expect.objectContaining({
+            title: "2026-01-05",
+            color: "#FDD835",
+            featured: true,
+            published: true,
+            revert_of: 1,
+          }),
+        ],
+      ])
+    })
+  })
+
+  it("follow the record that another editor changed while a revision is loaded", async () => {
+    let post: PostResponse = DRAFT
+    const { queryClient, saves } = mount("/admin/posts/7", {
+      me: PUBLISHER,
+      post: () => post,
+    })
+    await click(hu.history.title)
+    await click(LOAD_FIRST)
+    await waitFor(async () => {
+      expect(await titleInput()).toHaveValue("2026-01-05")
+    })
+    // Featured in the revision, not in the record.
+    expect(screen.getByText(keptNotice("Kiemelt"))).toBeVisible()
+
+    // What react-query does when the window gets the focus again: the
+    // switches follow the stored post, the loaded fields stay.
+    post = { ...DRAFT, published: true, featured: true }
+    await act(() =>
+      queryClient.refetchQueries({ queryKey: ["posts", "getOne"] })
+    )
+    expect(await screen.findByText(keptNotice("Közzétéve"))).toBeVisible()
+    expect(switches().published).toBeChecked()
+    expect(switches().featured).toBeChecked()
+    expect(await titleInput()).toHaveValue("2026-01-05")
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
@@ -821,12 +925,69 @@ describe("the switches of the „Közzététel” tab", () => {
           expect.objectContaining({
             title: "2026-01-05",
             featured: true,
-            published: false,
+            published: true,
             revert_of: 1,
           }),
         ],
       ])
     })
+  })
+
+  it("are not named when the revision had them as the form does", async () => {
+    mount("/admin/posts/7", { post: { ...DRAFT, featured: true } })
+    await click(hu.history.title)
+    await click(LOAD_FIRST)
+    expect(await screen.findByText(/^Betöltve az űrlapba: 1\./)).toBeVisible()
+    expect(await titleInput()).toHaveValue("2026-01-05")
+    expect(screen.queryByText(KEPT)).toBeNull()
+  })
+
+  it("keep a published post published, so a version without an author is refused at the author", async () => {
+    // ADR 0063, "Consequences": the version is a draft's that had no author,
+    // which a published post may not lack. The server refuses the save at the
+    // author's input until the editor picks one or unpublishes the post.
+    const { saves } = mount("/admin/posts/7", {
+      me: PUBLISHER,
+      post: { ...DRAFT, published: true },
+      revision: {
+        ...REVISION_FIELDS,
+        fields: REVISION_FIELDS.fields.map((field) =>
+          field.name === "author_id" ? { ...field, value: null } : field
+        ),
+      },
+      refuse: refusal(422, "post.author_required", "author_id"),
+    })
+    await click(hu.history.title)
+    await click(LOAD_FIRST)
+    await waitFor(async () => {
+      expect(await titleInput()).toHaveValue("2026-01-05")
+    })
+    expect(screen.getByText(keptNotice("Közzétéve", "Kiemelt"))).toBeVisible()
+    // ra-core logs the rejected save, which the test setup would fail for.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(authorButton()).toHaveAccessibleDescription(
+        `${help.author} ${hu.errors["post.author_required"]}`
+      )
+    })
+    expect(authorButton()).toBeVisible()
+    expect(saves).toEqual([
+      [
+        "PUT /posts/7",
+        expect.objectContaining({
+          title: "2026-01-05",
+          author_id: null,
+          featured: false,
+          published: true,
+          revert_of: 1,
+        }),
+      ],
+    ])
+    // The form keeps the loaded version and the switch for the next try.
+    expect(await titleInput()).toHaveValue("2026-01-05")
+    expect(switches().published).toBeChecked()
+    expect(screen.getByText(/^Betöltve az űrlapba: 1\./)).toBeVisible()
   })
 })
 

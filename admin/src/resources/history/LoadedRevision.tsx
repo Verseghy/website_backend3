@@ -11,6 +11,16 @@
  * {@link LoadedRevisionNotice} into the form, which fills it, and the panel
  * calls it. The notice gets the focus then: the form may be a long way above
  * the button.
+ *
+ * A form may keep fields out of the loading (`keepOnRevert` of
+ * `ResourceForm`): the post form keeps `published` and `featured`, which say
+ * who sees the post, not what it holds (ADR 0063, which amends ADR 0011 §4).
+ * Such a field keeps what the form holds, follows a newly read record like an
+ * input nobody typed into, and is not taken back by „Betöltés visszavonása”.
+ * While a revision is loaded, the notice names those whose value in the form
+ * is not the revision's, by the label that their input shows; it follows the
+ * form, so a switch that the editor sets as the revision had it leaves the
+ * notice.
  */
 import isEqual from "lodash/isEqual"
 import { useResourceContext, useTranslateLabel } from "ra-core"
@@ -19,24 +29,48 @@ import {
   use,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type RefObject,
 } from "react"
 import { useFormContext, useFormState, useWatch } from "react-hook-form"
 
+import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
 import { Button } from "@/components/ui/button"
 import {
   LOADED_REVISION,
   loadedRevision,
 } from "@/data-provider/loaded-revision"
-import { useT } from "@/i18n/keys"
+import { useT, type MessageKey } from "@/i18n/keys"
 
-import { revisionValues, type RevisionValues } from "./revision-values"
+import {
+  keptChanges,
+  revisionValues,
+  type RevisionValues,
+} from "./revision-values"
 
 /** Loads a revision into the page's form. */
 export type RevisionLoader = (revision: RevisionFieldsResponse) => void
+
+/**
+ * A field that „Visszaállítás erre a változatra” leaves as the form holds it
+ * (ADR 0063).
+ */
+export interface KeptField {
+  /** The `source` of its input, which is also the revision field's name. */
+  readonly source: string
+  /**
+   * The `label` of its input, when it is not the resource's
+   * `resources.<resource>.fields.<source>`: the notice names the field as the
+   * form does.
+   */
+  readonly label?: MessageKey
+}
+
+/** The fields that a form keeps when it passes none: no field. */
+const NOTHING_KEPT: readonly KeptField[] = []
 
 /**
  * The loader of the surrounding edit page; its ref is empty while the page
@@ -48,13 +82,20 @@ export const RevisionLoaderContext =
 /**
  * The notice above the inputs of an edit form, and the loader behind it.
  *
+ * @param props - `keeps`: the fields that no revision changes, none by
+ *   default.
  * @returns an empty element until a revision is loaded; then which one, which
- *   fields lost an item that no longer exists, and a button that takes the
- *   loading back. Nothing on a create page.
+ *   fields lost an item that no longer exists, which kept fields hold another
+ *   value than in it, and a button that takes the loading back. Nothing on a
+ *   create page.
  */
-export function LoadedRevisionNotice() {
+export function LoadedRevisionNotice({
+  keeps = NOTHING_KEPT,
+}: {
+  readonly keeps?: readonly KeptField[]
+}) {
   const loader = use(RevisionLoaderContext)
-  return loader === null ? null : <Notice loader={loader} />
+  return loader === null ? null : <Notice loader={loader} keeps={keeps} />
 }
 
 /**
@@ -62,6 +103,11 @@ export function LoadedRevisionNotice() {
  * only while the form holds a revision's number.
  */
 interface LoadedRevision extends RevisionValues {
+  /**
+   * Its fields as the server sent them, which the kept fields are compared
+   * with.
+   */
+  readonly fields: readonly RevisionFieldResponse[]
   /**
    * The fields it replaced, each with what the editor had typed there and not
    * saved, if anything.
@@ -84,13 +130,16 @@ const SET = {
 /**
  * {@link LoadedRevisionNotice} on an edit page.
  *
- * @param props - `loader`: the ref to fill.
+ * @param props - `loader`: the ref to fill; `keeps`: the fields that no
+ *   revision changes.
  * @returns the notice.
  */
 function Notice({
   loader,
+  keeps,
 }: {
   readonly loader: RefObject<RevisionLoader | null>
+  readonly keeps: readonly KeptField[]
 }) {
   const t = useT()
   const translateLabel = useTranslateLabel()
@@ -100,6 +149,9 @@ function Notice({
   const number: number | undefined = useWatch({ name: LOADED_REVISION })
   const [loaded, setLoaded] = useState<LoadedRevision>()
   const notice = useRef<HTMLDivElement>(null)
+  // One array while `keeps` stays: useWatch subscribes again for another.
+  const keptNames = useMemo(() => keeps.map(({ source }) => source), [keeps])
+  const keptValues: readonly unknown[] = useWatch({ name: keptNames })
 
   // A newly read record also replaces the loaded values that the old one
   // agreed with: react-hook-form does not count those as typed. They are set
@@ -126,10 +178,14 @@ function Notice({
   }, [defaultValues, loaded, getFieldState, getValues, setValue])
 
   useImperativeHandle(loader, () => ({ revision_no, fields }) => {
-    const next = revisionValues(fields)
+    // Left out here, a kept field is also out of `before` (the undo leaves it
+    // alone) and out of the effect above (a newly read record sets it like any
+    // input that nobody typed into).
+    const next = revisionValues(fields, keptNames)
     const current = getValues()
     setLoaded({
       ...next,
+      fields,
       before:
         // A second revision replaces the first one's values, not typed ones.
         loaded !== undefined && loadedRevision(current) !== undefined
@@ -158,6 +214,39 @@ function Notice({
     notice.current?.focus()
   }
 
+  /**
+   * The labels of fields, for the notice.
+   *
+   * @param sources - their names.
+   * @returns the label of each, as its input shows it, in that order.
+   */
+  const labels = (sources: readonly string[]) =>
+    sources
+      .map((source) =>
+        translateLabel({
+          source,
+          resource,
+          // A kept field may have a label of its own, such as a post's
+          // `published`, whose field label is the state's name, „Állapot”.
+          label: keeps.find((field) => field.source === source)?.label,
+        })
+      )
+      .join(", ")
+
+  // Read from the form on every render, not when the revision was loaded: the
+  // editor may set a kept field as the revision has it, and a newly read
+  // record may change one.
+  const kept =
+    loaded === undefined
+      ? []
+      : keptChanges(
+          loaded.fields,
+          keptNames,
+          Object.fromEntries(
+            keptNames.map((name, index) => [name, keptValues[index]])
+          )
+        )
+
   return (
     <div
       ref={notice}
@@ -174,9 +263,16 @@ function Notice({
           {loaded.droppedFrom.length > 0 ? (
             <p>
               {t("history.revert.dropped", {
-                fields: loaded.droppedFrom
-                  .map((source) => translateLabel({ source, resource }))
-                  .join(", "),
+                fields: labels(loaded.droppedFrom),
+              })}
+            </p>
+          ) : null}
+          {kept.length > 0 ? (
+            <p>
+              {t("history.revert.kept", {
+                fields: labels(kept),
+                // One field takes the singular sentence.
+                smart_count: kept.length,
               })}
             </p>
           ) : null}

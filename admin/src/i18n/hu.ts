@@ -858,6 +858,12 @@ export const hu = {
       // gone for good.
       dropped:
         "Az azóta véglegesen törölt elemek kimaradtak. Érintett mezők: %{fields}.",
+      // The labels of the fields that a revert leaves as the form holds them
+      // (ADR 0063: a post's „Közzétéve” and „Kiemelt”), where the revision
+      // had another value; `smart_count` is how many. It only states the
+      // fact: a writer sees both switches read only, so a request to set
+      // them would ask for what the reader may not do.
+      kept: "Ez a mező a betöltött változatban másként állt, de a mostani értéke maradt: %{fields}. |||| Ezek a mezők a betöltött változatban másként álltak, de a mostani értékük maradt: %{fields}.",
       undo: "Betöltés visszavonása",
     },
     actor: {
