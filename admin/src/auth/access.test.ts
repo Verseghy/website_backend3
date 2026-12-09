@@ -7,6 +7,8 @@ import fc from "fast-check"
 import { describe, expect, it, vi } from "vitest"
 
 import type { AccessAction } from "@/bindings/AccessAction"
+import type { Permission } from "@/bindings/Permission"
+import type { Role } from "@/bindings/Role"
 
 import {
   decideAccess,
@@ -14,7 +16,11 @@ import {
   type AccessSubject,
   type RecordRule,
 } from "./access"
-import { KNOWN_ACCESS_ACTIONS } from "./authz"
+import {
+  KNOWN_ACCESS_ACTIONS,
+  KNOWN_PERMISSIONS,
+  ROLE_PERMISSIONS,
+} from "./authz"
 
 /** Every action, in the server's order. */
 const ACTIONS = Object.keys(KNOWN_ACCESS_ACTIONS) as AccessAction[]
@@ -165,19 +171,90 @@ describe("decideAccess", () => {
     expect(toggle("edit", "view logs")).toBe(false)
   })
 
-  it("asks the credential guards on an edit only, and refuses roles it cannot read", () => {
-    const issue = (action: AccessAction, roles: unknown, is_admin = false) =>
+  it("asks the credential guards on an edit only, and refuses lists it cannot read", () => {
+    const issue = (
+      action: AccessAction,
+      roles: unknown,
+      extra_permissions: unknown,
+      is_admin = false
+    ) =>
       RECORD_RULES.users(
         action,
-        { id: 7, email: "anna@example.test", roles, credential: true },
+        {
+          id: 7,
+          email: "anna@example.test",
+          roles,
+          extra_permissions,
+          credential: true,
+        },
         { ...WRITER, is_admin }
       )
     for (const unreadable of [undefined, null, "writer", ["owner"]]) {
-      expect(issue("edit", unreadable)).toBe(false)
-      expect(issue("edit", unreadable, true)).toBe(true)
-      expect(issue("show", unreadable)).toBe(true)
+      for (const [roles, extra] of [
+        [unreadable, []],
+        [["writer"], unreadable],
+      ]) {
+        expect(issue("edit", roles, extra)).toBe(false)
+        // The admin role holds whatever the lists may hold.
+        expect(issue("edit", roles, extra, true)).toBe(true)
+        expect(issue("show", roles, extra)).toBe(true)
+      }
     }
-    expect(issue("edit", ["writer"])).toBe(true)
+    expect(issue("edit", ["writer"], [])).toBe(true)
+    expect(issue("edit", [], ["manage media"])).toBe(true)
+  })
+
+  it("issues a credential exactly for an account with no permission beyond the subject's", () => {
+    const permissionsOf = (
+      roles: readonly Role[],
+      extra: readonly Permission[]
+    ) => new Set([...roles.flatMap((role) => ROLE_PERMISSIONS[role]), ...extra])
+    const roles = fc.uniqueArray(
+      fc.constantFrom<Role>("writer", "secretary", "supervisor")
+    )
+    const permissions = fc.uniqueArray(
+      fc.constantFrom(...(Object.keys(KNOWN_PERMISSIONS) as Permission[]))
+    )
+    fc.assert(
+      fc.property(
+        roles,
+        permissions,
+        roles,
+        permissions,
+        (subjectRoles, subjectExtra, targetRoles, targetExtra) => {
+          const held = permissionsOf(subjectRoles, subjectExtra)
+          const subject: AccessSubject = {
+            ...WRITER,
+            permissions: [...held],
+            is_admin: false,
+          }
+          const record = {
+            id: 7,
+            email: "anna@example.test",
+            roles: targetRoles,
+            extra_permissions: targetExtra,
+            credential: true,
+          }
+          const lacksOne = [...permissionsOf(targetRoles, targetExtra)].some(
+            (permission) => !held.has(permission)
+          )
+          expect(RECORD_RULES.users("edit", record, subject)).toBe(!lacksOne)
+          // Whatever the account holds, the admin role holds it too.
+          expect(
+            RECORD_RULES.users("edit", record, { ...subject, is_admin: true })
+          ).toBe(true)
+          // ...but never for an admin without the role, nor for oneself.
+          const admin = { ...record, roles: [...targetRoles, "admin"] }
+          const everything = {
+            ...subject,
+            permissions: Object.keys(KNOWN_PERMISSIONS) as Permission[],
+          }
+          expect(RECORD_RULES.users("edit", admin, everything)).toBe(false)
+          const own = { ...record, email: subject.email }
+          expect(RECORD_RULES.users("edit", own, everything)).toBe(false)
+        }
+      )
+    )
   })
 
   it("never allows what the map does not list, whatever the rule says", () => {

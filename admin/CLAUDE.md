@@ -485,7 +485,9 @@ ADR 0005 (bindings) before changing anything here.
   without a record, so a form that such a rule may lock asks `useCanAccess`
   with it. A save that such a rule refuses makes the page read the record
   again (`useReadAgainWhenLocked` of the post form), or the form would go on
-  sending the old values. A switch that the account may not change gets
+  sending the old values; so does an action that such a rule refuses because
+  the record changed (`useReadAgainWhenStale` of `ResetLinkButton.tsx`), or
+  its button would stay offered. A switch that the account may not change gets
   `readOnly`, never `disabled`: react-hook-form leaves a disabled input out
   of the save. A question with more in its record than the stored fields
   (`toggled` or `credential` of a user) is a `useQuery` of its own under

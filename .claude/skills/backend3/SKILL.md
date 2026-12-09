@@ -1298,7 +1298,7 @@ outside the table; its documentation lists what a text check cannot see.
      handlers take `AdminSession<AdminOrPasswordChange>`; such a route goes
      into `PASSWORD_CHANGE_ROUTES` of the same test.
    A record-level rule (a published post, the user guards of ADR 0007
-   section 6) is not a route requirement: the handler checks it after
+   section 6 and ADR 0062) is not a route requirement: the handler checks it after
    loading the record, with a function of `src/domain/authz.rs`, and
    answers its own `403` code. A rule about what a save may change compares
    the submitted values with those of the locked row, as `check_post_save`

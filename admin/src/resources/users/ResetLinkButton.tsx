@@ -10,13 +10,22 @@
  *   it: it is in no cache and no notification.
  * - Who may issue one is asked of `authProvider.canAccess`, as everything else
  *   (ADR 0007 §7). The server decides, and its refusal is a notification.
+ *   A refusal that says the account changed since the page read it makes the
+ *   page read it again, so that the button follows the account as it is.
  */
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Copy, KeyRound } from "lucide-react"
-import { useAuthProvider, useDataProvider, useRecordContext } from "ra-core"
+import {
+  HttpError,
+  useAuthProvider,
+  useDataProvider,
+  useRecordContext,
+} from "ra-core"
 import { useId, useState } from "react"
 
+import { parseErrorEnvelope } from "@/api/error-envelope"
 import { CAN_ACCESS_QUERY_KEY } from "@/auth/access-checks"
+import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { ResetLinkResponse } from "@/bindings/ResetLinkResponse"
 import type { UserResponse } from "@/bindings/UserResponse"
 import { Button } from "@/components/ui/button"
@@ -39,6 +48,52 @@ import { useNotifyRejection } from "@/resources/notify-rejection"
 import { USERS_RESOURCE } from "./user-handlers"
 
 /**
+ * The refusals of an issue after which the page reads the account again: each
+ * can mean that the account is no longer what the page shows. It got the
+ * `admin` role, or another role or grant that the signed-in account lacks
+ * (ADR 0062 §2), or it went to the trash, since the page read it. The other
+ * refusals leave the account as it was read: `user.own_credential` is about
+ * whose account it is, and a network failure says nothing about it.
+ */
+const STALE_ACCOUNT_REFUSALS: readonly string[] = [
+  "user.admin_account",
+  "user.more_rights",
+  "not_found",
+] satisfies readonly ErrorCode[]
+
+/**
+ * Prepares the reading again of an account after a refused issue.
+ *
+ * Only after the refusals of {@link STALE_ACCOUNT_REFUSALS}: ra-core's show
+ * and edit pages leave for the list, saying that the record does not exist,
+ * when a read of the record fails, so a read after a network failure would
+ * send the user away from an account that is still there. Read again, the
+ * account's roles and extra permissions come into the access question of
+ * {@link useMayIssueCredential}, which then hides the button, and an account
+ * in the trash shows as one; the signed-in account's own permissions are the
+ * auth provider's, which reads `/auth/me` again after every `403`.
+ *
+ * @param id - the account's id.
+ * @returns the function that reads it again when `error` says so.
+ */
+function useReadAgainWhenStale(id: number): (error: Error) => void {
+  const queryClient = useQueryClient()
+  return (error) => {
+    const code =
+      error instanceof HttpError
+        ? parseErrorEnvelope(error.body)?.error
+        : undefined
+    if (code !== undefined && STALE_ACCOUNT_REFUSALS.includes(code)) {
+      // ra-core keys a record by its id as text (`useGetOne`); the prefix
+      // matches both pages' reads, whatever `meta` they add.
+      void queryClient.invalidateQueries({
+        queryKey: [USERS_RESOURCE, "getOne", { id: String(id) }],
+      })
+    }
+  }
+}
+
+/**
  * Whether the signed-in account may issue a credential for `user`.
  *
  * Not ra-core's `useCanAccess`, which caches an answer under the record's id,
@@ -46,12 +101,21 @@ import { USERS_RESOURCE } from "./user-handlers"
  * starts like ra-core's, so a change of the signed-in account's access asks
  * again (`auth/access-checks.ts`).
  *
+ * The question holds the account's roles and extra permissions, which the
+ * rule weighs against the signed-in account's own (ADR 0062), so a change of
+ * either asks again.
+ *
  * @param user - the account, as stored.
  * @returns the answer; `false` until it is there, and when the question failed.
  */
-function useMayIssueCredential({ id, email, roles }: UserResponse): boolean {
+function useMayIssueCredential({
+  id,
+  email,
+  roles,
+  extra_permissions,
+}: UserResponse): boolean {
   const authProvider = useAuthProvider()
-  const record = { id, email, roles, credential: true }
+  const record = { id, email, roles, extra_permissions, credential: true }
   const { data } = useQuery({
     queryKey: [...CAN_ACCESS_QUERY_KEY, "credential", record],
     queryFn: async () =>
@@ -127,6 +191,7 @@ function IssueResetLink({ user }: { readonly user: UserResponse }) {
   const dataProvider = useDataProvider<AdminDataProvider>()
   const notifyRejection = useNotifyRejection()
   const refreshHistory = useRefreshHistory()
+  const readAgainWhenStale = useReadAgainWhenStale(user.id)
   const [isOpen, setIsOpen] = useState(false)
   const {
     data: issued,
@@ -159,6 +224,7 @@ function IssueResetLink({ user }: { readonly user: UserResponse }) {
     onError: (error) => {
       setIsOpen(false)
       notifyRejection(error)
+      readAgainWhenStale(error)
     },
   })
   const isIssued = issued !== undefined && issued !== null

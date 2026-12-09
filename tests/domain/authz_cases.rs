@@ -183,19 +183,7 @@ fn record_rule_allows(
 /// permission, to the user `record`, or take it away when the record has it;
 /// for `active`, whether it may deactivate the user, or activate them.
 fn may_toggle(toggled: &str, record: &Map<String, Value>, grants: &AccountGrants) -> bool {
-    let names = |member: &str| -> Vec<&str> {
-        let list = record.get(member).and_then(Value::as_array);
-        list.unwrap_or_else(|| panic!("a user has the list {member}"))
-            .iter()
-            .map(|name| name.as_str().expect("a name"))
-            .collect()
-    };
-    let roles = names("roles").into_iter().map(|name| {
-        let role = Role::from_name(name);
-        role.unwrap_or_else(|| panic!("{name:?} is no role")).id()
-    });
-    let stored = AccountGrants::from_stored(roles, names("extra_permissions"))
-        .expect("permissions of ADR 0007 §1");
+    let stored = stored_grants(record);
     let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
     if toggled == "active" {
         return check_state_change(grants, own_account, &stored).is_ok();
@@ -218,22 +206,32 @@ fn may_toggle(toggled: &str, record: &Map<String, Value>, grants: &AccountGrants
 }
 
 /// Whether an account with `grants` may issue a credential for the user
-/// `record`.
+/// `record`, whose roles and extra grants the rule weighs against `grants`
+/// (ADR 0062).
 fn may_issue_credential(record: &Map<String, Value>, grants: &AccountGrants) -> bool {
-    let roles = record.get("roles").and_then(Value::as_array);
-    let target = AccountGrants {
-        roles: roles
-            .expect("a user has the list roles")
-            .iter()
-            .map(|role| {
-                let role = role.as_str().and_then(Role::from_name);
-                role.expect("a role of ADR 0007 §2")
-            })
-            .collect(),
-        extra: BTreeSet::new(),
-    };
+    let target = stored_grants(record);
     let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
     check_credential_issue(grants, own_account, &target).is_ok()
+}
+
+/// The roles and extra grants of the user `record`, from its `roles` and
+/// `extra_permissions`, as the account's stored rows would give them. Panics
+/// for a record without either list, or with a name that ADR 0007 does not
+/// define: a case about a user's guards always says what the user holds.
+fn stored_grants(record: &Map<String, Value>) -> AccountGrants {
+    let names = |member: &str| -> Vec<&str> {
+        let list = record.get(member).and_then(Value::as_array);
+        list.unwrap_or_else(|| panic!("a user has the list {member}"))
+            .iter()
+            .map(|name| name.as_str().expect("a name"))
+            .collect()
+    };
+    let roles = names("roles").into_iter().map(|name| {
+        let role = Role::from_name(name);
+        role.unwrap_or_else(|| panic!("{name:?} is no role")).id()
+    });
+    AccountGrants::from_stored(roles, names("extra_permissions"))
+        .expect("permissions of ADR 0007 §1")
 }
 
 /// The server's answer to a case: the action is in the account's access

@@ -15,6 +15,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
+import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { ResetLinkResponse } from "@/bindings/ResetLinkResponse"
 import type { UserResponse } from "@/bindings/UserResponse"
@@ -26,14 +27,23 @@ import { adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 import { refusal } from "@/test/labels-admin"
 
-/** An invented account with `edit users` only. */
+/**
+ * An invented account with the writer role and `edit users`: it holds every
+ * permission of {@link ANNA}, so it may issue her a link (ADR 0062).
+ */
 const ME: MeResponse = {
   pid: "5d1f0c33-8a64-4b7e-9d20-6c1e2f3a4b5c",
   name: "Próba Kezelő",
   email: "kezelo@example.test",
   scope: "admin",
-  roles: [],
-  permissions: ["edit users"],
+  roles: ["writer"],
+  permissions: [
+    "edit posts",
+    "edit labels",
+    "edit authors",
+    "edit users",
+    "manage media",
+  ],
   is_admin: false,
   access: { users: ["list", "show", "create", "edit", "history"] },
 }
@@ -66,6 +76,11 @@ interface Stub {
   readonly me?: MeResponse
   /** The answer to an issue; {@link ISSUED} by default. */
   readonly answer?: () => Response | Promise<Response>
+  /**
+   * The account as a read after the first write finds it, changed by another
+   * session in the meantime; {@link Stub.user} by default.
+   */
+  readonly later?: UserResponse
 }
 
 /**
@@ -73,14 +88,19 @@ interface Stub {
  *
  * @param entry - the initial path.
  * @param stub - see {@link Stub}.
- * @returns the query client, and the writes and the readings of the account's
- *   activity received so far.
+ * @returns the query client, and the writes, the readings of the account and
+ *   the readings of its activity received so far.
  */
 function mount(
   entry: string,
-  { user = ANNA, me = ME, answer = () => Response.json(ISSUED) }: Stub = {}
+  {
+    user = ANNA,
+    me = ME,
+    answer = () => Response.json(ISSUED),
+    later = user,
+  }: Stub = {}
 ) {
-  const requests = { writes: [] as string[], activity: 0 }
+  const requests = { writes: [] as string[], account: 0, activity: 0 }
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     const path = pathname.replace(/^\/api\/admin/, "")
@@ -93,7 +113,8 @@ function mount(
       case "/auth/me":
         return Response.json(me)
       case "/users/7":
-        return Response.json(user)
+        requests.account += 1
+        return Response.json(requests.writes.length === 0 ? user : later)
       case "/users/7/activity":
         requests.activity += 1
         return Response.json({ data: [], total: 0 })
@@ -164,9 +185,36 @@ describe("the button", () => {
     expect(await button()).toBeVisible()
   })
 
+  it("is offered for an account whose role's permissions one holds as extra permissions", async () => {
+    mount("/admin/users/7/show", {
+      me: { ...ME, roles: [] },
+    })
+    expect(await button()).toBeVisible()
+  })
+
+  it("is offered to an admin for an account with any permission", async () => {
+    mount("/admin/users/7/show", {
+      user: {
+        ...ANNA,
+        roles: ["supervisor"],
+        extra_permissions: ["view logs"],
+      },
+      me: { ...ME, roles: ["admin"], is_admin: true },
+    })
+    expect(await button()).toBeVisible()
+  })
+
   it.each([
     ["one's own account", { ...ANNA, email: ME.email }],
     ["an admin, without the admin role", { ...ANNA, roles: ["admin"] }],
+    [
+      "an account with a role that gives a permission one lacks",
+      { ...ANNA, roles: ["supervisor"] },
+    ],
+    [
+      "an account with an extra permission one lacks",
+      { ...ANNA, extra_permissions: ["view logs"] },
+    ],
     ["an account in the trash", { ...ANNA, deleted_at: ISSUED.expires_at }],
   ] satisfies [string, UserResponse][])(
     "is not offered for %s",
@@ -276,6 +324,7 @@ describe("the dialog", () => {
   it.each([
     ["user.admin_account", 403],
     ["user.own_credential", 403],
+    ["user.more_rights", 403],
     ["not_found", 404],
   ] as const)("closes and says why on %s", async (code, status) => {
     // ra-core logs a refused call in development.
@@ -290,4 +339,70 @@ describe("the dialog", () => {
       expect(screen.queryByRole("dialog")).toBeNull()
     })
   })
+
+  it.each([
+    ["user.more_rights", 403, { ...ANNA, extra_permissions: ["view logs"] }],
+    ["user.admin_account", 403, { ...ANNA, roles: ["admin"] }],
+    ["not_found", 404, { ...ANNA, deleted_at: ISSUED.expires_at }],
+  ] satisfies [ErrorCode, number, UserResponse][])(
+    "reads the account again on %s, and no longer offers a link that the server refuses",
+    async (code, status, later) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      const { requests } = mount("/admin/users/7/show", {
+        answer: refusal(status, code),
+        later,
+      })
+      const dialog = await openDialog()
+      const reads = requests.account
+      await userEvent.click(
+        dialog.getByRole("button", { name: reset_link.issue })
+      )
+      expect(await screen.findByText(hu.errors[code])).toBeVisible()
+      await waitFor(() => {
+        expect(requests.account).toBeGreaterThan(reads)
+      })
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: reset_link.title })
+        ).toBeNull()
+      })
+      // Still the account's page, now as it is.
+      expect(screen.getByText(ANNA.email)).toBeVisible()
+    }
+  )
+
+  it.each([
+    ["user.own_credential", refusal(403, "user.own_credential")],
+    [
+      "a network failure",
+      () => {
+        throw new TypeError("Failed to fetch")
+      },
+    ],
+  ] satisfies [string, () => Response][])(
+    "keeps the account as it was read after %s",
+    async (_case, answer) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined)
+      const { queryClient, requests } = mount("/admin/users/7/show", {
+        answer,
+        // What a read would find: the test fails if the page reads it.
+        later: { ...ANNA, extra_permissions: ["view logs"] },
+      })
+      const dialog = await openDialog()
+      const reads = requests.account
+      await userEvent.click(
+        dialog.getByRole("button", { name: reset_link.issue })
+      )
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull()
+      })
+      // A read again would have begun when the refusal arrived, before the
+      // dialog closed, and counts as fetching until its answer is there.
+      await waitFor(() => {
+        expect(queryClient.isFetching()).toBe(0)
+      })
+      expect(requests.account).toBe(reads)
+      expect(await button()).toBeVisible()
+    }
+  )
 })

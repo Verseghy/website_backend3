@@ -2,8 +2,11 @@
 //! §2, §5, §7, ADR 0007 §4-§6, ADR 0011 §4, §5).
 //!
 //! Who may issue a link: `edit users`, for any live account but one's own
-//! (`403 user.own_credential`), and for an account with the `admin` role only
-//! with that role (`403 user.admin_account`). A refusal writes nothing.
+//! (`403 user.own_credential`, ADR 0062 §1), for an account with the `admin`
+//! role only with that role (`403 user.admin_account`), and only for an
+//! account none of whose permissions, from its roles or its extra grants, the
+//! issuer lacks (`403 user.more_rights`, ADR 0062 §2). A refusal writes
+//! nothing.
 //!
 //! What an issue does: the answer shows the link once, with its expiry from
 //! the app clock, and the database keeps the token's SHA-256 only. The
@@ -63,6 +66,12 @@ async fn issue(
     request.await
 }
 
+/// Inserts a live, active, invented account with `email` that holds `roles`
+/// and the extra grants `extra`.
+async fn holding(ctx: &AppContext, email: &str, roles: &[Role], extra: &[Permission]) -> User {
+    account_with(ctx, email, roles, extra, |_| {}).await
+}
+
 /// The status of `GET /api/admin/auth/me` with the session `token`.
 async fn session_status(server: &TestServer, token: &str) -> StatusCode {
     server
@@ -100,7 +109,15 @@ fn token_of(response: &TestResponse) -> String {
 async fn a_link_is_shown_once_stored_as_a_hash_and_logged() {
     let now: DateTime<Utc> = "2030-01-10T10:00:00Z".parse().expect("RFC 3339");
     with_server_at(now, |server, ctx, _clock| async move {
-        let editor = granted(&ctx, "szerkeszto@example.test", &[Permission::EditUsers]).await;
+        // The issuer holds every permission of the writer (ADR 0062 §2).
+        let editor = account_with(
+            &ctx,
+            "szerkeszto@example.test",
+            &[Role::Writer],
+            &[Permission::EditUsers],
+            |_| {},
+        )
+        .await;
         let target = account_with(&ctx, "anna@example.test", &[Role::Writer], &[], |user| {
             user.password_hash = sea_orm::ActiveValue::Set(Some("a stored hash".to_owned()));
         })
@@ -208,6 +225,7 @@ async fn every_refusal_writes_nothing() {
             .collect();
         let other = granted(&ctx, "mas@example.test", &everything_else).await;
         let admin = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
+        let manager = granted(&ctx, "kezelo@example.test", &[Permission::EditUsers]).await;
         let trashed = granted(&ctx, "torolt@example.test", &[]).await;
         write(
             &ctx,
@@ -224,6 +242,18 @@ async fn every_refusal_writes_nothing() {
             (Some(&other), other.id.to_string(), 403, "forbidden"),
             (
                 Some(&editor),
+                admin.id.to_string(),
+                403,
+                "user.admin_account",
+            ),
+            (
+                Some(&manager),
+                other.id.to_string(),
+                403,
+                "user.more_rights",
+            ),
+            (
+                Some(&manager),
                 admin.id.to_string(),
                 403,
                 "user.admin_account",
@@ -259,12 +289,135 @@ async fn every_refusal_writes_nothing() {
         assert_eq!(links(&ctx).await, []);
         let entries = activity_log::Entity::find().count(&ctx.db).await;
         assert_eq!(entries.expect("count the entries"), 0);
-        for user in [&editor, &other, &admin, &trashed] {
+        for user in [&editor, &other, &admin, &manager, &trashed] {
             assert_eq!(
                 stored(&ctx, user.id).await.token_version,
                 user.token_version
             );
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_link_reaches_only_an_account_whose_every_permission_the_issuer_holds() {
+    with_server(|server, ctx| async move {
+        // A writer who manages accounts, and one who holds the supervisor's
+        // permissions as extra grants.
+        let writer = account_with(
+            &ctx,
+            "iro@example.test",
+            &[Role::Writer],
+            &[Permission::EditUsers],
+            |_| {},
+        )
+        .await;
+        let mut publishing: Vec<Permission> = Role::Supervisor.permissions().to_vec();
+        publishing.push(Permission::EditUsers);
+        let publisher = granted(&ctx, "fo@example.test", &publishing).await;
+        let nothing = holding(&ctx, "semmi@example.test", &[], &[]).await;
+        let another_writer = holding(&ctx, "anna@example.test", &[Role::Writer], &[]).await;
+        let media = granted(&ctx, "media@example.test", &[Permission::ManageMedia]).await;
+        let manager = granted(&ctx, "kezelo@example.test", &[Permission::EditUsers]).await;
+        let supervisor = holding(&ctx, "bela@example.test", &[Role::Supervisor], &[]).await;
+        let secretary = holding(&ctx, "titkar@example.test", &[Role::Secretary], &[]).await;
+        let logs = granted(&ctx, "naplo@example.test", &[Permission::ViewLogs]).await;
+        let writer_with_logs = holding(
+            &ctx,
+            "cecil@example.test",
+            &[Role::Writer],
+            &[Permission::ViewLogs],
+        )
+        .await;
+
+        for (issuer, target, allowed) in [
+            (&writer, &nothing, true),
+            (&writer, &another_writer, true),
+            (&writer, &media, true),
+            (&writer, &manager, true),
+            // `publish posts` comes with the role.
+            (&writer, &supervisor, false),
+            (&writer, &secretary, false),
+            // One extra grant beyond the issuer's is enough.
+            (&writer, &logs, false),
+            (&writer, &writer_with_logs, false),
+            // Extra grants cover a role as well as the role itself does.
+            (&publisher, &supervisor, true),
+            (&publisher, &another_writer, true),
+            (&publisher, &writer, true),
+            (&publisher, &secretary, false),
+        ] {
+            let before = links(&ctx).await;
+            let response = issue(&server, &ctx, Some(issuer), target.id).await;
+            let context = format!("{:?} for {:?}", issuer.email, target.email);
+            if allowed {
+                let token = token_of(&response);
+                // The newest link, which voided the account's earlier one.
+                let after = links(&ctx).await;
+                let newest = after.last().expect("a link");
+                assert_eq!(newest.token_sha256, reset_token_sha256(&token), "{context}");
+                assert_eq!(
+                    (newest.user_id, newest.issued_by),
+                    (target.id, Some(issuer.id)),
+                    "{context}"
+                );
+            } else {
+                assert_envelope(
+                    &response,
+                    StatusCode::FORBIDDEN,
+                    "user.more_rights",
+                    &Value::Null,
+                    &json!({}),
+                    &context,
+                );
+                assert_eq!(links(&ctx).await, before, "{context}");
+                let version = stored(&ctx, target.id).await.token_version;
+                assert_eq!(version, target.token_version, "{context}");
+            }
+        }
+        // Only the issued links wrote entries.
+        let entries = activity_log::Entity::find().count(&ctx.db).await;
+        assert_eq!(entries.expect("count the entries"), 7);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_account_that_gets_a_permission_meanwhile_gets_no_link() {
+    // The issue waits for the grant edit that holds the account's row, and is
+    // then checked against the new grants.
+    with_server(|server, ctx| async move {
+        let editor = granted(&ctx, "szerkeszto@example.test", &[Permission::EditUsers]).await;
+        let target = granted(&ctx, "anna@example.test", &[]).await;
+        with_second_pool(ctx.config.database.uri.as_str(), 1, |pool| {
+            let (server, ctx, editor, target) = (&server, &ctx, &editor, &target);
+            async move {
+                let edit = pool.begin().await.expect("begin the grant edit");
+                let sql = format!(
+                    "SELECT id FROM users WHERE id = {id} FOR NO KEY UPDATE; \
+                     INSERT INTO user_permissions (user_id, permission) VALUES ({id}, '{grant}')",
+                    id = target.id,
+                    grant = Permission::ViewLogs.name()
+                );
+                edit.execute_unprepared(&sql).await.expect(&sql);
+                let (response, ()) = tokio::join!(
+                    issue(server, ctx, Some(editor), target.id),
+                    commit_once_one_waits(&ctx.db, edit)
+                );
+                assert_envelope(
+                    &response,
+                    StatusCode::FORBIDDEN,
+                    "user.more_rights",
+                    &Value::Null,
+                    &json!({}),
+                    "after the grant edit",
+                );
+                assert_eq!(links(ctx).await, []);
+                let version = stored(ctx, target.id).await.token_version;
+                assert_eq!(version, target.token_version);
+            }
+        })
+        .await;
     })
     .await;
 }
