@@ -52,7 +52,8 @@
 //! `create`, `update` or `revert` entry, about the same revision, so that the
 //! log's action filter finds every publish, and every save still has its own
 //! entry. ADR 0011 §5 names the two actions and not whether they replace the
-//! save's entry: this is a reading that awaits the maintainer's answer.
+//! save's entry; the maintainer's answer keeps both ("Yes, two entries",
+//! research: DECISIONS R49 (D210)).
 //!
 //! **The labels and the author of a save are live ones** (POS-H11), or
 //! `revisions::refused_field` names the refused field. They are locked until

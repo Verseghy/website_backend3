@@ -6,25 +6,30 @@
 //! account has, in the trash too, is `EntityAlreadyExists`, also when the
 //! other save is not committed yet; an edit changes the name, the address, the
 //! roles and the grants only, of a live account only; a change of the state is
-//! recorded once; and only an active, live holder of the `admin` role counts
-//! for the last admin's guard. Every account is invented.
+//! saved once, with its `update` entry and the action's entry beside it about
+//! the same revision (research: DECISIONS R49 (D210)), and a refused action
+//! entry fails the change; and only an active, live holder of the `admin` role
+//! counts for the last admin's guard. Every account is invented.
 
 use backend3::{
     domain::{
-        activity::Actor,
+        activity::{Action, Actor, CHANGED_FIELDS_KEY},
         authz::{AccountGrants, Permission, Role},
+        revision::Reason,
         users::{UserInput, UserRevision},
     },
     models::{
         activity_log::{self, RequestContext},
+        revisions,
         users::{ActiveModel, EditUserError, Entity, Model},
     },
 };
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
     ActiveValue, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
-    EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, TransactionTrait,
+    EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, TransactionTrait,
 };
+use serde_json::json;
 
 use crate::support::{
     admin_probe::account_with,
@@ -81,7 +86,6 @@ async fn stored(db: &DatabaseConnection, id: i64) -> Model {
 
 /// The number of accounts, revisions and activity entries.
 async fn totals(db: &DatabaseConnection) -> [u64; 3] {
-    use backend3::models::revisions;
     [
         Entity::find().count(db).await.expect("accounts"),
         revisions::Entity::find()
@@ -229,8 +233,9 @@ async fn an_edit_changes_the_editor_s_four_fields_and_nothing_else() {
 }
 
 #[tokio::test]
-async fn a_change_of_the_state_is_recorded_once_with_its_request() {
+async fn a_change_of_the_state_is_saved_once_with_its_action_beside_the_update() {
     // What the routes make of it is `tests/requests/admin_users_state.rs`.
+    // Research: DECISIONS R49 (D210), "Yes, two entries".
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let user = create(db, "anna@example.test").await;
@@ -239,7 +244,7 @@ async fn a_change_of_the_state_is_recorded_once_with_its_request() {
             ip: "203.0.113.9".parse().ok(),
         };
         let before = totals(db).await;
-        for (active, writes) in [(false, 1), (false, 1), (true, 2)] {
+        for (active, changes) in [(false, 1), (false, 1), (true, 2)] {
             let txn = db.begin().await.expect("begin");
             let locked = Model::lock_live_by_id(&txn, user.id).await.expect("live");
             let changed = locked
@@ -251,19 +256,96 @@ async fn a_change_of_the_state_is_recorded_once_with_its_request() {
             // One revocation, by the deactivation.
             assert_eq!((changed.active, changed.token_version), (active, 1));
             assert_eq!(changed.updated_by, None);
+            // A revision and two entries for each change, none for the
+            // repeated one.
             let [accounts, revisions, entries] = before;
-            let expected = [accounts, revisions + writes, entries + writes];
+            let expected = [accounts, revisions + changes, entries + 2 * changes];
             assert_eq!(totals(db).await, expected, "{active}");
         }
+
         let entries = activity_log::Entity::find()
             .filter(activity_log::Column::RequestId.eq("users-state"))
+            .order_by_asc(activity_log::Column::Id)
             .all(db)
             .await
             .expect("the entries");
-        assert_eq!(entries.len(), 2);
-        for entry in entries {
-            assert_eq!(entry.client_address(), request.ip);
+        let shown: Vec<_> = entries.iter().map(activity_log::Model::action).collect();
+        assert_eq!(
+            shown,
+            [
+                Ok(Action::Update),
+                Ok(Action::UserDeactivated),
+                Ok(Action::Update),
+                Ok(Action::UserActivated),
+            ]
+        );
+        let saves = revisions::Entity::find()
+            .filter(revisions::Column::EntityType.eq("users"))
+            .filter(revisions::Column::EntityId.eq(user.id))
+            .order_by_asc(revisions::Column::RevisionNo)
+            .all(db)
+            .await
+            .expect("the revisions");
+        // The create's, then one for each change.
+        assert_eq!(saves.len(), 3);
+        for (pair, revision) in entries.chunks(2).zip(&saves[1..]) {
+            let [update, action] = pair else {
+                panic!("two entries a change: {pair:?}");
+            };
+            assert_eq!(revision.reason, Reason::Update.as_str());
+            assert_eq!(revision.request_id.as_deref(), Some("users-state"));
+            for entry in [update, action] {
+                assert_eq!(entry.revision_id, Some(revision.id));
+                assert_eq!(entry.actor_kind, "system");
+                assert_eq!(entry.entity_type.as_deref(), Some("users"));
+                assert_eq!(entry.entity_id, Some(user.id));
+                assert_eq!(entry.label, None);
+                // Written in the save's transaction, so at its instant.
+                assert_eq!(entry.occurred_at, revision.created_at);
+            }
+            // The save's entry is a content entry: what changed, and no
+            // client address; the action's is an account entry.
+            let changed = json!({ CHANGED_FIELDS_KEY: ["active"] });
+            assert_eq!(update.details, Some(changed));
+            assert_eq!(update.client_address(), None);
+            assert_eq!(action.details, None);
+            assert_eq!(action.client_address(), request.ip);
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_action_entry_rolls_the_whole_change_back() {
+    // ADR 0011 §5, §7: the action's entry is part of the save. A trigger that
+    // refuses only the action's entry stands in for any failure of its
+    // insert, after the row, the revision and the `update` entry are written.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let user = create(db, "anna@example.test").await;
+        let before = totals(db).await;
+        let txn = db.begin().await.expect("begin");
+        // Created in the change's own transaction, so the rollback below
+        // removes it again.
+        txn.execute_unprepared(
+            "CREATE FUNCTION refuse_state_entry() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'an invented failure'; END $$; \
+             CREATE TRIGGER refuse_state_entry BEFORE INSERT ON activity_log FOR EACH ROW \
+             WHEN (NEW.action = 'user_deactivated') EXECUTE FUNCTION refuse_state_entry()",
+        )
+        .await
+        .expect("the refusing trigger");
+        let locked = Model::lock_live_by_id(&txn, user.id).await.expect("live");
+        let request = RequestContext::default();
+        let refused = locked.set_active(&txn, Actor::System, false, request).await;
+        let Err(ModelError::DbErr(error)) = refused else {
+            panic!("the trigger's refusal: {refused:?}");
+        };
+        assert!(error.to_string().contains("an invented failure"), "{error}");
+        // The caller rolls back on an error, which also drops the trigger.
+        txn.rollback().await.expect("roll back");
+        assert_eq!(totals(db).await, before);
+        assert_eq!(stored(db, user.id).await, user);
     })
     .await;
 }

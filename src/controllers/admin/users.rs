@@ -436,15 +436,16 @@ async fn refused_grant_change(
 }
 
 /// `POST /api/admin/users/{id}/deactivate`: deactivates a live account, which
-/// ends its sessions, with its next revision and a `user_deactivated` entry,
-/// and answers `200` with the account.
+/// ends its sessions, with its next revision, its `update` entry and a
+/// `user_deactivated` entry beside it (research: DECISIONS R49 (D210)), and
+/// answers `200` with the account.
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
 /// - `session`: the checked admin session; its account is the actor, and its
 ///   roles are what the guards read.
-/// - `client`: Loco's request id, which the revision and the entry record,
-///   and the client address, which the entry records.
+/// - `client`: Loco's request id, which the revision and both entries record,
+///   and the client address, which the `user_deactivated` entry records.
 /// - `id`: the path's id, as text, or why axum could not read it.
 ///
 /// An account that is already deactivated answers the same, and nothing is
@@ -467,9 +468,9 @@ pub async fn deactivate(
 }
 
 /// `POST /api/admin/users/{id}/activate`: lets a deactivated account sign in
-/// again, with its next revision and a `user_activated` entry, and answers
-/// `200` with the account. The sessions that the deactivation ended stay
-/// ended.
+/// again, with its next revision, its `update` entry and a `user_activated`
+/// entry beside it, and answers `200` with the account. The sessions that the
+/// deactivation ended stay ended.
 ///
 /// - `ctx`, `session`, `client`, `id`: as for [`deactivate`].
 ///

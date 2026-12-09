@@ -346,12 +346,14 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    sets `updated_at` (and delete `deleted_at`) to
    `Expr::current_timestamp()`, never to an app-clock instant (recipe 7
    step 6). A relation change (labels on a post)
-   updates the parent's audit columns and writes a parent revision. Both
-   `record_save` and `revisions::append` take a transaction, never the
-   pool: the row lock that numbers concurrent saves lasts until the save
-   ends (`src/models/revisions.rs`). The importer calls `append` itself,
-   with `Actor::Import` and the reasons `import_original` and `import`, and
-   writes one entry per table (recipe 4).
+   updates the parent's audit columns and writes a parent revision.
+   `record_save`, `revisions::append` and its bulk form `append_imported`
+   take a transaction, never the pool: the row lock that numbers concurrent
+   saves lasts until the save ends (`src/models/revisions.rs`). The importer
+   writes its `import` revisions with `append_imported` (`Actor::Import`)
+   and one entry per table (recipe 4). `append` writes a bare revision with
+   no entry: nothing in `src/` calls it, only the tests, to set up such a
+   revision.
 4. **The live-row helper**: one finder that adds `deleted_at IS NULL`, used by
    every public query on every table it touches (ADR 0011 section 3). Every
    model function that the public API calls and that takes a database
@@ -1012,9 +1014,10 @@ interface is `Clock` in `src/domain/clock.rs`.
 ## 8. Record an activity entry
 
 Every data change, sign-in or account event and media operation writes one
-entry to the append-only `activity_log` (ADR 0011 section 5); publishing a
-post and changing an account's roles or extra grants are the exceptions so
-far (step 1, `revision_id`). The pure parts
+entry to the append-only `activity_log` (ADR 0011 section 5); a save that
+also takes an action of its own (publishing a post, changing an account's
+roles, extra grants or state) writes the action's entry beside the save's
+(step 1, `revision_id`). The pure parts
 are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
 `changed_field_names`); the model is `src/models/activity_log.rs`.
 
@@ -1029,20 +1032,23 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      `models::revisions::record_save`, which sets the record and the
      revision for it (recipe 2 step 3), so an entry is built by hand only
      for an action that writes no revision, such as a delete or a restore.
-     Three saves so far write an entry of a named action about their
-     revision. A post's save that changes `published` adds a `publish` or
-     `unpublish` entry beside its own (`record_save` in
-     `src/models/posts.rs`). An account's edit that changes its roles or
-     extra grants adds a `roles_changed` or `grants_changed` entry, or
-     both, beside its own (`users::ActiveModel::edit`). An account's
-     deactivation or activation writes its revision with
-     `revisions::append` and one `user_deactivated` or `user_activated`
-     entry, with no `update` entry beside it (`users::Model::set_active`).
-     ADR 0011 section 5 names these actions and does not say whether they
-     replace the save's entry, and its section 4 does not say whether
-     `active` is content or an account event, so these are readings that
-     await the maintainer's answer: copy none of them to another resource
-     or action before that;
+     A save that also takes a named action of ADR 0011 section 5 keeps its
+     own entry and writes the action's entry beside it, after it, about the
+     same revision and with the same request id: never in its place, so
+     that the log's filter by the action finds every one of them and its
+     filter by `update` every change ("Yes, two entries", research:
+     DECISIONS R49 (D210)). So far a post's save that changes `published`
+     adds a `publish` or `unpublish` entry (`record_save` in
+     `src/models/posts.rs`), and an account's edit that changes its roles
+     or extra grants adds a `roles_changed` or `grants_changed` entry, or
+     both (`users::ActiveModel::edit`). An account's deactivation or
+     activation is a save too, since `active` is content (a snapshot holds
+     it, and section 4 does not list it among the account events): its
+     revision and `update` entry come from `revisions::record_save`, and
+     `user_deactivated` or `user_activated` beside them
+     (`users::Model::set_active`). No save writes its revision with
+     `revisions::append`, which writes no entry (recipe 2 step 3). A new
+     action of this kind does the same;
    - `label`: the display label of a content record (its title or name), so
      the log stays readable after a purge. Only with an `entity`, and never
      on a sign-in or account entry or for `users`, `authors` or
@@ -1940,8 +1946,9 @@ anonymised instead of purged.
    those of a save that the lock waited for; every save that names the record
    holds its row `FOR SHARE` (the authors, `models::authors`, with the posts).
    The refusal is an error type of the model with
-   `domain::trash::Dependents`, the first few names and the number of all, a
-   reading of ADR 0011 §3 and §6 (`MAX_NAMED_DEPENDENTS`).
+   `domain::trash::Dependents`, the first few names and the number of all
+   (`MAX_NAMED_DEPENDENTS`, five): ADR 0011 §3 and §6 set no limit, and the
+   maintainer confirmed it (research: DECISIONS R49 (D212)).
    Add `find_trashed_by_id` beside `find_live_by_id`.
    `purge` sets the permanent-delete flag, so its transaction is the
    outermost one, never a savepoint. The `purge` of an entity with files

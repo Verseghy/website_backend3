@@ -27,8 +27,8 @@
 //! `403 post.featured_requires_publish` for a changed `featured`; with it,
 //! each of them is saved. A published post without a live author is `422
 //! post.author_required`. A save writes one activity entry, and one that
-//! changes `published` a second, `publish` or `unpublish`: a reading of ADR
-//! 0011 §5 that awaits the maintainer's answer (`models::posts`).
+//! changes `published` a second, `publish` or `unpublish`, beside the first
+//! and never in its place (research: DECISIONS R49 (D210); `models::posts`).
 //!
 //! A refused write writes nothing, and neither does any read: the preview
 //! token is made by the create. `tests/models/posts_write.rs` covers the

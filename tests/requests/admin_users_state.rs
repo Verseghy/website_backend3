@@ -4,9 +4,11 @@
 //!
 //! A deactivation ends the account's sessions: its token gets `401` on the next
 //! request, and an activation does not bring it back. Each real change writes
-//! one revision and one `user_deactivated` or `user_activated` entry, and a
-//! repeated one nothing, also when the two come at once: the account's row lock
-//! orders them. Each guard of ADR 0007 §6 is a `403` with its own code and
+//! one revision, its `update` entry and a `user_deactivated` or
+//! `user_activated` entry beside it, both about that revision and with the
+//! request's id (research: DECISIONS R49 (D210)), and a repeated one nothing,
+//! also when the two come at once: the account's row lock orders them. Each
+//! guard of ADR 0007 §6 is a `403` with its own code and
 //! writes nothing: nobody deactivates themselves; only an admin deactivates or
 //! activates an admin, which the guard reads under that lock, so a save that
 //! gives the account the admin role meanwhile counts; and of two admins who
@@ -17,7 +19,10 @@
 //! That `edit users` is needed is `super::admin_routes`' check of every route.
 //! Every account is invented.
 
-use axum::http::{Method, StatusCode, header::COOKIE};
+use axum::http::{
+    Method, StatusCode,
+    header::{COOKIE, ORIGIN},
+};
 use axum_test::{TestResponse, TestServer};
 use backend3::{
     domain::{
@@ -26,7 +31,7 @@ use backend3::{
         revision::Reason,
     },
     models::{
-        activity_log, roles, user_roles,
+        activity_log, revisions, roles, user_roles,
         users::{self, Model as User},
     },
 };
@@ -42,6 +47,7 @@ use super::{
     admin_users_write::{history, stored, totals},
 };
 use crate::support::{
+    ADMIN_ORIGIN,
     admin_probe::account_with,
     concurrent::{until_waiting, with_second_pool},
     with_server,
@@ -50,8 +56,12 @@ use crate::support::{
 /// The bulk route.
 const BULK: &str = "/api/admin/users/bulk-deactivate";
 
+/// The client address that [`take`] and [`bulk`] send, which the account
+/// entries record (ADR 0011 §5, ADR 0023 §2).
+const CLIENT: &str = "203.0.113.9";
+
 /// Takes `step`, `deactivate` or `activate`, with the account `id` as `actor`,
-/// without a body, as the admin does.
+/// without a body, as the admin does, from [`CLIENT`].
 async fn take(
     server: &TestServer,
     ctx: &AppContext,
@@ -59,16 +69,69 @@ async fn take(
     id: i64,
     step: &str,
 ) -> TestResponse {
-    let path = format!("/api/admin/users/{id}/{step}");
-    send_raw(
-        server,
-        ctx,
-        &Method::POST,
-        &path,
-        Some(actor),
-        String::new(),
-    )
-    .await
+    server
+        .post(&format!("/api/admin/users/{id}/{step}"))
+        .add_header(COOKIE, session_cookie(ctx, actor))
+        .add_header(ORIGIN, ADMIN_ORIGIN)
+        .add_header("x-forwarded-for", CLIENT)
+        .bytes(String::new().into())
+        .content_type("application/json")
+        .await
+}
+
+/// Deactivates the accounts `ids` with the bulk route as `actor`, from
+/// [`CLIENT`].
+async fn bulk(server: &TestServer, ctx: &AppContext, actor: &User, ids: &[i64]) -> TestResponse {
+    server
+        .post(BULK)
+        .add_header(COOKIE, session_cookie(ctx, actor))
+        .add_header(ORIGIN, ADMIN_ORIGIN)
+        .add_header("x-forwarded-for", CLIENT)
+        .json(&json!({ "ids": ids }))
+        .await
+}
+
+/// The changed fields of the first save of an account that has no revision
+/// yet, as `account_with` makes it: every field of the snapshot, since there
+/// is nothing to compare with (`domain::revision::save_entry_details`). An
+/// account that the user editor created or the import wrote has one.
+const EVERY_FIELD: [&str; 5] = ["active", "email", "extra_permissions", "name", "roles"];
+
+/// Asserts that `entries` are the two entries of one state change, `update`
+/// then `action`, about `revision`, by `actor`, with the request id of
+/// `response`: what changed on the save's entry, the client address on the
+/// action's only (research: DECISIONS R49 (D210)).
+///
+/// - `entries`: the two entries, oldest first.
+/// - `revision`: the revision that the change wrote.
+/// - `action`: `user_deactivated` or `user_activated`.
+/// - `changed`: the field names that the `update` entry holds.
+/// - `actor`: the account that took the step.
+/// - `response`: the answer to the request that took it.
+fn assert_state_entries(
+    entries: &[activity_log::Model],
+    revision: &revisions::Model,
+    action: Action,
+    changed: &[&str],
+    actor: &User,
+    response: &TestResponse,
+) {
+    let [update, taken] = entries else {
+        panic!("two entries a change: {entries:?}");
+    };
+    assert_eq!(update.action(), Ok(Action::Update));
+    assert_eq!(taken.action(), Ok(action));
+    for entry in [update, taken] {
+        assert_eq!(entry.actor_id, Some(actor.id));
+        assert_eq!(entry.revision_id, Some(revision.id), "{action:?}");
+        assert_eq!(entry.request_id, Some(request_id(response)));
+        assert_eq!(entry.label, None);
+    }
+    assert_eq!(revision.request_id, Some(request_id(response)));
+    assert_eq!(update.details, Some(json!({ CHANGED_FIELDS_KEY: changed })));
+    assert_eq!(update.client_address(), None);
+    assert_eq!(taken.details, None);
+    assert_eq!(taken.client_address(), CLIENT.parse().ok());
 }
 
 /// The status of `/auth/me` for a session that is as old as `user` was read.
@@ -101,9 +164,17 @@ async fn a_deactivation_ends_the_sessions_and_an_activation_does_not_bring_them_
         let user = account_with(&ctx, "anna@example.test", &[Role::Writer], &[], |_| {}).await;
         assert_eq!(session_status(&server, &ctx, &user).await, 200);
 
-        for (step, active, action, token_version) in [
-            ("deactivate", false, Action::UserDeactivated, 1),
-            ("activate", true, Action::UserActivated, 1),
+        // The account has no revision before the first change; after it, the
+        // revisions know the state, and the next change names `active` alone.
+        for (step, active, action, changed, token_version) in [
+            (
+                "deactivate",
+                false,
+                Action::UserDeactivated,
+                &EVERY_FIELD[..],
+                1,
+            ),
+            ("activate", true, Action::UserActivated, &["active"], 1),
         ] {
             let response = take(&server, &ctx, &editor, user.id, step).await;
             assert_eq!(response.status_code(), StatusCode::OK, "{step}");
@@ -118,18 +189,14 @@ async fn a_deactivation_ends_the_sessions_and_an_activation_does_not_bring_them_
             assert_eq!((now.active, now.token_version), (active, token_version));
             assert_eq!(now.updated_by, Some(editor.id));
             let (revisions, entries) = history(&ctx, user.id).await;
-            let last = entries.len() - 1;
-            let (revision, entry) = (&revisions[last], &entries[last]);
-            assert_eq!(revisions.len(), entries.len(), "one entry per revision");
+            // Two entries for each revision: the save's and the action's.
+            assert_eq!(entries.len(), 2 * revisions.len(), "{step}");
+            let revision = &revisions[revisions.len() - 1];
             assert_eq!(revision.reason, Reason::Update.as_str());
             assert_eq!(revision.snapshot["active"], json!(active));
             assert_eq!(revision.created_at, now.updated_at);
-            assert_eq!(revision.request_id, Some(request_id(&response)));
-            assert_eq!(entry.action(), Ok(action));
-            assert_eq!(entry.actor_id, Some(editor.id));
-            assert_eq!(entry.revision_id, Some(revision.id));
-            assert_eq!(entry.request_id, Some(request_id(&response)));
-            assert_eq!((&entry.label, &entry.details), (&None, &None));
+            let last = &entries[entries.len() - 2..];
+            assert_state_entries(last, revision, action, changed, &editor, &response);
 
             // Asked again, it answers the same and writes nothing.
             let before = totals(&ctx).await;
@@ -300,8 +367,9 @@ async fn two_deactivations_of_one_account_at_once_record_one_change() {
         let now = stored(&ctx, user.id).await;
         assert_eq!((now.active, now.token_version), (false, 1));
         let (revisions, entries) = history(&ctx, user.id).await;
-        assert_eq!((revisions.len(), entries.len()), (1, 1));
-        assert_eq!(entries[0].action(), Ok(Action::UserDeactivated));
+        assert_eq!((revisions.len(), entries.len()), (1, 2));
+        let actions: Vec<_> = entries.iter().map(activity_log::Model::action).collect();
+        assert_eq!(actions, [Ok(Action::Update), Ok(Action::UserDeactivated)]);
     })
     .await;
 }
@@ -375,8 +443,7 @@ async fn the_bulk_route_deactivates_what_it_may_and_its_entries_share_the_reques
         let ids = [
             bela.id, editor.id, admin.id, anna.id, trashed.id, 999_999, bela.id,
         ];
-        let body = json!({ "ids": ids });
-        let response = send(&server, &ctx, &Method::POST, BULK, &editor, &body).await;
+        let response = bulk(&server, &ctx, &editor, &ids).await;
         let codes = [
             None,
             Some("user.own_state"),
@@ -391,16 +458,19 @@ async fn the_bulk_route_deactivates_what_it_may_and_its_entries_share_the_reques
             .zip(codes.map(|code| code.map(str::to_owned)));
         assert_eq!(refusals(&response), expected.collect::<Vec<_>>());
 
+        // Each account deactivated once, with its two entries, all of them
+        // with the one request id.
         for user in [&anna, &bela] {
             assert!(!stored(&ctx, user.id).await.active);
             assert_eq!(session_status(&server, &ctx, user).await, 401);
             let (revisions, entries) = history(&ctx, user.id).await;
-            assert_eq!((revisions.len(), entries.len()), (1, 1));
-            assert_eq!(entries[0].action(), Ok(Action::UserDeactivated));
-            assert_eq!(entries[0].request_id, Some(request_id(&response)));
+            assert_eq!(revisions.len(), 1);
+            let (revision, deactivated) = (&revisions[0], Action::UserDeactivated);
+            let changed = &EVERY_FIELD;
+            assert_state_entries(&entries, revision, deactivated, changed, &editor, &response);
         }
         let written = activity_log::Entity::find().all(&ctx.db).await;
-        assert_eq!(written.expect("the log").len(), 2);
+        assert_eq!(written.expect("the log").len(), 4);
         for user in [&editor, &admin] {
             assert_eq!(stored(&ctx, user.id).await, *user);
         }

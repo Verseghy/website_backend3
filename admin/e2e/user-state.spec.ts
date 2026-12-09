@@ -77,14 +77,20 @@ test("the selected accounts are deactivated together, and one is activated again
   await expect(page.getByText(`Aktiválva: „${names[0]}”.`)).toBeVisible()
   await expect(page.getByText("Aktív", { exact: true })).toBeVisible()
 
-  // Each step is an entry of the account's activity.
+  // Each step is a change of the account, „Módosítás” of „Aktív”, with the
+  // step's own entry beside it, newest first (research: DECISIONS R49
+  // (D210)).
   await page.getByRole("link", { name: "Szerkesztés", exact: true }).click()
   await page.getByRole("button", { name: "Előzmények", exact: true }).click()
   const entries = page
     .getByRole("table", { name: "Tevékenységnapló", exact: true })
     .locator("tbody tr")
   await expect(entries.nth(0)).toContainText("Aktiválás")
-  await expect(entries.nth(1)).toContainText("Deaktiválás")
+  await expect(entries.nth(1)).toContainText("Módosítás")
+  await expect(entries.nth(1)).toContainText("Aktív")
+  await expect(entries.nth(2)).toContainText("Deaktiválás")
+  await expect(entries.nth(3)).toContainText("Módosítás")
+  await expect(entries.nth(3)).toContainText("Aktív")
 })
 
 test("one's own account has no button, and the server refuses it", async ({

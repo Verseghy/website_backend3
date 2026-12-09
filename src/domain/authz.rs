@@ -1049,7 +1049,8 @@ pub enum GrantGuard {
     OwnAccount,
     /// Only a holder of the `admin` role assigns or removes that role, or
     /// changes another role of an account that holds it (§2, "role changes
-    /// to, accounts that hold the `admin` role").
+    /// to, accounts that hold the `admin` role"; research: DECISIONS R49
+    /// (D213)).
     AdminRole,
     /// An added role or extra grant gives a permission that the actor does
     /// not hold.
@@ -1087,7 +1088,18 @@ pub struct GrantRefusal {
 /// Only a difference is looked at, so a save that sends both lists back as
 /// they are passes, whatever they hold: an editor without `edit posts` still
 /// renames a writer. Taking another account's role or grant away asks for
-/// nothing but the admin-role guard, because nobody gains a permission by it.
+/// nothing but the admin-role guard, because nobody gains a permission by it,
+/// so access is taken away without waiting for an admin, also a permission
+/// that the actor does not hold ("Yes, as built", research: DECISIONS R49
+/// (D214)).
+///
+/// Any change of the roles of an account that holds the `admin` role, or
+/// will, is an admin's, the other roles' included ([`GrantGuard::AdminRole`]):
+/// ADR 0007 §6 names only assigning and removing the `admin` role, §2 "role
+/// changes to" such an account, and the maintainer chose the wider reading
+/// ("No, only an admin", research: DECISIONS R49 (D213)). Its extra grants
+/// are not guarded so: an admin holds every permission anyway, and only a
+/// held one is given.
 ///
 /// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule
 /// for one role or one permission at a time, which comes to the same: a change
@@ -1215,7 +1227,9 @@ pub enum StateGuard {
 ///
 /// The activation asks for the same, because the account actions on an admin
 /// are an admin's (ADR 0007 §2): otherwise any `edit users` holder could bring
-/// back an admin that an admin had shut out. An own account that could be
+/// back an admin that an admin had shut out. ADR 0007 §6 names only the
+/// deactivation, and the maintainer confirmed the activation too ("No, only
+/// an admin", research: DECISIONS R49 (D213)). An own account that could be
 /// activated has no session to ask with.
 ///
 /// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
