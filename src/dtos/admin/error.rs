@@ -81,8 +81,10 @@
 //! The own password change adds the two refusals of the password rule
 //! (ADR 0006 §6), `password.too_short` and `password.too_long`
 //! (`dtos::admin::auth::password_rule_envelope`), for every path that sets a
-//! password. A wrong current password there is `invalid_credentials`, with
-//! the `field` `current_password`, and so it is in the own account's save
+//! password. The forced change adds `password.unchanged`, the `422` of a new
+//! password that is the current one again (ADR 0061 §1). A wrong current
+//! password there is `invalid_credentials`, with the `field`
+//! `current_password`, and so it is in the own account's save
 //! (`dtos::admin::account`), which adds `user.email_taken`, the `409` of an
 //! e-mail address that another account has.
 //!
@@ -386,6 +388,11 @@ pub enum ErrorCode {
     /// way. `field`: the new password; `params`: `max`, the limit.
     #[serde(rename = "password.too_long")]
     PasswordTooLong,
+    /// `422`: a forced password change sent the current password as the new
+    /// one, in this or another spelling of its accents. Only a right current
+    /// password gets this answer. `field`: the new password.
+    #[serde(rename = "password.unchanged")]
+    PasswordUnchanged,
 }
 
 impl ErrorCode {
@@ -477,7 +484,8 @@ impl ErrorCode {
             | Self::MediaTypeNotAllowed
             // The password rule (ADR 0006 §6).
             | Self::PasswordTooShort
-            | Self::PasswordTooLong => 422,
+            | Self::PasswordTooLong
+            | Self::PasswordUnchanged => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
             // rows, or the folder on the volume, decide, not the submitted
             // value alone, and rows that depend on the target.
@@ -626,6 +634,7 @@ impl ErrorCode {
             }
             Self::PasswordTooShort => "The new password has fewer than 12 characters",
             Self::PasswordTooLong => "The new password has more than 128 characters",
+            Self::PasswordUnchanged => "The new password is the same as the current one",
         }
     }
 }
@@ -814,6 +823,7 @@ mod tests {
             (ErrorCode::MediaFileExists, 409, "media.file_exists"),
             (ErrorCode::PasswordTooShort, 422, "password.too_short"),
             (ErrorCode::PasswordTooLong, 422, "password.too_long"),
+            (ErrorCode::PasswordUnchanged, 422, "password.unchanged"),
         ] {
             assert_eq!(code.status(), status, "{code:?}");
             assert_eq!(serde_json::to_value(code).expect("serializes"), json!(wire));
@@ -873,7 +883,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

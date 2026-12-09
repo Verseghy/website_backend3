@@ -61,8 +61,9 @@ const UPLOAD_REFUSAL_PARAMS = {
  * src/dtos/admin/users.rs and, for the password rule, src/dtos/admin/auth.rs
  * send them; the Rust tests of those modules,
  * tests/requests/admin_labels_write.rs, tests/requests/admin_labels_trash.rs,
- * tests/requests/admin_authors_trash.rs, tests/requests/account.rs and
- * tests/requests/auth_change_password.rs pin the same names.
+ * tests/requests/admin_authors_trash.rs, tests/requests/account.rs,
+ * tests/requests/auth_change_password.rs and
+ * tests/requests/auth_password_step.rs pin the same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
@@ -91,6 +92,7 @@ const WRITE_REFUSAL_PARAMS = {
   "media.file_exists": ["name"],
   "password.too_short": ["min"],
   "password.too_long": ["max"],
+  "password.unchanged": [],
   "user.email_taken": ["email"],
   "user.own_email": [],
   "user.own_grants": [],

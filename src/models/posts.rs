@@ -44,7 +44,8 @@
 //! the save ends, so nobody can trash or purge one under it. The author is
 //! checked on every save, a label only when the save adds it: a post keeps the
 //! link of a label in the trash, so that a restore brings it back (ADR 0011
-//! §3), and an edit of such a post sends it along with the others.
+//! §3; research: DECISIONS R48 (D208)), and an edit of such a post sends it
+//! along with the others.
 //!
 //! **The preview token** is made by the insert, in `before_save`: every post
 //! has one from its first moment, and opening a form or saving a post again

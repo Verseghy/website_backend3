@@ -10,6 +10,9 @@
 //!
 //! The minimum is also what a legacy password is measured against
 //! ([`super::password_hash::legacy_password_must_change`]).
+//!
+//! A forced password change has one rule more: the new password is not the
+//! current one again ([`is_same_password`], ADR 0061 §1).
 
 use unicode_normalization::UnicodeNormalization as _;
 
@@ -26,6 +29,16 @@ pub const MAX_PASSWORD_CHARS: usize = 128;
 /// example. The test `no_character_decomposes_into_more_than_four` checks it
 /// over all of Unicode.
 const MAX_DECOMPOSITION: usize = 4;
+
+/// How many scalar values of a typed password are read at most: one more than
+/// the longest allowed password can have.
+///
+/// [`MAX_PASSWORD_CHARS`] characters after NFC stand for at most 512 scalar
+/// values, so a 513th makes a password too long, whatever it holds. A request
+/// body of megabytes therefore costs nothing here. Stopping at the 129th
+/// character after NFC would not do, because the normaliser reads a run of
+/// combining marks to its end before it yields one.
+const MAX_SCALARS_READ: usize = MAX_PASSWORD_CHARS * MAX_DECOMPOSITION + 1;
 
 /// Why [`check_new_password`] refused a password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
@@ -56,25 +69,39 @@ pub fn password_length(password: &str) -> usize {
 ///
 /// - `password`: the new password as typed.
 ///
-/// It reads no more than the first 513 scalar values, so a request body of
-/// megabytes costs nothing here: 128 characters after NFC stand for at most
-/// 512 scalar values, so a 513th makes the password too long, whatever it
-/// holds. Stopping at the 129th character after NFC would not do, because the
-/// normaliser reads a run of combining marks to its end before it yields one.
+/// It reads no more than the first 513 scalar values, however long the
+/// password is (`MAX_SCALARS_READ` says why).
 ///
 /// # Errors
 ///
 /// [`PasswordRuleError::TooShort`] below [`MIN_PASSWORD_CHARS`] characters
 /// and [`PasswordRuleError::TooLong`] above [`MAX_PASSWORD_CHARS`].
 pub fn check_new_password(password: &str) -> Result<(), PasswordRuleError> {
-    let read = password
-        .chars()
-        .take(MAX_PASSWORD_CHARS * MAX_DECOMPOSITION + 1);
-    match read.nfc().count() {
+    match password.chars().take(MAX_SCALARS_READ).nfc().count() {
         length if length < MIN_PASSWORD_CHARS => Err(PasswordRuleError::TooShort),
         length if length > MAX_PASSWORD_CHARS => Err(PasswordRuleError::TooLong),
         _ => Ok(()),
     }
+}
+
+/// Whether the new password is the current one again, which a forced password
+/// change refuses (ADR 0061 §1).
+///
+/// - `current`: the current password as typed.
+/// - `new`: the new password as typed, which met [`check_new_password`].
+///
+/// The two are compared after NFC normalisation, as the rule counts them, so
+/// that `á` is the same letter however it was typed. A sign-in takes a
+/// password only as typed, so every password that it would take for the
+/// current one is the same here, and so are the other spellings of its text.
+///
+/// It reads no more than the first 513 scalar values of `current`, as
+/// [`check_new_password`] does. They decide it: those of a longer `current`
+/// already are more than 128 characters, and `new` has at most 128.
+#[must_use]
+pub fn is_same_password(current: &str, new: &str) -> bool {
+    let current = current.chars().take(MAX_SCALARS_READ);
+    current.nfc().eq(new.nfc())
 }
 
 #[cfg(test)]
@@ -146,6 +173,43 @@ mod tests {
                 expected,
                 "{count} x {unit:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_password_is_the_same_however_its_accents_were_typed() {
+        let longest = "\u{1f82}".repeat(MAX_PASSWORD_CHARS);
+        let longest_decomposed: String = longest.nfd().collect();
+        for (current, new, same) in [
+            ("helyes jelszó 2026", "helyes jelszó 2026", true),
+            ("helyes jelszó 2026", "helyes jelszo\u{301} 2026", true),
+            ("helyes jelszo\u{301} 2026", "helyes jelszó 2026", true),
+            // 512 scalar values against 128.
+            (&longest_decomposed, &longest, true),
+            // Everything else that a sign-in tells apart: case, accents,
+            // spaces, also at the end, and a letter that only looks alike.
+            ("helyes jelszó 2026", "Helyes jelszó 2026", false),
+            ("helyes jelszó 2026", "helyes jelszo 2026", false),
+            ("helyes jelszó 2026", "helyes jelszó 2026 ", false),
+            ("helyes jelszó 2026", "helyes jelszó 202", false),
+            ("helyes jelszó 2026", "h\u{435}lyes jelszó 2026", false),
+            // Only compatibility equivalent: NFC keeps the ligature.
+            ("\u{fb01}lléres jelszó", "filléres jelszó", false),
+            ("", "helyes jelszó 2026", false),
+        ] {
+            assert_eq!(check_new_password(new), Ok(()), "{new:?}");
+            assert_eq!(is_same_password(current, new), same, "{current:?}, {new:?}");
+        }
+    }
+
+    #[test]
+    fn a_current_password_of_megabytes_is_not_the_new_one() {
+        // One run of combining marks, which the normaliser would read to its
+        // end.
+        let new = "\u{301}".repeat(MAX_PASSWORD_CHARS);
+        assert!(is_same_password(&new, &new));
+        for count in [MAX_PASSWORD_CHARS + 1, MAX_SCALARS_READ, 1_000_000] {
+            assert!(!is_same_password(&"\u{301}".repeat(count), &new), "{count}");
         }
     }
 
@@ -222,6 +286,32 @@ mod tests {
                 Ok(())
             };
             prop_assert_eq!(check_new_password(&password), expected);
+        }
+
+        #[test]
+        fn a_password_is_the_same_exactly_when_the_normalised_texts_are_equal(
+            current in "[aáőű \u{301}]{0,14}",
+            new in "[aáőű \u{301}]{12,14}",
+        ) {
+            // Random texts are rarely equal, so each spelling of one first.
+            for spelling in [new.clone(), new.nfc().collect(), new.nfd().collect::<String>()] {
+                prop_assert!(is_same_password(&spelling, &new));
+                prop_assert!(is_same_password(&new, &spelling));
+            }
+            let equal = current.nfc().collect::<String>() == new.nfc().collect::<String>();
+            prop_assert_eq!(is_same_password(&current, &new), equal);
+        }
+
+        #[test]
+        fn another_password_is_never_the_same_however_long_it_is(
+            new in hungarian_text(),
+            // Past the 513 scalar values that are read of the current one.
+            suffix in "[a-zA-Z0-9 ]{1,600}",
+        ) {
+            prop_assume!(check_new_password(&new).is_ok());
+            prop_assert!(is_same_password(&new, &new));
+            let longer = format!("{new}{suffix}");
+            prop_assert!(!is_same_password(&longer, &new));
         }
     }
 }

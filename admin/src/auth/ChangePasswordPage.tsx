@@ -3,10 +3,11 @@
  * which the user menu opens (ADR 0006 §6). Its card is also the forced
  * change's (`ForcedPasswordChange.tsx`).
  *
- * The server decides everything: it checks the current password and the
- * length of the new one, and its refusal is shown at the input it names. The
- * form itself asks only that every input is filled and that the new password
- * was typed twice alike, since nobody sees what they type.
+ * The server decides everything: it checks the current password, the length
+ * of the new one and, in the forced change, that it is another one, and its
+ * refusal is shown at the input it names. The form itself asks only that every
+ * input is filled and that the new password was typed twice alike, since
+ * nobody sees what they type.
  *
  * A wrong current password is a field error and nothing more. It answers
  * `401 invalid_credentials`, which is no ended session, so the in-place

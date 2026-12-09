@@ -6,8 +6,11 @@
 //! open only a `password_change` session, and give a script
 //! `403 password_change_required`. Neither completes the sign-in. The
 //! password change does: it clears both columns, turns the session into a
-//! full one, and writes `last_login_at` and `login`. A temporary password that
-//! has expired is refused like a wrong one.
+//! full one, and writes `last_login_at` and `login`. It takes another password
+//! only: the same one again is refused once the current one was right, and
+//! nothing is counted or changed (ADR 0061 §1). A temporary password that has
+//! expired is refused like a wrong one, but a session that it opened in time
+//! still changes it (§2).
 //!
 //! `admin_routes.rs` walks the route table with a `password_change` session.
 //! Every account and password is invented.
@@ -31,7 +34,7 @@ use serde_json::{Value, json};
 
 use super::auth_change_password::{
     CLIENT, EMAIL, LOGIN, ME, NEW, PASSWORD, WRONG, assert_refused, change, earlier_failures,
-    entries, instant, me, stored,
+    entries, instant, me, stored, token_with,
 };
 use crate::support::{
     ADMIN_ORIGIN,
@@ -81,9 +84,24 @@ async fn actions(ctx: &AppContext) -> Vec<String> {
     entries.map(|(action, _, _)| action).collect()
 }
 
+/// The failures that the throttle holds for [`EMAIL`], or none.
+async fn failures(ctx: &AppContext) -> Option<i32> {
+    let counter = login_throttle_accounts::Entity::find().one(&ctx.db).await;
+    counter.expect("read the counter").map(|row| row.failures)
+}
+
+/// A legacy hash of `password`, with the least bcrypt cost, to keep the test
+/// quick.
+fn legacy_hash(password: &str) -> String {
+    bcrypt::hash_with_result(password, 4)
+        .expect("bcrypt hash")
+        .format_for_version(bcrypt::Version::TwoY)
+}
+
 /// Signs in with `password`, which is right but due, and changes it to
-/// [`NEW`], for the account that `prepare` makes.
-async fn assert_forced_change(password: &str, prepare: impl FnOnce(&mut ActiveModel)) {
+/// [`NEW`], for the account that `prepare` makes. The same password again is
+/// refused first, with the code `same`.
+async fn assert_forced_change(password: &str, same: &str, prepare: impl FnOnce(&mut ActiveModel)) {
     with_server_at(instant(), |server, ctx, _clock| async move {
         let user = account(&ctx, prepare).await;
 
@@ -129,6 +147,20 @@ async fn assert_forced_change(password: &str, prepare: impl FnOnce(&mut ActiveMo
             .await;
         assert_refused(&refresh, StatusCode::UNAUTHORIZED, "unauthorized", None);
 
+        // The refusal neither counts as a failure nor forgets the earlier
+        // ones, as a new password would.
+        earlier_failures(&ctx, 3).await;
+        let refused = change(&server, &restricted.token, password, password).await;
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        assert_refused(&refused, status, same, Some("new_password"));
+        assert_eq!(failures(&ctx).await, Some(3));
+        assert_eq!(stored(&ctx, &user).await, due);
+        assert_eq!(actions(&ctx).await, Vec::<String>::new());
+        assert_eq!(
+            scope(&server, &restricted.token).await,
+            json!("password_change")
+        );
+
         let wrong = change(&server, &restricted.token, WRONG, NEW).await;
         assert_refused(
             &wrong,
@@ -173,7 +205,7 @@ async fn assert_forced_change(password: &str, prepare: impl FnOnce(&mut ActiveMo
 
 #[tokio::test]
 async fn an_account_that_must_change_its_password_changes_it_first() {
-    assert_forced_change(PASSWORD, |new| {
+    assert_forced_change(PASSWORD, "password.unchanged", |new| {
         new.must_change_password = ActiveValue::Set(true);
     })
     .await;
@@ -181,7 +213,7 @@ async fn an_account_that_must_change_its_password_changes_it_first() {
 
 #[tokio::test]
 async fn a_temporary_password_changes_first() {
-    assert_forced_change(PASSWORD, |new| {
+    assert_forced_change(PASSWORD, "password.unchanged", |new| {
         let until = instant() + TimeDelta::hours(72);
         new.temp_password_expires_at = ActiveValue::Set(Some(until.fixed_offset()));
     })
@@ -190,12 +222,64 @@ async fn a_temporary_password_changes_first() {
 
 #[tokio::test]
 async fn a_short_legacy_password_changes_first() {
-    assert_forced_change(SHORT, |new| {
-        // The least bcrypt cost, to keep the test quick.
-        let legacy = bcrypt::hash_with_result(SHORT, 4)
-            .expect("bcrypt hash")
-            .format_for_version(bcrypt::Version::TwoY);
-        new.password_hash = ActiveValue::Set(Some(legacy));
+    // Too short to stay, so the length refuses it, with or without the rule
+    // of ADR 0061 §1.
+    assert_forced_change(SHORT, "password.too_short", |new| {
+        new.password_hash = ActiveValue::Set(Some(legacy_hash(SHORT)));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_longer_legacy_password_that_must_change_is_replaced_by_another() {
+    assert_forced_change(PASSWORD, "password.unchanged", |new| {
+        new.password_hash = ActiveValue::Set(Some(legacy_hash(PASSWORD)));
+        new.must_change_password = ActiveValue::Set(true);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_same_password_is_refused_after_the_length_and_the_current_password() {
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        let user = account(&ctx, |new| {
+            new.must_change_password = ActiveValue::Set(true);
+        })
+        .await;
+        let session = token_with(&ctx, &user, SessionScope::PasswordChange);
+
+        // The length first, as in every password change: it tells nothing
+        // about the account, and nothing is counted.
+        for current in [SHORT, PASSWORD] {
+            let short = change(&server, &session, current, SHORT).await;
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            assert_refused(&short, status, "password.too_short", Some("new_password"));
+        }
+        assert_eq!(failures(&ctx).await, None);
+
+        // Then the current password. A wrong one gets one answer and counts,
+        // also when the new one is the same or is the real one.
+        for (counted, new) in (1..).zip([NEW, WRONG, PASSWORD]) {
+            let wrong = change(&server, &session, WRONG, new).await;
+            let status = StatusCode::UNAUTHORIZED;
+            let field = Some("current_password");
+            assert_refused(&wrong, status, "invalid_credentials", field);
+            assert_eq!(failures(&ctx).await, Some(counted), "{new}");
+        }
+
+        // Then the comparison, however the accent of the new one was typed.
+        for new in [PASSWORD, "helyes jelszo\u{301} 2026"] {
+            let same = change(&server, &session, PASSWORD, new).await;
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            assert_refused(&same, status, "password.unchanged", Some("new_password"));
+            assert_eq!(same.json::<Value>()["params"], json!({}));
+        }
+        assert_eq!(failures(&ctx).await, Some(3));
+        assert_eq!(stored(&ctx, &user).await, user);
+
+        let changed = change(&server, &session, PASSWORD, NEW).await;
+        assert_eq!(changed.status_code(), StatusCode::NO_CONTENT);
+        assert_eq!(failures(&ctx).await, None);
     })
     .await;
 }
@@ -222,7 +306,10 @@ async fn an_expired_temporary_password_opens_nothing_but_an_open_session_still_c
         assert_eq!(actions(&ctx).await, ["login_failed", "login_failed"]);
 
         // The expiry is the sign-in's rule: the owner who signed in with it
-        // in time finishes.
+        // in time finishes (ADR 0061 §2), with another password.
+        let same = change(&server, &session.token, PASSWORD, PASSWORD).await;
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        assert_refused(&same, status, "password.unchanged", Some("new_password"));
         let changed = change(&server, &session.token, PASSWORD, NEW).await;
         assert_eq!(changed.status_code(), StatusCode::NO_CONTENT);
         assert_eq!(stored(&ctx, &user).await.temp_password_expires_at, None);
@@ -257,11 +344,16 @@ async fn a_bearer_password_change_session_gets_no_full_session() {
         })
         .await;
         let token = session_token(&ctx, &user, SessionScope::PasswordChange);
-        let changed = server
-            .post(CHANGE)
-            .authorization_bearer(&token)
-            .json(&json!({ "current_password": PASSWORD, "new_password": NEW }))
-            .await;
+        let send = |new: &str| {
+            server
+                .post(CHANGE)
+                .authorization_bearer(&token)
+                .json(&json!({ "current_password": PASSWORD, "new_password": new }))
+        };
+        let same = send(PASSWORD).await;
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        assert_refused(&same, status, "password.unchanged", Some("new_password"));
+        let changed = send(NEW).await;
         assert_eq!(changed.status_code(), StatusCode::NO_CONTENT);
         let cleared = backend3::domain::session_cookie::cleared_session_cookie();
         assert_eq!(set_cookies(&changed), [cleared]);

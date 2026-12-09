@@ -26,7 +26,7 @@ use backend3::{
         totp::TotpSecret,
         totp_secret::{self, DecryptError},
     },
-    models::users::{self, ActiveModel, Model, SeedOutcome},
+    models::users::{self, ActiveModel, Model, PasswordChangeCheck, SeedOutcome},
     settings::Settings,
 };
 use chrono::DateTime;
@@ -615,7 +615,8 @@ async fn a_right_current_password_costs_what_a_wrong_one_costs() {
     // The own password change can still be refused after its hashing, when
     // others locked the address meanwhile, and the time of that answer must
     // not tell that the current password was right: every path computes one
-    // bcrypt and two Argon2id hashes (`Model::check_password_change`).
+    // bcrypt and two Argon2id hashes (`Model::check_password_change`). A forced
+    // change to another password is one of them.
     with_app(|_router, ctx| async move {
         let argon2id = users::hash_password(PASSWORD).expect("hash");
         // The shape of every imported hash ($2y$, cost 10), made here.
@@ -631,18 +632,57 @@ async fn a_right_current_password_costs_what_a_wrong_one_costs() {
         })
         .await;
         let paths = [
+            (&current, PASSWORD, false),
             (&current, PASSWORD, true),
             (&current, "wrong password", false),
-            (&imported, PASSWORD, true),
+            (&current, "wrong password", true),
+            (&imported, PASSWORD, false),
             (&imported, "wrong password", false),
         ];
         let hashing = hashing();
-        assert_same_hashing_cost(&paths, async |(user, password, right)| {
+        assert_same_hashing_cost(&paths, async |(user, password, must_differ)| {
+            let new = "new password".to_owned();
             let checked = user
-                .check_password_change(&hashing, password.to_owned(), "new password".to_owned())
+                .check_password_change(&hashing, password.to_owned(), new, must_differ)
                 .await;
-            let new_hash = checked.expect("hashed").expect("a free permit");
-            assert_eq!(new_hash.is_some(), right, "{:?}, {password}", user.email);
+            let checked = checked.expect("hashed").expect("a free permit");
+            let right = matches!(checked, PasswordChangeCheck::Accepted { .. });
+            assert_eq!(right, password == PASSWORD, "{:?}, {password}", user.email);
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_same_password_again_costs_the_check_of_the_current_one_only() {
+    // A forced change stores no hash of it, so it makes none, whether the
+    // current password is right or wrong: its time tells neither
+    // (`Model::check_password_change`, ADR 0061 §1).
+    with_app(|_router, ctx| async move {
+        let user = insert(&ctx.db, "uj@example.test", |new| {
+            new.password_hash =
+                ActiveValue::Set(Some(users::hash_password(PASSWORD).expect("hash")));
+        })
+        .await;
+        let paths = [
+            (PASSWORD, None),
+            (PASSWORD, Some(PasswordChangeCheck::Unchanged)),
+            ("wrong password", Some(PasswordChangeCheck::WrongCurrent)),
+        ];
+        let paths: Vec<_> = paths.iter().collect();
+        let hashing = hashing();
+        assert_same_hashing_cost(&paths, async |(password, expected)| {
+            let current = (*password).to_owned();
+            let Some(expected) = expected else {
+                let confirmed = user.confirm_password(&hashing, current).await;
+                assert_eq!(confirmed.expect("hashed"), Ok(true));
+                return;
+            };
+            let checked = user
+                .check_password_change(&hashing, current.clone(), current, true)
+                .await;
+            assert_eq!(checked.expect("hashed").as_ref(), Ok(expected));
         })
         .await;
     })

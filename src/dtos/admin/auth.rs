@@ -255,6 +255,20 @@ pub fn wrong_current_password_envelope() -> ErrorEnvelope {
     }
 }
 
+/// The `422 password.unchanged` envelope of a forced password change whose new
+/// password is the current one again, on the field `new_password` (ADR 0061
+/// §1).
+///
+/// Only an answer to a right current password: to anybody else it would tell
+/// that the guess was right.
+#[must_use]
+pub fn unchanged_password_envelope() -> ErrorEnvelope {
+    ErrorEnvelope {
+        field: Some("new_password".to_owned()),
+        ..ErrorEnvelope::new(ErrorCode::PasswordUnchanged)
+    }
+}
+
 /// The step the sign-in continues with after a correct password.
 ///
 /// `done`: the full session cookie is set. `change_password`: the cookie
@@ -676,6 +690,15 @@ mod tests {
                 "error": "invalid_credentials",
                 "description": "The current password is wrong",
                 "field": "current_password",
+                "params": {}
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(unchanged_password_envelope()).expect("serializes"),
+            json!({
+                "error": "password.unchanged",
+                "description": "The new password is the same as the current one",
+                "field": "new_password",
                 "params": {}
             })
         );

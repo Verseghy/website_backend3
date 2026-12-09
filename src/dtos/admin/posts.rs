@@ -104,7 +104,9 @@ pub struct PostDefaultsResponse {
 /// an index image, `post.index_image_required`.
 // The doc comment above is exported into the TypeScript binding. The members
 // are spelt as the `*_FIELD` constants of `domain::posts`, the `field` of a
-// refusal; the tests below hold the two together.
+// refusal; the tests below hold the two together. A label in the trash that
+// the post already has stays accepted: ADR 0011 §3, and research: DECISIONS
+// R48 (D208).
 #[derive(Debug, Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct PostRequest {

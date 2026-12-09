@@ -51,7 +51,8 @@ impl PasswordStep {
 ///   expired from its `temporary_until` on.
 ///
 /// Only a sign-in asks this. A `password_change` session that was opened in
-/// time may still replace a temporary password that expires meanwhile.
+/// time may still replace a temporary password that expires meanwhile
+/// (ADR 0061 §2).
 #[must_use]
 pub fn password_step(state: PasswordState, now: DateTime<Utc>) -> Option<PasswordStep> {
     match state.temporary_until {

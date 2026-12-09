@@ -7,9 +7,11 @@
 //! shares the sign-in's throttle: a wrong one answers `401
 //! invalid_credentials` at its field and counts as a failed sign-in, and the
 //! sixth attempt answers `429`, also with the right one. An attempt that
-//! loses a race (a lock, an ended session) changes nothing. Every account and
-//! password is invented, and the client addresses come from the
-//! documentation range of RFC 5737.
+//! loses a race (a lock, an ended session) changes nothing. Only a forced
+//! change refuses the same password again (`auth_password_step.rs`); the cases
+//! in which that refusal must tell nothing are here, beside those of a right
+//! password. Every account and password is invented, and the client addresses
+//! come from the documentation range of RFC 5737.
 
 use std::{num::NonZeroUsize, sync::mpsc, time::Duration};
 
@@ -46,7 +48,7 @@ use tokio::{sync::oneshot, time::timeout};
 use super::{
     auth_busy_database::answer_without_a_second_place,
     auth_password_hashing::{observable, one_permit, until_idle_after, written},
-    auth_throttle::login_samples,
+    auth_throttle::{login_samples, refuse_throttle_writes},
 };
 use crate::support::{
     ADMIN_ORIGIN,
@@ -104,7 +106,12 @@ pub(super) async fn stored(ctx: &AppContext, user: &Model) -> Model {
 
 /// A full `admin` session token for `user`, signed in at [`instant`].
 pub(super) fn token(ctx: &AppContext, user: &Model) -> String {
-    user.generate_session_token(SessionScope::Admin, &jwt_secret(ctx), 7200, instant())
+    token_with(ctx, user, SessionScope::Admin)
+}
+
+/// A session token of `scope` for `user`, signed in at [`instant`].
+pub(super) fn token_with(ctx: &AppContext, user: &Model, scope: SessionScope) -> String {
+    user.generate_session_token(scope, &jwt_secret(ctx), 7200, instant())
         .expect("signed")
 }
 
@@ -335,6 +342,20 @@ async fn a_legacy_current_password_changes_too() {
         let changed = change(&server, &session, PASSWORD, NEW).await;
         assert_eq!(changed.status_code(), StatusCode::NO_CONTENT);
         assert_eq!(sign_in(&server, NEW).await, StatusCode::OK);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_full_session_may_keep_its_password() {
+    // Only a forced change asks for another one (ADR 0061 §1).
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        let user = account(&ctx).await;
+        let kept = change(&server, &token(&ctx, &user), PASSWORD, PASSWORD).await;
+        assert_eq!(kept.status_code(), StatusCode::NO_CONTENT);
+        assert!(renewed_cookie(&kept).is_some());
+        assert_eq!(entries(&ctx).await.len(), 1);
+        assert_eq!(sign_in(&server, PASSWORD).await, StatusCode::OK);
     })
     .await;
 }
@@ -575,9 +596,14 @@ async fn a_checked_password_that_cannot_be_recorded_changes_and_counts_nothing()
         let connections = SignInConnections::new(NonZeroUsize::MIN, Duration::from_millis(300));
         ctx.shared_store.insert(connections.clone());
         let mut answers = Vec::new();
-        for (case, current) in [("right", PASSWORD), ("wrong", WRONG)] {
+        let forced = token_with(&ctx, &user, SessionScope::PasswordChange);
+        for (case, session, current, new) in [
+            ("right", &session, PASSWORD, NEW),
+            ("wrong", &session, WRONG, NEW),
+            ("same", &forced, PASSWORD, PASSWORD),
+        ] {
             let uri = format!("{}?application_name={case}", ctx.config.database.uri);
-            let (ctx, session, answers) = (&ctx, &session, &mut answers);
+            let (ctx, answers) = (&ctx, &mut answers);
             let (hashing, connections) = (&hashing, &connections);
             // Boxed: the future is larger than clippy's `large_futures` allows.
             Box::pin(with_second_pool(&uri, 1, |pool| async move {
@@ -589,7 +615,7 @@ async fn a_checked_password_that_cannot_be_recorded_changes_and_counts_nothing()
                     connections,
                     // The throttle check.
                     until_idle_after(&ctx.db, case, "SELECT account.failures%"),
-                    change(&changes, session, current, NEW),
+                    change(&changes, session, current, new),
                 )
                 .await;
                 assert_refused(&busy, StatusCode::SERVICE_UNAVAILABLE, "server_busy", None);
@@ -599,6 +625,7 @@ async fn a_checked_password_that_cannot_be_recorded_changes_and_counts_nothing()
             .await;
         }
         assert_eq!(answers[0], answers[1]);
+        assert_eq!(answers[0], answers[2]);
         assert_eq!(written(&ctx).await, (0, 0));
         // The hash and the `token_version` included.
         assert_eq!(stored(&ctx, &user).await, user);
@@ -640,12 +667,13 @@ async fn a_session_that_ended_meanwhile_does_not_overwrite_the_new_password() {
     .await;
 }
 
-#[tokio::test]
-async fn a_right_password_is_refused_when_the_account_was_locked_meanwhile() {
-    // The fifth failure commits while the change waits for the counter.
+/// Asserts that a change to `new` in a session of `scope` answers `429` when
+/// the fifth failure commits while the change waits for the counter, although
+/// its current password is right.
+async fn assert_locked_meanwhile(scope: SessionScope, new: &str) {
     with_server_at(instant(), |server, ctx, _clock| async move {
         let user = account(&ctx).await;
-        let session = token(&ctx, &user);
+        let session = token_with(&ctx, &user, scope);
         earlier_failures(&ctx, 4).await;
         let throttle = sign_in_rules(&ctx).expect("rules").throttle;
         let uri = ctx.config.database.uri.clone();
@@ -658,7 +686,7 @@ async fn a_right_password_is_refused_when_the_account_was_locked_meanwhile() {
                 .expect("write")
                 .expect("the fifth failure");
             let (response, ()) = tokio::join!(
-                change(&server, &session, PASSWORD, NEW),
+                change(&server, &session, PASSWORD, new),
                 commit_once_one_waits(&ctx.db, fifth)
             );
             assert_refused(
@@ -673,6 +701,36 @@ async fn a_right_password_is_refused_when_the_account_was_locked_meanwhile() {
         .await;
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_right_password_is_refused_when_the_account_was_locked_meanwhile() {
+    assert_locked_meanwhile(SessionScope::Admin, NEW).await;
+}
+
+#[tokio::test]
+async fn the_same_password_again_tells_nothing_when_the_account_was_locked_meanwhile() {
+    // `password.unchanged` would tell one of many guesses sent at once that it
+    // was right (ADR 0061 §1).
+    assert_locked_meanwhile(SessionScope::PasswordChange, PASSWORD).await;
+}
+
+#[tokio::test]
+async fn the_same_password_again_tells_nothing_when_failures_cannot_be_counted() {
+    // Nor while every guess would be answered and none counted.
+    for table in ["login_throttle_accounts", "login_throttle_addresses"] {
+        with_server_at(instant(), |server, ctx, _clock| async move {
+            let user = account(&ctx).await;
+            let session = token_with(&ctx, &user, SessionScope::PasswordChange);
+            refuse_throttle_writes(&ctx, table).await;
+            let right = change(&server, &session, PASSWORD, PASSWORD).await;
+            let wrong = change(&server, &session, WRONG, WRONG).await;
+            assert_eq!(right.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(observable(&right), observable(&wrong), "{table}");
+            assert_eq!(stored(&ctx, &user).await, user);
+        })
+        .await;
+    }
 }
 
 #[tokio::test]
