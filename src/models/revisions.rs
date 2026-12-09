@@ -131,12 +131,14 @@ pub enum ReadSnapshotError {
 /// - `request_id`: Loco's request id, to group a request's writes; `None`
 ///   outside a request.
 ///
-/// Use it on its own for an importer's revision, which the importer's one
-/// entry per table records (ADR 0011 §5; [`append_imported`] writes the
-/// `import` revisions of a whole table), and for a change whose one entry is
-/// an action of its own (an account's deactivation,
-/// `super::users::Model::set_active`, a reading that awaits the maintainer's
-/// answer). Every other save goes through [`record_save`] instead.
+/// It writes a bare revision, with no activity entry, and nothing in the
+/// application calls it. Every save goes through [`record_save`] instead,
+/// also one whose action has an entry of its own, such as a post's
+/// publishing or an account's roles or state: that entry comes beside the
+/// save's and never in its place (research: DECISIONS R49 (D210)). The
+/// importer writes its `import` revisions with [`append_imported`], the bulk
+/// form, and records them with one entry per table (ADR 0011 §5). Only the
+/// tests call `append` directly, to set up a revision without an entry.
 ///
 /// # Errors
 ///

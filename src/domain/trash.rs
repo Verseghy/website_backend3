@@ -37,9 +37,11 @@ pub const MAX_STEP_RECORDS: usize = 100;
 
 /// How many of the rows in the way of a trash step its refusal names. An
 /// author can have hundreds of posts, and the admin shows the refusal in a
-/// notice, so it gets the first few names and the number of all. This is a
-/// reading of ADR 0011 §3 and §6, which have the refusal name the rows and
-/// set no limit.
+/// notice, so it gets the first few names and the number of all. ADR 0011
+/// §3 and §6 have the refusal name the rows and set no limit; the
+/// maintainer confirmed the number of all with five names ("Yes, the number
+/// and five titles", research: DECISIONS R49 (D212)), and the editor finds
+/// the rest in the list.
 pub const MAX_NAMED_DEPENDENTS: u64 = 5;
 
 /// The rows that keep a record from being deleted or purged, which the

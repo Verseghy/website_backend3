@@ -55,12 +55,19 @@
 //! `crate::domain::authz::check_grant_change`; [`Model::is_last_admin`]
 //! answers the one guard that the stored accounts decide.
 //!
-//! Whether an account is `active` is read as content as well: a snapshot has
-//! it, and ADR 0011 §4 does not list it among the account events. So
-//! [`Model::set_active`] writes a revision and the audit columns, and one
-//! entry, `user_deactivated` or `user_activated`, without an `update` entry
-//! beside it. ADR 0011 settles neither point, so both are readings that
-//! await the maintainer's answer; copy them nowhere else before it.
+//! Whether an account is `active` is content as well: a snapshot has it, and
+//! ADR 0011 §4 does not list it among the account events. So
+//! [`Model::set_active`] saves it as the edit saves the other fields, with a
+//! revision, the audit columns and the `update` entry, and writes
+//! `user_deactivated` or `user_activated` beside that entry.
+//!
+//! An action's entry never takes the place of the save's own: ADR 0011 §5
+//! names the actions without saying so, and the maintainer's answer keeps
+//! both, about the same revision and with the same request id, so that the
+//! log's filter by an action finds every one of them and its filter by
+//! `update` every change ("Yes, two entries", research: DECISIONS R49
+//! (D210)). The edit and the state change both write the save's revision and
+//! entry first, then each action's entry about that revision.
 //!
 //! Revocation is [`ActiveModel::revoke_sessions`]: it increments
 //! `token_version` in one `UPDATE`, which ends every session of the account
@@ -2062,35 +2069,32 @@ impl Model {
     /// - `actor`: who does it; its user id becomes `updated_by`, NULL for
     ///   [`Actor::System`].
     /// - `active`: whether the account may sign in from now on.
-    /// - `request`: the request id, written on the revision and the entry, and
-    ///   the client address, written on the entry.
+    /// - `request`: the request id, written on the revision and on both
+    ///   entries, and the client address, written on the action's entry only.
     ///
     /// The caller has checked who may do it
     /// (`crate::domain::authz::check_state_change`, [`Model::is_last_admin`]).
     ///
-    /// An account that is already so is left alone, without a revision and an
+    /// An account that is already so is left alone, without a revision or an
     /// entry: a repeated request, or two editors at once, record one change.
     ///
     /// A deactivation ends the account's sessions. An activation does not
     /// bring them back: the person signs in again, with the password they had.
     ///
-    /// The revision is an `update`, and the one entry is `user_deactivated` or
-    /// `user_activated`, which names the revision. There is no `update` entry
-    /// beside it, which would say the same. Without the revision, the next edit
-    /// would list `active` among the fields that it changed.
-    ///
-    /// Both are readings, not rules: ADR 0011 §4 does not say whether `active`
-    /// is content or an account event, and §5 does not say whether an action
-    /// entry takes the place of the save's `update` entry (a role change and a
-    /// post's publishing write theirs beside it). They await the maintainer's
-    /// answer; copy them to no other action before it.
+    /// It is a save of the account, through the edit's save path: the next
+    /// revision, an `update`, and its `update` entry, which names `active` as
+    /// the changed field, then `user_deactivated` or `user_activated` beside
+    /// it, about the same revision and with the same request id (research:
+    /// DECISIONS R49 (D210)). Only the action's entry holds the client
+    /// address, as on an edit (ADR 0011 §5). Without the revision, the next
+    /// edit would list `active` among the fields that it changed.
     ///
     /// # Errors
     ///
     /// - [`ModelError::EntityNotFound`] when the account is no longer live,
     ///   which the lock rules out;
-    /// - every error of [`revisions::append`], [`activity_log::record`] and
-    ///   [`Model::grants`];
+    /// - every error of [`revisions::record_save`], [`activity_log::record`]
+    ///   and [`Model::grants`];
     /// - [`ModelError::DbErr`] when another statement fails.
     pub async fn set_active(
         self,
@@ -2116,20 +2120,16 @@ impl Model {
         // After a revocation, which leaves `updated_at` alone, this only adds
         // the save's instant.
         let user = update_live(txn, id, changes).await?;
-        let snapshot = user.revision_snapshot(&user.grants(txn).await?);
-        let request_id = request.request_id.as_deref();
-        let revision =
-            revisions::append(txn, actor, id, Reason::Update, &snapshot, request_id).await?;
+        let grants = user.grants(txn).await?;
+        let request_id = request.request_id.clone();
+        let revision_id =
+            record_save(txn, actor, &user, &grants, Reason::Update, None, request_id).await?;
         let action = if active {
             Action::UserActivated
         } else {
             Action::UserDeactivated
         };
-        let entry = Entry {
-            revision_id: Some(revision.id),
-            ..account_entry(action, id, request)
-        };
-        activity_log::record(txn, actor, entry).await?;
+        record_actions(txn, actor, id, revision_id, [action], request).await?;
         Ok(user)
     }
 }
@@ -2161,7 +2161,8 @@ impl ActiveModel {
     ///
     /// A change of the roles also writes `roles_changed`, and one of the
     /// grants `grants_changed` (ADR 0011 §5), both with the new revision, so
-    /// that the log can be read for them alone.
+    /// that the log can be read for them alone. They come beside the `update`
+    /// entry and never in its place (research: DECISIONS R49 (D210)).
     ///
     /// The account's sessions hold, because ADR 0006 §2 ends them for none of
     /// the fields: new roles apply on its next request. Its state stays as it
@@ -2198,20 +2199,53 @@ impl ActiveModel {
         let request_id = request.request_id.clone();
         let revision_id =
             record_save(txn, actor, &user, grants, reason, revert_of, request_id).await?;
-        for (changed, action) in [
+        let actions = [
             (stored.roles != grants.roles, Action::RolesChanged),
             (stored.extra != grants.extra, Action::GrantsChanged),
-        ] {
-            if changed {
-                let entry = Entry {
-                    revision_id: Some(revision_id),
-                    ..account_entry(action, id, request.clone())
-                };
-                activity_log::record(txn, actor, entry).await?;
-            }
-        }
+        ]
+        .into_iter()
+        .filter_map(|(changed, action)| changed.then_some(action));
+        record_actions(txn, actor, id, revision_id, actions, request).await?;
         Ok(user)
     }
+}
+
+/// Writes an entry of each account action in `actions` beside the entry of
+/// the save that wrote the revision `revision_id` of an account, in `txn`
+/// (ADR 0011 §5): an action's entry never takes the place of the save's own
+/// (research: DECISIONS R49 (D210)).
+///
+/// - `txn`: the save's transaction, which wrote the revision.
+/// - `actor`: who saved the account, the actor of the save's entry too.
+/// - `account_id`: the saved account, each entry's record.
+/// - `revision_id`: the id of the revision that [`record_save`] returned for
+///   the save; each entry names it.
+/// - `actions`: the account actions that the save took, in the order in which
+///   they are written; none writes nothing.
+/// - `request`: the request id, which the caller gave [`record_save`] for the
+///   revision and the save's entry too, and the client address, which only
+///   these entries hold: the save's entry is a content entry.
+///
+/// # Errors
+///
+/// Every error of [`activity_log::record`]; the entries written before it
+/// stay in `txn`, which the caller rolls back.
+async fn record_actions(
+    txn: &DatabaseTransaction,
+    actor: Actor,
+    account_id: i64,
+    revision_id: i64,
+    actions: impl IntoIterator<Item = Action>,
+    request: RequestContext,
+) -> ModelResult<()> {
+    for action in actions {
+        let entry = Entry {
+            revision_id: Some(revision_id),
+            ..account_entry(action, account_id, request.clone())
+        };
+        activity_log::record(txn, actor, entry).await?;
+    }
+    Ok(())
 }
 
 /// The columns that the user editor's create and edit both write; the others
