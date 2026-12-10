@@ -54,7 +54,7 @@ use loco_rs::{
 use serde_json::{Map, Value, json};
 use sha2::{Sha256, Sha512};
 
-use crate::support::{admin_probe::probe_server, with_server};
+use crate::support::{admin_probe::probe_server, stale_save::unversioned, with_server};
 
 const ME: &str = "/api/admin/auth/me";
 /// The password of the account that signs in through the endpoint.
@@ -118,7 +118,7 @@ fn session_claims(tv: i32, scope: SessionScope) -> Value {
 /// How [`hand_made`] signs a token: the `alg` of its header and the
 /// signature that goes with it.
 #[derive(Debug, Clone, Copy)]
-enum Signing {
+pub(super) enum Signing {
     /// HMAC-SHA-512, the algorithm Loco signs and accepts.
     Hs512,
     /// HMAC-SHA-256 with the same key: another algorithm of the same family,
@@ -132,7 +132,7 @@ enum Signing {
 /// makes one, signed as `signing` says. It lets a test choose `exp`, which
 /// Loco always sets to the wall clock plus a lifetime, and the algorithm,
 /// which Loco fixes. [`sessions_outlive_a_loco_update`] pins its form.
-fn hand_made(signing: Signing, secret: &str, claims: &Value) -> String {
+pub(super) fn hand_made(signing: Signing, secret: &str, claims: &Value) -> String {
     let key = STANDARD.decode(secret).expect("a base64 secret");
     let alg = match signing {
         Signing::Hs512 => "HS512",
@@ -270,7 +270,11 @@ async fn me_answers_the_signed_in_account_to_the_sign_in_cookie_and_to_bearer() 
             ("bearer", me_with_bearer(&server, &token).await),
         ] {
             assert_eq!(response.status_code(), StatusCode::OK, "{case}");
-            assert_eq!(response.json::<Value>(), me_body(&user, "admin"), "{case}");
+            assert_eq!(
+                unversioned(response.json::<Value>()),
+                me_body(&user, "admin"),
+                "{case}"
+            );
             assert_eq!(response.header("cache-control"), "no-store", "{case}");
             assert_eq!(
                 response.header("content-type"),
@@ -308,7 +312,10 @@ async fn a_password_change_session_reaches_me() {
         );
         let response = me_with_cookie(&server, &token).await;
         assert_eq!(response.status_code(), StatusCode::OK);
-        assert_eq!(response.json::<Value>(), me_body(&user, "password_change"));
+        assert_eq!(
+            unversioned(response.json::<Value>()),
+            me_body(&user, "password_change")
+        );
     })
     .await;
 }
@@ -325,7 +332,7 @@ fn unauthorized() -> Value {
 
 /// A key made at run time, not the configured one: every byte of the
 /// configured key flipped.
-fn other_secret(secret: &str) -> String {
+pub(super) fn other_secret(secret: &str) -> String {
     let flipped: Vec<u8> = STANDARD
         .decode(secret)
         .expect("base64")
@@ -526,7 +533,7 @@ async fn every_refused_session_gets_the_same_401() {
         let ahead = signed_until(&ctx, &live.pid.to_string(), FAR_AHEAD);
         let ahead = me_with_cookie(&server, &ahead).await;
         assert_eq!(ahead.status_code(), StatusCode::OK);
-        assert_eq!(ahead.json::<Value>(), me_body(&live, "admin"));
+        assert_eq!(unversioned(ahead.json::<Value>()), me_body(&live, "admin"));
 
         let mut responses = token_refusals(&server, &ctx, &live).await;
         responses.extend(session_refusals(&server, &ctx, &live).await);
@@ -570,7 +577,10 @@ async fn the_cookie_is_read_before_the_bearer_header() {
             .authorization_bearer("nem.jwt.token")
             .await;
         assert_eq!(bad_bearer.status_code(), StatusCode::OK);
-        assert_eq!(bad_bearer.json::<Value>(), me_body(&user, "admin"));
+        assert_eq!(
+            unversioned(bad_bearer.json::<Value>()),
+            me_body(&user, "admin")
+        );
     })
     .await;
 }
@@ -660,7 +670,7 @@ async fn me_answers_the_roles_the_effective_permissions_and_the_admin_flag() {
             &[Role::Writer, Role::Secretary],
             &[Permission::ViewLogs, Permission::EditPosts],
         );
-        assert_eq!(response.json::<Value>(), expected);
+        assert_eq!(unversioned(response.json::<Value>()), expected);
 
         // The admin role: all sixteen and the flag.
         let admin = account(&ctx, "fo@example.test", |_| {}).await;
@@ -763,7 +773,10 @@ async fn a_role_or_grant_change_applies_on_the_next_request() {
         let response = me_with_cookie(&server, &token).await;
         // Still signed in: an account without roles uses its own account.
         assert_eq!(response.status_code(), StatusCode::OK);
-        assert_eq!(response.json::<Value>(), me_body(&user, "admin"));
+        assert_eq!(
+            unversioned(response.json::<Value>()),
+            me_body(&user, "admin")
+        );
     })
     .await;
 }

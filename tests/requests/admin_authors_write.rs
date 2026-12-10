@@ -48,6 +48,7 @@ use crate::support::{
     ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
     history::assert_history_routes,
+    stale_save::{unversioned, versioned_body},
     with_server,
 };
 
@@ -77,7 +78,9 @@ pub(super) async fn send_raw(
         .await
 }
 
-/// `method path` with the JSON `body` and a full session of `user`.
+/// `method path` with the JSON `body` and a full session of `user`. An update
+/// or a state step states the record's stored version unless `body` names one
+/// (`support::stale_save::versioned_body`).
 pub(super) async fn send(
     server: &TestServer,
     ctx: &AppContext,
@@ -86,6 +89,7 @@ pub(super) async fn send(
     user: &User,
     body: &Value,
 ) -> TestResponse {
+    let body = versioned_body(&ctx.db, method, path, body).await;
     send_raw(server, ctx, method, path, Some(user), body.to_string()).await
 }
 
@@ -282,7 +286,7 @@ async fn a_create_answers_201_with_the_trimmed_author_and_writes_its_safety_net(
         let id = saved["id"].as_i64().expect("an id");
         // SHR-09: trimmed, the inner line breaks kept.
         assert_eq!(
-            saved,
+            unversioned(saved),
             json!({
                 "id": id,
                 "name": "Alma szakkör",
@@ -345,7 +349,7 @@ async fn an_edit_answers_200_keeps_the_image_and_writes_the_next_revision() {
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
         assert_eq!(
-            response.json::<Value>(),
+            unversioned(response.json::<Value>()),
             json!({
                 "id": id,
                 "name": "Körte szakkör",
@@ -600,7 +604,9 @@ async fn an_edit_of_an_author_that_is_missing_trashed_or_unnamable_is_404() {
         write(&ctx, "UPDATE authors SET deleted_at = CURRENT_TIMESTAMP").await;
         let before = totals(&ctx).await;
         let trashed = trashed.to_string();
-        let valid = r#"{"name":"Új név","description":null,"image":null}"#;
+        // With a version: the body is read before the record (ADR 0064).
+        let valid =
+            r#"{"name":"Új név","description":null,"image":null,"version":"2000-01-01T00:00:00Z"}"#;
         for (id, body) in [
             (trashed.as_str(), valid),
             ("999999", valid),

@@ -50,12 +50,13 @@ use crate::{
     domain::throttle::Locked,
     dtos::admin::{
         error::{ErrorCode, ErrorEnvelope},
-        write::{field_error_envelope, revert_of_envelope},
+        write::{field_error_envelope, record_changed_envelope, revert_of_envelope},
     },
     models::{
         password_hashing::PasswordHashing,
         revisions::{refused_field, unknown_revert_of},
         sign_in_connections::SignInConnections,
+        stale_save::record_changed,
     },
 };
 
@@ -77,6 +78,7 @@ pub mod posts;
 pub mod routes;
 pub mod session;
 pub mod sign_in_lock;
+pub mod totp_step;
 pub mod trash;
 pub mod two_factor;
 pub mod users;
@@ -114,9 +116,11 @@ pub fn envelope_response(envelope: ErrorEnvelope) -> Response {
     (status, Json(envelope)).into_response()
 }
 
-/// The `422` envelope of a save that the model refused for what the request
-/// asked (the write contract): a field that only the database could check, or
-/// a `revert_of` that names no revision of the record.
+/// The envelope of a save that the model refused for what the request asked
+/// (the write contract): the `422` of a field that only the database could
+/// check or of a `revert_of` that names no revision of the record, and the
+/// `409 record_changed` of a save based on a version that changed meanwhile
+/// (ADR 0064).
 ///
 /// - `error`: the error of the model's write method.
 ///
@@ -126,6 +130,7 @@ pub fn refusal_envelope(error: &ModelError) -> Option<ErrorEnvelope> {
     refused_field(error)
         .map(|field| field_error_envelope(&field))
         .or_else(|| unknown_revert_of(error).map(revert_of_envelope))
+        .or_else(|| record_changed(error).map(record_changed_envelope))
 }
 
 /// Counts an attempt that the sign-in throttle refuses, and returns its

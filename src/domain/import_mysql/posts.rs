@@ -13,11 +13,14 @@
 //!   `<32 lower-case hex digits>.<extension>`; anything else stops the run in
 //!   both modes ([`GalleryRefusal`]), because no rule says what to do with
 //!   it and no other row depends on it.
-//! - **The date** is stored as the Europe/Budapest midnight of the legacy
-//!   day (§5.2, ADR 0010 point 2), through `input::stored_day`. A day without
-//!   one is a field rule of the target, which a dry run collects and `apply`
-//!   stops at (ADR 0047 §2). D1 and D5, which change some legacy days first,
-//!   are defect rules of their own (§8) and not part of this step yet.
+//! - **The date** is stored as the Europe/Budapest midnight of the post's
+//!   day (§5.2, ADR 0010 point 2), through `input::stored_day`. That day is
+//!   the legacy one after D1 and D5, the defect rules of
+//!   [`super::post_dates`], which the step runs first and whose decisions
+//!   ([`PostDates`]) [`LegacyPost::import`] takes: one day later for a post
+//!   dated one day early, none for a draft with the 1970 sentinel (§8.1). A
+//!   day without a midnight is a field rule of the target, which a dry run
+//!   collects and `apply` stops at (ADR 0047 §2).
 //! - **The preview token** ([`PreviewToken`], parity POS-H05, ADR 0018 §1.5):
 //!   a legacy token is kept byte for byte, so that the preview links editors
 //!   already shared keep working; a draft without one gets a new token from
@@ -28,12 +31,13 @@
 //!   credential, whoever holds it reads the draft (public-api.md §7.3), and
 //!   no save or constraint checks a token that the import copies. One of
 //!   another form, an empty one included, refuses its row
-//!   ([`TargetRule::LegacyForm`]).
+//!   ([`TargetRule::LegacyForm`]); the maintainer confirmed this refusal as
+//!   built on 2026-12-10 (research: DECISIONS R52 (D230)).
 //! - **The description**: one that is empty or only white space becomes
 //!   NULL, the one form of "no description" that backend3 stores (parity
-//!   SHR-09), as the authors step does. This is the build's reading of §6.1,
-//!   which waits for the maintainer's answer; no legacy description is
-//!   empty (research: SYNTHESIS §4.3.1).
+//!   SHR-09), as the authors step does. The maintainer confirmed this
+//!   reading of §6.1 as built on 2026-12-10 (research: DECISIONS R52
+//!   (D230)); no legacy description is empty (research: SYNTHESIS §4.3.1).
 //!
 //! The copied values still have to meet the post rules of
 //! [`crate::domain::posts`], which every admin save meets, with the
@@ -42,11 +46,11 @@
 //! [`Exemption`]: a title or description over its length limit, a gallery
 //! entry that is no image (the legacy non-image entries stay, parity
 //! POS-F02), and a draft without a date (POS-H14) or without an index image
-//! (POS-H13; the build's reading of §4.3, which waits for the maintainer's
-//! answer, and no legacy draft lacks one). What a published post must have
-//! (an author, a date and an index image, POS-H12, POS-H13) is not exempted:
-//! the table's CHECKs refuse such a row, so a dry run lists it and `apply`
-//! stops at it (D2, D3).
+//! (POS-H13; a reading of §4.3 that the maintainer confirmed as built on
+//! 2026-12-10, research: DECISIONS R52 (D230), and no legacy draft lacks
+//! one). What a published post must have (an author, a date and an index
+//! image, POS-H12, POS-H13) is not exempted: the table's CHECKs refuse such
+//! a row, so a dry run lists it and `apply` stops at it (D2, D3).
 //!
 //! V4 ([`super::digests`]) compares every column of [`DIGEST_COLUMNS`] with
 //! what the step computed: the verbatim columns with the legacy row, and the
@@ -63,6 +67,7 @@ use serde_json::Value;
 
 use super::{
     digests::{ColumnSource, DigestColumn, DigestValue, ExpectedCell},
+    post_dates::PostDates,
     tables::{ExemptedRow, Exemption, TargetRule},
     values::RowKey,
 };
@@ -289,7 +294,8 @@ pub struct ImportedPost {
     pub author_id: Option<i64>,
     /// The gallery, as an ordered array.
     pub gallery: Gallery,
-    /// The legacy calendar day, which the revision snapshot records.
+    /// The post's calendar day after D1 and D5, which the revision snapshot
+    /// records.
     pub date: Option<NaiveDate>,
     /// The Europe/Budapest midnight of `date`, which the row stores.
     pub midnight: Option<DateTime<Utc>>,
@@ -416,6 +422,10 @@ impl LegacyPost {
     /// the post is exempted from.
     ///
     /// - `gallery`: the post's gallery ([`Self::gallery`]).
+    /// - `dates`: what D1 and D5 decided for the run's posts
+    ///   ([`PostDates::new`]): the day that the row, its revision snapshot and
+    ///   V4 get is [`PostDates::day_of`] this post, the legacy one where
+    ///   neither rule found it. `PostDates::default()` keeps every legacy day.
     /// - `new_token`: the generator of a new preview token, called only for
     ///   a post without one (`models::posts::new_preview_token`).
     ///
@@ -423,13 +433,14 @@ impl LegacyPost {
     ///
     /// The [`TargetRule`] of the first field that breaks a rule the import
     /// keeps: a [`TargetRule::Field`] for a title that is empty or only white
-    /// space, a colour that is not `#rrggbb` as it stands, then a day without
-    /// a Budapest midnight that can be stored; then a
+    /// space, a colour that is not `#rrggbb` as it stands, then a day (after
+    /// D1) without a Budapest midnight that can be stored; then a
     /// [`TargetRule::LegacyForm`] for a legacy preview token that is not
     /// [`LEGACY_TOKEN_CHARS`] ASCII letters and digits.
     pub fn import(
         &self,
         gallery: Gallery,
+        dates: &PostDates,
         new_token: impl FnOnce() -> String,
     ) -> Result<(ImportedPost, Vec<ExemptedRow>), TargetRule> {
         // No limits here: the lengths are only reported.
@@ -444,8 +455,10 @@ impl LegacyPost {
                 FieldRule::InvalidColor,
             )));
         }
-        let midnight = self
-            .date
+        // D1 moves the day, D5 clears it; every later rule sees the result,
+        // as an admin save of the imported row would.
+        let date = dates.day_of(self.id, self.date);
+        let midnight = date
             .map(|day| input::stored_day(DATE_FIELD, day))
             .transpose()
             .map_err(TargetRule::Field)?;
@@ -460,7 +473,7 @@ impl LegacyPost {
             });
         }
 
-        let exempted = self.exemptions(&gallery);
+        let exempted = self.exemptions(&gallery, date);
         let imported = ImportedPost {
             title: self.title.clone(),
             color: self.color.clone(),
@@ -470,7 +483,7 @@ impl LegacyPost {
             index_image: self.index_image.clone(),
             author_id: self.author_id,
             gallery,
-            date: self.date,
+            date,
             midnight,
             featured: self.featured,
             published: self.published,
@@ -485,7 +498,11 @@ impl LegacyPost {
     }
 
     /// The save-time rules that the post breaks and the import only reports.
-    fn exemptions(&self, gallery: &Gallery) -> Vec<ExemptedRow> {
+    ///
+    /// - `gallery`: the post's gallery.
+    /// - `date`: the post's day after D1 and D5: a draft that D5 leaves
+    ///   without one is exempted as one without a date in the source is.
+    fn exemptions(&self, gallery: &Gallery, date: Option<NaiveDate>) -> Vec<ExemptedRow> {
         let key = || RowKey::id(self.id.get().into());
         let exempted = |field, exemption| ExemptedRow {
             key: key(),
@@ -512,7 +529,7 @@ impl LegacyPost {
         // A published post without them is refused by the table's CHECKs.
         let draft = !self.published;
         let no_date =
-            (draft && self.date.is_none()).then(|| exempted(DATE_FIELD, Exemption::DateRequired));
+            (draft && date.is_none()).then(|| exempted(DATE_FIELD, Exemption::DateRequired));
         let no_index_image = (draft && self.index_image.is_none())
             .then(|| exempted(INDEX_IMAGE_FIELD, Exemption::IndexImageRequired));
         title
@@ -632,6 +649,12 @@ mod tests {
     use super::*;
     use crate::domain::{
         budapest::CHRONO_TZ_LAST_CHANGE_YEAR,
+        import_mysql::{
+            defects::{DefectDetector, DefectsPart},
+            options::Mode,
+            post_dates::{EarlyDates, PostDay, SentinelDates},
+            resolutions::{ResolutionFile, SENTINEL_DATE},
+        },
         posts::{PostFlags, PostInput, PostInputError},
     };
 
@@ -669,7 +692,9 @@ mod tests {
 
     fn imported(legacy: &LegacyPost) -> Result<(ImportedPost, Vec<ExemptedRow>), TargetRule> {
         let gallery = legacy.gallery().expect("a gallery");
-        legacy.import(gallery, || panic!("no token is generated"))
+        legacy.import(gallery, &PostDates::default(), || {
+            panic!("no token is generated")
+        })
     }
 
     fn exempted(field: &'static str, exemption: Exemption) -> ExemptedRow {
@@ -736,6 +761,109 @@ mod tests {
         };
         let (imported, _) = imported(&legacy).expect("imported");
         assert_eq!(imported.midnight, Some(instant("2020-01-14T23:00:00Z")));
+    }
+
+    /// What a dry run without entries decides for `legacy` alone: D1's or
+    /// D5's default, which equals an entry's resolution.
+    fn decided(legacy: &LegacyPost) -> PostDates {
+        let rows = [PostDay::from(legacy)];
+        let empty = ResolutionFile::default();
+        let detector = DefectDetector::new(Mode::DryRun, &empty);
+        let mut part = DefectsPart::default();
+        let early = detector
+            .run(&EarlyDates, &rows, &mut part)
+            .expect("a dry run goes on");
+        let sentinels = detector
+            .run(&SentinelDates, &rows, &mut part)
+            .expect("a dry run goes on");
+        PostDates::new(&early, &sentinels)
+    }
+
+    /// The expected cell of the `date` column, the stored midnight (V4).
+    fn date_cell(legacy: &LegacyPost, imported: &ImportedPost) -> ExpectedCell {
+        let date = DIGEST_COLUMNS
+            .iter()
+            .position(|column| column.name == DATE_FIELD)
+            .expect("compared");
+        legacy.expected_cells(imported).swap_remove(date)
+    }
+
+    #[test]
+    fn a_d1_post_gets_the_next_day_in_its_row_its_snapshot_and_its_expected_cell() {
+        // public-api.md §17.2: created 2021-10-01 10:00 UTC, dated a day
+        // early.
+        let legacy = LegacyPost {
+            date: Some(day(2021, 9, 30)),
+            created_at: instant("2021-10-01T10:00:00Z"),
+            ..post()
+        };
+        // Without the decisions, the legacy day stays.
+        let (kept, _) = imported(&legacy).expect("imported");
+        assert_eq!(kept.date, Some(day(2021, 9, 30)));
+
+        let dates = decided(&legacy);
+        let gallery = legacy.gallery().expect("a gallery");
+        let (imported, exempted) = legacy
+            .import(gallery, &dates, || panic!("no token is generated"))
+            .expect("imported");
+        assert_eq!(exempted, Vec::new());
+        assert_eq!(imported.date, Some(day(2021, 10, 1)));
+        // The Budapest midnight of 2021-10-01, in CEST.
+        let midnight = instant("2021-09-30T22:00:00Z");
+        assert_eq!(imported.midnight, Some(midnight));
+        assert_eq!(
+            imported.revision_snapshot(Vec::new()).date,
+            Some(day(2021, 10, 1))
+        );
+        assert_eq!(
+            date_cell(&legacy, &imported),
+            ExpectedCell::Value(DigestValue::Instant(midnight))
+        );
+    }
+
+    #[test]
+    fn a_d5_draft_has_no_date_is_exempted_and_its_next_save_asks_for_one() {
+        let legacy = LegacyPost {
+            date: Some(SENTINEL_DATE),
+            created_at: instant("2023-05-01T08:00:00Z"),
+            published: false,
+            ..post()
+        };
+        // Without the decisions, the sentinel stays.
+        let (kept, _) = imported(&legacy).expect("imported");
+        assert_eq!(kept.date, Some(SENTINEL_DATE));
+
+        let dates = decided(&legacy);
+        let gallery = legacy.gallery().expect("a gallery");
+        let (imported, exemptions) = legacy
+            .import(gallery, &dates, || panic!("no token is generated"))
+            .expect("imported");
+        assert_eq!((imported.date, imported.midnight), (None, None));
+        assert_eq!(imported.revision_snapshot(Vec::new()).date, None);
+        assert_eq!(
+            date_cell(&legacy, &imported),
+            ExpectedCell::Value(DigestValue::Null)
+        );
+        // Listed as a draft without a date in the source is.
+        assert_eq!(exemptions, [exempted(DATE_FIELD, Exemption::DateRequired)]);
+        // The next save of the imported draft, as it stands, is refused
+        // until it has a date (ADR 0018 §1.3).
+        let save = |date| {
+            PostInput::check(
+                &imported.title,
+                imported.description.as_deref(),
+                date,
+                Vec::new(),
+                imported.author_id,
+                &imported.color,
+                PostFlags {
+                    featured: imported.featured,
+                    published: imported.published,
+                },
+            )
+        };
+        assert_eq!(save(None).err(), Some(PostInputError::DateRequired));
+        assert!(save(Some(day(2026, 12, 10))).is_ok());
     }
 
     #[test]
@@ -927,7 +1055,7 @@ mod tests {
         let gallery = draft.gallery().expect("a gallery");
         let mut calls = 0;
         let (imported_new, _) = draft
-            .import(gallery, || {
+            .import(gallery, &PostDates::default(), || {
                 calls += 1;
                 "n".repeat(32)
             })
@@ -1158,7 +1286,9 @@ mod tests {
             ..legacy
         };
         let gallery = draft.gallery().expect("a gallery");
-        let (imported, _) = draft.import(gallery, || "n".repeat(32)).expect("imported");
+        let (imported, _) = draft
+            .import(gallery, &PostDates::default(), || "n".repeat(32))
+            .expect("imported");
         let cells = draft.expected_cells(&imported);
         let token = DIGEST_COLUMNS
             .iter()

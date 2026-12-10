@@ -48,6 +48,7 @@ use crate::support::{
     admin_probe::account_with,
     concurrent::{commit_once_one_waits, with_second_pool},
     history::assert_history_routes,
+    stale_save::{NO_RECORD_VERSION, unversioned},
     with_server,
 };
 
@@ -178,7 +179,7 @@ async fn a_create_answers_201_with_a_pending_account_and_writes_its_safety_net()
         let saved = response.json::<Value>();
         let id = saved["id"].as_i64().expect("an id");
         assert_eq!(
-            saved,
+            unversioned(saved.clone()),
             json!({
                 "id": id,
                 "name": "Próba Anna",
@@ -268,7 +269,7 @@ async fn an_edit_answers_200_and_its_revision_holds_no_secret() {
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
         assert_eq!(
-            response.json::<Value>(),
+            unversioned(response.json::<Value>()),
             json!({
                 "id": user.id,
                 "name": "Próba Béla",
@@ -653,8 +654,10 @@ async fn an_edit_of_an_account_that_is_missing_trashed_or_unnamable_is_404() {
             write(&ctx, &sql).await;
         }
         let before = totals(&ctx).await;
+        // With a version: the body is read before the record (ADR 0064).
         let body = |name: &str, email: &str| {
-            body_of(&Method::PUT, &json!({"name": name, "email": email})).to_string()
+            let fields = json!({"name": name, "email": email, "version": NO_RECORD_VERSION});
+            body_of(&Method::PUT, &fields).to_string()
         };
         let valid = body("Új Név", "uj@example.test");
         let (valid, empty) = (valid.as_str(), body("", ""));

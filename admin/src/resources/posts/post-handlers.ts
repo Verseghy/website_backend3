@@ -33,8 +33,10 @@ import {
   recordPath,
   requestJson,
 } from "@/data-provider/list-handlers"
+import { isVersion } from "@/data-provider/stale-save"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { parseDay } from "@/i18n/dates"
+import { isWebAddress } from "@/resources/web-address"
 
 /** The ra-core resource name of the posts, as the access map names it. */
 export const POSTS_RESOURCE = "posts"
@@ -90,8 +92,8 @@ function isPostFile(value: unknown): value is string {
  * @param value - one row of the list's `data`, or the record route's body.
  * @returns the post, with exactly the binding's fields, when each has its
  *   type, `index_image` is an address below `/storage/posts_images/` or
- *   `null`, and every item of `images` is such an address; otherwise
- *   `undefined`.
+ *   `null`, every item of `images` is such an address, and `version` is a
+ *   version (`isVersion`); otherwise `undefined`.
  */
 export function parsePost(value: unknown): PostResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -110,6 +112,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
     featured,
     date,
     published,
+    version,
   } = value as Record<string, unknown>
   if (
     !isRecordId(id) ||
@@ -124,7 +127,8 @@ export function parsePost(value: unknown): PostResponse | undefined {
     !isTextOrNull(author_name) ||
     typeof featured !== "boolean" ||
     !isTextOrNull(date) ||
-    typeof published !== "boolean"
+    typeof published !== "boolean" ||
+    !isVersion(version)
   ) {
     return undefined
   }
@@ -141,6 +145,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
     featured,
     date,
     published,
+    version,
   }
 }
 
@@ -210,28 +215,6 @@ export function postEditRequest(
     ...postRequest(data),
     index_image: typeof index_image === "string" ? index_image : null,
     images: images as PostEditRequest["images"],
-  }
-}
-
-/**
- * Whether `value` is an address on the web, as the server builds the public
- * site's: `http:` or `https:`, and nothing that a link could run.
- *
- * @param value - a member of a JSON answer.
- * @returns `true` for such an address.
- */
-function isWebAddress(value: unknown): value is string {
-  if (typeof value !== "string") {
-    return false
-  }
-  // `new URL` in a `try`, not `URL.canParse`: that needs Safari 17 or
-  // Chrome 120, newer than any other API the admin uses, and Vite does not
-  // polyfill it.
-  try {
-    const { protocol } = new URL(value)
-    return protocol === "http:" || protocol === "https:"
-  } catch {
-    return false
   }
 }
 

@@ -17,6 +17,14 @@
 //! password verifications ([`users::Model::authenticate`]): a wrong password,
 //! an unknown address, an account that may not sign in.
 //!
+//! The right password of an account with two-factor sign-in on opens no
+//! session: it answers `{"step": "totp"}` and sets the `__Host-admin_mfa`
+//! cookie with an `mfa` token for five minutes, which only the TOTP step,
+//! `POST /api/admin/auth/totp` ([`super::totp_step`]), accepts (ADR 0006 §4,
+//! "Order of steps"). The code completes the sign-in there, with the session
+//! that the password rules decided: the full one, or the forced password
+//! change first.
+//!
 //! The sign-in throttle comes before any of it (ADR 0023 §3,
 //! [`login_throttle`]). After 5 consecutive failures an address is locked,
 //! for 1 minute at first, and every attempt that names it answers
@@ -133,6 +141,13 @@
 //! - a sign-in that goes on to the forced password change removes the throttle
 //!   counter too, since its password was right, but it is not complete: no
 //!   `last_login_at` and no entry. The password change completes it (below);
+//! - a password step that goes on to the TOTP step is not complete either,
+//!   and keeps the throttle counter: a reset there would give every password
+//!   step five more guesses of the code (`login_throttle::reset`). It stores
+//!   only the rehash of a legacy password and what the password rules decided
+//!   ([`users::ActiveModel::record_password_step`]), and an account that
+//!   changed meanwhile fails it like any other sign-in. The code completes it
+//!   ([`super::totp_step`]);
 //! - every failed sign-in commits one transaction of its own before its
 //!   `401`: the throttle counters and, for an account that the sign-in finds,
 //!   `login_failed`, with `account_locked` when the failure locks the account
@@ -233,14 +248,14 @@ use crate::{
         password_rule::check_new_password,
         password_step::PasswordStep,
         session::{SessionScope, explicit_renewal},
-        session_cookie::{cleared_session_cookie, session_cookie},
+        session_cookie::{MFA_LIFETIME_SECS, cleared_session_cookie, mfa_cookie, session_cookie},
         throttle::{Locked, ThrottleKey},
     },
     dtos::admin::{
         auth::{
-            ChangePasswordRequest, LoginRequest, LoginResponse, MeResponse, TokenRequest,
-            TokenResponse, password_rule_envelope, unchanged_password_envelope,
-            wrong_current_password_envelope,
+            AccountState, ChangePasswordRequest, LoginRequest, LoginResponse, LoginStep,
+            MeResponse, TokenRequest, TokenResponse, password_rule_envelope,
+            unchanged_password_envelope, wrong_current_password_envelope,
         },
         error::ErrorCode,
     },
@@ -323,6 +338,15 @@ pub fn sign_in_rules(ctx: &AppContext) -> Result<SignInRules> {
 /// must change it answers `{"step": "change_password"}` with the cookie of a
 /// `password_change` session, without `last_login_at` and the entry.
 ///
+/// The right password of an account with two-factor sign-in on answers
+/// `{"step": "totp"}` with the `__Host-admin_mfa` cookie, which carries an
+/// `mfa` token for five minutes and sets no session (ADR 0006 §4): the code
+/// comes next, at [`super::totp_step::totp`]. The password step stores a
+/// legacy password's rehash and what the password rules decided
+/// ([`users::ActiveModel::record_password_step`]), but neither resets the
+/// throttle counter nor sets `last_login_at` nor writes `login`: only the
+/// code completes the sign-in.
+///
 /// # Errors
 ///
 /// An internal error (`500`) when the sign-in succeeds but its writes fail
@@ -345,16 +369,26 @@ pub async fn login(
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
-    sign_in_with_password(&ctx, client, &request.email, request.password, |right| {
-        // The token travels only in the `HttpOnly` cookie, never in the
+    let sign_in = SignIn {
+        email: &request.email,
+        password: request.password,
+        two_factor: TwoFactor::Step,
+    };
+    sign_in_with_password(&ctx, client, sign_in, |right| {
+        // The token travels only in an `HttpOnly` cookie, never in the
         // body (ADR 0006 §3).
-        let lifetime = right.jwt.expiration;
-        let cookie = session_cookie(&right.token()?, lifetime).map_err(Error::wrap)?;
+        let token = right.token()?;
+        let (cookie, step) = match right.next {
+            Next::Session(step) => {
+                let lifetime = right.jwt.expiration;
+                let cookie = session_cookie(&token, lifetime).map_err(Error::wrap)?;
+                (cookie, step.into())
+            }
+            Next::TwoFactor(_) => (mfa_cookie(&token).map_err(Error::wrap)?, LoginStep::Totp),
+        };
         Ok(format::render()
             .header(SET_COOKIE, cookie)
-            .json(LoginResponse {
-                step: right.step.into(),
-            })?)
+            .json(LoginResponse { step })?)
     })
     .await
 }
@@ -398,15 +432,62 @@ pub async fn token(
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
-    sign_in_with_password(&ctx, client, &request.email, request.password, |right| {
-        if right.step != PasswordStep::Done {
-            return Ok(error_response(ErrorCode::PasswordChangeRequired));
+    let sign_in = SignIn {
+        email: &request.email,
+        password: request.password,
+        two_factor: TwoFactor::Refuse,
+    };
+    sign_in_with_password(&ctx, client, sign_in, |right| match right.next {
+        Next::Session(PasswordStep::Done) => {
+            let token = right.token()?;
+            let expires_at = token_expiry(&right.jwt.secret, &token)?;
+            Ok(format::json(TokenResponse { token, expires_at })?)
         }
-        let token = right.token()?;
-        let expires_at = token_expiry(&right.jwt.secret, &token)?;
-        Ok(format::json(TokenResponse { token, expires_at })?)
+        Next::Session(PasswordStep::ChangePassword) => {
+            Ok(error_response(ErrorCode::PasswordChangeRequired))
+        }
+        // `TwoFactor::Refuse` counts such a sign-in as failed before any
+        // answer is built; never an `mfa` token for a script (ADR 0006 §3).
+        Next::TwoFactor(_) => Err(Error::string(
+            "the scripts' sign-in was handed a two-factor step, which TwoFactor::Refuse rules out",
+        )
+        .into()),
     })
     .await
+}
+
+/// What a password sign-in does with the right password of an account that
+/// has two-factor sign-in on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TwoFactor {
+    /// Goes on to the TOTP step, with an `mfa` token: the browser sign-in
+    /// (ADR 0006 §4).
+    Step,
+    /// Refuses it like a wrong password, counted: the scripts' sign-in, until
+    /// it takes the code in its own body (ADR 0006 §3; research: DECISIONS
+    /// R15 (D74)).
+    Refuse,
+}
+
+/// How a sign-in with a right password goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// A session of the step's scope opens now.
+    Session(PasswordStep),
+    /// The TOTP step comes first, and opens the session of the step's scope
+    /// once the code is right (ADR 0006 §4, "Order of steps").
+    TwoFactor(PasswordStep),
+}
+
+/// A password sign-in, as [`login`] and [`token`] hand it to
+/// [`sign_in_with_password`].
+struct SignIn<'a> {
+    /// The address as typed.
+    email: &'a str,
+    /// The password as typed; it moves to the thread that hashes it.
+    password: String,
+    /// What the right password of an account with two-factor on does.
+    two_factor: TwoFactor,
 }
 
 /// A right password, from which [`login`] and [`token`] build their answer.
@@ -414,7 +495,7 @@ struct RightPassword<'a> {
     /// The account, as the sign-in checked it.
     user: &'a users::Model,
     /// How the sign-in goes on.
-    step: PasswordStep,
+    next: Next,
     /// The `auth.jwt` configuration, which signs the token.
     jwt: &'a JwtConfig,
     /// The instant of the attempt, the token's `auth_time`.
@@ -422,7 +503,11 @@ struct RightPassword<'a> {
 }
 
 impl RightPassword<'_> {
-    /// Signs the session token of this step's scope.
+    /// Signs the token of how the sign-in goes on: a session token of the
+    /// step's scope for two hours, or an `mfa` token for
+    /// [`MFA_LIFETIME_SECS`]. Either carries the attempt's instant as its
+    /// `auth_time`, so the session that the TOTP step opens counts its
+    /// absolute limit from the password step (ADR 0006 §1).
     ///
     /// # Errors
     ///
@@ -434,10 +519,13 @@ impl RightPassword<'_> {
         let JwtConfig {
             secret, expiration, ..
         } = self.jwt;
-        let scope = self.step.scope();
+        let (scope, lifetime) = match self.next {
+            Next::Session(step) => (step.scope(), *expiration),
+            Next::TwoFactor(_) => (SessionScope::Mfa, MFA_LIFETIME_SECS),
+        };
         let token = self
             .user
-            .generate_session_token(scope, secret, *expiration, self.now)?;
+            .generate_session_token(scope, secret, lifetime, self.now)?;
         Ok(token)
     }
 }
@@ -449,11 +537,12 @@ impl RightPassword<'_> {
 ///   sign-in rules and the `auth.jwt` configuration.
 /// - `client`: the request id and the client address, for the activity
 ///   entry; the throttle counts on the address too.
-/// - `email`: the address as typed.
-/// - `password`: the password as typed; it moves to the thread that hashes it.
+/// - `sign_in`: the address and the password as typed, and what the right
+///   password of an account with two-factor on does.
 /// - `answer`: builds the answer to a right password: the session cookie of
 ///   the browser, or the token in the body for a script, which gets none when
-///   the account must change its password.
+///   the account must change its password; or the browser's `mfa` cookie
+///   when the TOTP step comes next.
 ///
 /// A locked e-mail or client address answers `429 too_many_attempts` before
 /// anything is looked up or hashed ([`login_throttle::throttle_check`]), and
@@ -475,13 +564,17 @@ impl RightPassword<'_> {
 async fn sign_in_with_password<F>(
     ctx: &AppContext,
     client: RequestContext,
-    email: &str,
-    password: String,
+    sign_in: SignIn<'_>,
     answer: F,
 ) -> HandlerResult
 where
     F: FnOnce(RightPassword<'_>) -> HandlerResult,
 {
+    let SignIn {
+        email,
+        password,
+        two_factor,
+    } = sign_in;
     let hashing = password_hashing(ctx)?;
     let force_change_short = sign_in_rules(ctx)?.force_change_short_legacy_password;
     let attempt = Attempt::new(ctx, email, client)?;
@@ -503,20 +596,29 @@ where
         SignInOutcome::Busy(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
         SignInOutcome::Accepted(sign_in) => {
             let account_id = sign_in.user.id;
-            (Some((PasswordStep::Done, *sign_in)), Some(account_id))
+            let accepted = (Next::Session(PasswordStep::Done), *sign_in);
+            (Some(accepted), Some(account_id))
         }
         SignInOutcome::MustChangePassword(sign_in) => {
             let account_id = sign_in.user.id;
-            let accepted = (PasswordStep::ChangePassword, *sign_in);
+            let accepted = (Next::Session(PasswordStep::ChangePassword), *sign_in);
             (Some(accepted), Some(account_id))
+        }
+        SignInOutcome::TwoFactorDue { sign_in, step } => {
+            let account_id = sign_in.user.id;
+            let accepted = match two_factor {
+                TwoFactor::Step => Some((Next::TwoFactor(step), *sign_in)),
+                TwoFactor::Refuse => None,
+            };
+            (accepted, Some(account_id))
         }
         SignInOutcome::Refused { account_id } => (None, Some(account_id)),
         SignInOutcome::UnknownAccount => (None, None),
     };
     let success = match &accepted {
-        Some((step, sign_in)) => Some(answer(RightPassword {
+        Some((next, sign_in)) => Some(answer(RightPassword {
             user: &sign_in.user,
-            step: *step,
+            next: *next,
             jwt: ctx.config.get_jwt_config()?,
             now,
         })?),
@@ -534,14 +636,16 @@ where
     })
 }
 
-/// One attempt at a secret behind the sign-in throttle: a sign-in, the
-/// confirmation of an own password or e-mail address change
-/// ([`super::account`]), turning two-factor sign-in off
-/// ([`super::two_factor`]), or the use of a reset link
-/// ([`super::credentials`]). It holds what its steps in the database need.
+/// One attempt at a secret behind the sign-in throttle: a sign-in, its
+/// password or its code ([`super::totp_step`]), the confirmation of an own
+/// password or e-mail address change ([`super::account`]), turning
+/// two-factor sign-in on or off ([`super::two_factor`]), or the use of a reset
+/// link ([`super::credentials`]). It holds what its steps in the database
+/// need.
 ///
 /// A step owns a clone of it, because it outlives a request that is dropped
-/// ([`SignInConnections::step`]; ADR 0057 §1, ADR 0060, ADR 0065, ADR 0066).
+/// ([`SignInConnections::step`]; ADR 0057 §1, ADR 0060, ADR 0065, ADR 0066,
+/// ADR 0067, ADR 0069).
 // No `Debug`, as for the `ThrottleKey` in it.
 #[derive(Clone)]
 pub(super) struct Attempt {
@@ -687,7 +791,7 @@ impl Attempt {
     /// [`ModelError`] when a statement fails, also where no failure could be
     /// counted (a read-only database): a wrong password gets no other answer
     /// then.
-    async fn confirm_accepted(self) -> ModelResult<Result<(), Locked>> {
+    async fn confirm_accepted(&self) -> ModelResult<Result<(), Locked>> {
         match self.begin_accepted().await? {
             Ok(txn) => {
                 txn.rollback().await?;
@@ -717,11 +821,11 @@ impl Attempt {
     /// why).
     async fn record(
         self,
-        accepted: Option<(PasswordStep, AcceptedSignIn)>,
+        accepted: Option<(Next, AcceptedSignIn)>,
         account_id: Option<i64>,
     ) -> ModelResult<Result<bool, Locked>> {
-        if let Some((step, sign_in)) = accepted {
-            let completed = self.complete(step, sign_in).await?;
+        if let Some((next, sign_in)) = accepted {
+            let completed = self.complete(next, sign_in).await?;
             if completed != Ok(false) {
                 return Ok(completed);
             }
@@ -736,8 +840,16 @@ impl Attempt {
     /// `last_login_at` nor the entry
     /// ([`users::ActiveModel::require_password_change`]).
     ///
-    /// - `step`: how the sign-in goes on. Either way the password was right,
-    ///   which resets the throttle (ADR 0023 §3).
+    /// One that goes on to the TOTP step is not complete either: it stores the
+    /// rehash and what the password rules decided
+    /// ([`users::ActiveModel::record_password_step`]), and keeps the throttle
+    /// counter, which only the code's success resets (ADR 0023 §3;
+    /// `login_throttle::reset` says why). It still answers [`Locked`] when
+    /// others locked the address meanwhile ([`Attempt::confirm_accepted`]), so
+    /// a burst of guesses learns no more than the rules allow.
+    ///
+    /// - `next`: how the sign-in goes on. Either way the password was right,
+    ///   which resets the throttle when the session opens now (ADR 0023 §3).
     /// - `sign_in`: the sign-in whose password was right.
     ///
     /// Returns `true` once everything is committed. Returns [`Locked`] when
@@ -752,17 +864,32 @@ impl Attempt {
     /// [`ModelError`] when a write fails; every write is rolled back.
     async fn complete(
         &self,
-        step: PasswordStep,
+        next: Next,
         sign_in: AcceptedSignIn,
     ) -> ModelResult<Result<bool, Locked>> {
-        let txn = match self.begin_accepted().await? {
-            Ok(txn) => txn,
-            Err(locked) => return Ok(Err(locked)),
+        let txn = match next {
+            Next::Session(_) => match self.begin_accepted().await? {
+                Ok(txn) => txn,
+                Err(locked) => return Ok(Err(locked)),
+            },
+            Next::TwoFactor(_) => {
+                // The check alone, on a transaction of its own that it rolls
+                // back, so that the counter stays.
+                if let Err(locked) = self.confirm_accepted().await? {
+                    return Ok(Err(locked));
+                }
+                self.db.begin().await?
+            }
         };
         let account = sign_in.into_active_model();
-        let recorded = match step {
-            PasswordStep::Done => account.record_sign_in(&txn, self.client.clone()).await?,
-            PasswordStep::ChangePassword => account.require_password_change(&txn).await?,
+        let recorded = match next {
+            Next::Session(PasswordStep::Done) => {
+                account.record_sign_in(&txn, self.client.clone()).await?
+            }
+            Next::Session(PasswordStep::ChangePassword) => {
+                account.require_password_change(&txn).await?
+            }
+            Next::TwoFactor(step) => account.record_password_step(&txn, step).await?,
         };
         let recorded = recorded.is_some();
         if recorded {
@@ -867,7 +994,10 @@ pub async fn me(session: AdminSession<AdminOrPasswordChange>) -> HandlerResult {
         session.scope,
         &session.grants,
         RESOURCE_ACCESS,
-        user.totp_enabled_at.is_some(),
+        AccountState {
+            totp_enabled: user.totp_enabled_at.is_some(),
+            version: user.updated_at.to_utc(),
+        },
     )
     .map_err(Error::wrap)?;
     Ok(format::json(me)?)
@@ -1056,7 +1186,10 @@ pub async fn change_password(
             });
         }
         Ok(PasswordChangeCheck::Unchanged) => {
-            let confirm = attempt.clone().confirm_accepted();
+            let confirm = {
+                let attempt = attempt.clone();
+                async move { attempt.confirm_accepted().await }
+            };
             return Ok(match attempt.step(confirm).await? {
                 Ok(()) => envelope_response(unchanged_password_envelope()),
                 Err(refusal) => refusal,

@@ -69,6 +69,12 @@ pub enum FieldRule {
         /// The most characters the field takes.
         max: usize,
     },
+    /// The trimmed text is shorter than `min` characters, though not empty
+    /// (an empty one is [`FieldRule::Required`]).
+    TooShort {
+        /// The fewest characters the field takes.
+        min: usize,
+    },
     /// The text holds [`NUL`], which the database cannot store.
     InvalidCharacter,
     /// The colour is not `#rrggbb` ([`is_color`]).
@@ -99,6 +105,9 @@ impl fmt::Display for FieldRule {
             }
             Self::TooLong { max } => {
                 write!(formatter, "is longer than {max} characters once trimmed")
+            }
+            Self::TooShort { min } => {
+                write!(formatter, "is shorter than {min} characters once trimmed")
             }
             Self::InvalidCharacter => {
                 formatter.write_str("holds the character U+0000, which cannot be stored")
@@ -266,6 +275,36 @@ pub fn required_text(field: &'static str, raw: &str, max: usize) -> Result<Strin
     }
     check_text(field, text, max)?;
     Ok(text.to_owned())
+}
+
+/// The value of a required text field with a least length: `raw`, trimmed
+/// ([`trim`]), of `min` to `max` characters ([`char_count`]).
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `raw`: the text as the request sent it.
+/// - `min`: the fewest characters the field takes once trimmed, from 1; a
+///   page's title takes 2, as backend1's rule did (ADR 0018 §2.1).
+/// - `max`: the most characters the field takes once trimmed, not below
+///   `min`.
+///
+/// The rules come in [`required_text`]'s order, and the least length last:
+/// a text that is too short is never also too long.
+///
+/// # Errors
+///
+/// The [`FieldError`] of [`required_text`], and [`FieldRule::TooShort`] when
+/// the trimmed text has fewer than `min` characters.
+pub fn required_text_between(
+    field: &'static str,
+    raw: &str,
+    min: usize,
+    max: usize,
+) -> Result<String, FieldError> {
+    let text = required_text(field, raw, max)?;
+    if char_count(&text) < min {
+        return Err(FieldError::new(field, FieldRule::TooShort { min }));
+    }
+    Ok(text)
 }
 
 /// The value of an optional text field: `raw`, trimmed ([`trim`]), or
@@ -497,6 +536,40 @@ mod tests {
     }
 
     #[test]
+    fn a_least_length_counts_characters_after_trimming_and_comes_last() {
+        // Two two-byte letters inside white space are two characters.
+        assert_eq!(
+            required_text_between(FIELD, " Ős\n", 2, 255),
+            Ok("Ős".to_owned())
+        );
+        assert_eq!(
+            required_text_between(FIELD, "🙂🙂", 2, 255),
+            Ok("🙂🙂".to_owned())
+        );
+        for short in ["Ő", " a ", "\u{feff}x\u{a0}", "🙂"] {
+            assert_eq!(
+                required_text_between(FIELD, short, 2, 255),
+                Err(refused(FieldRule::TooShort { min: 2 })),
+                "{short:?}"
+            );
+        }
+        // An empty text is required, not short; a NUL and the most
+        // characters come first, as for every required text.
+        assert_eq!(
+            required_text_between(FIELD, "  ", 2, 255),
+            Err(refused(FieldRule::Required))
+        );
+        assert_eq!(
+            required_text_between(FIELD, "\0", 2, 255),
+            Err(refused(FieldRule::InvalidCharacter))
+        );
+        assert_eq!(
+            required_text_between(FIELD, "abc", 2, 2),
+            Err(refused(FieldRule::TooLong { max: 2 }))
+        );
+    }
+
+    #[test]
     fn a_nul_character_is_refused_before_the_length() {
         assert_eq!(
             required_text(FIELD, "Hír\0ek", 64),
@@ -596,6 +669,10 @@ mod tests {
         assert_eq!(
             FieldError::new("name", FieldRule::Required).to_string(),
             "name is required, but it is empty or only white space"
+        );
+        assert_eq!(
+            FieldError::new("title", FieldRule::TooShort { min: 2 }).to_string(),
+            "title is shorter than 2 characters once trimmed"
         );
         assert_eq!(
             FieldError::new("color", FieldRule::InvalidColor).to_string(),
@@ -708,6 +785,28 @@ mod tests {
                         FieldRule::TooLong { max }
                     };
                     prop_assert_eq!(error.rule, expected);
+                }
+            }
+        }
+
+        #[test]
+        fn a_text_between_two_lengths_is_the_required_text_of_at_least_the_least(
+            raw in any::<String>(),
+            min in 1usize..6,
+            extra in 0usize..80,
+        ) {
+            let max = min + extra;
+            let outcome = required_text_between(FIELD, &raw, min, max);
+            match required_text(FIELD, &raw, max) {
+                // Every refusal of the plain rule is the same refusal here.
+                Err(error) => prop_assert_eq!(outcome, Err(error)),
+                Ok(text) if char_count(&text) < min => prop_assert_eq!(
+                    outcome,
+                    Err(FieldError::new(FIELD, FieldRule::TooShort { min }))
+                ),
+                Ok(text) => {
+                    prop_assert!((min..=max).contains(&char_count(&text)));
+                    prop_assert_eq!(outcome, Ok(text));
                 }
             }
         }

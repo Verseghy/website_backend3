@@ -32,11 +32,18 @@ import { refusal } from "@/test/labels-admin"
 const AUTHORS: readonly AuthorResponse[] = [
   {
     id: 2,
+    version: "2026-11-30T08:00:00.000001Z",
     name: "Alma szakkör",
     description: "<b>Kitalált</b> diákok",
     image: "/storage/authors_images/0f1e.png",
   },
-  { id: 1, name: "Barack szakkör", description: null, image: null },
+  {
+    id: 1,
+    version: "2026-11-30T08:00:00.000001Z",
+    name: "Barack szakkör",
+    description: null,
+    image: null,
+  },
 ]
 
 /** An invented account with every author action but the permanent delete. */
@@ -49,6 +56,7 @@ const ME: MeResponse = {
   permissions: ["edit authors"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {
     authors: ["list", "show", "create", "edit", "delete", "restore"],
   },

@@ -45,11 +45,15 @@ use crate::support::{
     admin_probe::{account_with, session_token},
     image_fixture,
     office_files::zip_file,
+    stale_save::image_upload_version,
     time_limit, with_app, with_server,
 };
 
 /// The route.
 pub(super) const FILES: &str = "/api/admin/media/files";
+
+/// How a multipart part named `fields` starts its name.
+const FIELDS_NAME: &[u8] = b"name=\"fields\"";
 
 /// An invented PDF, by its first bytes.
 const PDF: &[u8] = b"%PDF-1.7\nan invented document";
@@ -107,13 +111,29 @@ async fn send(
     post_parts(app, user, &format!("{FILES}{query}"), parts).await
 }
 
-/// POSTs `parts` to `path`, as `user` or without a session.
+/// POSTs `parts` to `path`, as `user` or without a session. An image upload of
+/// an existing record whose parts do not start with `fields` gets the record's
+/// stored version as that first part, as the admin sends it
+/// (`support::stale_save::image_upload_version`, ADR 0064).
 pub(super) async fn post_parts(
     (server, ctx): (&TestServer, &AppContext),
     user: Option<&User>,
     path: &str,
     parts: &[Vec<u8>],
 ) -> TestResponse {
+    let mut parts = parts.to_vec();
+    let named_fields = |part: &Vec<u8>| {
+        part.windows(FIELDS_NAME.len())
+            .any(|window| window == FIELDS_NAME)
+    };
+    if !parts.first().is_some_and(named_fields)
+        && let Some(version) = image_upload_version(&ctx.db, path).await
+    {
+        let fields = format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"fields\"\r\n\r\n{version}\r\n"
+        );
+        parts.insert(0, fields.into_bytes());
+    }
     let mut request = server
         .method(Method::POST, path)
         .add_header(ORIGIN, ADMIN_ORIGIN);

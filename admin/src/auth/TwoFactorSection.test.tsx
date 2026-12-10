@@ -1,9 +1,10 @@
 /**
  * „Kétlépcsős azonosítás” on „Fiókom” through the whole admin, over the real
  * auth provider and retry queue, with a `fetch` stub for the admin API: the
- * set-up shows the secret in both forms and turns two-factor on with one
- * code, the password and a code turn it off, and every refusal shows at its
- * input or above the form, never as the sign-in dialog.
+ * set-up shows the secret in both forms and turns two-factor on with the
+ * password and one code (ADR 0069), the password and a code turn it off,
+ * and every refusal shows at its input or above the form, never as the
+ * sign-in dialog.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
@@ -31,6 +32,7 @@ const ME: MeResponse = {
   permissions: [],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {},
 }
 
@@ -147,7 +149,7 @@ async function type(label: string, value: string) {
 }
 
 describe("TwoFactorSection", () => {
-  it("shows the new secret once as a QR code and as text, and turns two-factor on with a code", async () => {
+  it("shows the new secret once as a QR code and as text, and turns two-factor on with the password and a code", async () => {
     const { sent } = mountAdmin(false)
     const shown = await section()
     expect(within(shown).getByRole("heading")).toHaveTextContent(
@@ -166,7 +168,20 @@ describe("TwoFactorSection", () => {
     const code = screen.getByLabelText(CODE)
     expect(code).toHaveAttribute("autocomplete", "one-time-code")
     expect(code).toHaveAttribute("inputmode", "numeric")
+    // The password too, as for the turn-off (ADR 0069).
+    expect(
+      screen.getByText(
+        "A bekapcsoláshoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot."
+      )
+    ).toBeInTheDocument()
+    const password = screen.getByLabelText(PASSWORD)
+    expect(password).toHaveAttribute("type", "password")
+    expect(password).toHaveAttribute("autocomplete", "current-password")
+    for (const input of [password, code]) {
+      expect(input).toBeRequired()
+    }
 
+    await type(PASSWORD, "jó jelszó")
     await type(CODE, "123 456")
     await click("Megerősítés")
     expect(
@@ -181,7 +196,10 @@ describe("TwoFactorSection", () => {
     // The server trims the code, so the page sends it as typed.
     expect(sent).toEqual([
       { path: "start", body: undefined },
-      { path: "confirm", body: { code: "123 456" } },
+      {
+        path: "confirm",
+        body: { current_password: "jó jelszó", code: "123 456" },
+      },
     ])
   })
 
@@ -194,11 +212,12 @@ describe("TwoFactorSection", () => {
     await section()
     await click("Bekapcsolás")
     await screen.findByTestId("totp-secret")
-    // Nothing is sent without a code.
+    // Nothing is sent without the password and a code.
     await click("Megerősítés")
-    expect(await screen.findByText("Kötelező")).toBeInTheDocument()
+    expect(await screen.findAllByText("Kötelező")).toHaveLength(2)
     expect(sent).toHaveLength(1)
 
+    await type(PASSWORD, "jó jelszó")
     await type(CODE, "000000")
     await click("Megerősítés")
     await waitFor(() =>
@@ -212,6 +231,45 @@ describe("TwoFactorSection", () => {
     await type(CODE, "123456")
     await click("Megerősítés")
     await waitFor(async () => expect(await section()).toHaveTextContent(ON))
+  })
+
+  it("shows a wrong password at its input and keeps the secret for another try", async () => {
+    const { sent } = mountAdmin(
+      false,
+      Response.json(STARTED),
+      refusal(401, "invalid_credentials", "current_password")
+    )
+    await section()
+    await click("Bekapcsolás")
+    await screen.findByTestId("totp-secret")
+    await type(PASSWORD, "rossz jelszó")
+    await type(CODE, "123456")
+    await click("Megerősítés")
+    await waitFor(() =>
+      expect(screen.getByLabelText(PASSWORD)).toHaveAccessibleDescription(
+        /A jelenlegi jelszó hibás\./
+      )
+    )
+    // The session holds, and the scanned secret is still the one on the
+    // page: the server keeps it, so no new start is needed.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(screen.getByTestId("totp-secret")).toHaveTextContent(STARTED.secret)
+    expect(screen.getByLabelText(CODE)).toHaveValue("123456")
+
+    await type(PASSWORD, "jó jelszó")
+    await click("Megerősítés")
+    await waitFor(async () => expect(await section()).toHaveTextContent(ON))
+    expect(sent).toEqual([
+      { path: "start", body: undefined },
+      {
+        path: "confirm",
+        body: { current_password: "rossz jelszó", code: "123456" },
+      },
+      {
+        path: "confirm",
+        body: { current_password: "jó jelszó", code: "123456" },
+      },
+    ])
   })
 
   it("hides the secret on „Mégse” and starts afresh", async () => {

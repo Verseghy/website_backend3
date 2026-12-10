@@ -57,17 +57,21 @@ function write(
  * @param page - the signed-in page.
  * @param name - its name.
  * @param email - its address.
- * @returns its id.
+ * @returns its id, and the version that the create answered, which a state
+ *   step of the account states (ADR 0064).
  */
 async function createAccount(
   page: Page,
   name: string,
   email: string
-): Promise<number> {
+): Promise<{ id: number; version: string }> {
   const created = await write(page, "POST", "", { name, email })
   expect(created.status()).toBe(201)
-  const { id } = (await created.json()) as { id: number }
-  return id
+  const { id, version } = (await created.json()) as {
+    id: number
+    version: string
+  }
+  return { id, version }
 }
 
 /** The button of that exact name. */
@@ -138,8 +142,16 @@ test("a deactivated account is deleted and brought back three ways, deactivated 
   const code = randomUUID().slice(0, 8)
   const name = `Zsanett Minta ${code}`
   await signIn(page)
-  const id = await createAccount(page, name, `zt-${code}@example.org`)
-  expect((await write(page, "POST", `/${id}/deactivate`)).status()).toBe(200)
+  const { id, version } = await createAccount(
+    page,
+    name,
+    `zt-${code}@example.org`
+  )
+  // A state step states the version that it is based on (ADR 0064).
+  const deactivated = await write(page, "POST", `/${id}/deactivate`, {
+    version,
+  })
+  expect(deactivated.status()).toBe(200)
 
   // From its page, and back with the notice's „Visszavonás”. The delete leads
   // to the list, which is still searched.

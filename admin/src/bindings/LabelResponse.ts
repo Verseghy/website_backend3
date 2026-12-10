@@ -22,6 +22,12 @@ name: string,
  */
 color: string, 
 /**
+ * The version of the record that this answer shows, its `updated_at` as an
+ * RFC 3339 instant in UTC: an update sends it back unchanged as
+ * `version` (ADR 0064). Compare it only for equality, as text.
+ */
+version: string, 
+/**
  * When and by whom it was deleted: only in the list of the trash.
  */
 deleted?: DeletionResponse, };

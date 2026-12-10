@@ -43,6 +43,7 @@ const TODAY = "2026-07-15"
 /** An invented draft with every property. */
 const DRAFT: PostResponse = {
   id: 7,
+  version: "2026-11-30T08:00:00.000001Z",
   title: "Őszi hír",
   description: "Első sor\nMásodik sor",
   color: "#1E88E5",
@@ -60,13 +61,22 @@ const DRAFT: PostResponse = {
 const LABELS = [
   { id: 2, name: "zene" },
   { id: 5, name: "sport" },
-].map((label) => ({ ...label, color: "#123456" }))
+].map((label) => ({
+  ...label,
+  color: "#123456",
+  version: "2026-11-30T08:00:00.000002Z",
+}))
 
 /** The live authors. */
 const AUTHORS = [
   { id: 3, name: "Őz szakkör" },
   { id: 8, name: "Alma szakkör" },
-].map((author) => ({ ...author, description: null, image: null }))
+].map((author) => ({
+  ...author,
+  description: null,
+  image: null,
+  version: "2026-11-30T08:00:00.000003Z",
+}))
 
 /** An invented writer: `edit posts` without `publish posts`. */
 const ME: MeResponse = {
@@ -78,6 +88,7 @@ const ME: MeResponse = {
   permissions: ["edit posts"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: { posts: ["list", "show", "create", "edit", "history"] },
 }
 
@@ -649,6 +660,7 @@ describe("editing a draft", () => {
             published: false,
             index_image: DRAFT.index_image,
             images: DRAFT.images,
+            version: DRAFT.version,
           },
         ],
       ])
@@ -672,7 +684,10 @@ describe("editing a draft", () => {
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
-        ["POST /posts/7/index_image", { file: "kep.png" }],
+        [
+          "POST /posts/7/index_image",
+          { fields: { version: DRAFT.version }, file: "kep.png" },
+        ],
         [
           "PUT /posts/7",
           expect.objectContaining({
@@ -703,7 +718,10 @@ describe("editing a draft", () => {
     await click(save_and_edit)
     await waitFor(() => {
       expect(saves).toEqual([
-        ["POST /posts/7/images", { file: "kep.png" }],
+        [
+          "POST /posts/7/images",
+          { fields: { version: DRAFT.version }, file: "kep.png" },
+        ],
         [
           "PUT /posts/7",
           expect.objectContaining({ images: [DRAFT.images[1], address] }),
@@ -807,6 +825,7 @@ describe("editing a draft", () => {
             index_image: "/storage/posts_images/index/0f1e.jpg",
             images: ["/storage/posts_images/2a3b.jpg"],
             revert_of: 1,
+            version: DRAFT.version,
           },
         ],
       ])
@@ -1264,5 +1283,52 @@ describe("a refused post", () => {
     await click(save_and_back)
     await screen.findByText(hu.errors["post.index_image_required"])
     expect(readings()).toBe(1)
+  })
+})
+
+describe("a post saved elsewhere meanwhile (ADR 0064)", () => {
+  it("refuses the save, keeps the typed title, and saves over the newer version on purpose", async () => {
+    let post: PostResponse = DRAFT
+    const { router, saves } = mount("/admin/posts/7", {
+      post: () => post,
+      refuse: refusal(409, "record_changed"),
+    })
+    await userEvent.type(await titleInput(), "!")
+    // Another editor's save, which the form has not read.
+    post = {
+      ...DRAFT,
+      title: "Máshol írt hír",
+      version: "2026-11-30T08:00:00.000009Z",
+    }
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_back)
+    const notice = await screen.findByTestId("stale-save")
+    expect(notice).toHaveFocus()
+    expect(await titleInput()).toHaveValue(`${DRAFT.title}!`)
+    expect(router.state.location.pathname).toBe("/admin/posts/7")
+
+    await userEvent.click(
+      within(notice).getByRole("button", {
+        name: hu.app.form.stale_save.overwrite,
+      })
+    )
+    // As „Mentés és vissza” would have: back to the list.
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/posts")
+    }, AFTER_NAVIGATION)
+    expect(saves.map(([request]) => request)).toEqual([
+      "PUT /posts/7",
+      "PUT /posts/7",
+    ])
+    const [refused, overwritten] = saves.map(([, body]) => body)
+    expect(refused).toMatchObject({
+      title: `${DRAFT.title}!`,
+      version: DRAFT.version,
+    })
+    expect(refused).not.toHaveProperty("overwrite")
+    expect(overwritten).toEqual({
+      ...(refused as object),
+      overwrite: true,
+    })
   })
 })

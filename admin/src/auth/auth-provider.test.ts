@@ -37,8 +37,11 @@ import {
   signOutFailureMessage,
   TOTP_CONFIRM_ENDPOINT,
   TOTP_DISABLE_ENDPOINT,
+  TOTP_PATH,
   TOTP_START_ENDPOINT,
   parseTotpStartResponse,
+  TotpStepRequired,
+  totpStepError,
   TwoFactorError,
   twoFactorError,
 } from "./auth-provider"
@@ -53,6 +56,7 @@ const ME: MeResponse = {
   permissions: ["edit posts", "edit labels", "edit authors", "manage media"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {},
 }
 
@@ -639,7 +643,10 @@ describe("login", () => {
     ["a proxy's HTML page", new Response("<html></html>", { status: 502 })],
     ["an empty 503", new Response(null, { status: 503 })],
     ["a 200 without a step", json(200, {})],
-    ["a 200 with a step this build does not know", json(200, { step: "totp" })],
+    [
+      "a 200 with a step this build does not know",
+      json(200, { step: "webauthn" }),
+    ],
     ["a 200 that is not JSON", new Response("ok", { status: 200 })],
   ])("shows auth.sign_in.failed for %s", async (_case, answer) => {
     const { provider } = providerAnswering(answer)
@@ -673,12 +680,189 @@ describe("login", () => {
     {},
     { email: "a@example.test" },
     { email: 1, password: "p" },
+    { code: 123456 },
   ])("refuses the parameters %j before any request", async (params) => {
     const { provider, fetch } = providerAnswering(json(200, { step: "done" }))
     await expect(provider.login(params)).rejects.toThrow(
-      /expects \{ email: string, password: string \}/
+      /expects \{ email: string, password: string \}, .* or \{ code: string \}/
     )
     expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe("login with two-factor on", () => {
+  it("rejects a right password with TotpStepRequired, and neither leaves the session nor calls onSignedIn", async () => {
+    const called: string[] = []
+    const sessionExpiry = createSessionExpiry()
+    vi.spyOn(sessionExpiry, "leave").mockImplementation(() => {
+      called.push("leave")
+    })
+    const fetch = vi.fn(async () => json(200, { step: "totp" }))
+    const provider = createAuthProvider({
+      apiBaseUrl: "/api/admin",
+      fetch,
+      sessionExpiry,
+    })
+    const error = await rejection(
+      provider.login({
+        email: "a@example.test",
+        password: "p",
+        onSignedIn: () => called.push("onSignedIn"),
+      })
+    )
+    expect(error).toBeInstanceOf(TotpStepRequired)
+    expect((error as Error).message).toBe("auth.sign_in.totp_intro")
+    expect(called).toEqual([])
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["done", "change_password"] as const)(
+    "posts the code to /auth/totp and opens the %s session",
+    async (step) => {
+      const called: string[] = []
+      const sessionExpiry = createSessionExpiry()
+      vi.spyOn(sessionExpiry, "leave").mockImplementation(() => {
+        called.push("leave")
+      })
+      const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+        json(200, { step })
+      )
+      const provider = createAuthProvider({
+        apiBaseUrl: "/api/admin",
+        fetch,
+        sessionExpiry,
+      })
+      await expect(
+        provider.login({
+          code: "123 456",
+          onSignedIn: () => called.push("onSignedIn"),
+          email: "never sent",
+        })
+      ).resolves.toBeUndefined()
+      expect(called).toEqual(["leave", "onSignedIn"])
+      const [url, init] = fetch.mock.calls[0]
+      expect(url).toBe(`/api/admin${TOTP_PATH}`)
+      expect(init?.method).toBe("POST")
+      expect(init?.credentials).toBe("same-origin")
+      expect(init?.headers).toEqual({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      })
+      // Only the code: the cookie of the password step carries the rest.
+      expect(JSON.parse(String(init?.body))).toEqual({ code: "123 456" })
+    }
+  )
+
+  it.each([
+    [
+      "a wrong or used code",
+      json(401, { ...envelope("invalid_credentials"), field: "code" }),
+      "auth.two_factor.code_wrong",
+      false,
+    ],
+    [
+      "a code step whose time is over",
+      json(401, envelope("unauthorized")),
+      "auth.sign_in.totp_expired",
+      true,
+    ],
+    [
+      "a second totp step, which no server sends",
+      json(200, { step: "totp" }),
+      "auth.sign_in.failed",
+      false,
+    ],
+    ["a 200 without a step", json(200, {}), "auth.sign_in.failed", false],
+  ])("rejects %s", async (_case, answer, key, restart) => {
+    const { provider } = providerAnswering(answer)
+    const error = (await rejection(
+      provider.login({ code: "123456" })
+    )) as SignInError
+    expect(error).toBeInstanceOf(SignInError)
+    expect(error.display).toEqual({ kind: "key", key, values: {} })
+    expect(error.restart).toBe(restart)
+  })
+
+  it("rejects with auth.sign_in.failed when the code never reaches the server", async () => {
+    const { provider } = providerAnswering(new TypeError("Failed to fetch"))
+    const error = (await rejection(
+      provider.login({ code: "123456" })
+    )) as SignInError
+    expect(error.status).toBeNull()
+    expect(error.message).toBe("auth.sign_in.failed")
+    expect(error.restart).toBe(false)
+  })
+})
+
+describe("totpStepError", () => {
+  it("names a wrong code, whatever its status, and never starts again for it", () => {
+    for (const status of [401, 400]) {
+      const error = totpStepError(status, {
+        ...envelope("invalid_credentials"),
+        field: "code",
+      })
+      expect(error.display).toEqual({
+        kind: "key",
+        key: "auth.two_factor.code_wrong",
+        values: {},
+      })
+      expect([error.status, error.restart]).toEqual([status, false])
+    }
+  })
+
+  it.each([
+    ["the unauthorized envelope", envelope("unauthorized")],
+    ["no envelope", "x"],
+    ["no body", undefined],
+  ])("starts again for any other 401: %s", (_case, body) => {
+    const error = totpStepError(401, body)
+    expect(error.display).toEqual({
+      kind: "key",
+      key: "auth.sign_in.totp_expired",
+      values: {},
+    })
+    expect(error.restart).toBe(true)
+  })
+
+  it("shows the envelope of any other refusal, and the generic failure without one", () => {
+    expect(totpStepError(429, envelope("too_many_attempts")).display).toEqual({
+      kind: "key",
+      key: "errors.too_many_attempts",
+      values: {},
+    })
+    expect(
+      totpStepError(422, {
+        ...envelope("totp.code_malformed"),
+        field: "code",
+      }).display
+    ).toEqual({ kind: "key", key: "errors.totp.code_malformed", values: {} })
+    expect(totpStepError(502, "<html></html>").display).toEqual({
+      kind: "key",
+      key: "auth.sign_in.failed",
+      values: {},
+    })
+    expect(totpStepError(429, envelope("too_many_attempts")).restart).toBe(
+      false
+    )
+  })
+
+  it("starts again exactly for a 401 that is not invalid_credentials", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 400, max: 599 }),
+        fc.oneof(
+          fc.constantFrom("invalid_credentials", "unauthorized", "x"),
+          fc.string()
+        ),
+        (status, code) => {
+          const error = totpStepError(status, envelope(code))
+          expect(error.restart).toBe(
+            status === 401 && code !== "invalid_credentials"
+          )
+          expect(error.status).toBe(status)
+        }
+      )
+    )
   })
 })
 
@@ -1056,12 +1240,14 @@ describe("checkError", () => {
 describe("getIdentity", () => {
   it("answers the account of /auth/me, its pid as the id", async () => {
     const { provider } = providerAnswering(json(200, ME))
+    // With its version, which the own account's save is based on.
     await expect(provider.getIdentity?.()).resolves.toEqual({
       id: ME.pid,
       fullName: ME.name,
       email: ME.email,
       scope: "admin",
       totpEnabled: false,
+      version: ME.version,
     })
   })
 
@@ -1341,11 +1527,12 @@ describe("signOutFailureMessage", () => {
 })
 
 describe("parseLoginResponse", () => {
-  it("reads both steps and keeps only the step", () => {
+  it("reads every step and keeps only the step", () => {
     expect(parseLoginResponse({ step: "done" })).toEqual({ step: "done" })
     expect(parseLoginResponse({ step: "change_password" })).toEqual({
       step: "change_password",
     })
+    expect(parseLoginResponse({ step: "totp" })).toEqual({ step: "totp" })
     expect(parseLoginResponse({ step: "done", token: "x" })).toEqual({
       step: "done",
     })
@@ -1358,7 +1545,7 @@ describe("parseLoginResponse", () => {
     ["a string", "done"],
     ["no step", {}],
     ["a numeric step", { step: 1 }],
-    ["the totp step, which this build does not handle yet", { step: "totp" }],
+    ["a step this build does not know", { step: "webauthn" }],
     ["a step only the prototype has", { step: "toString" }],
     ["a step in other letters", { step: "Done" }],
   ])("refuses %s", (_case, body) => {
@@ -1367,7 +1554,7 @@ describe("parseLoginResponse", () => {
 
   it("accepts exactly the bodies whose step is a known one", () => {
     const known = (step: unknown) =>
-      step === "done" || step === "change_password"
+      step === "done" || step === "change_password" || step === "totp"
     fc.assert(
       fc.property(fc.jsonValue(), (body) => {
         const step =
@@ -1422,6 +1609,9 @@ describe("parseMeResponse", () => {
     ["an admin flag that is not a boolean", { ...ME, is_admin: "true" }],
     ["no two-factor flag", { ...ME, totp_enabled: undefined }],
     ["a two-factor flag that is not a boolean", { ...ME, totp_enabled: 1 }],
+    ["no version", { ...ME, version: undefined }],
+    ["an empty version", { ...ME, version: "" }],
+    ["a version that is not a text", { ...ME, version: 1 }],
     ["no access map", { ...ME, access: undefined }],
     ["an access map that is a list", { ...ME, access: [] }],
     ["an unknown action", { ...ME, access: { probes: ["export"] } }],
@@ -1752,6 +1942,7 @@ describe("sessionAccount", () => {
       pid: ME.pid,
       name: ME.name,
       email: ME.email,
+      totpEnabled: ME.totp_enabled,
     })
     await provider.getIdentity?.()
     expect(provider.sessionAccount()?.pid).toBe(other.pid)
@@ -1866,6 +2057,7 @@ describe("resumeSession", () => {
       pid: ME.pid,
       name: ME.name,
       email: ME.email,
+      totpEnabled: ME.totp_enabled,
     })
   })
 
@@ -1881,21 +2073,82 @@ describe("resumeSession", () => {
     expect(provider.sessionAccount()?.name).toBe(renamed.name)
   })
 
-  it("rejects a totp step with auth.sign_in.failed, as long as login does not know it", async () => {
-    // ADR 0006 §4's later step: until its slice teaches the provider about
-    // it, the in-place sign-in treats it as a failed sign-in and keeps the
-    // dialog open; it never asks /auth/me.
+  it("posts the code between the sign-in and /auth/me when the account signs in with two-factor", async () => {
+    const twoFactor = { ...ME, totp_enabled: true }
+    const { provider, fetch } = providerAnsweringInTurn(
+      json(200, twoFactor),
+      json(200, { step: "totp" }),
+      json(200, { step: "done" }),
+      json(200, twoFactor)
+    )
+    await provider.checkAuth({})
+    expect(provider.sessionAccount()?.totpEnabled).toBe(true)
+    await expect(
+      provider.resumeSession("helyes jelszó", "123456")
+    ).resolves.toBe("resumed")
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/admin/auth/me",
+      "/api/admin/auth/login",
+      "/api/admin/auth/totp",
+      "/api/admin/auth/me",
+    ])
+    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
+      code: "123456",
+    })
+  })
+
+  it("sends no code when the password alone opens the session", async () => {
+    // Two-factor was turned off since the page read the account.
+    const { provider, fetch } = providerAnsweringInTurn(
+      json(200, { ...ME, totp_enabled: true }),
+      json(200, { step: "done" }),
+      json(200, ME)
+    )
+    await provider.checkAuth({})
+    await expect(
+      provider.resumeSession("helyes jelszó", "123456")
+    ).resolves.toBe("resumed")
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(fetch.mock.calls[2][0]).toBe("/api/admin/auth/me")
+  })
+
+  it("rejects with TotpStepRequired, asking nothing more, when the sign-in needs a code it was not given", async () => {
     const { provider, fetch } = providerAnsweringInTurn(
       json(200, ME),
       json(200, { step: "totp" })
     )
     await provider.checkAuth({})
-    const error = (await rejection(
-      provider.resumeSession("helyes jelszó")
-    )) as SignInError
-    expect(error).toBeInstanceOf(SignInError)
-    expect(error.message).toBe("auth.sign_in.failed")
+    const error = await rejection(provider.resumeSession("helyes jelszó"))
+    expect(error).toBeInstanceOf(TotpStepRequired)
     expect(fetch).toHaveBeenCalledTimes(2)
+    expect(provider.sessionAccount()?.pid).toBe(ME.pid)
+  })
+
+  it("answers restart when the code opens only the password change", async () => {
+    const { provider, fetch } = providerAnsweringInTurn(
+      json(200, ME),
+      json(200, { step: "totp" }),
+      json(200, { step: "change_password" })
+    )
+    await provider.checkAuth({})
+    await expect(
+      provider.resumeSession("helyes jelszó", "123456")
+    ).resolves.toBe("restart")
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it("rejects a wrong code with its message, and asks /auth/me nothing", async () => {
+    const { provider, fetch } = providerAnsweringInTurn(
+      json(200, ME),
+      json(200, { step: "totp" }),
+      json(401, { ...envelope("invalid_credentials"), field: "code" })
+    )
+    await provider.checkAuth({})
+    const error = (await rejection(
+      provider.resumeSession("helyes jelszó", "111111")
+    )) as SignInError
+    expect(error.message).toBe("auth.two_factor.code_wrong")
+    expect(fetch).toHaveBeenCalledTimes(3)
   })
 
   it("answers restart to a change_password step at once, and the open page stays as it is", async () => {
@@ -1926,6 +2179,27 @@ describe("resumeSession", () => {
       const signal = timeout.mock.results[0].value as AbortSignal
       expect(fetch.mock.calls[1][1]?.signal).toBe(signal)
       expect(fetch.mock.calls[2][1]?.signal).toBe(signal)
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
+  it("bounds the code step by the same signal", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout")
+    try {
+      const { provider, fetch } = providerAnsweringInTurn(
+        json(200, ME),
+        json(200, { step: "totp" }),
+        json(200, { step: "done" }),
+        json(200, ME)
+      )
+      await provider.checkAuth({})
+      await provider.resumeSession("helyes jelszó", "123456")
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(RESUME_TIMEOUT_MS)
+      const signal = timeout.mock.results[0].value as AbortSignal
+      for (const call of fetch.mock.calls.slice(1)) {
+        expect(call[1]?.signal).toBe(signal)
+      }
     } finally {
       timeout.mockRestore()
     }
@@ -2025,6 +2299,15 @@ describe("resumeSession", () => {
     await expect(
       provider.resumeSession(undefined as unknown as string)
     ).rejects.toThrow(TypeError)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("refuses a code that is neither a string nor undefined before any request", async () => {
+    const { provider, fetch } = providerAnsweringInTurn(json(200, ME))
+    await provider.checkAuth({})
+    await expect(
+      provider.resumeSession("helyes jelszó", 123456 as unknown as string)
+    ).rejects.toThrow(/the code as a string/)
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
@@ -2345,22 +2628,62 @@ describe("changePasswordError", () => {
 })
 
 describe("updateAccount", () => {
+  // Based on the version of the account that the page read (ADR 0064).
   const REQUEST = {
     name: "Minta Olga",
     email: "uj@example.test",
     current_password: "jó jelszó",
+    version: ME.version,
   }
-  const SAVED: MeResponse = { ...ME, name: REQUEST.name, email: REQUEST.email }
-  const ACCOUNT = { pid: ME.pid, name: REQUEST.name, email: REQUEST.email }
+  const SAVED: MeResponse = {
+    ...ME,
+    name: REQUEST.name,
+    email: REQUEST.email,
+    version: "2026-12-09T08:00:00.000002Z",
+  }
+  const ACCOUNT = {
+    pid: ME.pid,
+    name: REQUEST.name,
+    email: REQUEST.email,
+    totpEnabled: false,
+  }
 
   it("puts the account and keeps the saved one for the in-place sign-in", async () => {
     const { provider, fetch } = providerAnswering(json(200, SAVED))
-    await expect(provider.updateAccount(REQUEST)).resolves.toEqual(ACCOUNT)
+    // The answer's version is what the next save is based on.
+    await expect(provider.updateAccount(REQUEST)).resolves.toEqual({
+      ...ACCOUNT,
+      version: SAVED.version,
+    })
     const [url, init] = fetch.mock.calls[0]
     expect(url).toBe(`/api/admin${ACCOUNT_ENDPOINT}`)
     expect(init).toMatchObject({ method: "PUT", credentials: "same-origin" })
     expect(JSON.parse(String(init?.body))).toEqual(REQUEST)
     expect(provider.sessionAccount()).toEqual(ACCOUNT)
+  })
+
+  it("sends overwrite when the editor saves over a newer version on purpose", async () => {
+    const { provider, fetch } = providerAnswering(json(200, SAVED))
+    await provider.updateAccount({ ...REQUEST, overwrite: true })
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      ...REQUEST,
+      overwrite: true,
+    })
+  })
+
+  it("rejects a save over a newer version as one, without a field", async () => {
+    const { provider } = providerAnswering(
+      json(409, envelope("record_changed"))
+    )
+    const error = await rejection(provider.updateAccount(REQUEST))
+    expect(error).toBeInstanceOf(AccountError)
+    expect(error).toMatchObject({
+      field: null,
+      message: "errors.record_changed",
+      recordChanged: true,
+    })
+    // Nothing was saved, so the provider keeps no account of it.
+    expect(provider.sessionAccount()).toBeUndefined()
   })
 
   it("rejects a wrong current password at its field and opens no sign-in dialog", async () => {
@@ -2370,6 +2693,7 @@ describe("updateAccount", () => {
     expect(error).toMatchObject({
       field: "current_password",
       message: "auth.change_password.current_wrong",
+      recordChanged: false,
     })
     expect(opened).not.toHaveBeenCalled()
     expect(fetch).toHaveBeenCalledTimes(1)
@@ -2383,7 +2707,7 @@ describe("updateAccount", () => {
     const save = provider.updateAccount(REQUEST)
     await vi.waitFor(() => expect(opened).toHaveBeenCalled())
     sessionExpiry.resume()
-    await expect(save).resolves.toEqual(ACCOUNT)
+    await expect(save).resolves.toMatchObject(ACCOUNT)
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
@@ -2488,7 +2812,7 @@ describe("startTotp", () => {
 })
 
 describe("confirmTotp and disableTotp", () => {
-  const CONFIRM = { code: "123456" }
+  const CONFIRM = { current_password: "jó jelszó", code: "123456" }
   const DISABLE = { current_password: "jó jelszó", code: "123456" }
   const CHANGES = [
     {
@@ -2525,11 +2849,13 @@ describe("confirmTotp and disableTotp", () => {
       })
       expect(JSON.parse(String(init?.body))).toEqual(request)
       expect(fetch.mock.calls[1][0]).toBe("/api/admin/auth/me")
-      // The read after the change is kept, as every read is.
+      // The read after the change is kept, as every read is, with the
+      // two-factor flag that the in-place sign-in asks by.
       expect(provider.sessionAccount()).toEqual({
         pid: ME.pid,
         name: ME.name,
         email: ME.email,
+        totpEnabled: after,
       })
     })
 
@@ -2579,6 +2905,16 @@ describe("confirmTotp and disableTotp", () => {
       expect(await staysPending(change)).toBe(true)
     })
 
+    it(`${name}: rejects a wrong password at its field and opens no sign-in dialog`, async () => {
+      const { provider, fetch, opened } = providerWithDialog(json(401, WRONG))
+      expect(await rejection(send(provider))).toMatchObject({
+        field: "current_password",
+        message: "auth.change_password.current_wrong",
+      })
+      expect(opened).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
     it(`${name}: rejects without a field when the answer is not a confirmation`, async () => {
       for (const answer of [
         new TypeError("Failed to fetch"),
@@ -2593,14 +2929,6 @@ describe("confirmTotp and disableTotp", () => {
       }
     })
   }
-
-  it("disableTotp: rejects a wrong password at its field", async () => {
-    const { provider } = providerWithDialog(json(401, WRONG))
-    expect(await rejection(provider.disableTotp(DISABLE))).toMatchObject({
-      field: "current_password",
-      message: "auth.change_password.current_wrong",
-    })
-  })
 })
 
 describe("parseTotpStartResponse", () => {

@@ -42,8 +42,8 @@
  * `src/resources/handlers.ts`. So far the list, the page and the create and
  * edit forms of the posts („Bejegyzések”) and of the accounts
  * („Felhasználók”), the list and the create and edit forms of the labels
- * („Címkék”) and of the authors („Szerzők”), the lists of the pages
- * („Oldalak”), the roles („Szerepkörök”) and the permissions
+ * („Címkék”), of the authors („Szerzők”) and of the pages („Oldalak”), the
+ * lists of the roles („Szerepkörök”) and the permissions
  * („Jogosultságok”), the media library („Médiatár”), the global trash
  * („Lomtár”), and the activity log („Tevékenységnapló”).
  */
@@ -91,6 +91,7 @@ import { MediaLibrary } from "@/resources/media/MediaLibrary"
 import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handlers"
 import { PermissionList } from "@/resources/permissions/PermissionList"
 import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
+import { PageCreate, PageEdit } from "@/resources/pages/PageForm"
 import { PageList } from "@/resources/pages/PageList"
 import { POSTS_RESOURCE } from "@/resources/posts/post-handlers"
 import { PostCreate, PostEdit } from "@/resources/posts/PostForm"
@@ -173,7 +174,8 @@ export function AdminApp({
     [authProvider]
   )
   const resume = useCallback(
-    (password: string) => authProvider.resumeSession(password),
+    (password: string, code?: string) =>
+      authProvider.resumeSession(password, code),
     [authProvider]
   )
   const layout = useMemo(
@@ -261,6 +263,8 @@ export function AdminApp({
       <Resource
         name={PAGES_RESOURCE}
         list={PageList}
+        create={PageCreate}
+        edit={PageEdit}
         recordRepresentation="title"
       />
       <Resource name={ROLES_RESOURCE} list={RoleList} />

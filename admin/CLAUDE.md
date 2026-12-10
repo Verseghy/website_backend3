@@ -133,7 +133,28 @@ ADR 0005 (bindings) before changing anything here.
   account that may delete the record, unless the screen passes its own
   `actions`.
   What the editor typed stays when the record is read again, and no save
-  calls back an editor who has left the page. Under the form `ResourceEdit`
+  calls back an editor who has left the page.
+  Every save of an existing record is based on the version of the record
+  that the form was filled with (ADR 0064): `ResourceEdit` puts its
+  `StaleSaveScope` (`src/resources/stale-save/`) around the form, which
+  passes that version to the save in its data (`withSaveBasis`, never its
+  `meta`, which ra-core keys the saved record's cache by), and
+  `createWriteHandlers` sends it. A new reading of the record moves it only
+  while the form holds no typed value, which `dirtyFields` tell
+  (`typed-values.ts`: such a reading sets `isDirty` to `false`). A save
+  that the server refuses because someone saved the record meanwhile
+  (`409 record_changed`) keeps every typed value, and
+  `ResourceForm` shows the notice with „Újabb változat betöltése”, which
+  puts the stored version into the form, and „Mentés így is”, which repeats
+  the save with `overwrite`. A save that is several requests (uploads, then
+  the texts) and the page's own state steps note each version that they
+  stored (`noteOwnSave` of `src/data-provider/stale-save.ts`), so that the
+  page's next request is never refused for what the page saved itself; the
+  notes are the page's, in memory, and a sign-in on the sign-in page forgets
+  them (`forgetOwnSaves`, One sign-out, below). A request that the write
+  handlers do not send states the version itself (`ownVersion`) and notes its
+  answer. „Fiókom” shows the same notice (`StaleSaveAlert`). Under the form
+  `ResourceEdit`
   shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the
   project skill has the steps. Its „Visszaállítás erre a változatra” only
@@ -144,7 +165,8 @@ ADR 0005 (bindings) before changing anything here.
   with its input's `label` when that is not the field's own: the post form
   keeps `published` and `featured`, which say who sees the post, so that a
   restore never takes a post off the website (ADR 0063; research: DECISIONS
-  R49 (D209)). Such a field keeps what the form holds, „Betöltés
+  R49 (D209)), and the page form keeps `published` (ADR 0073; research:
+  DECISIONS R51 (D223)). Such a field keeps what the form holds, „Betöltés
   visszavonása” leaves it alone, and the notice above the form names those
   whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
@@ -278,9 +300,16 @@ ADR 0005 (bindings) before changing anything here.
   session (`requireAuth` in `src/App.tsx`), except two, which both carry the
   source link: the Hungarian sign-in screen `src/auth/SignInPage.tsx`, which
   replaces the kit's login page, and the page of a one-time reset link,
-  `src/auth/ResetPasswordPage.tsx` (below). A refused request's message
-  comes from its error envelope through `src/api/error-envelope.ts`
-  (`errors.<code>`, or the server's text for an unknown code, ADR 0021 §4).
+  `src/auth/ResetPasswordPage.tsx` (below). With two-factor sign-in on, the
+  right password is answered with the `totp` step: the provider's `login`
+  rejects with `TotpStepRequired`, because ra-core's `useLogin` navigates
+  whenever `login` resolves, and the screen then asks for the code, which
+  `login({ code })` posts to `/auth/totp` (ADR 0006 §4). A code step whose
+  time ran out, or whose account changed since the password, goes back to
+  the password with the address kept (`SignInError.restart`). A refused
+  request's message comes from its error envelope through
+  `src/api/error-envelope.ts` (`errors.<code>`, or the server's text for
+  an unknown code, ADR 0021 §4).
   A data-provider handler rejects a refused answer with `refusalError`
   from there, an ra-core `HttpError` whose message ra-core's notification
   shows in Hungarian: a list the account may not see shows
@@ -320,9 +349,11 @@ ADR 0005 (bindings) before changing anything here.
   user menu shows too. Below it, „Kétlépcsős azonosítás”
   (`src/auth/TwoFactorSection.tsx`, ADR 0006 §6) turns two-factor sign-in on
   with the provider's `startTotp` and `confirmTotp`, and off with
-  `disableTotp`, which takes the password and a code. The new secret is shown
-  once, as text and as qrcode.react's `QRCodeSVG`, an inline `<svg>`: never
-  draw it as an image with a `data:` address, which the admin CSP refuses.
+  `disableTotp`; both of the last two take the password and a code
+  (ADR 0069 for turning it on), and a wrong password keeps the shown secret
+  for another try. The new secret is shown once, as text and as
+  qrcode.react's `QRCodeSVG`, an inline `<svg>`: never draw it as an image
+  with a `data:` address, which the admin CSP refuses.
   The secret stays in that component's state, never in ra-core's store or
   cache. The menu's avatar is the initials of the name
   (`src/layout/initials.ts`), never an image from another site (ADR 0023 §6).
@@ -400,9 +431,13 @@ ADR 0005 (bindings) before changing anything here.
   provider's access answer, so `canAccess` goes on answering the open
   page's questions, and a resumed session replaces it with the answer that
   `resumeSession` read. A `change_password` step in the dialog is a
-  `restart` (rule b). `/auth/login` does not answer the `totp` step yet: it
-  is a failed sign-in in the dialog as on the sign-in screen, until the slice
-  that adds it handles it in both.
+  `restart` (rule b). For an account with two-factor sign-in on (the
+  `totp_enabled` of the kept `/auth/me` answer, `SessionAccount.totpEnabled`)
+  the dialog also asks for the authenticator app's code, and
+  `resumeSession` posts it to `/auth/totp` when `/auth/login` answers the
+  `totp` step, before it reads `/auth/me`, all under the one
+  `RESUME_TIMEOUT_MS` signal (ADR 0006 §4). Without a code that step is
+  `TotpStepRequired`, and the dialog then shows the code input.
 - **One sign-out.** A sign-out, the user's own or after a session that
   ended, is one navigation to the sign-in page, with no further `/auth/me`
   and no notification from the page being left, and nothing of the old

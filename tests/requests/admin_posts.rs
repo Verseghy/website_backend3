@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use crate::support::{
     ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
+    stale_save::unversioned,
     with_server,
 };
 
@@ -198,7 +199,7 @@ async fn the_list_answers_the_live_posts_the_latest_first_without_their_bodies()
             })
         };
         assert_eq!(
-            response.json::<Value>(),
+            unversioned(response.json::<Value>()),
             json!({
                 "data": [
                     draft(4, "Téli terv", json!("2026-12-01")),
@@ -267,7 +268,7 @@ async fn the_record_route_answers_a_live_post_and_404_for_anything_else() {
         let response = get(&server, &ctx, &format!("{LIST}/1"), Some(&user)).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
-        assert_eq!(response.json::<Value>(), autumn());
+        assert_eq!(unversioned(response.json::<Value>()), autumn());
         for id in ["3", "5", "0", "-1", "abc", "9007199254740992", "%FF"] {
             assert_envelope(
                 &get(&server, &ctx, &format!("{LIST}/{id}"), Some(&user)).await,

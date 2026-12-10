@@ -9,8 +9,9 @@
  * selected rows. An account has no purge: it is anonymised instead (ADR 0011
  * §6), so the accounts have no `purge` handler.
  */
-import type { Identifier } from "ra-core"
+import { HttpError } from "ra-core"
 
+import { errorCodeKey } from "@/api/error-envelope"
 import { isPermission, isRole, readPermissions, readRoles } from "@/auth/authz"
 import type { ResetLinkResponse } from "@/bindings/ResetLinkResponse"
 import type { Role } from "@/bindings/Role"
@@ -18,18 +19,21 @@ import type { SignInLockResponse } from "@/bindings/SignInLockResponse"
 import type { UserEditRequest } from "@/bindings/UserEditRequest"
 import type { UserRequest } from "@/bindings/UserRequest"
 import type { UserResponse } from "@/bindings/UserResponse"
+import type { VersionRequest } from "@/bindings/VersionRequest"
+import type { AccountStateParams } from "@/data-provider/account-state-methods"
 import type {
   DataProviderContext,
   ResourceHandlers,
 } from "@/data-provider/data-provider"
 import { createHistoryHandlers } from "@/data-provider/history-handlers"
-import { isRecordId } from "@/data-provider/list-contract"
+import { isRecordId, recordId } from "@/data-provider/list-contract"
 import {
   UnreadableAnswerError,
   createListHandlers,
   recordPath,
   requestJson,
 } from "@/data-provider/list-handlers"
+import { isVersion, noteOwnSave, ownVersion } from "@/data-provider/stale-save"
 import {
   createTrashHandlers,
   parseDeletion,
@@ -73,16 +77,25 @@ export function usersWithRoleSearch(role: Role): string {
  *
  * @param value - one row of a list's `data`, or a record answer's body.
  * @returns the account, with exactly the binding's fields, when each has the
- *   binding's type and names only roles and permissions this build knows, and
- *   with `deleted`, which only the list of the trash sends, when it is a
- *   deletion; otherwise `undefined`.
+ *   binding's type (`version` a version, `isVersion`) and names only roles
+ *   and permissions this build knows, and with `deleted`, which only the list
+ *   of the trash sends, when it is a deletion; otherwise `undefined`.
  */
 export function parseUser(value: unknown): UserResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined
   }
   const row = value as Record<string, unknown>
-  const { id, name, email, active, last_login_at, deleted_at, deleted } = row
+  const {
+    id,
+    name,
+    email,
+    active,
+    last_login_at,
+    deleted_at,
+    version,
+    deleted,
+  } = row
   const roles = readRoles(row.roles)
   const extra_permissions = readPermissions(row.extra_permissions)
   if (
@@ -93,7 +106,8 @@ export function parseUser(value: unknown): UserResponse | undefined {
     extra_permissions === undefined ||
     typeof active !== "boolean" ||
     !(last_login_at === null || isInstant(last_login_at)) ||
-    !(deleted_at === null || isInstant(deleted_at))
+    !(deleted_at === null || isInstant(deleted_at)) ||
+    !isVersion(version)
   ) {
     return undefined
   }
@@ -106,6 +120,7 @@ export function parseUser(value: unknown): UserResponse | undefined {
     active,
     last_login_at,
     deleted_at,
+    version,
   }
   if (deleted === undefined) {
     return user
@@ -235,7 +250,8 @@ async function sendLockRequest(
  * Deactivates one account, or activates it.
  *
  * @param context - the provider's context, whose `request` sends it.
- * @param id - the account's id.
+ * @param params - the account's id, and the version of it that the screen
+ *   shows.
  * @param step - the step, as the route names it.
  * @returns the account as stored afterwards.
  * @throws as `requestJson` and `recordPath` do, and
@@ -243,16 +259,29 @@ async function sendLockRequest(
  */
 async function takeStateStep(
   context: DataProviderContext,
-  id: Identifier,
+  { id, version }: AccountStateParams,
   step: "activate" | "deactivate"
 ): Promise<{ data: UserResponse }> {
-  const target = `${recordPath(USERS_PATH, id)}/${step}`
-  // The route reads no body; the empty one makes it a POST.
-  const { status, body } = await requestJson(context, target, undefined, {})
+  const account = recordId(id)
+  if (account === undefined) {
+    throw new HttpError(errorCodeKey("not_found"), 404, null)
+  }
+  const target = `${USERS_PATH}/${account}/${step}`
+  // Based on what the screen shows, or on this page's own step since
+  // (`stale-save.ts`); the server refuses it over anyone else's save.
+  const sent: VersionRequest = {
+    version: ownVersion(USERS_PATH, account, version),
+  }
+  const { status, body } = await requestJson(context, target, undefined, sent)
   const data = parseUser(body)
   if (data === undefined) {
     throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
   }
+  // The server compares the version on every single step, one that changes
+  // nothing included (ADR 0064 §3): an answer is either this step's own save
+  // or the version that it sent, which notes nothing. So another person's
+  // version is never noted as this page's.
+  noteOwnSave(USERS_PATH, data.id, sent.version, data.version)
   return { data }
 }
 
@@ -293,8 +322,9 @@ export function createUserHandlers(): ResourceHandlers {
       }
       return { data }
     },
-    activate: ({ id }, context) => takeStateStep(context, id, "activate"),
-    deactivate: ({ id }, context) => takeStateStep(context, id, "deactivate"),
+    activate: (params, context) => takeStateStep(context, params, "activate"),
+    deactivate: (params, context) =>
+      takeStateStep(context, params, "deactivate"),
     deactivateMany: ({ records }, context) =>
       takeBulkStep(context, `${USERS_PATH}/bulk-deactivate`, records, {
         ids: records.map(({ id }) => id),

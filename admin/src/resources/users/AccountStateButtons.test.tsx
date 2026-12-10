@@ -39,6 +39,7 @@ const EDITOR: MeResponse = {
   permissions: ["edit users"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: { users: ["list", "show", "create", "edit", "history"] },
 }
 
@@ -60,6 +61,7 @@ function account(
 ): UserResponse {
   return {
     id,
+    version: "2026-11-30T08:00:00.000001Z",
     name,
     email: `${id}@example.test`,
     roles: [],
@@ -110,14 +112,20 @@ const envelope = (error: ErrorCode) => ({
  * @param entry - the initial path.
  * @param users - the stored accounts.
  * @param me - the signed-in account, as `/auth/me` first answers it.
+ * Like backend3, it refuses a single step whose version is not the stored one
+ * (`409 record_changed`, ADR 0064), and every stored step makes a new version.
+ *
  * @returns the memory router, the query client, the steps that were sent, each
- *   with its ids, and, for the test to fill: the refusals by account id, the
+ *   with its ids, the body of each single step, the stored accounts, which a
+ *   test may change as another editor would, and, for the test to fill: the refusals by account id, the
  *   answers held back by method and path (a step's after the stored state has
  *   changed), and the session, whose `me` the next `/auth/me` answers.
  */
 function mountAdmin(entry: string, users: UserResponse[], me = EDITOR) {
   const stored = new Map(users.map((user) => [user.id, user]))
   const steps: string[] = []
+  const bodies: unknown[] = []
+  let versions = 1
   const refusals = new Map<number, ErrorCode>()
   const held = new Map<string, Promise<void>>()
   const session = { me }
@@ -125,7 +133,12 @@ function mountAdmin(entry: string, users: UserResponse[], me = EDITOR) {
     const refusal = refusals.get(id)
     const user = stored.get(id)
     if (refusal === undefined && user !== undefined) {
-      stored.set(id, { ...user, active })
+      versions += 1
+      stored.set(id, {
+        ...user,
+        active,
+        version: `2026-11-30T08:00:00.${String(versions).padStart(6, "0")}Z`,
+      })
     }
     return refusal === undefined ? null : envelope(refusal)
   }
@@ -157,6 +170,11 @@ function mountAdmin(entry: string, users: UserResponse[], me = EDITOR) {
     const [, , id, step] = path.split("/")
     if (step !== undefined) {
       steps.push(`${method} ${step} ${id}`)
+      const body = JSON.parse(String(init?.body)) as { version?: string }
+      bodies.push(body)
+      if (body.version !== stored.get(Number(id))?.version) {
+        return json(409, envelope("record_changed"))
+      }
       const refusal = setActive(Number(id), step === "activate")
       await held.get(`${method} ${path}`)
       if (refusal !== null) {
@@ -195,7 +213,7 @@ function mountAdmin(entry: string, users: UserResponse[], me = EDITOR) {
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, queryClient, steps, refusals, held, session }
+  return { router, queryClient, steps, bodies, stored, refusals, held, session }
 }
 
 /**
@@ -368,6 +386,35 @@ describe("the button of one account", () => {
       await screen.findByText(hu.errors["user.last_admin"])
     ).toBeInTheDocument()
     expect(screen.getByText(hu.enums.user_status.active)).toBeInTheDocument()
+  })
+
+  it("is refused over a newer version of the account, which the page then shows, and the next click is based on it", async () => {
+    // ra-core logs a rejected data-provider call.
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const { stored, steps, bodies } = mountAdmin("/admin/users/2/show", [BELA])
+    const activate = await screen.findByRole(
+      "button",
+      { name: ACTIVATE },
+      AFTER_NAVIGATION
+    )
+    // Another editor renamed the account since the page read it.
+    const newer = "2026-11-30T08:00:00.000099Z"
+    stored.set(BELA.id, { ...BELA, name: "Próba Bella", version: newer })
+    await userEvent.click(activate)
+    expect(
+      await screen.findByText(hu.errors.record_changed)
+    ).toBeInTheDocument()
+    expect((await screen.findAllByText("Próba Bella")).length).toBeGreaterThan(
+      0
+    )
+    expect(screen.getByText(hu.enums.user_status.inactive)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: ACTIVATE }))
+    expect(
+      await screen.findByText("Aktiválva: „Próba Bella”.")
+    ).toBeInTheDocument()
+    expect(steps).toEqual(["POST activate 2", "POST activate 2"])
+    expect(bodies).toEqual([{ version: BELA.version }, { version: newer }])
   })
 
   it.each([

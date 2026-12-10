@@ -562,7 +562,7 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
         let legacy = bcrypt::hash_with_result(PASSWORD, 10)
             .expect("bcrypt hash")
             .format_for_version(bcrypt::Version::TwoY);
-        let accounts: [(&str, Option<&str>, Change); 7] = [
+        let accounts: [(&str, Option<&str>, Change); 9] = [
             ("uj@example.test", Some(&argon2id), |_| {}),
             // PASSWORD has twelve characters, so only `active` refuses it.
             ("regi@example.test", Some(&legacy), |_| {}),
@@ -582,6 +582,15 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
             ("csere-regi@example.test", Some(&legacy), |new| {
                 new.must_change_password = ActiveValue::Set(true);
             }),
+            // Two-factor on: a wrong password, and a right one whose
+            // temporary password has expired, fail before any code.
+            ("ketlepcsos-regi@example.test", Some(&legacy), |new| {
+                new.totp_enabled_at = ActiveValue::Set(Some(instant()));
+            }),
+            ("ketlepcsos-lejart@example.test", Some(&argon2id), |new| {
+                new.totp_enabled_at = ActiveValue::Set(Some(instant()));
+                new.temp_password_expires_at = ActiveValue::Set(Some(instant()));
+            }),
         ];
         for (email, hash, change) in accounts {
             insert(&ctx.db, email, |new| {
@@ -598,6 +607,8 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
             ("inaktiv-regi@example.test", PASSWORD),
             ("lejart@example.test", PASSWORD),
             ("csere-regi@example.test", PASSWORD),
+            ("ketlepcsos-regi@example.test", "wrong password"),
+            ("ketlepcsos-lejart@example.test", PASSWORD),
             ("nincs@example.test", PASSWORD),
             ("uj\0@example.test", PASSWORD),
         ];

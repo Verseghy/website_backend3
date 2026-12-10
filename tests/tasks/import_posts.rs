@@ -74,7 +74,9 @@ async fn import(ctx: &AppContext, mode: &str, gallery: &[String], index: &[Strin
 /// - 9: a draft with its author, a date, an index image and a legacy token,
 ///   whose preview link keeps working (public-api.md §17.2).
 ///
-/// The `AUTO_INCREMENT` is above every row: post 20 was deleted.
+/// The dated posts were created after D1's cut-off, so their days are
+/// imported as they are; `import_post_dates.rs` has D1 and D5. The
+/// `AUTO_INCREMENT` is above every row: post 20 was deleted.
 fn main_rows() -> String {
     let (a, b, c, d) = (
         file('a', "jpg"),
@@ -88,14 +90,14 @@ fn main_rows() -> String {
          INSERT INTO posts_data (id, title, color, description, content, index_image, author_id, \
          images, date, created_at, updated_at, featured, published, previewToken) VALUES \
          (5, 'Téli hír', '#00aaFF', '  ', '<p>Szöveg</p>', 'index/{f}', 4, '[\"{d}\", \"{a}\"]', \
-         '2020-01-15', '2020-01-14 09:00:00', '2020-01-16 10:30:00', 0, 1, '{t5}'), \
+         '2023-01-15', '2023-01-14 09:00:00', '2023-01-16 10:30:00', 0, 1, '{t5}'), \
          (3, ' Ballagás  2019 ', '#A0b1C2', NULL, NULL, 'index/{e}', 4, \
-         '{{\"10\": \"{c}\", \"2\": \"{b}\", \"0\": \"{a}\"}}', '2019-05-03', \
-         '2019-05-03 08:15:00', '2019-05-04 09:00:30', 1, 1, '{t3}'), \
+         '{{\"10\": \"{c}\", \"2\": \"{b}\", \"0\": \"{a}\"}}', '2022-05-03', \
+         '2022-05-03 08:15:00', '2022-05-04 09:00:30', 1, 1, '{t3}'), \
          (8, 'Vázlat', '#123456', '{long}', NULL, NULL, NULL, '[]', NULL, \
          '2021-02-01 12:00:00', '2021-02-01 12:00:00', 0, 0, NULL), \
-         (9, 'Piszkozat', '#ABCDEF', 'Rövid leírás', NULL, 'index/{g}', 4, '[]', '2021-03-10', \
-         '2021-03-09 10:00:00', '2021-03-09 11:00:00', 0, 0, '{t9}'); \
+         (9, 'Piszkozat', '#ABCDEF', 'Rövid leírás', NULL, 'index/{g}', 4, '[]', '2022-03-10', \
+         '2022-03-09 10:00:00', '2022-03-09 11:00:00', 0, 0, '{t9}'); \
          ALTER TABLE posts_data AUTO_INCREMENT = 21;",
         e = file('e', "JPG"),
         f = file('f', "png"),
@@ -161,18 +163,18 @@ fn assert_imported_values(imported: &[posts::Model]) {
     // The day as its Budapest midnight, in summer and in winter.
     assert_eq!(
         three.date.map(|date| date.to_utc()),
-        Some(instant("2019-05-02T22:00:00Z"))
+        Some(instant("2022-05-02T22:00:00Z"))
     );
     assert_eq!(
         five.date.map(|date| date.to_utc()),
-        Some(instant("2020-01-14T23:00:00Z"))
+        Some(instant("2023-01-14T23:00:00Z"))
     );
     // Laravel's UTC DATETIMEs, unchanged.
     assert_eq!(
         (three.created_at.to_utc(), three.updated_at.to_utc()),
         (
-            instant("2019-05-03T08:15:00Z"),
-            instant("2019-05-04T09:00:30Z")
+            instant("2022-05-03T08:15:00Z"),
+            instant("2022-05-04T09:00:30Z")
         )
     );
     // SHR-09: a blank description is stored as NULL.
@@ -211,7 +213,7 @@ fn assert_imported_values(imported: &[posts::Model]) {
     );
     assert_eq!(
         nine.date.map(|date| date.to_utc()),
-        Some(instant("2021-03-09T23:00:00Z"))
+        Some(instant("2022-03-09T23:00:00Z"))
     );
 }
 
@@ -398,7 +400,9 @@ async fn apply_imports_the_posts_with_their_galleries_dates_and_tokens() {
 /// first. No message or report shows the refused token.
 #[tokio::test]
 async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_stop_apply() {
-    // A legacy token of no form that §6.1 knows: short, with hyphens.
+    // The dated posts were created after D1's cut-off, so no defect
+    // problem comes before the refusals. A legacy token of no form that
+    // §6.1 knows: short, with hyphens.
     const BAD_TOKEN: &str = "Rovid-Token-92";
     let index = file('e', "jpg");
     let rows = format!(
@@ -407,12 +411,12 @@ async fn posts_that_a_rule_of_the_target_refuses_are_collected_by_a_dry_run_and_
          created_at, updated_at, featured, published, previewToken) VALUES \
          (2, 'Rendben', '#111111', 'index/{index}', 4, '[]', '2022-09-01', \
          '2022-09-01 08:00:00', '2022-09-01 08:00:00', 0, 1, '{t2}'), \
-         (55, 'Szerző nélkül', '#111111', 'index/{index}', NULL, '[]', '2018-05-01', \
-         '2018-05-01 08:00:00', '2018-05-01 08:00:00', 0, 1, '{t55}'), \
+         (55, 'Szerző nélkül', '#111111', 'index/{index}', NULL, '[]', '2022-05-01', \
+         '2022-05-01 08:00:00', '2022-05-01 08:00:00', 0, 1, '{t55}'), \
          (61, 'Dátum nélkül', '#111111', 'index/{index}', 4, '[]', NULL, \
          '2018-06-01 08:00:00', '2018-06-01 08:00:00', 0, 1, '{t61}'), \
-         (70, 'Kép nélkül', '#111111', NULL, 4, '[\"{gone}\"]', '2018-07-01', \
-         '2018-07-01 08:00:00', '2018-07-01 08:00:00', 0, 1, '{t70}'), \
+         (70, 'Kép nélkül', '#111111', NULL, 4, '[\"{gone}\"]', '2022-07-01', \
+         '2022-07-01 08:00:00', '2022-07-01 08:00:00', 0, 1, '{t70}'), \
          (90, 'Rossz szín', '#12345g', NULL, NULL, '[]', NULL, \
          '2018-08-01 08:00:00', '2018-08-01 08:00:00', 0, 0, NULL), \
          (91, 'Ismeretlen szerző', '#111111', NULL, 99, '[]', NULL, \

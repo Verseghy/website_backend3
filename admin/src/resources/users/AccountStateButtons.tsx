@@ -9,6 +9,11 @@
  * - Who may do it is asked of `authProvider.canAccess`, as everything else
  *   (ADR 0007 §7): not one's own account, and an admin's only as an admin. The
  *   server decides, and its refusal is a notification.
+ * - A step is based on the version of the account that the button was shown
+ *   with: when the account was saved meanwhile, the server refuses it
+ *   (`409 record_changed`, ADR 0064), and the screen reads the account again,
+ *   so the next click is based on what it shows then. The bulk step of the
+ *   selected rows states no version.
  * - Of the selected rows, only the active ones count: the filter by the last
  *   sign-in also finds the accounts of earlier years. The button shows when
  *   every one of those may be deactivated, as the bulk delete does.
@@ -80,6 +85,11 @@ interface StateChange {
   readonly step: "deactivate" | "activate"
   /** The account's name, for the notice. */
   readonly name: string
+  /**
+   * The version of the account that the button was shown with: a step over
+   * a newer one is refused, and the screen reads the account again (ADR 0064).
+   */
+  readonly version: string
 }
 
 /**
@@ -89,7 +99,12 @@ interface StateChange {
  * @param user - the account, as stored.
  * @returns the function that takes it, and whether it is under way.
  */
-function useStateStep({ id, name, active }: UserResponse): TrashStepState {
+function useStateStep({
+  id,
+  name,
+  active,
+  version,
+}: UserResponse): TrashStepState {
   const dataProvider = useDataProvider<AdminDataProvider>()
   const queryClient = useQueryClient()
   const notify = useNotify()
@@ -103,10 +118,10 @@ function useStateStep({ id, name, active }: UserResponse): TrashStepState {
     // render: react-query hands the options of a later render to a mutation
     // that is under way, and a list read meanwhile may already show the
     // account in its new state, which would name the opposite step.
-    mutationFn: async ({ step }: StateChange) => {
+    mutationFn: async ({ step, version: shown }: StateChange) => {
       const { data }: { data: Partial<UserResponse> } = await dataProvider[
         step
-      ](USERS_RESOURCE, { id })
+      ](USERS_RESOURCE, { id, version: shown })
       // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
       return data.id !== undefined
     },
@@ -124,6 +139,8 @@ function useStateStep({ id, name, active }: UserResponse): TrashStepState {
         messageArgs: { name: asked },
       })
     },
+    // A newer version of the account (`409 record_changed`) is one of them: its
+    // notice says so, and the read below shows the account as it is now.
     onError: notifyRejection,
     // After a refusal too: the account may have changed meanwhile.
     onSettled: () => {
@@ -139,6 +156,7 @@ function useStateStep({ id, name, active }: UserResponse): TrashStepState {
       const change: StateChange = {
         step: active ? "deactivate" : "activate",
         name,
+        version,
       }
       mutate(change, {
         onSettled: (done) => {

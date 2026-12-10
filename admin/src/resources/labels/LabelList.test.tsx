@@ -9,7 +9,6 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { LabelResponse } from "@/bindings/LabelResponse"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
@@ -18,10 +17,11 @@ import {
   LABEL_EDITOR,
   mountLabelsAdmin,
   refusal,
+  type LabelFixture,
 } from "@/test/labels-admin"
 
 /** 30 invented labels: more than one page of 25. */
-const LABELS: readonly LabelResponse[] = Array.from(
+const LABELS: readonly LabelFixture[] = Array.from(
   { length: 30 },
   (_, index) => ({
     id: index + 1,

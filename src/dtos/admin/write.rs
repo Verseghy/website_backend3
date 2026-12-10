@@ -25,6 +25,12 @@
 //!   the revision that the editor loaded into the form. The DTO itself does
 //!   not declare it, so a create refuses it like any unknown member. One that
 //!   names no revision of the record is [`revert_of_envelope`].
+//! - **An update states its version** (ADR 0064). Every update also takes
+//!   `version`, the record's `updated_at` as the form read it, and perhaps
+//!   `overwrite`, which [`UpdateRequest`] reads beside the DTO; an image upload
+//!   of an existing record and a state step send the same members as a
+//!   [`VersionRequest`]. A save over a version that changed meanwhile is
+//!   [`record_changed_envelope`].
 //!
 //! The field codes belong to no resource, so they are `snake_case`
 //! (ADR 0021 §4): every resource's name, title or colour is refused with the
@@ -34,6 +40,7 @@
 
 use std::{collections::BTreeMap, fmt, marker::PhantomData};
 
+use chrono::{DateTime, Utc};
 use serde::{
     Deserialize, Deserializer,
     de::{
@@ -46,6 +53,7 @@ use super::error::{ErrorCode, ErrorEnvelope, ErrorParam};
 use crate::domain::{
     input::{FieldError, FieldRule},
     revision::UnknownRevertOf,
+    stale_save::{BasedOn, OVERWRITE_FIELD, RecordChanged, VERSION_FIELD},
 };
 
 /// Reads `F`, a request DTO's derived field struct, from a JSON object, and
@@ -110,11 +118,15 @@ impl<'de, F: Deserialize<'de>> Visitor<'de> for ObjectOnly<F> {
     }
 }
 
-/// The member of an [`UpdateRequest`] that its DTO does not declare.
+/// The member of an [`UpdateRequest`] that names the revision a revert was
+/// loaded from, which its DTO does not declare.
 const REVERT_OF: &str = "revert_of";
 
-/// The body of an update: the resource's request DTO, and for a revert the
-/// number of the revision whose values the editor loaded into the form.
+/// The body of an update: the resource's request DTO, the version of the
+/// record that the form read (`version`, the record's `updated_at`, and
+/// `overwrite: true` to save over a newer one on purpose; ADR 0064), and for
+/// a revert the number of the revision whose values the editor loaded into
+/// the form.
 // serde-flatten would buffer the members before the DTO sees them, and does
 // not work with `deny_unknown_fields`; ts-rs cannot flatten a type parameter,
 // so the TypeScript type is written out.
@@ -123,7 +135,7 @@ const REVERT_OF: &str = "revert_of";
     export,
     export_to = "../admin/src/bindings/",
     bound = "F: TS",
-    type = "F & { revert_of?: number }"
+    type = "F & { version: string, overwrite?: boolean, revert_of?: number }"
 )]
 pub struct UpdateRequest<F> {
     /// The resource's request DTO, read exactly as a create reads it.
@@ -131,17 +143,23 @@ pub struct UpdateRequest<F> {
     /// The `revert_of` member, unchecked: `models::revisions::record_save`
     /// compares it with the record's revisions. `None` when the body has none.
     pub revert_of: Option<i32>,
+    /// The version that the update is based on, from the members `version`
+    /// and `overwrite`: `models::stale_save` compares it with the stored one
+    /// on the locked row.
+    pub based_on: BasedOn,
 }
 
 impl<'de, F: Deserialize<'de>> Deserialize<'de> for UpdateRequest<F> {
-    /// Reads the DTO's members and `revert_of`, in any order, from a JSON
-    /// object.
+    /// Reads the DTO's members, `version`, `overwrite` and `revert_of`, in any
+    /// order, from a JSON object.
     ///
     /// - `deserializer`: the request body.
     ///
     /// Every rule of [`deserialize_object`] holds: the DTO still refuses the
-    /// first member that it does not declare, and a repeated `revert_of`, a
-    /// `null` or anything but an `integer` is refused too.
+    /// first member that it does not declare. `version` is required, an RFC
+    /// 3339 instant; `overwrite` is a boolean and may be left out; a repeated
+    /// member of the three, a `null` or a value of another type is refused
+    /// too.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_map(UpdateVisitor(PhantomData))
     }
@@ -157,28 +175,63 @@ impl<'de, F: Deserialize<'de>> Visitor<'de> for UpdateVisitor<F> {
         formatter.write_str("a JSON object")
     }
 
-    /// Hands the DTO every member but `revert_of`, as it is parsed.
+    /// Hands the DTO every member but the update's own, as it is parsed.
     ///
     /// - `map`: the members of the JSON object, read one by one.
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-        let mut revert_of = None;
-        let fields = F::deserialize(MapAccessDeserializer::new(TakeRevertOf {
+        let mut own = UpdateMembers::default();
+        let fields = F::deserialize(MapAccessDeserializer::new(TakeUpdateMembers {
             map,
-            revert_of: &mut revert_of,
+            own: &mut own,
         }))?;
-        Ok(UpdateRequest { fields, revert_of })
+        let version = own
+            .version
+            .ok_or_else(|| A::Error::missing_field(VERSION_FIELD))?;
+        Ok(UpdateRequest {
+            fields,
+            revert_of: own.revert_of,
+            based_on: BasedOn::new(version, own.overwrite.unwrap_or(false)),
+        })
     }
 }
 
-/// The members of a JSON object without `revert_of`, which it keeps.
-struct TakeRevertOf<'a, A> {
-    /// The members of the object.
-    map: A,
-    /// The value of `revert_of`, once it was read.
-    revert_of: &'a mut Option<i32>,
+/// The members of an update that its DTO does not declare, as they were read.
+#[derive(Default)]
+struct UpdateMembers {
+    /// `revert_of`, once it was read.
+    revert_of: Option<i32>,
+    /// `version`, once it was read.
+    version: Option<DateTime<Utc>>,
+    /// `overwrite`, once it was read.
+    overwrite: Option<bool>,
 }
 
-impl<'de, A: MapAccess<'de>> MapAccess<'de> for TakeRevertOf<'_, A> {
+/// Reads the value of one of the update's own members into `slot`.
+///
+/// - `map`: the members of the JSON object, at the member's value.
+/// - `slot`: where the value goes.
+/// - `name`: the member's name, for the error of a repeated one.
+fn take_once<'de, A: MapAccess<'de>, T: Deserialize<'de>>(
+    map: &mut A,
+    slot: &mut Option<T>,
+    name: &'static str,
+) -> Result<(), A::Error> {
+    if slot.is_some() {
+        return Err(A::Error::duplicate_field(name));
+    }
+    *slot = Some(map.next_value()?);
+    Ok(())
+}
+
+/// The members of a JSON object without the update's own, which it keeps.
+struct TakeUpdateMembers<'a, A> {
+    /// The members of the object.
+    map: A,
+    /// The update's own members, once they were read.
+    own: &'a mut UpdateMembers,
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for TakeUpdateMembers<'_, A> {
     type Error = A::Error;
 
     fn next_key_seed<K: DeserializeSeed<'de>>(
@@ -186,19 +239,84 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for TakeRevertOf<'_, A> {
         seed: K,
     ) -> Result<Option<K::Value>, A::Error> {
         while let Some(name) = self.map.next_key::<String>()? {
-            if name != REVERT_OF {
-                return seed.deserialize(name.into_deserializer()).map(Some);
+            match name.as_str() {
+                REVERT_OF => take_once(&mut self.map, &mut self.own.revert_of, REVERT_OF)?,
+                VERSION_FIELD => take_once(&mut self.map, &mut self.own.version, VERSION_FIELD)?,
+                OVERWRITE_FIELD => {
+                    take_once(&mut self.map, &mut self.own.overwrite, OVERWRITE_FIELD)?;
+                }
+                _ => return seed.deserialize(name.into_deserializer()).map(Some),
             }
-            if self.revert_of.is_some() {
-                return Err(A::Error::duplicate_field(REVERT_OF));
-            }
-            *self.revert_of = Some(self.map.next_value()?);
         }
         Ok(None)
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
         self.map.next_value_seed(seed)
+    }
+}
+
+/// The body of a step that changes an existing record without a form of
+/// fields: an image upload's first part, `fields`, and the body of a state
+/// step, such as an account's deactivation. It names the version of the
+/// record that the editor saw (ADR 0064).
+///
+/// Read only from a JSON object with these members and no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct VersionRequest {
+    /// The record's `updated_at` as the editor read it, an RFC 3339 instant.
+    pub version: DateTime<Utc>,
+    /// `true` to change the record even when it was saved again after
+    /// `version`.
+    #[ts(optional)]
+    pub overwrite: Option<bool>,
+}
+
+impl VersionRequest {
+    /// What the step is based on.
+    #[must_use]
+    pub fn based_on(&self) -> BasedOn {
+        BasedOn::new(self.version, self.overwrite.unwrap_or(false))
+    }
+}
+
+/// The members of a [`VersionRequest`], read by serde's derive, which refuses
+/// any other member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VersionFields {
+    version: DateTime<Utc>,
+    overwrite: Option<bool>,
+}
+
+impl<'de> Deserialize<'de> for VersionRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body or part.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let VersionFields { version, overwrite } = deserialize_object(
+            deserializer,
+            "a JSON object with the member version and perhaps overwrite",
+        )?;
+        Ok(Self { version, overwrite })
+    }
+}
+
+/// The admin error envelope of a save whose record was saved again after the
+/// version that the save is based on: `409 record_changed`, with no field
+/// (ADR 0064 §3).
+///
+/// - `error`: the refusal, from `models::stale_save::record_changed`.
+///
+/// The English `description` names both versions; the Hungarian message
+/// needs neither, so `params` is empty.
+#[must_use]
+pub fn record_changed_envelope(error: RecordChanged) -> ErrorEnvelope {
+    ErrorEnvelope {
+        description: error.to_string(),
+        ..ErrorEnvelope::new(ErrorCode::RecordChanged)
     }
 }
 
@@ -223,8 +341,9 @@ pub fn revert_of_envelope(error: UnknownRevertOf) -> ErrorEnvelope {
 /// The status is `422`. `field` is the member as the request DTO spells it,
 /// so the form shows the message at that input; the English `description`
 /// names the field and the rule; `params` holds what the Hungarian message
-/// needs, `max` (in characters) for a text that is too long, `max_year` for a
-/// day that cannot be stored, and nothing for the other rules.
+/// needs, `max` (in characters) for a text that is too long, `min` for one that
+/// is too short, `max_year` for a day that cannot be stored, and nothing for
+/// the other rules.
 #[must_use]
 pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
     let (code, params) = match error.rule {
@@ -236,6 +355,13 @@ pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
             BTreeMap::from([(
                 "max".to_owned(),
                 ErrorParam::Number(i64::try_from(max).unwrap_or(i64::MAX)),
+            )]),
+        ),
+        FieldRule::TooShort { min } => (
+            ErrorCode::FieldTooShort,
+            BTreeMap::from([(
+                "min".to_owned(),
+                ErrorParam::Number(i64::try_from(min).unwrap_or(i64::MAX)),
             )]),
         ),
         FieldRule::InvalidCharacter => (ErrorCode::FieldInvalidCharacter, BTreeMap::new()),
@@ -358,42 +484,83 @@ mod tests {
         serde_json::from_str(body)
     }
 
+    /// The version that the probe updates are based on.
+    const VERSION: &str = "2026-12-09T08:15:30.123456Z";
+
+    fn version() -> DateTime<Utc> {
+        VERSION.parse().expect("an RFC 3339 instant")
+    }
+
     #[test]
-    fn an_update_is_the_dto_and_perhaps_a_revision_number_wherever_it_stands() {
-        for (body, revert_of) in [
-            (r##"{"name":"a","color":"#123456"}"##, None),
-            (r##"{"revert_of":3,"name":"a","color":"#123456"}"##, Some(3)),
+    fn an_update_is_the_dto_its_version_and_perhaps_a_revision_number_wherever_they_stand() {
+        let v = VERSION;
+        for (body, revert_of, overwrite) in [
             (
-                r##"{"name":"a","revert_of":-1,"color":"#123456"}"##,
-                Some(-1),
+                format!(r##"{{"name":"a","color":"#123456","version":"{v}"}}"##),
+                None,
+                false,
             ),
             (
-                r##"{"name":"a","color":"#123456","revert_of":2147483647}"##,
+                format!(r##"{{"version":"{v}","revert_of":3,"name":"a","color":"#123456"}}"##),
+                Some(3),
+                false,
+            ),
+            (
+                format!(
+                    r##"{{"name":"a","revert_of":-1,"overwrite":false,"color":"#123456","version":"{v}"}}"##
+                ),
+                Some(-1),
+                false,
+            ),
+            (
+                format!(
+                    r##"{{"overwrite":true,"name":"a","color":"#123456","revert_of":2147483647,"version":"{v}"}}"##
+                ),
                 Some(i32::MAX),
+                true,
             ),
         ] {
             assert_eq!(
-                read_update(body).expect(body),
+                read_update(&body).expect(&body),
                 UpdateRequest {
                     fields: ProbeRequest(Probe {
                         name: "a".to_owned(),
                         color: "#123456".to_owned(),
                     }),
                     revert_of,
+                    based_on: BasedOn::new(version(), overwrite),
                 }
             );
         }
-        // The DTO on its own, as a create reads it, does not know the member.
-        let error = read(r##"{"name":"a","color":"#123456","revert_of":3}"##)
-            .expect_err("an unknown member");
-        assert!(
-            error.to_string().contains("unknown field `revert_of`"),
-            "{error}"
-        );
+        // The DTO on its own, as a create reads it, does not know the members.
+        for member in [
+            r#""revert_of":3"#,
+            r#""version":"2026-12-09T08:15:30Z""#,
+            r#""overwrite":true"#,
+        ] {
+            let body = format!(r##"{{"name":"a","color":"#123456",{member}}}"##);
+            let error = read(&body).expect_err("an unknown member");
+            assert!(error.to_string().contains("unknown field"), "{error}");
+        }
     }
 
     #[test]
-    fn an_update_refuses_what_its_dto_refuses_and_any_other_revert_of() {
+    fn a_version_in_another_offset_or_without_fraction_is_the_same_instant() {
+        for (sent, expected) in [
+            ("2026-12-09T09:15:30.123456+01:00", VERSION),
+            ("2026-12-09T08:15:30Z", "2026-12-09T08:15:30Z"),
+        ] {
+            let body = format!(r##"{{"name":"a","color":"#123456","version":"{sent}"}}"##);
+            assert_eq!(
+                read_update(&body).expect(&body).based_on.version(),
+                expected.parse::<DateTime<Utc>>().expect("an instant"),
+                "{sent}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_update_refuses_what_its_dto_refuses_and_any_other_member_of_its_own() {
         for (body, message) in [
             (r##"["a","#123456"]"##, "expected a JSON object"),
             ("null", "expected a JSON object"),
@@ -415,6 +582,35 @@ mod tests {
             (r#"{"revert_of":"3"}"#, "invalid type: string"),
             (r#"{"revert_of":3.5}"#, "invalid type: floating point"),
             (r#"{"revert_of":2147483648}"#, "invalid value: integer"),
+            (
+                r##"{"name":"a","color":"#123456"}"##,
+                "missing field `version`",
+            ),
+            (
+                r##"{"name":"a","color":"#123456","revert_of":3,"overwrite":true}"##,
+                "missing field `version`",
+            ),
+            (
+                r#"{"version":"2026-12-09T08:15:30Z","version":"2026-12-09T08:15:30Z"}"#,
+                "duplicate field `version`",
+            ),
+            (r#"{"version":null}"#, "invalid type: null"),
+            (
+                r#"{"version":5}"#,
+                "an RFC 3339 formatted date and time string",
+            ),
+            (
+                r#"{"version":"yesterday"}"#,
+                "input contains invalid characters",
+            ),
+            (r#"{"version":"2026-12-09"}"#, "premature end of input"),
+            (
+                r#"{"overwrite":true,"overwrite":true}"#,
+                "duplicate field `overwrite`",
+            ),
+            (r#"{"overwrite":null}"#, "invalid type: null"),
+            (r#"{"overwrite":"true"}"#, "invalid type: string"),
+            (r#"{"overwrite":1}"#, "invalid type: integer"),
         ] {
             let error = read_update(body).expect_err(body);
             assert_eq!(
@@ -424,6 +620,71 @@ mod tests {
             );
             assert!(error.to_string().contains(message), "{body}: {error}");
         }
+    }
+
+    #[test]
+    fn a_version_request_is_its_version_and_perhaps_an_overwrite() {
+        for (body, overwrite) in [
+            (format!(r#"{{"version":"{VERSION}"}}"#), false),
+            (
+                format!(r#"{{"overwrite":false,"version":"{VERSION}"}}"#),
+                false,
+            ),
+            (
+                format!(r#"{{"version":"{VERSION}","overwrite":true}}"#),
+                true,
+            ),
+        ] {
+            let request: VersionRequest = serde_json::from_str(&body).expect(&body);
+            assert_eq!(request.version, version());
+            assert_eq!(request.based_on(), BasedOn::new(version(), overwrite));
+        }
+    }
+
+    #[test]
+    fn a_version_request_refuses_anything_else() {
+        let unknown = format!(r#"{{"version":"{VERSION}","id":1}}"#);
+        let repeated = format!(r#"{{"version":"{VERSION}","version":"{VERSION}"}}"#);
+        let mistyped = format!(r#"{{"version":"{VERSION}","overwrite":"yes"}}"#);
+        let array = format!(r#"["{VERSION}"]"#);
+        for (body, message) in [
+            ("{}", "missing field `version`"),
+            (r#"{"overwrite":true}"#, "missing field `version`"),
+            (unknown.as_str(), "unknown field `id`"),
+            (repeated.as_str(), "duplicate field `version`"),
+            (r#"{"version":null}"#, "invalid type: null"),
+            (
+                r#"{"version":"tomorrow"}"#,
+                "input contains invalid characters",
+            ),
+            (mistyped.as_str(), "invalid type: string"),
+            (array.as_str(), "a JSON object with the member version"),
+            ("null", "a JSON object with the member version"),
+        ] {
+            let error = serde_json::from_str::<VersionRequest>(body).expect_err(body);
+            assert_eq!(
+                error.classify(),
+                serde_json::error::Category::Data,
+                "{body}"
+            );
+            assert!(error.to_string().contains(message), "{body}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_changed_record_is_a_409_without_a_field() {
+        let stored = "2026-12-09T08:20:00Z".parse().expect("an instant");
+        let envelope = record_changed_envelope(RecordChanged {
+            based_on: version(),
+            stored,
+        });
+        assert_eq!(envelope.error.status(), 409);
+        let value = serde_json::to_value(&envelope).expect("serializes");
+        assert_eq!(value["error"], "record_changed");
+        assert_eq!(value["field"], serde_json::Value::Null);
+        assert_eq!(value["params"], json!({}));
+        let description = value["description"].as_str().expect("a description");
+        assert!(description.contains("overwrite"), "{description}");
     }
 
     #[test]
@@ -449,6 +710,11 @@ mod tests {
                 FieldRule::TooLong { max: 64 },
                 "field_too_long",
                 json!({"max": 64}),
+            ),
+            (
+                FieldRule::TooShort { min: 2 },
+                "field_too_short",
+                json!({"min": 2}),
             ),
             (
                 FieldRule::InvalidCharacter,

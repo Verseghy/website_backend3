@@ -21,6 +21,7 @@ import type { ResourceHandlers } from "@/data-provider/data-provider"
 import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
+import { isVersion } from "@/data-provider/stale-save"
 import {
   createTrashHandlers,
   parseDeletion,
@@ -45,7 +46,8 @@ const AUTHOR_IMAGES = "/storage/authors_images/"
  * @param value - one row of the list's `data`, or the record route's body.
  * @returns the author, with exactly the binding's fields, when `id` is a
  *   record id, `name` a string, `description` a string or `null`, `image` an
- *   address below `/storage/authors_images/` or `null`, and `deleted`, which
+ *   address below `/storage/authors_images/` or `null`, `version` a version
+ *   (`isVersion`), and `deleted`, which
  *   only the list of the trash sends, a deletion if it is there; otherwise
  *   `undefined`.
  */
@@ -53,20 +55,21 @@ export function parseAuthor(value: unknown): AuthorResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined
   }
-  const { id, name, description, image, deleted } = value as Record<
+  const { id, name, description, image, version, deleted } = value as Record<
     string,
     unknown
   >
   if (
     !isRecordId(id) ||
     typeof name !== "string" ||
+    !isVersion(version) ||
     (description !== null && typeof description !== "string") ||
     (image !== null &&
       (typeof image !== "string" || !image.startsWith(AUTHOR_IMAGES)))
   ) {
     return undefined
   }
-  const author = { id, name, description, image }
+  const author = { id, name, description, image, version }
   if (deleted === undefined) {
     return author
   }

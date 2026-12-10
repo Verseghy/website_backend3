@@ -23,6 +23,8 @@ import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
 interface Author {
   readonly id: number
   readonly name: string
+  /** The version that its create answered, which its next save states (ADR 0064). */
+  readonly version: string
 }
 
 /** The button of that exact name. */
@@ -37,6 +39,8 @@ interface Draft {
   readonly id: number
   /** The address of its index image, which every save sends. */
   readonly index_image: string
+  /** The version that its create answered, which its next save states (ADR 0064). */
+  readonly version: string
 }
 
 /** The draft that has an author, until its test has taken it off. */
@@ -107,9 +111,9 @@ async function gif(): Promise<UploadFile> {
  */
 async function createAuthor(page: Page, name: string): Promise<Author> {
   const data = { name, description: null }
-  const { id } = await write(page, "POST", "/authors", { data })
+  const { id, version } = await write(page, "POST", "/authors", { data })
   written.push(id)
-  return { id, name }
+  return { id, name, version }
 }
 
 /**
@@ -120,10 +124,15 @@ async function createAuthor(page: Page, name: string): Promise<Author> {
  */
 async function takeAuthorOff(
   page: Page,
-  { id, index_image }: Draft
+  { id, index_image, version }: Draft
 ): Promise<void> {
   await write(page, "PUT", `/posts/${id}`, {
-    data: { ...draftOf("E2E lomtárteszt", null), index_image, images: [] },
+    data: {
+      ...draftOf("E2E lomtárteszt", null),
+      index_image,
+      images: [],
+      version,
+    },
   })
 }
 
@@ -177,9 +186,10 @@ test("an admin deletes an author, brings it back twice and deletes it for good, 
   page,
 }) => {
   await signIn(page)
-  const { id, name } = await createAuthor(page, writtenAuthorName())
+  const { id, name, version } = await createAuthor(page, writtenAuthorName())
+  // An upload states the version that it is based on first (ADR 0064).
   const { image } = await write(page, "POST", `/authors/${id}/image`, {
-    multipart: { file: await gif() },
+    multipart: { fields: JSON.stringify({ version }), file: await gif() },
   })
   const imageStatus = async () => (await page.request.get(image)).status()
 

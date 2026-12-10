@@ -16,8 +16,9 @@
 //! or the grants that a guard of ADR 0007 §6 refuses with
 //! [`grant_refusal_envelope`].
 //!
-//! `POST /api/admin/users/{id}/deactivate` and `.../activate` read no body and
-//! answer the account, or the guard that refuses the change
+//! `POST /api/admin/users/{id}/deactivate` and `.../activate` read a
+//! `super::write::VersionRequest`, the version of the account that the editor
+//! saw (ADR 0064), and answer the account, or the guard that refuses the change
 //! ([`state_refusal_envelope`]). `POST /api/admin/users/bulk-deactivate` reads
 //! and answers what a resource's bulk delete does (`super::trash`).
 //!
@@ -85,6 +86,12 @@ pub struct UserResponse {
     /// unless it shows the trash.
     #[ts(type = "string | null")]
     pub deleted_at: Option<DateTime<Utc>>,
+    /// The version of the record that this answer shows, its `updated_at` as an
+    /// RFC 3339 instant in UTC: an update and an activation or deactivation
+    /// of the account send it back unchanged as `version` (ADR 0064). Compare
+    /// it only for equality, as text.
+    #[ts(type = "string")]
+    pub version: DateTime<Utc>,
     /// When and by whom it was deleted: only in the list of the trash.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -330,9 +337,15 @@ mod tests {
             ROLES_FIELD: ["secretary", "writer", "secretary"],
             EXTRA_PERMISSIONS_FIELD: ["view logs"],
             "revert_of": 3,
+            "version": "2026-12-09T08:00:00.000001Z",
         }))
         .expect("a revert");
         assert_eq!(update.revert_of, Some(3));
+        assert_eq!(
+            update.based_on.version().to_rfc3339(),
+            "2026-12-09T08:00:00.000001+00:00"
+        );
+        assert!(!update.based_on.overwrites());
         assert_eq!(update.fields.name, " Anna ");
         assert_eq!(update.fields.email, "anna@example.test");
         assert_eq!(
@@ -502,6 +515,7 @@ mod tests {
             active: true,
             last_login_at: Some(at("2026-10-24T12:05:00Z")),
             deleted_at: None,
+            version: at("2026-12-09T08:15:30.000001Z"),
             deleted: None,
         };
         let mut stored = json!({
@@ -513,6 +527,7 @@ mod tests {
             "active": true,
             "last_login_at": "2026-10-24T12:05:00Z",
             "deleted_at": null,
+            "version": "2026-12-09T08:15:30.000001Z",
         });
         assert_eq!(serde_json::to_value(&account).expect("serializes"), stored);
 

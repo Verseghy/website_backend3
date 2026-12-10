@@ -59,6 +59,7 @@ const ME: MeResponse = {
   permissions: ["edit labels"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {
     labels: ["list", "show", "create", "edit", "delete", "restore"],
     probes: ["list", "show", "edit"],
@@ -131,8 +132,16 @@ interface HeldRequest {
 
 /** The admin API with one session, one probe record and one label. */
 class FakeApi {
-  /** The stored label, which a save changes. */
-  label = { id: 1, name: "Próbacímke", color: "#1E88E5" }
+  /**
+   * The stored label, which a save changes. Its version is the one that every
+   * save of these tests is based on (ADR 0064): no one else saves it.
+   */
+  label = {
+    id: 1,
+    name: "Próbacímke",
+    color: "#1E88E5",
+    version: "2026-11-30T08:00:00.000001Z",
+  }
   /** Whether the browser's cookie holds a valid session. */
   signedIn: boolean
   /** The account whose session the cookie holds. */
@@ -246,9 +255,19 @@ class FakeApi {
       case "GET /api/admin/labels/1":
       case "DELETE /api/admin/labels/1":
         return json(200, this.label)
-      case LABEL_SAVE_REQUEST:
-        this.label = { ...this.label, ...JSON.parse(String(init?.body)) }
+      case LABEL_SAVE_REQUEST: {
+        const { name, color } = JSON.parse(String(init?.body)) as {
+          name: string
+          color: string
+        }
+        this.label = {
+          ...this.label,
+          name,
+          color,
+          version: "2026-11-30T08:00:00.000002Z",
+        }
         return json(200, this.label)
+      }
       case "GET /api/admin/probes/1":
         return json(200, { id: 1, title: "Régi cím" })
       case SAVE_REQUEST:
@@ -921,7 +940,7 @@ describe("the label form with unsaved changes", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     expect(await labelName()).toHaveValue("Új címke")
     expect(admin.router.state.location.pathname).toBe("/admin/labels/1")
-    expect(admin.api.label).toEqual({
+    expect(admin.api.label).toMatchObject({
       id: 1,
       name: "Új címke",
       color: "#1E88E5",

@@ -770,9 +770,11 @@ is its specification; each slice adds the step for its own tables.
    fails later still shows it; `RunSummary` renders `summary.json`,
    `report.md` and the editors' sign-off sheet `signoff.md` from it. The
    detector fills the Defects part and the sheet (`parts.defects`); a
-   defect that needs another column on the sheet (D6's menus) adds it in
+   defect that needs another column on the sheet (D1's and D5's current
+   date, `signoff::shows_current`; D6's menus) adds it in
    `src/domain/import_mysql/signoff.rs`, whose property test checks every
-   line against the allowed fields. All text on the sheet is Hungarian
+   line of a section against that section's columns, and says how its
+   table words NULL (`signoff::null_text`). All text on the sheet is Hungarian
    (data-migration.md section 8.2; research: DECISIONS R38 (D163)), in ADR
    0021 section 6's terms: a new heading, phrase or defect title, and a new
    `Word`'s wording in `signoff::word_text`; `report.md` and `summary.json`
@@ -1130,9 +1132,9 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    another reason: its caller has a session, but whoever guesses the password
    with one is not known to be the account's owner. This is the rule for the
    own password change, the own e-mail change and turning two-factor sign-in
-   off: "Keep it: the same entries as a failed sign-in, with the system as
-   the actor", the maintainer's answer of 2026-12-08 (research: DECISIONS R43
-   (D192)). Such a handler records the failure with
+   on (ADR 0069) and off: "Keep it: the same entries as a failed sign-in,
+   with the system as the actor", the maintainer's answer of 2026-12-08
+   (research: DECISIONS R43 (D192)). Such a handler records the failure with
    `users::record_failed_sign_in`, like a sign-in.
    Every other account entry, including one written before a full sign-in
    (`password_changed` by a reset link, `recovery_code_used` at the
@@ -1302,11 +1304,14 @@ outside the table; its documentation lists what a text check cannot see.
    on after a disconnect, which ADR 0057 allows a sign-in and an own password
    change, ADR 0060 an own e-mail address change
    (`controllers/admin/account.rs`), ADR 0065 every check of the current
-   password on the own account page, such as turning two-factor sign-in off
-   (`controllers/admin/two_factor.rs`), and ADR 0066 the use of a one-time
-   reset link (`controllers/admin/credentials.rs`; research: DECISIONS R50
-   (D219)). The steps of any other check of a password may run on only once
-   an ADR names that check, with the maintainer's answer. `Busy` and
+   password on the own account page, such as turning two-factor sign-in on
+   (ADR 0069) and off (`controllers/admin/two_factor.rs`), ADR 0066 the use
+   of a one-time reset link (`controllers/admin/credentials.rs`; research:
+   DECISIONS R50 (D219)), and ADR 0067 the sign-in's TOTP step, which checks
+   a code, not a password, and completes a password sign-in
+   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)). The
+   steps of any other check of a password or a code may run on only once an
+   ADR names that check, with the maintainer's answer. `Busy` and
    `NoConnection` are answered with `server_busy_response` and count as no
    failure.
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
@@ -1734,7 +1739,8 @@ updates, and both answer the saved record as the record route sends it.
    tests in `src/domain/input.rs`, an `ErrorCode` with its arm in
    `dtos::admin::write::field_error_envelope`, and a Hungarian message; the
    codes of these shared rules are `snake_case` (`field_required`,
-   `field_too_long` with `max`, `field_invalid_character`,
+   `field_too_long` with `max`, `field_too_short` with `min`, from
+   `required_text_between` (a page's title), `field_invalid_character`,
    `field_invalid_color`, `field_invalid_day` with `max_year`, for a day whose
    midnight `input::stored_day` cannot store, `field_invalid_email`,
    `field_unknown_image`, step 9, and `field_unavailable_record`, step 3, which
@@ -1780,7 +1786,15 @@ updates, and both answer the saved record as the record route sends it.
    write's error with `models::unique_index::conflict_or_error(error,
    INDEX)`, which turns that index's refusal, and only that one, into
    `ModelError::EntityAlreadyExists` (the labels: `LIVE_NAME_INDEX`). The
-   transaction is aborted then, and the caller only rolls it back.
+   transaction is aborted then, and the caller only rolls it back. A conflict
+   whose answer names the value is a typed error inside `ModelError::wrap`
+   (`models::pages::SlugTaken`, found with `slug_taken`). A value that the
+   server makes, such as a new page's slug from its title (ADR 0018 §2.3), is
+   written inside a savepoint (`txn.begin()`), so that the index's refusal of
+   a value that another save took meanwhile rolls back only that write, and
+   is made and written once more before it is answered as the conflict: the
+   backstop that ADR 0018 §2.4 sets for a page's Clone, where the unique index
+   decides and the endpoint "retries once on a conflict".
    A field that names other records (a post's `label_ids` and `author_id`)
    names live ones (POS-H11): before any write the model locks the named live
    rows `FOR SHARE` until the save ends, and a missing one is a `FieldError`
@@ -1944,6 +1958,46 @@ updates, and both answer the saved record as the record route sends it.
    is refused: `data-provider/stored-files.ts` notes the file, so that the
    next save sends its address and `ImageInput` and `GalleryInput` say that it
    is saved.
+10. **The version** (ADR 0064; research: DECISIONS R49 (D211)). Nobody
+    replaces another person's save unseen, so every save of an existing
+    record states the version that it is based on. The response DTO has
+    `version: DateTime<Utc>`, the row's `updated_at`, in the list, the record
+    route and every write's answer (`LabelResponse`). The update's body is the
+    `UpdateRequest` of step 2, which reads `version` (required) and
+    `overwrite` beside the DTO into `based_on`; an image upload's first part
+    is `fields`, a `VersionRequest`, read with
+    `controllers::admin::media::version_part` before the file, and a single
+    state step's body is a `VersionRequest` too. The model implements
+    `models::stale_save::Versioned` for its entity (three one-line items), and
+    the handler's transaction calls
+    `stale_save::lock_and_check::<Entity>(&txn, id, based_on)` before the
+    write, or `stale_save::check_stored(row.updated_at, based_on)` on a row
+    that it has locked already (`lock_live_by_id`); `refusal_envelope` answers
+    `409 record_changed`. It comes after the `404` and before the rules that
+    read the stored record (the writer lock, the guards, a taken name,
+    `invalid_revert_of`). An upload looks the record up, and checks a lock
+    such as the writer lock, before it reads the body, compares once before
+    the file, on the record read without a lock, and again on the locked row
+    after it. A single state step compares also when it would change
+    nothing, so that its answer is either the page's own save or the version
+    that it sent. A create, a trash step and a bulk step state no version,
+    and neither does a draft's new preview token, which is no content update
+    and moves no version (ADR 0068).
+    Tests: `tests/support/stale_save.rs` adds the stored version to a test's
+    update (`versioned_body`, `image_upload_version`) and takes it out of an
+    answer that a test compares whole (`unversioned`); the resource joins
+    `Resource` of `tests/requests/admin_stale_save.rs`, whose tests cover
+    every route's answers, refusals and saves on purpose, and adds its
+    refusals that read the stored record to the order tests there
+    (`assert_changed_first`), and joins `Table` of
+    `tests/models/stale_save.rs`. In the admin, the row reader requires
+    `version` (`isVersion`), and `createWriteHandlers` and `ResourceEdit` do
+    the rest: the form's basis, the `fields` part of an upload, the notice
+    with „Újabb változat betöltése” and „Mentés így is”, and the page's own
+    saves (`data-provider/stale-save.ts`). A step that the write handlers do
+    not send states the version itself and notes its answer with
+    `noteOwnSave` (`resources/users/user-handlers.ts`). Test a refusal on the
+    resource's form (`resources/labels/LabelForm.test.tsx`).
 
 ---
 
@@ -2193,9 +2247,10 @@ one revision. The handlers are generic over the entity
    when that differs from `resources.<resource>.fields.<field>`, and the
    notice names it while the form holds another value than the revision.
    Only the post form does, for `published` and `featured` (ADR 0063;
-   research: DECISIONS R49 (D209)); keeping a field of another resource out
-   needs the maintainer's answer and an ADR, since ADR 0011 §4 loads every
-   field.
+   research: DECISIONS R49 (D209)), and the page form, for `published`
+   (ADR 0073; research: DECISIONS R51 (D223)); keeping a field of another
+   resource out needs the maintainer's answer and an ADR, since ADR 0011 §4
+   loads every field.
 5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
    the resource's request tests. It checks who may read the three routes,
    their `404`s and the list contract's `422`s. What the answers hold is
@@ -2203,4 +2258,5 @@ one revision. The handlers are generic over the entity
    the revert in the admin (`LoadedRevision.test.tsx`). A resource with a list
    or a picker in its form tests that a revert fills it, in the list's order,
    and one with `keepOnRevert` tests that a revert leaves those fields as the
-   form holds them and fills the others (`posts/PostForm.test.tsx`).
+   form holds them and fills the others (`posts/PostForm.test.tsx`,
+   `pages/PageForm.test.tsx`).

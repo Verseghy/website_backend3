@@ -40,6 +40,11 @@
  *   „Visszaállítás erre a változatra” loads a revision into the page's form,
  *   which says so above its inputs (`history/LoadedRevision.tsx`). A form may
  *   keep some fields as they are (`keepOnRevert`; ADR 0063).
+ * - A save of the edit page states the version of the record that the form's
+ *   values are based on, and one that the server refuses because the record
+ *   was saved again meanwhile keeps what was typed and offers to load the
+ *   newer version or to save over it (`stale-save/StaleSaveScope.tsx`,
+ *   ADR 0064). ra-core has no such check.
  * - The edit page's „Törlés” asks first, and its notice offers the way back
  *   (`trash/TrashButtons.tsx`). The kit's deletes without asking. It shows
  *   only to an account whose access map offers `delete` on the resource.
@@ -80,6 +85,7 @@ import {
   type RevisionLoader,
 } from "./history/LoadedRevision"
 import { rejectionValues, useNotifyRejection } from "./notify-rejection"
+import { StaleSaveNotice, StaleSaveScope } from "./stale-save/StaleSaveScope"
 import { MoveToTrashButton } from "./trash/TrashButtons"
 import type { TrashableRecord } from "./trash/TrashDataTable"
 
@@ -205,7 +211,8 @@ export function ResourceCreate({
  *   notice and that redirect, `mutationOptions.onError` to the notification
  *   of the refusal, and `actions`, beside the title, to „Törlés”, which leads
  *   to the list.
- * @returns the page: the `children`, then the history panel.
+ * @returns the page: the `children` in the stale-save scope, then the history
+ *   panel.
  */
 export function ResourceEdit({
   redirect: to = "list",
@@ -222,13 +229,25 @@ export function ResourceEdit({
   const onSuccess = useSaved("ra.notification.updated", to, resource)
   const onError = useSaveRejected()
   const revisionLoader = useRef<RevisionLoader>(null)
+  // What a save does when its button says nothing, as ra-core would choose.
+  const pageOnSuccess = mutationOptions?.onSuccess ?? onSuccess
+  const pageOnError = mutationOptions?.onError ?? onError
+  // Filled by the stale-save scope: a stored save forgets its refusals.
+  const onStoredRef = useRef<() => void>(undefined)
   return (
     <Edit
       actions={<MoveToTrashButton leadsToList />}
       {...props}
       redirect={to}
       mutationMode="pessimistic"
-      mutationOptions={{ onSuccess, onError, ...mutationOptions }}
+      mutationOptions={{
+        onError,
+        ...mutationOptions,
+        onSuccess: (...args: Parameters<typeof pageOnSuccess>) => {
+          onStoredRef.current?.()
+          pageOnSuccess(...args)
+        },
+      }}
       queryOptions={{
         // Replaces ra-core's own, which always leaves the page. onSettled
         // does its work, because only that is also given the record that
@@ -246,7 +265,9 @@ export function ResourceEdit({
       }}
     >
       <RevisionLoaderContext value={revisionLoader}>
-        {children}
+        <StaleSaveScope onStoredRef={onStoredRef} onRejected={pageOnError}>
+          {children}
+        </StaleSaveScope>
         <HistoryPanel />
       </RevisionLoaderContext>
     </Edit>
@@ -268,8 +289,9 @@ export interface ResourceFormProps extends Omit<
   /**
    * The fields that „Visszaállítás erre a változatra” leaves as the form
    * holds them, none by default: those that say who sees the record, not what
-   * it holds, such as a post's `published` and `featured` (ADR 0063). Each
-   * with the `label` of its input, if it has one of its own.
+   * it holds, such as a post's `published` and `featured` (ADR 0063) and a
+   * page's `published` (ADR 0073). Each with the `label` of its input, if it
+   * has one of its own.
    */
   readonly keepOnRevert?: readonly KeptField[]
 }
@@ -280,7 +302,8 @@ export interface ResourceFormProps extends Omit<
  * @param props - the kit `SimpleForm`'s props, without `toolbar` and
  *   `resetOptions`, and `keepOnRevert`.
  * @returns the form, wide enough for the toolbar's four buttons in a row; on
- *   an edit page it starts with the notice of a loaded revision.
+ *   an edit page it starts with the notice of a save refused for a newer
+ *   version and the notice of a loaded revision.
  */
 export function ResourceForm({
   className,
@@ -295,6 +318,7 @@ export function ResourceForm({
       resetOptions={KEEP_TYPED_VALUES}
       toolbar={<SaveToolbar />}
     >
+      <StaleSaveNotice />
       <LoadedRevisionNotice keeps={keepOnRevert} />
       {children}
     </SimpleForm>

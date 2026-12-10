@@ -19,6 +19,7 @@ import type { ResourceHandlers } from "@/data-provider/data-provider"
 import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
+import { isVersion } from "@/data-provider/stale-save"
 import {
   createTrashHandlers,
   parseDeletion,
@@ -37,23 +38,28 @@ export const LABELS_PATH = "/labels"
  *
  * @param value - one row of the list's `data`, or the record route's body.
  * @returns the label, with exactly the binding's fields, when `id` is a
- *   record id, `name` a string and `color` a `#rrggbb` colour, and
- *   `deleted`, which only the list of the trash sends, a deletion if it is
+ *   record id, `name` a string, `color` a `#rrggbb` colour, `version` a
+ *   version (`isVersion`), and `deleted`, which only the list of the trash sends, a deletion if it is
  *   there; otherwise `undefined`.
  */
 export function parseLabel(value: unknown): LabelResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined
   }
-  const { id, name, color, deleted } = value as Record<string, unknown>
-  if (!isRecordId(id) || typeof name !== "string" || !isHexColour(color)) {
+  const { id, name, color, version, deleted } = value as Record<string, unknown>
+  if (
+    !isRecordId(id) ||
+    typeof name !== "string" ||
+    !isHexColour(color) ||
+    !isVersion(version)
+  ) {
     return undefined
   }
   if (deleted === undefined) {
-    return { id, name, color }
+    return { id, name, color, version }
   }
   const deletion = parseDeletion(deleted)
-  return deletion && { id, name, color, deleted: deletion }
+  return deletion && { id, name, color, version, deleted: deletion }
 }
 
 /**

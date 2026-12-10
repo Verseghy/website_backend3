@@ -16,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { AdminApp } from "@/App"
 import { createAuthProvider } from "@/auth/auth-provider"
 import { createSessionExpiry } from "@/auth/session-expiry"
+import type { AccessAction } from "@/bindings/AccessAction"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { PageResponse } from "@/bindings/PageResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
@@ -30,19 +31,27 @@ const PAGES: readonly PageResponse[] = [
     id: 2,
     title: "<b>Őszi</b> terv",
     slug: "b-oszi-b-terv",
+    internal_note: null,
+    seo_description: null,
     published: false,
+    public_url: "http://localhost:5150/information/b-oszi-b-terv",
+    version: "2026-12-01T08:00:00.250Z",
     updated_at: "2026-12-01T08:00:00.250Z",
   },
   {
     id: 1,
     title: "Menza",
     slug: "menza-1",
+    internal_note: "Régi név",
+    seo_description: null,
     published: true,
+    public_url: "http://localhost:5150/information/menza-1",
+    version: "2026-10-24T12:05:00Z",
     updated_at: "2026-10-24T12:05:00Z",
   },
 ]
 
-/** An invented account that may list and read pages. */
+/** An invented account that may list and read pages, as `edit menu` may. */
 const ME: MeResponse = {
   pid: "5d2f8b61-90c3-4e7a-b1d4-6c8e0f2a3b4c",
   name: "Próba Szerkesztő",
@@ -52,6 +61,7 @@ const ME: MeResponse = {
   permissions: ["edit pages"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: { pages: ["list", "show"] },
 }
 
@@ -63,15 +73,30 @@ const FIRST_PAGE = "/api/admin/pages?page=1&perPage=25&sort=id&order=DESC"
  * its rows.
  *
  * @param pages - the pages that the list answers, „Menza” among them.
+ * @param access - the account's actions on pages, those of `edit menu` by
+ *   default.
  * @returns a function that gives the page requests sent so far (path and
- *   query).
+ *   query), and the memory router.
  */
-async function mountPages(pages = PAGES) {
+async function mountPages(
+  pages = PAGES,
+  access: readonly AccessAction[] = ["list", "show"]
+) {
+  const me: MeResponse = { ...ME, access: { pages: [...access] } }
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
+    const page = pages.find(
+      ({ id }) => pathname === `/api/admin/pages/${String(id)}`
+    )
+    if (page !== undefined) {
+      return Response.json(page)
+    }
+    if (/^\/api\/admin\/pages\/\d+\/(revisions|activity)$/.test(pathname)) {
+      return Response.json({ data: [], total: 0 })
+    }
     switch (pathname) {
       case "/api/admin/auth/me":
-        return Response.json(ME)
+        return Response.json(me)
       case "/api/admin/pages":
         return Response.json({ data: pages, total: pages.length })
       default:
@@ -106,13 +131,22 @@ async function mountPages(pages = PAGES) {
   )
   render(<RouterProvider router={router} />)
   await screen.findByText("Menza")
-  return () =>
+  const requests = () =>
     fetch.mock.calls
       .map(([input]) => String(input))
       .filter((url) => url !== "/api/admin/auth/me")
+  return { requests, router }
 }
 
-const { fields } = hu.resources.pages
+const { fields, open_on_site, open_on_site_hidden } = hu.resources.pages
+
+/** The columns of the list, which it sorts by. */
+const COLUMNS = {
+  title: fields.title,
+  slug: fields.slug,
+  published: fields.published,
+  updated_at: fields.updated_at,
+}
 
 beforeEach(() => {
   // ra-core keeps the list parameters in localStorage, which every test of
@@ -122,7 +156,7 @@ beforeEach(() => {
 
 describe("the „Oldalak” list", () => {
   it("shows the title, the slug, the state and the last change, the newest first", async () => {
-    const requests = await mountPages()
+    const { requests } = await mountPages()
     expect(screen.getByRole("heading", { name: "Oldalak" })).toBeInTheDocument()
     expect(new Set(requests())).toEqual(new Set([FIRST_PAGE]))
     const rows = within(screen.getByRole("table")).getAllByRole("row")
@@ -131,11 +165,50 @@ describe("the „Oldalak” list", () => {
         [...row.querySelectorAll("th, td")].map((cell) => cell.textContent)
       )
     ).toEqual([
-      ["Cím", "URL-név", "Állapot", "Utolsó módosítás"],
+      ["Cím", "URL-név", "Állapot", "Utolsó módosítás", ""],
       // Markup in a title is shown as text; the times are Budapest's.
-      ["<b>Őszi</b> terv", "b-oszi-b-terv", "Rejtett", "2026. 12. 01. 09:00"],
-      ["Menza", "menza-1", "Közzétéve", "2026. 10. 24. 14:05"],
+      [
+        "<b>Őszi</b> terv",
+        "b-oszi-b-terv",
+        "Rejtett",
+        "2026. 12. 01. 09:00",
+        open_on_site,
+      ],
+      ["Menza", "menza-1", "Közzétéve", "2026. 10. 24. 14:05", open_on_site],
     ])
+  })
+
+  it("opens a published page on the public site from its row, and disables it for a hidden one (PAGE-01)", async () => {
+    const { router } = await mountPages(PAGES, [
+      "list",
+      "show",
+      "create",
+      "edit",
+    ])
+    const [hidden, published] = within(screen.getByRole("table"))
+      .getAllByRole("row")
+      .slice(1)
+    const link = within(published ?? document.body).getByRole("link", {
+      name: open_on_site,
+    })
+    expect(link).toHaveAttribute("href", PAGES[1]?.public_url)
+    expect(link).toHaveAttribute("target", "_blank")
+    expect(link).toHaveAttribute("rel", "noopener noreferrer")
+    const button = within(hidden ?? document.body).getByRole("button", {
+      name: open_on_site,
+    })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription(open_on_site_hidden)
+    expect(
+      within(hidden ?? document.body).queryByRole("link", {
+        name: open_on_site,
+      })
+    ).toBeNull()
+    // The link opens the public page only: the row's own click, which opens
+    // the edit form, does not follow it. jsdom does not navigate a link.
+    await userEvent.click(link)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(router.state.location.pathname).toBe("/admin/pages")
   })
 
   it("cuts a title and a slug longer than 40 characters (SHR-05)", async () => {
@@ -147,9 +220,9 @@ describe("the „Oldalak” list", () => {
   })
 
   it("sorts by every column it shows (SHR-03)", async () => {
-    const requests = await mountPages()
+    const { requests } = await mountPages()
     const table = within(screen.getByRole("table"))
-    for (const [field, label] of Object.entries(fields)) {
+    for (const [field, label] of Object.entries(COLUMNS)) {
       await userEvent.click(table.getByRole("button", { name: label }))
       await waitFor(() => {
         expect(requests()).toContain(
@@ -160,7 +233,7 @@ describe("the „Oldalak” list", () => {
   })
 
   it("searches, and filters by the state that the filter button adds", async () => {
-    const requests = await mountPages()
+    const { requests } = await mountPages()
     await userEvent.type(
       screen.getByRole("textbox", { name: hu.ra.action.search }),
       "ősz"
@@ -193,5 +266,33 @@ describe("the „Oldalak” list", () => {
         ])
       })
     }
+  })
+
+  it("opens a page's edit form and offers „Új” to an account that may edit pages", async () => {
+    const { router } = await mountPages(PAGES, [
+      "list",
+      "show",
+      "create",
+      "edit",
+    ])
+    expect(
+      await screen.findByRole("link", { name: hu.ra.action.create })
+    ).toBeInTheDocument()
+    await userEvent.click(screen.getByText("Menza"))
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/pages/1")
+    })
+    expect(
+      await screen.findByRole("heading", { name: "Oldal szerkesztése: Menza" })
+    ).toBeInTheDocument()
+  })
+
+  it("opens nothing for the menu picker's `edit menu`, which only reads pages", async () => {
+    const { router } = await mountPages()
+    await userEvent.click(screen.getByText("Menza"))
+    // ra-core asks the access map before it leaves the list.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(router.state.location.pathname).toBe("/admin/pages")
+    expect(screen.queryByRole("link", { name: hu.ra.action.create })).toBeNull()
   })
 })

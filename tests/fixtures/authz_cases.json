@@ -1105,7 +1105,7 @@
       "resource": "pages",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -1115,7 +1115,7 @@
       "resource": "pages",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -1129,13 +1129,69 @@
       "expected": false
     },
     {
-      "name": "the page edit is not offered before its route exists",
+      "name": "edit pages alone creates a page",
+      "permissions": ["edit pages"],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "create",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit pages alone edits a page",
       "permissions": ["edit pages"],
       "is_admin": false,
       "resource": "pages",
       "action": "edit",
       "record": { "id": 7 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit pages alone reads a page's history",
+      "permissions": ["edit pages"],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit menu never edits a page",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a supervisor creates no page",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "create",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the page trash is not offered before its routes exist",
+      "permissions": ["edit pages"],
+      "is_admin": false,
+      "resource": "pages",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": false
     },
     {

@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use crate::support::{
     admin_probe::{account_with, session_token},
+    stale_save::unversioned,
     with_server,
 };
 
@@ -182,7 +183,7 @@ async fn the_list_answers_live_authors_in_hungarian_order_with_their_fields() {
         // Exactly the author DTO. A stored image that names no file below
         // the media root is no image.
         assert_eq!(
-            response.json::<Value>()["data"],
+            unversioned(response.json::<Value>()["data"].clone()),
             json!([
                 {"id": 3, "name": "Ábra", "description": null, "image": null},
                 {
@@ -283,7 +284,7 @@ async fn the_record_route_answers_a_live_author_and_404_for_anything_else() {
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
         assert_eq!(
-            response.json::<Value>(),
+            unversioned(response.json::<Value>()),
             json!({"id": 5, "name": "Alma szakkör", "description": "Diákok", "image": null})
         );
         for id in ["6", "7", "0", "-5", "abc", "9007199254740992", "%FF"] {

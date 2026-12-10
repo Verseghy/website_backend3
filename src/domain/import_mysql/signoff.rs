@@ -26,7 +26,7 @@
 //! 2026-11-15 (research: DECISIONS R38 (D163)). That covers every heading,
 //! phrase and defect title ([`super::defects::DefectId::title`]), in the
 //! terms of ADR 0021 §6, and the sheet's own wording for the fixed words and
-//! for NULL ([`word_text`], [`NO_VALUE`]). Ids, paths, dates, digests and
+//! for NULL ([`word_text`], [`null_text`]). Ids, paths, dates, digests and
 //! the snapshot instant are written as in `report.md`, which stays in
 //! English with `summary.json` and the resolution file, so a row of the
 //! sheet is matched with its record there by the defect and the row ids. A
@@ -38,18 +38,23 @@
 //! this module, and the tests check every line of every sheet a run can
 //! write against that list.
 //! A detector slice that needs another column adds it here, with its test.
-//! The one column with content that data-migration.md §8.1 and §8.2 plan is
-//! D6's two menus side by side: the dish names of the two rows on a date,
-//! which the public site already shows and which hold no person's name
-//! (ADR 0047 §3). The D6 detector adds it, and the line check learns the
-//! column's exact shape.
+//! D1 and D5 add one ([`shows_current`]): beside the proposed date, the
+//! post's date in the current database, which is what the entry's
+//! `expect_date` records and what the editors compare with the live site.
+//! A draft has no page there (the live site shows it only through its
+//! preview link, whose token never goes on the sheet), so its paths cell is
+//! [`NOTHING`]. The one column with content that data-migration.md §8.1 and
+//! §8.2 plan is D6's two menus side by side: the dish names of the two rows
+//! on a date, which the public site already shows and which hold no
+//! person's name (ADR 0047 §3). The D6 detector adds it, and the line check
+//! learns the column's exact shape.
 
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
 
 use super::{
-    defects::{DefectOutcome, DefectRecord, DefectsPart, Value, Word, id_list},
+    defects::{DefectId, DefectOutcome, DefectRecord, DefectsPart, Value, Word, id_list},
     options::format_instant,
     report::escape_cell,
 };
@@ -57,18 +62,29 @@ use super::{
 /// The sheet's first line.
 pub const TITLE: &str = "# Adathibák jóváhagyó lapja";
 
-/// The heading row of every defect's table (the row ids, what to open on the
-/// live site, the proposed resolution), and its separator.
+/// The heading row of a defect's table (the row ids, what to open on the
+/// live site, the proposed resolution), and its separator; D1 and D5 have
+/// [`DATE_TABLE_HEAD`] instead ([`table_head`]).
 pub const TABLE_HEAD: &str =
     "| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás |\n|---|---|---|\n";
+
+/// The heading row of the tables of D1 and D5, with the post's date in the
+/// current database before the proposed one, and its separator.
+pub const DATE_TABLE_HEAD: &str = "| Azonosítók | Megnyitás az élő honlapon | Dátum a jelenlegi \
+                                   adatbázisban | Javasolt megoldás |\n|---|---|---|---|\n";
 
 /// What a cell shows when the instance has nothing for it: no row ids, or
 /// no page to open on the live site.
 pub const NOTHING: &str = "-";
 
-/// The proposed resolution NULL (D5: the draft gets no date), which the
-/// report and the resolution file write `none`.
+/// NULL outside D1 and D5, such as a published post without an author
+/// (D2), which the report and the resolution file write `none`.
 pub const NO_VALUE: &str = "nincs";
+
+/// NULL as a post's date (D1 and D5), which the report and the resolution
+/// file write `none`: D5's proposed resolution, under which the draft
+/// gets no date.
+pub const NO_DATE: &str = "dátum nélkül";
 
 /// The proposed resolution of a defect that is imported unchanged (D4, D7).
 pub const IMPORTED_UNCHANGED: &str = "változatlanul átvéve";
@@ -109,10 +125,17 @@ const INTRO_START: &str = "Ez a lap azokat az adathibákat sorolja fel, amelyeke
                            honlap jelenlegi adatbázisának ";
 
 /// The introduction after the snapshot instant: what the sheet lists and
-/// does not hold, and what the editors and the maintainer do with it.
+/// does not hold, and what the editors and the maintainer do with it. It
+/// names the two things that not every table shows alike: the date column
+/// of D1 and D5 ([`shows_current`]), and the [`NOTHING`] in a draft's paths
+/// cell, which the live site shows only through its preview link.
 const INTRO_END: &str = " időpontú pillanatképében talált. Minden esetnél szerepelnek az érintett \
                          sorok azonosítói, az élő honlapon megnyitandó oldalak és az import által \
-                         javasolt megoldás (data-migration.md §8.1, §8.2). A lapon nincsenek \
+                         javasolt megoldás (data-migration.md §8.1, §8.2). A D1 és a D5 \
+                         táblázatában a bejegyzés jelenlegi adatbázisban tárolt dátuma is \
+                         szerepel. Egy piszkozat az élő honlapon csak az előnézeti linkjével \
+                         nyitható meg, és ez a link nem kerül a lapra, ezért piszkozatnál a \
+                         megnyitandó oldal helyén „-” áll. A lapon nincsenek \
                          személynevek, és nincs rajta tartalom. A szerkesztők minden esetet \
                          jóváhagynak, vagy megírják, min kell változtatni. Azt, hogy ki és mikor \
                          hagyta jóvá a lapot, a honlap üzemeltetője csak a nem nyilvános \
@@ -126,10 +149,11 @@ const INTRO_END: &str = " időpontú pillanatképében talált. Minden esetnél 
 ///
 /// The defects come in the order of data-migration.md §8.1, each with one
 /// table row per instance and per row fixed in the source as signed, in
-/// subject order; a stale entry (its row is gone, no longer has the
-/// defect, or holds another fix than the one signed) is the maintainer's
-/// to fix, and an N7 entry that is no longer needed the maintainer's to
-/// remove, so only the report lists them.
+/// subject order (D1's and D5's with the post's date in the current
+/// database, [`shows_current`]); a stale entry (its row is gone, no longer
+/// has the defect, or holds another fix than the one signed) is the
+/// maintainer's to fix, and an N7 entry that is no longer needed the
+/// maintainer's to remove, so only the report lists them.
 #[must_use]
 pub fn render(snapshot_at: DateTime<Utc>, defects: &DefectsPart) -> String {
     let mut sheet = format!(
@@ -158,18 +182,78 @@ pub fn render(snapshot_at: DateTime<Utc>, defects: &DefectsPart) -> String {
             sheet.push('\n');
             continue;
         }
-        sheet.push_str(TABLE_HEAD);
+        sheet.push_str(table_head(defect));
         for record in instances {
-            let _ = writeln!(
+            let _ = write!(
                 sheet,
-                "| {} | {} | {} |",
+                "| {} | {} | ",
                 escape_cell(&rows_cell(record)),
-                escape_cell(&paths_cell(record)),
-                escape_cell(&proposed_cell(record))
+                escape_cell(&paths_cell(record))
             );
+            if shows_current(defect) {
+                let _ = write!(sheet, "{} | ", escape_cell(&current_cell(record)));
+            }
+            let _ = writeln!(sheet, "{} |", escape_cell(&proposed_cell(record)));
         }
     }
     sheet
+}
+
+/// Whether the table of `defect` shows the source value beside the
+/// proposed one: D1 and D5 show the post's date in the current database,
+/// which is the precondition the editors sign. The match names every
+/// defect, so a new detector says whether its table needs the column.
+///
+/// - `defect`: the defect whose table is written.
+#[must_use]
+pub const fn shows_current(defect: DefectId) -> bool {
+    match defect {
+        DefectId::D1 | DefectId::D5 => true,
+        DefectId::D2
+        | DefectId::D3
+        | DefectId::D4
+        | DefectId::D6
+        | DefectId::D7
+        | DefectId::D8
+        | DefectId::D9
+        | DefectId::D10
+        | DefectId::N7 => false,
+    }
+}
+
+/// The heading row and separator of the table of `defect`:
+/// [`DATE_TABLE_HEAD`] where it [`shows_current`], [`TABLE_HEAD`]
+/// otherwise.
+///
+/// - `defect`: the defect whose table is written.
+#[must_use]
+pub const fn table_head(defect: DefectId) -> &'static str {
+    if shows_current(defect) {
+        DATE_TABLE_HEAD
+    } else {
+        TABLE_HEAD
+    }
+}
+
+/// How the sheet words NULL in the table of `defect`: [`NO_DATE`] where the
+/// value is a post's date (D1, D5), [`NO_VALUE`] otherwise. The match names
+/// every defect, so a new detector says how its editors read a NULL.
+///
+/// - `defect`: the defect whose table is written.
+#[must_use]
+pub const fn null_text(defect: DefectId) -> &'static str {
+    match defect {
+        DefectId::D1 | DefectId::D5 => NO_DATE,
+        DefectId::D2
+        | DefectId::D3
+        | DefectId::D4
+        | DefectId::D6
+        | DefectId::D7
+        | DefectId::D8
+        | DefectId::D9
+        | DefectId::D10
+        | DefectId::N7 => NO_VALUE,
+    }
 }
 
 /// Whether `record` gets a row on the sheet: every instance, and every row
@@ -206,6 +290,16 @@ fn paths_cell(record: &DefectRecord) -> String {
     }
 }
 
+/// The source value of an instance ([`DefectRecord::found`]) as the sheet
+/// words it ([`value_text`]), for a table that [`shows_current`]; a record
+/// on the sheet always has one, else [`NOTHING`].
+fn current_cell(record: &DefectRecord) -> String {
+    record.found.as_ref().map_or_else(
+        || NOTHING.to_owned(),
+        |found| value_text(record.defect, found),
+    )
+}
+
 /// The resolution the import proposes for an instance (the entry's
 /// resolution or the defect's default, [`DefectRecord::proposed`]) as the
 /// sheet words it ([`value_text`]), or a fixed phrase when it keeps the
@@ -214,17 +308,18 @@ fn proposed_cell(record: &DefectRecord) -> String {
     match (&record.proposed, record.outcome) {
         (_, DefectOutcome::Unchanged) => IMPORTED_UNCHANGED.to_owned(),
         (_, DefectOutcome::FixedInSource) => FIXED_IN_SOURCE.to_owned(),
-        (Some(proposed), _) => value_text(proposed),
+        (Some(proposed), _) => value_text(record.defect, proposed),
         (None, _) => EDITORS_DECIDE.to_owned(),
     }
 }
 
-/// A value as the sheet shows it: NULL and the fixed words in Hungarian,
-/// everything else as the report shows it. The match names every kind of
-/// value, so a new kind has to say how the editors read it.
-fn value_text(value: &Value) -> String {
+/// A value as the sheet shows it in the table of `defect`: NULL
+/// ([`null_text`]) and the fixed words in Hungarian, everything else as the
+/// report shows it. The match names every kind of value, so a new kind has
+/// to say how the editors read it.
+fn value_text(defect: DefectId, value: &Value) -> String {
     match value {
-        Value::Null => NO_VALUE.to_owned(),
+        Value::Null => null_text(defect).to_owned(),
         Value::Choice(word) => word_text(*word).to_owned(),
         Value::Id(_)
         | Value::Ids(_)
@@ -266,6 +361,7 @@ mod tests {
             testing::{N7Body, UnplannedRemovals, any_part},
         },
         options::Mode,
+        post_dates::{EarlyDates, PostDay, SentinelDates},
         resolutions::{
             BodyRow, FileDigest, PostAuthor, PostIndexImage, ResolutionFile, is_index_image_path,
             parse,
@@ -374,7 +470,11 @@ mod tests {
              az import a honlap jelenlegi adatbázisának 2026-10-23T17:01:02Z időpontú \
              pillanatképében talált. Minden esetnél szerepelnek az érintett sorok azonosítói, az \
              élő honlapon megnyitandó oldalak és az import által javasolt megoldás \
-             (data-migration.md §8.1, §8.2). A lapon nincsenek személynevek, és nincs rajta \
+             (data-migration.md §8.1, §8.2). A D1 és a D5 táblázatában a bejegyzés jelenlegi \
+             adatbázisban tárolt dátuma is szerepel. Egy piszkozat az élő honlapon csak az \
+             előnézeti linkjével nyitható meg, és ez a link nem kerül a lapra, ezért \
+             piszkozatnál a megnyitandó oldal helyén „-” áll. A lapon nincsenek személynevek, és \
+             nincs rajta \
              tartalom. A szerkesztők minden esetet jóváhagynak, vagy megírják, min kell \
              változtatni. Azt, hogy ki és mikor hagyta jóvá a lapot, a honlap üzemeltetője csak a \
              nem nyilvános üzemeltetési leírásban rögzíti.\n\nAz import minden olyan adathibát \
@@ -554,6 +654,57 @@ mod tests {
     }
 
     #[test]
+    fn the_date_tables_show_the_current_date_beside_the_proposed_one() {
+        let day = |text: &str| NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date");
+        let post = |number, created_at: &str, date: &str, published| PostDay {
+            id: id(number),
+            created_at: created_at.parse().expect("RFC 3339"),
+            date: Some(day(date)),
+            published,
+        };
+        // public-api.md §17.2: a published D1 post, a D1 draft, and a D5
+        // draft; post 23 has a D1 entry whose precondition no longer holds.
+        let rows = [
+            post(21, "2021-10-01T10:00:00Z", "2021-09-30", true),
+            post(22, "2019-03-01T08:00:00Z", "2019-03-02", false),
+            post(23, "2020-06-01T08:00:00Z", "2020-06-02", true),
+            post(65, "2023-05-01T08:00:00Z", "1970-01-01", false),
+        ];
+        let signed = parse(
+            "version = 1\n[[post_date_shift]]\npost_id = 21\nexpect_date = 2021-09-30\n\
+             [[post_date_shift]]\npost_id = 23\nexpect_date = 2020-06-01\n",
+        )
+        .expect("a valid synthetic file");
+        let mut part = DefectsPart::default();
+        let detector = DefectDetector::new(Mode::DryRun, &signed);
+        detector
+            .run(&EarlyDates, &rows, &mut part)
+            .expect("a dry run goes on");
+        detector
+            .run(&SentinelDates, &rows, &mut part)
+            .expect("a dry run goes on");
+        let _ = part.conclude();
+        let sheet = render(snapshot(), &part);
+        assert!(
+            sheet.ends_with(
+                "\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n| Azonosítók | Megnyitás az \
+                 élő honlapon | Dátum a jelenlegi adatbázisban | Javasolt megoldás \
+                 |\n|---|---|---|---|\n| 21 | /posts/21 | 2021-09-30 | 2021-10-01 |\n| 22 | - | \
+                 2019-03-02 | 2019-03-03 |\n| 23 | /posts/23 | 2020-06-02 | 2020-06-03 |\n\n## D5: \
+                 Piszkozatok helykitöltő dátummal (1970-01-01)\n\n| Azonosítók | Megnyitás az élő \
+                 honlapon | Dátum a jelenlegi adatbázisban | Javasolt megoldás \
+                 |\n|---|---|---|---|\n| 65 | - | 1970-01-01 | dátum nélkül |\n"
+            ),
+            "{sheet}"
+        );
+        // The intro says „nincsenek”; no table row says „nincs”.
+        for line in sheet.lines().filter(|line| line.starts_with("| ")) {
+            assert!(!line.contains(NO_VALUE), "{line}");
+        }
+        assert_eq!(first_refused(&sheet), None);
+    }
+
+    #[test]
     fn null_and_the_fixed_words_are_hungarian_and_every_other_value_is_as_in_the_report() {
         // Research: DECISIONS R38 (D163). A new word needs its Hungarian
         // text here too.
@@ -561,10 +712,28 @@ mod tests {
             Word::ALL.map(word_text),
             ["Szerkesztőség", "közzétéve", "rejtett", "elfogadva"]
         );
-        for word in Word::ALL {
-            assert_eq!(value_text(&Value::Choice(word)), word_text(word));
+        for defect in DefectId::ALL {
+            for word in Word::ALL {
+                assert_eq!(value_text(defect, &Value::Choice(word)), word_text(word));
+            }
         }
-        assert_eq!(value_text(&Value::Null), "nincs");
+        // NULL is a post without a date where the value is a post's date.
+        assert_eq!(
+            DefectId::ALL.map(|defect| value_text(defect, &Value::Null)),
+            [
+                "dátum nélkül",
+                "nincs",
+                "nincs",
+                "nincs",
+                "dátum nélkül",
+                "nincs",
+                "nincs",
+                "nincs",
+                "nincs",
+                "nincs",
+                "nincs",
+            ]
+        );
         let day = NaiveDate::from_ymd_opt(2019, 5, 2).expect("a date");
         let image = IndexImage::new("index/0123456789abcdef0123456789abcdef.jpg").expect("a path");
         for value in [
@@ -575,7 +744,35 @@ mod tests {
             Value::Sha256([0xab; 32]),
             Value::IndexImage(image),
         ] {
-            assert_eq!(value_text(&value), value.to_string());
+            for defect in DefectId::ALL {
+                assert_eq!(value_text(defect, &value), value.to_string());
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_date_defects_have_the_current_date_column() {
+        assert_eq!(
+            DefectId::ALL.map(table_head),
+            [
+                DATE_TABLE_HEAD,
+                TABLE_HEAD,
+                TABLE_HEAD,
+                TABLE_HEAD,
+                DATE_TABLE_HEAD,
+                TABLE_HEAD,
+                TABLE_HEAD,
+                TABLE_HEAD,
+                TABLE_HEAD,
+                TABLE_HEAD,
+                TABLE_HEAD,
+            ]
+        );
+        for defect in DefectId::ALL {
+            assert_eq!(
+                shows_current(defect),
+                matches!(defect, DefectId::D1 | DefectId::D5)
+            );
         }
     }
 
@@ -604,6 +801,12 @@ mod tests {
             "nincs alapértelmezett megoldás: a szerkesztők döntenek"
         );
         assert_eq!(NO_INSTANCE, "Az import nem talált ilyen esetet.");
+        assert_eq!(
+            DATE_TABLE_HEAD,
+            "| Azonosítók | Megnyitás az élő honlapon | Dátum a jelenlegi adatbázisban | Javasolt \
+             megoldás |\n|---|---|---|---|\n"
+        );
+        assert_eq!((NO_VALUE, NO_DATE), ("nincs", "dátum nélkül"));
         assert_eq!(
             INCOMPLETE,
             "Az import leállt, mielőtt minden adathibát ellenőrzött volna, ezért a lapról \
@@ -641,46 +844,44 @@ mod tests {
         })
     }
 
-    /// Whether `cell`, unescaped, is a value as [`value_text`] shows it.
-    fn is_shown_value(cell: &str) -> bool {
+    /// Whether `cell` is a calendar day as the report writes it.
+    fn is_day(cell: &str) -> bool {
+        cell.len() == 10 && NaiveDate::parse_from_str(cell, "%Y-%m-%d").is_ok()
+    }
+
+    /// Whether `cell`, unescaped, is a value as [`value_text`] shows it in
+    /// the table of `defect`.
+    fn is_shown_value(defect: DefectId, cell: &str) -> bool {
         let text = cell.replace("\\[", "[").replace("\\]", "]");
         let hex = text.len() == 64
             && text
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-        text == NO_VALUE
+        text == null_text(defect)
             || is_id_list(&text) && !text.contains(',')
             || text
                 .strip_prefix('[')
                 .and_then(|rest| rest.strip_suffix(']'))
                 .is_some_and(|ids| ids.is_empty() || is_id_list(ids))
-            || (text.len() == 10 && NaiveDate::parse_from_str(&text, "%Y-%m-%d").is_ok())
+            || is_day(&text)
             || (text.ends_with('Z') && DateTime::parse_from_rfc3339(&text).is_ok())
             || hex
             || is_index_image_path(&text)
             || Word::ALL.iter().any(|word| word_text(*word) == text)
     }
 
-    /// Whether `line` of a sheet is one of the lines the sheet may hold.
-    fn allowed(line: &str) -> bool {
-        let fixed = [
-            TITLE,
-            "",
-            COMPLETE,
-            INCOMPLETE,
-            NO_DETECTOR,
-            STOPPED_FIRST,
-            NO_INSTANCE,
-            "| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás |",
-            "|---|---|---|",
-        ];
-        if fixed.contains(&line) {
-            return true;
-        }
-        if DefectId::ALL
-            .iter()
-            .any(|defect| line == format!("## {defect}: {}", defect.title()))
-        {
+    /// The defect whose section `line` opens, if it is a section heading.
+    fn heading(line: &str) -> Option<DefectId> {
+        DefectId::ALL
+            .into_iter()
+            .find(|defect| line == format!("## {defect}: {}", defect.title()))
+    }
+
+    /// Whether `line` of a sheet is one of the lines the sheet may hold in
+    /// the section of `defect`, `None` before the first section.
+    fn allowed(defect: Option<DefectId>, line: &str) -> bool {
+        let fixed = [TITLE, "", COMPLETE, INCOMPLETE, NO_DETECTOR, STOPPED_FIRST];
+        if fixed.contains(&line) || heading(line).is_some() {
             return true;
         }
         if let Some(instant) = line
@@ -689,6 +890,14 @@ mod tests {
         {
             return instant.ends_with('Z') && DateTime::parse_from_rfc3339(instant).is_ok();
         }
+        // Everything else belongs to a defect's section, whose table has
+        // the shape of its own head.
+        let Some(defect) = defect else {
+            return false;
+        };
+        if line == NO_INSTANCE || table_head(defect).lines().any(|head| head == line) {
+            return true;
+        }
         let Some(cells) = line
             .strip_prefix("| ")
             .and_then(|rest| rest.strip_suffix(" |"))
@@ -696,17 +905,35 @@ mod tests {
             return false;
         };
         let cells: Vec<&str> = cells.split(" | ").collect();
-        let [rows, paths, proposed] = cells.as_slice() else {
-            return false;
+        let (rows, paths, current, proposed) = match (shows_current(defect), cells.as_slice()) {
+            (false, [rows, paths, proposed]) => (rows, paths, None, proposed),
+            (true, [rows, paths, current, proposed]) => (rows, paths, Some(current), proposed),
+            _ => return false,
         };
         (*rows == NOTHING || is_id_list(rows))
             && (*paths == NOTHING || is_path_list(paths))
+            // A post's date in the current database, or none.
+            && current.is_none_or(|current| *current == NO_DATE || is_day(current))
             && ([IMPORTED_UNCHANGED, EDITORS_DECIDE, FIXED_IN_SOURCE].contains(proposed)
-                || is_shown_value(proposed))
+                || is_shown_value(defect, proposed))
+    }
+
+    /// The first line of `sheet` that [`allowed`] refuses in the section it
+    /// stands in, or `None` when every line is allowed.
+    fn first_refused(sheet: &str) -> Option<&str> {
+        let mut section = None;
+        for line in sheet.lines() {
+            if !allowed(section, line) {
+                return Some(line);
+            }
+            section = heading(line).or(section);
+        }
+        None
     }
 
     #[test]
     fn the_line_check_refuses_content_and_the_reports_english_words() {
+        let d2 = Some(DefectId::D2);
         for line in [
             "| 55 | /posts/55 | Synthetic title |",
             "| Próba Szerző | /posts/55 | 7 |",
@@ -720,12 +947,52 @@ mod tests {
             "| 55 | /posts/55 | generic |",
             "| 5 | - | published |",
             "| 65 | /posts/65 | none |",
+            // D1's and D5's wording and column stay in their tables.
+            "| 55 | /posts/55 | dátum nélkül |",
+            "| 21 | /posts/21 | 2021-09-30 | 2021-10-01 |",
+            "| Azonosítók | Megnyitás az élő honlapon | Dátum a jelenlegi adatbázisban | Javasolt \
+             megoldás |",
+            "|---|---|---|---|",
         ] {
-            assert!(!allowed(line), "{line}");
+            assert!(!allowed(d2, line), "{line}");
         }
-        assert!(allowed("| 393, 398 | - | 398 |"));
-        assert!(allowed("| 4, 9 | /search/label/4, /search/label/9 | 9 |"));
-        assert!(allowed("| - | - | \\[26, 29\\] |"));
+        assert!(allowed(d2, "| 393, 398 | - | 398 |"));
+        assert!(allowed(
+            d2,
+            "| 4, 9 | /search/label/4, /search/label/9 | 9 |"
+        ));
+        assert!(allowed(d2, "| - | - | \\[26, 29\\] |"));
+        assert!(allowed(d2, "| 55 | /posts/55 | nincs |"));
+
+        for (defect, line) in [
+            (DefectId::D1, "| 21 | /posts/21 | 2021-10-01 |"),
+            (
+                DefectId::D1,
+                "| 21 | /posts/21 | Synthetic title | 2021-10-01 |",
+            ),
+            (DefectId::D1, "| 21 | /posts/21 | 21 | 2021-10-01 |"),
+            (DefectId::D5, "| 65 | - | 1970-01-01 | nincs |"),
+            (DefectId::D5, "| 65 | - | 1970-01-01 | none |"),
+            (DefectId::D5, "| 65 | - | none | dátum nélkül |"),
+            (
+                DefectId::D5,
+                "| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás |",
+            ),
+            (DefectId::D5, "|---|---|---|"),
+        ] {
+            assert!(!allowed(Some(defect), line), "{defect}: {line}");
+        }
+        for (defect, line) in [
+            (DefectId::D1, "| 21 | /posts/21 | 2021-09-30 | 2021-10-01 |"),
+            (DefectId::D1, "| 22 | - | 2019-03-02 | 2019-03-03 |"),
+            (DefectId::D5, "| 65 | - | 1970-01-01 | dátum nélkül |"),
+            (DefectId::D5, "| 65 | - | dátum nélkül | dátum nélkül |"),
+        ] {
+            assert!(allowed(Some(defect), line), "{defect}: {line}");
+        }
+        // A table row before the first section is not one of the sheet's.
+        assert!(!allowed(None, "| 393, 398 | - | 398 |"));
+        assert!(!allowed(None, NO_INSTANCE));
     }
 
     proptest! {
@@ -735,9 +1002,8 @@ mod tests {
             let sheet = render(snapshot_at, &part);
             prop_assert!(sheet.ends_with('\n'));
             prop_assert!(!sheet.contains('\r'));
-            for line in sheet.lines() {
-                prop_assert!(allowed(line), "{:?} in\n{}", line, sheet);
-            }
+            let refused = first_refused(&sheet);
+            prop_assert!(refused.is_none(), "{:?} in\n{}", refused, sheet);
             // One table row per instance and per row fixed in the source,
             // none for a stale entry or an N7 entry no longer needed.
             let instances = part
@@ -747,7 +1013,11 @@ mod tests {
                 .count();
             let rows = sheet
                 .lines()
-                .filter(|line| line.starts_with("| ") && !TABLE_HEAD.starts_with(line))
+                .filter(|line| {
+                    line.starts_with("| ")
+                        && !TABLE_HEAD.starts_with(line)
+                        && !DATE_TABLE_HEAD.starts_with(line)
+                })
                 .count();
             prop_assert_eq!(rows, instances);
             prop_assert_eq!(

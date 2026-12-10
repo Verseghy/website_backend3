@@ -41,6 +41,7 @@ use super::{
 use crate::support::{
     TempMedia,
     admin_probe::account_with,
+    stale_save::unversioned,
     trash::{assert_trash_routes, bulk_step, call, post_json},
     with_server,
 };
@@ -204,7 +205,16 @@ async fn the_trash_filter_lists_the_trashed_authors_to_edit_authors_only() {
         let list = async |user: &User, query: &str| {
             let path = format!("{LIST}?{query}");
             let response = call(&server, &ctx, Method::GET, &path, Some(user)).await;
-            (response.status_code(), response.json::<Value>())
+            let body = response.json::<Value>();
+            let status = response.status_code();
+            (
+                status,
+                if status == StatusCode::OK {
+                    unversioned(body)
+                } else {
+                    body
+                },
+            )
         };
         let row = json!({
             "id": trashed,

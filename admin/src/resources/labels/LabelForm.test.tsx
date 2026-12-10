@@ -12,7 +12,6 @@ import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { AccessAction } from "@/bindings/AccessAction"
-import type { LabelResponse } from "@/bindings/LabelResponse"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
@@ -20,16 +19,20 @@ import {
   LABEL_EDITOR,
   mountLabelsAdmin,
   refusal,
+  type LabelFixture,
 } from "@/test/labels-admin"
 
+/** The version of the second label as the form reads it (ADR 0064). */
+const LABEL_VERSION = "2026-11-30T07:00:00.000002Z"
+
 /** Two invented labels; the first one's name is longer than a list cell. */
-const LABELS: readonly LabelResponse[] = [
+const LABELS: readonly LabelFixture[] = [
   {
     id: 1,
     name: "Nagyon hosszú nevű próbacímke a negyven betűn túl",
     color: "#1E88E5",
   },
-  { id: 2, name: "Hírek", color: "#E53935" },
+  { id: 2, name: "Hírek", color: "#E53935", version: LABEL_VERSION },
 ]
 
 const { save_and_back, save_and_edit, save_and_new, pick_color } = hu.app.form
@@ -243,8 +246,16 @@ describe("editing a label", () => {
       await screen.findByText("Rövid", undefined, AFTER_NAVIGATION)
     ).toBeInTheDocument()
     // The record's id stays out of the body: the server refuses it (SHR-10).
+    // The version is the one that the fake API gave the label (ADR 0064).
     expect(api.saves).toEqual([
-      { request: "PUT /labels/1", body: { name: "Rövid", color: "#1E88E5" } },
+      {
+        request: "PUT /labels/1",
+        body: {
+          name: "Rövid",
+          color: "#1E88E5",
+          version: "2026-11-30T08:00:00.000001Z",
+        },
+      },
     ])
   })
 
@@ -279,9 +290,15 @@ describe("editing a label", () => {
 
     await click(save_and_back)
     await arrivedAt(router, "/admin/labels")
+    // The second save is based on the version that the first one stored,
+    // which the form noted as its own (ADR 0064).
     expect(api.saves.map(({ body }) => body)).toEqual([
-      { name: "Hírek A", color: "#43A047 " },
-      { name: "Hírek ABC", color: "#43A047" },
+      { name: "Hírek A", color: "#43A047 ", version: LABEL_VERSION },
+      {
+        name: "Hírek ABC",
+        color: "#43A047",
+        version: "2026-11-30T08:00:00.000002Z",
+      },
     ])
   })
 
@@ -456,6 +473,144 @@ describe("a label read again under an open form", () => {
     await act(() => queryClient.invalidateQueries())
     await waitFor(() => expect(colourInput()).toHaveValue("#8E24AA"))
     expect(await nameInput()).toHaveValue("Hírek ma")
+  })
+})
+
+describe("a save over a newer version (ADR 0064)", () => {
+  const { message, load, overwrite } = hu.app.form.stale_save
+
+  /** The notice of a refused save, once it is on screen. */
+  const staleNotice = () => screen.findByTestId("stale-save")
+
+  /**
+   * Opens label 2, types into its name, and has another editor save it.
+   *
+   * @returns as `mount`, and the label as the other editor saved it.
+   */
+  async function typedThenSavedElsewhere() {
+    const mounted = mount("/admin/labels/2")
+    await userEvent.type(await nameInput(), " ma")
+    const other = mounted.api.changeElsewhere({
+      id: 2,
+      name: "Más",
+      color: "#8E24AA",
+    })
+    return { ...mounted, other }
+  }
+
+  it("is refused, keeps what was typed and says what the two buttons do", async () => {
+    const { api, router } = await typedThenSavedElsewhere()
+    const read = api.stored(2)
+    expectLoggedRejection()
+    await click(save_and_back)
+    const notice = await staleNotice()
+    expect(notice).toHaveRole("alert")
+    expect(notice).toHaveFocus()
+    expect(notice).toHaveTextContent(hu.errors.record_changed)
+    expect(notice).toHaveTextContent(message)
+    // Based on the version that the form read, with the typed values.
+    expect(api.saves.at(-1)?.body).toEqual({
+      name: "Hírek ma",
+      color: "#E53935",
+      version: LABEL_VERSION,
+    })
+    expect(read?.name).toBe("Más")
+    expect(router.state.location.pathname).toBe("/admin/labels/2")
+    expect(await nameInput()).toHaveValue("Hírek ma")
+    // Not a field's message, nor a notification besides the notice.
+    expect(await nameInput()).not.toHaveAttribute("aria-invalid", "true")
+  })
+
+  it("is refused also when nothing was changed", async () => {
+    const { api } = mount("/admin/labels/2")
+    await nameInput()
+    api.changeElsewhere({ id: 2, name: "Hírek", color: "#E53935" })
+    expectLoggedRejection()
+    await click(save_and_edit)
+    await staleNotice()
+    expect(api.saves.at(-1)?.body).toMatchObject({ version: LABEL_VERSION })
+  })
+
+  it("loads the newer version in the place of what was typed", async () => {
+    const { api, other } = await typedThenSavedElsewhere()
+    expectLoggedRejection()
+    await click(save_and_edit)
+    const notice = await staleNotice()
+    await userEvent.click(within(notice).getByRole("button", { name: load }))
+    await waitFor(() => expect(screen.queryByTestId("stale-save")).toBeNull())
+    expect(await nameInput()).toHaveValue("Más")
+    expect(colourInput()).toHaveValue("#8E24AA")
+    // The next save is based on the version that was loaded, and is stored.
+    await userEvent.type(await nameInput(), " is")
+    await click(save_and_edit)
+    await waitFor(() =>
+      expect(api.saves.at(-1)?.body).toEqual({
+        name: "Más is",
+        color: "#8E24AA",
+        version: other.version,
+      })
+    )
+    await waitFor(() => expect(api.stored(2)?.name).toBe("Más is"))
+  })
+
+  it("saves over it on purpose, as the button that was pressed would have", async () => {
+    const { api, router } = await typedThenSavedElsewhere()
+    expectLoggedRejection()
+    await click(save_and_back)
+    const notice = await staleNotice()
+    await userEvent.click(
+      within(notice).getByRole("button", { name: overwrite })
+    )
+    // „Mentés és vissza” leads back to the list.
+    await arrivedAt(router, "/admin/labels")
+    expect(api.saves.at(-1)?.body).toEqual({
+      name: "Hírek ma",
+      color: "#E53935",
+      version: LABEL_VERSION,
+      overwrite: true,
+    })
+    expect(api.stored(2)).toMatchObject({ name: "Hírek ma", color: "#E53935" })
+  })
+
+  it("stays based on the version that was typed into when the record is read again", async () => {
+    const { api, queryClient } = await typedThenSavedElsewhere()
+    await act(() => queryClient.invalidateQueries())
+    // The newer colour fills the input that nobody typed into…
+    await waitFor(() => expect(colourInput()).toHaveValue("#8E24AA"))
+    expectLoggedRejection()
+    await click(save_and_edit)
+    // …but the save would replace the newer name: it is refused.
+    await staleNotice()
+    expect(api.saves.at(-1)?.body).toMatchObject({ version: LABEL_VERSION })
+  })
+
+  it("moves on to the version that was read again while nothing was typed", async () => {
+    const { api, queryClient } = mount("/admin/labels/2")
+    await nameInput()
+    const other = api.changeElsewhere({ id: 2, name: "Más", color: "#8E24AA" })
+    await act(() => queryClient.invalidateQueries())
+    await waitFor(async () => expect(await nameInput()).toHaveValue("Más"))
+    await userEvent.type(await nameInput(), " ma")
+    await click(save_and_edit)
+    await waitFor(() =>
+      expect(api.saves.at(-1)?.body).toEqual({
+        name: "Más ma",
+        color: "#8E24AA",
+        version: other.version,
+      })
+    )
+    expect(screen.queryByTestId("stale-save")).toBeNull()
+  })
+
+  it("is not refused for the form's own earlier save", async () => {
+    const { api } = mount("/admin/labels/2")
+    await userEvent.type(await nameInput(), " ma")
+    await click(save_and_edit)
+    await waitFor(() => expect(api.stored(2)?.name).toBe("Hírek ma"))
+    await userEvent.type(await nameInput(), "!")
+    await click(save_and_edit)
+    await waitFor(() => expect(api.stored(2)?.name).toBe("Hírek ma!"))
+    expect(screen.queryByTestId("stale-save")).toBeNull()
   })
 })
 

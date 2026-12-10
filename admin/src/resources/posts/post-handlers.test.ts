@@ -27,6 +27,7 @@ const POST = {
   featured: true,
   date: "2026-10-24",
   published: true,
+  version: "2026-11-30T08:00:00.000001Z",
 }
 
 /** An invented draft with nothing that a draft may lack. */
@@ -55,6 +56,9 @@ describe("parsePost", () => {
     ["an array", [POST]],
     ["an id as text", { ...POST, id: "7" }],
     ["no title", { ...POST, title: undefined }],
+    // A save from it would be based on no version (ADR 0064).
+    ["no version", { ...POST, version: undefined }],
+    ["a version that is no text", { ...POST, version: 1 }],
     ["no description member", { ...POST, description: undefined }],
     ["a description that is not text", { ...POST, description: 5 }],
     ["no colour", { ...POST, color: null }],

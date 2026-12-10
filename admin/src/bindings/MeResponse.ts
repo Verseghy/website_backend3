@@ -60,4 +60,10 @@ access: { [key in string]: Array<AccessAction> },
  * that „Fiókom” offers to turn it on or off. A set-up that no code has
  * confirmed yet does not count.
  */
-totp_enabled: boolean, };
+totp_enabled: boolean, 
+/**
+ * The version of the account that this answer shows, its `updated_at` as
+ * an RFC 3339 instant in UTC: a save of „Fiókom” sends it back unchanged
+ * as `version` (ADR 0064). Compare it only for equality, as text.
+ */
+version: string, };

@@ -7,8 +7,10 @@
 //!   lifetime, whose `expires_at` is its own `exp`. The sign-in is recorded
 //!   like the browser's (`last_login_at`, the `login` entry).
 //! - Every refusal is the browser sign-in's, byte for byte: the one `401`
-//!   for every credential failure, an account with two-factor on included,
-//!   the `422` and the `413`. An account that must change its password gets
+//!   for every credential failure, the `422` and the `413`. The right
+//!   password of an account with two-factor on gets the same `401`, where
+//!   the browser's sign-in goes on to its code step (`auth_totp.rs`). An
+//!   account that must change its password gets
 //!   `403 password_change_required` (`auth_password_step.rs`). So the
 //!   endpoint never issues a `password_change` or `mfa` token.
 //! - A Bearer request is exempt from the `Origin` check only without a
@@ -245,8 +247,9 @@ async fn every_credential_failure_is_the_browser_sign_in_s_401_byte_for_byte() {
         })
         .await;
         // The token is never an `mfa` token (ADR 0006 §3): until the token's
-        // TOTP code exists, such an account gets the one 401, as at the
-        // browser sign-in (research: DECISIONS R15 (D74)).
+        // TOTP code exists, such an account gets the one 401 of a wrong
+        // password (research: DECISIONS R15 (D74)), while the browser's
+        // sign-in goes on to its code step.
         account(&ctx, "ketlepcsos@example.test", |new| {
             new.totp_enabled_at = ActiveValue::Set(Some(start().fixed_offset()));
         })
@@ -280,7 +283,11 @@ async fn every_credential_failure_is_the_browser_sign_in_s_401_byte_for_byte() {
             let body = json!({ "email": email, "password": password });
             let login = server.post(LOGIN).json(&body).await;
             let token = server.post(TOKEN).json(&body).await;
-            assert_eq!(observable(&token), observable(&login), "{case}");
+            if case == "two-factor on" {
+                assert_eq!(login.text(), r#"{"step":"totp"}"#);
+            } else {
+                assert_eq!(observable(&token), observable(&login), "{case}");
+            }
             assert!(token.maybe_header("set-cookie").is_none(), "{case}");
             answers.push((case, observable(&token)));
         }

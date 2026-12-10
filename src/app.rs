@@ -151,8 +151,9 @@ use crate::{
         self,
         admin::{
             auth::SignInRules, credentials::ResetLinks, media::MediaUploads,
-            media_library::MediaLibrary, origin::set_admin_origin, password_hashing,
-            post_links::PostLinks, session::SessionLimits, two_factor::TwoFactorSettings,
+            media_library::MediaLibrary, origin::set_admin_origin, pages::PageLinks,
+            password_hashing, post_links::PostLinks, session::SessionLimits,
+            two_factor::TwoFactorSettings,
         },
         admin_ui::{self, DistRequirement},
         compression::Compression,
@@ -561,6 +562,9 @@ impl Hooks for App {
         // The public site address of the posts' preview links and public
         // addresses (ADR 0018 §1.5).
         ctx.shared_store.insert(PostLinks::new(&settings));
+        // The public site address of the pages' „Megnyitás a honlapon”
+        // (ADR 0018 §2.5).
+        ctx.shared_store.insert(PageLinks::new(&settings));
         // The handles of the DeleteOwnedFiles worker: the media settings and
         // the file-owner registry, refused here when a name in it is not a
         // plain identifier, because the worker writes the names into SQL.

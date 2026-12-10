@@ -136,7 +136,13 @@ test.describe("the sign-in screen", () => {
       name: "Másik Próbafiók",
       email: "masik@example.org",
     }
-    const otherLabel = { id: 1, name: "A másik fiók címkéje", color: "#1E88E5" }
+    const otherLabel = {
+      id: 1,
+      name: "A másik fiók címkéje",
+      color: "#1E88E5",
+      // Every answer of an edited record holds its version (ADR 0064).
+      version: "2026-12-01T08:00:00.000001Z",
+    }
     const menu = page.getByRole("button", { name: "Profil" })
     const labels = page
       .locator('[data-sidebar="content"]')

@@ -5,7 +5,10 @@
  *
  * - Off: „Bekapcsolás” asks the server for a new secret, which this page
  *   shows once, as a QR code for an authenticator app and as base32 text for
- *   one that takes it typed in. One code of the app turns two-factor on.
+ *   one that takes it typed in. The password and one code of the app turn
+ *   two-factor on (ADR 0069). A wrong password is shown at its input and
+ *   keeps the secret on the page, so the app that has scanned it still
+ *   confirms it with the right password.
  *   „Mégse” only hides the secret: a set-up that is never confirmed turns
  *   nothing on, and the next start replaces its secret.
  * - On: the password and a current code turn it off.
@@ -293,7 +296,8 @@ interface ConfirmFormProps {
 }
 
 /**
- * The started set-up: the secret in both forms and the first code.
+ * The started set-up: the secret in both forms, the password and the first
+ * code.
  *
  * @param props - see {@link ConfirmFormProps}.
  */
@@ -306,13 +310,18 @@ function ConfirmForm({
 }: ConfirmFormProps) {
   const t = useT()
   const notify = useNotify()
-  const form = useForm<FieldValues>({ defaultValues: { code: "" } })
+  const form = useForm<FieldValues>({
+    defaultValues: { current_password: "", code: "" },
+  })
   const { isSubmitting } = useFormState({ control: form.control })
   useNotifyIsFormInvalid(form.control)
   const submit = form.handleSubmit(async (values) => {
     report(null)
     try {
-      await confirm({ code: String(values.code ?? "") })
+      await confirm({
+        current_password: String(values.current_password ?? ""),
+        code: String(values.code ?? ""),
+      })
       notify(ENABLED, { type: "success" })
       done()
     } catch (error) {
@@ -344,6 +353,8 @@ function ConfirmForm({
           data-testid="totp-qr"
         />
         <SecretText secret={started.secret} />
+        <p className="text-sm">{t("auth.two_factor.confirm_intro")}</p>
+        <PasswordInput />
         <CodeInput />
         <div className="flex gap-2">
           <Button
@@ -398,8 +409,26 @@ function SecretText({ secret }: { readonly secret: string }) {
   )
 }
 
+/**
+ * The input of the current password, which both changes take (ADR 0006 §6,
+ * as ADR 0069 amends it for the set-up). A refusal of the password is shown
+ * here.
+ */
+function PasswordInput() {
+  return (
+    <TextInput
+      label={PASSWORD_LABEL}
+      source="current_password"
+      type="password"
+      autoComplete="current-password"
+      validate={REQUIRED}
+      aria-required
+    />
+  )
+}
+
 /** The input of a six-digit code, which phones fill from the app. */
-function CodeInput() {
+export function CodeInput() {
   return (
     <TextInput
       label={CODE_LABEL}
@@ -459,14 +488,7 @@ function DisableForm({ disable, done, report }: DisableFormProps) {
         }}
       >
         <p className="text-sm">{t("auth.two_factor.disable_intro")}</p>
-        <TextInput
-          label={PASSWORD_LABEL}
-          source="current_password"
-          type="password"
-          autoComplete="current-password"
-          validate={REQUIRED}
-          aria-required
-        />
+        <PasswordInput />
         <CodeInput />
         <Button
           type="submit"

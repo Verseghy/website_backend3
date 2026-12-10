@@ -46,7 +46,7 @@ use backend3::{
         api_path::{ADMIN_API_PREFIX, ApiFamily, api_family},
         authz::{AccountGrants, Permission, Requirement, Role},
         session::SessionScope,
-        session_cookie::SESSION_COOKIE_NAME,
+        session_cookie::{MFA_COOKIE_NAME, SESSION_COOKIE_NAME},
     },
 };
 use loco_rs::{
@@ -63,12 +63,13 @@ use crate::support::{
 };
 
 /// The routes allowed to be `Public`: the sign-in steps, which issue the
-/// session and so cannot ask for one (ADR 0006 §3, §4), that is the browser's
-/// sign-in and the scripts' Bearer token endpoint, and the use of a reset link,
-/// by someone who cannot sign in (§5). The two-factor step joins this list
-/// with its slice; nothing else ever does.
-const PUBLIC_ROUTES: [(&str, &str); 3] = [
+/// session and so cannot ask for one (ADR 0006 §3, §4), namely the browser's
+/// sign-in, its two-factor step, which reads the `mfa` cookie itself, and the
+/// scripts' Bearer token endpoint; and the use of a reset link, by someone
+/// who cannot sign in (§5). Nothing else ever joins this list.
+const PUBLIC_ROUTES: [(&str, &str); 4] = [
     ("POST", "/api/admin/auth/login"),
+    ("POST", "/api/admin/auth/totp"),
     ("POST", "/api/admin/auth/token"),
     ("POST", "/api/admin/auth/reset-password"),
 ];
@@ -334,9 +335,23 @@ impl RefusedTokens {
     }
 }
 
+/// Where a refused token travels in [`assert_every_guarded_route_needs_a_session`].
+#[derive(Debug, Clone, Copy)]
+enum Carrier {
+    /// The session cookie, `__Host-admin_session`.
+    SessionCookie,
+    /// The `Authorization: Bearer` header of a script.
+    Bearer,
+    /// The two-factor step's own cookie, `__Host-admin_mfa`, which only that
+    /// step reads (ADR 0006 §4).
+    MfaCookie,
+}
+
 /// Asserts that every route of `routes` but the `Public` ones answers
 /// `server` the `401` envelope without a session, to a deactivated admin
-/// and to an `mfa` token, and, where the route does not accept that scope,
+/// and to an `mfa` token, whether it comes as the session cookie, as a
+/// Bearer token or in its own `__Host-admin_mfa` cookie (ADR 0006 §4,
+/// "Restricted scopes"), and, where the route does not accept that scope,
 /// to a `password_change` session; each before the handler, its path
 /// parameters or its body are read.
 ///
@@ -372,11 +387,16 @@ async fn assert_every_guarded_route_needs_a_session(
             ("no session".to_owned(), None),
             (
                 "a deactivated admin".to_owned(),
-                Some(tokens.deactivated.as_str()),
+                Some((Carrier::SessionCookie, tokens.deactivated.as_str())),
             ),
         ];
         for (whose, token) in &tokens.mfa {
-            cases.push((format!("{whose} mfa token"), Some(token.as_str())));
+            for carrier in [Carrier::SessionCookie, Carrier::Bearer, Carrier::MfaCookie] {
+                cases.push((
+                    format!("{whose} mfa token as {carrier:?}"),
+                    Some((carrier, token.as_str())),
+                ));
+            }
         }
         // The route's own declaration decides, so this walk checks that the
         // guard honours it; `only_the_own_account_routes_accept_a_password_change_session`
@@ -385,7 +405,7 @@ async fn assert_every_guarded_route_needs_a_session(
             for (whose, token) in &tokens.password_change {
                 cases.push((
                     format!("{whose} password_change session"),
-                    Some(token.as_str()),
+                    Some((Carrier::SessionCookie, token.as_str())),
                 ));
             }
         }
@@ -395,11 +415,18 @@ async fn assert_every_guarded_route_needs_a_session(
                 // From the admin origin, so that a write passes the
                 // `Origin` check and reaches the session check
                 // (`tests/requests/admin_origin.rs` walks the other origins).
-                Some(token) => {
-                    request
-                        .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
-                        .add_header(ORIGIN, ADMIN_ORIGIN)
-                        .await
+                Some((carrier, token)) => {
+                    let request = request.add_header(ORIGIN, ADMIN_ORIGIN);
+                    match carrier {
+                        Carrier::SessionCookie => {
+                            request.add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
+                        }
+                        Carrier::Bearer => request.authorization_bearer(token),
+                        Carrier::MfaCookie => {
+                            request.add_header(COOKIE, format!("{MFA_COOKIE_NAME}={token}"))
+                        }
+                    }
+                    .await
                 }
                 None => request.await,
             };

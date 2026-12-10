@@ -360,17 +360,20 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
                 let cell = escape_cell(row.table);
                 assert!(markdown.contains(&cell), "{cell} in {markdown}");
             }
-            // D8 ran over the empty table, so the Defects part is complete
-            // without a record, and the sheet says that no case was found.
+            // D8, then D1 and D5 ran over the empty tables, in the order of
+            // their steps, so the Defects part is complete without a record,
+            // and the sheet says for each, in the order of §8.1, that no
+            // case was found.
             assert_eq!(
                 summary["defects"],
                 json!({
-                    "complete": true, "checked": ["D8"], "uncovered": 0, "refused": 0, "records": [],
+                    "complete": true, "checked": ["D8", "D1", "D5"], "uncovered": 0, "refused": 0,
+                    "records": [],
                 }),
                 "{mode}"
             );
             assert!(
-                markdown.contains("\nChecked: D8. Instances: 0 ("),
+                markdown.contains("\nChecked: D8, D1, D5. Instances: 0 ("),
                 "{markdown}"
             );
             let sheet = fs::read_to_string(paths.report().join("signoff.md")).expect("signoff.md");
@@ -381,9 +384,11 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
             );
             assert!(
                 sheet.ends_with(&format!(
-                    "\n\n{}\n\n## D8: Többször szereplő címkenevek\n\n{}\n",
-                    signoff::COMPLETE,
-                    signoff::NO_INSTANCE
+                    "\n\n{complete}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n{none}\n\n\
+                     ## D5: Piszkozatok helykitöltő dátummal (1970-01-01)\n\n{none}\n\n\
+                     ## D8: Többször szereplő címkenevek\n\n{none}\n",
+                    complete = signoff::COMPLETE,
+                    none = signoff::NO_INSTANCE
                 )),
                 "{sheet}"
             );

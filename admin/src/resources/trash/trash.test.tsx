@@ -13,7 +13,6 @@ import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { AccessAction } from "@/bindings/AccessAction"
-import type { LabelResponse } from "@/bindings/LabelResponse"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
@@ -22,10 +21,11 @@ import {
   LABEL_EDITOR,
   mountLabelsAdmin,
   refusal,
+  type LabelFixture,
 } from "@/test/labels-admin"
 
 /** Two live labels and two in the trash, all invented. */
-const LABELS: readonly LabelResponse[] = [
+const LABELS: readonly LabelFixture[] = [
   { id: 1, name: "Hírek", color: "#1E88E5" },
   { id: 2, name: "Sport", color: "#E53935" },
   { id: 3, name: "Régi ünnep", color: "#43A047", deleted: DELETION },

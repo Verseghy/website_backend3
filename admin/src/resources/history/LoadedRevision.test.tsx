@@ -37,6 +37,12 @@ const HISTORIAN: MeResponse = {
 const { save_and_back, save_and_edit } = hu.app.form
 const { undo } = hu.history.revert
 
+/** The versions of the two labels as the page reads them (ADR 0064). */
+const [V1, V2] = ["2026-11-30T07:00:00.000001Z", "2026-11-30T07:00:00.000002Z"]
+
+/** The version that the fake API gives the first save. */
+const SAVED = "2026-11-30T08:00:00.000001Z"
+
 /**
  * A stored revision.
  *
@@ -71,8 +77,8 @@ async function mount(first = revision(1, "Régi", "#000000")) {
   const admin = mountLabelsAdmin(
     "/admin/labels/1",
     [
-      { id: 1, name: "Hírek", color: "#1E88E5" },
-      { id: 2, name: "Sport", color: "#E53935" },
+      { id: 1, name: "Hírek", color: "#1E88E5", version: V1 },
+      { id: 2, name: "Sport", color: "#E53935", version: V2 },
     ],
     HISTORIAN
   )
@@ -150,8 +156,8 @@ describe("„Visszaállítás erre a változatra”", () => {
     await click(save_and_edit)
     await screen.findByText("5. változat")
     expect(api.saves.map(({ body }) => body)).toEqual([
-      { name: "Régibb", color: "#000000", revert_of: 1 },
-      { name: "Régibb!", color: "#000000" },
+      { name: "Régibb", color: "#000000", revert_of: 1, version: V1 },
+      { name: "Régibb!", color: "#000000", version: SAVED },
     ])
   })
 
@@ -193,12 +199,15 @@ describe("„Visszaállítás erre a változatra”", () => {
     expect(screen.queryByRole("button", { name: undo })).toBeNull()
     expect(document.activeElement).toHaveRole("status")
     expect(document.activeElement).toBeEmptyDOMElement()
+    // The typed name would replace the name saved elsewhere, so the save,
+    // based on the version that was typed into, is refused (ADR 0064).
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
     await click(save_and_edit)
-    await waitFor(() =>
-      expect(api.saves.map(({ body }) => body)).toEqual([
-        { name: "Hírek ma", color: "#8E24AA" },
-      ])
-    )
+    expect(await screen.findByTestId("stale-save")).toBeVisible()
+    expect(api.saves.map(({ body }) => body)).toEqual([
+      { name: "Hírek ma", color: "#8E24AA", version: V1 },
+    ])
+    await expectForm("Hírek ma", "#8E24AA")
   })
 
   it("stays loaded in an input that the record agreed with, when the record is read again", async () => {
@@ -213,12 +222,26 @@ describe("„Visszaállítás erre a változatra”", () => {
     await screen.findByRole("heading", { name: "Címke szerkesztése: Más" })
     await expectForm("Hír", "#1E88E5")
     await notice(2)
+    // The loaded name would replace the one saved elsewhere: refused, and
+    // saved over it on purpose, still as a revert (ADR 0064).
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
     await click(save_and_edit)
+    const stale = await screen.findByTestId("stale-save")
+    await notice(2)
+    await userEvent.click(
+      within(stale).getByRole("button", {
+        name: hu.app.form.stale_save.overwrite,
+      })
+    )
+    const body = { name: "Hír", color: "#1E88E5", revert_of: 2, version: V1 }
     await waitFor(() =>
       expect(api.saves.map(({ body }) => body)).toEqual([
-        { name: "Hír", color: "#1E88E5", revert_of: 2 },
+        body,
+        { ...body, overwrite: true },
       ])
     )
+    await screen.findByText("4. változat")
+    expect(screen.queryByTestId("stale-save")).toBeNull()
   })
 
   it("does not come back over what was typed since, when the record is read again", async () => {
@@ -267,7 +290,7 @@ describe("„Visszaállítás erre a változatra”", () => {
     await waitFor(() =>
       expect(router.state.location.pathname).toBe("/admin/labels")
     )
-    const body = { name: "Régi", color: "#000000", revert_of: 1 }
+    const body = { name: "Régi", color: "#000000", revert_of: 1, version: V1 }
     expect(api.saves.map((save) => save.body)).toEqual([body, body])
   })
 
