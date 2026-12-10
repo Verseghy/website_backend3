@@ -386,11 +386,35 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::posts::Entity>,
         )
         .serving("posts", &[AccessAction::History]),
-        // Pages (PAGE-01): the list and the record. `edit pages` reads, and so
-        // does `edit menu` for the menu form's page picker (ADR 0007 §4).
+        // Pages (PAGE-01, PAGE-02): the list and the record, which `edit pages`
+        // reads, and so does `edit menu` for the menu form's page picker
+        // (ADR 0007 §4); the create, the edit and the history, `edit pages`
+        // only (ADR 0018 §2.5).
         AdminRoute::get("/pages", pages::READ, pages::list).serving("pages", &[AccessAction::List]),
         AdminRoute::get("/pages/{id}", pages::READ, pages::show)
             .serving("pages", &[AccessAction::Show]),
+        AdminRoute::post("/pages", pages::WRITE, pages::create)
+            .serving("pages", &[AccessAction::Create]),
+        AdminRoute::put("/pages/{id}", pages::WRITE, pages::update)
+            .serving("pages", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/pages/{id}/revisions",
+            pages::HISTORY,
+            history::revisions::<models::pages::Entity>,
+        )
+        .serving("pages", &[AccessAction::History]),
+        AdminRoute::get(
+            "/pages/{id}/revisions/{no}",
+            pages::HISTORY,
+            history::revision::<models::pages::Entity>,
+        )
+        .serving("pages", &[AccessAction::History]),
+        AdminRoute::get(
+            "/pages/{id}/activity",
+            pages::HISTORY,
+            history::activity::<models::pages::Entity>,
+        )
+        .serving("pages", &[AccessAction::History]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -1217,9 +1241,10 @@ mod tests {
     }
 
     #[test]
-    fn pages_are_only_read_with_edit_pages_or_edit_menu() {
-        // ADR 0007 §4: `edit menu` for the menu form's page picker. The
-        // writes come with their own slices.
+    fn pages_are_read_with_edit_pages_or_edit_menu_and_written_with_edit_pages() {
+        // ADR 0007 §4: `edit menu` for the menu form's page picker, which
+        // neither writes a page nor reads its history; ADR 0018 §2.5: every
+        // other page operation needs `edit pages`.
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -1230,11 +1255,29 @@ mod tests {
             })
             .collect();
         let read = Requirement::AnyPermission(&[Permission::EditPages, Permission::EditMenu]);
+        let edit = Requirement::Permission(Permission::EditPages);
         assert_eq!(
             declared,
             [
                 (Method::GET, "/api/admin/pages".to_owned(), read),
                 (Method::GET, "/api/admin/pages/{id}".to_owned(), read),
+                (Method::POST, "/api/admin/pages".to_owned(), edit),
+                (Method::PUT, "/api/admin/pages/{id}".to_owned(), edit),
+                (
+                    Method::GET,
+                    "/api/admin/pages/{id}/revisions".to_owned(),
+                    edit,
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/pages/{id}/revisions/{no}".to_owned(),
+                    edit,
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/pages/{id}/activity".to_owned(),
+                    edit,
+                ),
             ]
         );
     }

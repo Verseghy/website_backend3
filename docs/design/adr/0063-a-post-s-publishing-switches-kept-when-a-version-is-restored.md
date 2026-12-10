@@ -1,6 +1,6 @@
 # 0063. A post's publishing switches kept when a version is restored
 
-- Status: Accepted (2026-12-09)
+- Status: Amended by [0073](0073-a-page-s-publishing-switch-kept-when-a-version-is-restored.md) (2026-12-10)
 - Decision questions: none: records the maintainer's answer of 2026-12-09 to item D209 of the third decision register (research: DECISIONS R49 (D209)), on whether restoring an old version of a post also brings back whether it was published and featured. It amends the "Revert" bullet of [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §4 for posts.
 
 ## Context

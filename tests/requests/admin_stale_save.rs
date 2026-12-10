@@ -4,7 +4,7 @@
 //! unless it says `overwrite: true`.
 //!
 //! What every resource shares is checked for each of them in turn (labels,
-//! authors, posts, accounts): the record's answers carry its stored version,
+//! authors, posts, pages, accounts): the record's answers carry its stored version,
 //! a save based on it goes through and answers the next one, a save based on
 //! an older one is refused, a save that changes no field included, and an
 //! overwrite on purpose replaces the newer version with its own revision. An
@@ -58,11 +58,18 @@ enum Resource {
     Labels,
     Authors,
     Posts,
+    Pages,
     Users,
 }
 
 impl Resource {
-    const ALL: [Self; 4] = [Self::Labels, Self::Authors, Self::Posts, Self::Users];
+    const ALL: [Self; 5] = [
+        Self::Labels,
+        Self::Authors,
+        Self::Posts,
+        Self::Pages,
+        Self::Users,
+    ];
 
     /// The resource's table and the segment of its routes.
     const fn table(self) -> &'static str {
@@ -70,6 +77,7 @@ impl Resource {
             Self::Labels => "labels",
             Self::Authors => "authors",
             Self::Posts => "posts",
+            Self::Pages => "pages",
             Self::Users => "users",
         }
     }
@@ -77,7 +85,7 @@ impl Resource {
     /// The member that [`Self::edited`] changes.
     const fn text_field(self) -> &'static str {
         match self {
-            Self::Posts => "title",
+            Self::Posts | Self::Pages => "title",
             _ => "name",
         }
     }
@@ -106,6 +114,13 @@ impl Resource {
                 "index_image",
                 "images",
             ],
+            Self::Pages => &[
+                "title",
+                "slug",
+                "internal_note",
+                "seo_description",
+                "published",
+            ],
             Self::Users => &["name", "email", "roles", "extra_permissions"],
         };
         let mut body = serde_json::Map::new();
@@ -127,6 +142,10 @@ impl Resource {
             Self::Authors => (
                 "/api/admin/authors",
                 json!({"name": "Alma szakkör", "description": null}),
+            ),
+            Self::Pages => (
+                "/api/admin/pages",
+                json!({"title": "Információ", "slug": null, "published": false}),
             ),
             Self::Users => (
                 "/api/admin/users",

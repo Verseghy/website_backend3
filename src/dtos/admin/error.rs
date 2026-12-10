@@ -47,7 +47,8 @@
 //!
 //! The shared write contract (the first writes, labels, parity SHR-10 and
 //! SHR-13) adds the refusals of a field that a create or an update cannot
-//! store: `field_required`, `field_too_long` (`params`: `max`),
+//! store: `field_required`, `field_too_long` (`params`: `max`), with the
+//! page's title `field_too_short` (`params`: `min`),
 //! `field_invalid_character`, `field_invalid_color`, with the first calendar
 //! day (the post's) `field_invalid_day` (`params`: `max_year`), since the own
 //! account page `field_invalid_email`, with the first entity image (the
@@ -74,6 +75,13 @@
 //! links (parity POS-H06) add `post.not_draft`, the `409` of a new preview
 //! token for a post that is published: only a draft has a preview link (ADR
 //! 0018 §1.5), whoever asks, so it is no `403` of the writer lock.
+//!
+//! The page writes (parity PAGE-01, PAGE-02; ADR 0018 §2.1, §2.3) add the
+//! `422` `page.slug_invalid`, a typed URL-név that the slug CHECK of the
+//! `pages` table would refuse, and the `409` `page.slug_taken`, a URL-név
+//! that a live page already has: the partial unique index decides, as for
+//! a label's name. Both are the page's own, since no other resource has a
+//! slug.
 //!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
@@ -290,6 +298,10 @@ pub enum ErrorCode {
     /// limit, counted in characters once trimmed. `field`: the field;
     /// `params`: `max`, the limit.
     FieldTooLong,
+    /// `422`: a text field of a create or an update is shorter than its
+    /// least length, counted in characters once trimmed, but not empty.
+    /// `field`: the field; `params`: `min`, the least length.
+    FieldTooShort,
     /// `422`: a text field of a create or an update holds the character
     /// U+0000, which the database cannot store. `field`: the field.
     FieldInvalidCharacter,
@@ -362,6 +374,15 @@ pub enum ErrorCode {
     /// has a preview link; a published post is seen at its public address.
     #[serde(rename = "post.not_draft")]
     PostNotDraft,
+    /// `422`: a page's URL-név (slug) holds a character other than the
+    /// lowercase letters `a` to `z`, the digits and `-`. `field`: `slug`.
+    #[serde(rename = "page.slug_invalid")]
+    PageSlugInvalid,
+    /// `409`: a page that is not in the trash already has the URL-név (slug).
+    /// `field`: `slug`; `params`: `slug`, the slug that the save would have
+    /// stored, typed or made from the title.
+    #[serde(rename = "page.slug_taken")]
+    PageSlugTaken,
     /// `409`: another account, one in the trash included, already has the
     /// e-mail address, compared without regard to case. `field`: `email`;
     /// `params`: `email`, the address as sent, trimmed.
@@ -556,6 +577,7 @@ impl ErrorCode {
             // (SHR-13).
             | Self::FieldRequired
             | Self::FieldTooLong
+            | Self::FieldTooShort
             | Self::FieldInvalidCharacter
             | Self::FieldInvalidColor
             | Self::FieldInvalidDay
@@ -566,6 +588,7 @@ impl ErrorCode {
             | Self::PostDateRequired
             | Self::PostAuthorRequired
             | Self::PostIndexImageRequired
+            | Self::PageSlugInvalid
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
@@ -587,6 +610,7 @@ impl ErrorCode {
             | Self::AuthorHasLivePosts
             | Self::AuthorHasPosts
             | Self::PostNotDraft
+            | Self::PageSlugTaken
             | Self::UserEmailTaken
             | Self::MediaNameTaken
             | Self::MediaFileExists
@@ -675,6 +699,7 @@ impl ErrorCode {
             // fallbacks.
             Self::FieldRequired => "The field is required",
             Self::FieldTooLong => "The field is longer than its limit",
+            Self::FieldTooShort => "The field is shorter than its least length",
             Self::FieldInvalidCharacter => "The field holds a character that cannot be stored",
             Self::FieldInvalidColor => "The colour is not of the form #rrggbb",
             Self::FieldInvalidDay => "The day cannot be stored",
@@ -714,6 +739,10 @@ impl ErrorCode {
             Self::PostNotDraft => {
                 "Only a draft has a preview link to replace; the post is published"
             }
+            Self::PageSlugInvalid => {
+                "The slug may hold only the lowercase letters a to z, the digits and hyphens"
+            }
+            Self::PageSlugTaken => "A page that is not in the trash already has this slug",
             Self::UserEmailTaken => {
                 "Another account already has this e-mail address, compared without regard to case"
             }
@@ -900,6 +929,7 @@ mod tests {
             (ErrorCode::SearchInvalidTerm, 422, "search.invalid_term"),
             (ErrorCode::FieldRequired, 422, "field_required"),
             (ErrorCode::FieldTooLong, 422, "field_too_long"),
+            (ErrorCode::FieldTooShort, 422, "field_too_short"),
             (
                 ErrorCode::FieldInvalidCharacter,
                 422,
@@ -938,6 +968,8 @@ mod tests {
                 "post.index_image_required",
             ),
             (ErrorCode::PostNotDraft, 409, "post.not_draft"),
+            (ErrorCode::PageSlugInvalid, 422, "page.slug_invalid"),
+            (ErrorCode::PageSlugTaken, 409, "page.slug_taken"),
             (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
             (ErrorCode::UserOwnEmail, 403, "user.own_email"),
             (ErrorCode::UserOwnGrants, 403, "user.own_grants"),
@@ -1030,7 +1062,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "page.slug_invalid" | "page.slug_taken" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

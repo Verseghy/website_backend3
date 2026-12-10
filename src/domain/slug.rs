@@ -9,8 +9,9 @@
 //!
 //! A generated slug is never empty, has at most [`SLUG_MAX_CHARS`]
 //! characters, all of them `a`-`z`, `0`-`9` or `-`, never starts or ends with
-//! `-` and never holds `--`. A typed or an imported slug may look otherwise:
-//! those are not made here.
+//! `-` and never holds `--`. A typed or an imported slug may look otherwise,
+//! within the `pages_slug_format` CHECK of the `pages` table, which [`is_slug`]
+//! answers before a save: an editor who types `a--b` gets it (ADR 0018 §2.1).
 
 use std::collections::BTreeSet;
 
@@ -36,6 +37,21 @@ pub fn generate(title: &str, taken: &BTreeSet<String>) -> String {
     } else {
         slug
     }
+}
+
+/// Whether `text` may be stored as a slug: not empty, and every character
+/// one of `a`-`z`, `0`-`9` and `-`, as the `pages_slug_format` CHECK of the
+/// `pages` table (`^[a-z0-9-]+$`) wants it (ADR 0009, ADR 0018 §2.1). The
+/// length is the caller's to check, against [`SLUG_MAX_CHARS`], so that a
+/// long slug is refused as a long text.
+///
+/// - `text`: the trimmed slug as the editor typed it.
+#[must_use]
+pub fn is_slug(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|char| matches!(char, 'a'..='z' | '0'..='9' | '-'))
 }
 
 /// Steps 1 to 7 of ADR 0018 §2.3: the slug that `title` alone gives.
@@ -103,6 +119,34 @@ mod tests {
             && !slug.starts_with('-')
             && !slug.ends_with('-')
             && !slug.contains("--")
+    }
+
+    #[test]
+    fn a_typed_slug_holds_only_lowercase_ascii_letters_digits_and_hyphens() {
+        for slug in [
+            "menza",
+            "a",
+            "2026-2027",
+            "-",
+            "a--b",
+            "-menza-",
+            &"a".repeat(300),
+        ] {
+            assert!(is_slug(slug), "{slug:?}");
+        }
+        for text in [
+            "",
+            "Menza",
+            "menza ",
+            "étkezés",
+            "menza_2026",
+            "a/b",
+            "a.b",
+            "\0",
+            "ｍ",
+        ] {
+            assert!(!is_slug(text), "{text:?}");
+        }
     }
 
     #[test]
@@ -190,6 +234,17 @@ mod tests {
                 prop_assert!(is_generated_slug(&slug), "{slug:?}");
                 prop_assert!(slugs.insert(slug.clone()), "{slug:?} was taken");
             }
+        }
+
+        #[test]
+        fn is_slug_is_the_check_of_the_schema(text in prop_oneof![any::<String>(), "[a-z0-9-]{0,8}", "[a-zA-Z0-9 _-]{0,8}"]) {
+            let schema = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+            prop_assert_eq!(is_slug(&text), schema);
+        }
+
+        #[test]
+        fn every_generated_slug_may_be_stored(title in title(), taken in proptest::collection::btree_set("[a-z-]{1,6}", 0..6)) {
+            prop_assert!(is_slug(&generate(&title, &taken)));
         }
 
         #[test]

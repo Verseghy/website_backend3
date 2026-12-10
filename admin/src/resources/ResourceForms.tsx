@@ -289,8 +289,9 @@ export interface ResourceFormProps extends Omit<
   /**
    * The fields that „Visszaállítás erre a változatra” leaves as the form
    * holds them, none by default: those that say who sees the record, not what
-   * it holds, such as a post's `published` and `featured` (ADR 0063). Each
-   * with the `label` of its input, if it has one of its own.
+   * it holds, such as a post's `published` and `featured` (ADR 0063) and a
+   * page's `published` (ADR 0073). Each with the `label` of its input, if it
+   * has one of its own.
    */
   readonly keepOnRevert?: readonly KeptField[]
 }

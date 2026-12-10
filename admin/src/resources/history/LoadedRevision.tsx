@@ -14,7 +14,8 @@
  *
  * A form may keep fields out of the loading (`keepOnRevert` of
  * `ResourceForm`): the post form keeps `published` and `featured`, which say
- * who sees the post, not what it holds (ADR 0063, which amends ADR 0011 §4).
+ * who sees the post, not what it holds (ADR 0063, which amends ADR 0011 §4),
+ * and the page form keeps `published` (ADR 0073).
  * Such a field keeps what the form holds, follows a newly read record like an
  * input nobody typed into, and is not taken back by „Betöltés visszavonása”.
  * While a revision is loaded, the notice names those whose value in the form

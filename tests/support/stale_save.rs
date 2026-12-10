@@ -20,7 +20,7 @@ pub const NO_RECORD_VERSION: &str = "2000-01-01T00:00:00Z";
 
 /// The tables of the admin records whose updates state a version, by the
 /// path segment of their routes.
-const TABLES: &[&str] = &["labels", "authors", "posts", "users"];
+const TABLES: &[&str] = &["labels", "authors", "posts", "pages", "users"];
 
 /// The version of record `id` in `table` as the admin API sends it, an RFC
 /// 3339 instant in UTC with the stored microseconds; `None` when no row, live
@@ -141,7 +141,8 @@ fn a_versioned_route_names_its_table_and_perhaps_its_id() {
         (Method::POST, "/api/admin/labels/7/restore", None),
         (Method::POST, "/api/admin/users/bulk-deactivate", None),
         (Method::POST, "/api/admin/posts/7/images", None),
-        (Method::PUT, "/api/admin/pages/7", None),
+        (Method::PUT, "/api/admin/pages/7", Some(("pages", Some(7)))),
+        (Method::PUT, "/api/admin/menu-items/7", None),
         (Method::PUT, "/api/v1/labels/7", None),
     ] {
         assert_eq!(versioned_route(&method, path), expected, "{method} {path}");

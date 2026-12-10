@@ -8,11 +8,15 @@
  * „Rejtett”.
  *
  * A title or slug longer than 40 characters is cut, with the whole text in
- * its tooltip (SHR-05). A row opens nothing yet and the list selects no
- * rows: the forms, Clone, the trash and the menu item column come with their
- * own slices.
+ * its tooltip (SHR-05). A row opens the page's edit form, and „Új”
+ * the create form, for an account that the access map offers them
+ * (`./PageForm.tsx`). Each row ends with „Megnyitás a honlapon”, the page on
+ * the public site, as backend1's „Open” button did (parity PAGE-01), disabled
+ * for a hidden page (ADR 0018 §2.5). The list selects no rows: Clone, the
+ * trash and the menu item column come with their own slices.
  */
 import type { SortPayload } from "ra-core"
+import type { MouseEvent } from "react"
 
 import type { PageResponse } from "@/bindings/PageResponse"
 import { DataTable, SearchInput, SelectInput } from "@/components/admin"
@@ -22,6 +26,8 @@ import { formatInstant } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { ResourceList } from "@/resources/ResourceList"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
+
+import { OpenOnSiteButton } from "./PageForm"
 
 /**
  * The pages' default order: the newest first, as the server orders them when
@@ -61,6 +67,26 @@ function PageState({ published }: { readonly published: boolean }) {
 }
 
 /**
+ * The buttons at the end of a row: „Megnyitás a honlapon”.
+ *
+ * @returns the buttons, in the row's record context.
+ */
+function RowButtons() {
+  return (
+    <div
+      className="flex justify-end gap-2"
+      // A click on the link must open the public page only, not also the
+      // row's edit form.
+      onClick={(event: MouseEvent) => {
+        event.stopPropagation()
+      }}
+    >
+      <OpenOnSiteButton inRow />
+    </div>
+  )
+}
+
+/**
  * The list screen of the `pages` resource.
  *
  * @returns the list page.
@@ -71,7 +97,10 @@ export function PageList() {
       sort={PAGE_LIST_SORT}
       filters={PAGE_LIST_FILTERS}
     >
-      <DataTable<PageResponse> rowClick={false} bulkActionButtons={false}>
+      {/* No rowClick: ra-core then opens the edit form only for an account
+          that the access map offers it, and the menu picker's `edit menu`
+          reads the list without one. */}
+      <DataTable<PageResponse> bulkActionButtons={false}>
         <DataTable.Col<PageResponse>
           source="title"
           field={TruncatedTextField}
@@ -89,6 +118,9 @@ export function PageList() {
             </time>
           )}
         />
+        <DataTable.Col cellClassName="text-right">
+          <RowButtons />
+        </DataTable.Col>
       </DataTable>
     </ResourceList>
   )

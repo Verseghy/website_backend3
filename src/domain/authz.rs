@@ -741,10 +741,11 @@ pub struct ResourceAccess {
 ///   clear `published` and `featured`, which the create and the update do
 ///   (ADR 0018 §1.2). Which post an account may edit is a record rule,
 ///   [`may_edit_post`]. The trash adds its actions with its routes.
-/// - `pages`: `list` and `show`, for `edit pages`. Their routes also let in
+/// - `pages`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   pages` (ADR 0018 §2.5). The routes of `list` and `show` also let in
 ///   `edit menu` for the menu form's page picker, which is no screen, as for
-///   the labels (D153). The writes, Clone, the trash and the history add
-///   their actions with their routes.
+///   the labels (D153). Clone and the trash add their actions with their
+///   routes.
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
@@ -943,6 +944,18 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ),
             ActionRule::new(
                 AccessAction::Show,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
                 &[Requirement::Permission(Permission::EditPages)],
             ),
         ],
@@ -2177,7 +2190,15 @@ mod tests {
             assert_eq!(
                 access_map(RESOURCE_ACCESS, &grants).get("pages"),
                 expected
-                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
+                    .then(|| {
+                        BTreeSet::from([
+                            AccessAction::List,
+                            AccessAction::Show,
+                            AccessAction::Create,
+                            AccessAction::Edit,
+                            AccessAction::History,
+                        ])
+                    })
                     .as_ref(),
                 "{grants:?}"
             );

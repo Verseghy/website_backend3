@@ -341,8 +341,9 @@ pub fn revert_of_envelope(error: UnknownRevertOf) -> ErrorEnvelope {
 /// The status is `422`. `field` is the member as the request DTO spells it,
 /// so the form shows the message at that input; the English `description`
 /// names the field and the rule; `params` holds what the Hungarian message
-/// needs, `max` (in characters) for a text that is too long, `max_year` for a
-/// day that cannot be stored, and nothing for the other rules.
+/// needs, `max` (in characters) for a text that is too long, `min` for one that
+/// is too short, `max_year` for a day that cannot be stored, and nothing for
+/// the other rules.
 #[must_use]
 pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
     let (code, params) = match error.rule {
@@ -354,6 +355,13 @@ pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
             BTreeMap::from([(
                 "max".to_owned(),
                 ErrorParam::Number(i64::try_from(max).unwrap_or(i64::MAX)),
+            )]),
+        ),
+        FieldRule::TooShort { min } => (
+            ErrorCode::FieldTooShort,
+            BTreeMap::from([(
+                "min".to_owned(),
+                ErrorParam::Number(i64::try_from(min).unwrap_or(i64::MAX)),
             )]),
         ),
         FieldRule::InvalidCharacter => (ErrorCode::FieldInvalidCharacter, BTreeMap::new()),
@@ -702,6 +710,11 @@ mod tests {
                 FieldRule::TooLong { max: 64 },
                 "field_too_long",
                 json!({"max": 64}),
+            ),
+            (
+                FieldRule::TooShort { min: 2 },
+                "field_too_short",
+                json!({"min": 2}),
             ),
             (
                 FieldRule::InvalidCharacter,
