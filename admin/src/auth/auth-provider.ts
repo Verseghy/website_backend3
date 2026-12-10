@@ -158,8 +158,9 @@
  *   once, and the provider keeps none of it. Turning it on or off ends every
  *   other session and sets this one's new cookie, as a password change does,
  *   and then reads `/auth/me` again, whose `totp_enabled` the page shows. A
- *   wrong password or code of a turn-off answers `401 invalid_credentials`,
- *   which is no ended session either.
+ *   wrong password of either (ADR 0069 for turning it on), or a wrong code
+ *   of a turn-off, answers `401 invalid_credentials`, which is no ended
+ *   session either.
  * - `resetPassword` posts the use of a one-time reset link (ADR 0006 §5). It
  *   needs no session and opens none, so it changes nothing that the provider
  *   keeps. The token goes in the body, never in a URL.
@@ -780,12 +781,13 @@ export interface BackendAuthProvider extends AuthProvider {
    */
   startTotp(): Promise<TotpStartResponse>
   /**
-   * Posts `/account/totp/confirm`: turns two-factor sign-in on with one code
-   * of the started secret. The account's other sessions end; this one goes
-   * on with the cookie that the answer sets. It then reads `/auth/me` again,
-   * as {@link BackendAuthProvider.disableTotp} does.
+   * Posts `/account/totp/confirm`: turns two-factor sign-in on with the
+   * current password and one code of the started secret (ADR 0069). The
+   * account's other sessions end; this one goes on with the cookie that the
+   * answer sets. It then reads `/auth/me` again, as
+   * {@link BackendAuthProvider.disableTotp} does.
    *
-   * @param request - the code as typed.
+   * @param request - the password and the code as typed.
    * @throws {TwoFactorError} unless the server answered `204`, with the
    *   message to show and the input it belongs to.
    */

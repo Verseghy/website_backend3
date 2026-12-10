@@ -95,10 +95,12 @@
 //! Two-factor sign-in on the own account page (ADR 0006 §6) adds the `409`s
 //! of a state that another tab may have changed, `totp.already_enabled`,
 //! `totp.not_enabled` and `totp.not_started`, and the `422`s of a typed code,
-//! `totp.code_malformed` and the set-up's `totp.code_wrong`. A wrong code
-//! that should turn two-factor off is `invalid_credentials` with the `field`
-//! `code`, a failed attempt on the sign-in throttle like a wrong current
-//! password (`dtos::admin::two_factor`).
+//! `totp.code_malformed` and the set-up's `totp.code_wrong`. A wrong current
+//! password of either change is `invalid_credentials` with the `field`
+//! `current_password` (for the set-up, ADR 0069). A wrong code that should
+//! turn two-factor off is `invalid_credentials` with the `field` `code`, a
+//! failed attempt on the sign-in throttle like a wrong current password
+//! (`dtos::admin::two_factor`).
 //!
 //! The user editor adds `user.own_email`, the `403` of a save that changes the
 //! e-mail address of the account that makes it: that takes the current
@@ -160,9 +162,11 @@ pub enum ErrorCode {
     /// `401`: the sign-in failed. One code for every reason (a wrong
     /// password, an unknown e-mail address, a deactivated or trashed
     /// account), so the answer does not reveal which accounts exist.
-    /// The own password change and the own e-mail address change answer it
-    /// for a wrong current password, with the `field` `current_password`; the
-    /// session holds.
+    /// The own password change, the own e-mail address change and turning
+    /// two-factor sign-in on (ADR 0069) or off answer it for a wrong current
+    /// password, with the `field` `current_password`, and turning two-factor
+    /// off for a wrong or used code, with the `field` `code`; the session
+    /// holds.
     InvalidCredentials,
     /// `422`: the request body is not what the endpoint takes. For a JSON
     /// endpoint: not JSON, not sent as `application/json`, or with a field

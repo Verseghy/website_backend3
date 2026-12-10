@@ -1,6 +1,6 @@
 # 0065. Own account password check steps that outlive a disconnect
 
-- Status: Accepted (2026-12-09)
+- Status: Amended by [0069](0069-the-current-password-to-turn-two-factor-sign-in-on.md) (2026-12-09)
 - Decision questions: none: records the maintainer's answer of 2026-12-09 to item D217 of the third decision register (research: DECISIONS R49 (D217)), on the password checks of the own account page whose client disconnects. It amends [ADR 0057](0057-sign-in-database-steps-that-outlive-a-disconnect.md) §1 and §2, which [ADR 0060](0060-own-e-mail-change-steps-that-outlive-a-disconnect.md) amended before.
 
 ## Context

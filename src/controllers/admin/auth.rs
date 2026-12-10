@@ -639,12 +639,13 @@ where
 /// One attempt at a secret behind the sign-in throttle: a sign-in, its
 /// password or its code ([`super::totp_step`]), the confirmation of an own
 /// password or e-mail address change ([`super::account`]), turning
-/// two-factor sign-in off ([`super::two_factor`]), or the use of a reset link
-/// ([`super::credentials`]). It holds what its steps in the database need.
+/// two-factor sign-in on or off ([`super::two_factor`]), or the use of a reset
+/// link ([`super::credentials`]). It holds what its steps in the database
+/// need.
 ///
 /// A step owns a clone of it, because it outlives a request that is dropped
 /// ([`SignInConnections::step`]; ADR 0057 §1, ADR 0060, ADR 0065, ADR 0066,
-/// ADR 0067).
+/// ADR 0067, ADR 0069).
 // No `Debug`, as for the `ThrottleKey` in it.
 #[derive(Clone)]
 pub(super) struct Attempt {

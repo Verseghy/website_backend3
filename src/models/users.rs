@@ -643,7 +643,8 @@ const NO_ACCOUNT_ID: i64 = 0;
 /// (ADR 0023 §3), with the same entries and the system as their actor: whoever
 /// guesses with a session is not known to be the account's owner. The
 /// maintainer decided so, also for the own e-mail change and for turning
-/// two-factor sign-in off (research: DECISIONS R43 (D192)).
+/// two-factor sign-in off (research: DECISIONS R43 (D192)), and turning it on
+/// asks for the password the same way (ADR 0069).
 ///
 /// The use of a reset link that cannot be used counts with it too, without an
 /// account and so without an entry: it is no failed sign-in of the account.
@@ -1718,7 +1719,8 @@ impl Model {
 
     /// Checks whether `current` is this account's password, for a change that
     /// a signed-in person confirms with it (ADR 0006 §7, the own e-mail
-    /// address).
+    /// address; §6, turning two-factor sign-in on, as ADR 0069 amends it, and
+    /// off).
     ///
     /// - `hashing`: the process's hashing permits.
     /// - `current`: the current password as typed.

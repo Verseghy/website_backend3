@@ -1027,8 +1027,8 @@ export const hu = {
         "Nem tudjuk, sikerült-e a mentés. Frissítsd az oldalt, és nézd meg, hogy az új adatok látszanak-e!",
     },
     // Two-factor sign-in on the same page (ADR 0006 §6): a set-up with a QR
-    // code or a typed key, one code to turn it on, and the password and a
-    // code to turn it off.
+    // code or a typed key, the password and one code to turn it on
+    // (ADR 0069), and the password and a code to turn it off.
     two_factor: {
       title: "Kétlépcsős azonosítás",
       on: "A kétlépcsős azonosítás be van kapcsolva: a jelszavad mellett a hitelesítő alkalmazásod hatjegyű kódjával jelentkezel be.",
@@ -1039,6 +1039,9 @@ export const hu = {
       secret: "Kulcs",
       code: "Hatjegyű kód",
       code_hint: "Az a kód, amelyet a hitelesítő alkalmazás most mutat.",
+      // The set-up asks for the password too (ADR 0069), as the turn-off.
+      confirm_intro:
+        "A bekapcsoláshoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot.",
       confirm: "Megerősítés",
       cancel: "Mégse",
       enabled:
