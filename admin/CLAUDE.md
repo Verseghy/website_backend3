@@ -130,7 +130,28 @@ ADR 0005 (bindings) before changing anything here.
   account that may delete the record, unless the screen passes its own
   `actions`.
   What the editor typed stays when the record is read again, and no save
-  calls back an editor who has left the page. Under the form `ResourceEdit`
+  calls back an editor who has left the page.
+  Every save of an existing record is based on the version of the record
+  that the form was filled with (ADR 0064): `ResourceEdit` puts its
+  `StaleSaveScope` (`src/resources/stale-save/`) around the form, which
+  passes that version to the save in its data (`withSaveBasis`, never its
+  `meta`, which ra-core keys the saved record's cache by), and
+  `createWriteHandlers` sends it. A new reading of the record moves it only
+  while the form holds no typed value, which `dirtyFields` tell
+  (`typed-values.ts`: such a reading sets `isDirty` to `false`). A save
+  that the server refuses because someone saved the record meanwhile
+  (`409 record_changed`) keeps every typed value, and
+  `ResourceForm` shows the notice with „Újabb változat betöltése”, which
+  puts the stored version into the form, and „Mentés így is”, which repeats
+  the save with `overwrite`. A save that is several requests (uploads, then
+  the texts) and the page's own state steps note each version that they
+  stored (`noteOwnSave` of `src/data-provider/stale-save.ts`), so that the
+  page's next request is never refused for what the page saved itself; the
+  notes are the page's, in memory, and a sign-in on the sign-in page forgets
+  them (`forgetOwnSaves`, One sign-out, below). A request that the write
+  handlers do not send states the version itself (`ownVersion`) and notes its
+  answer. „Fiókom” shows the same notice (`StaleSaveAlert`). Under the form
+  `ResourceEdit`
   shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the
   project skill has the steps. Its „Visszaállítás erre a változatra” only

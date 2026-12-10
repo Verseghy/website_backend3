@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
@@ -49,6 +50,12 @@ pub struct AuthorResponse {
     // Root-relative, never built from `media.public_base_url` (ADR 0015 §3):
     // the admin's CSP loads images from its own host only.
     pub image: Option<String>,
+    /// The version of the record that this answer shows, its `updated_at` as an
+    /// RFC 3339 instant in UTC: an update and an upload of the author's image
+    /// send it back unchanged as `version` (ADR 0064). Compare it only for
+    /// equality, as text.
+    #[ts(type = "string")]
+    pub version: DateTime<Utc>,
     /// When and by whom it was deleted: only in the list of the trash.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -186,12 +193,13 @@ mod tests {
     };
 
     #[test]
-    fn an_author_serializes_with_its_four_fields_and_a_trashed_one_with_its_deletion() {
+    fn an_author_serializes_with_its_fields_and_version_and_a_trashed_one_with_its_deletion() {
         let author = AuthorResponse {
             id: 7,
             name: "Alma szakkör".to_owned(),
             description: None,
             image: Some("/storage/authors_images/a.png".to_owned()),
+            version: "2026-12-09T08:15:30Z".parse().expect("RFC 3339"),
             deleted: None,
         };
         let mut json = json!({
@@ -199,6 +207,7 @@ mod tests {
             "name": "Alma szakkör",
             "description": null,
             "image": "/storage/authors_images/a.png",
+            "version": "2026-12-09T08:15:30Z",
         });
         assert_eq!(serde_json::to_value(&author).expect("serializes"), json);
         let trashed = AuthorResponse {

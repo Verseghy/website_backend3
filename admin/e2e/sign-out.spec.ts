@@ -389,9 +389,13 @@ test.describe("changing the own account", () => {
         return
       }
       const { token } = (await login.json()) as { token: string }
+      const headers = { Authorization: `Bearer ${token}` }
+      // The save states the version of the account that it replaces (ADR 0064).
+      const me = await api.get(ME, { headers })
+      const { version } = (await me.json()) as { version: string }
       const restored = await api.put(ACCOUNT, {
-        headers: { Authorization: `Bearer ${token}` },
-        data: { name, email, current_password: password },
+        headers,
+        data: { name, email, current_password: password, version },
       })
       expect(restored.status()).toBe(200)
     } finally {

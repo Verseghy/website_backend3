@@ -148,6 +148,7 @@ use super::{
     password_reset_tokens,
     revisions::{self, Save},
     roles,
+    stale_save::{self, BasedOn, Versioned},
     trash::{self, Deletion, Trashable},
     unique_index, user_permissions, user_roles,
 };
@@ -240,6 +241,21 @@ fn token_version_plus_one() -> Expr {
 /// that never signed in gets the transaction's start.
 fn latest_login_at() -> Expr {
     Func::greatest([Expr::col(Column::LastLoginAt), Expr::current_timestamp()]).into()
+}
+
+/// Every update of an account states the version that it is based on (ADR 0064).
+impl Versioned for Entity {
+    fn live_rows() -> sea_orm::Select<Self> {
+        Model::find_live()
+    }
+
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn updated_at_column() -> Column {
+        Column::UpdatedAt
+    }
 }
 
 #[async_trait::async_trait]
@@ -1754,6 +1770,9 @@ impl Model {
     ///   it back on any error.
     /// - `input`: the checked fields. The caller has checked the current
     ///   password for a new address ([`Model::confirm_password`]).
+    /// - `based_on`: the version of the account that the page read; the
+    ///   locked row must still have it ([`stale_save::check_stored`],
+    ///   ADR 0064).
     /// - `request_id`: Loco's request id, for the revision and the entry.
     ///
     /// Returns `None`, with nothing written, when the session ended since the
@@ -1768,17 +1787,21 @@ impl Model {
     /// - [`ModelError::EntityAlreadyExists`] when another account has the
     ///   address ([`EMAIL_INDEX`]); `txn` is aborted then, and only a rollback
     ///   is left to do;
+    /// - [`ModelError::Any`] holding a [`stale_save::RecordChanged`] when the
+    ///   account was saved again after `based_on`;
     /// - every error of [`revisions::record_save`] and [`Model::grants`];
     /// - [`ModelError::DbErr`] when another statement fails.
     pub async fn edit_own_account(
         &self,
         txn: &DatabaseTransaction,
         input: &OwnAccountInput,
+        based_on: BasedOn,
         request_id: Option<String>,
     ) -> ModelResult<Option<(Self, AccountGrants)>> {
-        if self.lock_unless_session_ended(txn).await?.is_none() {
+        let Some(stored) = self.lock_unless_session_ended(txn).await? else {
             return Ok(None);
-        }
+        };
+        stale_save::check_stored(stored.updated_at, based_on)?;
         let email = input.new_email().map(|email| Some(email.to_owned()));
         let changes = ActiveModel {
             name: ActiveValue::Set(input.name().to_owned()),

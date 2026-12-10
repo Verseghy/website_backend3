@@ -48,6 +48,16 @@
  * the next save of the record sends its address instead of the file, and the
  * image inputs say that it is saved already.
  *
+ * An update states the version of the record that the form's values are based
+ * on, and the record's answers carry their own (ADR 0064): the form hands its
+ * {@link SaveBasis} over in the save's data, and every request of the save,
+ * each upload and the texts, is based on what the one before it stored
+ * (`./stale-save.ts`). An upload sends the version as its first part,
+ * `fields`, a `VersionRequest`; the texts send it beside the DTO, as
+ * `version`, with `overwrite: true` when the editor chose to save over a
+ * newer version. The uploads of a new record are based on the version that
+ * its create answered.
+ *
  * Each handler sends through its context's `request`, so a save whose
  * session ended waits for the in-place sign-in and is sent again after it
  * (ADR 0006, "Follow-up work"). A refusal rejects with
@@ -68,6 +78,7 @@ import {
   refusalError,
 } from "@/api/error-envelope"
 import type { UpdateRequest } from "@/bindings/UpdateRequest"
+import type { VersionRequest } from "@/bindings/VersionRequest"
 
 import {
   DataProviderConfigError,
@@ -78,10 +89,25 @@ import {
 import { recordId } from "./list-contract"
 import { UnreadableAnswerError, readJson, type ListRow } from "./list-handlers"
 import { loadedRevision } from "./loaded-revision"
+import {
+  SaveSteps,
+  isVersion,
+  readSaveBasis,
+  type SaveBasis,
+} from "./stale-save"
 import { noteStoredFile, storedFile } from "./stored-files"
 
+/**
+ * A record that a form edits: its answers carry the version that an update
+ * sends back (ADR 0064).
+ */
+export interface VersionedRow extends ListRow {
+  /** The record's version, its `updated_at` as the server wrote it. */
+  readonly version: string
+}
+
 /** Options of {@link createWriteHandlers}. */
-export interface WriteHandlersOptions<Row extends ListRow> {
+export interface WriteHandlersOptions<Row extends VersionedRow> {
   /**
    * The resource's path below the admin API, for example `/labels`, as
    * `createListHandlers` takes it.
@@ -216,6 +242,34 @@ export class SavedWithoutImageError extends Error {
 }
 
 /**
+ * What an update is based on (ADR 0064).
+ *
+ * @param data - the values that the update sends: the form hands its
+ *   {@link SaveBasis} over in them (`withSaveBasis` of `./stale-save.ts`),
+ *   and they hold the version of the record that they were read with, which
+ *   is the basis of a caller without a form.
+ * @returns the form's basis, or else the version of `data`, which does not
+ *   overwrite.
+ * @throws {TypeError} when `data` names no version: the server would refuse
+ *   the update as `invalid_body`.
+ */
+export function updateBasis(
+  data: Readonly<Record<string, unknown>>
+): SaveBasis {
+  const basis = readSaveBasis(data)
+  if (basis !== undefined) {
+    return basis
+  }
+  const { version } = data
+  if (!isVersion(version)) {
+    throw new TypeError(
+      "an update states the version of the record that it is based on (ADR 0064): pass a SaveBasis with its data, or read the record first"
+    )
+  }
+  return { version, overwrite: false }
+}
+
+/**
  * Builds the `create` and `update` handlers of one resource.
  *
  * A `create` whose uploads alone fail rejects with
@@ -231,7 +285,7 @@ export class SavedWithoutImageError extends Error {
  * @throws {DataProviderConfigError} when `path` is not a root-relative
  *   path.
  */
-export function createWriteHandlers<Row extends ListRow>(
+export function createWriteHandlers<Row extends VersionedRow>(
   options: WriteHandlersOptions<Row>
 ): Required<Pick<ResourceHandlers, "create" | "update">> {
   const {
@@ -297,21 +351,34 @@ export function createWriteHandlers<Row extends ListRow>(
    * @param method - `POST` for a create, `PUT` for an update.
    * @param target - the path below the API base path.
    * @param request - the DTO.
-   * @param revert_of - the number of the loaded revision, if any.
-   * @param id - the record an update saves.
+   * @param update - for an update: the record, the steps of its save, which
+   *   give the version that it is based on, and the number of the loaded
+   *   revision, if any. A create has none.
    * @returns the saved record.
    */
-  const save = (
+  const save = async (
     context: DataProviderContext,
     method: "POST" | "PUT",
     target: string,
     request: object,
-    revert_of?: number,
-    id?: number
+    update?: {
+      readonly id: number
+      readonly steps: SaveSteps
+      readonly revert_of: number | undefined
+    }
   ): Promise<Row> => {
-    const sent: UpdateRequest<object> =
-      revert_of === undefined ? request : { ...request, revert_of }
-    return send(
+    let sent: object = request
+    let basis: VersionRequest | undefined
+    if (update !== undefined) {
+      basis = update.steps.next()
+      const { revert_of } = update
+      sent = {
+        ...request,
+        ...basis,
+        ...(revert_of !== undefined && { revert_of }),
+      } satisfies UpdateRequest<object>
+    }
+    const saved = await send(
       context,
       target,
       {
@@ -322,10 +389,14 @@ export function createWriteHandlers<Row extends ListRow>(
         },
         body: JSON.stringify(sent),
       },
-      // Without `revert_of`, which has no input.
+      // Without `revert_of` and the version, which have no input.
       (status, body) => saveRefusalError(status, body, request),
-      id
+      update?.id
     )
+    if (update !== undefined && basis !== undefined) {
+      update.steps.stored(basis, saved.version)
+    }
+    return saved
   }
 
   /**
@@ -336,7 +407,8 @@ export function createWriteHandlers<Row extends ListRow>(
    * @param target - the path below the API base path.
    * @param field - the image's member.
    * @param file - the form's value of it; anything but a `File` is no image.
-   * @param request - the new record's DTO, if the request creates it.
+   * @param fields - the first part, `fields`: the new record's DTO when the
+   *   request creates it, otherwise the version that the upload is based on.
    * @param id - the record that gets the image; a new one has no id yet.
    * @returns the record with its new image saved.
    */
@@ -345,14 +417,15 @@ export function createWriteHandlers<Row extends ListRow>(
     target: string,
     field: string,
     file: unknown,
-    request?: object,
+    fields: object,
     id?: number
   ): Promise<Row> => {
     const body = new FormData()
     // First: the server refuses the fields before it reads the file.
-    if (request !== undefined) {
-      body.set(FIELDS_PART, JSON.stringify(request))
-    }
+    body.set(FIELDS_PART, JSON.stringify(fields))
+    // A refusal of a member of a create's DTO is shown at its input; the
+    // version has none.
+    const request = id === undefined ? fields : {}
     if (file instanceof File) {
       body.set(FILE_PART, file)
     }
@@ -401,6 +474,8 @@ export function createWriteHandlers<Row extends ListRow>(
    * @param field - the member that gets the file's address, or a list of
    *   addresses, to whose end the server adds it.
    * @param file - the chosen file.
+   * @param steps - the steps of the save, which give the version that the
+   *   upload is based on.
    * @returns the file's `address`, and the record as the upload `saved` it,
    *   if there was one.
    */
@@ -408,14 +483,17 @@ export function createWriteHandlers<Row extends ListRow>(
     context: DataProviderContext,
     id: number,
     field: string & keyof Row,
-    file: File
+    file: File,
+    steps: SaveSteps
   ): Promise<{ readonly address: unknown; readonly saved?: Row }> => {
     const earlier = earlierUpload(file, id)
     if (earlier !== undefined) {
       return { address: earlier.address }
     }
     const target = `${path}/${id}/${field}`
-    const saved = await sendImage(context, target, field, file, undefined, id)
+    const basis = steps.next()
+    const saved = await sendImage(context, target, field, file, basis, id)
+    steps.stored(basis, saved.version)
     const value: unknown = saved[field]
     const address: unknown = Array.isArray(value) ? value.at(-1) : value
     noteStoredFile(file, { path, id, address })
@@ -429,6 +507,7 @@ export function createWriteHandlers<Row extends ListRow>(
    * @param id - the record.
    * @param field - the list's member.
    * @param items - the list: addresses and files.
+   * @param steps - the steps of the save.
    * @returns the `addresses` in the list's order, and the record as the last
    *   upload `saved` it, if there was one.
    * @throws {HttpError} once every file was sent, when the server refused
@@ -440,7 +519,8 @@ export function createWriteHandlers<Row extends ListRow>(
     context: DataProviderContext,
     id: number,
     field: string & keyof Row,
-    items: readonly unknown[]
+    items: readonly unknown[],
+    steps: SaveSteps
   ): Promise<{
     readonly addresses: readonly unknown[]
     readonly saved?: Row
@@ -455,10 +535,12 @@ export function createWriteHandlers<Row extends ListRow>(
         continue
       }
       try {
-        const file = await storeFile(context, id, field, item)
+        const file = await storeFile(context, id, field, item, steps)
         addresses.push(file.address)
         saved = file.saved ?? saved
       } catch (error) {
+        // Anything but a refusal of the file, such as a newer version of the
+        // record, stops the save at once.
         if (!(error instanceof HttpError) || error.body?.errors === undefined) {
           throw error
         }
@@ -482,13 +564,15 @@ export function createWriteHandlers<Row extends ListRow>(
    * @param context - the provider's context.
    * @param id - the record.
    * @param data - the form's values.
+   * @param steps - the steps of the save.
    * @returns the `values` with the files' addresses in their places, and the
    *   record as the last upload `saved` it, if there was one.
    */
   const storeFiles = async (
     context: DataProviderContext,
     id: number,
-    data: Readonly<Record<string, unknown>>
+    data: Readonly<Record<string, unknown>>,
+    steps: SaveSteps
   ): Promise<{
     readonly values: Readonly<Record<string, unknown>>
     readonly saved?: Row
@@ -497,13 +581,19 @@ export function createWriteHandlers<Row extends ListRow>(
     let saved: Row | undefined
     const image = imageField === undefined ? undefined : data[imageField]
     if (imageField !== undefined && image instanceof File) {
-      const file = await storeFile(context, id, imageField, image)
+      const file = await storeFile(context, id, imageField, image, steps)
       values = { ...values, [imageField]: file.address }
       saved = file.saved
     }
     const items = galleryField === undefined ? undefined : data[galleryField]
     if (galleryField !== undefined && Array.isArray(items)) {
-      const gallery = await storeGallery(context, id, galleryField, items)
+      const gallery = await storeGallery(
+        context,
+        id,
+        galleryField,
+        items,
+        steps
+      )
       values = { ...values, [galleryField]: gallery.addresses }
       saved = gallery.saved ?? saved
     }
@@ -543,8 +633,13 @@ export function createWriteHandlers<Row extends ListRow>(
       } else {
         created = await save(context, "POST", path, request)
       }
+      // The uploads are based on the version that the create answered.
+      const steps = new SaveSteps(path, created.id, {
+        version: created.version,
+        overwrite: false,
+      })
       try {
-        const { saved } = await storeFiles(context, created.id, data)
+        const { saved } = await storeFiles(context, created.id, data, steps)
         return { data: saved ?? created }
       } catch (error) {
         throw new SavedWithoutImageError(
@@ -560,8 +655,14 @@ export function createWriteHandlers<Row extends ListRow>(
       if (id === undefined) {
         throw new HttpError(errorCodeKey("not_found"), 404, null)
       }
+      const steps = new SaveSteps(path, id, updateBasis(params.data))
       const revertOf = loadedRevision(params.data)
-      const { values, saved } = await storeFiles(context, id, params.data)
+      const { values, saved } = await storeFiles(
+        context,
+        id,
+        params.data,
+        steps
+      )
       const request = toUpdateRequest(values)
       if (
         saved !== undefined &&
@@ -574,14 +675,11 @@ export function createWriteHandlers<Row extends ListRow>(
         return { data: saved }
       }
       return {
-        data: await save(
-          context,
-          "PUT",
-          `${path}/${id}`,
-          request,
-          revertOf,
-          id
-        ),
+        data: await save(context, "PUT", `${path}/${id}`, request, {
+          id,
+          steps,
+          revert_of: revertOf,
+        }),
       }
     },
   }

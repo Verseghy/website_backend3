@@ -366,6 +366,17 @@ pub enum SessionScope {
     PasswordChange,
 }
 
+/// What [`MeResponse`] says of the account's own row, beside who it is and what
+/// it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountState {
+    /// Whether the account's `totp_enabled_at` is set.
+    pub totp_enabled: bool,
+    /// The account's `updated_at`, the version that a save of „Fiókom” is
+    /// based on (ADR 0064).
+    pub version: DateTime<Utc>,
+}
+
 /// The signed-in account and its session, the answer of
 /// `GET /api/admin/auth/me`.
 ///
@@ -406,6 +417,11 @@ pub struct MeResponse {
     /// that „Fiókom” offers to turn it on or off. A set-up that no code has
     /// confirmed yet does not count.
     pub totp_enabled: bool,
+    /// The version of the account that this answer shows, its `updated_at` as
+    /// an RFC 3339 instant in UTC: a save of „Fiókom” sends it back unchanged
+    /// as `version` (ADR 0064). Compare it only for equality, as text.
+    #[ts(type = "string")]
+    pub version: DateTime<Utc>,
 }
 
 /// Why a [`MeResponse`] could not be built. Either one is a defect, never a
@@ -466,7 +482,8 @@ impl MeResponse {
     /// - `table`: the access table the map is computed from:
     ///   `domain::authz::RESOURCE_ACCESS` in the application (the `auth/me`
     ///   handler passes it), a probe table in the tests.
-    /// - `totp_enabled`: whether the account's `totp_enabled_at` is set.
+    /// - `state`: whether two-factor sign-in is on, and the version of the
+    ///   account's row.
     ///
     /// It takes these values, never the account's row, so nothing else can
     /// go out: not the password hash, the TOTP secret or the database id
@@ -493,7 +510,7 @@ impl MeResponse {
         scope: session::SessionScope,
         grants: &AccountGrants,
         table: &[ResourceAccess],
-        totp_enabled: bool,
+        state: AccountState,
     ) -> Result<Self, MeResponseError> {
         let access = wire_access_map(session_access_map(scope, table, grants));
         let scope = SessionScope::try_from(scope)?;
@@ -514,7 +531,8 @@ impl MeResponse {
                 .collect(),
             is_admin: grants.is_admin(),
             access,
-            totp_enabled,
+            totp_enabled: state.totp_enabled,
+            version: state.version,
         })
     }
 }
@@ -814,6 +832,13 @@ mod tests {
     /// An invented account's public id.
     const PID: &str = "0b9c6a1e-3f2d-4c5b-8a79-6e5d4c3b2a19";
 
+    /// The version of the probe account.
+    const VERSION: &str = "2026-12-09T08:15:30.123456Z";
+
+    fn version() -> DateTime<Utc> {
+        VERSION.parse().expect("an RFC 3339 instant")
+    }
+
     /// [`MeResponse::new`] for the invented account with `email` and
     /// `scope`, holding no role and no grant.
     fn me(
@@ -860,7 +885,10 @@ mod tests {
             scope,
             grants,
             PROBE_ACCESS,
-            false,
+            AccountState {
+                totp_enabled: false,
+                version: version(),
+            },
         )
     }
 
@@ -910,10 +938,12 @@ mod tests {
                 "permissions": [],
                 "is_admin": false,
                 "access": {},
-                "totp_enabled": false
+                "totp_enabled": false,
+                "version": VERSION,
             })
         );
-        // The flag is the one that the caller read from the row.
+        // The flag and the version are the ones that the caller read from the
+        // row.
         let enrolled = MeResponse::new(
             Uuid::parse_str(PID).expect("a UUID"),
             "Próba Szerkesztő".to_owned(),
@@ -921,7 +951,10 @@ mod tests {
             session::SessionScope::Admin,
             &AccountGrants::default(),
             PROBE_ACCESS,
-            true,
+            AccountState {
+                totp_enabled: true,
+                version: version(),
+            },
         )
         .expect("an address and a full session");
         assert_eq!(

@@ -16,20 +16,29 @@ import { renderHungarian } from "@/test/render"
 import { DataProviderConfigError, createDataProvider } from "./data-provider"
 import { UnreadableAnswerError } from "./list-handlers"
 import { LOADED_REVISION } from "./loaded-revision"
+import { SAVE_BASIS, withSaveBasis, type SaveBasis } from "./stale-save"
 import { noteStoredFile, storedFile } from "./stored-files"
 import {
   SavedWithoutImageError,
   createWriteHandlers,
   saveRefusalError,
+  updateBasis,
 } from "./write-handlers"
 
-/** The probe resource's options: a record with an id and a title. */
+/** Versions of a record, each later than the one before (ADR 0064). */
+const [V1, V2, V3] = [1, 2, 3].map(
+  (n) => `2026-11-30T08:00:00.00000${String(n)}Z`
+)
+
+/** The probe resource's options: a record with an id, a title and a version. */
 const PROBES = {
   path: "/probes",
   parseRow: (value: unknown) => {
-    const { id, title } = (value ?? {}) as Record<string, unknown>
-    return typeof id === "number" && typeof title === "string"
-      ? { id, title }
+    const { id, title, version } = (value ?? {}) as Record<string, unknown>
+    return typeof id === "number" &&
+      typeof title === "string" &&
+      typeof version === "string"
+      ? { id, title, version }
       : undefined
   },
   toRequest: (data: Readonly<Record<string, unknown>>) => ({
@@ -65,11 +74,25 @@ function json(status: number, body: unknown): () => Response {
   return () => new Response(JSON.stringify(body), { status })
 }
 
-/** A save of record 7, with the members ra-core adds to the DTO's. */
+/**
+ * A save of record 7, with the members ra-core adds to the DTO's: the form's
+ * values hold the record's version.
+ */
 const UPDATE = {
   id: 7,
-  data: { id: 7, title: "Új", extra: true },
-  previousData: { id: 7, title: "Régi" },
+  data: { id: 7, title: "Új", version: V1, extra: true },
+  previousData: { id: 7, title: "Régi", version: V1 },
+}
+
+/** Record 7 as the server answers its update. */
+const SAVED = { id: 7, title: "Új", version: V2 }
+
+/** The refusal of a save over a version that changed meanwhile. */
+const RECORD_CHANGED_ENVELOPE = {
+  error: "record_changed",
+  description: "d",
+  field: null,
+  params: {},
 }
 
 describe("createWriteHandlers", () => {
@@ -80,10 +103,11 @@ describe("createWriteHandlers", () => {
   })
 
   it("creates with POST, sending the request DTO only", async () => {
-    const { fetch, provider } = setUp(json(201, { id: 7, title: "Új", x: 1 }))
+    const { fetch, provider } = setUp(json(201, { ...SAVED, x: 1 }))
+    // A new record is based on no version.
     await expect(
       provider.create("probes", { data: UPDATE.data })
-    ).resolves.toEqual({ data: { id: 7, title: "Új" } })
+    ).resolves.toEqual({ data: SAVED })
     expect(fetch.mock.calls).toEqual([
       [
         "/api/admin/probes",
@@ -100,26 +124,96 @@ describe("createWriteHandlers", () => {
     ])
   })
 
-  it("updates with PUT on the record's path", async () => {
-    const { fetch, provider } = setUp(json(200, { id: 7, title: "Új" }))
+  it("updates with PUT on the record's path, with the version of its values", async () => {
+    const { fetch, provider } = setUp(json(200, SAVED))
     // ra-core passes the id of the URL as text.
     await expect(
       provider.update("probes", { ...UPDATE, id: "7" })
-    ).resolves.toEqual({ data: { id: 7, title: "Új" } })
+    ).resolves.toEqual({ data: SAVED })
     expect(fetch).toHaveBeenCalledExactlyOnceWith(
       "/api/admin/probes/7",
-      expect.objectContaining({ method: "PUT", body: '{"title":"Új"}' })
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ title: "Új", version: V1 }),
+      })
     )
   })
 
   it("sends the number of a loaded revision beside the request DTO", async () => {
     const data = { ...UPDATE.data, [LOADED_REVISION]: 3 }
-    const { fetch, provider } = setUp(json(200, { id: 7, title: "Új" }))
+    const { fetch, provider } = setUp(json(200, SAVED))
     await provider.update("probes", { ...UPDATE, data })
     expect(fetch).toHaveBeenCalledExactlyOnceWith(
       "/api/admin/probes/7",
-      expect.objectContaining({ body: '{"title":"Új","revert_of":3}' })
+      expect.objectContaining({
+        body: JSON.stringify({ title: "Új", version: V1, revert_of: 3 }),
+      })
     )
+  })
+
+  it("sends the basis that the form passes in the data, overwrite included", async () => {
+    const { fetch, provider } = setUp(json(200, SAVED))
+    // The form's basis wins over the values' version, which a new reading
+    // of the record may have moved on. Its key is never sent.
+    const data = withSaveBasis(UPDATE.data, { version: V3, overwrite: true })
+    await provider.update("probes", { ...UPDATE, data })
+    expect(fetch.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ title: "Új", version: V3, overwrite: true })
+    )
+  })
+
+  it("sends an unchanged record too: a save over a newer version is refused", async () => {
+    const { fetch, provider } = setUp(
+      json(409, {
+        error: "record_changed",
+        description: "d",
+        field: null,
+        params: {},
+      })
+    )
+    const data = { ...UPDATE.previousData }
+    const error: unknown = await provider
+      .update("probes", { ...UPDATE, data })
+      .catch((reason: unknown) => reason)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(error).toMatchObject({
+      status: 409,
+      message: "errors.record_changed",
+      body: { error: "record_changed" },
+    })
+    // No input shows it: the form's notice does.
+    expect((error as HttpError).body).not.toHaveProperty("errors")
+  })
+
+  it("bases the next save on the version that its own save answered", async () => {
+    const { fetch, provider } = setUp(json(200, SAVED))
+    await provider.update("probes", UPDATE)
+    // A form whose record was not read again still holds V1.
+    await provider.update("probes", UPDATE)
+    expect(fetch.mock.calls.map(([, init]) => init?.body)).toEqual([
+      JSON.stringify({ title: "Új", version: V1 }),
+      JSON.stringify({ title: "Új", version: V2 }),
+    ])
+    // Another record knows nothing of it.
+    await expect(
+      provider.update("probes", {
+        ...UPDATE,
+        id: 8,
+        data: { ...UPDATE.data, id: 8 },
+      })
+    ).rejects.toBeInstanceOf(UnreadableAnswerError)
+    expect(fetch.mock.calls[2]?.[1]?.body).toBe(
+      JSON.stringify({ title: "Új", version: V1 })
+    )
+  })
+
+  it("refuses an update whose values name no version, without a request", async () => {
+    const { fetch, provider } = setUp(json(200, SAVED))
+    const data = { id: 7, title: "Új" }
+    await expect(
+      provider.update("probes", { ...UPDATE, data })
+    ).rejects.toThrow(/ADR 0064/)
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it("shows a refused revision number as a notification: it has no input", async () => {
@@ -188,16 +282,46 @@ describe("createWriteHandlers", () => {
   })
 })
 
+describe("updateBasis", () => {
+  it("takes the form's basis first, then the values' version", () => {
+    const basis = { version: V3, overwrite: true }
+    expect(updateBasis(withSaveBasis({ version: V1 }, basis))).toEqual(basis)
+    expect(updateBasis({ version: V1 })).toEqual({
+      version: V1,
+      overwrite: false,
+    })
+    // A basis of another shape is none.
+    expect(updateBasis({ [SAVE_BASIS]: { version: "" }, version: V2 })).toEqual(
+      { version: V2, overwrite: false }
+    )
+  })
+
+  it.each([undefined, null, "", 7])(
+    "refuses values whose version is %s, with what to do",
+    (version) => {
+      expect(() => updateBasis({ version })).toThrow(
+        /pass a SaveBasis with its data, or read the record first/
+      )
+    }
+  )
+})
+
 /** A record whose image has an address. */
 interface Pictured {
   readonly id: number
+  readonly version: string
   readonly title: string
   readonly image: string | null
 }
 
 /** The record before an update, and as an upload answers it. */
-const OLD: Pictured = { id: 7, title: "Régi", image: "/storage/a.png" }
-const UPLOADED: Pictured = { ...OLD, image: "/storage/b.png" }
+const OLD: Pictured = {
+  id: 7,
+  version: V1,
+  title: "Régi",
+  image: "/storage/a.png",
+}
+const UPLOADED: Pictured = { ...OLD, version: V2, image: "/storage/b.png" }
 
 /**
  * The chosen file, a new one for each test: a stored file stays noted
@@ -283,6 +407,11 @@ describe("a create with an image", () => {
     ])
     expect(fetch.mock.calls[0]?.[1]?.body).toBe('{"title":"Régi"}')
     const form = fetch.mock.calls[1]?.[1]?.body as FormData
+    // Based on the version that the create answered.
+    expect([...form.keys()]).toEqual(["fields", "file"])
+    expect(form.get("fields")).toBe(
+      JSON.stringify({ version: CREATED.version })
+    )
     expect(form.get("file")).toMatchObject({ name: "kep.png" })
   })
 
@@ -429,7 +558,9 @@ describe("an update with an image", () => {
     await saved
     expect(fetch).toHaveBeenCalledExactlyOnceWith(
       "/api/admin/pictured/7",
-      expect.objectContaining({ body: '{"title":"Régi","image":null}' })
+      expect.objectContaining({
+        body: JSON.stringify({ title: "Régi", image: null, version: V1 }),
+      })
     )
   })
 
@@ -447,7 +578,9 @@ describe("an update with an image", () => {
       }
     )
     const form = fetch.mock.calls[0]?.[1]?.body as FormData
-    expect([...form.keys()]).toEqual(["file"])
+    // The version first, so that the server compares it before the file.
+    expect([...form.keys()]).toEqual(["fields", "file"])
+    expect(form.get("fields")).toBe(JSON.stringify({ version: V1 }))
     expect(form.get("file")).toMatchObject({ name: "kep.png" })
   })
 
@@ -461,7 +594,7 @@ describe("an update with an image", () => {
   ])(
     "saves %s after the upload, with the new address",
     async (_what, change, sent) => {
-      const last = { ...UPLOADED, title: "Új" }
+      const last = { ...UPLOADED, version: V3, title: "Új" }
       const { fetch, saved } = update(
         { image: FILE, ...change },
         json(200, UPLOADED),
@@ -470,9 +603,11 @@ describe("an update with an image", () => {
       await expect(saved).resolves.toEqual({ data: last })
       const [url, init] = fetch.mock.calls[1] ?? []
       expect([init?.method, url]).toEqual(["PUT", "/api/admin/pictured/7"])
+      // Based on the upload's answer, which this save stored itself.
       expect(JSON.parse(String(init?.body))).toEqual({
         ...sent,
         image: UPLOADED.image,
+        version: V2,
       })
     }
   )
@@ -525,9 +660,15 @@ describe("an update with an image", () => {
       ["PUT", "/api/admin/pictured/7"],
       ["POST", "/api/admin/pictured/8/image"],
     ])
-    expect(fetch.mock.calls[2]?.[1]?.body).toBe(
-      JSON.stringify({ title: "Új", image: UPLOADED.image })
+    // The form still holds V1: both texts are based on the upload's answer.
+    expect(fetch.mock.calls[1]?.[1]?.body).toBe(
+      JSON.stringify({ title: "", image: UPLOADED.image, version: V2 })
     )
+    expect(fetch.mock.calls[2]?.[1]?.body).toBe(
+      JSON.stringify({ title: "Új", image: UPLOADED.image, version: V2 })
+    )
+    const other = fetch.mock.calls[3]?.[1]?.body as FormData
+    expect(other.get("fields")).toBe(JSON.stringify({ version: V1 }))
   })
 
   it("leaves a refusal that is not the file's to the notification", async () => {
@@ -574,20 +715,40 @@ describe("a save with a gallery", () => {
   }
 
   /**
-   * The provider of the albums, over a server that keeps one.
+   * The provider of the albums, over a server that keeps one, with its
+   * version: each stored request gives it a new one, and a request based on
+   * another is refused with `409 record_changed` unless it overwrites on
+   * purpose (ADR 0064). The create, which no version is based on, is not
+   * compared.
    *
    * @param refuse - answers the upload of a file, by its name, in the server's
    *   place.
    * @param createsWithImage - the option of the same name.
-   * @returns `create` and `update`, which take the form's values, and `sent`,
-   *   each request: its path, and the uploaded file's name or the JSON body.
+   * @returns `create` and `update`, which take the form's values (`update`
+   *   also a form's basis), `sent`, each request: its path,
+   *   and the uploaded file's name or the JSON body without its version,
+   *   `based`, the version that each compared request sent, with a `!` when
+   *   it overwrites, and `changeElsewhere`, which saves the album as another
+   *   editor would.
    */
   function setUpAlbums(
     refuse: (name: string) => Response | undefined = () => undefined,
     createsWithImage = true
   ) {
     let album = ALBUM
+    let versions = 1
     const sent: [string, unknown][] = []
+    const based: string[] = []
+    /**
+     * Stores `changes` with the album's next version.
+     *
+     * @param changes - the changed fields.
+     */
+    const store = (changes: Partial<Album>) => {
+      versions += 1
+      const version = `2026-11-30T08:00:00.${String(versions).padStart(6, "0")}Z`
+      album = { ...album, ...changes, version }
+    }
     const provider = createDataProvider({
       apiBaseUrl: "/api",
       resources: {
@@ -607,21 +768,34 @@ describe("a save with a gallery", () => {
       },
       fetch: async (url, init) => {
         const path = String(url).replace("/api", "")
-        if (!(init?.body instanceof FormData)) {
-          const body = JSON.parse(String(init?.body)) as Partial<Album>
-          sent.push([path, body])
-          album = { ...album, ...body }
+        const upload = init?.body instanceof FormData ? init.body : undefined
+        const body = JSON.parse(
+          String(upload === undefined ? init?.body : upload.get("fields"))
+        ) as Record<string, unknown>
+        const { version, overwrite, ...fields } = body
+        if (path !== "/albums") {
+          based.push(`${String(version)}${overwrite === true ? "!" : ""}`)
+          if (version !== album.version && overwrite !== true) {
+            sent.push([path, upload === undefined ? fields : "refused"])
+            return json(409, RECORD_CHANGED_ENVELOPE)()
+          }
+        }
+        if (upload === undefined) {
+          sent.push([path, fields])
+          store(fields as Partial<Album>)
           return json(200, album)()
         }
-        const { name } = init.body.get("file") as File
+        const { name } = upload.get("file") as File
         sent.push([path, name])
         const refusal = refuse(name)
         if (refusal !== undefined) {
           return refusal
         }
-        album = path.endsWith("/images")
-          ? { ...album, images: [...album.images, `/new/${name}`] }
-          : { ...album, image: `/new/${name}` }
+        store(
+          path.endsWith("/images")
+            ? { images: [...album.images, `/new/${name}`] }
+            : { image: `/new/${name}` }
+        )
         return json(200, album)()
       },
       sessionExpiry: createSessionExpiry(),
@@ -633,19 +807,59 @@ describe("a save with a gallery", () => {
       )
     return {
       sent,
+      based,
       rejection,
+      changeElsewhere: () => store({ title: "Máshol" }),
       create: (data: Readonly<Record<string, unknown>>) => {
         album = { ...ALBUM, images: [] }
         return provider.create("albums", { data: { title: "Régi", ...data } })
       },
-      update: (data: Readonly<Record<string, unknown>>) =>
+      update: (data: Readonly<Record<string, unknown>>, basis?: SaveBasis) =>
         provider.update("albums", {
           id: ALBUM.id,
-          data: { ...ALBUM, ...data },
+          data:
+            basis === undefined
+              ? { ...ALBUM, ...data }
+              : withSaveBasis({ ...ALBUM, ...data }, basis),
           previousData: ALBUM,
         }),
     }
   }
+
+  it("bases each request of a save on what the one before it stored", async () => {
+    const { based, update } = setUpAlbums()
+    await update({ title: "Új", image: file("i.png"), images: [file("b.png")] })
+    // The upload of the image, of the gallery's file, and the texts.
+    expect(based).toEqual([V1, V2, V3])
+  })
+
+  it("stops a save at a newer version, and sends nothing after it", async () => {
+    const { sent, based, rejection, update, changeElsewhere } = setUpAlbums()
+    changeElsewhere()
+    const images = [file("b.png"), file("c.png")]
+    const error = await rejection(update({ title: "Új", images }))
+    expect(error).toMatchObject({
+      status: 409,
+      message: "errors.record_changed",
+    })
+    expect(error).not.toHaveProperty("body.errors")
+    expect(sent).toEqual([["/albums/7/images", "refused"]])
+    expect(based).toEqual([V1])
+    // Nothing was stored, so the next save is based on the same version.
+    expect(storedFile(images[0])).toBeUndefined()
+  })
+
+  it("overwrites with the first request only, and bases the rest on its answer", async () => {
+    const { based, update, changeElsewhere } = setUpAlbums()
+    changeElsewhere()
+    const { data } = await update(
+      { title: "Új", images: [file("b.png")] },
+      { version: V1, overwrite: true }
+    )
+    expect(data).toMatchObject({ title: "Új", images: ["/new/b.png"] })
+    // The album was at V2: the upload on purpose stored V3, the texts V4.
+    expect(based).toEqual([`${V1}!`, V3])
+  })
 
   it("uploads the new files one by one, in their order, and nothing else when nothing else changed", async () => {
     const { sent, update } = setUpAlbums()
@@ -655,6 +869,8 @@ describe("a save with a gallery", () => {
         ...ALBUM,
         image: "/new/i.png",
         images: ["/a.png", "/new/c.png", "/new/b.png"],
+        // Three uploads, each a save of its own.
+        version: "2026-11-30T08:00:00.000004Z",
       },
     })
     expect(sent).toEqual([

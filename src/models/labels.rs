@@ -70,6 +70,7 @@ pub use super::_entities::labels::{ActiveModel, Column, Entity, Model};
 use super::{
     list_page::{self, Page},
     revisions::{self, Save},
+    stale_save::Versioned,
     trash::{self, Deletion, Trashable},
     unique_index,
 };
@@ -129,6 +130,21 @@ pub enum EditLabelError {
          (`into_active_model`)"
     )]
     NoId,
+}
+
+/// Every update of a label states the version that it is based on (ADR 0064).
+impl Versioned for Entity {
+    fn live_rows() -> sea_orm::Select<Self> {
+        Model::find_live()
+    }
+
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn updated_at_column() -> Column {
+        Column::UpdatedAt
+    }
 }
 
 #[async_trait::async_trait]

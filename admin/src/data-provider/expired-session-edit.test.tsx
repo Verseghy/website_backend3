@@ -54,6 +54,7 @@ const ME: MeResponse = {
   permissions: ["edit posts", "edit labels", "edit authors", "manage media"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   // The probe resource's row of the access map (ADR 0007 §7), which the
   // edit page asks canAccess about.
   access: { probes: ["list", "show", "edit"] },

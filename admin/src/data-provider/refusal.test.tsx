@@ -38,6 +38,7 @@ const ME: MeResponse = {
   permissions: ["edit events", "edit canteens", "edit colleagues"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   // The access map still lists the probes, as it did before a role change
   // in another session took them away: the admin asks, the server refuses.
   access: { probes: ["list"] },

@@ -253,9 +253,9 @@ use crate::{
     },
     dtos::admin::{
         auth::{
-            ChangePasswordRequest, LoginRequest, LoginResponse, LoginStep, MeResponse,
-            TokenRequest, TokenResponse, password_rule_envelope, unchanged_password_envelope,
-            wrong_current_password_envelope,
+            AccountState, ChangePasswordRequest, LoginRequest, LoginResponse, LoginStep,
+            MeResponse, TokenRequest, TokenResponse, password_rule_envelope,
+            unchanged_password_envelope, wrong_current_password_envelope,
         },
         error::ErrorCode,
     },
@@ -994,7 +994,10 @@ pub async fn me(session: AdminSession<AdminOrPasswordChange>) -> HandlerResult {
         session.scope,
         &session.grants,
         RESOURCE_ACCESS,
-        user.totp_enabled_at.is_some(),
+        AccountState {
+            totp_enabled: user.totp_enabled_at.is_some(),
+            version: user.updated_at.to_utc(),
+        },
     )
     .map_err(Error::wrap)?;
     Ok(format::json(me)?)

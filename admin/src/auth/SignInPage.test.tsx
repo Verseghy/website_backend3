@@ -13,6 +13,7 @@ import { CoreAdminContext, TestMemoryRouter, memoryStore } from "ra-core"
 import { toast } from "sonner"
 import { describe, expect, it, vi } from "vitest"
 
+import { noteOwnSave, ownVersion } from "@/data-provider/stale-save"
 import { createI18nProvider } from "@/i18n/provider"
 import { ADMIN_BASENAME } from "@/router"
 
@@ -22,6 +23,9 @@ import { SIGN_IN_PATH } from "./sign-in-navigation"
 import { createSignInPage, signInErrorMessage } from "./SignInPage"
 
 const SHA = "0123456789abcdef0123456789abcdef01234567"
+
+/** Two versions of a label: one that this page saved over, and its answer. */
+const [V1, V2] = ["2026-11-30T08:00:00.000001Z", "2026-11-30T08:00:00.000002Z"]
 
 /**
  * A JSON answer.
@@ -210,10 +214,11 @@ describe("SignInPage", () => {
     })
   })
 
-  it("empties ra-core's store and query cache and closes the notices when the sign-in succeeds", async () => {
+  it("empties ra-core's store and query cache, forgets the own saves and closes the notices when the sign-in succeeds", async () => {
     const { store, queryClient } = renderSignInPage(async () =>
       json(200, { step: "done" })
     )
+    noteOwnSave("/labels", 1, V1, V2)
     act(() => {
       toast("A lomtárba került: „Próbacímke”.")
     })
@@ -224,6 +229,8 @@ describe("SignInPage", () => {
     )
     expect(toast.getToasts()).toEqual([])
     expect(store.getItem("labels.selectedIds")).toBeUndefined()
+    // The next account's forms are never based on this page's saves.
+    expect(ownVersion("/labels", 1, V1)).toBe(V1)
   })
 
   it("shows the one generic message for a wrong address or password, and empties nothing", async () => {
@@ -235,12 +242,14 @@ describe("SignInPage", () => {
         params: {},
       })
     )
+    noteOwnSave("/labels", 1, V1, V2)
     await signIn("proba@example.test", "rossz jelszó")
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Hibás e-mail-cím vagy jelszó."
     )
     expect(store.getItem("labels.selectedIds")).toEqual([1])
     expect(queryClient.getQueryData(["labels"])).toBe("Próbacímke")
+    expect(ownVersion("/labels", 1, V1)).toBe(V2)
     // The form keeps what was typed, so the user can correct it.
     expect(screen.getByLabelText(/E-mail-cím/)).toHaveValue(
       "proba@example.test"
@@ -346,6 +355,7 @@ describe("SignInPage, the code step", () => {
   it("asks for the code after a right password, and signs in with it", async () => {
     const fetch = twoFactorFetch(json(200, { step: "done" }))
     const { store, queryClient } = renderSignInPage(fetch)
+    noteOwnSave("/labels", 1, V1, V2)
     await signIn("proba@example.test", "titkos jelszó")
 
     expect(
@@ -367,12 +377,15 @@ describe("SignInPage, the code step", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
     // No session yet: nothing of the old page is emptied.
     expect(store.getItem("labels.selectedIds")).toEqual([1])
+    expect(ownVersion("/labels", 1, V1)).toBe(V2)
 
     await enterCode("123 456")
     await waitFor(() =>
       expect(queryClient.getQueryData(["labels"])).toBeUndefined()
     )
     expect(store.getItem("labels.selectedIds")).toBeUndefined()
+    // The next account's forms are never based on this page's saves.
+    expect(ownVersion("/labels", 1, V1)).toBe(V1)
     expect(fetch).toHaveBeenCalledTimes(2)
     const [url, init] = fetch.mock.calls[1]
     expect(url).toBe("/api/admin/auth/totp")

@@ -91,7 +91,7 @@ use sea_orm::{DatabaseConnection, sea_query::SelectStatement};
 use super::{
     envelope_response, error_response,
     history::deletion_response,
-    json_rejection_response, request_id_of,
+    json_rejection_response, refusal_envelope, request_id_of,
     session::AdminSession,
     trash::{StepCaller, StepOutcome, TrashedType},
 };
@@ -107,9 +107,9 @@ use crate::{
         error::{ErrorCode, ErrorEnvelope},
         labels::{LabelRequest, LabelResponse, name_taken_envelope, restore_name_taken_envelope},
         list::{ListResponse, list_query_error_envelope},
-        write::{UpdateRequest, field_error_envelope, revert_of_envelope},
+        write::{UpdateRequest, field_error_envelope},
     },
-    models::{global_trash::trashed_rows, labels, revisions::unknown_revert_of},
+    models::{global_trash::trashed_rows, labels, stale_save},
 };
 
 /// What the label reads ask of the account: `edit labels`, or `edit posts`
@@ -138,6 +138,7 @@ fn label_response(label: labels::Model) -> LabelResponse {
         id: label.id,
         name: label.name,
         color: label.color,
+        version: label.updated_at.to_utc(),
         deleted: None,
     }
 }
@@ -290,6 +291,8 @@ pub async fn create(
 /// label, with its next revision and an `update` entry that lists the
 /// changed fields, and answers `200` with the saved label. With `revert_of`
 /// in the body, the revision and the entry are a `revert` (ADR 0011 §4).
+/// The body states the version of the label that the form read (`version`,
+/// and `overwrite` to save over a newer one on purpose; ADR 0064).
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
@@ -303,8 +306,10 @@ pub async fn create(
 /// The refusals, in order: `404 not_found` for an id that cannot name a
 /// label, `422 invalid_body` (or `413 body_too_large`), a `422` on the first
 /// refused field, `404 not_found` for a label that is missing or in the
-/// trash, `409 label.name_taken` for a name that another live label has,
-/// and `422 invalid_revert_of` for a revision that the label does not have.
+/// trash, `409 record_changed` when the label was saved again after the
+/// version that the body states, `409 label.name_taken` for a name that
+/// another live label has, and `422 invalid_revert_of` for a revision that
+/// the label does not have.
 /// A refused save writes nothing. A label may change the case of its
 /// own name.
 ///
@@ -328,6 +333,7 @@ pub async fn update(
     let UpdateRequest {
         fields: request,
         revert_of,
+        based_on,
     } = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -338,17 +344,19 @@ pub async fn update(
     };
     let actor = Actor::User(session.user.id);
     let txn = ctx.db.begin().await?;
-    // The edit's `UPDATE` matches only a live row, so a label trashed
-    // between the read and the write is a `404` too.
-    let saved = match labels::Model::find_live_by_id(&txn, id).await {
-        Ok(label) => {
-            label
-                .into_active_model()
-                .edit(&txn, actor, &input, revert_of, request_id_of(request_id))
-                .await
-        }
-        Err(error) => Err(error),
-    };
+    // The row stays locked from the version check to the commit, so no other
+    // save comes in between (ADR 0064). The edit's `UPDATE` matches only a
+    // live row, so a label trashed between the read and the write is a `404`
+    // too.
+    let saved = async {
+        stale_save::lock_and_check::<labels::Entity>(&txn, id, based_on).await?;
+        labels::Model::find_live_by_id(&txn, id)
+            .await?
+            .into_active_model()
+            .edit(&txn, actor, &input, revert_of, request_id_of(request_id))
+            .await
+    }
+    .await;
     match saved {
         Ok(label) => {
             txn.commit().await?;
@@ -363,10 +371,10 @@ pub async fn update(
             txn.rollback().await?;
             Ok(envelope_response(name_taken_envelope(input.name())))
         }
-        Err(error) => match unknown_revert_of(&error) {
-            Some(refused) => {
+        Err(error) => match refusal_envelope(&error) {
+            Some(refusal) => {
                 txn.rollback().await?;
-                Ok(envelope_response(revert_of_envelope(refused)))
+                Ok(envelope_response(refusal))
             }
             None => Err(error.into()),
         },

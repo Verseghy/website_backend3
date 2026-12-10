@@ -27,6 +27,13 @@ description: string | null,
  */
 image: string | null, 
 /**
+ * The version of the record that this answer shows, its `updated_at` as an
+ * RFC 3339 instant in UTC: an update and an upload of the author's image
+ * send it back unchanged as `version` (ADR 0064). Compare it only for
+ * equality, as text.
+ */
+version: string, 
+/**
  * When and by whom it was deleted: only in the list of the trash.
  */
 deleted?: DeletionResponse, };

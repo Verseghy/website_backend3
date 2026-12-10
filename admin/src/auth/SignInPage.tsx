@@ -86,6 +86,7 @@ import { Notification } from "@/components/admin/notification"
 import { TextInput } from "@/components/admin/text-input"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { forgetOwnSaves } from "@/data-provider/stale-save"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { SourceLink } from "@/source-link/SourceLink"
 
@@ -178,6 +179,9 @@ export function createSignInPage(
       resetStore()
       queryClient.clear()
       toast.dismiss()
+      // This page's own saves, which the next account's forms are never
+      // based on (`data-provider/stale-save.ts`).
+      forgetOwnSaves()
       // `login` read the asked page before, and still opens it.
       if (pageAsked) {
         forgetAskedPage()

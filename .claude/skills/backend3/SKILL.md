@@ -1947,6 +1947,46 @@ updates, and both answer the saved record as the record route sends it.
    is refused: `data-provider/stored-files.ts` notes the file, so that the
    next save sends its address and `ImageInput` and `GalleryInput` say that it
    is saved.
+10. **The version** (ADR 0064; research: DECISIONS R49 (D211)). Nobody
+    replaces another person's save unseen, so every save of an existing
+    record states the version that it is based on. The response DTO has
+    `version: DateTime<Utc>`, the row's `updated_at`, in the list, the record
+    route and every write's answer (`LabelResponse`). The update's body is the
+    `UpdateRequest` of step 2, which reads `version` (required) and
+    `overwrite` beside the DTO into `based_on`; an image upload's first part
+    is `fields`, a `VersionRequest`, read with
+    `controllers::admin::media::version_part` before the file, and a single
+    state step's body is a `VersionRequest` too. The model implements
+    `models::stale_save::Versioned` for its entity (three one-line items), and
+    the handler's transaction calls
+    `stale_save::lock_and_check::<Entity>(&txn, id, based_on)` before the
+    write, or `stale_save::check_stored(row.updated_at, based_on)` on a row
+    that it has locked already (`lock_live_by_id`); `refusal_envelope` answers
+    `409 record_changed`. It comes after the `404` and before the rules that
+    read the stored record (the writer lock, the guards, a taken name,
+    `invalid_revert_of`). An upload looks the record up, and checks a lock
+    such as the writer lock, before it reads the body, compares once before
+    the file, on the record read without a lock, and again on the locked row
+    after it. A single state step compares also when it would change
+    nothing, so that its answer is either the page's own save or the version
+    that it sent. A create, a trash step and a bulk step state no version,
+    and neither does a draft's new preview token, which is no content update
+    and moves no version (ADR 0068).
+    Tests: `tests/support/stale_save.rs` adds the stored version to a test's
+    update (`versioned_body`, `image_upload_version`) and takes it out of an
+    answer that a test compares whole (`unversioned`); the resource joins
+    `Resource` of `tests/requests/admin_stale_save.rs`, whose tests cover
+    every route's answers, refusals and saves on purpose, and adds its
+    refusals that read the stored record to the order tests there
+    (`assert_changed_first`), and joins `Table` of
+    `tests/models/stale_save.rs`. In the admin, the row reader requires
+    `version` (`isVersion`), and `createWriteHandlers` and `ResourceEdit` do
+    the rest: the form's basis, the `fields` part of an upload, the notice
+    with „Újabb változat betöltése” and „Mentés így is”, and the page's own
+    saves (`data-provider/stale-save.ts`). A step that the write handlers do
+    not send states the version itself and notes its answer with
+    `noteOwnSave` (`resources/users/user-handlers.ts`). Test a refusal on the
+    resource's form (`resources/labels/LabelForm.test.tsx`).
 
 ---
 

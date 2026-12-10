@@ -189,6 +189,7 @@ import type { ResetPasswordRequest } from "@/bindings/ResetPasswordRequest"
 import type { TotpConfirmRequest } from "@/bindings/TotpConfirmRequest"
 import type { TotpDisableRequest } from "@/bindings/TotpDisableRequest"
 import type { TotpStartResponse } from "@/bindings/TotpStartResponse"
+import { RECORD_CHANGED, isVersion } from "@/data-provider/stale-save"
 import type { MessageKey } from "@/i18n/keys"
 
 import { decideAccess } from "./access"
@@ -533,18 +534,39 @@ export class AccountError extends Error {
   readonly field: keyof AccountRequest | null
   /** What the account page shows, at the field's input if there is one. */
   readonly display: UiMessage
+  /**
+   * Whether the account was saved again since the page read it
+   * (`409 record_changed`, ADR 0064): the page then offers to load it or to
+   * save over it.
+   */
+  readonly recordChanged: boolean
 
   /**
    * @param field - the refused request member, or `null` for a failure of
    *   the whole request.
    * @param display - the message to show.
+   * @param recordChanged - see {@link recordChanged}; `false` by default.
    */
-  constructor(field: keyof AccountRequest | null, display: UiMessage) {
+  constructor(
+    field: keyof AccountRequest | null,
+    display: UiMessage,
+    recordChanged = false
+  ) {
     super(display.kind === "key" ? display.key : display.text)
     this.name = "AccountError"
     this.field = field
     this.display = display
+    this.recordChanged = recordChanged
   }
+}
+
+/**
+ * The own account as a save of „Fiókom” stored it: the session's account and
+ * its new version, which the next save of the page is based on (ADR 0064).
+ */
+export interface SavedAccount extends SessionAccount {
+  /** The account's version after the save. */
+  readonly version: string
 }
 
 /**
@@ -763,13 +785,15 @@ export interface BackendAuthProvider extends AuthProvider {
    * Every session goes on. When this one has ended, the request waits for the
    * in-place sign-in and is sent again.
    *
-   * @param request - the name and the address as typed, and for a new address
-   *   the current password.
-   * @returns the account as the server stored it.
+   * @param request - the name and the address as typed, for a new address
+   *   the current password, and the version of the account that the page
+   *   read, with `overwrite: true` to save over a newer one (ADR 0064).
+   * @returns the account as the server stored it, with its new version.
    * @throws {AccountError} unless the server answered the saved account, with
-   *   the message to show and the input it belongs to.
+   *   the message to show and the input it belongs to, and whether the
+   *   account was saved again since the page read it.
    */
-  updateAccount(request: AccountRequest): Promise<SessionAccount>
+  updateAccount(request: AccountRequest): Promise<SavedAccount>
   /**
    * Posts `/account/totp/start`: a new two-factor secret for the signed-in
    * account, which replaces one that a set-up left unconfirmed. Two-factor
@@ -830,6 +854,11 @@ export interface AdminIdentity extends UserIdentity {
   readonly scope: MeResponse["scope"]
   /** Whether two-factor sign-in is on for the account (ADR 0006 §6). */
   readonly totpEnabled: boolean
+  /**
+   * The version of the account, which a save of „Fiókom” sends back
+   * (ADR 0064).
+   */
+  readonly version: string
 }
 
 /**
@@ -925,7 +954,7 @@ export function parseMeResponse(body: unknown): MeResponse | undefined {
     return undefined
   }
   const member = body as Record<string, unknown>
-  const { pid, name, email, scope, is_admin, totp_enabled } = member
+  const { pid, name, email, scope, is_admin, totp_enabled, version } = member
   const roles = readRoles(member.roles)
   const permissions = readPermissions(member.permissions)
   const access = readAccess(member.access)
@@ -939,7 +968,8 @@ export function parseMeResponse(body: unknown): MeResponse | undefined {
     permissions === undefined ||
     typeof is_admin !== "boolean" ||
     access === undefined ||
-    typeof totp_enabled !== "boolean"
+    typeof totp_enabled !== "boolean" ||
+    !isVersion(version)
   ) {
     return undefined
   }
@@ -953,6 +983,7 @@ export function parseMeResponse(body: unknown): MeResponse | undefined {
     is_admin,
     access,
     totp_enabled,
+    version,
   }
 }
 
@@ -1140,7 +1171,8 @@ export function accountError(body: unknown): AccountError {
     field === "name" || field === "email" || field === "current_password"
       ? field
       : null,
-    envelopeMessage(envelope)
+    envelopeMessage(envelope),
+    envelope.error === RECORD_CHANGED
   )
 }
 
@@ -1867,6 +1899,7 @@ export function createAuthProvider(
         email: me.email,
         scope: me.scope,
         totpEnabled: me.totp_enabled,
+        version: me.version,
       }
     },
 
@@ -1988,7 +2021,7 @@ export function createAuthProvider(
       }
     },
 
-    async updateAccount(request: AccountRequest): Promise<SessionAccount> {
+    async updateAccount(request: AccountRequest): Promise<SavedAccount> {
       const began = sessionExpiry.round()
       const sentIn = generation
       const send = async () => {
@@ -2003,7 +2036,7 @@ export function createAuthProvider(
           dropReads()
           keep(me)
         }
-        return sessionAccountOf(me)
+        return { ...sessionAccountOf(me), version: me.version }
       }
       return answerUnlessLeft(send(), sessionExpiry, began)
     },

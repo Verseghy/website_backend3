@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
@@ -48,6 +49,11 @@ pub struct LabelResponse {
     pub name: String,
     /// The label's colour, `#rrggbb` (upper- or lower-case hex digits).
     pub color: String,
+    /// The version of the record that this answer shows, its `updated_at` as an
+    /// RFC 3339 instant in UTC: an update sends it back unchanged as
+    /// `version` (ADR 0064). Compare it only for equality, as text.
+    #[ts(type = "string")]
+    pub version: DateTime<Utc>,
     /// When and by whom it was deleted: only in the list of the trash.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -142,14 +148,20 @@ mod tests {
     use crate::{domain::labels::COLOR_FIELD, dtos::admin::history::ActorResponse};
 
     #[test]
-    fn a_label_serializes_with_its_three_fields_and_a_trashed_one_with_its_deletion() {
+    fn a_label_serializes_with_its_fields_and_version_and_a_trashed_one_with_its_deletion() {
         let label = LabelResponse {
             id: 7,
             name: "Ünnepség".to_owned(),
             color: "#1E88E5".to_owned(),
+            version: "2026-12-09T08:15:30.123456Z".parse().expect("RFC 3339"),
             deleted: None,
         };
-        let mut json = json!({"id": 7, "name": "Ünnepség", "color": "#1E88E5"});
+        let mut json = json!({
+            "id": 7,
+            "name": "Ünnepség",
+            "color": "#1E88E5",
+            "version": "2026-12-09T08:15:30.123456Z",
+        });
         assert_eq!(serde_json::to_value(&label).expect("serializes"), json);
         let trashed = LabelResponse {
             deleted: Some(DeletionResponse {

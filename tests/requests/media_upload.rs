@@ -3,8 +3,10 @@
 //!
 //! The endpoints have their own tests (`admin_authors_image.rs`,
 //! `admin_media_upload.rs`). What every entity's image upload shares is tested
-//! here once, without an entity: a probe route stores the one file part with
-//! `controllers::admin::media::store_image_part` and answers any error with
+//! here once, without an entity: a probe route opens the request with
+//! `controllers::admin::media::opened`, stores the one file part with
+//! `store_image_part` (which an entity's upload calls after its version part)
+//! and answers any error with
 //! `upload_error_response`. In front of it is the
 //! request body limit that `config/test.yaml` gives the server, applied as
 //! Loco's `limit_payload` middleware applies it (`DefaultBodyLimit::max`,
@@ -26,7 +28,7 @@ use axum::{
 use backend3::{
     controllers::{
         admin::media::{
-            FILE_PART, INVALID_UPLOAD_BODY, MediaUploads, media_uploads, store_image_part,
+            FILE_PART, INVALID_UPLOAD_BODY, MediaUploads, media_uploads, opened, store_image_part,
             upload_error_response,
         },
         error::HandlerResult,
@@ -57,6 +59,10 @@ async fn upload(
     State(uploads): State<MediaUploads>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> HandlerResult {
+    let multipart = match opened(multipart) {
+        Ok(multipart) => multipart,
+        Err(error) => return upload_error_response(&error),
+    };
     match store_image_part(multipart, EntityImageFolder::AuthorImages, &uploads).await {
         Ok(stored) => Ok(Json(json!({
             "storedValue": stored.stored_value,
@@ -353,7 +359,17 @@ static ZEROS: [u8; 1 << 20] = [0; 1 << 20];
 /// and is zeros after it. The zeros come from [`ZEROS`], so the test holds no
 /// copy of the body.
 pub(super) fn body_of(file_name: &str, start: &[u8], total: usize) -> Body {
+    body_after(&[], file_name, start, total)
+}
+
+/// [`body_of`] with `parts` before its `file` part, such as the `fields` part
+/// of an entity image's upload (ADR 0064), within the same `total`.
+///
+/// - `parts`: the whole parts before the file, each with its boundary line.
+/// - `file_name`, `start`, `total`: as for [`body_of`].
+pub(super) fn body_after(parts: &[u8], file_name: &str, start: &[u8], total: usize) -> Body {
     let head = [
+        parts,
         format!(
             "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{FILE_PART}\"; \
              filename=\"{file_name}\"\r\n\r\n"

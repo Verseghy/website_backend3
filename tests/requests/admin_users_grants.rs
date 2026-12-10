@@ -38,6 +38,7 @@ use crate::support::{
     ADMIN_ORIGIN,
     admin_probe::account_with,
     concurrent::{until_waiting, with_second_pool},
+    stale_save::versioned_body,
     with_server,
 };
 
@@ -87,16 +88,18 @@ async fn a_save_replaces_both_lists_and_writes_an_entry_for_each_that_changed() 
         assert_eq!(list_status(&server, &ctx, &user).await, 403);
 
         // In any order and with a repeat: they are sets.
+        let body = lists(
+            &user,
+            &["supervisor", "secretary", "supervisor"],
+            &["edit menu", "edit users"],
+        );
+        let path = path_of(&user);
         let response = server
-            .put(&path_of(&user))
+            .put(&path)
             .add_header(COOKIE, session_cookie(&ctx, &admin))
             .add_header(ORIGIN, ADMIN_ORIGIN)
             .add_header("x-forwarded-for", "203.0.113.9")
-            .json(&lists(
-                &user,
-                &["supervisor", "secretary", "supervisor"],
-                &["edit menu", "edit users"],
-            ))
+            .json(&versioned_body(&ctx.db, &Method::PUT, &path, &body).await)
             .await;
         assert_eq!(response.status_code(), StatusCode::OK);
         let saved = response.json::<Value>();

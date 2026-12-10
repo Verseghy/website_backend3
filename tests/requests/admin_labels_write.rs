@@ -45,6 +45,7 @@ use serde_json::{Value, json};
 use crate::support::{
     ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
+    stale_save::{unversioned, versioned_body},
     with_server,
 };
 
@@ -70,7 +71,8 @@ fn request(
     }
 }
 
-/// `method path` with the JSON `body`.
+/// `method path` with the JSON `body`. An update states the label's stored
+/// version unless `body` names one (`support::stale_save::versioned_body`).
 async fn send(
     server: &TestServer,
     ctx: &AppContext,
@@ -79,7 +81,8 @@ async fn send(
     user: Option<&User>,
     body: &Value,
 ) -> TestResponse {
-    request(server, ctx, method, path, user).json(body).await
+    let body = versioned_body(&ctx.db, &method, path, body).await;
+    request(server, ctx, method, path, user).json(&body).await
 }
 
 /// `method path` with `body` as it is, sent as `application/json`.
@@ -354,7 +357,7 @@ async fn a_create_answers_201_with_the_trimmed_label_and_writes_its_safety_net()
         let id = body["id"].as_i64().expect("an id");
         // SHR-09: stored trimmed, otherwise as written.
         assert_eq!(
-            body,
+            unversioned(body.clone()),
             json!({"id": id, "name": "Ünnepség a tornateremben", "color": "#1e88E5"})
         );
         // The record route reads the same label.
@@ -429,7 +432,7 @@ async fn an_edit_answers_200_and_writes_the_next_revision_with_the_changed_field
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
         assert_eq!(
-            response.json::<Value>(),
+            unversioned(response.json::<Value>()),
             json!({"id": id, "name": "Ünnepség", "color": "#000000"})
         );
 

@@ -226,7 +226,7 @@ async fn a_new_token_ends_the_drafts_old_link_and_records_who_replaced_it() {
         assert_eq!(new_link, replaced);
         assert_ne!(new_link, old_link);
         // Only the token changed: the post's other columns stay, its
-        // `updated_at` and `updated_by` included.
+        // `updated_at` and `updated_by` included (ADR 0068).
         let unchanged = posts::Model {
             preview_token: before.preview_token.clone(),
             ..after

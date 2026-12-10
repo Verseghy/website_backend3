@@ -30,6 +30,7 @@ const FULL: MeResponse = {
   permissions: [],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {},
 }
 const DUE: MeResponse = { ...FULL, scope: "password_change" }
