@@ -286,7 +286,7 @@ describe("decideAccess", () => {
     )
   })
 
-  it("clears an admin's sign-in lock only with the role, never one's own, and refuses roles it cannot read", () => {
+  it("clears an admin's sign-in lock only with the role, never one's own, and refuses lists it cannot read", () => {
     const unlock = (
       action: AccessAction,
       record: Readonly<Record<string, unknown>>,
@@ -294,13 +294,32 @@ describe("decideAccess", () => {
     ) =>
       RECORD_RULES.users(
         action,
-        { id: 7, email: "anna@example.test", unlock: true, ...record },
+        {
+          id: 7,
+          email: "anna@example.test",
+          roles: [],
+          extra_permissions: [],
+          unlock: true,
+          ...record,
+        },
         { ...WRITER, is_admin }
       )
     expect(unlock("edit", { roles: ["writer"] })).toBe(true)
     expect(unlock("edit", { roles: [] })).toBe(true)
     expect(unlock("edit", { roles: ["writer", "admin"] })).toBe(false)
     expect(unlock("edit", { roles: ["admin"] }, true)).toBe(true)
+    // Only an account none of whose permissions the subject lacks, from its
+    // roles or its extra permissions (ADR 0071 §2).
+    expect(unlock("edit", { roles: ["supervisor"] })).toBe(false)
+    expect(unlock("edit", { extra_permissions: ["view logs"] })).toBe(false)
+    expect(unlock("edit", { extra_permissions: ["edit posts"] })).toBe(true)
+    expect(unlock("edit", { roles: ["supervisor"] }, true)).toBe(true)
+    // Extra permissions that cannot be read may hold one the subject lacks.
+    for (const unreadable of [undefined, null, "view logs", ["owner"]]) {
+      expect(unlock("edit", { extra_permissions: unreadable })).toBe(false)
+      expect(unlock("edit", { extra_permissions: unreadable }, true)).toBe(true)
+      expect(unlock("show", { extra_permissions: unreadable })).toBe(true)
+    }
     // Never one's own lock, an admin's included (`check_unlock`).
     expect(unlock("edit", { email: WRITER.email, roles: ["writer"] })).toBe(
       false
@@ -334,6 +353,48 @@ describe("decideAccess", () => {
     ).toBe(false)
     // Without the member, the question is about the account's fields.
     expect(RECORD_RULES.users("edit", admin, everything)).toBe(true)
+  })
+
+  it("clears a sign-in lock exactly where it would issue a credential", () => {
+    const roles = fc.uniqueArray(
+      fc.constantFrom<Role>("writer", "secretary", "supervisor", "admin")
+    )
+    const permissions = fc.uniqueArray(
+      fc.constantFrom(...(Object.keys(KNOWN_PERMISSIONS) as Permission[]))
+    )
+    fc.assert(
+      fc.property(
+        permissions,
+        fc.boolean(),
+        roles,
+        permissions,
+        fc.constantFrom("anna@example.test", WRITER.email),
+        (held, is_admin, targetRoles, targetExtra, email) => {
+          const subject: AccessSubject = {
+            ...WRITER,
+            permissions: held,
+            is_admin,
+          }
+          const account = {
+            id: 7,
+            email,
+            roles: targetRoles,
+            extra_permissions: targetExtra,
+          }
+          // The same guards in the same order (ADR 0071 §2), so the button
+          // of the one shows exactly where the other's does.
+          expect(
+            RECORD_RULES.users("edit", { ...account, unlock: true }, subject)
+          ).toBe(
+            RECORD_RULES.users(
+              "edit",
+              { ...account, credential: true },
+              subject
+            )
+          )
+        }
+      )
+    )
   })
 
   it("never allows what the map does not list, whatever the rule says", () => {

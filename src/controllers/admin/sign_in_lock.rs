@@ -30,10 +30,16 @@
 //!
 //! The refusals, in order, each with nothing written: an id that is not a live
 //! account's is `404 not_found`; one's own lock is `403 user.own_unlock`, as
-//! for the other account actions on one's own account; and an account with
-//! the `admin` role is `403 user.admin_unlock` unless the signed-in account
-//! holds that role too (ADR 0007 §6). `check_unlock` holds both guards and
-//! says why.
+//! for the other account actions on one's own account (ADR 0071 §1); an
+//! account with the `admin` role is `403 user.admin_unlock` unless the
+//! signed-in account holds that role too (ADR 0007 §6); and an account with a
+//! permission, from a role or an extra grant, that the signed-in account
+//! lacks is `403 user.more_rights_unlock` (ADR 0071 §2), the rule of the
+//! credentials (ADR 0062 §2). `check_unlock` holds the three guards and says
+//! why. They judge the account's roles and extra grants as the unlock's
+//! transaction reads them, before it touches the counter, and the signed-in
+//! account's as the request's session check read them; the account's row is
+//! read, not locked (`models::users::sign_in_lock` says why).
 //!
 //! Who may call them: an account with `edit users` ([`READ`], [`WRITE`]),
 //! and no other permission stands in for it (ADR 0007 §4, §5).
@@ -124,9 +130,11 @@ pub async fn show(
 /// - `id`: the path's id, as text, or why axum could not read it.
 ///
 /// The refusals, which write nothing: `404 not_found` for an id that names no
-/// live account, `403 user.own_unlock` for the signed-in account's own, and
+/// live account, `403 user.own_unlock` for the signed-in account's own,
 /// `403 user.admin_unlock` for an account with the `admin` role when the
-/// signed-in account does not have it. A body, if one is sent, is not read.
+/// signed-in account does not have it, and `403 user.more_rights_unlock` for
+/// an account with a permission that the signed-in account lacks. A body, if
+/// one is sent, is not read.
 ///
 /// # Errors
 ///
@@ -148,7 +156,8 @@ pub async fn unlock(
     // A refusal drops the transaction, which wrote nothing.
     let txn = ctx.db.begin().await?;
     // Read, not locked: `models::users::sign_in_lock` says why the account's
-    // row stays unlocked, and the guard judges the roles that it holds now.
+    // row stays unlocked, and the guards judge the roles and extra grants that
+    // it holds now, in the transaction that clears the lock.
     let user = match users::Model::find_live_by_id(&txn, id).await {
         Ok(user) => user,
         Err(ModelError::EntityNotFound) => return Ok(error_response(ErrorCode::NotFound)),

@@ -44,10 +44,13 @@ export interface SignInLockMethods {
   ) => Promise<{ data: SignInLockResponse }>
   /**
    * Ends the account's sign-in lock, with an `account_unlocked` entry, and
-   * answers the lock as it is then, `null`. An account without a lock is
-   * answered the same, and nothing is written. The lock of a client address
-   * stays. The server refuses an admin's lock to an account without the role
-   * (`403 user.admin_unlock`).
+   * answers the lock as it is then, `null`. An account without a running lock
+   * is answered the same: its failures, if any, are forgotten, and the entry
+   * is written. The lock of a client address stays. The server refuses one's
+   * own lock (`403 user.own_unlock`), an admin's lock to an account without
+   * the role (`403 user.admin_unlock`), and the lock of an account with a
+   * permission that the signed-in account lacks
+   * (`403 user.more_rights_unlock`, ADR 0071).
    */
   unlock: (
     resource: string,

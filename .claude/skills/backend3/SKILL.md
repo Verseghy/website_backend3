@@ -1355,9 +1355,14 @@ outside the table; its documentation lists what a text check cannot see.
      handlers take `AdminSession<AdminOrPasswordChange>`; such a route goes
      into `PASSWORD_CHANGE_ROUTES` of the same test.
    A record-level rule (a published post, the user guards of ADR 0007
-   section 6 and ADR 0062) is not a route requirement: the handler checks it after
+   section 6, ADR 0062 and ADR 0071) is not a route requirement: the handler checks it after
    loading the record, with a function of `src/domain/authz.rs`, and
-   answers its own `403` code. A rule about what a save may change compares
+   answers its own `403` code. A rule that compares one account's rights
+   with another's asks `AccountGrants::holds_every_permission_of`, as
+   `check_credential_issue` and `check_unlock` do, and never copies the
+   comparison; its admin mirror asks `holdsEveryPermissionOf` of
+   `admin/src/auth/access.ts`, and its question carries the account's
+   `roles` and `extra_permissions`. A rule about what a save may change compares
    the submitted values with those of the locked row, as `check_post_save`
    does for the posts, and is asked before the model's own refusals.
    A change that can take an active admin away

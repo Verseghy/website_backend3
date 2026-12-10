@@ -19,9 +19,12 @@
 //! the version that it read before the click.
 //!
 //! Who may: `edit users`, for any live account, deactivated ones included,
-//! but never for one's own (`403 user.own_unlock`, an admin included), and for
-//! an account with the `admin` role only with that role
-//! (`403 user.admin_unlock`, ADR 0007 §6). A refusal writes nothing.
+//! but never for one's own (`403 user.own_unlock`, an admin included,
+//! ADR 0071 §1), for an account with the `admin` role only with that role
+//! (`403 user.admin_unlock`, ADR 0007 §6), and only for an account none of
+//! whose permissions, from its roles and its extra grants, the account
+//! manager lacks (`403 user.more_rights_unlock`, ADR 0071 §2). A refusal
+//! writes nothing, and the lock still runs.
 //!
 //! Every account and password is invented, and the client addresses come
 //! from the documentation ranges of RFC 5737.
@@ -147,11 +150,29 @@ async fn sign_in(server: &TestServer, client: &str, email: &str, password: &str)
 
 /// A live, active account with `email`, [`PASSWORD`] and `roles`.
 async fn with_password(ctx: &AppContext, email: &str, roles: &[Role]) -> User {
+    with_password_and_grants(ctx, email, roles, &[]).await
+}
+
+/// A live, active account with `email`, [`PASSWORD`], `roles` and the extra
+/// grants `extra`.
+async fn with_password_and_grants(
+    ctx: &AppContext,
+    email: &str,
+    roles: &[Role],
+    extra: &[Permission],
+) -> User {
     let hash = users::hash_password(PASSWORD).expect("hash");
-    account_with(ctx, email, roles, &[], |user| {
+    account_with(ctx, email, roles, extra, |user| {
         user.password_hash = ActiveValue::Set(Some(hash));
     })
     .await
+}
+
+/// An account manager who holds every permission of a writer: the `writer`
+/// role and `edit users`, so a writer's lock is theirs to clear (ADR 0071 §2).
+async fn writer_manager(ctx: &AppContext) -> User {
+    let extra = [Permission::EditUsers];
+    account_with(ctx, "kezelo@example.test", &[Role::Writer], &extra, |_| {}).await
 }
 
 /// Counts `count` failures of `email` at [`instant`] from `client`, without
@@ -200,7 +221,8 @@ async fn throttle_rows(
 #[tokio::test]
 async fn an_unlock_lets_the_account_sign_in_at_once() {
     with_server_at(instant(), |server, ctx, _clock| async move {
-        let manager = granted(&ctx, "kezelo@example.test", &[Permission::EditUsers]).await;
+        // A writer's lock: the manager holds every permission of the account.
+        let manager = writer_manager(&ctx).await;
         let user = with_password(&ctx, "zarolt@example.test", &[Role::Writer]).await;
         assert_lock(
             &read(&server, &ctx, Some(&manager), user.id).await,
@@ -247,7 +269,7 @@ async fn an_unlock_lets_the_account_sign_in_at_once() {
 #[tokio::test]
 async fn an_unlock_changes_nothing_else_and_leaves_the_client_s_window() {
     with_server_at(instant(), |server, ctx, _clock| async move {
-        let manager = granted(&ctx, "kezelo@example.test", &[Permission::EditUsers]).await;
+        let manager = writer_manager(&ctx).await;
         let user = with_password(&ctx, "zarolt@example.test", &[Role::Writer]).await;
         let other = with_password(&ctx, "masik@example.test", &[]).await;
         // The account's five failures and fifteen of others from one client
@@ -298,7 +320,7 @@ async fn an_unlock_without_a_running_lock_forgets_the_failures_and_writes_its_en
     // answer is the same, the failures go, and the entry is written, so the
     // page's „Zárolás feloldva” and the history tell the truth.
     with_server_at(instant(), |server, ctx, clock| async move {
-        let manager = granted(&ctx, "kezelo@example.test", &[Permission::EditUsers]).await;
+        let manager = writer_manager(&ctx).await;
         let user = with_password(&ctx, "zarolt@example.test", &[Role::Writer]).await;
         let response = unlock(&server, &ctx, Some(&manager), user.id).await;
         assert_lock(&response, &unlocked(), "no failures");
@@ -437,6 +459,84 @@ async fn a_deactivated_account_s_and_another_admin_s_lock_may_be_cleared() {
 }
 
 #[tokio::test]
+async fn only_a_lock_of_an_account_with_no_more_rights_than_the_manager_is_cleared() {
+    // ADR 0071 §2, with the comparison of the credentials (ADR 0062 §2): the
+    // account manager holds every permission of the account, from its roles
+    // and its extra grants together, wherever the manager's own come from.
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        // A writer's permissions as extra grants, and `edit users`.
+        let mut held = Role::Writer.permissions().to_vec();
+        held.push(Permission::EditUsers);
+        let manager = granted(&ctx, "kezelo@example.test", &held).await;
+        // More rights: a role that also publishes, and an extra grant.
+        let supervisor = with_password(&ctx, "fo@example.test", &[Role::Supervisor]).await;
+        let logs =
+            with_password_and_grants(&ctx, "naplo@example.test", &[], &[Permission::ViewLogs])
+                .await;
+        // As many, through a role, and fewer.
+        let same = with_password_and_grants(
+            &ctx,
+            "tars@example.test",
+            &[Role::Writer],
+            &[Permission::EditUsers],
+        )
+        .await;
+        let writer = with_password(&ctx, "iro@example.test", &[Role::Writer]).await;
+        // Ten failures on each client, whose window takes twenty.
+        for email in ["fo@example.test", "naplo@example.test"] {
+            fail(&ctx, email, CLIENT, 5).await;
+        }
+        for email in ["tars@example.test", "iro@example.test"] {
+            fail(&ctx, email, OTHER_CLIENT, 5).await;
+        }
+        let rows = throttle_rows(&ctx).await;
+        let until = instant() + TimeDelta::minutes(1);
+
+        let refused = [
+            (&supervisor, "fo@example.test"),
+            (&logs, "naplo@example.test"),
+        ];
+        for (user, email) in refused {
+            let response = unlock(&server, &ctx, Some(&manager), user.id).await;
+            let code = "user.more_rights_unlock";
+            let status = StatusCode::FORBIDDEN;
+            assert_envelope(&response, status, code, &Value::Null, &json!({}), email);
+            // The manager still sees the lock, which still runs.
+            let response = read(&server, &ctx, Some(&manager), user.id).await;
+            assert_lock(&response, &locked_until(until), email);
+        }
+        // The refusals wrote nothing.
+        assert_eq!(throttle_rows(&ctx).await, rows);
+        let entries = activity_log::Entity::find().count(&ctx.db).await;
+        assert_eq!(entries.expect("count the entries"), 0);
+        for (_, email) in refused {
+            let locked = sign_in(&server, OTHER_CLIENT, email, PASSWORD).await;
+            assert_eq!(
+                locked.status_code(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "{email}"
+            );
+        }
+
+        let cleared = [(&same, "tars@example.test"), (&writer, "iro@example.test")];
+        for (user, email) in cleared {
+            let response = unlock(&server, &ctx, Some(&manager), user.id).await;
+            assert_lock(&response, &unlocked(), email);
+            let signed_in = sign_in(&server, CLIENT, email, PASSWORD).await;
+            assert_eq!(signed_in.status_code(), StatusCode::OK, "{email}");
+        }
+        let entries = entries_of(&ctx, Action::AccountUnlocked).await;
+        let made: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.actor().expect("an actor"), entry.entity_id))
+            .collect();
+        let expected = cleared.map(|(user, _)| (Actor::User(manager.id), Some(user.id)));
+        assert_eq!(made, expected);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn every_refusal_writes_nothing() {
     with_server_at(instant(), |server, ctx, _clock| async move {
         // Every permission at once is still not the `admin` role.
@@ -480,11 +580,20 @@ async fn every_refusal_writes_nothing() {
                 403,
                 "user.admin_unlock",
             ),
+            // The role's guard answers before the permissions, of which an
+            // admin has more too.
             (
                 Some(&manager),
                 admin.id.to_string(),
                 403,
                 "user.admin_unlock",
+            ),
+            // Then the account's permissions (ADR 0071 §2).
+            (
+                Some(&manager),
+                other.id.to_string(),
+                403,
+                "user.more_rights_unlock",
             ),
             // Nobody clears their own lock, an admin included, and that
             // guard answers first.
@@ -521,6 +630,8 @@ async fn every_refusal_writes_nothing() {
         let until = instant() + TimeDelta::minutes(1);
         let response = read(&server, &ctx, Some(&manager), admin.id).await;
         assert_lock(&response, &locked_until(until), "the admin's lock");
+        let response = read(&server, &ctx, Some(&manager), other.id).await;
+        assert_lock(&response, &locked_until(until), "a lock of more rights");
         // One's own lock is shown, and still runs.
         let response = read(&server, &ctx, Some(&manager), manager.id).await;
         assert_lock(&response, &locked_until(until), "one's own lock");

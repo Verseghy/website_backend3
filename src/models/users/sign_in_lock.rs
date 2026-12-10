@@ -20,11 +20,15 @@
 //! all the same, so the next failure counts from none.
 //!
 //! The account's row is read, never locked. The unlock writes no column of
-//! it, and nothing that a save of the account reads, so an edit of its roles
-//! or address that commits at the same moment comes after it or before it,
-//! and the guard has judged the account as it was then. Taking the row's lock
-//! before the counter's would close a circle with a sign-in, whose
-//! transaction holds the counter and then updates the account.
+//! it, and nothing that a save of the account reads, so an edit of its roles,
+//! extra grants or address that commits at the same moment comes after it or
+//! before it, and the guards of `crate::domain::authz::check_unlock` have
+//! judged the account as it was then, in the transaction that clears the
+//! lock (ADR 0071 §2). A credential's issue locks the row instead
+//! (ADR 0062 §2), because the credential outlives its transaction; the
+//! unlock is over when it commits. Taking the row's lock before the
+//! counter's would close a circle with a sign-in, whose transaction holds
+//! the counter and then updates the account.
 
 use chrono::{DateTime, Utc};
 use loco_rs::prelude::*;

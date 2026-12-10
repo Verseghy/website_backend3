@@ -291,6 +291,7 @@ pub fn unlock_refusal_envelope(guard: UnlockGuard) -> ErrorEnvelope {
     ErrorEnvelope::new(match guard {
         UnlockGuard::OwnAccount => ErrorCode::UserOwnUnlock,
         UnlockGuard::AdminAccount => ErrorCode::UserAdminUnlock,
+        UnlockGuard::MoreRights => ErrorCode::UserMoreRightsUnlock,
     })
 }
 
@@ -466,11 +467,17 @@ mod tests {
             unlock_refusal_envelope(UnlockGuard::AdminAccount),
             ErrorEnvelope::new(ErrorCode::UserAdminUnlock)
         );
+        assert_eq!(
+            unlock_refusal_envelope(UnlockGuard::MoreRights),
+            ErrorEnvelope::new(ErrorCode::UserMoreRightsUnlock)
+        );
         // Not the codes of the other account actions on one's own or an
-        // admin's account.
+        // admin's account, or of a credential for an account with more
+        // rights, whose messages speak of those actions.
         assert_ne!(ErrorCode::UserOwnUnlock, ErrorCode::UserOwnCredential);
         assert_ne!(ErrorCode::UserOwnUnlock, ErrorCode::UserOwnState);
         assert_ne!(ErrorCode::UserAdminUnlock, ErrorCode::UserAdminAccount);
+        assert_ne!(ErrorCode::UserMoreRightsUnlock, ErrorCode::UserMoreRights);
     }
 
     #[test]

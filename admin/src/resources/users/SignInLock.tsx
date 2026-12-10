@@ -15,12 +15,14 @@
  *   window for every account tried from there.
  * - Who may clear it is asked of `authProvider.canAccess`, as everything else
  *   (ADR 0007 §7): never one's own lock, whose page shows it without the
- *   button, and an admin's only as an admin. The server decides, and its
- *   refusal is a notification; one that says the account changed since the
- *   page read it makes the page read it again. The unlock asks nothing first:
- *   it ends no session and takes nothing away. It forgets the failures even
- *   when the lock ran out just before the click, and the server writes its
- *   entry then too, so „Zárolás feloldva” is true either way.
+ *   button, an admin's only as an admin, and only the lock of an account none
+ *   of whose permissions the signed-in account lacks (ADR 0071). The server
+ *   decides, and its refusal is a notification; one that says the account
+ *   changed since the page read it makes the page read it again. The unlock
+ *   asks nothing first: it ends no session and takes nothing away. It
+ *   forgets the failures even when the lock ran out just before the click,
+ *   and the server writes its entry then too, so „Zárolás feloldva” is true
+ *   either way.
  * - The unlock states no version and notes no own save
  *   (`data-provider/stale-save.ts`): it writes no column of the account, so
  *   the account's version stays the one that the page read, and its
@@ -57,10 +59,14 @@ export const LOCK_REFRESH_MS = 60_000
 
 /**
  * The refusals of an unlock after which the page reads the account again: it
- * got the `admin` role, or it went to the trash, since the page read it.
+ * got the `admin` role, or another role or permission that the signed-in
+ * account lacks (ADR 0071 §2), or it went to the trash, since the page read
+ * it. `user.own_unlock` is about whose account it is, and leaves the account
+ * as it was read.
  */
 const STALE_ACCOUNT_REFUSALS: readonly string[] = [
   "user.admin_unlock",
+  "user.more_rights_unlock",
   "not_found",
 ] satisfies readonly ErrorCode[]
 
@@ -125,12 +131,21 @@ function useSignInLock(id: number) {
  * starts like ra-core's, so a change of the signed-in account's access asks
  * again (`auth/access-checks.ts`).
  *
+ * The question holds the account's roles and extra permissions, which the
+ * rule weighs against the signed-in account's own (ADR 0071 §2), so a change
+ * of either asks again.
+ *
  * @param user - the account, as stored.
  * @returns the answer; `false` until it is there, and when the question failed.
  */
-function useMayUnlock({ id, email, roles }: UserResponse): boolean {
+function useMayUnlock({
+  id,
+  email,
+  roles,
+  extra_permissions,
+}: UserResponse): boolean {
   const authProvider = useAuthProvider()
-  const record = { id, email, roles, unlock: true }
+  const record = { id, email, roles, extra_permissions, unlock: true }
   const { data } = useQuery({
     queryKey: [...CAN_ACCESS_QUERY_KEY, "unlock", record],
     queryFn: async () =>
@@ -186,9 +201,10 @@ function UnlockButton({ user }: { readonly user: UserResponse }) {
           ? parseErrorEnvelope(error.body)?.error
           : undefined
       if (code !== undefined && STALE_ACCOUNT_REFUSALS.includes(code)) {
-        // Read again, the account's roles come into the access question,
-        // which then hides the button, and an account in the trash shows as
-        // one. ra-core keys a record by its id as text (`useGetOne`).
+        // Read again, the account's roles and extra permissions come into the
+        // access question, which then hides the button, and an account in
+        // the trash shows as one. ra-core keys a record by its id as text
+        // (`useGetOne`).
         void queryClient.invalidateQueries({
           queryKey: [USERS_RESOURCE, "getOne", { id: String(id) }],
         })

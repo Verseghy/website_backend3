@@ -2,8 +2,10 @@
  * „Bejelentkezési zárolás” and „Zárolás feloldása” (parity AUTH-03; ADR 0006
  * §5, ADR 0007 §6, §7, ADR 0023 §3) on an account's page, in the whole admin
  * over one `fetch` stub: the lock's end in Budapest time and what the unlock
- * leaves, whom the button is offered to, the unlock, the refusals, and the
- * read again while a lock runs. What the unlock does is the server's
+ * leaves, whom the button is offered to (never for one's own account, an
+ * admin's only to an admin, and only for an account with no more rights,
+ * ADR 0071), the unlock, the refusals, and the read again while a lock runs.
+ * What the unlock does is the server's
  * (`tests/requests/admin_users_unlock.rs`, and `e2e/sign-in-lock.spec.ts`
  * against backend3).
  */
@@ -31,14 +33,24 @@ import { refusal } from "@/test/labels-admin"
 
 import { LOCK_REFRESH_MS } from "./SignInLock"
 
-/** An invented account manager without the admin role. */
+/**
+ * An invented account manager without the admin role, who holds a writer's
+ * permissions as extra permissions too, so a writer's lock is theirs to clear
+ * (ADR 0071 §2). Only the users are in the access map the stub sends.
+ */
 const ME: MeResponse = {
   pid: "5d1f0c33-8a64-4b7e-9d20-6c1e2f3a4b5c",
   name: "Próba Kezelő",
   email: "kezelo@example.test",
   scope: "admin",
   roles: [],
-  permissions: ["edit users"],
+  permissions: [
+    "edit posts",
+    "edit labels",
+    "edit authors",
+    "edit users",
+    "manage media",
+  ],
   is_admin: false,
   totp_enabled: false,
   version: "2026-12-09T08:00:00.000001Z",
@@ -248,6 +260,11 @@ describe("the field", () => {
 describe("the button", () => {
   it.each([
     ["an account manager, for a writer", ME, ANNA],
+    [
+      "an account manager, for an account with fewer rights",
+      ME,
+      { ...ANNA, roles: [] },
+    ],
     ["an admin, for an admin", ADMIN, { ...ANNA, roles: ["admin"] }],
   ] satisfies [string, MeResponse, UserResponse][])(
     "is offered to %s",
@@ -283,6 +300,21 @@ describe("the button", () => {
       screen.queryByRole("button", { name: sign_in_lock.unlock })
     ).toBeNull()
   })
+
+  it.each([
+    ["a role", { ...ANNA, roles: ["supervisor"] }],
+    ["an extra permission", { ...ANNA, extra_permissions: ["view logs"] }],
+  ] satisfies [string, UserResponse][])(
+    "is not offered for an account with more rights through %s, whose lock is shown",
+    async (_case, user) => {
+      const { queryClient } = mount("/admin/users/7/show", { user })
+      expect(await screen.findByText(LOCKED_TEXT)).toBeVisible()
+      await accessChecksAnswered(queryClient)
+      expect(
+        screen.queryByRole("button", { name: sign_in_lock.unlock })
+      ).toBeNull()
+    }
+  )
 
   it("ends the lock at once and says so", async () => {
     const { requests } = mount("/admin/users/7/show")
@@ -327,6 +359,35 @@ describe("the button", () => {
     // The lock is read again too, and still shown.
     expect(requests.lock).toBeGreaterThan(1)
     expect(screen.getByText(LOCKED_TEXT)).toBeVisible()
+  })
+
+  it("reads the account again on user.more_rights_unlock, and no longer offers the unlock", async () => {
+    // As when the account got a permission in another session after the page
+    // read it (ADR 0071 §2).
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const { requests } = mount("/admin/users/7/show", {
+      answer: refusal(403, "user.more_rights_unlock" satisfies ErrorCode),
+      later: { ...ANNA, extra_permissions: ["view logs"] },
+    })
+    const unlock = await button()
+    const reads = requests.account
+    await userEvent.click(unlock)
+    expect(
+      await screen.findByText(hu.errors["user.more_rights_unlock"])
+    ).toBeVisible()
+    await waitFor(() => {
+      expect(requests.account).toBeGreaterThan(reads)
+    })
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: sign_in_lock.unlock })
+      ).toBeNull()
+    })
+    expect(requests.writes).toEqual(["POST /users/7/unlock"])
+    expect(screen.getByText(LOCKED_TEXT)).toBeVisible()
+    expect(
+      screen.queryByText(sign_in_lock.unlocked.replace("%{name}", ANNA.name))
+    ).toBeNull()
   })
 
   it("says so on user.own_unlock, and keeps the lock as it is", async () => {

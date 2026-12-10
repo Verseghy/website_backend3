@@ -123,7 +123,9 @@ function mayToggle(
  * The guards of ADR 0007 §6 on an account's state (`check_state_change`):
  * whether `subject` may deactivate the account or move it to the trash, or
  * activate it or restore it again. Not one's own account, and an account
- * with the `admin` role only with that role.
+ * with the `admin` role only with that role. The guards on a credential and on
+ * an unlock ask these two first, in the same order as the server
+ * ({@link mayIssueCredential}, {@link mayUnlock}).
  *
  * That the last active admin stays active and out of the trash is the
  * server's check alone: only the stored accounts can tell.
@@ -145,11 +147,47 @@ function mayChangeState(
 }
 
 /**
+ * Whether `subject` holds every permission of the account, from its roles and
+ * its extra permissions together (ADR 0062 §2,
+ * `AccountGrants::holds_every_permission_of`): the one comparison of two
+ * accounts' rights, which {@link mayIssueCredential} and {@link mayUnlock}
+ * share (ADR 0071 §2), as the server's two rules do.
+ *
+ * The `admin` role is no permission (ADR 0007 §2), so this never asks about
+ * it; both rules ask about the role first, with {@link mayChangeState}.
+ *
+ * @param record - the account as stored, with its `roles` and its
+ *   `extra_permissions`.
+ * @param subject - the signed-in account.
+ * @returns whether `subject` lacks none of the account's permissions.
+ */
+function holdsEveryPermissionOf(
+  record: Readonly<Record<string, unknown>>,
+  subject: AccessSubject
+): boolean {
+  // The admin role holds every permission (ADR 0007 §2), whatever the account
+  // holds.
+  if (subject.is_admin) {
+    return true
+  }
+  // Lists that cannot be read may hold a permission that the subject lacks.
+  const roles = readRoles(record.roles)
+  const extra = readPermissions(record.extra_permissions)
+  if (roles === undefined || extra === undefined) {
+    return false
+  }
+  return [...roles.flatMap((role) => ROLE_PERMISSIONS[role]), ...extra].every(
+    (permission) => subject.permissions.includes(permission)
+  )
+}
+
+/**
  * The guards on issuing a credential for an account, such as a reset link
  * (`check_credential_issue`; ADR 0006 §5, ADR 0007 §6, ADR 0062): not for
- * one's own, for an account with the `admin` role only with that role, and
- * only for an account none of whose permissions, from its roles and its extra
- * permissions, `subject` lacks.
+ * one's own, for an account with the `admin` role only with that role
+ * ({@link mayChangeState}), and only for an account none of whose
+ * permissions, from its roles and its extra permissions, `subject` lacks
+ * ({@link holdsEveryPermissionOf}).
  *
  * @param record - the account as stored, with a `credential` member, its
  *   `roles` and its `extra_permissions`. A question without `credential` is
@@ -161,46 +199,33 @@ function mayIssueCredential(
   record: Readonly<Record<string, unknown>>,
   subject: AccessSubject
 ): boolean {
-  if (record.credential === undefined) {
-    return true
-  }
-  if (record.email === subject.email) {
-    return false
-  }
-  // The admin role holds every permission (ADR 0007 §2), so neither of the
-  // other two guards can refuse it, whatever the account holds.
-  if (subject.is_admin) {
-    return true
-  }
-  // Lists that cannot be read may hold the admin role or a permission that
-  // the subject lacks.
-  const roles = readRoles(record.roles)
-  const extra = readPermissions(record.extra_permissions)
-  if (roles === undefined || extra === undefined || roles.includes("admin")) {
-    return false
-  }
-  return [...roles.flatMap((role) => ROLE_PERMISSIONS[role]), ...extra].every(
-    (permission) => subject.permissions.includes(permission)
+  return (
+    record.credential === undefined ||
+    (mayChangeState(record, subject) && holdsEveryPermissionOf(record, subject))
   )
 }
 
 /**
  * The guards on clearing an account's sign-in lock, „Zárolás feloldása”
- * (`check_unlock`; ADR 0006 §5, ADR 0007 §6): never one's own, and an account
- * with the `admin` role only with that role, the same as for its state
- * ({@link mayChangeState}).
+ * (`check_unlock`; ADR 0006 §5, ADR 0007 §6, ADR 0071), the same as on issuing
+ * a credential: never one's own, an account with the `admin` role only with
+ * that role ({@link mayChangeState}), and only an account none of whose
+ * permissions `subject` lacks ({@link holdsEveryPermissionOf}).
  *
- * @param record - the account as stored, with an `unlock` member and its
- *   `roles`. A question without `unlock` is about the account's fields, which
- *   this guard does not hold.
+ * @param record - the account as stored, with an `unlock` member, its `roles`
+ *   and its `extra_permissions`. A question without `unlock` is about the
+ *   account's fields, which these guards do not hold.
  * @param subject - the signed-in account.
- * @returns whether the guard allows it.
+ * @returns whether the guards allow it.
  */
 function mayUnlock(
   record: Readonly<Record<string, unknown>>,
   subject: AccessSubject
 ): boolean {
-  return record.unlock === undefined || mayChangeState(record, subject)
+  return (
+    record.unlock === undefined ||
+    (mayChangeState(record, subject) && holdsEveryPermissionOf(record, subject))
+  )
 }
 
 /**

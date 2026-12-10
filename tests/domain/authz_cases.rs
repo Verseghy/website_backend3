@@ -222,8 +222,8 @@ fn may_issue_credential(record: &Map<String, Value>, grants: &AccountGrants) -> 
 }
 
 /// Whether an account with `grants` may clear the sign-in lock of the user
-/// `record`, whose address tells one's own and whose roles the rule reads
-/// (ADR 0006 §5, ADR 0007 §6).
+/// `record`, whose address tells one's own and whose roles and extra grants
+/// the rule weighs against `grants` (ADR 0006 §5, ADR 0007 §6, ADR 0071).
 fn may_unlock(record: &Map<String, Value>, grants: &AccountGrants) -> bool {
     let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
     check_unlock(grants, own_account, &stored_grants(record)).is_ok()

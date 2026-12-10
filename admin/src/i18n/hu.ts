@@ -1508,6 +1508,10 @@ export const hu = {
     // (ADR 0006 §5, ADR 0007 §6).
     "user.admin_unlock":
       "Adminisztrátor fiókjának bejelentkezési zárolását csak adminisztrátor oldhatja fel.",
+    // „Zárolás feloldása” of an account with a permission that one lacks, from
+    // a role or an extra permission (ADR 0071 §2).
+    "user.more_rights_unlock":
+      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért a bejelentkezési zárolását nem oldhatod fel. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",

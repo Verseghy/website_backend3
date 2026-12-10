@@ -559,13 +559,20 @@ ADR 0005 (bindings) before changing anything here.
   with it. A save that such a rule refuses makes the page read the record
   again (`useReadAgainWhenLocked` of the post form), or the form would go on
   sending the old values; so does an action that such a rule refuses because
-  the record changed (`useReadAgainWhenStale` of `ResetLinkButton.tsx`), or
-  its button would stay offered. A switch that the account may not change gets
+  the record changed (`useReadAgainWhenStale` of `ResetLinkButton.tsx`, and
+  the unlock of `SignInLock.tsx` after `user.admin_unlock`,
+  `user.more_rights_unlock` or `not_found`), or its button would stay
+  offered. A switch that the account may not change gets
   `readOnly`, never `disabled`: react-hook-form leaves a disabled input out
   of the save. A question with more in its record than the stored fields
   (`toggled`, `credential` or `unlock` of a user) is a `useQuery` of its own
   under `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx`, `ResetLinkButton.tsx`,
   `AccountStateButtons.tsx` and `SignInLock.tsx` of `src/resources/users/`.
+  A question about a credential or an unlock carries the account's `roles`
+  and `extra_permissions`: both rules ask whether the signed-in account
+  holds every permission of the account (`holdsEveryPermissionOf` of
+  `src/auth/access.ts`, ADR 0062, ADR 0071), with one comparison that the
+  two share, as the server's rules do.
   No kit button asks `canAccess`, so the create, edit and bulk-delete
   buttons are the wrappers of `src/auth/access-buttons.tsx`
   (`CanAccessCreateButton`, `CanAccessEditButton`,
