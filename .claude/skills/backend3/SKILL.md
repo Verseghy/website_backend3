@@ -2255,8 +2255,9 @@ one revision. The handlers are generic over the entity
    Give every field of the revision snapshot type its label,
    `resources.<resource>.fields.<field>` in `hu.ts`, also one that no form
    shows: the panel and the activity log name the fields by it. A field that
-   holds a list of English identifiers joins `IDENTIFIER_FIELDS` of
-   `HistoryPanel.tsx`, which names them in Hungarian. A new `Reason` or
+   holds English identifiers, a list of them or one (a menu item's `kind`),
+   joins `IDENTIFIER_FIELDS` of `HistoryPanel.tsx`, which names them in
+   Hungarian; the map goes by the field's name alone. A new `Reason` or
    `Action` does not compile until `hu.ts` names it. The log of all records,
    „Tevékenységnapló” (`admin/src/resources/activity/`), needs nothing more
    from a resource that is registered under its `ENTITY_TYPE` (recipe 10

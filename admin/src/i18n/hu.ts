@@ -55,6 +55,7 @@
 import type { ActivityAction } from "../bindings/ActivityAction"
 import type { ErrorCode } from "../bindings/ErrorCode"
 import type { MediaKind } from "../bindings/MediaKind"
+import type { MenuItemKind } from "../bindings/MenuItemKind"
 import type { Permission } from "../bindings/Permission"
 import type { RevisionReason } from "../bindings/RevisionReason"
 import type { Role } from "../bindings/Role"
@@ -585,6 +586,50 @@ export const hu = {
       open_on_site_hidden:
         "A rejtett oldal nem látszik a honlapon. Kapcsold be a „Közzétéve” kapcsolót, és mentsd az oldalt!",
     },
+    // The Információk menü's items (ADR 0021 §6: an item is a „menüpont”, a
+    // top-level one with items under it a „menücsoport”; never „menü”
+    // alone). The list's title and the sidebar say „Információk menü”.
+    menu_items: {
+      name: "Menüpont |||| Információk menü",
+      fields: {
+        name: "Név",
+        // The kind, shown as `enums.menu_item_kind`.
+        kind: "Típus",
+        page_id: "Oldal",
+        // An address on the site or elsewhere: the „link”, as on the page
+        // form (ADR 0021 §6: one term per concept).
+        link: "Link",
+        // The list's column of the page or the link, whichever the kind
+        // uses.
+        target: "Hová mutat",
+        parent_id: "Menücsoport",
+        parent_name: "Menücsoport",
+        position: "Sorrend",
+        updated_at: "Utolsó módosítás",
+      },
+      // The help texts under the inputs (SHR-08). A picker's button takes no
+      // `aria-required`, so the page's says that it is required.
+      help: {
+        name: "Ez a szöveg látszik a honlap Információk menüjében.",
+        page_id:
+          "Kötelező. Rejtett oldal is választható, de a menüpont csak akkor látszik a honlapon, ha az oldal közzé van téve.",
+        internal_link:
+          "A honlap egy címe a domain nélkül, perjellel kezdve, például /misc/colleagues. Szóköz nem lehet benne.",
+        external_link:
+          "Egy másik weboldal teljes címe http:// vagy https:// kezdettel, például https://example.org/.",
+        parent_id:
+          "Üresen hagyva a menüpont a felső szintre kerül. Csak felső szintű menüpont lehet menücsoport. Az új menüpont a menücsoport végére kerül.",
+        parent_fixed:
+          "A mentés a menüpontot a helyén hagyja: a menücsoportja és a sorrendje nem változik.",
+      },
+      // In the menücsoport column, for an item without one.
+      top_level: "Felső szint",
+      // The badge of an item whose page the public site does not serve
+      // (ADR 0018 §3.4, §3.5), with the reason in its tooltip.
+      page_hidden: "Rejtett oldal",
+      page_hidden_help:
+        "Az oldal rejtett vagy a lomtárban van, ezért ez a menüpont nem látszik a honlapon.",
+    },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
       fields: {
@@ -724,6 +769,13 @@ export const hu = {
       published: "Közzétéve",
       hidden: "Rejtett",
     },
+    // What a menu item links (ADR 0018 §3.1), in the order the form offers
+    // them.
+    menu_item_kind: {
+      page_link: "Oldal",
+      internal_link: "Belső link",
+      external_link: "Külső link",
+    } satisfies Record<MenuItemKind, string>,
     // ADR 0007 §1's labels.
     permission: {
       "edit posts": "Bejegyzések szerkesztése",
@@ -1437,6 +1489,22 @@ export const hu = {
     // the slug as stored, typed or made from the title. It names no empty
     // field as a way out: an edit refuses one (ADR 0018 §2.3).
     "page.slug_taken": "Már van „%{slug}” URL-nevű oldal. Adj meg másikat!",
+    // A page or a link that the item's kind does not use (ADR 0018 §3.2).
+    // The admin sends only the one that the kind uses, so only another
+    // client meets it.
+    "menu.kind_mismatch":
+      "Ennél a menüponttípusnál ez a mező nem használható, hagyd üresen!",
+    // A link that is no path of the site, or no address elsewhere (ADR 0018
+    // §3.2).
+    "menu.internal_link_invalid":
+      "A belső link perjellel (/) kezdődik, utána nem jöhet még egy perjel vagy fordított perjel, és nem lehet benne szóköz. Például: /misc/colleagues",
+    "menu.external_link_invalid":
+      "Adj meg egy teljes webcímet http:// vagy https:// kezdettel, például https://example.org/!",
+    // ADR 0018 §3.2 gives both texts. Only the moves of the tree can meet
+    // `menu.cycle`; the code is in the contract already.
+    "menu.cycle":
+      "Egy menüpont nem kerülhet a saját maga vagy egy alárendelt menüpontja alá.",
+    "menu.max_depth": "Az Információk menü legfeljebb két szintű lehet.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":

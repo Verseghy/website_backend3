@@ -443,3 +443,72 @@ describe("the field", () => {
     }
   })
 })
+
+describe("RecordPicker over another name field and a filter", () => {
+  /** The rows of {@link ROWS} as pages, named by their `title`. */
+  const PAGES = ROWS.map(({ id, name }) => ({ id, title: name }))
+
+  it("sorts, offers and shows the records by that field, and asks only what the filter lets through", async () => {
+    const { onSubmit, list, many } = mount(4, {
+      props: {
+        multiple: false,
+        nameField: "title",
+        filter: { top_level: true },
+      },
+      getList: ({ filter }) => {
+        const { q = "" } = filter as { readonly q?: string }
+        const data = PAGES.filter(({ title }) => title.includes(q))
+        return Promise.resolve({ data: data as never, total: data.length })
+      },
+      getMany: ({ ids }) =>
+        Promise.resolve({
+          data: PAGES.filter(({ id }) => ids.includes(id)) as never,
+        }),
+    })
+    await waitFor(() => {
+      expect(chosen()).toEqual(["csiga"])
+    })
+    expect(many.mock.calls).toEqual([
+      ["labels", expect.objectContaining({ ids: [4] })],
+    ])
+    await userEvent.click(opener(picker.replace))
+    const options = await screen.findAllByRole("option")
+    expect(options.map((option) => option.textContent)).toEqual([
+      "cukor",
+      "csiga",
+      "csiga",
+      "őz",
+      "zúgó",
+      "zsák",
+    ])
+    await userEvent.type(await searchBox(), "z")
+    await waitFor(() => {
+      expect(list.mock.calls.at(-1)?.[1]).toEqual(
+        expect.objectContaining({
+          sort: { field: "title", order: "ASC" },
+          filter: { top_level: true, q: "z" },
+        })
+      )
+    })
+    expect(list.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({
+        sort: { field: "title", order: "ASC" },
+        filter: { top_level: true },
+      })
+    )
+    await choose("zsák")
+    expect(chosen()).toEqual(["zsák"])
+    expect(await saved(onSubmit)).toBe(1)
+  })
+
+  it("names a record whose field holds no text by its id once read", async () => {
+    mount(2, {
+      props: { multiple: false, nameField: "title" },
+      getMany: () =>
+        Promise.resolve({ data: [{ id: 2, title: null }] as never }),
+    })
+    await waitFor(() => {
+      expect(chosen()).toEqual(["#2"])
+    })
+  })
+})

@@ -1,0 +1,213 @@
+//! The `menu_items` model (parity MENU-01, MENU-02; ADR 0011 §3, ADR 0018
+//! §3): the live finders leave trashed items out, a row carries its page's
+//! title and whether the public menu hides it for its page, and its parent's
+//! name, the admin list orders, searches and filters the live items, and
+//! `App::truncate` empties the table. Rows are written in SQL with explicit
+//! ids, as the importer will write them. Every name is invented.
+
+use backend3::{
+    app::App,
+    domain::{list_query::parse, menu::LIST},
+    models::menu_items::{Entity, MenuItemRow, Model},
+};
+use loco_rs::{app::Hooks, model::ModelError};
+use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, PaginatorTrait};
+
+use crate::support::with_app;
+
+/// Writes three pages, a published one (1), a hidden one (2) and a trashed
+/// one (3), and seven menu items: two menücsoportok (1 and 2), their items
+/// (3 to 6, the page links among them), and 7 in the trash.
+pub async fn insert_menu(db: &DatabaseConnection) {
+    db.execute_unprepared(
+        "INSERT INTO pages (id, title, slug, published, deleted_at) VALUES \
+         (1, 'Az iskola története', 'tortenet', true, NULL), \
+         (2, 'Felvételi tájékoztató', 'felveteli', false, NULL), \
+         (3, 'Régi oldal', 'regi', true, '2026-12-07 08:00+00'); \
+         INSERT INTO menu_items \
+         (id, name, kind, page_id, link, parent_id, position, updated_at, deleted_at) VALUES \
+         (1, 'Rólunk', 'internal_link', NULL, '/rolunk', NULL, 0, '2026-12-01 08:00+00', NULL), \
+         (2, 'További információk', 'external_link', NULL, 'https://example.org/', NULL, 1, \
+          '2026-12-02 08:00+00', NULL), \
+         (3, 'Iskolatörténet', 'page_link', 1, NULL, 1, 1, '2026-12-03 08:00+00', NULL), \
+         (4, 'Csengetési rend', 'internal_link', NULL, '/csengetes', 1, 0, \
+          '2026-12-04 08:00+00', NULL), \
+         (5, 'Beiskolázás', 'page_link', 2, NULL, 2, 0, '2026-12-05 08:00+00', NULL), \
+         (6, 'Archívum', 'page_link', 3, NULL, 2, 1, '2026-12-06 08:00+00', NULL), \
+         (7, 'Régi menüpont', 'internal_link', NULL, '/regi', 2, 2, '2026-12-06 09:00+00', \
+          '2026-12-07 08:00+00')",
+    )
+    .await
+    .expect("the menu");
+}
+
+/// The ids and the total of the admin list's page that the query `raw` asks
+/// for.
+async fn page(db: &DatabaseConnection, raw: &str) -> (Vec<i64>, u64) {
+    let query = parse(&LIST, Some(raw)).unwrap_or_else(|error| panic!("{raw}: {error}"));
+    let page = Model::list_live_page(db, &query)
+        .await
+        .unwrap_or_else(|error| panic!("{raw}: {error}"));
+    (page.rows.iter().map(|row| row.id).collect(), page.total)
+}
+
+/// The row of live item `id`.
+async fn row(db: &DatabaseConnection, id: i64) -> MenuItemRow {
+    Model::find_live_row_by_id(db, id)
+        .await
+        .unwrap_or_else(|error| panic!("{id}: {error}"))
+}
+
+#[tokio::test]
+async fn the_live_finders_leave_trashed_items_out() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_menu(db).await;
+        let live = Model::find_live().all(db).await.expect("live items");
+        assert_eq!(live.len(), 6);
+        assert!(live.iter().all(|item| item.id != 7));
+        assert_eq!(
+            Model::find_live_by_id(db, 4).await.expect("live").name,
+            "Csengetési rend"
+        );
+        for missing in [7, 8, 0, -1] {
+            assert!(
+                matches!(
+                    Model::find_live_row_by_id(db, missing).await,
+                    Err(ModelError::EntityNotFound)
+                ),
+                "{missing}"
+            );
+            assert!(
+                matches!(
+                    Model::find_live_by_id(db, missing).await,
+                    Err(ModelError::EntityNotFound)
+                ),
+                "{missing}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_row_carries_its_page_and_its_parent() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_menu(db).await;
+        let published = row(db, 3).await;
+        assert_eq!(
+            (
+                published.kind.as_str(),
+                published.page_id,
+                published.page_title.as_deref(),
+                published.page_hidden,
+                published.link.as_deref(),
+                published.parent_id,
+                published.parent_name.as_deref(),
+                published.position,
+            ),
+            (
+                "page_link",
+                Some(1),
+                Some("Az iskola története"),
+                false,
+                None,
+                Some(1),
+                Some("Rólunk"),
+                1
+            )
+        );
+        // A hidden page and a trashed one: the public menu leaves the item
+        // out (ADR 0018 §3.5), so the row says so.
+        let hidden = row(db, 5).await;
+        assert_eq!(
+            (hidden.page_title.as_deref(), hidden.page_hidden),
+            (Some("Felvételi tájékoztató"), true)
+        );
+        let trashed = row(db, 6).await;
+        assert_eq!(
+            (trashed.page_title.as_deref(), trashed.page_hidden),
+            (Some("Régi oldal"), true)
+        );
+        // A top-level link has neither a page nor a parent.
+        let link = row(db, 2).await;
+        assert_eq!(
+            (
+                link.kind.as_str(),
+                link.page_id,
+                link.page_title,
+                link.page_hidden,
+                link.link.as_deref(),
+                link.parent_id,
+                link.parent_name,
+                link.position,
+            ),
+            (
+                "external_link",
+                None,
+                None,
+                false,
+                Some("https://example.org/"),
+                None,
+                None,
+                1
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_admin_list_orders_searches_and_filters_the_live_items() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        insert_menu(db).await;
+        for (raw, ids) in [
+            // The newest first, as backend1 listed them.
+            ("", &[6, 5, 4, 3, 2, 1][..]),
+            // „Csengetési” after „Beiskolázás”, and „Rólunk” before
+            // „További” (ADR 0020 §4).
+            ("sort=name", &[6, 5, 4, 3, 1, 2]),
+            ("sort=name&order=DESC", &[2, 1, 3, 4, 5, 6]),
+            // Ties by id descending whatever the direction (SHR-03).
+            ("sort=kind", &[2, 4, 1, 6, 5, 3]),
+            ("sort=position", &[5, 4, 1, 6, 3, 2]),
+            // The top level, without a parent, comes last when ascending.
+            ("sort=parent_name", &[4, 3, 6, 5, 2, 1]),
+            ("sort=updated_at&order=DESC", &[6, 5, 4, 3, 2, 1]),
+            ("sort=id", &[1, 2, 3, 4, 5, 6]),
+            // By name, link, page title and menücsoport, without regard to
+            // case and accents (ADR 0020 §3).
+            ("q=ISKOLA", &[5, 3]),
+            ("q=csengetes", &[4]),
+            ("q=example.org", &[2]),
+            ("q=felveteli", &[5]),
+            ("q=tovabbi", &[6, 5, 2]),
+            // One menücsoport in the public menu's order, and the top level.
+            ("parent_id=1&sort=position&order=ASC", &[4, 3]),
+            ("parent_id=2&sort=position&order=ASC", &[5, 6]),
+            ("top_level=true", &[2, 1]),
+            ("top_level=true&q=rolunk", &[1]),
+            ("id=1&id=7", &[1]),
+        ] {
+            assert_eq!(
+                page(db, raw).await,
+                (ids.to_vec(), ids.len() as u64),
+                "{raw}"
+            );
+        }
+        assert_eq!(page(db, "page=2&perPage=10").await, (vec![], 6));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn truncate_empties_the_menu_items_with_their_parents() {
+    with_app(|_router, ctx| async move {
+        insert_menu(&ctx.db).await;
+        App::truncate(&ctx).await.expect("truncate");
+        assert_eq!(Entity::find().count(&ctx.db).await.expect("count"), 0);
+    })
+    .await;
+}

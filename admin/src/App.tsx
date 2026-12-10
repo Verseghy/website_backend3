@@ -42,7 +42,8 @@
  * `src/resources/handlers.ts`. So far the list, the page and the create and
  * edit forms of the posts („Bejegyzések”) and of the accounts
  * („Felhasználók”), the list and the create and edit forms of the labels
- * („Címkék”), of the authors („Szerzők”) and of the pages („Oldalak”), the
+ * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”) and of the menu
+ * items („Információk menü”, a flat list until the tree lands), the
  * lists of the roles („Szerepkörök”) and the permissions
  * („Jogosultságok”), the media library („Médiatár”), the global trash
  * („Lomtár”), and the activity log („Tevékenységnapló”).
@@ -88,6 +89,12 @@ import { LabelCreate, LabelEdit } from "@/resources/labels/LabelForm"
 import { LabelList } from "@/resources/labels/LabelList"
 import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 import { MediaLibrary } from "@/resources/media/MediaLibrary"
+import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
+import {
+  MenuItemCreate,
+  MenuItemEdit,
+} from "@/resources/menu-items/MenuItemForm"
+import { MenuItemList } from "@/resources/menu-items/MenuItemList"
 import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handlers"
 import { PermissionList } from "@/resources/permissions/PermissionList"
 import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
@@ -266,6 +273,13 @@ export function AdminApp({
         create={PageCreate}
         edit={PageEdit}
         recordRepresentation="title"
+      />
+      <Resource
+        name={MENU_ITEMS_RESOURCE}
+        list={MenuItemList}
+        create={MenuItemCreate}
+        edit={MenuItemEdit}
+        recordRepresentation="name"
       />
       <Resource name={ROLES_RESOURCE} list={RoleList} />
       <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />

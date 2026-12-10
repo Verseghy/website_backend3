@@ -102,6 +102,7 @@ pub mod login_throttle_accounts;
 pub mod login_throttle_addresses;
 pub mod media;
 pub mod media_library;
+pub mod menu_items;
 pub mod owned_files;
 pub mod pages;
 pub mod password_hashing;

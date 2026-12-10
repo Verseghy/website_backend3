@@ -4,15 +4,16 @@
 //! unless it says `overwrite: true`.
 //!
 //! What every resource shares is checked for each of them in turn (labels,
-//! authors, posts, pages, accounts): the record's answers carry its stored version,
-//! a save based on it goes through and answers the next one, a save based on
-//! an older one is refused, a save that changes no field included, and an
-//! overwrite on purpose replaces the newer version with its own revision. An
-//! update without a version is no update. The image uploads of an author and
-//! of a post state their version in their first part and are refused before
-//! their file is read, or after it, when the record is saved while the file
-//! arrives. An account's single state steps state theirs, and are compared
-//! also when they would change nothing. „Fiókom” states the version of
+//! authors, posts, pages, menu items, accounts): the record's answers carry
+//! its stored version, a save based on it goes through and answers the next
+//! one, a save based on an older one is refused, a save that changes no
+//! field included, and an overwrite on purpose replaces the newer version
+//! with its own revision. An update without a version is no update. The
+//! image uploads of an author and of a post state their version in their
+//! first part and are refused before their file is read, or after it, when
+//! the record is saved while the file arrives. An account's single state
+//! steps state theirs, and are compared also when they would change
+//! nothing. „Fiókom” states the version of
 //! `auth/me` and is refused before its password is checked. Bulk steps and the
 //! trash state none, and so does a draft's new preview token, which moves no
 //! version (ADR 0068). A save over a newer version is refused as such before
@@ -59,27 +60,36 @@ enum Resource {
     Authors,
     Posts,
     Pages,
+    MenuItems,
     Users,
 }
 
 impl Resource {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
         Self::Pages,
+        Self::MenuItems,
         Self::Users,
     ];
 
-    /// The resource's table and the segment of its routes.
+    /// The resource's table.
     const fn table(self) -> &'static str {
         match self {
             Self::Labels => "labels",
             Self::Authors => "authors",
             Self::Posts => "posts",
             Self::Pages => "pages",
+            Self::MenuItems => "menu_items",
             Self::Users => "users",
         }
+    }
+
+    /// The segment of its routes: the table's name, with a hyphen for an
+    /// underscore.
+    fn segment(self) -> String {
+        self.table().replace('_', "-")
     }
 
     /// The member that [`Self::edited`] changes.
@@ -92,7 +102,7 @@ impl Resource {
 
     /// The route of record `id`.
     fn path(self, id: i64) -> String {
-        format!("/api/admin/{}/{id}", self.table())
+        format!("/api/admin/{}/{id}", self.segment())
     }
 
     /// The body of a save of `loaded`, a record as its route answered it, with
@@ -121,6 +131,7 @@ impl Resource {
                 "seo_description",
                 "published",
             ],
+            Self::MenuItems => &["name", "kind", "page_id", "link"],
             Self::Users => &["name", "email", "roles", "extra_permissions"],
         };
         let mut body = serde_json::Map::new();
@@ -146,6 +157,10 @@ impl Resource {
             Self::Pages => (
                 "/api/admin/pages",
                 json!({"title": "Információ", "slug": null, "published": false}),
+            ),
+            Self::MenuItems => (
+                "/api/admin/menu-items",
+                json!({"name": "Hírek", "kind": "internal_link", "page_id": null, "link": "/hirek", "parent_id": null}),
             ),
             Self::Users => (
                 "/api/admin/users",
@@ -254,7 +269,7 @@ async fn every_answer_of_a_record_carries_its_stored_version_and_a_save_the_next
             let stored = version_of(&ctx.db, resource.table(), id).await;
             assert_eq!(Some(&loaded["version"]), stored.as_ref(), "{resource:?}");
             // The list row too: the test has fewer records than a page.
-            let list = format!("/api/admin/{}", resource.table());
+            let list = format!("/api/admin/{}", resource.segment());
             let page = read(&server, &ctx, &editor, &list).await;
             let rows = page["data"].as_array().expect("a page");
             let row = rows

@@ -510,7 +510,7 @@ async fn a_made_slug_that_another_save_took_meanwhile_is_made_again() {
 /// - `db`: a connection to the test's database, outside the sessions that
 ///   take part.
 /// - `blocker`: the backend process id of the session that holds the lock.
-async fn until_blocked_by(db: &DatabaseConnection, blocker: i32) {
+pub async fn until_blocked_by(db: &DatabaseConnection, blocker: i32) {
     let sql = format!(
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
          AND {blocker} = ANY (pg_blocking_pids(pid))"
@@ -533,7 +533,7 @@ async fn until_blocked_by(db: &DatabaseConnection, blocker: i32) {
 }
 
 /// The backend process id of the session of `txn`.
-async fn backend_pid(txn: &DatabaseTransaction) -> i32 {
+pub async fn backend_pid(txn: &DatabaseTransaction) -> i32 {
     txn.query_one_raw(Statement::from_string(
         DbBackend::Postgres,
         "SELECT pg_backend_pid()",

@@ -5,6 +5,7 @@ pub use super::authors::Entity as Authors;
 pub use super::labels::Entity as Labels;
 pub use super::login_throttle_accounts::Entity as LoginThrottleAccounts;
 pub use super::login_throttle_addresses::Entity as LoginThrottleAddresses;
+pub use super::menu_items::Entity as MenuItems;
 pub use super::pages::Entity as Pages;
 pub use super::password_reset_tokens::Entity as PasswordResetTokens;
 pub use super::post_labels::Entity as PostLabels;
