@@ -36,11 +36,11 @@
 //!   would bound nothing. ADR 0057 §1 accepts this for the sign-ins and the
 //!   own password change, ADR 0060 for the own e-mail address change, ADR 0065
 //!   for every check of the current password on the own account page, such as
-//!   turning two-factor sign-in off, ADR 0066 for the use of a reset link
-//!   (research: DECISIONS R50 (D219)), and ADR 0067 for the sign-in's TOTP
-//!   step, which checks a code (research: DECISIONS R51 (D229)). The steps of
-//!   any other check of a password or a code may run on only once an ADR
-//!   names that check.
+//!   turning two-factor sign-in on (ADR 0069) or off, ADR 0066 for the use of
+//!   a reset link (research: DECISIONS R50 (D219)), and ADR 0067 for the
+//!   sign-in's TOTP step, which checks a code (research: DECISIONS R51
+//!   (D229)). The steps of any other check of a password or a code may run on
+//!   only once an ADR names that check.
 //!
 //! Three rules for callers:
 //!

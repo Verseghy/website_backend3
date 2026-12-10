@@ -3,13 +3,16 @@
 //!
 //! `POST /api/admin/account/totp/start` takes no body and answers a
 //! [`TotpStartResponse`]: the new secret, once. `POST .../confirm` reads a
-//! [`TotpConfirmRequest`] and `POST .../disable` a [`TotpDisableRequest`];
+//! [`TotpConfirmRequest`] and `POST .../disable` a [`TotpDisableRequest`],
+//! each with the current password and a code (ADR 0069 for the confirmation);
 //! both answer `204` with the new session cookie. A code that is not six
 //! digits is refused at its field before anything is checked
 //! ([`code_format_envelope`]). A wrong code of a set-up is
-//! [`wrong_setup_code_envelope`]; one that should turn two-factor off is a
-//! failed attempt on the sign-in throttle, [`wrong_current_code_envelope`],
-//! as is a wrong code at the sign-in's TOTP step.
+//! [`wrong_setup_code_envelope`], which the sign-in throttle does not count;
+//! one that should turn two-factor off is a failed attempt on it,
+//! [`wrong_current_code_envelope`], as is a wrong code at the sign-in's TOTP
+//! step. A wrong password is a failed attempt in both requests
+//! (`super::auth::wrong_current_password_envelope`).
 
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
@@ -42,15 +45,19 @@ pub struct TotpStartResponse {
     pub secret: String,
 }
 
-/// The body of `POST /api/admin/account/totp/confirm`: one code from the
-/// authenticator app, which turns two-factor sign-in on.
+/// The body of `POST /api/admin/account/totp/confirm`: the password and one
+/// code from the authenticator app, which turn two-factor sign-in on
+/// (ADR 0006 §6, as ADR 0069 amends it).
 ///
-/// Read only from a JSON object with this member and no other. White space
-/// in the code is dropped; what is left must be six digits.
-// Exported doc comment above.
+/// Read only from a JSON object with these members and no other. White
+/// space in the code is dropped; what is left must be six digits.
+// Exported doc comment above. No `Debug` on purpose, as on
+// `TotpDisableRequest`: it would print the password.
 #[derive(Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct TotpConfirmRequest {
+    /// The password the account has now, as typed.
+    pub current_password: String,
     /// The code the app shows now, as typed.
     pub code: String,
 }
@@ -60,6 +67,7 @@ pub struct TotpConfirmRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfirmFields {
+    current_password: String,
     code: String,
 }
 
@@ -69,9 +77,17 @@ impl<'de> Deserialize<'de> for TotpConfirmRequest {
     ///
     /// - `deserializer`: the JSON body.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let ConfirmFields { code } =
-            deserialize_object(deserializer, "a JSON object with the member code")?;
-        Ok(Self { code })
+        let ConfirmFields {
+            current_password,
+            code,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members current_password and code",
+        )?;
+        Ok(Self {
+            current_password,
+            code,
+        })
     }
 }
 
@@ -140,7 +156,8 @@ pub fn code_format_envelope(error: CodeFormatError) -> ErrorEnvelope {
 /// The `422 totp.code_wrong` envelope of a set-up's code that is not the
 /// new secret's code now, on the field `code`.
 ///
-/// Not a failed sign-in: the session holder has the secret, so the code
+/// Not a failed sign-in, also after a right password (research: DECISIONS
+/// R51 (D227), as built): the session holder has the secret, so the code
 /// guards nothing, and a mistyped code or a clock that is off by more than
 /// a step is all it tells.
 #[must_use]
@@ -191,9 +208,14 @@ mod tests {
     #[test]
     fn the_requests_are_read_from_their_members_only() {
         let confirm: TotpConfirmRequest =
-            serde_json::from_value(json!({ "code": " 123 456 " })).expect("valid");
-        // Read as sent: dropping the white space is the domain's.
-        assert_eq!(confirm.code, " 123 456 ");
+            serde_json::from_value(json!({ "current_password": " y ", "code": " 123 456 " }))
+                .expect("valid");
+        // Read as sent: dropping the white space is the domain's, and a
+        // password is never trimmed.
+        assert_eq!(
+            (confirm.current_password.as_str(), confirm.code.as_str()),
+            (" y ", " 123 456 ")
+        );
         let disable: TotpDisableRequest =
             serde_json::from_value(json!({ "current_password": " x ", "code": "1" }))
                 .expect("valid");
@@ -201,24 +223,22 @@ mod tests {
             (disable.current_password.as_str(), disable.code.as_str()),
             (" x ", "1")
         );
+        // The two bodies have the same members and the same refusals.
         for body in [
             json!({}),
-            json!({ "code": 123_456 }),
-            json!({ "code": "123456", "secret": "X" }),
-            json!(["123456"]),
-            json!("123456"),
-        ] {
-            let refused = serde_json::from_value::<TotpConfirmRequest>(body.clone());
-            assert!(refused.is_err(), "{body}");
-        }
-        for body in [
             json!({ "code": "123456" }),
             json!({ "current_password": "x" }),
             json!({ "current_password": null, "code": "123456" }),
+            json!({ "current_password": "x", "code": 123_456 }),
+            json!({ "current_password": "x", "code": "123456", "secret": "X" }),
             json!({ "current_password": "x", "code": "123456", "enabled": false }),
+            json!(["x", "123456"]),
+            json!("123456"),
         ] {
+            let refused = serde_json::from_value::<TotpConfirmRequest>(body.clone());
+            assert!(refused.is_err(), "confirm: {body}");
             let refused = serde_json::from_value::<TotpDisableRequest>(body.clone());
-            assert!(refused.is_err(), "{body}");
+            assert!(refused.is_err(), "disable: {body}");
         }
     }
 

@@ -2770,7 +2770,7 @@ describe("startTotp", () => {
 })
 
 describe("confirmTotp and disableTotp", () => {
-  const CONFIRM = { code: "123456" }
+  const CONFIRM = { current_password: "jó jelszó", code: "123456" }
   const DISABLE = { current_password: "jó jelszó", code: "123456" }
   const CHANGES = [
     {
@@ -2863,6 +2863,16 @@ describe("confirmTotp and disableTotp", () => {
       expect(await staysPending(change)).toBe(true)
     })
 
+    it(`${name}: rejects a wrong password at its field and opens no sign-in dialog`, async () => {
+      const { provider, fetch, opened } = providerWithDialog(json(401, WRONG))
+      expect(await rejection(send(provider))).toMatchObject({
+        field: "current_password",
+        message: "auth.change_password.current_wrong",
+      })
+      expect(opened).not.toHaveBeenCalled()
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
     it(`${name}: rejects without a field when the answer is not a confirmation`, async () => {
       for (const answer of [
         new TypeError("Failed to fetch"),
@@ -2877,14 +2887,6 @@ describe("confirmTotp and disableTotp", () => {
       }
     })
   }
-
-  it("disableTotp: rejects a wrong password at its field", async () => {
-    const { provider } = providerWithDialog(json(401, WRONG))
-    expect(await rejection(provider.disableTotp(DISABLE))).toMatchObject({
-      field: "current_password",
-      message: "auth.change_password.current_wrong",
-    })
-  })
 })
 
 describe("parseTotpStartResponse", () => {

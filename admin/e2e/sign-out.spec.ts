@@ -449,12 +449,13 @@ test.describe("turning two-factor sign-in on and off", () => {
   /** The sign-in's code step (ADR 0006 §4). */
   const TOTP = "/api/admin/auth/totp"
 
-  // A wrong code of a turn-off or of the sign-in answers 401, which Chromium
-  // logs. Two answers, so in Playwright's `[value, options]` form
-  // (session-expiry.spec.ts says why).
+  // A wrong password of a set-up and a wrong code of a turn-off or of the
+  // sign-in answer 401, which Chromium logs. Several answers, so in
+  // Playwright's `[value, options]` form (session-expiry.spec.ts says why).
   test.use({
     expectedHttpErrors: [
       [
+        { status: 401, path: CONFIRM },
         { status: 401, path: DISABLE },
         { status: 401, path: TOTP },
       ],
@@ -494,7 +495,8 @@ test.describe("turning two-factor sign-in on and off", () => {
   })
 
   /**
-   * Turns two-factor on for the signed-in seed account on „Fiókom”.
+   * Turns two-factor on for the signed-in seed account on „Fiókom”, with its
+   * password and the first code (ADR 0069).
    *
    * @param page - the signed-in page.
    * @returns the shown key, as base32 text.
@@ -507,6 +509,9 @@ test.describe("turning two-factor sign-in on and off", () => {
     const secret =
       (await section.getByTestId("totp-secret").textContent()) ?? ""
     expect(secret).toMatch(/^[A-Z2-7]{32}$/)
+    await section
+      .locator('input[name="current_password"]')
+      .fill(SEED_ACCOUNT.password)
     await section
       .locator('input[name="code"]')
       .fill(totpCode(secret, Date.now()))
@@ -568,7 +573,7 @@ test.describe("turning two-factor sign-in on and off", () => {
     expect(names).not.toContain("__Host-admin_mfa")
   })
 
-  test("turns it on with the code of the shown key, and off with the password and a later code", async ({
+  test("turns it on with the password and the code of the shown key, and off with the password and a later code", async ({
     page,
   }) => {
     await signIn(page)
@@ -585,14 +590,29 @@ test.describe("turning two-factor sign-in on and off", () => {
     const secret =
       (await section.getByTestId("totp-secret").textContent()) ?? ""
     expect(secret).toMatch(/^[A-Z2-7]{32}$/)
+    const password = section.locator('input[name="current_password"]')
+    const code = section.locator('input[name="code"]')
+    const confirm = section.getByRole("button", { name: "Megerősítés" })
+    // A wrong password is refused at its input (ADR 0069), and the key
+    // stays on the page: the app that has read it goes on.
+    await password.fill(`${SEED_ACCOUNT.password}-rossz`)
+    await code.fill(totpCode(secret, Date.now()))
+    await confirm.click()
+    await expect(
+      section.getByText("A jelenlegi jelszó hibás.", { exact: false })
+    ).toBeVisible()
+    await expect(password).toHaveAttribute("aria-invalid", "true")
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(section.getByTestId("totp-secret")).toHaveText(secret)
+
     const confirmed = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === CONFIRM &&
         response.status() === 204
     )
-    const code = section.locator('input[name="code"]')
+    await password.fill(SEED_ACCOUNT.password)
     await code.fill(totpCode(secret, Date.now()))
-    await section.getByRole("button", { name: "Megerősítés" }).click()
+    await confirm.click()
     // The account's other sessions ended, and this browser has a new cookie.
     expect(await (await confirmed).headerValue("set-cookie")).toMatch(
       /^__Host-admin_session=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=7200$/
@@ -604,7 +624,6 @@ test.describe("turning two-factor sign-in on and off", () => {
     await expect(section.getByTestId("totp-secret")).toHaveCount(0)
 
     // A wrong code is refused at its input, and two-factor stays on.
-    const password = section.locator('input[name="current_password"]')
     const turnOff = section.getByRole("button", { name: "Kikapcsolás" })
     await password.fill(SEED_ACCOUNT.password)
     await code.fill(wrongTotpCode(secret, Date.now()))

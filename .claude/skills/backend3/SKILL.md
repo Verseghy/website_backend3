@@ -1130,9 +1130,9 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    another reason: its caller has a session, but whoever guesses the password
    with one is not known to be the account's owner. This is the rule for the
    own password change, the own e-mail change and turning two-factor sign-in
-   off: "Keep it: the same entries as a failed sign-in, with the system as
-   the actor", the maintainer's answer of 2026-12-08 (research: DECISIONS R43
-   (D192)). Such a handler records the failure with
+   on (ADR 0069) and off: "Keep it: the same entries as a failed sign-in,
+   with the system as the actor", the maintainer's answer of 2026-12-08
+   (research: DECISIONS R43 (D192)). Such a handler records the failure with
    `users::record_failed_sign_in`, like a sign-in.
    Every other account entry, including one written before a full sign-in
    (`password_changed` by a reset link, `recovery_code_used` at the
@@ -1302,11 +1302,11 @@ outside the table; its documentation lists what a text check cannot see.
    on after a disconnect, which ADR 0057 allows a sign-in and an own password
    change, ADR 0060 an own e-mail address change
    (`controllers/admin/account.rs`), ADR 0065 every check of the current
-   password on the own account page, such as turning two-factor sign-in off
-   (`controllers/admin/two_factor.rs`), ADR 0066 the use of a one-time
-   reset link (`controllers/admin/credentials.rs`; research: DECISIONS R50
-   (D219)), and ADR 0067 the sign-in's TOTP step, which checks a code, not
-   a password, and completes a password sign-in
+   password on the own account page, such as turning two-factor sign-in on
+   (ADR 0069) and off (`controllers/admin/two_factor.rs`), ADR 0066 the use
+   of a one-time reset link (`controllers/admin/credentials.rs`; research:
+   DECISIONS R50 (D219)), and ADR 0067 the sign-in's TOTP step, which checks
+   a code, not a password, and completes a password sign-in
    (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)). The
    steps of any other check of a password or a code may run on only once an
    ADR names that check, with the maintainer's answer. `Busy` and

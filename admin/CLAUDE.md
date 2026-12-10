@@ -324,9 +324,11 @@ ADR 0005 (bindings) before changing anything here.
   user menu shows too. Below it, „Kétlépcsős azonosítás”
   (`src/auth/TwoFactorSection.tsx`, ADR 0006 §6) turns two-factor sign-in on
   with the provider's `startTotp` and `confirmTotp`, and off with
-  `disableTotp`, which takes the password and a code. The new secret is shown
-  once, as text and as qrcode.react's `QRCodeSVG`, an inline `<svg>`: never
-  draw it as an image with a `data:` address, which the admin CSP refuses.
+  `disableTotp`; both of the last two take the password and a code
+  (ADR 0069 for turning it on), and a wrong password keeps the shown secret
+  for another try. The new secret is shown once, as text and as
+  qrcode.react's `QRCodeSVG`, an inline `<svg>`: never draw it as an image
+  with a `data:` address, which the admin CSP refuses.
   The secret stays in that component's state, never in ra-core's store or
   cache. The menu's avatar is the initials of the name
   (`src/layout/initials.ts`), never an image from another site (ADR 0023 §6).

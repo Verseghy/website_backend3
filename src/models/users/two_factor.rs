@@ -21,8 +21,10 @@
 //!   entry.
 //! - [`Model::disable_two_factor`] checks a current code against the stored
 //!   secret and the last used step, clears the secret, `totp_enabled_at` and
-//!   `totp_last_step`, ends every session and writes `totp_disabled`. The
-//!   caller has checked the password first, behind the sign-in throttle.
+//!   `totp_last_step`, ends every session and writes `totp_disabled`.
+//!
+//! For both, the caller has checked the password first, behind the sign-in
+//! throttle (ADR 0023 §3, ADR 0065; for turning it on, ADR 0069).
 //!
 //! Each is an account event (ADR 0011 §4): no revision, and `updated_at` and
 //! `updated_by` stay as they are. The entries name the account as their
@@ -232,8 +234,10 @@ impl Model {
     /// of the account and writes the `totp_enabled` entry (ADR 0006 §2, §6;
     /// ADR 0011 §5).
     ///
-    /// - `txn`: the transaction of the confirmation. The caller commits it
-    ///   after [`EnableOutcome::Enabled`] and rolls it back otherwise.
+    /// - `txn`: the transaction of the confirmation, on which the caller has
+    ///   already reset the sign-in throttle for the right password. The
+    ///   caller commits it after [`EnableOutcome::Enabled`] and rolls it back
+    ///   otherwise.
     /// - `key`: the derived key of `settings.admin_auth.totp_encryption_key`.
     /// - `code`: the typed code, read by
     ///   [`crate::domain::totp_enrolment::typed_code`].
@@ -243,7 +247,10 @@ impl Model {
     ///
     /// The code is checked as the first code of a secret: no step is used yet
     /// (`crate::domain::totp`). Its step becomes `totp_last_step` in the
-    /// `UPDATE` that sets `totp_enabled_at` and the new `token_version`.
+    /// `UPDATE` that sets `totp_enabled_at` and the new `token_version`. The
+    /// password is the caller's: it checks it before this, through the
+    /// sign-in throttle (ADR 0069). A wrong code is the caller's to answer,
+    /// and it is not counted (research: DECISIONS R51 (D227)).
     ///
     /// # Errors
     ///
