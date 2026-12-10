@@ -1739,7 +1739,8 @@ updates, and both answer the saved record as the record route sends it.
    tests in `src/domain/input.rs`, an `ErrorCode` with its arm in
    `dtos::admin::write::field_error_envelope`, and a Hungarian message; the
    codes of these shared rules are `snake_case` (`field_required`,
-   `field_too_long` with `max`, `field_invalid_character`,
+   `field_too_long` with `max`, `field_too_short` with `min`, from
+   `required_text_between` (a page's title), `field_invalid_character`,
    `field_invalid_color`, `field_invalid_day` with `max_year`, for a day whose
    midnight `input::stored_day` cannot store, `field_invalid_email`,
    `field_unknown_image`, step 9, and `field_unavailable_record`, step 3, which
@@ -1785,7 +1786,15 @@ updates, and both answer the saved record as the record route sends it.
    write's error with `models::unique_index::conflict_or_error(error,
    INDEX)`, which turns that index's refusal, and only that one, into
    `ModelError::EntityAlreadyExists` (the labels: `LIVE_NAME_INDEX`). The
-   transaction is aborted then, and the caller only rolls it back.
+   transaction is aborted then, and the caller only rolls it back. A conflict
+   whose answer names the value is a typed error inside `ModelError::wrap`
+   (`models::pages::SlugTaken`, found with `slug_taken`). A value that the
+   server makes, such as a new page's slug from its title (ADR 0018 §2.3), is
+   written inside a savepoint (`txn.begin()`), so that the index's refusal of
+   a value that another save took meanwhile rolls back only that write, and
+   is made and written once more before it is answered as the conflict: the
+   backstop that ADR 0018 §2.4 sets for a page's Clone, where the unique index
+   decides and the endpoint "retries once on a conflict".
    A field that names other records (a post's `label_ids` and `author_id`)
    names live ones (POS-H11): before any write the model locks the named live
    rows `FOR SHARE` until the save ends, and a missing one is a `FieldError`
@@ -2238,9 +2247,10 @@ one revision. The handlers are generic over the entity
    when that differs from `resources.<resource>.fields.<field>`, and the
    notice names it while the form holds another value than the revision.
    Only the post form does, for `published` and `featured` (ADR 0063;
-   research: DECISIONS R49 (D209)); keeping a field of another resource out
-   needs the maintainer's answer and an ADR, since ADR 0011 §4 loads every
-   field.
+   research: DECISIONS R49 (D209)), and the page form, for `published`
+   (ADR 0073; research: DECISIONS R51 (D223)); keeping a field of another
+   resource out needs the maintainer's answer and an ADR, since ADR 0011 §4
+   loads every field.
 5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
    the resource's request tests. It checks who may read the three routes,
    their `404`s and the list contract's `422`s. What the answers hold is
@@ -2248,4 +2258,5 @@ one revision. The handlers are generic over the entity
    the revert in the admin (`LoadedRevision.test.tsx`). A resource with a list
    or a picker in its form tests that a revert fills it, in the list's order,
    and one with `keepOnRevert` tests that a revert leaves those fields as the
-   form holds them and fills the others (`posts/PostForm.test.tsx`).
+   form holds them and fills the others (`posts/PostForm.test.tsx`,
+   `pages/PageForm.test.tsx`).

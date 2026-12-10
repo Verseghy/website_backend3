@@ -57,7 +57,7 @@ fn addresses(member: &str, value: &Value, found: &mut Vec<(String, String)>) {
 
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 3] {
+fn first_revisions() -> [(&'static str, Value); 4] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -83,6 +83,16 @@ fn first_revisions() -> [(&'static str, Value); 3] {
                 "index_image": "index/a.jpg",
                 "images": ["b.jpg"],
                 "featured": false,
+                "published": false,
+            }),
+        ),
+        (
+            "pages",
+            json!({
+                "title": "Rólunk",
+                "slug": "rolunk",
+                "internal_note": null,
+                "seo_description": null,
                 "published": false,
             }),
         ),

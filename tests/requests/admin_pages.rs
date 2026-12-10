@@ -4,9 +4,10 @@
 //! Who may read: `edit pages`, or `edit menu` for the menu form's picker;
 //! nobody else (`403`), and nobody without a session (`401`). What the list
 //! answers: the live pages, hidden ones included, as `{data, total}`, the
-//! newest first, without their bodies and notes. The record route answers a
-//! live page, and `404` for anything else. `tests/models/pages.rs` covers
-//! every sort. Every account and page is invented.
+//! newest first, without their bodies, with their public addresses. The
+//! record route answers a live page, and `404` for anything else.
+//! `tests/models/pages.rs` covers every sort, and `admin_pages_write.rs` the
+//! writes and the history. Every account and page is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -73,7 +74,11 @@ fn canteen() -> Value {
         "id": 1,
         "title": "Őszi menza",
         "slug": "menza",
+        "internal_note": "nyitva",
+        "seo_description": "Leírás",
         "published": true,
+        "public_url": "http://localhost/information/menza",
+        "version": "2026-10-24T12:05:00Z",
         "updated_at": "2026-10-24T12:05:00Z",
     })
 }
@@ -150,7 +155,7 @@ async fn edit_pages_or_edit_menu_may_read_pages_and_nobody_else() {
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
             let offered = if screens {
-                json!(["list", "show"])
+                json!(["list", "show", "create", "edit", "history"])
             } else {
                 Value::Null
             };
@@ -185,7 +190,13 @@ async fn the_list_answers_the_live_pages_the_newest_first_without_their_bodies()
                         "id": 2,
                         "title": "Terv",
                         "slug": "terv",
+                        "internal_note": null,
+                        "seo_description": null,
                         "published": false,
+                        // A hidden page has its address too; the admin
+                        // offers it only for a published one.
+                        "public_url": "http://localhost/information/terv",
+                        "version": "2026-12-01T08:00:00.250Z",
                         "updated_at": "2026-12-01T08:00:00.250Z",
                     },
                     canteen(),
@@ -263,13 +274,15 @@ async fn the_record_route_answers_a_live_page_and_404_for_anything_else() {
 }
 
 #[tokio::test]
-async fn pages_have_no_write_route_yet() {
+async fn pages_have_no_delete_route_yet() {
+    // The trash comes with its own slice, which refuses the delete of a page
+    // that a live menu item links (ADR 0018 §2.5).
     with_server(|server, ctx| async move {
+        insert_pages(&ctx).await;
         let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
         for (method, path) in [
-            (Method::POST, LIST.to_owned()),
-            (Method::PUT, format!("{LIST}/1")),
             (Method::DELETE, format!("{LIST}/1")),
+            (Method::PATCH, format!("{LIST}/1")),
         ] {
             let response = server
                 .method(method.clone(), &path)
@@ -281,6 +294,18 @@ async fn pages_have_no_write_route_yet() {
                 StatusCode::METHOD_NOT_ALLOWED,
                 "{method} {path}"
             );
+        }
+        for path in [
+            format!("{LIST}/1/restore"),
+            format!("{LIST}/1/purge"),
+            format!("{LIST}/1/clone"),
+        ] {
+            let response = server
+                .post(&path)
+                .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
+                .add_header("origin", ADMIN_ORIGIN)
+                .await;
+            assert_eq!(response.status_code(), StatusCode::NOT_FOUND, "{path}");
         }
     })
     .await;

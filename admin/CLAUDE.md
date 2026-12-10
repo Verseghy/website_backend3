@@ -162,7 +162,8 @@ ADR 0005 (bindings) before changing anything here.
   with its input's `label` when that is not the field's own: the post form
   keeps `published` and `featured`, which say who sees the post, so that a
   restore never takes a post off the website (ADR 0063; research: DECISIONS
-  R49 (D209)). Such a field keeps what the form holds, „Betöltés
+  R49 (D209)), and the page form keeps `published` (ADR 0073; research:
+  DECISIONS R51 (D223)). Such a field keeps what the form holds, „Betöltés
   visszavonása” leaves it alone, and the notice above the form names those
   whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és

@@ -1,8 +1,9 @@
-//! The information pages, „oldalak”, of the admin API (parity PAGE-01;
-//! ADR 0018 §2.5): the list, `GET /api/admin/pages`, and one page, `GET
-//! /api/admin/pages/{id}`.
+//! The information pages, „oldalak”, of the admin API (parity PAGE-01,
+//! PAGE-02; ADR 0018 §2.5): the list, `GET /api/admin/pages`, one page,
+//! `GET /api/admin/pages/{id}`, and the two writes of a page's properties,
+//! `POST /api/admin/pages` (create) and `PUT /api/admin/pages/{id}` (edit).
 //!
-//! Both follow the shared admin list contract (recipe 11 of the project
+//! The reads follow the shared admin list contract (recipe 11 of the project
 //! skill), as the posts do: the query is checked against
 //! [`crate::domain::pages::LIST`], and a refused one is a `422` envelope that
 //! names the parameter. By default the newest page comes first; `q` searches
@@ -10,33 +11,82 @@
 //! published or the hidden pages. A page in the trash is neither listed nor
 //! read.
 //!
-//! Both answer the same [`PageResponse`], without the page's body, which
-//! comes with the page form.
+//! The writes follow the shared write contract (recipe 12), in this order:
 //!
-//! Who may call them ([`READ`]): an account with `edit pages`, or with `edit
-//! menu`, whose menu form picks a page from this list (ADR 0007 §4). The
-//! access map offers the page screens to `edit pages` alone
+//! 1. the body is a [`PageRequest`], or `422 invalid_body` (parity SHR-10,
+//!    `crate::dtos::admin::write`); an edit's also states the version that
+//!    the form read and may have `revert_of`, the revision that the form was
+//!    loaded from ([`UpdateRequest`], ADR 0064, ADR 0011 §4);
+//! 2. its fields pass [`PageInput::check`], trimmed (SHR-09) and within every
+//!    column limit, or the first refused field is a `422` on that field
+//!    ([`page_input_envelope`]); a create may leave the slug empty, to have
+//!    it made from the title, an edit may not (ADR 0018 §2.3);
+//! 3. the model writes the row, its revision and its activity entry in one
+//!    transaction (ADR 0011 §7), with the signed-in account as the actor; a
+//!    slug that a live page already has is `409 page.slug_taken` on `slug`,
+//!    an edit of a page that is missing or in the trash `404 not_found`, one
+//!    based on a version that changed meanwhile `409 record_changed`, and a
+//!    `revert_of` that names no revision of the page `422 invalid_revert_of`;
+//! 4. the answer is the saved page, as the record route sends it: `201` for a
+//!    create, `200` for an edit.
+//!
+//! Every answer sends [`PageResponse`], without the page's body, which comes
+//! with the content slice, and with the page's public address, which
+//! „Megnyitás a honlapon” opens (ADR 0018 §2.5): it starts with
+//! `settings.public_site_url`, which `App::after_context` stores in the
+//! [`PageLinks`] handle, and is built by `crate::domain::public_urls`.
+//!
+//! Who may call them: the reads ([`READ`]) an account with `edit pages`, or
+//! with `edit menu`, whose menu form picks a page from this list (ADR 0007
+//! §4); the writes ([`WRITE`]) and the history ([`HISTORY`], served by
+//! `super::history`) `edit pages` only (ADR 0018 §2.5: "Every page operation
+//! requires `edit pages`"). The admin route table checks that before any
+//! handler runs, so a refused account's body is never read. The access map
+//! offers the page screens to `edit pages` alone
 //! (`crate::domain::authz::RESOURCE_ACCESS`).
+//!
+//! The record routes read their id as text and answer `404 not_found` for
+//! one that cannot name a page (the public API's id rule,
+//! `crate::domain::v1_params::id`), never axum's plain-text `400`; an edit
+//! reads its id before its body.
 
-use axum::extract::{RawQuery, rejection::PathRejection};
+use axum::{
+    Extension, Json,
+    extract::{
+        RawQuery,
+        rejection::{JsonRejection, PathRejection},
+    },
+    http::StatusCode,
+};
 use chrono::Utc;
-use loco_rs::prelude::*;
+use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 
-use super::{envelope_response, error_response};
+use super::{
+    envelope_response, error_response, json_rejection_response, refusal_envelope, request_id_of,
+    session::AdminSession,
+};
 use crate::{
     controllers::error::HandlerResult,
     domain::{
+        activity::Actor,
         authz::{Permission, Requirement},
+        base_url::BaseUrl,
         list_query,
-        pages::LIST,
+        pages::{LIST, PageInput, PageSave},
+        public_urls::page_url,
         v1_params,
     },
     dtos::admin::{
-        error::ErrorCode,
+        error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
-        pages::PageResponse,
+        pages::{PageRequest, PageResponse, page_input_envelope, slug_taken_envelope},
+        write::UpdateRequest,
     },
-    models::pages::{self, PageRow},
+    models::{
+        pages::{self, PageRow, slug_taken},
+        stale_save,
+    },
+    settings::Settings,
 };
 
 /// What the page reads ask of the account: `edit pages`, or `edit menu` for
@@ -44,24 +94,85 @@ use crate::{
 pub const READ: Requirement =
     Requirement::AnyPermission(&[Permission::EditPages, Permission::EditMenu]);
 
-/// The wire form of a page: the allow-listed columns only (ADR 0005).
-///
-/// - `page`: the stored row.
-fn page_response(page: PageRow) -> PageResponse {
-    PageResponse {
-        id: page.id,
-        title: page.title,
-        slug: page.slug,
-        published: page.published,
-        updated_at: page.updated_at.with_timezone(&Utc),
+/// What the page writes ask of the account: `edit pages` (ADR 0007 §4,
+/// ADR 0018 §2.5). Publishing a page and hiding it need nothing more.
+pub const WRITE: Requirement = Requirement::Permission(Permission::EditPages);
+
+/// What a page's history asks of the account: `edit pages`, which the access
+/// map offers the page list to (ADR 0007 §4, „Előzmények”), never the menu
+/// picker's `edit menu`. Its routes are the generic ones of `super::history`.
+pub const HISTORY: Requirement = Requirement::Permission(Permission::EditPages);
+
+/// What the page answers take from the settings. `App::after_context` puts it
+/// into the shared store.
+#[derive(Debug, Clone)]
+pub struct PageLinks {
+    /// `settings.public_site_url`, the start of every page's address.
+    pub public_site_url: BaseUrl,
+}
+
+impl PageLinks {
+    /// The handle for `settings`.
+    ///
+    /// - `settings`: the validated settings of the process.
+    #[must_use]
+    pub fn new(settings: &Settings) -> Self {
+        Self {
+            public_site_url: settings.public_site_url.clone(),
+        }
     }
+
+    /// The wire form of a page: the allow-listed columns only (ADR 0005), and
+    /// its public address.
+    ///
+    /// - `page`: the stored row.
+    #[must_use]
+    pub fn response(&self, page: PageRow) -> PageResponse {
+        let updated_at = page.updated_at.with_timezone(&Utc);
+        PageResponse {
+            public_url: page_url(&self.public_site_url, &page.slug),
+            id: page.id,
+            title: page.title,
+            slug: page.slug,
+            internal_note: page.internal_note,
+            seo_description: page.seo_description,
+            published: page.published,
+            version: updated_at,
+            updated_at,
+        }
+    }
+}
+
+/// The page links handle of this app context.
+///
+/// - `ctx`: the request's app context.
+///
+/// # Errors
+///
+/// An internal error when the handle is missing, which only a context that
+/// `App::boot` did not build lacks.
+fn links(ctx: &AppContext) -> Result<PageLinks> {
+    ctx.shared_store.get::<PageLinks>().ok_or_else(|| {
+        Error::string(
+            "the page links handle is missing from the shared store; App::after_context \
+             registers it, so this context was not built by App::boot",
+        )
+    })
+}
+
+/// The id of the page that a record route names, or `None` when the path
+/// cannot name one (the public API's id rule).
+///
+/// - `id`: the path's id, as text, or why axum could not read it.
+fn page_id(id: std::result::Result<Path<String>, PathRejection>) -> Option<i64> {
+    id.ok().and_then(|Path(id)| v1_params::id(&id).ok())
 }
 
 /// `GET /api/admin/pages`: one page of the live pages, hidden ones included,
 /// and their total.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`PageLinks`] from it.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
 ///   `order`, the `id` and `published` filters and the search `q`
 ///   (`crate::domain::pages::LIST`).
@@ -71,44 +182,230 @@ fn page_response(page: PageRow) -> PageResponse {
 ///
 /// # Errors
 ///
-/// An internal error (`500`) when the database fails.
+/// An internal error (`500`) when the database fails or the handle is
+/// missing.
 #[debug_handler]
 pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
+    let links = links(&ctx)?;
     let query = match list_query::parse(&LIST, raw.as_deref()) {
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
     let page = pages::Model::list_live_page(&ctx.db, &query).await?;
     Ok(format::json(ListResponse {
-        data: page.rows.into_iter().map(page_response).collect(),
+        data: page
+            .rows
+            .into_iter()
+            .map(|row| links.response(row))
+            .collect(),
         total: page.total,
     })?)
 }
 
 /// `GET /api/admin/pages/{id}`: one live page, a published or a hidden one.
 ///
-/// - `ctx`: the application context; the handler takes the database from
-///   it.
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`PageLinks`] from it.
 /// - `id`: the path's id, as text, or why axum could not read it.
 ///
-/// An id that names no live page, or that cannot name one (the public API's
-/// id rule, `crate::domain::v1_params::id`), answers `404 not_found`, never
-/// axum's plain-text `400`.
+/// An id that names no live page, or that cannot name one, answers
+/// `404 not_found`.
 ///
 /// # Errors
 ///
-/// An internal error (`500`) when the database fails.
+/// An internal error (`500`) when the database fails or the handle is
+/// missing.
 #[debug_handler]
 pub async fn show(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
 ) -> HandlerResult {
-    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+    let links = links(&ctx)?;
+    let Some(id) = page_id(id) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
     match pages::Model::find_live_row_by_id(&ctx.db, id).await {
-        Ok(page) => Ok(format::json(page_response(page))?),
+        Ok(page) => Ok(format::json(links.response(page))?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// The checked properties of a page save, from the request.
+///
+/// - `save`: whether the request creates a page or edits one: an edit must
+///   state its slug (ADR 0018 §2.3).
+/// - `request`: the request DTO.
+///
+/// # Errors
+///
+/// The envelope of the first field that breaks a rule, which the handler
+/// answers with [`envelope_response`].
+fn checked(save: PageSave, request: &PageRequest) -> std::result::Result<PageInput, ErrorEnvelope> {
+    PageInput::check(
+        save,
+        &request.title,
+        request.slug.as_deref(),
+        request.internal_note.as_deref(),
+        request.seo_description.as_deref(),
+        request.published,
+    )
+    .map_err(|error| page_input_envelope(&error))
+}
+
+/// `POST /api/admin/pages`: creates a page, with its revision 1 and its
+/// `create` entry, and answers `201 Created` with the saved page.
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`PageLinks`] from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   page's `created_by` and `updated_by`.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record (a content entry holds no client address, ADR 0011 §5).
+/// - `body`: the JSON body, or why axum could not read it.
+///
+/// The refusals, in the module documentation's order: `422 invalid_body`
+/// (or `413 body_too_large`), a `422` on the first refused field, and
+/// `409 page.slug_taken`. A refused save writes nothing. The new page is
+/// hidden unless the body publishes it (ADR 0018 §2.2).
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// revision or activity entry, which rolls the whole save back.
+#[debug_handler]
+pub async fn create(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    body: std::result::Result<Json<PageRequest>, JsonRejection>,
+) -> HandlerResult {
+    let links = links(&ctx)?;
+    // The write contract's first two refusals, before any query: a body
+    // that is not the DTO, then the first field that cannot be stored.
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let input = match checked(PageSave::Create, &request) {
+        Ok(input) => input,
+        Err(refusal) => return Ok(envelope_response(refusal)),
+    };
+    let actor = Actor::User(session.user.id);
+    // A failed write drops `txn`, which rolls the row, the revision and the
+    // entry back together (ADR 0011 §7).
+    let txn = ctx.db.begin().await?;
+    match pages::Model::create(&txn, actor, &input, request_id_of(request_id)).await {
+        Ok(page) => {
+            txn.commit().await?;
+            Ok(format::render()
+                .status(StatusCode::CREATED)
+                .json(links.response(page.into()))?)
+        }
+        Err(error) => match slug_taken(&error) {
+            Some(taken) => {
+                // The index's refusal aborted `txn`; nothing was written.
+                let envelope = slug_taken_envelope(&taken.slug);
+                txn.rollback().await?;
+                Ok(envelope_response(envelope))
+            }
+            None => Err(error.into()),
+        },
+    }
+}
+
+/// `PUT /api/admin/pages/{id}`: saves the properties of a live page, with its
+/// next revision and an `update` entry that lists the changed fields, and
+/// answers `200` with the saved page. With `revert_of` in the body, the
+/// revision and the entry are a `revert` (ADR 0011 §4). The body states the
+/// version of the page that the form read (`version`, and `overwrite` to save
+/// over a newer one on purpose; ADR 0064).
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`PageLinks`] from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   page's `updated_by`.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record.
+/// - `id`: the path's id, as text, or why axum could not read it.
+/// - `body`: the JSON body, or why axum could not read it.
+///
+/// The refusals, in order: `404 not_found` for an id that cannot name a page,
+/// `422 invalid_body` (or `413 body_too_large`), a `422` on the first refused
+/// field, `404 not_found` for a page that is missing or in the trash,
+/// `409 record_changed` when the page was saved again after the version that
+/// the body states, `409 page.slug_taken` for a slug that another live page
+/// has, and `422 invalid_revert_of` for a revision that the page does not
+/// have. A refused save writes nothing. The slug stays as the body sends it,
+/// whatever the title: a changed title never changes it (parity PAGE-01),
+/// and an empty one is `422 field_required` on `slug`, since only a create
+/// makes a slug from the title (ADR 0018 §2.3).
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// revision or activity entry, which rolls the whole save back.
+#[debug_handler]
+pub async fn update(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<Json<UpdateRequest<PageRequest>>, JsonRejection>,
+) -> HandlerResult {
+    let links = links(&ctx)?;
+    let Some(id) = page_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    // The write contract's first two refusals, before any query: a body
+    // that is not the DTO, then the first field that cannot be stored.
+    let UpdateRequest {
+        fields: request,
+        revert_of,
+        based_on,
+    } = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let input = match checked(PageSave::Edit, &request) {
+        Ok(input) => input,
+        Err(refusal) => return Ok(envelope_response(refusal)),
+    };
+    let actor = Actor::User(session.user.id);
+    let txn = ctx.db.begin().await?;
+    // The row stays locked from the version check to the commit, so no other
+    // save comes in between (ADR 0064). The edit's `UPDATE` matches only a
+    // live row, so a page trashed between the read and the write is a `404`
+    // too.
+    let saved = async {
+        stale_save::lock_and_check::<pages::Entity>(&txn, id, based_on).await?;
+        pages::Model::find_live_by_id(&txn, id)
+            .await?
+            .into_active_model()
+            .edit(&txn, actor, &input, revert_of, request_id_of(request_id))
+            .await
+    }
+    .await;
+    let error = match saved {
+        Ok(page) => {
+            txn.commit().await?;
+            return Ok(format::json(links.response(page.into()))?);
+        }
+        Err(error) => error,
+    };
+    let refusal = if matches!(error, ModelError::EntityNotFound) {
+        Some(ErrorEnvelope::new(ErrorCode::NotFound))
+    } else if let Some(taken) = slug_taken(&error) {
+        // The index's refusal aborted `txn`; nothing was written.
+        Some(slug_taken_envelope(&taken.slug))
+    } else {
+        refusal_envelope(&error)
+    };
+    match refusal {
+        Some(refusal) => {
+            txn.rollback().await?;
+            Ok(envelope_response(refusal))
+        }
+        None => Err(error.into()),
     }
 }

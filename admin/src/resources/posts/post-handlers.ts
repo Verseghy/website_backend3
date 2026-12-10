@@ -36,6 +36,7 @@ import {
 import { isVersion } from "@/data-provider/stale-save"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { parseDay } from "@/i18n/dates"
+import { isWebAddress } from "@/resources/web-address"
 
 /** The ra-core resource name of the posts, as the access map names it. */
 export const POSTS_RESOURCE = "posts"
@@ -214,28 +215,6 @@ export function postEditRequest(
     ...postRequest(data),
     index_image: typeof index_image === "string" ? index_image : null,
     images: images as PostEditRequest["images"],
-  }
-}
-
-/**
- * Whether `value` is an address on the web, as the server builds the public
- * site's: `http:` or `https:`, and nothing that a link could run.
- *
- * @param value - a member of a JSON answer.
- * @returns `true` for such an address.
- */
-function isWebAddress(value: unknown): value is string {
-  if (typeof value !== "string") {
-    return false
-  }
-  // `new URL` in a `try`, not `URL.canParse`: that needs Safari 17 or
-  // Chrome 120, newer than any other API the admin uses, and Vite does not
-  // polyfill it.
-  try {
-    const { protocol } = new URL(value)
-    return protocol === "http:" || protocol === "https:"
-  } catch {
-    return false
   }
 }
 

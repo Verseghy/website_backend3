@@ -69,6 +69,7 @@ const UPLOAD_REFUSAL_PARAMS = {
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
   field_too_long: ["max"],
+  field_too_short: ["min"],
   field_invalid_character: [],
   field_invalid_color: [],
   field_invalid_day: ["max_year"],
@@ -87,6 +88,8 @@ const WRITE_REFUSAL_PARAMS = {
   "post.author_required": [],
   "post.index_image_required": [],
   "post.not_draft": [],
+  "page.slug_invalid": [],
+  "page.slug_taken": ["slug"],
   "media.invalid_path": [],
   "media.invalid_name": [],
   "media.name_too_long": ["max"],

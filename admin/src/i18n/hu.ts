@@ -552,10 +552,38 @@ export const hu = {
       fields: {
         title: "Cím",
         slug: "URL-név",
-        // Published or hidden, shown as `enums.page_state`.
+        internal_note: "Belső megjegyzés",
+        seo_description: "SEO-leírás",
+        // Published or hidden, shown as `enums.page_state`; the form's
+        // switch is labelled `enums.page_state.published`.
         published: "Állapot",
         updated_at: "Utolsó módosítás",
       },
+      // The help texts under the inputs (SHR-08): where the public site shows
+      // the value. The page's address is its „link”, because „cím” is also
+      // the page's title on this form (ADR 0021 §6: one term per concept).
+      // `slug` is the create form's, where an empty slug is made from the
+      // title; `slug_edit` the edit form's, where it is required (ADR 0018
+      // §2.3).
+      help: {
+        slug: "Az oldal linkjének vége a honlapon (/information/…). Csak kisbetű (a–z), számjegy és kötőjel lehet benne. Ha üresen hagyod, a címből készül; a cím módosítása nem változtatja meg.",
+        slug_edit:
+          "Az oldal linkjének vége a honlapon (/information/…). Csak kisbetű (a–z), számjegy és kötőjel lehet benne. A cím módosítása nem változtatja meg.",
+        internal_note: "Csak itt, az adminban látszik, a honlapon nem.",
+        seo_description:
+          "A keresők a találatok között, a megosztott hivatkozások az előnézetükben mutatják az oldal leírásaként.",
+        published:
+          "Bekapcsolva az oldal a mentés után megjelenik a honlapon, kikapcsolva rejtett.",
+      },
+      // Under the slug of a published page whose slug the form changes
+      // (ADR 0018 §2.3).
+      slug_change_warning:
+        "Ez az oldal közzé van téve: ha megváltoztatod az URL-nevét, a régi linkje nem működik tovább, és a máshonnan rá mutató hivatkozások sem.",
+      // The edit page's button (ADR 0018 §2.5), and the hint of a hidden
+      // page, for which it is disabled.
+      open_on_site: "Megnyitás a honlapon",
+      open_on_site_hidden:
+        "A rejtett oldal nem látszik a honlapon. Kapcsold be a „Közzétéve” kapcsolót, és mentsd az oldalt!",
     },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
@@ -1291,9 +1319,11 @@ export const hu = {
     // A field of a create or an update that the server cannot store (the
     // write contract, SHR-13). `field` names the input, so the form shows
     // these at it: they speak of „ez a mező” and never name the field.
-    // `field_too_long` gets `max`, the limit in characters.
+    // `field_too_long` gets `max`, the limit in characters, and
+    // `field_too_short` `min`, the least number of characters.
     field_required: "Ezt a mezőt ki kell tölteni.",
     field_too_long: "Legfeljebb %{max} karakter lehet.",
+    field_too_short: "Legalább %{min} karakter legyen.",
     field_invalid_character:
       "A szöveg nem tárolható vezérlőkaraktert (U+0000) tartalmaz. Töröld, vagy írd be újra a szöveget!",
     field_invalid_color:
@@ -1357,6 +1387,14 @@ export const hu = {
     // 0018 §1.5).
     "post.not_draft":
       "Előnézeti linkje csak piszkozatnak van, ez a bejegyzés már közzé van téve.",
+    // A slug with another character than a to z, the digits and the hyphen
+    // (ADR 0018 §2.3): the server never changes a typed slug.
+    "page.slug_invalid":
+      "Az URL-névben csak kisbetű (a–z), számjegy és kötőjel lehet, ékezetes betű, nagybetű és szóköz nem.",
+    // A slug that another live page has (ADR 0021 §4's 409 row); `slug` is
+    // the slug as stored, typed or made from the title. It names no empty
+    // field as a way out: an edit refuses one (ADR 0018 §2.3).
+    "page.slug_taken": "Már van „%{slug}” URL-nevű oldal. Adj meg másikat!",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":
