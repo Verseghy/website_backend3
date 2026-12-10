@@ -197,7 +197,7 @@ mime_guess = { version = "2", default-features = false }
 # those tests holds the fix itself and fails on a version without it.
 # The sanitiser reads its tree through `Document::to_dom_node`, which needs the
 # `--cfg ammonia_unstable` of .cargo/config.toml and may change in any release.
-ammonia = "=4.2.5"
+ammonia = "=4.2.6"
 # The HTML parser of ammonia 4.2.5 ("^0.40"). The sanitiser parses its input
 # with this same copy and in the same fragment context as ammonia does, to
 # explain what ammonia removed (the removal report, editor.md §7.2).
