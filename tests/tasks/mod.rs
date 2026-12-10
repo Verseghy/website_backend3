@@ -19,6 +19,8 @@ mod import_mysql_source;
 #[cfg(feature = "import-mysql")]
 mod import_mysql_target;
 #[cfg(feature = "import-mysql")]
+mod import_posts;
+#[cfg(feature = "import-mysql")]
 mod import_row;
 #[cfg(feature = "import-mysql")]
 mod import_writer;

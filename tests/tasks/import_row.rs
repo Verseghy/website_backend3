@@ -54,7 +54,8 @@ async fn every_refusal_names_the_table_the_row_and_the_column() {
     let row = literal_row(
         "SELECT CAST(5 AS UNSIGNED) AS id, CAST(X'48FF' AS BINARY) AS title, CONCAT('a', CHAR(0)) \
          AS description, CAST(NULL AS CHAR) AS color, 2 AS featured, CAST(NULL AS SIGNED) AS \
-         published, CAST(0 AS UNSIGNED) AS zero, CAST(9223372036854775808 AS UNSIGNED) AS author_id",
+         published, CAST(0 AS UNSIGNED) AS zero, CAST(9223372036854775808 AS UNSIGNED) AS \
+         author_id, CAST(NULL AS DATETIME) AS created_at, CAST(NULL AS JSON) AS images",
     )
     .await;
     let row = LegacyRow::new(table("posts_data"), &row, &["id"]).expect("a key");
@@ -98,6 +99,16 @@ async fn every_refusal_names_the_table_the_row_and_the_column() {
             "author_id",
             row.reference("author_id").err(),
             "the value is 9223372036854775808, but a legacy id is a number from 1 to 4294967295",
+        ),
+        (
+            "created_at",
+            row.utc_datetime("created_at").err(),
+            "the value is NULL, but the legacy column is NOT NULL",
+        ),
+        (
+            "images",
+            row.json("images").err(),
+            "the value is NULL, but the legacy column is NOT NULL",
         ),
     ] {
         let message = refusal.expect(column).to_string();
@@ -213,6 +224,106 @@ async fn the_legacy_column_types_decode() {
             let message = user.optional_instant("name").expect_err("text").to_string();
             assert!(
                 message.starts_with("reading `users`.`name` (id 5) from the source failed: "),
+                "{message}"
+            );
+            source.close().await;
+        },
+    )
+    .await;
+}
+
+/// The readers of the posts step: a nullable `int unsigned` reference, a
+/// `DATETIME`, a nullable `DATE` and a `json` column, read through the source
+/// layer from their real column types, and MySQL's zero date and zero
+/// `DATETIME`, which the driver reads as NULL.
+#[tokio::test]
+async fn the_post_column_types_decode() {
+    with_legacy_rows(
+        "INSERT INTO posts_data (id, title, color, author_id, images, date, created_at, \
+         updated_at, featured, published) VALUES \
+         (9, 'Hír', '#000000', 4294967295, '{\"10\": \"c.jpg\", \"2\": \"b.jpg\"}', \
+         '2021-03-28', '2021-03-28 01:30:00', '2021-10-31 02:30:59', 0, 1), \
+         (10, 'Vázlat', '#000000', NULL, '[]', NULL, '2021-01-01 00:00:00', \
+         '2021-01-01 00:00:00', 0, 0); \
+         SET SESSION sql_mode = ''; \
+         INSERT INTO posts_data (id, title, color, images, date, created_at, updated_at, \
+         featured, published) VALUES (11, 'Nulla nap', '#000000', '[]', '0000-00-00', \
+         '0000-00-00 00:00:00', '2021-01-01 00:00:00', 0, 0);",
+        |url| async move {
+            let source = task_pool(&url);
+            let columns = [
+                "id",
+                "title",
+                "author_id",
+                "images",
+                "date",
+                "created_at",
+                "updated_at",
+            ];
+            let rows = select_rows(&source, "posts_data", &columns, &["id"])
+                .await
+                .unwrap_or_else(|error| panic!("{error}"));
+            let post = LegacyRow::new(table("posts_data"), &rows[0], &["id"]).expect("a key");
+            assert_eq!(
+                post.optional_reference("author_id")
+                    .expect("the greatest id"),
+                Some(i64::from(u32::MAX))
+            );
+            assert_eq!(
+                post.json("images").expect("JSON"),
+                serde_json::json!({ "2": "b.jpg", "10": "c.jpg" })
+            );
+            assert_eq!(
+                post.optional_date("date").expect("DATE"),
+                Some(chrono::NaiveDate::from_ymd_opt(2021, 3, 28).expect("a day"))
+            );
+            // Read as UTC, unchanged, even in the hours that a Budapest clock
+            // skips or shows twice.
+            assert_eq!(
+                post.utc_datetime("created_at").expect("DATETIME"),
+                "2021-03-28T01:30:00Z"
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .expect("RFC 3339")
+            );
+            assert_eq!(
+                post.utc_datetime("updated_at").expect("DATETIME"),
+                "2021-10-31T02:30:59Z"
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .expect("RFC 3339")
+            );
+
+            let draft = LegacyRow::new(table("posts_data"), &rows[1], &["id"]).expect("a key");
+            assert_eq!(draft.optional_reference("author_id").expect("NULL"), None);
+            assert_eq!(draft.optional_date("date").expect("NULL"), None);
+            assert_eq!(draft.json("images").expect("JSON"), serde_json::json!([]));
+            // A step's mistake: the column has another type.
+            for message in [
+                draft.json("title").expect_err("text").to_string(),
+                draft.optional_date("title").expect_err("text").to_string(),
+                draft.utc_datetime("title").expect_err("text").to_string(),
+            ] {
+                assert!(
+                    message.starts_with(
+                        "reading `posts_data`.`title` (id 10) from the source failed: "
+                    ),
+                    "{message}"
+                );
+            }
+            // MySQL's zero date and zero DATETIME, which a server without
+            // NO_ZERO_DATE stores: the driver reads both as NULL (the readers'
+            // documentation), so the zero date is no date, and the zero
+            // DATETIME of a NOT NULL column stops the run, naming the row.
+            let zero = LegacyRow::new(table("posts_data"), &rows[2], &["id"]).expect("a key");
+            assert_eq!(zero.optional_date("date").expect("read as NULL"), None);
+            let message = zero
+                .utc_datetime("created_at")
+                .expect_err("0000-00-00 00:00:00")
+                .to_string();
+            assert!(
+                message.starts_with(
+                    "refusing to import: the legacy table `posts_data`, id 11, column \
+                     `created_at`: the value is NULL, but the legacy column is NOT NULL"
+                ),
                 "{message}"
             );
             source.close().await;

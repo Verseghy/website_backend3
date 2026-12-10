@@ -210,14 +210,25 @@ entry whose unchanged body no longer has an unplanned removal is listed
 as no longer needed, not a problem (research: DECISIONS R38 (D161)).
 The steps write their tables through one writer
 (`src/tasks/import_mysql/writer.rs`), so far `users`, `user_roles` and
-`user_permissions` from the legacy accounts, `authors` from `posts_authors`
-and `labels` from `posts_labels`, whose duplicate names D8 merges as the
-resolution list says: bulk inserts with every value explicit, an `import`
+`user_permissions` from the legacy accounts, `authors` from `posts_authors`,
+`labels` from `posts_labels`, whose duplicate names D8 merges as the
+resolution list says, and `posts` from `posts_data` without the bodies and
+labels (`src/tasks/import_mysql/posts.rs`: object galleries become arrays in
+numeric key order, legacy preview tokens stay byte for byte, one of another
+form than data-migration.md §6.1's refuses its row, and a missing one is
+generated; the posts' `import` revisions are written with the table and
+cannot be amended later, so the step that adds the labels must hand their
+label ids in first): bulk inserts with every value explicit, an `import`
 revision per row, one `import` activity entry per table, also for an empty
 one, the identity sequence above every id MySQL issued, the checks V1 to V3
-of data-migration.md §10, and V7, which looks below `storage_root` for every
-file that a row names in a column of `FILE_OWNERS` and fails either mode
-after the last table, naming every missing one. A join table gets its rows,
+of data-migration.md §10, V4 for a step that hands over its expected column
+values (`TableWriter::write_with_digests`, so far `posts`), which compares
+the SHA-256 of every column with what is read back and fails at once, and
+V7, which looks below `storage_root` for every file that a row names in a
+column of `FILE_OWNERS` and fails either mode after the last table, naming
+every missing one. A save-time rule that an imported row may break is a
+named `Exemption` (`src/domain/import_mysql/tables.rs`, data-migration.md
+§4.3): the row is imported and listed in the report. A join table gets its rows,
 its activity entry and V1. The accounts step
 (`src/tasks/import_mysql/accounts.rs`) first checks the legacy accounts,
 roles and permissions as a whole, which stops both modes, and ends with V10;
@@ -225,8 +236,8 @@ no message or report shows an account's name, address or hash. A row that a
 constraint or a kept field rule refuses, a NULL for a `NOT NULL` target
 column included, stops `apply` with its table, id and rule; a dry run leaves
 it out, lists it and fails at its end. A legacy value that cannot be read (§5.3: invalid
-UTF-8, U+0000, a `tinyint(1)` other than 0 or 1, a row id out of range)
-stops both.
+UTF-8, U+0000, a `tinyint(1)` other than 0 or 1, a row id out of range),
+and a post's gallery of a shape that §6.1 does not know, stop both.
 Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
 (in Hungarian; ids, live-site paths and proposed resolutions only;
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report

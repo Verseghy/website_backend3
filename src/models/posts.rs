@@ -126,15 +126,17 @@ pub type Posts = Entity;
 /// How long a new preview token is, in ASCII letters and digits (ADR 0018
 /// §1.5, parity POS-H09). An imported post keeps its legacy token of 80
 /// (POS-H05).
-const PREVIEW_TOKEN_CHARS: usize = 32;
+pub const PREVIEW_TOKEN_CHARS: usize = 32;
 
 /// A new preview token: [`PREVIEW_TOKEN_CHARS`] random ASCII letters and
 /// digits from `loco_rs::hash::random_string` (rand's thread generator, a
 /// cryptographic one), about 190 bits, which survive any decoding of a query
 /// string (ADR 0018 §1.5, POS-H09). It is not checked against the other posts'
 /// tokens: the unique index `posts_preview_token_key` refuses the
-/// astronomically unlikely repeat.
-fn new_preview_token() -> String {
+/// astronomically unlikely repeat. The legacy import gives it to the drafts
+/// that come without a token (`tasks::import_mysql::posts`, ADR 0018 §1.5).
+#[must_use]
+pub fn new_preview_token() -> String {
     hash::random_string(PREVIEW_TOKEN_CHARS)
 }
 
