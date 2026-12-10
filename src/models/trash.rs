@@ -175,12 +175,6 @@ where
     let deleted_at = column::<E>("deleted_at")?;
     let deleted_by = column::<E>("deleted_by")?;
     let page = list_page::fetch(db, E::find().filter(in_trash::<E>()?), query).await?;
-    let by = |row: &E::Model| match row.get(deleted_by) {
-        Value::BigInt(id) => id,
-        _ => None,
-    };
-    let ids: BTreeSet<i64> = page.rows.iter().filter_map(by).collect();
-    let accounts = history::shown_accounts(db, &ids).await?;
     let rows = page.rows.into_iter().map(|row| {
         let Value::ChronoDateTimeWithTimeZone(Some(at)) = row.get(deleted_at) else {
             return Err(ModelError::Message(format!(
@@ -188,15 +182,49 @@ where
                 E::default().table_name()
             )));
         };
-        let by = by(&row)
-            .and_then(|id| accounts.get(&id).cloned())
-            .unwrap_or(ShownActor::System);
-        Ok((row, Deletion { at, by }))
+        let by = match row.get(deleted_by) {
+            Value::BigInt(id) => id,
+            _ => None,
+        };
+        Ok((row, at, by))
     });
+    let rows = rows.collect::<ModelResult<Vec<_>>>()?;
     Ok(Page {
         total: page.total,
-        rows: rows.collect::<ModelResult<_>>()?,
+        rows: with_deletions(db, rows).await?,
     })
+}
+
+/// Each of `rows` with its [`Deletion`]: the shared second half of a page of
+/// the trash, for [`trashed_page`] and for a resource whose list reads a row
+/// of its own instead of the entity's model (`super::posts::PostRow`).
+///
+/// - `db`: the connection to read the accounts' names with
+///   ([`history::shown_accounts`]): an account is never deleted (ADR 0011
+///   §6), so they are there.
+/// - `rows`: each row with its `deleted_at` and its `deleted_by`, in the
+///   page's order, which the result keeps. A `deleted_by` of NULL is the
+///   system.
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the query fails, and [`ModelError::Any`] with
+/// `history::MissingAccount` when a `deleted_by` names no account.
+pub(super) async fn with_deletions<R>(
+    db: &impl ConnectionTrait,
+    rows: Vec<(R, DateTimeWithTimeZone, Option<i64>)>,
+) -> ModelResult<Vec<(R, Deletion)>> {
+    let ids: BTreeSet<i64> = rows.iter().filter_map(|&(_, _, by)| by).collect();
+    let accounts = history::shown_accounts(db, &ids).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(row, at, by)| {
+            let by = by
+                .and_then(|id| accounts.get(&id).cloned())
+                .unwrap_or(ShownActor::System);
+            (row, Deletion { at, by })
+        })
+        .collect())
 }
 
 /// Whether a live record of `E` has the id: one that exists and is not in the

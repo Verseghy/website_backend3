@@ -59,7 +59,9 @@ const WRITER: MeResponse = {
   is_admin: false,
   totp_enabled: false,
   version: "2026-12-09T08:00:00.000001Z",
-  access: { posts: ["list", "show", "create", "edit", "history"] },
+  access: {
+    posts: ["list", "show", "create", "edit", "delete", "restore", "history"],
+  },
 }
 
 /** An invented editor who may publish. */
@@ -67,7 +69,18 @@ const PUBLISHER: MeResponse = {
   ...WRITER,
   roles: [],
   permissions: ["edit posts", "publish posts"],
-  access: { posts: ["list", "show", "create", "edit", "publish", "history"] },
+  access: {
+    posts: [
+      "list",
+      "show",
+      "create",
+      "edit",
+      "delete",
+      "publish",
+      "restore",
+      "history",
+    ],
+  },
 }
 
 /** The draft's preview link, with a token that a query string encodes. */

@@ -163,7 +163,8 @@ fn record_rule_allows(
     grants: &AccountGrants,
 ) -> bool {
     match (resource, action) {
-        ("posts", AccessAction::Edit) => {
+        // The writer lock covers the trash and the restore too (ADR 0018 §1.2).
+        ("posts", AccessAction::Edit | AccessAction::Delete | AccessAction::Restore) => {
             let published = record
                 .get("published")
                 .and_then(Value::as_bool)

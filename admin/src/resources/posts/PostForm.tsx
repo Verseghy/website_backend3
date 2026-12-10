@@ -21,6 +21,9 @@
  *   are disabled, every way here is hidden on a published post, and one opened
  *   by its address is shown read only. The form asks `canAccess` with the post
  *   itself: ra-core's edit page asks without a record (ADR 0018 §1.2).
+ * - The edit page has `ResourceEdit`'s „Törlés”, which moves the post to the
+ *   trash and leads back to the list (POS-H01). The writer lock covers it
+ *   too, so a writer sees it on a draft only (`RECORD_RULES`).
  * - The lock can refuse an open form: another editor has published or
  *   featured the post since it was read. The post is then read again, and the
  *   form shows the stored state beside what was typed.

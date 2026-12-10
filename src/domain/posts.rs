@@ -360,8 +360,9 @@ impl RevisionSnapshot for PostRevision {
 ///   as in backend1, whose MySQL sorted NULL so: such drafts end the list
 ///   instead of heading it.
 /// - Filters: `id`, for ra-core's `getMany`; the search box, `q`, over the
-///   title and the author's name (POS-L01, SHR-04); and `published`, whose
-///   `false` is the „Piszkozat” filter (POS-L02).
+///   title and the author's name (POS-L01, SHR-04); `published`, whose
+///   `false` is the „Piszkozat” filter (POS-L02); and `trashed`, „Lomtár”,
+///   the posts in the trash instead of the live ones (ADR 0011 §8).
 ///
 /// The field names are those of the post DTO
 /// (`dtos::admin::posts::PostResponse`), because ra-core sorts on a record's
@@ -384,6 +385,7 @@ pub const LIST: ListSpec = ListSpec {
         FilterKey::ids("id", "id"),
         FilterKey::search(&["title", "authors.name"]),
         FilterKey::flag("published", "published"),
+        FilterKey::trash(),
     ],
 };
 
@@ -453,8 +455,9 @@ mod tests {
     }
 
     #[test]
-    fn the_filters_are_the_ids_the_search_box_and_the_state() {
+    fn the_filters_are_the_ids_the_search_box_the_state_and_the_trash() {
         let searched = parse(&LIST, Some("q=szakkor")).expect("the search box");
+        assert!(!searched.in_trash());
         assert_eq!(
             searched.filters[0].key.kind.columns(),
             ["title", "authors.name"]
@@ -467,7 +470,12 @@ mod tests {
             parse(&LIST, Some("published=draft")),
             Err(ListQueryError::Filter("published", FilterError::Flag))
         );
-        // The trash filter comes with the trash (ADR 0011 §8).
+        // The trash filter (ADR 0011 §8) takes the other filters along: the
+        // drafts in the trash, searched.
+        let trashed =
+            parse(&LIST, Some("trashed=true&published=false&q=szakkor")).expect("the trash filter");
+        assert!(trashed.in_trash());
+        assert_eq!(trashed.filters.len(), 3);
         for param in ["draft", "title", "deleted"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=true"))),

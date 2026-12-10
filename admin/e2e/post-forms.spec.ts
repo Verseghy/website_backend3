@@ -13,8 +13,8 @@
  * first save, a draft's preview link once it has an author, copied and
  * replaced, and a published post's address (POS-H06, POS-H07; D14).
  *
- * It needs the seed account, labels and authors. Posts have no trash yet, so
- * the drafts that a run writes stay in the local E2E database; their titles
+ * It needs the seed account, labels and authors. Each test deletes the posts
+ * that its form created for good afterwards (`written-posts.ts`); their titles
  * hold none of the terms that `posts.spec.ts` searches for. The list is only
  * opened searched for such a title: the seeded posts have an image that only
  * `posts.spec.ts` writes, and the console guard fails on a missing one.
@@ -26,6 +26,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
+import { purgePosts } from "./written-posts.ts"
 
 /** The address of a stored GIF, at a random name (ADR 0015 §6). */
 const INDEX_IMAGE = /^\/storage\/posts_images\/index\/[0-9a-f]{32}\.gif$/
@@ -98,6 +99,33 @@ async function pick(
 const GIF = imageFixture("gif/still.gif")
 
 test.beforeAll(createMediaRoot)
+
+/**
+ * The ids of the posts that the running test's form has created, as promises:
+ * a create's answer is read while the test goes on.
+ */
+let created: Promise<number>[] = []
+
+test.beforeEach(({ page }) => {
+  page.on("response", (response) => {
+    const { pathname } = new URL(response.url())
+    if (
+      pathname === "/api/admin/posts" &&
+      response.request().method() === "POST" &&
+      response.status() === 201
+    ) {
+      created.push(
+        response.json().then((post: { readonly id: number }) => post.id)
+      )
+    }
+  })
+})
+
+test.afterEach(async ({ page }) => {
+  const ids = await Promise.all(created)
+  created = []
+  await purgePosts(page, ids)
+})
 
 /**
  * Opens the „Képek” tab.

@@ -8,8 +8,8 @@
  *
  * Each test writes its draft through the API, which the post form's own tests
  * cover (`post-forms.spec.ts`), so that the two tabs are all it drives. It
- * needs the seed account. Posts have no trash yet, so the drafts stay in the
- * local E2E database; their titles hold none of the terms that
+ * needs the seed account. Each test deletes its drafts for good afterwards
+ * (`written-posts.ts`); their titles hold none of the terms that
  * `posts.spec.ts` searches for.
  */
 import { randomUUID } from "node:crypto"
@@ -19,6 +19,7 @@ import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
+import { purgePosts } from "./written-posts.ts"
 
 /** The refusal that the first tab provokes in each test. */
 test.use({
@@ -29,6 +30,15 @@ test.use({
 })
 
 test.beforeAll(createMediaRoot)
+
+/** The ids of the drafts that the running test has written. */
+let written: number[] = []
+
+test.afterEach(async ({ page }) => {
+  const ids = written
+  written = []
+  await purgePosts(page, ids)
+})
 
 /**
  * The text inputs of the post form's first tab.
@@ -90,6 +100,7 @@ async function writeDraft(page: Page, title: string): Promise<string> {
   })
   expect(answer.status(), "the draft's create").toBe(201)
   const { id } = (await answer.json()) as { id: number }
+  written.push(id)
   return `/admin/posts/${id}`
 }
 

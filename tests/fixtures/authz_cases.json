@@ -216,7 +216,17 @@
       "resource": "posts",
       "action": "export",
       "record": null,
-      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "publish",
+        "restore",
+        "purge",
+        "history"
+      ],
       "expected": false
     },
     {
@@ -261,7 +271,7 @@
       "resource": "posts",
       "action": "publish",
       "record": { "id": 3 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -288,7 +298,16 @@
       "resource": "posts",
       "action": "purge",
       "record": { "id": 3 },
-      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "publish",
+        "restore",
+        "history"
+      ],
       "expected": false
     },
     {
@@ -938,7 +957,7 @@
       "resource": "posts",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -948,7 +967,7 @@
       "resource": "posts",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -968,7 +987,7 @@
       "resource": "posts",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -978,7 +997,7 @@
       "resource": "posts",
       "action": "edit",
       "record": { "id": 7, "published": false },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -988,7 +1007,7 @@
       "resource": "posts",
       "action": "edit",
       "record": { "id": 7, "published": true },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -998,7 +1017,16 @@
       "resource": "posts",
       "action": "edit",
       "record": { "id": 7, "published": true },
-      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "publish",
+        "restore",
+        "history"
+      ],
       "expected": true
     },
     {
@@ -1025,7 +1053,17 @@
       "resource": "posts",
       "action": "edit",
       "record": { "id": 7, "published": true },
-      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "publish",
+        "restore",
+        "purge",
+        "history"
+      ],
       "expected": true
     },
     {
@@ -1035,7 +1073,16 @@
       "resource": "posts",
       "action": "publish",
       "record": { "id": 7, "published": false },
-      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "publish",
+        "restore",
+        "history"
+      ],
       "expected": true
     },
     {
@@ -1045,7 +1092,16 @@
       "resource": "posts",
       "action": "publish",
       "record": null,
-      "access": ["list", "show", "create", "edit", "publish", "history"],
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "publish",
+        "restore",
+        "history"
+      ],
       "expected": true
     },
     {
@@ -1055,7 +1111,7 @@
       "resource": "posts",
       "action": "publish",
       "record": { "id": 7, "published": false },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1075,7 +1131,7 @@
       "resource": "posts",
       "action": "show",
       "record": { "id": 7, "published": true },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1085,7 +1141,7 @@
       "resource": "posts",
       "action": "history",
       "record": { "id": 7, "published": true },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1097,6 +1153,137 @@
       "record": { "id": 7, "published": false },
       "access": [],
       "expected": false
+    },
+    {
+      "name": "edit posts alone moves a draft to the trash",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "delete",
+      "record": { "id": 7, "published": false },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "a writer may not move a published post to the trash",
+      "permissions": ["edit posts", "edit labels", "edit authors", "manage media"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "delete",
+      "record": { "id": 7, "published": true },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "edit posts alone restores a draft",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "restore",
+      "record": { "id": 7, "published": false },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit posts alone may not restore a post that was published",
+      "permissions": ["edit posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "restore",
+      "record": { "id": 7, "published": true },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "a supervisor moves a published post to the trash",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "delete",
+      "record": { "id": 7, "published": true },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "publish",
+        "restore",
+        "history"
+      ],
+      "expected": true
+    },
+    {
+      "name": "edit posts with publish posts restores a post that was published",
+      "permissions": ["edit posts", "publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "restore",
+      "record": { "id": 7, "published": true },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "publish",
+        "restore",
+        "history"
+      ],
+      "expected": true
+    },
+    {
+      "name": "publish posts without edit posts may not move a draft to the trash",
+      "permissions": ["publish posts"],
+      "is_admin": false,
+      "resource": "posts",
+      "action": "delete",
+      "record": { "id": 7, "published": false },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the admin role deletes a published post for good",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "posts",
+      "action": "purge",
+      "record": { "id": 7, "published": true },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "publish",
+        "restore",
+        "purge",
+        "history"
+      ],
+      "expected": true
     },
     {
       "name": "edit pages alone lists pages",

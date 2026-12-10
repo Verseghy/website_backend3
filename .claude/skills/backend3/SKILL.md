@@ -2091,8 +2091,12 @@ anonymised instead of purged.
    `domain::authz::check_state_change` (not one's own account, and an admin's
    only with the `admin` role, for the restore too) and, for the delete of an
    active admin, the last-admin rule, as the deactivation does, each a `403`
-   with the deactivation's codes. Users have no purge route, so their
-   `TrashedType::purge` refuses every record as `not_found`.
+   with the deactivation's codes. The posts' (`delete_post`, `restore_post`)
+   lock the row and then ask the writer lock (`domain::authz::may_edit_post`,
+   ADR 0018 §1.2): a published post, or one that was published when it was
+   deleted, needs `publish posts`, or `403 post.published_locked`. Users have
+   no purge route, so their `TrashedType::purge` refuses every record as
+   `not_found`.
 
    A restore whose unique value a live row has taken is a `409` with a code of
    its own, `<resource>.restore_<value>_taken`, whose `params` name the live
@@ -2100,6 +2104,15 @@ anonymised instead of purged.
    is `null`: the create's `409` asks for another value at a field, and a
    restore has no field. The index's refusal aborts the transaction, so roll
    it back first and look the live row up on the pool.
+
+   A restore that a trashed row it depends on is in the way of (ADR 0011 §3)
+   is a `409` with a code of its own too, whose `params` name that row: a
+   post whose author is in the trash, `post.restore_author_trashed`
+   (`dtos::admin::posts::restore_author_trashed_envelope`). The model locks
+   the row it depends on `FOR SHARE` whatever its state, and a delete of that
+   row locks it too, so of the two steps the second sees the first: a restore
+   after the delete is refused, and a delete after the restore finds the
+   restored record (`models::posts`, `ActiveModel::restore`).
 
    A delete or a purge that other rows are in the way of is a `409` too, with
    a code for each, because only the purge's message speaks of rows in the
@@ -2187,6 +2200,14 @@ anonymised instead of purged.
    „Lomtár” screen of every type (`GlobalTrashList`) needs nothing more: it
    names a type with `resources.<name>.name`, and offers a row the steps that
    the access map has for its resource.
+   A record-level rule that the server asks of a delete or a restore is in
+   `RECORD_RULES` for `delete` and `restore` too (the posts' writer lock), so
+   that „Törlés” and „Visszaállítás” show only where they may, and the
+   selection's „Törlés” only while every selected row may go; its `403` code
+   goes into `FORBIDDING_CODES` of `use-bulk-trash-step.tsx`, so that a bulk
+   step refused with it reads `/auth/me` again. The tick boxes are the
+   table's first column: an E2E helper that read a row's first cell reads
+   the second.
 
 ---
 
