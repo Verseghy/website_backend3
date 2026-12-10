@@ -687,9 +687,11 @@ is its specification; each slice adds the step for its own tables.
 
    The step decodes the rows after the session, and `run` decodes those of
    every step before the first table is written, with a `LegacyRow`
-   (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`, `text`,
-   `optional_text`, `optional_instant` (a `TIMESTAMP`, section 5.2) and
-   `boolean` apply the global rules of section 5.3
+   (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`,
+   `optional_reference`, `text`, `optional_text`, `optional_instant` (a
+   `TIMESTAMP`, section 5.2), `utc_datetime` (a `DATETIME` that Laravel wrote
+   in UTC), `optional_date` (a `DATE`), `json` and `boolean` apply the global
+   rules of section 5.3
    (`domain::import_mysql::values`) and stop the run, naming table, row and
    column; a new kind of value gets its rule and its method there. Read a
    legacy column that admits NULL with an `optional_` method, whatever its
@@ -703,8 +705,10 @@ is its specification; each slice adds the step for its own tables.
    table whose rows refer to each other, parents first. Every legacy row is
    accounted for: `add` (the active model with every column set, `None`
    included, and the entity's revision snapshot, recipe 2 step 6), `refuse`
-   (a field rule of `src/domain/` that the import keeps, or a NULL for a
-   `NOT NULL` target column, `TargetRule::not_null`), `drop_row` (a
+   (a field rule of `src/domain/` that the import keeps, the documented form
+   of a legacy value that no save writes, `TargetRule::LegacyForm`, as a
+   post's legacy preview token, or a NULL for a `NOT NULL` target column,
+   `TargetRule::not_null`), `drop_row` (a
    resolution drops it) or `merge_row` (a resolution merges it into another
    row, which the report names). A save-time rule that section 4.3 exempts
    is a variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and
@@ -714,13 +718,25 @@ is its specification; each slice adds the step for its own tables.
    revisions, the one `import` activity entry with the resolution file's
    digest (`LoadedResolutions::digest`, never a second read of the path;
    section 5.4), the sequence of section 5.1, the checks V1 to V3, V7 and the
-   table's part of the report. V7 looks below `storage_root` for every file
+   table's part of the report. `TableWriter::write_with_digests` adds V4
+   (section 10) for a step that hands over a `DigestPlan`: the expected cells
+   of every added row (`domain::import_mysql::digests::ExpectedRows`: a
+   verbatim column's legacy value, a transformed column's output, and a
+   generated value such as a new preview token as `ExpectedCell::Generated`,
+   left out on both sides, section 11.2) and a plain function that gives the
+   same columns of a row read back. List both sides' values through one type,
+   as `domain::import_mysql::posts::PostColumns` does, so that their orders
+   cannot differ. V7 looks below `storage_root` for every file
    that a written row names in a column of the file-owner registry
    (`FILE_OWNERS`, read from the row's revision snapshot), so a table whose
    columns are registered needs no code for it; a missing file fails the run
    in both modes, after its last table (section 10). A body that the
    normaliser changed also needs its `import_original` revision first: the
-   first step that needs one extends the writer.
+   first step that needs one extends the writer. `revisions` is append-only
+   (ADR 0011 section 5), and the writer appends a row's `import` revision
+   with its table, so its snapshot is complete then: a value that a later
+   table holds and the snapshot names (a post's label ids after D8) is
+   handed to the step before its table is written, never patched in later.
 
    A join table goes to `TableWriter::write_links` as a `JoinTable`, after
    the tables it joins. It has neither an id nor revisions (its rows are in
@@ -744,8 +760,9 @@ is its specification; each slice adds the step for its own tables.
    `date_to_midnight`, and its `NoMidnight` or `AfterTzTable` (a day after
    `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`) stops the import and reports the
    row (ADR 0010 point 6, ADR 0041 §2).
-5. **Verification and report**: the writer runs V1 to V3 and V7 and reports
-   the table; add the table to the digests and the other checks of section 10
+5. **Verification and report**: the writer runs V1 to V3 and V7, and V4 with
+   a `DigestPlan`, and reports the table; add the table to the digests and
+   the other checks of section 10
    that touch it, and the step's further data to the run report of section
    11.3: it joins `ReportParts` in `src/domain/import_mysql/report.rs`, as
    the source session's `source` does, and the step fills it through the `parts` that

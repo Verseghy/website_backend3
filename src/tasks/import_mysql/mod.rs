@@ -46,14 +46,17 @@
 //!    `snapshot_at` must not precede, and every row of the tables that the
 //!    steps import ([`session`]);
 //! 4. decodes the rows of every step, before any is written ([`row`]: a value
-//!    that breaks a global rule of §5.3 stops the run), and runs the table
+//!    that breaks a global rule of §5.3, or a post's gallery of a shape that
+//!    §6.1 does not know, stops the run), and runs the table
 //!    steps in the insert order of data-migration.md §4.3, so far the accounts
 //!    with their roles and grants ([`accounts`], with V10), the authors
-//!    ([`authors`]) and the labels ([`labels`], with D8's merge of duplicate
-//!    names). A step builds the target rows with pure functions and hands
-//!    them to the shared [`writer`], which writes them with their revisions
-//!    and activity entry, sets the sequence, runs the checks V1 to V3 and
-//!    looks for the files that the rows name below `storage_root` (V7,
+//!    ([`authors`]), the labels ([`labels`], with D8's merge of duplicate
+//!    names) and the posts without their bodies and labels ([`posts`], with
+//!    the gallery, date and preview-token rules of §6.1). A step builds the
+//!    target rows with pure functions and hands them to the shared
+//!    [`writer`], which writes them with their revisions and activity entry,
+//!    sets the sequence, runs the checks V1 to V3 (and V4 for the posts),
+//!    and looks for the files that the rows name below `storage_root` (V7,
 //!    [`files`]);
 //! 5. concludes the run, last: a run that collected a defect problem, a row
 //!    that a rule of the target refuses or a missing file fails here, naming
@@ -83,6 +86,7 @@ pub mod expected_schema;
 pub mod files;
 pub mod labels;
 mod paths;
+pub mod posts;
 pub mod report;
 pub mod resolutions;
 pub mod row;
@@ -108,7 +112,7 @@ use crate::{
         options::{ImportOptions, format_instant},
         report::{ReportParts, TASK_NAME},
     },
-    models::task_lock::with_task_lock,
+    models::{posts::new_preview_token, task_lock::with_task_lock},
     settings::Settings,
 };
 
@@ -246,11 +250,13 @@ pub async fn run(
         let legacy_accounts = accounts::decode(&read)?;
         let legacy_authors = authors::decode(&read)?;
         let legacy_labels = labels::decode(&read)?;
+        let legacy_posts = posts::decode(&read)?;
         // In the insert order of data-migration.md §4.3. The labels step
         // returns D8's merge map, which the `post_labels` step will take.
         accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
         authors::import(&writer, &legacy_authors, parts).await?;
         labels::import(&writer, &detector, &legacy_labels, parts).await?;
+        posts::import(&writer, &legacy_posts, new_preview_token, parts).await?;
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected (`apply` stopped at the first),
         // and V7 over every table before a missing file fails either mode.

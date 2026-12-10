@@ -73,13 +73,14 @@ use super::{
     defects::{
         DefectOutcome, DefectProblems, DefectRecord, DefectsPart, EntryRef, SHOWN_PROBLEMS, id_list,
     },
+    digests::ColumnDigest,
     files::{MissingFile, TableFiles},
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
     signoff,
     source_session::SourceFacts,
     source_tables::SOURCE_TABLES,
-    tables::{ExemptedRow, RowRefusal, TableKind, TableReport},
+    tables::{CheckOutcome, ExemptedRow, RowRefusal, TableKind, TableReport},
 };
 use crate::domain::authz::Role;
 
@@ -118,11 +119,12 @@ pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, 
                                 wrote, the legacy rows that a resolution dropped, with the row \
                                 that each merged one went into, the rows that a rule of the target \
                                 refuses, the id its sequence gives next, and the checks V1 (row \
-                                count), V2 (ids), V3 (sequence) and V7 (the files that its rows \
-                                name exist under storage_root; - for a table whose rows name none) \
-                                of data-migration.md §10. A join table has no id, so it has - for \
-                                the next id, V2 and V3, and its dropped rows are those that a rule \
-                                of section 6 leaves out. A dry run goes on without a refused row; \
+                                count), V2 (ids), V3 (sequence), V4 (column digests; - for a table \
+                                whose step compares none yet) and V7 (the files that its rows name \
+                                exist under storage_root; - for a table whose rows name none) of \
+                                data-migration.md §10. A join table has no id, so it has - for the \
+                                next id, V2 and V3, and its dropped rows are those that a rule of \
+                                section 6 leaves out. A dry run goes on without a refused row; \
                                 apply stops at the first. A missing file fails both at their end.";
 
 /// The section of [`STEP_SECTIONS`] that also lists the rows exempted from a
@@ -475,10 +477,52 @@ struct TableJson {
     /// stopped before it was set and for a join table.
     next_id: Option<i64>,
     /// `passed`, `failed` or `not_run`, by check id; `V2` and `V3` only for
-    /// an entity table, and `V7` only for a table whose rows name files.
+    /// an entity table, `V4` only for a table whose step compares column
+    /// digests, and `V7` only for a table whose rows name files.
     checks: BTreeMap<&'static str, &'static str>,
     /// What V7 looked up, or `null` for a table whose rows name no files.
     files: Option<FilesJson>,
+    /// What V4 compared, column by column, or `null` for a table whose step
+    /// compares no column digests yet. Empty while V4 has not run.
+    digests: Option<Vec<ColumnDigestJson>>,
+}
+
+/// V4's outcome for one column.
+#[derive(Serialize)]
+struct ColumnDigestJson {
+    column: &'static str,
+    /// Where the expected values come from: `source` or `transform`.
+    source: &'static str,
+    /// How many rows the digests cover.
+    rows: usize,
+    /// How many generated values were left out (data-migration.md §11.2).
+    generated: usize,
+    /// The SHA-256 of the expected values, 64 hex digits.
+    expected: String,
+    /// The SHA-256 of the values read back.
+    found: String,
+    /// `passed` or `failed`.
+    outcome: &'static str,
+    /// The first ids whose values differ.
+    differing: Vec<i64>,
+    /// How many ids differ in all.
+    differing_rows: usize,
+}
+
+impl ColumnDigestJson {
+    fn new(column: &ColumnDigest) -> Self {
+        Self {
+            column: column.column,
+            source: column.source.as_str(),
+            rows: column.rows,
+            generated: column.generated,
+            expected: column.expected.to_string(),
+            found: column.found.to_string(),
+            outcome: column.outcome().as_str(),
+            differing: column.differing.clone(),
+            differing_rows: column.differing_rows,
+        }
+    }
 }
 
 /// What V7 looked up for one table.
@@ -551,6 +595,9 @@ impl TableJson {
             checks.insert("V2", report.checks.v2.as_str());
             checks.insert("V3", report.checks.v3.as_str());
         }
+        if let Some(digests) = &report.digests {
+            checks.insert("V4", digests.outcome().as_str());
+        }
         if let Some(files) = &report.files {
             checks.insert("V7", files.outcome.as_str());
         }
@@ -587,6 +634,10 @@ impl TableJson {
             next_id: report.next_id,
             checks,
             files: report.files.as_ref().map(FilesJson::new),
+            digests: report
+                .digests
+                .as_ref()
+                .map(|digests| digests.columns.iter().map(ColumnDigestJson::new).collect()),
         }
     }
 }
@@ -701,9 +752,13 @@ impl RunSummary {
     /// join table has of them), `merged` (the `id` of a dropped row and the
     /// one it went `into`), `refused` (`row` and `rule`), `exempted` (`row`,
     /// `field`, `exemption` and `detail`), `next_id`, `checks` (`V1`, `V2` and
-    /// `V3` for an entity table, only `V1` for a join table, and `V7` for a
-    /// table whose rows name files) and `files` (`checked` and `missing`, each
-    /// with its `row`, `field` and `problem`; `null` for the other tables).
+    /// `V3` for an entity table, only `V1` for a join table, `V4` for a table
+    /// whose step compares column digests, and `V7` for a table whose rows
+    /// name files), `files` (`checked` and `missing`, each with its `row`,
+    /// `field` and `problem`; `null` for the other tables) and `digests` (per
+    /// compared column its `column`, `source`, `rows`, `generated`, the
+    /// SHA-256 digests `expected` and `found`, `outcome`, `differing` and
+    /// `differing_rows`; `null` for the other tables).
     /// `accounts` is the accounts step's part, `null` when the run stopped
     /// before it: the counts `source_users`, `users`, `users_without_role`,
     /// `null_timestamps`, `source_grants` and `grants`, `roles` (per `role`
@@ -909,8 +964,9 @@ impl RunSummary {
     }
 
     /// The `## Tables` section of `report.md`: one row per target table, one
-    /// per merged row, one per row that a rule of the target refuses and one
-    /// per missing file, or a line that says no table was written.
+    /// per merged row, one per row that a rule of the target refuses, one per
+    /// missing file and one per column whose V4 digests differ, or a line
+    /// that says no table was written.
     fn tables_section(&self) -> String {
         let mut section = ["\n## Tables\n\n", TABLES_HOLDS, "\n\n"].concat();
         if self.parts.tables.is_empty() {
@@ -919,8 +975,8 @@ impl RunSummary {
             return section;
         }
         section.push_str(
-            "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id | V1 | V2 | V3 | V7 |\n\
-             |---|---|---|---|---|---|---|---|---|---|---|\n",
+            "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id | V1 | V2 | V3 \
+             | V4 | V7 |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
         );
         for report in &self.parts.tables {
             // A join table has no id, so nothing that is about ids.
@@ -942,6 +998,10 @@ impl RunSummary {
                 report.checks.v1.as_str(),
                 &of_entity(report.checks.v2.as_str()),
                 &of_entity(report.checks.v3.as_str()),
+                report
+                    .digests
+                    .as_ref()
+                    .map_or("-", |digests| digests.outcome().as_str()),
                 report
                     .files
                     .as_ref()
@@ -986,7 +1046,35 @@ impl RunSummary {
                 ]));
             }
         }
+        section.push_str(&self.differing_columns());
         section
+    }
+
+    /// The sub-table of the Tables section with one row per column whose V4
+    /// digests differ and its first differing ids, or nothing when no column
+    /// differs.
+    fn differing_columns(&self) -> String {
+        let differing: Vec<(&str, &ColumnDigest)> = self
+            .parts
+            .tables
+            .iter()
+            .flat_map(|report| {
+                report
+                    .digests
+                    .iter()
+                    .flat_map(|digests| digests.columns.iter())
+                    .filter(|column| column.outcome() == CheckOutcome::Failed)
+                    .map(move |column| (report.table, column))
+            })
+            .collect();
+        if differing.is_empty() {
+            return String::new();
+        }
+        let mut text = "\n| Table | Column | V4 differs in |\n|---|---|---|\n".to_owned();
+        for (table, column) in differing {
+            text.push_str(&cells_row(&[table, column.column, &differing_ids(column)]));
+        }
+        text
     }
 
     /// The rows exempted from a save-time rule, for the Rule hits section of
@@ -1100,6 +1188,21 @@ fn defect_row(record: &DefectRecord) -> String {
     cells_row(&cells)
 }
 
+/// The rows in which a V4 column differs: `id 2, id 5`, then the count of
+/// the rest, `id 2, id 5 and 3 more`.
+fn differing_ids(column: &ColumnDigest) -> String {
+    let ids: Vec<String> = column
+        .differing
+        .iter()
+        .map(|id| format!("id {id}"))
+        .collect();
+    let more = column.differing_rows.saturating_sub(column.differing.len());
+    match more {
+        0 => ids.join(", "),
+        more => format!("{} and {more} more", ids.join(", ")),
+    }
+}
+
 /// One row of a Markdown table, every cell escaped.
 fn cells_row(cells: &[impl AsRef<str>]) -> String {
     let cells: Vec<String> = cells
@@ -1189,6 +1292,7 @@ mod tests {
             DefectDetector, IndexImage, Instance, NoEntry, Proposal, Subject, Value, Word,
             testing::{Given, any_part},
         },
+        digests::{ColumnSource, TableDigests},
         files::FileProblem,
         options::{CanteenAuditLocalBefore, Mode},
         resolutions::{FileDigest, N7Accept, PageHidden, PostDateShift, PostIndexImage, parse},
@@ -1520,11 +1624,12 @@ mod tests {
                 "next_id": 101,
                 "checks": { "V1": "passed", "V2": "failed", "V3": "not_run" },
                 "files": null,
+                "digests": null,
             }])
         );
         let markdown = run.to_markdown();
         for part in [
-            "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run | - |\n",
+            "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run | - | - |\n",
             "\n\n| Table | Merged row | Kept row |\n|---|---|---|\n| labels | id 8 | id 4 |\n\
              \n| Table | Row | Refused by |\n|---|---|---|\n\
              | labels | id 5 | CHECK labels\\_color\\_format |\n",
@@ -1578,11 +1683,12 @@ mod tests {
                 "next_id": null,
                 "checks": { "V1": "passed" },
                 "files": null,
+                "digests": null,
             }])
         );
         let markdown = run.to_markdown();
         for part in [
-            "| user\\_roles | model\\_has\\_roles | 44 | 41 | 2 | 1 | - | passed | - | - | - |\n",
+            "| user\\_roles | model\\_has\\_roles | 44 | 41 | 2 | 1 | - | passed | - | - | - | - |\n",
             "| user\\_roles | role\\_id 1, model\\_id 5 | FOREIGN KEY user\\_roles\\_user\\_id\\_fkey |\n",
         ] {
             assert!(markdown.contains(part), "{part} in {markdown}");
@@ -1740,7 +1846,7 @@ mod tests {
         let markdown = run.to_markdown();
         for part in [
             "| authors | posts\\_authors | 49 | 0 | 0 | 0 | not set | not\\_run | not\\_run | \
-             not\\_run | failed |\n",
+             not\\_run | - | failed |\n",
             "\n| Table | Row | Field | Missing file |\n|---|---|---|---|\n\
              | authors | id 5 | image | names a file that is not in authors\\_images/ |\n\
              | authors | id 12 | image | names a file that is not in authors\\_images/ |\n",
@@ -1753,6 +1859,74 @@ mod tests {
         assert_eq!(json["tables"][0]["checks"]["V7"], "passed");
         assert!(!run.to_markdown().contains("Missing file"));
         assert_eq!(run.parts.conclude(), Ok(()));
+    }
+
+    /// A V4 column of `posts` whose digests are equal, or differ in rows 2,
+    /// 5 and three more.
+    fn column_digest(differs: bool) -> ColumnDigest {
+        let expected = FileDigest([7; 32]);
+        ColumnDigest {
+            column: "images",
+            source: ColumnSource::Transform,
+            rows: 40,
+            generated: 1,
+            expected,
+            found: if differs {
+                FileDigest([8; 32])
+            } else {
+                expected
+            },
+            differing: if differs { vec![2, 5] } else { Vec::new() },
+            differing_rows: if differs { 5 } else { 0 },
+        }
+    }
+
+    #[test]
+    fn the_tables_part_shows_v4_and_every_differing_column() {
+        let mut run = summary(Outcome::Completed);
+        let source = SourceTable::from_name("posts_data").expect("allow-listed");
+        let mut posts = TableReport::new("posts", source, 41);
+        posts.digests = Some(TableDigests {
+            columns: vec![column_digest(false), column_digest(true)],
+        });
+        let mut not_run = TableReport::new("posts", source, 41);
+        not_run.digests = Some(TableDigests::default());
+        run.parts.tables = vec![posts, not_run];
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(json["tables"][0]["checks"]["V4"], "failed");
+        let sevens = "07".repeat(32);
+        assert_eq!(
+            json["tables"][0]["digests"],
+            serde_json::json!([
+                {
+                    "column": "images", "source": "transform", "rows": 40, "generated": 1,
+                    "expected": sevens, "found": sevens, "outcome": "passed",
+                    "differing": [], "differing_rows": 0,
+                },
+                {
+                    "column": "images", "source": "transform", "rows": 40, "generated": 1,
+                    "expected": sevens, "found": "08".repeat(32), "outcome": "failed",
+                    "differing": [2, 5], "differing_rows": 5,
+                },
+            ])
+        );
+        assert_eq!(json["tables"][1]["checks"]["V4"], "not_run");
+        assert_eq!(json["tables"][1]["digests"], serde_json::json!([]));
+        let markdown = run.to_markdown();
+        for part in [
+            "| posts | posts\\_data | 41 | 0 | 0 | 0 | not set | not\\_run | not\\_run | not\\_run \
+             | failed | - |\n",
+            "| posts | posts\\_data | 41 | 0 | 0 | 0 | not set | not\\_run | not\\_run | not\\_run \
+             | not\\_run | - |\n",
+            "\n| Table | Column | V4 differs in |\n|---|---|---|\n\
+             | posts | images | id 2, id 5 and 3 more |\n",
+        ] {
+            assert!(markdown.contains(part), "{part} in {markdown}");
+        }
+        // A column that differs in no more rows than it names has no count.
+        let mut all_named = column_digest(true);
+        all_named.differing_rows = 2;
+        assert_eq!(differing_ids(&all_named), "id 2, id 5");
     }
 
     #[test]
@@ -1875,9 +2049,10 @@ mod tests {
             proptest::option::of(any::<i64>()),
             proptest::option::of(proptest::collection::vec(any_text(), 0..3)),
             any::<bool>(),
+            proptest::option::of(proptest::collection::vec(any::<bool>(), 0..3)),
         )
             .prop_map(
-                |(merged, constraints, exempted, next_id, unreadable, join)| {
+                |(merged, constraints, exempted, next_id, unreadable, join, digests)| {
                     let mut report = labels_report();
                     if join {
                         report.kind = TableKind::Join { dropped: 3 };
@@ -1904,6 +2079,9 @@ mod tests {
                             })
                             .collect();
                         TableFiles::new(7, missing)
+                    });
+                    report.digests = digests.map(|differs| TableDigests {
+                        columns: differs.into_iter().map(column_digest).collect(),
                     });
                     report
                 },
@@ -2500,7 +2678,7 @@ mod tests {
                 ),
                 (
                     "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id \
-                     | V1 | V2 | V3 | V7 |",
+                     | V1 | V2 | V3 | V4 | V7 |",
                     tables.len(),
                 ),
                 (
@@ -2514,6 +2692,14 @@ mod tests {
                 (
                     "| Table | Row | Field | Missing file |",
                     run.parts.missing_files().count(),
+                ),
+                (
+                    "| Table | Column | V4 differs in |",
+                    tables
+                        .iter()
+                        .flat_map(|table| table.digests.iter().flat_map(|digests| &digests.columns))
+                        .filter(|column| column.outcome() == CheckOutcome::Failed)
+                        .count(),
                 ),
                 (
                     "| Table | Row | Field | Exempted |",

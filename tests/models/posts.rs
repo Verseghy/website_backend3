@@ -305,6 +305,21 @@ async fn an_insert_makes_a_preview_token_of_letters_and_digits_and_nothing_chang
     .await;
 }
 
+/// The generator that the insert hook and the legacy import share (ADR 0018
+/// §1.5): letters and digits only, of the documented length, and no repeat.
+#[test]
+fn the_token_generator_makes_tokens_of_letters_and_digits_that_do_not_repeat() {
+    let tokens: BTreeSet<String> = (0..200).map(|_| posts::new_preview_token()).collect();
+    assert_eq!(tokens.len(), 200, "a repeated token");
+    for token in &tokens {
+        assert_eq!(token.len(), posts::PREVIEW_TOKEN_CHARS, "{token}");
+        assert!(
+            token.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+            "{token}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_file_owner_registry_finds_a_posts_files_in_their_own_folders() {
     // With the two folders of the production registry swapped, the worker

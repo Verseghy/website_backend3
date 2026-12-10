@@ -34,6 +34,7 @@ use backend3::{
         import_mysql::{
             not_migrated::NOT_MIGRATED_TABLES,
             options::{CanteenAuditLocalBefore, DEFAULT_RESOLUTIONS, ImportOptions, Mode},
+            posts::DIGEST_COLUMNS,
             report::{NO_STEP_YET, Outcome, ReportParts, RunSummary, escape_cell},
             resolutions::{FileDigest, MAX_FILE_BYTES, ResolutionFile},
             signoff,
@@ -247,15 +248,27 @@ fn empty_tables() -> Value {
         json!({
             "table": table, "source_table": source, "source_rows": 0, "rows": 0, "dropped": [],
             "dropped_rows": 0, "merged": [], "refused": [], "exempted": [], "next_id": null,
-            "checks": { "V1": "passed" }, "files": null,
+            "checks": { "V1": "passed" }, "files": null, "digests": null,
         })
     };
+    // V4 over no row: the SHA-256 of nothing on both sides, for every column.
+    let nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let digests: Vec<Value> = DIGEST_COLUMNS
+        .iter()
+        .map(|column| {
+            json!({
+                "column": column.name, "source": column.source.as_str(), "rows": 0,
+                "generated": 0, "expected": nothing, "found": nothing, "outcome": "passed",
+                "differing": [], "differing_rows": 0,
+            })
+        })
+        .collect();
     json!([
         {
             "table": "users", "source_table": "users", "source_rows": 0, "rows": 0,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 1, "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-            "files": null,
+            "files": null, "digests": null,
         },
         join("user_roles", "model_has_roles"),
         join("user_permissions", "model_has_permissions"),
@@ -264,14 +277,23 @@ fn empty_tables() -> Value {
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 1,
             "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V7": "passed" },
-            "files": { "checked": 0, "missing": [] },
+            "files": { "checked": 0, "missing": [] }, "digests": null,
         },
         {
             "table": "labels", "source_table": "posts_labels", "source_rows": 0, "rows": 0,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 1,
             "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-            "files": null,
+            "files": null, "digests": null,
+        },
+        {
+            "table": "posts", "source_table": "posts_data", "source_rows": 0, "rows": 0,
+            "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
+            "next_id": 1,
+            "checks": {
+                "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V7": "passed",
+            },
+            "files": { "checked": 0, "missing": [] }, "digests": digests,
         },
     ])
 }
@@ -897,7 +919,7 @@ async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> T
 #[tokio::test]
 async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
     with_importable_source("", |ctx, _url| async move {
-        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 5)] {
+        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 6)] {
             let paths = Paths::new();
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());

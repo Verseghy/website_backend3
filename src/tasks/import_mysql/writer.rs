@@ -14,13 +14,17 @@
 //! 5. the checks V1, V2 and V3, on what is read back from the table;
 //! 6. V7, for a table with a column of the file-owner registry
 //!    (`domain::owned_files::FILE_OWNERS`): every file that a written row
-//!    names exists below `storage_root`.
+//!    names exists below `storage_root`;
+//! 7. V4, for a table whose step hands over a [`DigestPlan`]
+//!    ([`TableWriter::write_with_digests`]): the digest of every compared
+//!    column of the rows read back equals the digest of what the step
+//!    computed (`domain::import_mysql::digests`).
 //!
 //! A join table goes through [`TableWriter::write_links`] as a [`JoinTable`].
 //! It has no id and no history of its own (its rows are in their parent's
 //! snapshot, §5.4), so the writer does only steps 1 and 3 and checks V1.
 //!
-//! **A missing file does not stop the writer.** V1 to V3 fail at once,
+//! **A missing file does not stop the writer.** V1 to V4 fail at once,
 //! because their failure is a mistake of the import. A missing file is a fact
 //! about the volume, so it goes into the table's report, and the run fails in
 //! both modes after its last table (`ReportParts::conclude`), which names
@@ -62,6 +66,7 @@ use crate::{
     domain::{
         activity::{Action, Actor},
         import_mysql::{
+            digests::{DigestValue, ExpectedRows, FoundRows, TableDigests, verify_digests},
             files::{FileProblem, MissingFile, TableFiles, stored_files},
             options::Mode,
             resolutions::FileDigest,
@@ -177,6 +182,20 @@ impl<A, S> EntityTable<A, S> {
         self.drop_row(id);
         self.merged.insert(id.get().into(), into);
     }
+}
+
+/// V4 for an entity table (data-migration.md §10): what the step expects
+/// every row to hold in the compared columns, and how a row read back from
+/// the table gives the same columns' values.
+#[derive(Debug, Clone)]
+pub struct DigestPlan<M> {
+    /// The expected cells of every row the step added. The writer drops
+    /// those of the rows that a dry run left out.
+    pub expected: ExpectedRows,
+    /// The id and the values of a row read back, in the order of
+    /// `expected`'s columns. A plain function, so that the read-back takes
+    /// nothing from the step's own values.
+    pub found: fn(&M) -> (i64, Vec<DigestValue>),
 }
 
 /// One row for a join table.
@@ -316,7 +335,46 @@ impl TableWriter<'_> {
         S: RevisionSnapshot + Send + Sync,
     {
         let mut report = TableReport::new(S::ENTITY_TYPE, table.source, table.source_ids.len());
-        let result = self.write_table(table, &mut report).await;
+        let result = self.write_table(table, &mut report).await.map(|_| ());
+        reports.push(report);
+        result
+    }
+
+    /// [`Self::write`], and V4 after V1 to V3: the rows are read back from
+    /// the table, and the digest of every column of `digests` must equal
+    /// the digest of what the step computed.
+    ///
+    /// - `table`: what became of every legacy row.
+    /// - `digests`: the expected cells of the added rows, and how a row read
+    ///   back gives its values.
+    /// - `reports`: the run's table reports, which gain this table's, also
+    ///   when it fails.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::write`], and a failed V4, which names the columns
+    /// and the first rows that differ, never a value.
+    pub async fn write_with_digests<A, S>(
+        &self,
+        table: EntityTable<A, S>,
+        digests: DigestPlan<<A::Entity as EntityTrait>::Model>,
+        reports: &mut Vec<TableReport>,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Clone + Send + Sync,
+        S: RevisionSnapshot + Send + Sync,
+        <A::Entity as EntityTrait>::Model: Send + Sync,
+    {
+        let mut report = TableReport::new(S::ENTITY_TYPE, table.source, table.source_ids.len());
+        // Not run until V1 to V3 have passed.
+        report.digests = Some(TableDigests::default());
+        let result = match self.write_table(table, &mut report).await {
+            Ok(left_out) => {
+                self.check_digests::<A>(digests, &left_out, &mut report)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
         reports.push(report);
         result
     }
@@ -401,12 +459,14 @@ impl TableWriter<'_> {
         Ok(())
     }
 
-    /// [`Self::write`], filling `report` as it goes.
+    /// [`Self::write`], filling `report` as it goes, and returning the ids
+    /// of the legacy rows that were not written: refused by the step, or
+    /// left out by a dry run.
     async fn write_table<A, S>(
         &self,
         table: EntityTable<A, S>,
         report: &mut TableReport,
-    ) -> Result<()>
+    ) -> Result<BTreeSet<i64>>
     where
         A: ActiveModelTrait + Clone + Send + Sync,
         S: RevisionSnapshot + Send + Sync,
@@ -492,7 +552,49 @@ impl TableWriter<'_> {
         if !owners.is_empty() {
             report.files = Some(self.check_files(&owners, &written)?);
         }
-        Ok(())
+        Ok(left_out)
+    }
+
+    /// V4: reads every row of the table back and compares the digest of each
+    /// column of `plan` with the digest of what the step expected, over the
+    /// rows that were written.
+    ///
+    /// - `plan`: the step's expected cells and the read-back.
+    /// - `left_out`: the ids of the legacy rows that were not written.
+    /// - `report`: the table's report, which gains the outcome.
+    async fn check_digests<A>(
+        &self,
+        plan: DigestPlan<<A::Entity as EntityTrait>::Model>,
+        left_out: &BTreeSet<i64>,
+        report: &mut TableReport,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Send + Sync,
+        <A::Entity as EntityTrait>::Model: Send + Sync,
+    {
+        let DigestPlan {
+            mut expected,
+            found,
+        } = plan;
+        expected.retain(|id| !left_out.contains(&id));
+        // The table was empty before the import (§4.2), so every row in it
+        // is one that this step wrote.
+        let rows: FoundRows = A::Entity::find()
+            .all(self.txn)
+            .await?
+            .iter()
+            .map(found)
+            .collect();
+        match verify_digests(report.table, &expected, &rows) {
+            Ok(digests) => {
+                report.digests = Some(digests);
+                Ok(())
+            }
+            Err(failure) => {
+                report.digests = Some(failure.digests.clone());
+                Err(Error::msg(failure))
+            }
+        }
     }
 
     /// V7: looks up every file that the `written` rows name in the columns
