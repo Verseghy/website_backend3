@@ -20,6 +20,10 @@
  *   (ADR 0062). The server decides, and its refusal is a notification. A
  *   refusal that says the account changed since the page read it makes the
  *   page read it again, so that the buttons follow the account as it is.
+ * - An issue states no version of the account (ADR 0064): it is an account
+ *   event, which leaves `updated_at` alone (ADR 0011 §4), so it neither
+ *   depends on what the page shows nor moves the version that the account's
+ *   edit form saves on.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {

@@ -115,7 +115,7 @@ fn key() -> TotpEncryptionKey {
 }
 
 /// The code of [`secret`] for the step `offset` steps from the one of `now`.
-fn code_at(now: DateTime<Utc>, offset: i64) -> String {
+pub(super) fn code_at(now: DateTime<Utc>, offset: i64) -> String {
     let step = step_at(now.timestamp()) + offset;
     code_for_step(
         &secret(),
@@ -137,7 +137,7 @@ fn wrong_code(now: DateTime<Utc>) -> String {
 /// Inserts the live, active account `email` with [`PASSWORD`] and
 /// two-factor on with [`secret`], after `change` has adjusted it, and
 /// returns it as stored.
-async fn two_factor_account(
+pub(super) async fn two_factor_account(
     ctx: &AppContext,
     email: &str,
     change: impl FnOnce(&mut ActiveModel),
@@ -187,7 +187,7 @@ async fn password_step(server: &TestServer, email: &str, password: &str) -> Test
 /// The `mfa` token of the password step's answer, after checking that it is
 /// the one cookie that the answer sets, with the session cookie's
 /// attributes and five minutes.
-fn mfa_token(response: &TestResponse) -> String {
+pub(super) fn mfa_token(response: &TestResponse) -> String {
     assert_eq!(
         response.status_code(),
         StatusCode::OK,
@@ -207,13 +207,17 @@ fn mfa_token(response: &TestResponse) -> String {
 
 /// The `Cookie` header with `token` in the `mfa` cookie, beside another
 /// cookie.
-fn mfa_cookie_header(token: &str) -> String {
+pub(super) fn mfa_cookie_header(token: &str) -> String {
     format!("theme=dark; {MFA_COOKIE_NAME}={token}")
 }
 
 /// Posts `code` to the code step with the `Cookie` header `cookie`, from the
 /// admin origin, as the admin UI does.
-async fn code_step(server: &TestServer, cookie: Option<&str>, code: &str) -> TestResponse {
+pub(super) async fn code_step(
+    server: &TestServer,
+    cookie: Option<&str>,
+    code: &str,
+) -> TestResponse {
     code_step_body(server, cookie, &json!({ "code": code })).await
 }
 
@@ -306,7 +310,7 @@ fn claims(ctx: &AppContext, token: &str) -> Value {
 
 /// The session token of the code step's answer, after checking its two
 /// cookies: the `mfa` cookie cleared, then the session cookie for two hours.
-fn session_token(response: &TestResponse) -> String {
+pub(super) fn session_token(response: &TestResponse) -> String {
     let cookies = set_cookies(response);
     let [cleared, session] = &cookies[..] else {
         panic!("two Set-Cookie expected: {cookies:?}");
@@ -321,7 +325,7 @@ fn session_token(response: &TestResponse) -> String {
 
 /// The `scope` that `/auth/me` answers for `token`, or the status when it
 /// refuses.
-async fn me_scope(server: &TestServer, token: &str) -> Result<String, StatusCode> {
+pub(super) async fn me_scope(server: &TestServer, token: &str) -> Result<String, StatusCode> {
     let response = server
         .get(ME)
         .add_header(COOKIE, cookie_header(token))

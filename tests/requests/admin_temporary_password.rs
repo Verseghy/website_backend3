@@ -13,10 +13,12 @@
 //! `must_change_password` and the expiry. The old password stops working, the
 //! account's unused reset links are gone, its sessions end, and a
 //! `temporary_password_issued` entry names the issuer. No revision is written
-//! and `updated_at` stays. The password then opens only the forced password
-//! change, which refuses it as the new one (ADR 0061 §1), and nothing from its
-//! expiry on, while a session opened in time still finishes (§2). Every
-//! account and password is invented.
+//! and `updated_at` stays, so the account's version does not move and the
+//! issue states none (ADR 0064 §1). The password then opens only the forced
+//! password change, which refuses it as the new one (ADR 0061 §1), and nothing
+//! from its expiry on, while a session opened in time still finishes (§2). An
+//! account with two-factor sign-in on takes its code between the password and
+//! the change (ADR 0067). Every account and password is invented.
 
 use axum::http::{
     Method, StatusCode,
@@ -51,6 +53,10 @@ use super::{
     auth_change_password::{
         EMAIL, LOGIN, ME, NEW, assert_refused, change, earlier_failures, instant,
         while_nothing_can_be_hashed,
+    },
+    auth_totp::{
+        code_at, code_step, me_scope, mfa_cookie_header, mfa_token,
+        session_token as code_step_session, two_factor_account,
     },
 };
 use crate::support::{
@@ -265,6 +271,53 @@ async fn the_password_opens_only_the_forced_change_which_refuses_it() {
         let temporary = sign_in(&server, LOGIN, &password).await;
         let status = StatusCode::UNAUTHORIZED;
         assert_refused(&temporary, status, "invalid_credentials", None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_two_factor_account_signs_in_with_it_and_its_code_to_the_forced_change() {
+    // The temporary password replaces the password step only: two-factor
+    // sign-in stays on, so the code step comes between the password and the
+    // forced change (ADR 0006 §4, §6, ADR 0067), and a script, which takes no
+    // code, gets nothing with it.
+    let now = instant();
+    with_server_at(now, |server, ctx, _clock| async move {
+        let editor = editor(&ctx).await;
+        let target = two_factor_account(&ctx, EMAIL, |_| {}).await;
+        let password = password_of(&issue(&server, &ctx, Some(&editor), target.id).await);
+
+        let script = sign_in(&server, TOKEN, &password).await;
+        let status = StatusCode::UNAUTHORIZED;
+        assert_refused(&script, status, "invalid_credentials", None);
+
+        let step = sign_in(&server, LOGIN, &password).await;
+        let mfa = mfa_token(&step);
+        assert_eq!(step.text(), r#"{"step":"totp"}"#);
+        let cookie = mfa_cookie_header(&mfa);
+        let code = code_step(&server, Some(&cookie), &code_at(now, 0)).await;
+        assert_eq!(code.status_code(), StatusCode::OK, "{}", code.text());
+        assert_eq!(code.text(), r#"{"step":"change_password"}"#);
+        let session = code_step_session(&code);
+        let scope = me_scope(&server, &session).await;
+        assert_eq!(scope, Ok("password_change".to_owned()));
+
+        // The temporary password itself is no new password (ADR 0061 §1).
+        let same = change(&server, &session, &password, &password).await;
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        assert_refused(&same, status, "password.unchanged", Some("new_password"));
+
+        let changed = change(&server, &session, &password, NEW).await;
+        assert_eq!(changed.status_code(), StatusCode::NO_CONTENT);
+        let account = stored(&ctx, target.id).await;
+        assert!(!account.must_change_password);
+        assert_eq!(account.temp_password_expires_at, None);
+        assert!(account.verify_password(NEW));
+        // Two-factor sign-in is still on: the new password leads to the code
+        // step again.
+        assert_eq!(account.totp_enabled_at, target.totp_enabled_at);
+        let next = sign_in(&server, LOGIN, NEW).await;
+        assert_eq!(next.text(), r#"{"step":"totp"}"#);
     })
     .await;
 }

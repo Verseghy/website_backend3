@@ -1978,7 +1978,9 @@ updates, and both answer the saved record as the record route sends it.
     nothing, so that its answer is either the page's own save or the version
     that it sent. A create, a trash step and a bulk step state no version,
     and neither does a draft's new preview token, which is no content update
-    and moves no version (ADR 0068).
+    and moves no version (ADR 0068), or the issue of an account's reset link
+    or temporary password, an account event that leaves `updated_at` alone
+    (ADR 0011 §4).
     Tests: `tests/support/stale_save.rs` adds the stored version to a test's
     update (`versioned_body`, `image_upload_version`) and takes it out of an
     answer that a test compares whole (`unversioned`); the resource joins
