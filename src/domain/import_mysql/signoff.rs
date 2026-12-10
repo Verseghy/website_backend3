@@ -126,20 +126,24 @@ const INTRO_START: &str = "Ez a lap azokat az adathibákat sorolja fel, amelyeke
 
 /// The introduction after the snapshot instant: what the sheet lists and
 /// does not hold, and what the editors and the maintainer do with it. It
-/// names the two things that not every table shows alike: the date column
-/// of D1 and D5 ([`shows_current`]), and the [`NOTHING`] in a draft's paths
-/// cell, which the live site shows only through its preview link.
+/// names the three things that not every table shows alike: the date column
+/// of D1 and D5 ([`shows_current`]), the [`NOTHING`] in a draft's paths
+/// cell, which the live site shows only through its preview link, and the
+/// [`EDITORS_DECIDE`] of a published D5 post without an entry, whose date
+/// only the editors can give (research: DECISIONS R53 (D233)).
 const INTRO_END: &str = " időpontú pillanatképében talált. Minden esetnél szerepelnek az érintett \
                          sorok azonosítói, az élő honlapon megnyitandó oldalak és az import által \
                          javasolt megoldás (data-migration.md §8.1, §8.2). A D1 és a D5 \
                          táblázatában a bejegyzés jelenlegi adatbázisban tárolt dátuma is \
                          szerepel. Egy piszkozat az élő honlapon csak az előnézeti linkjével \
                          nyitható meg, és ez a link nem kerül a lapra, ezért piszkozatnál a \
-                         megnyitandó oldal helyén „-” áll. A lapon nincsenek \
-                         személynevek, és nincs rajta tartalom. A szerkesztők minden esetet \
-                         jóváhagynak, vagy megírják, min kell változtatni. Azt, hogy ki és mikor \
-                         hagyta jóvá a lapot, a honlap üzemeltetője csak a nem nyilvános \
-                         üzemeltetési leírásban rögzíti.";
+                         megnyitandó oldal helyén „-” áll. Közzétett bejegyzés nem maradhat \
+                         dátum nélkül, ezért ha a D5 táblázatában közzétett bejegyzés szerepel \
+                         (ennek van megnyitandó oldala), annak dátumát a szerkesztők adják meg. \
+                         A lapon nincsenek személynevek, és nincs rajta tartalom. A szerkesztők \
+                         minden esetet jóváhagynak, vagy megírják, min kell változtatni. Azt, \
+                         hogy ki és mikor hagyta jóvá a lapot, a honlap üzemeltetője csak a nem \
+                         nyilvános üzemeltetési leírásban rögzíti.";
 
 /// Writes the sign-off sheet of a run.
 ///
@@ -321,6 +325,13 @@ fn value_text(defect: DefectId, value: &Value) -> String {
     match value {
         Value::Null => null_text(defect).to_owned(),
         Value::Choice(word) => word_text(*word).to_owned(),
+        // The column is the post's date. Whether the post is published, which
+        // D5's precondition also compares, its paths cell shows: a published
+        // post's page, none for a draft.
+        Value::PostDate { date, .. } => date.map_or_else(
+            || null_text(defect).to_owned(),
+            |day| Value::Date(day).to_string(),
+        ),
         Value::Id(_)
         | Value::Ids(_)
         | Value::Date(_)
@@ -473,12 +484,14 @@ mod tests {
              (data-migration.md §8.1, §8.2). A D1 és a D5 táblázatában a bejegyzés jelenlegi \
              adatbázisban tárolt dátuma is szerepel. Egy piszkozat az élő honlapon csak az \
              előnézeti linkjével nyitható meg, és ez a link nem kerül a lapra, ezért \
-             piszkozatnál a megnyitandó oldal helyén „-” áll. A lapon nincsenek személynevek, és \
-             nincs rajta \
-             tartalom. A szerkesztők minden esetet jóváhagynak, vagy megírják, min kell \
-             változtatni. Azt, hogy ki és mikor hagyta jóvá a lapot, a honlap üzemeltetője csak a \
-             nem nyilvános üzemeltetési leírásban rögzíti.\n\nAz import minden olyan adathibát \
-             ellenőrzött, amelyet a jelenlegi verziója felismer.\n\n## D2: Közzétett bejegyzések \
+             piszkozatnál a megnyitandó oldal helyén „-” áll. Közzétett bejegyzés nem maradhat \
+             dátum nélkül, ezért ha a D5 táblázatában közzétett bejegyzés szerepel (ennek van \
+             megnyitandó oldala), annak dátumát a szerkesztők adják meg. A lapon nincsenek \
+             személynevek, és nincs rajta tartalom. A szerkesztők minden esetet jóváhagynak, \
+             vagy megírják, min kell változtatni. Azt, hogy ki és mikor hagyta jóvá a lapot, a \
+             honlap üzemeltetője csak a nem nyilvános üzemeltetési leírásban rögzíti.\n\nAz \
+             import minden olyan adathibát ellenőrzött, amelyet a jelenlegi verziója \
+             felismer.\n\n## D2: Közzétett bejegyzések \
              szerző nélkül\n\n| Azonosítók | Megnyitás az élő honlapon | Javasolt megoldás \
              |\n|---|---|---|\n| 55 | /posts/55, /information/felveteli | 7 |\n| 61 | /posts/61 | \
              Szerkesztőség |\n"
@@ -662,17 +675,24 @@ mod tests {
             date: Some(day(date)),
             published,
         };
-        // public-api.md §17.2: a published D1 post, a D1 draft, and a D5
-        // draft; post 23 has a D1 entry whose precondition no longer holds.
+        // public-api.md §17.2: a published D1 post, a D1 draft, a D5 draft,
+        // and two published D5 posts (research: DECISIONS R53 (D233)), one
+        // signed with the date it keeps and one without an entry, whose
+        // date only the editors can give; post 23 has a D1 entry whose
+        // precondition no longer holds.
         let rows = [
             post(21, "2021-10-01T10:00:00Z", "2021-09-30", true),
             post(22, "2019-03-01T08:00:00Z", "2019-03-02", false),
             post(23, "2020-06-01T08:00:00Z", "2020-06-02", true),
             post(65, "2023-05-01T08:00:00Z", "1970-01-01", false),
+            post(80, "2023-08-01T08:00:00Z", "1970-01-01", true),
+            post(81, "2023-09-01T08:00:00Z", "1970-01-01", true),
         ];
         let signed = parse(
             "version = 1\n[[post_date_shift]]\npost_id = 21\nexpect_date = 2021-09-30\n\
-             [[post_date_shift]]\npost_id = 23\nexpect_date = 2020-06-01\n",
+             [[post_date_shift]]\npost_id = 23\nexpect_date = 2020-06-01\n\
+             [[post_sentinel_date]]\npost_id = 80\nexpect_date = 1970-01-01\n\
+             set_date = 2023-08-01\n",
         )
         .expect("a valid synthetic file");
         let mut part = DefectsPart::default();
@@ -686,20 +706,26 @@ mod tests {
         let _ = part.conclude();
         let sheet = render(snapshot(), &part);
         assert!(
-            sheet.ends_with(
+            sheet.ends_with(&format!(
                 "\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n| Azonosítók | Megnyitás az \
                  élő honlapon | Dátum a jelenlegi adatbázisban | Javasolt megoldás \
                  |\n|---|---|---|---|\n| 21 | /posts/21 | 2021-09-30 | 2021-10-01 |\n| 22 | - | \
                  2019-03-02 | 2019-03-03 |\n| 23 | /posts/23 | 2020-06-02 | 2020-06-03 |\n\n## D5: \
-                 Piszkozatok helykitöltő dátummal (1970-01-01)\n\n| Azonosítók | Megnyitás az élő \
+                 Bejegyzések helykitöltő dátummal (1970-01-01)\n\n| Azonosítók | Megnyitás az élő \
                  honlapon | Dátum a jelenlegi adatbázisban | Javasolt megoldás \
-                 |\n|---|---|---|---|\n| 65 | - | 1970-01-01 | dátum nélkül |\n"
-            ),
+                 |\n|---|---|---|---|\n| 65 | - | 1970-01-01 | dátum nélkül |\n| 80 | /posts/80 | \
+                 1970-01-01 | 2023-08-01 |\n| 81 | /posts/81 | 1970-01-01 | {EDITORS_DECIDE} |\n"
+            )),
             "{sheet}"
         );
-        // The intro says „nincsenek”; no table row says „nincs”.
+        // The intro says „nincsenek”; no table row says „nincs” for a
+        // value: a post without a date is „dátum nélkül” here, and only the
+        // phrase of the post whose date the editors give starts so.
         for line in sheet.lines().filter(|line| line.starts_with("| ")) {
-            assert!(!line.contains(NO_VALUE), "{line}");
+            assert!(
+                !line.replace(EDITORS_DECIDE, "").contains(NO_VALUE),
+                "{line}"
+            );
         }
         assert_eq!(first_refused(&sheet), None);
     }
@@ -735,6 +761,30 @@ mod tests {
             ]
         );
         let day = NaiveDate::from_ymd_opt(2019, 5, 2).expect("a date");
+        // D5's post date shows as the date column does, a draft or a
+        // published post alike: the paths cell tells them apart.
+        for published in [false, true] {
+            assert_eq!(
+                value_text(
+                    DefectId::D5,
+                    &Value::PostDate {
+                        date: None,
+                        published
+                    }
+                ),
+                "dátum nélkül"
+            );
+            assert_eq!(
+                value_text(
+                    DefectId::D5,
+                    &Value::PostDate {
+                        date: Some(day),
+                        published
+                    }
+                ),
+                "2019-05-02"
+            );
+        }
         let image = IndexImage::new("index/0123456789abcdef0123456789abcdef.jpg").expect("a path");
         for value in [
             Value::Id(id(7)),
@@ -787,7 +837,7 @@ mod tests {
                 "Közzétett bejegyzések szerző nélkül",
                 "Közzétett bejegyzések indexkép nélkül",
                 "Bejegyzések törzsszöveg nélkül",
-                "Piszkozatok helykitöltő dátummal (1970-01-01)",
+                "Bejegyzések helykitöltő dátummal (1970-01-01)",
                 "Többször szereplő menzanapok",
                 "A 2-3 ételes szabálytól eltérő menzanapok",
                 "Többször szereplő címkenevek",

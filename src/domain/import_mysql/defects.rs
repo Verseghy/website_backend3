@@ -127,7 +127,8 @@ pub enum DefectId {
     D3,
     /// Posts without a body; imported unchanged and listed.
     D4,
-    /// The 1970 sentinel date on drafts.
+    /// The 1970 sentinel date on posts: drafts, and a published post too
+    /// (research: DECISIONS R53 (D233)).
     D5,
     /// Duplicate canteen days.
     D6,
@@ -211,7 +212,7 @@ impl DefectId {
             Self::D2 => "Közzétett bejegyzések szerző nélkül",
             Self::D3 => "Közzétett bejegyzések indexkép nélkül",
             Self::D4 => "Bejegyzések törzsszöveg nélkül",
-            Self::D5 => "Piszkozatok helykitöltő dátummal (1970-01-01)",
+            Self::D5 => "Bejegyzések helykitöltő dátummal (1970-01-01)",
             Self::D6 => "Többször szereplő menzanapok",
             Self::D7 => "A 2-3 ételes szabálytól eltérő menzanapok",
             Self::D8 => "Többször szereplő címkenevek",
@@ -410,7 +411,8 @@ impl Word {
 /// sign-off sheet show: a found source value, an entry's expected value, or
 /// a resolution.
 ///
-/// It holds only ids, calendar days, instants, digests, index image paths
+/// It holds only ids, calendar days (alone, or as a post's date with
+/// whether the post is published), instants, digests, index image paths
 /// and the words of [`Word`], the kinds of value the resolution file itself
 /// may hold (data-migration.md §8.2), so it can never carry a name or
 /// content into the report.
@@ -428,6 +430,18 @@ pub enum Value {
     Ids(Vec<NonZeroU32>),
     /// A calendar day.
     Date(NaiveDate),
+    /// A post's calendar day with whether the post is published: D5's
+    /// precondition. D5 lists the sentinel on a draft and on a published
+    /// post, and resolves the two differently (data-migration.md §8.1;
+    /// research: DECISIONS R53 (D233)), so an entry signed for a draft
+    /// holds only while its post is a draft, and one signed for a published
+    /// post only while it is published.
+    PostDate {
+        /// The day, or `None` for NULL.
+        date: Option<NaiveDate>,
+        /// Whether the post is published.
+        published: bool,
+    },
     /// An instant.
     Instant(DateTime<Utc>),
     /// The SHA-256 of a source value, such as a body (N7).
@@ -458,16 +472,30 @@ impl Value {
 }
 
 impl fmt::Display for Value {
-    /// `none`, `55`, `[393, 398]`, `2019-05-02`, `2024-03-01T10:00:00Z`, 64
-    /// lower-case hex digits, `index/<hex>.<ext>`, or the word, as the
-    /// report shows them; the sign-off sheet words `none` and the words in
-    /// Hungarian (`super::signoff`).
+    /// `none`, `55`, `[393, 398]`, `2019-05-02`, `1970-01-01 on a draft` or
+    /// `1970-01-01 on a published post` (`none on a draft` without a day),
+    /// `2024-03-01T10:00:00Z`, 64 lower-case hex digits,
+    /// `index/<hex>.<ext>`, or the word, as the report shows them; the
+    /// sign-off sheet words `none` and the words in Hungarian, and shows a
+    /// post's date without its state, which its paths cell shows
+    /// (`super::signoff`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Null => f.write_str("none"),
             Self::Id(id) => write!(f, "{id}"),
             Self::Ids(ids) => write!(f, "[{}]", id_list(ids)),
             Self::Date(date) => write!(f, "{}", date.format("%Y-%m-%d")),
+            Self::PostDate { date, published } => {
+                match date {
+                    Some(date) => write!(f, "{}", date.format("%Y-%m-%d"))?,
+                    None => f.write_str("none")?,
+                }
+                f.write_str(if *published {
+                    " on a published post"
+                } else {
+                    " on a draft"
+                })
+            }
             Self::Instant(instant) => f.write_str(&format_instant(*instant)),
             Self::Sha256(digest) => write!(f, "{}", FileDigest(*digest)),
             Self::IndexImage(path) => f.write_str(path.as_str()),
@@ -729,9 +757,14 @@ impl SignedEntry for PostSentinelDate {
         Subject::Post(self.post_id)
     }
 
-    /// Always the sentinel, the only value the file can write.
+    /// Always the sentinel, the only date the file can write, on a draft
+    /// for an entry without `set_date` and on a published post for one with
+    /// it ([`PostSentinelDate::published`]).
     fn expected(&self) -> Value {
-        Value::Date(SENTINEL_DATE)
+        Value::PostDate {
+            date: Some(SENTINEL_DATE),
+            published: self.published(),
+        }
     }
 }
 
@@ -853,6 +886,32 @@ pub fn precondition_field(section: Section) -> &'static str {
         .copied()
         .find(|field| field.starts_with("expect_"))
         .unwrap_or("expect")
+}
+
+/// Whether a post's precondition fails only on the post's state, because
+/// the post changed its state after the sign-off or the entry states the
+/// wrong one: `Some(true)` when the entry expected a draft and the source
+/// has the same day on a published post, `Some(false)` for the reverse, and
+/// `None` when the two are not both a [`Value::PostDate`] of the same day,
+/// or meet.
+///
+/// - `expected`: the entry's precondition.
+/// - `found`: the source value, `None` when no row is the subject.
+#[must_use]
+pub fn state_change(expected: &Value, found: Option<&Value>) -> Option<bool> {
+    match (expected, found?) {
+        (
+            Value::PostDate {
+                date: signed,
+                published: was,
+            },
+            Value::PostDate {
+                date,
+                published: now,
+            },
+        ) if signed == date && was != now => Some(*now),
+        _ => None,
+    }
 }
 
 /// A defect's rule, which a table step implements for the defect's source
@@ -1126,6 +1185,9 @@ impl DefectRecord {
             .found
             .as_ref()
             .map_or_else(|| "no such row".to_owned(), ToString::to_string);
+        if let Some(problem) = self.state_change_problem(&found) {
+            return Some(problem);
+        }
         match (self.outcome, &self.entry) {
             (
                 DefectOutcome::Covered
@@ -1212,6 +1274,53 @@ impl DefectRecord {
                  (the source has {found}) (data-migration.md §8.2)"
             )),
         }
+    }
+
+    /// The message of an entry that states the other state than its post's,
+    /// with the same date: the entry resolves a draft and the post is
+    /// published, or the reverse (D5, whose precondition alone is a
+    /// [`Value::PostDate`]). `None` for every other record.
+    ///
+    /// - `found`: the source value as [`Self::problem`] shows it.
+    ///
+    /// The entry states the post's state only by having a `set_date` or
+    /// none, so the message says what the entry and the source state and
+    /// names both ways they can part: the post changed its state after the
+    /// sign-off, or the entry was written for the wrong state. Either way
+    /// the new entry needs the same fix, which the message gives.
+    fn state_change_problem(&self, found: &str) -> Option<String> {
+        let entry = self.entry.as_ref()?;
+        if self.outcome != DefectOutcome::Changed {
+            return None;
+        }
+        let published = state_change(&entry.expected, self.found.as_ref())?;
+        let (stated, now, causes, hint) = if published {
+            (
+                "has no set_date, which states a draft",
+                "published",
+                "the post was published after the sign-off, or the entry lacks its set_date",
+                "A published post keeps a date: sign the entry again with the date it gets in \
+                 set_date",
+            )
+        } else {
+            (
+                "has a set_date, which states a published post",
+                "a draft",
+                "the post was made a draft after the sign-off, or the entry has a set_date that \
+                 a draft does not take",
+                "A draft gets no date: sign the entry again without set_date",
+            )
+        };
+        Some(format!(
+            "{} {}: the precondition of {} does not hold: the entry {stated}, but the post is \
+             {now} ({} is {}, the source has {found}): {causes}. {hint} (data-migration.md \
+             §8.1, §8.2)",
+            self.defect,
+            self.subject,
+            entry.name(),
+            precondition_field(entry.section),
+            entry.expected
+        ))
     }
 }
 
@@ -2847,7 +2956,13 @@ expect_content_sha256 = \"{digest}\"
                             .expect("an index image")
                     )
                 ),
-                (Subject::Post(id(65)), Value::Date(SENTINEL_DATE)),
+                (
+                    Subject::Post(id(65)),
+                    Value::PostDate {
+                        date: Some(SENTINEL_DATE),
+                        published: false
+                    }
+                ),
                 (
                     Subject::CanteenDate(date("2022-04-01")),
                     Value::Ids(vec![id(398), id(393)])
@@ -2945,6 +3060,18 @@ expect_content_sha256 = \"{digest}\"
         );
         assert_eq!(Value::Sha256([0x0f; 32]).to_string(), "0f".repeat(32));
         assert_eq!(Value::Choice(Word::Generic).to_string(), "generic");
+        for (date, published, shown) in [
+            (Some("1970-01-01"), false, "1970-01-01 on a draft"),
+            (Some("1970-01-01"), true, "1970-01-01 on a published post"),
+            (None, false, "none on a draft"),
+            (None, true, "none on a published post"),
+        ] {
+            let value = Value::PostDate {
+                date: date.map(self::date),
+                published,
+            };
+            assert_eq!(value.to_string(), shown);
+        }
 
         assert_eq!(PublicPath::Post(id(12)).to_string(), "/posts/12");
         let slug = PageSlug::new("felveteli-2025").expect("a slug");
@@ -2977,6 +3104,113 @@ expect_content_sha256 = \"{digest}\"
         assert!(Value::Null.matches(&Value::Null));
         assert!(!Value::Id(id(7)).matches(&Value::Null));
         assert!(!Value::Id(id(7)).matches(&Value::Ids(vec![id(7)])));
+    }
+
+    /// A post's date as D5's precondition: the same day on a post in the
+    /// same state meets it, and the state is part of it (research:
+    /// DECISIONS R53 (D233)).
+    #[test]
+    fn a_post_date_meets_a_precondition_only_in_the_same_state() {
+        let on = |day: Option<&str>, published: bool| Value::PostDate {
+            date: day.map(date),
+            published,
+        };
+        let draft = on(Some("1970-01-01"), false);
+        let published = on(Some("1970-01-01"), true);
+        assert!(draft.matches(&draft));
+        assert!(published.matches(&published));
+        assert!(!published.matches(&draft));
+        assert!(!draft.matches(&published));
+        assert!(!on(None, false).matches(&draft));
+        assert!(!Value::Date(date("1970-01-01")).matches(&draft));
+
+        // Only a change of state with the same day is a state change.
+        assert_eq!(state_change(&draft, Some(&published)), Some(true));
+        assert_eq!(state_change(&published, Some(&draft)), Some(false));
+        assert_eq!(state_change(&draft, Some(&draft)), None);
+        assert_eq!(state_change(&draft, None), None);
+        assert_eq!(state_change(&draft, Some(&on(None, true))), None);
+        assert_eq!(
+            state_change(&draft, Some(&on(Some("2024-02-03"), true))),
+            None
+        );
+        assert_eq!(
+            state_change(
+                &Value::Date(date("1970-01-01")),
+                Some(&Value::Date(date("1970-01-01")))
+            ),
+            None
+        );
+    }
+
+    /// The message of an entry that states the other state than its post's
+    /// says what each states, that the post changed its state after the
+    /// sign-off or the entry states the wrong one, and what its new entry
+    /// needs; a stale entry of D5 keeps the generic message.
+    #[test]
+    fn a_post_whose_state_changed_since_the_sign_off_is_named_so() {
+        let record = |expected: bool, found: Option<bool>, outcome| DefectRecord {
+            defect: DefectId::D5,
+            subject: Subject::Post(id(65)),
+            outcome,
+            rows: vec![id(65)],
+            paths: Vec::new(),
+            found: found.map(|published| Value::PostDate {
+                date: Some(date("1970-01-01")),
+                published,
+            }),
+            entry: Some(EntryRef {
+                section: Section::PostSentinelDate,
+                index: 1,
+                expected: Value::PostDate {
+                    date: Some(date("1970-01-01")),
+                    published: expected,
+                },
+            }),
+            proposed: None,
+        };
+        assert_eq!(
+            record(false, Some(true), DefectOutcome::Changed)
+                .problem()
+                .as_deref(),
+            Some(
+                "D5 post 65: the precondition of post_sentinel_date[1] does not hold: the entry \
+                 has no set_date, which states a draft, but the post is published (expect_date \
+                 is 1970-01-01 on a draft, the source has 1970-01-01 on a published post): the \
+                 post was published after the sign-off, or the entry lacks its set_date. A \
+                 published post keeps a date: sign the entry again with the date it gets in \
+                 set_date (data-migration.md §8.1, §8.2)"
+            )
+        );
+        assert_eq!(
+            record(true, Some(false), DefectOutcome::Changed)
+                .problem()
+                .as_deref(),
+            Some(
+                "D5 post 65: the precondition of post_sentinel_date[1] does not hold: the entry \
+                 has a set_date, which states a published post, but the post is a draft \
+                 (expect_date is 1970-01-01 on a published post, the source has 1970-01-01 on a \
+                 draft): the post was made a draft after the sign-off, or the entry has a \
+                 set_date that a draft does not take. A draft gets no date: sign the entry again \
+                 without set_date (data-migration.md §8.1, §8.2)"
+            )
+        );
+        // A row that is gone is a stale entry, whatever it was signed for.
+        assert_eq!(
+            record(false, None, DefectOutcome::Stale)
+                .problem()
+                .as_deref(),
+            Some(
+                "D5 post 65: post_sentinel_date[1] covers it, but the D5 rule no longer finds it \
+                 (expect_date is 1970-01-01 on a draft, the source has no such row): the row is \
+                 gone, so remove the entry (data-migration.md §8.2)"
+            )
+        );
+        // An outcome that is no problem stays one, the same values or not.
+        assert_eq!(
+            record(false, Some(true), DefectOutcome::Covered).problem(),
+            None
+        );
     }
 
     #[test]
@@ -3323,6 +3557,7 @@ expect_content_sha256 = \"{digest}\"
             Value::Id(_) => "id",
             Value::Ids(_) => "ids",
             Value::Date(_) => "date",
+            Value::PostDate { .. } => "post date",
             Value::Instant(_) => "instant",
             Value::Sha256(_) => "sha256",
             Value::IndexImage(_) => "index image",
@@ -3377,6 +3612,7 @@ expect_content_sha256 = \"{digest}\"
             "id",
             "ids",
             "date",
+            "post date",
             "instant",
             "sha256",
             "index image",
@@ -3836,34 +4072,46 @@ pub(crate) mod testing {
             })
     }
 
-    /// Any D5 instances (drafts dated with the sentinel, which have no page
-    /// on the live site, with or without the default of no date), and what
-    /// the rule reads for an entry that covers none: no row, no date, the
-    /// sentinel or a real day. Their ids are apart from D1's, as the
+    /// Any D5 instances, posts dated with the sentinel: drafts, which have
+    /// no page on the live site, with or without the default of no date,
+    /// and published posts, which have their page and no default (research:
+    /// DECISIONS R53 (D233)); and what the rule reads for an entry that
+    /// covers none: no row, or no date, the sentinel or a real day on a
+    /// draft or a published post. Their ids are apart from D1's, as the
     /// validation of the resolution file keeps them ([`any_file`]).
     pub fn any_sentinels() -> impl Strategy<Value = Given<PostSentinelDate>> {
         (
-            collection::btree_map(30_u32..45, any::<bool>(), 0..4),
-            proptest::option::of(proptest::option::of(proptest::option::of(0_i64..40))),
+            collection::btree_map(30_u32..45, (any::<bool>(), any::<bool>()), 0..4),
+            proptest::option::of((
+                proptest::option::of(proptest::option::of(0_i64..40)),
+                any::<bool>(),
+            )),
         )
-            .prop_map(|(drafts, found)| {
-                let instances = drafts
+            .prop_map(|(posts, found)| {
+                let instances = posts
                     .into_iter()
-                    .map(|(draft, cleared)| {
-                        let instance =
-                            Instance::new(Subject::Post(id(draft)), Value::Date(SENTINEL_DATE))
-                                .with_paths(Vec::new());
-                        if cleared {
-                            instance.with_proposed(proposal(Value::Null))
-                        } else {
+                    .map(|(post, (published, cleared))| {
+                        let instance = Instance::new(
+                            Subject::Post(id(post)),
+                            Value::PostDate {
+                                date: Some(SENTINEL_DATE),
+                                published,
+                            },
+                        );
+                        if published {
                             instance
+                        } else if cleared {
+                            instance
+                                .with_paths(Vec::new())
+                                .with_proposed(proposal(Value::Null))
+                        } else {
+                            instance.with_paths(Vec::new())
                         }
                     })
                     .collect();
-                let found = found.map(|date| match date {
-                    None => Value::Null,
-                    Some(None) => Value::Date(SENTINEL_DATE),
-                    Some(Some(days)) => Value::Date(day(days)),
+                let found = found.map(|(date, published)| Value::PostDate {
+                    date: date.map(|days| days.map_or(SENTINEL_DATE, day)),
+                    published,
                 });
                 Given::new(instances, found)
             })
@@ -4027,7 +4275,7 @@ pub(crate) mod testing {
     pub fn any_file() -> impl Strategy<Value = ResolutionFile> {
         (
             collection::btree_map(1_u32..30, 0_i64..40, 0..6),
-            collection::btree_set(30_u32..45, 0..4),
+            collection::btree_map(30_u32..45, proptest::option::of(0_i64..40), 0..4),
             collection::btree_map(1_u32..30, 0_usize..IMAGES.len(), 0..4),
             collection::btree_map(0_i64..20, collection::btree_set(1_u32..2_000, 2..4), 0..3),
             any_label_ids(),
@@ -4046,7 +4294,10 @@ pub(crate) mod testing {
                             .collect(),
                         post_sentinel_date: sentinels
                             .into_iter()
-                            .map(|post| PostSentinelDate { post_id: id(post) })
+                            .map(|(post, set_date)| PostSentinelDate {
+                                post_id: id(post),
+                                set_date: set_date.map(day),
+                            })
                             .collect(),
                         post_index_image: images
                             .into_iter()
@@ -4094,11 +4345,11 @@ pub(crate) mod testing {
     }
 
     /// Any part that a run of the eight synthetic rules can leave: any
-    /// instances of D1 (posts), D5 (drafts), D3 (posts), D4 (posts, no
-    /// section), D6 (canteen dates), D8 (label groups), D10 (pages, with or
-    /// without a slug) and N7 (post and page bodies), any entries of their
-    /// sections that match some and miss others, either mode, and either a
-    /// run that reached its end or one that stopped.
+    /// instances of D1 (posts), D5 (drafts and published posts), D3 (posts),
+    /// D4 (posts, no section), D6 (canteen dates), D8 (label groups), D10
+    /// (pages, with or without a slug) and N7 (post and page bodies), any
+    /// entries of their sections that match some and miss others, either
+    /// mode, and either a run that reached its end or one that stopped.
     pub fn any_part() -> impl Strategy<Value = DefectsPart> {
         (
             (
