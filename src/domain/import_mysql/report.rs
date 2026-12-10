@@ -2331,7 +2331,9 @@ mod tests {
             "{sheet}"
         );
         for row in [
-            "| 14 | /posts/14 | 2020-03-03 |\n",
+            // D1 shows the post's date in the current database beside the
+            // proposed one.
+            "| 14 | /posts/14 | 2020-03-02 | 2020-03-03 |\n",
             "| 70 | /posts/70 | a jelenlegi adatbázisban már javítva, a jóváhagyott módon |\n",
             "| 40 | /posts/40 | változatlanul átvéve |\n",
             "| 5 | - | közzétéve |\n",

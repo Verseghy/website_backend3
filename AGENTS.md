@@ -216,9 +216,11 @@ resolution list says, and `posts` from `posts_data` without the bodies and
 labels (`src/tasks/import_mysql/posts.rs`: object galleries become arrays in
 numeric key order, legacy preview tokens stay byte for byte, one of another
 form than data-migration.md §6.1's refuses its row, and a missing one is
-generated; the posts' `import` revisions are written with the table and
-cannot be amended later, so the step that adds the labels must hand their
-label ids in first): bulk inserts with every value explicit, an `import`
+generated; D1 and D5, the post dates one day early and the 1970 sentinel on
+drafts, are resolved first by `src/domain/import_mysql/post_dates.rs`; the
+posts' `import` revisions are written with the table and cannot be amended
+later, so the step that adds the labels must hand their label ids in
+first): bulk inserts with every value explicit, an `import`
 revision per row, one `import` activity entry per table, also for an empty
 one, the identity sequence above every id MySQL issued, the checks V1 to V3
 of data-migration.md §10, V4 for a step that hands over its expected column
@@ -239,7 +241,8 @@ it out, lists it and fails at its end. A legacy value that cannot be read (§5.3
 UTF-8, U+0000, a `tinyint(1)` other than 0 or 1, a row id out of range),
 and a post's gallery of a shape that §6.1 does not know, stop both.
 Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
-(in Hungarian; ids, live-site paths and proposed resolutions only;
+(in Hungarian; ids, live-site paths and proposed resolutions only, and
+for D1 and D5 the post's current date;
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report
 directory.
 

@@ -770,9 +770,11 @@ is its specification; each slice adds the step for its own tables.
    fails later still shows it; `RunSummary` renders `summary.json`,
    `report.md` and the editors' sign-off sheet `signoff.md` from it. The
    detector fills the Defects part and the sheet (`parts.defects`); a
-   defect that needs another column on the sheet (D6's menus) adds it in
+   defect that needs another column on the sheet (D1's and D5's current
+   date, `signoff::shows_current`; D6's menus) adds it in
    `src/domain/import_mysql/signoff.rs`, whose property test checks every
-   line against the allowed fields. All text on the sheet is Hungarian
+   line of a section against that section's columns, and says how its
+   table words NULL (`signoff::null_text`). All text on the sheet is Hungarian
    (data-migration.md section 8.2; research: DECISIONS R38 (D163)), in ADR
    0021 section 6's terms: a new heading, phrase or defect title, and a new
    `Word`'s wording in `signoff::word_text`; `report.md` and `summary.json`
