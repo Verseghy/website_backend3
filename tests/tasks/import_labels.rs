@@ -138,12 +138,12 @@ async fn apply_imports_the_labels_verbatim_with_the_snapshot_instant() {
                         "detail": "91 characters, over the limit of 64",
                     }],
                     "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-                    "files": null,
+                    "files": null, "digests": null,
                 })
             );
             assert!(
                 run.markdown.contains(
-                    "| labels | posts\\_labels | 3 | 3 | 0 | 0 | 42 | passed | passed | passed | - |"
+                    "| labels | posts\\_labels | 3 | 3 | 0 | 0 | 42 | passed | passed | passed | - | - |"
                 ),
                 "{}",
                 run.markdown
@@ -278,7 +278,7 @@ async fn apply_merges_the_duplicate_names_as_signed() {
                         { "id": 5, "into": 22 }, { "id": 9, "into": 4 },
                         { "id": 31, "into": 22 },
                     ],
-                    "refused": [], "exempted": [], "next_id": 32, "files": null,
+                    "refused": [], "exempted": [], "next_id": 32, "files": null, "digests": null,
                     "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
                 })
             );

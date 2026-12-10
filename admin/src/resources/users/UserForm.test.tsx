@@ -45,7 +45,9 @@ const ME: MeResponse = {
   permissions: ["edit users"],
   is_admin: false,
   totp_enabled: false,
-  access: { users: ["list", "show", "create", "edit", "history"] },
+  access: {
+    users: ["list", "show", "create", "edit", "delete", "restore", "history"],
+  },
 }
 
 /** The same account with the admin role, and so with every permission. */
@@ -316,11 +318,11 @@ describe("editing an account", () => {
         ],
       ])
     })
-    // The trash comes with its own slice.
+    // „Törlés” of the account stands beside the title (`users.test.tsx`).
     await accessChecksAnswered(queryClient)
     expect(
-      screen.queryByRole("button", { name: hu.ra.action.delete })
-    ).toBeNull()
+      await screen.findByRole("button", { name: hu.ra.action.delete })
+    ).toBeInTheDocument()
   })
 
   it("unlocks what the editor may give or take away, and sends what they ticked", async () => {
@@ -518,6 +520,10 @@ describe("editing one's own account", () => {
     expect(emailInput()).toHaveValue(OWN.email)
     expect(emailInput()).toHaveAttribute("readonly")
     expect(emailInput()).toHaveAccessibleDescription(help.own_email)
+    // Nobody deletes their own account (ADR 0007 §6).
+    expect(
+      screen.queryByRole("button", { name: hu.ra.action.delete })
+    ).toBeNull()
     const main = within(screen.getByRole("main"))
     expect(
       main.getByRole("link", { name: hu.auth.account.title })

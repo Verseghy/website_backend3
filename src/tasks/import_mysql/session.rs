@@ -54,7 +54,7 @@ use sqlx::{
 use super::{
     accounts, authors,
     expected_schema::EXPECTED_SCHEMA,
-    labels,
+    labels, posts,
     source::{select_rows, source_error},
 };
 use crate::domain::import_mysql::{
@@ -66,6 +66,7 @@ use crate::domain::import_mysql::{
     fingerprint::{self, ExpectedTable, FoundColumn},
     labels::{LEGACY_LINK_TABLE as LEGACY_POST_LABELS, LEGACY_TABLE as LEGACY_LABELS},
     options::{CanteenAuditLocalBefore, ImportOptions},
+    posts::LEGACY_TABLE as LEGACY_POSTS,
     source_session::{
         self, AutoIncrement, SESSION_SETTINGS, SOURCE_TIMESTAMPS, SourceFacts, SourceTimestamp,
         UNLOCK,
@@ -259,6 +260,9 @@ pub struct SourceRead {
     pub label_groups: Vec<MySqlRow>,
     /// `posts_pivot_labels_data`, with the columns of `labels::LINK_COLUMNS`.
     pub post_labels: Vec<MySqlRow>,
+    /// `posts_data`, with the columns of `posts::COLUMNS`: every column but
+    /// the body, which its own step reads.
+    pub posts: Vec<MySqlRow>,
 }
 
 /// Reads what the import needs from the source in one locked session:
@@ -350,6 +354,8 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
             &labels::LINK_COLUMNS,
         )
         .await?;
+        let posts =
+            select_rows(session.connection(), LEGACY_POSTS, &posts::COLUMNS, &["id"]).await?;
         Ok(SourceRead {
             facts,
             users,
@@ -362,6 +368,7 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
             labels,
             label_groups,
             post_labels,
+            posts,
         })
     }
     .await;

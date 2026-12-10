@@ -349,6 +349,21 @@ describe("hu.ts", () => {
     expect(hu.errors.image_animation_too_large).toContain("kicsinyítsd le")
   })
 
+  it("keeps the ADR 0011 §8 delete question verbatim, also in an account's", () => {
+    // An account's question adds the end of its sessions after the ADR's
+    // sentence (ADR 0006 §7), and never replaces it.
+    const sentence = "Az elem a lomtárba kerül, onnan visszaállítható."
+    expect(hu.trash.delete.consequence).toBe(sentence)
+    expect(hu.trash.delete.account_consequence.startsWith(`${sentence} `)).toBe(
+      true
+    )
+    expect(
+      hu.trash.delete.account_consequence_many.startsWith(
+        `${hu.trash.delete.consequence_many} `
+      )
+    ).toBe(true)
+  })
+
   it("keeps the ADR 0004 §5 update prompt verbatim", () => {
     expect(hu.app.update.available).toBe(
       "Frissítés elérhető. Kérlek töltsd újra az oldalt!"

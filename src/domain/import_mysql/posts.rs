@@ -1,0 +1,1377 @@
+//! The pure part of the posts step (docs/design/data-migration.md §6.1):
+//! from a row of the legacy `posts_data` to a row of `posts`, without its
+//! body and its labels, which come with their own steps.
+//!
+//! `id`, `title`, `color`, `index_image`, `author_id`, `featured`,
+//! `published` and the two audit instants are copied verbatim (§5.2, §5.3).
+//! Four values change, each by a rule of §6.1:
+//!
+//! - **The gallery** ([`LegacyPost::gallery`], parity SHR-16) becomes the
+//!   ordered JSON array that backend3 stores. An array keeps its order. An
+//!   object, which Backpack wrote after a removal, becomes the array of its
+//!   values in the numeric order of its keys. Every entry must be a file name
+//!   `<32 lower-case hex digits>.<extension>`; anything else stops the run in
+//!   both modes ([`GalleryRefusal`]), because no rule says what to do with
+//!   it and no other row depends on it.
+//! - **The date** is stored as the Europe/Budapest midnight of the legacy
+//!   day (§5.2, ADR 0010 point 2), through `input::stored_day`. A day without
+//!   one is a field rule of the target, which a dry run collects and `apply`
+//!   stops at (ADR 0047 §2). D1 and D5, which change some legacy days first,
+//!   are defect rules of their own (§8) and not part of this step yet.
+//! - **The preview token** ([`PreviewToken`], parity POS-H05, ADR 0018 §1.5):
+//!   a legacy token is kept byte for byte, so that the preview links editors
+//!   already shared keep working; a draft without one gets a new token from
+//!   the generator of a new post, which the caller hands in, so this module
+//!   stays free of randomness (ADR 0008 rule 1). A legacy token must have
+//!   the form that §6.1 documents for every one of them,
+//!   [`LEGACY_TOKEN_CHARS`] ASCII letters and digits: the token is a
+//!   credential, whoever holds it reads the draft (public-api.md §7.3), and
+//!   no save or constraint checks a token that the import copies. One of
+//!   another form, an empty one included, refuses its row
+//!   ([`TargetRule::LegacyForm`]); the maintainer confirmed this refusal as
+//!   built on 2026-12-10 (research: DECISIONS R52 (D230)).
+//! - **The description**: one that is empty or only white space becomes
+//!   NULL, the one form of "no description" that backend3 stores (parity
+//!   SHR-09), as the authors step does. The maintainer confirmed this
+//!   reading of §6.1 as built on 2026-12-10 (research: DECISIONS R52
+//!   (D230)); no legacy description is empty (research: SYNTHESIS §4.3.1).
+//!
+//! The copied values still have to meet the post rules of
+//! [`crate::domain::posts`], which every admin save meets, with the
+//! differences that the specification makes for an imported row (§4.3):
+//! nothing is trimmed, and five rules are only reported, each a named
+//! [`Exemption`]: a title or description over its length limit, a gallery
+//! entry that is no image (the legacy non-image entries stay, parity
+//! POS-F02), and a draft without a date (POS-H14) or without an index image
+//! (POS-H13; a reading of §4.3 that the maintainer confirmed as built on
+//! 2026-12-10, research: DECISIONS R52 (D230), and no legacy draft lacks
+//! one). What a published post must have (an author, a date and an index
+//! image, POS-H12, POS-H13) is not exempted: the table's CHECKs refuse such
+//! a row, so a dry run lists it and `apply` stops at it (D2, D3).
+//!
+//! V4 ([`super::digests`]) compares every column of [`DIGEST_COLUMNS`] with
+//! what the step computed: the verbatim columns with the legacy row, and the
+//! description, the gallery and the date with their transforms. The bodies
+//! (`content`, `content_text`) are V5's, with their own step.
+//!
+//! No message shows a stored value: the gallery's refusals and exemptions
+//! name the entry's place, never its file name.
+
+use std::{fmt, num::NonZeroU32};
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde_json::Value;
+
+use super::{
+    digests::{ColumnSource, DigestColumn, DigestValue, ExpectedCell},
+    tables::{ExemptedRow, Exemption, TargetRule},
+    values::RowKey,
+};
+use crate::domain::{
+    input::{self, FieldError, FieldRule},
+    media_rules::ImageExtension,
+    posts::{
+        AUTHOR_ID_FIELD, COLOR_FIELD, DATE_FIELD, DESCRIPTION_FIELD, DESCRIPTION_MAX_CHARS,
+        FEATURED_FIELD, IMAGES_FIELD, INDEX_IMAGE_FIELD, PUBLISHED_FIELD, PostRevision,
+        TITLE_FIELD, TITLE_MAX_CHARS,
+    },
+};
+
+/// The legacy table of the posts.
+pub const LEGACY_TABLE: &str = "posts_data";
+
+/// The target column of the preview token. The post rules do not name it,
+/// because no save sets it.
+pub const PREVIEW_TOKEN_COLUMN: &str = "preview_token";
+
+/// How many characters a legacy preview token has: every one of the 573 is
+/// this many ASCII letters and digits (data-migration.md §6.1, parity
+/// POS-H05).
+pub const LEGACY_TOKEN_CHARS: usize = 80;
+
+/// The form of a legacy preview token, as [`TargetRule::LegacyForm`] names
+/// it.
+pub const LEGACY_TOKEN_FORM: &str = "80 ASCII letters and digits";
+
+/// The target column of the instant the post was created.
+pub const CREATED_AT_COLUMN: &str = "created_at";
+
+/// The target column of the instant the post was last changed.
+pub const UPDATED_AT_COLUMN: &str = "updated_at";
+
+/// A column that V4 compares with the legacy row's value.
+const fn source(name: &'static str) -> DigestColumn {
+    DigestColumn {
+        name,
+        source: ColumnSource::Source,
+    }
+}
+
+/// A column that V4 compares with the output of a transform.
+const fn transform(name: &'static str) -> DigestColumn {
+    DigestColumn {
+        name,
+        source: ColumnSource::Transform,
+    }
+}
+
+/// The columns of `posts` that V4 compares, in the order of
+/// [`PostColumns::values`]. The bodies are V5's, and the columns that every
+/// imported row sets to NULL (§5.4) come from no legacy value.
+pub const DIGEST_COLUMNS: [DigestColumn; 12] = [
+    source(TITLE_FIELD),
+    source(COLOR_FIELD),
+    transform(DESCRIPTION_FIELD),
+    source(INDEX_IMAGE_FIELD),
+    source(AUTHOR_ID_FIELD),
+    transform(IMAGES_FIELD),
+    transform(DATE_FIELD),
+    source(FEATURED_FIELD),
+    source(PUBLISHED_FIELD),
+    source(PREVIEW_TOKEN_COLUMN),
+    source(CREATED_AT_COLUMN),
+    source(UPDATED_AT_COLUMN),
+];
+
+/// A row of the legacy `posts_data`, without its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyPost {
+    /// The post's id, which it keeps.
+    pub id: NonZeroU32,
+    /// The title, as stored.
+    pub title: String,
+    /// The colour, as stored.
+    pub color: String,
+    /// The short description, as stored.
+    pub description: Option<String>,
+    /// The index image, `index/<name>` in `posts_images/`, as stored.
+    pub index_image: Option<String>,
+    /// The author's id, as stored.
+    pub author_id: Option<i64>,
+    /// The gallery, the JSON value as stored.
+    pub images: Value,
+    /// The post's calendar day, as stored.
+    pub date: Option<NaiveDate>,
+    /// When the post was created: a `DATETIME` that Laravel wrote in UTC
+    /// (§5.2).
+    pub created_at: DateTime<Utc>,
+    /// When the post was last changed, as `created_at`.
+    pub updated_at: DateTime<Utc>,
+    /// Whether the public site features the post.
+    pub featured: bool,
+    /// Whether the post is published.
+    pub published: bool,
+    /// The preview token (`previewToken`), as stored.
+    pub preview_token: Option<String>,
+}
+
+/// A post's gallery as backend3 stores it: file names in order, each of the
+/// form that §6.1 requires. Only [`LegacyPost::gallery`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gallery(Vec<String>);
+
+impl Gallery {
+    /// The file names, in order.
+    #[must_use]
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
+
+    /// The JSON array that the `images` column stores.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        Value::Array(self.0.iter().cloned().map(Value::String).collect())
+    }
+}
+
+/// Why a legacy gallery cannot be imported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GalleryProblem {
+    /// The value is neither an array nor an object.
+    NotAGallery {
+        /// The JSON kind it is: `null`, `boolean`, `number` or `string`.
+        found: &'static str,
+    },
+    /// An object with a key that is no whole number written without leading
+    /// zeros, so the order of its entries is not known.
+    KeyNotANumber,
+    /// An entry that is no JSON string.
+    EntryNotAString {
+        /// The entry's place in the gallery's order, counted from 1.
+        position: usize,
+        /// The JSON kind it is.
+        found: &'static str,
+    },
+    /// An entry that is no file name of the form that §6.1 requires.
+    EntryNotAFileName {
+        /// The entry's place in the gallery's order, counted from 1.
+        position: usize,
+    },
+}
+
+impl fmt::Display for GalleryProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAGallery { found } => write!(
+                f,
+                "the value is a JSON {found}, but a gallery is an array or an object of file names"
+            ),
+            Self::KeyNotANumber => f.write_str(
+                "the object has a key that is no whole number written without leading zeros \
+                 (such as 0 or 12), so the order of its entries is not known",
+            ),
+            Self::EntryNotAString { position, found } => {
+                write!(f, "entry {position} is a JSON {found}, not a file name")
+            }
+            Self::EntryNotAFileName { position } => write!(
+                f,
+                "entry {position} is no file name of the form <32 lower-case hex \
+                 digits>.<letters and digits>"
+            ),
+        }
+    }
+}
+
+/// A legacy gallery that stops the run in both modes: no rule of
+/// data-migration.md says what to make of it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "refusing to import: the legacy table `{LEGACY_TABLE}`, {key}, column `images`: {problem} \
+     (data-migration.md §6.1). The editors fix it in the current admin before the final dump, \
+     or, where the admin cannot repair the value, the importer needs a rule for it. Never edit \
+     the legacy database (ADR 0017 §4)"
+)]
+pub struct GalleryRefusal {
+    /// The post's key.
+    pub key: RowKey,
+    /// What is wrong with the gallery.
+    pub problem: GalleryProblem,
+}
+
+/// The preview token that an imported post gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewToken {
+    /// The legacy token, byte for byte (POS-H05).
+    Legacy(String),
+    /// A new token for a draft that had none (ADR 0018 §1.5). It is random,
+    /// so V4 and the comparison of two runs leave it out (§11.2).
+    New(String),
+}
+
+impl PreviewToken {
+    /// The token.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Legacy(token) | Self::New(token) => token,
+        }
+    }
+
+    /// Whether the import generated the token.
+    #[must_use]
+    pub const fn is_new(&self) -> bool {
+        matches!(self, Self::New(_))
+    }
+}
+
+/// What the import writes for a legacy post: the row's values, which the
+/// step sets on the target row, and the values of its revision snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedPost {
+    /// The title, verbatim.
+    pub title: String,
+    /// The colour, verbatim.
+    pub color: String,
+    /// The description, verbatim, or `None` for none (SHR-09).
+    pub description: Option<String>,
+    /// The index image, verbatim.
+    pub index_image: Option<String>,
+    /// The author's id, verbatim.
+    pub author_id: Option<i64>,
+    /// The gallery, as an ordered array.
+    pub gallery: Gallery,
+    /// The legacy calendar day, which the revision snapshot records.
+    pub date: Option<NaiveDate>,
+    /// The Europe/Budapest midnight of `date`, which the row stores.
+    pub midnight: Option<DateTime<Utc>>,
+    /// Whether the public site features the post, verbatim.
+    pub featured: bool,
+    /// Whether the post is published, verbatim.
+    pub published: bool,
+    /// The preview token.
+    pub preview_token: PreviewToken,
+    /// When the post was created, verbatim.
+    pub created_at: DateTime<Utc>,
+    /// When the post was last changed, verbatim.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// The values of the columns that V4 compares, from the import's side or
+/// from a row read back from the table. One type for both sides, so that
+/// the two lists of values cannot differ in their order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostColumns<'a> {
+    /// `title`.
+    pub title: &'a str,
+    /// `color`.
+    pub color: &'a str,
+    /// `description`.
+    pub description: Option<&'a str>,
+    /// `index_image`.
+    pub index_image: Option<&'a str>,
+    /// `author_id`.
+    pub author_id: Option<i64>,
+    /// `images`, the stored JSON array.
+    pub images: &'a Value,
+    /// `date`, the stored instant.
+    pub date: Option<DateTime<Utc>>,
+    /// `featured`.
+    pub featured: bool,
+    /// `published`.
+    pub published: bool,
+    /// `preview_token`.
+    pub preview_token: &'a str,
+    /// `created_at`.
+    pub created_at: DateTime<Utc>,
+    /// `updated_at`.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl PostColumns<'_> {
+    /// The values, in the order of [`DIGEST_COLUMNS`].
+    #[must_use]
+    pub fn values(&self) -> [DigestValue; DIGEST_COLUMNS.len()] {
+        [
+            DigestValue::Text(self.title.to_owned()),
+            DigestValue::Text(self.color.to_owned()),
+            DigestValue::optional_text(self.description),
+            DigestValue::optional_text(self.index_image),
+            DigestValue::optional_integer(self.author_id),
+            DigestValue::Json(self.images.clone()),
+            DigestValue::optional_instant(self.date),
+            DigestValue::Flag(self.featured),
+            DigestValue::Flag(self.published),
+            DigestValue::Text(self.preview_token.to_owned()),
+            DigestValue::Instant(self.created_at),
+            DigestValue::Instant(self.updated_at),
+        ]
+    }
+}
+
+impl LegacyPost {
+    /// The post's gallery as backend3 stores it, as the module documentation
+    /// says.
+    ///
+    /// # Errors
+    ///
+    /// [`GalleryRefusal`] for a value that is neither an array nor an
+    /// object, an object key that is no whole number, and an entry that is
+    /// no file name of the form `<32 lower-case hex digits>.<extension>`.
+    pub fn gallery(&self) -> Result<Gallery, GalleryRefusal> {
+        let refuse = |problem| GalleryRefusal {
+            key: RowKey::id(self.id.get().into()),
+            problem,
+        };
+        let entries: Vec<&Value> = match &self.images {
+            Value::Array(entries) => entries.iter().collect(),
+            Value::Object(entries) => {
+                let mut keyed = entries
+                    .iter()
+                    .map(|(key, value)| is_index(key).then_some((key, value)))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| refuse(GalleryProblem::KeyNotANumber))?;
+                // Without leading zeros, a longer number is a greater one, and
+                // two of equal length compare as their digits do. So no key is
+                // parsed, and none is too long for the order.
+                keyed.sort_by(|(left, _), (right, _)| {
+                    (left.len(), left.as_str()).cmp(&(right.len(), right.as_str()))
+                });
+                keyed.into_iter().map(|(_, value)| value).collect()
+            }
+            other => {
+                return Err(refuse(GalleryProblem::NotAGallery {
+                    found: json_kind(other),
+                }));
+            }
+        };
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let position = index + 1;
+                match entry {
+                    Value::String(name) if is_gallery_name(name) => Ok(name.clone()),
+                    Value::String(_) => Err(refuse(GalleryProblem::EntryNotAFileName { position })),
+                    other => Err(refuse(GalleryProblem::EntryNotAString {
+                        position,
+                        found: json_kind(other),
+                    })),
+                }
+            })
+            .collect::<Result<Vec<String>, _>>()
+            .map(Gallery)
+    }
+
+    /// Checks the post against the rules of a post save, as the module
+    /// documentation says, and returns what the import writes with the rules
+    /// the post is exempted from.
+    ///
+    /// - `gallery`: the post's gallery ([`Self::gallery`]).
+    /// - `new_token`: the generator of a new preview token, called only for
+    ///   a post without one (`models::posts::new_preview_token`).
+    ///
+    /// # Errors
+    ///
+    /// The [`TargetRule`] of the first field that breaks a rule the import
+    /// keeps: a [`TargetRule::Field`] for a title that is empty or only white
+    /// space, a colour that is not `#rrggbb` as it stands, then a day without
+    /// a Budapest midnight that can be stored; then a
+    /// [`TargetRule::LegacyForm`] for a legacy preview token that is not
+    /// [`LEGACY_TOKEN_CHARS`] ASCII letters and digits.
+    pub fn import(
+        &self,
+        gallery: Gallery,
+        new_token: impl FnOnce() -> String,
+    ) -> Result<(ImportedPost, Vec<ExemptedRow>), TargetRule> {
+        // No limits here: the lengths are only reported.
+        input::required_text(TITLE_FIELD, &self.title, usize::MAX).map_err(TargetRule::Field)?;
+        let description = self.description.as_deref();
+        input::optional_text(DESCRIPTION_FIELD, description, usize::MAX)
+            .map_err(TargetRule::Field)?;
+        // Not trimmed: the CHECK `posts_color_format` sees the stored value.
+        if !input::is_color(&self.color) {
+            return Err(TargetRule::Field(FieldError::new(
+                COLOR_FIELD,
+                FieldRule::InvalidColor,
+            )));
+        }
+        let midnight = self
+            .date
+            .map(|day| input::stored_day(DATE_FIELD, day))
+            .transpose()
+            .map_err(TargetRule::Field)?;
+        if self
+            .preview_token
+            .as_deref()
+            .is_some_and(|token| !is_legacy_token(token))
+        {
+            return Err(TargetRule::LegacyForm {
+                column: PREVIEW_TOKEN_COLUMN,
+                form: LEGACY_TOKEN_FORM,
+            });
+        }
+
+        let exempted = self.exemptions(&gallery);
+        let imported = ImportedPost {
+            title: self.title.clone(),
+            color: self.color.clone(),
+            description: description
+                .filter(|text| !input::trim(text).is_empty())
+                .map(ToOwned::to_owned),
+            index_image: self.index_image.clone(),
+            author_id: self.author_id,
+            gallery,
+            date: self.date,
+            midnight,
+            featured: self.featured,
+            published: self.published,
+            preview_token: self
+                .preview_token
+                .clone()
+                .map_or_else(|| PreviewToken::New(new_token()), PreviewToken::Legacy),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        };
+        Ok((imported, exempted))
+    }
+
+    /// The save-time rules that the post breaks and the import only reports.
+    fn exemptions(&self, gallery: &Gallery) -> Vec<ExemptedRow> {
+        let key = || RowKey::id(self.id.get().into());
+        let exempted = |field, exemption| ExemptedRow {
+            key: key(),
+            field,
+            exemption,
+        };
+        let title = ExemptedRow::over_length(self.id, TITLE_FIELD, &self.title, TITLE_MAX_CHARS);
+        let description = self.description.as_deref().and_then(|text| {
+            ExemptedRow::over_length(self.id, DESCRIPTION_FIELD, text, DESCRIPTION_MAX_CHARS)
+        });
+        let not_images = gallery
+            .names()
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| ImageExtension::from_file_name(name).is_err())
+            .map(|(index, _)| {
+                exempted(
+                    IMAGES_FIELD,
+                    Exemption::ImagesOnly {
+                        position: index + 1,
+                    },
+                )
+            });
+        // A published post without them is refused by the table's CHECKs.
+        let draft = !self.published;
+        let no_date =
+            (draft && self.date.is_none()).then(|| exempted(DATE_FIELD, Exemption::DateRequired));
+        let no_index_image = (draft && self.index_image.is_none())
+            .then(|| exempted(INDEX_IMAGE_FIELD, Exemption::IndexImageRequired));
+        title
+            .into_iter()
+            .chain(description)
+            .chain(not_images)
+            .chain(no_date)
+            .chain(no_index_image)
+            .collect()
+    }
+
+    /// What V4 expects the post's row to hold, in the order of
+    /// [`DIGEST_COLUMNS`]: the legacy values of the verbatim columns, and the
+    /// output of the transforms for the others. A new preview token is left
+    /// out (§11.2).
+    ///
+    /// - `imported`: what [`Self::import`] made of this post.
+    #[must_use]
+    pub fn expected_cells(&self, imported: &ImportedPost) -> Vec<ExpectedCell> {
+        let images = imported.gallery.to_json();
+        let columns = PostColumns {
+            title: &self.title,
+            color: &self.color,
+            description: imported.description.as_deref(),
+            index_image: self.index_image.as_deref(),
+            author_id: self.author_id,
+            images: &images,
+            date: imported.midnight,
+            featured: self.featured,
+            published: self.published,
+            preview_token: self.preview_token.as_deref().unwrap_or_default(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        };
+        DIGEST_COLUMNS
+            .iter()
+            .zip(columns.values())
+            .map(|(column, value)| {
+                if column.name == PREVIEW_TOKEN_COLUMN && imported.preview_token.is_new() {
+                    ExpectedCell::Generated
+                } else {
+                    ExpectedCell::Value(value)
+                }
+            })
+            .collect()
+    }
+}
+
+impl ImportedPost {
+    /// The snapshot of the post's `import` revision: the imported state
+    /// (data-migration.md §5.4).
+    ///
+    /// - `label_ids`: the ids of the post's labels after D8, ascending. The
+    ///   labels are the `post_labels` step's, which comes after this one.
+    #[must_use]
+    pub fn revision_snapshot(&self, label_ids: Vec<i64>) -> PostRevision {
+        PostRevision {
+            title: self.title.clone(),
+            description: self.description.clone(),
+            date: self.date,
+            label_ids,
+            author_id: self.author_id,
+            color: self.color.clone(),
+            index_image: self.index_image.clone(),
+            images: self.gallery.to_json(),
+            featured: self.featured,
+            published: self.published,
+        }
+    }
+}
+
+/// Whether `key` is a whole number written without leading zeros: `0`,
+/// `7`, `12`, but not `01`, `-1`, `1.0` or an empty key.
+fn is_index(key: &str) -> bool {
+    !key.is_empty()
+        && key.bytes().all(|byte| byte.is_ascii_digit())
+        && (key == "0" || !key.starts_with('0'))
+}
+
+/// Whether `token` matches `^[A-Za-z0-9]{80}$`, the form of every legacy
+/// preview token (data-migration.md §6.1). ASCII only, so its length in
+/// bytes is its length in characters.
+fn is_legacy_token(token: &str) -> bool {
+    token.len() == LEGACY_TOKEN_CHARS && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// Whether `name` matches `^[0-9a-f]{32}\.[A-Za-z0-9]+$`, the form of every
+/// legacy gallery entry (data-migration.md §6.1).
+fn is_gallery_name(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(stem, extension)| {
+        stem.len() == 32
+            && stem
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            && !extension.is_empty()
+            && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    })
+}
+
+/// The kind of a JSON value, for a message.
+const fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+    use crate::domain::{
+        budapest::CHRONO_TZ_LAST_CHANGE_YEAR,
+        posts::{PostFlags, PostInput, PostInputError},
+    };
+
+    /// A file name of the gallery's form.
+    fn name(stem: char, extension: &str) -> String {
+        format!("{}.{extension}", stem.to_string().repeat(32))
+    }
+
+    fn instant(text: &str) -> DateTime<Utc> {
+        text.parse().expect("RFC 3339")
+    }
+
+    fn day(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).expect("a day")
+    }
+
+    /// A published post with every field set and a gallery of two images.
+    fn post() -> LegacyPost {
+        LegacyPost {
+            id: NonZeroU32::new(12).expect("an id"),
+            title: " Ballagás  2019 ".to_owned(),
+            color: "#A0b1C2".to_owned(),
+            description: Some("Első sor\r\n &amp; második ".to_owned()),
+            index_image: Some(format!("index/{}", name('e', "JPG"))),
+            author_id: Some(4),
+            images: json!([name('a', "jpg"), name('b', "png")]),
+            date: Some(day(2019, 5, 3)),
+            created_at: instant("2019-05-03T08:15:00Z"),
+            updated_at: instant("2019-05-04T09:00:30Z"),
+            featured: true,
+            published: true,
+            preview_token: Some("x".repeat(80)),
+        }
+    }
+
+    fn imported(legacy: &LegacyPost) -> Result<(ImportedPost, Vec<ExemptedRow>), TargetRule> {
+        let gallery = legacy.gallery().expect("a gallery");
+        legacy.import(gallery, || panic!("no token is generated"))
+    }
+
+    fn exempted(field: &'static str, exemption: Exemption) -> ExemptedRow {
+        ExemptedRow {
+            key: RowKey::id(12),
+            field,
+            exemption,
+        }
+    }
+
+    fn refusal(problem: GalleryProblem) -> GalleryRefusal {
+        GalleryRefusal {
+            key: RowKey::id(12),
+            problem,
+        }
+    }
+
+    #[test]
+    fn a_post_is_imported_verbatim_with_its_day_as_the_budapest_midnight() {
+        let legacy = post();
+        let (imported, exempted) = imported(&legacy).expect("imported");
+        assert_eq!(exempted, Vec::new());
+        assert_eq!(imported.title, legacy.title);
+        assert_eq!(imported.color, "#A0b1C2");
+        assert_eq!(imported.description, legacy.description);
+        assert_eq!(imported.index_image, legacy.index_image);
+        assert_eq!(imported.author_id, Some(4));
+        assert_eq!(imported.gallery.to_json(), legacy.images);
+        assert_eq!(imported.date, Some(day(2019, 5, 3)));
+        // CEST: the midnight is 22:00 UTC of the day before.
+        assert_eq!(imported.midnight, Some(instant("2019-05-02T22:00:00Z")));
+        assert_eq!(
+            (imported.featured, imported.published),
+            (true, true),
+            "the flags"
+        );
+        assert_eq!(imported.preview_token, PreviewToken::Legacy("x".repeat(80)));
+        assert_eq!(
+            (imported.created_at, imported.updated_at),
+            (legacy.created_at, legacy.updated_at)
+        );
+        assert_eq!(
+            imported.revision_snapshot(vec![3, 9]),
+            PostRevision {
+                title: " Ballagás  2019 ".to_owned(),
+                description: Some("Első sor\r\n &amp; második ".to_owned()),
+                date: Some(day(2019, 5, 3)),
+                label_ids: vec![3, 9],
+                author_id: Some(4),
+                color: "#A0b1C2".to_owned(),
+                index_image: legacy.index_image.clone(),
+                images: legacy.images.clone(),
+                featured: true,
+                published: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_winter_day_has_its_midnight_at_23_utc() {
+        let legacy = LegacyPost {
+            date: Some(day(2020, 1, 15)),
+            ..post()
+        };
+        let (imported, _) = imported(&legacy).expect("imported");
+        assert_eq!(imported.midnight, Some(instant("2020-01-14T23:00:00Z")));
+    }
+
+    #[test]
+    fn an_object_gallery_becomes_the_array_of_its_values_in_numeric_key_order() {
+        // data-migration.md §6.1 and public-api.md §17.2: Backpack's object
+        // after a removal, whose keys sort otherwise as text.
+        let legacy = LegacyPost {
+            images: json!({ "10": name('c', "jpg"), "2": name('b', "jpg"), "0": name('a', "jpg") }),
+            ..post()
+        };
+        let gallery = legacy.gallery().expect("a gallery");
+        assert_eq!(
+            gallery.names(),
+            [name('a', "jpg"), name('b', "jpg"), name('c', "jpg")]
+        );
+        assert_eq!(
+            gallery.to_json(),
+            json!([name('a', "jpg"), name('b', "jpg"), name('c', "jpg")])
+        );
+        // An array keeps its order, and both may be empty.
+        for (images, expected) in [
+            (
+                json!([name('c', "gif"), name('a', "jpg")]),
+                vec![name('c', "gif"), name('a', "jpg")],
+            ),
+            (json!([]), vec![]),
+            (json!({}), vec![]),
+            (
+                json!({ "100": name('d', "jpg"), "99": name('c', "jpg") }),
+                vec![name('c', "jpg"), name('d', "jpg")],
+            ),
+        ] {
+            let legacy = LegacyPost {
+                images: images.clone(),
+                ..post()
+            };
+            assert_eq!(
+                legacy.gallery().expect("a gallery").names(),
+                expected,
+                "{images}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gallery_of_another_shape_stops_the_run_naming_the_row_and_the_entry_only() {
+        let secret = format!("{}.jpg", "F".repeat(32));
+        for (images, problem) in [
+            (json!(null), GalleryProblem::NotAGallery { found: "null" }),
+            (
+                json!("a.jpg"),
+                GalleryProblem::NotAGallery { found: "string" },
+            ),
+            (json!(3), GalleryProblem::NotAGallery { found: "number" }),
+            (
+                json!(true),
+                GalleryProblem::NotAGallery { found: "boolean" },
+            ),
+            (
+                json!({ "01": name('a', "jpg") }),
+                GalleryProblem::KeyNotANumber,
+            ),
+            (
+                json!({ "a": name('a', "jpg") }),
+                GalleryProblem::KeyNotANumber,
+            ),
+            (
+                json!({ "-1": name('a', "jpg") }),
+                GalleryProblem::KeyNotANumber,
+            ),
+            (
+                json!({ "": name('a', "jpg") }),
+                GalleryProblem::KeyNotANumber,
+            ),
+            (
+                json!([name('a', "jpg"), [name('b', "jpg")]]),
+                GalleryProblem::EntryNotAString {
+                    position: 2,
+                    found: "array",
+                },
+            ),
+            (
+                json!({ "1": null, "0": name('a', "jpg") }),
+                GalleryProblem::EntryNotAString {
+                    position: 2,
+                    found: "null",
+                },
+            ),
+            (
+                json!([secret]),
+                GalleryProblem::EntryNotAFileName { position: 1 },
+            ),
+            (
+                json!([name('a', "jpg"), format!("{}.jpg", "a".repeat(31))]),
+                GalleryProblem::EntryNotAFileName { position: 2 },
+            ),
+            (
+                json!([format!("{}.", "a".repeat(32))]),
+                GalleryProblem::EntryNotAFileName { position: 1 },
+            ),
+            (
+                json!([format!("{}.tar.gz", "a".repeat(32))]),
+                GalleryProblem::EntryNotAFileName { position: 1 },
+            ),
+            (
+                json!(["a".repeat(32)]),
+                GalleryProblem::EntryNotAFileName { position: 1 },
+            ),
+        ] {
+            let legacy = LegacyPost {
+                images: images.clone(),
+                ..post()
+            };
+            let error = legacy.gallery().expect_err("refused");
+            assert_eq!(error, refusal(problem), "{images}");
+            assert!(!error.to_string().contains(&secret), "{error}");
+        }
+        assert_eq!(
+            refusal(GalleryProblem::EntryNotAFileName { position: 2 }).to_string(),
+            "refusing to import: the legacy table `posts_data`, id 12, column `images`: entry 2 \
+             is no file name of the form <32 lower-case hex digits>.<letters and digits> \
+             (data-migration.md §6.1). The editors fix it in the current admin before the final \
+             dump, or, where the admin cannot repair the value, the importer needs a rule for it. \
+             Never edit the legacy database (ADR 0017 §4)"
+        );
+        for (problem, text) in [
+            (
+                GalleryProblem::NotAGallery { found: "null" },
+                "the value is a JSON null, but a gallery is an array or an object of file names",
+            ),
+            (
+                GalleryProblem::KeyNotANumber,
+                "the object has a key that is no whole number written without leading zeros \
+                 (such as 0 or 12), so the order of its entries is not known",
+            ),
+            (
+                GalleryProblem::EntryNotAString {
+                    position: 4,
+                    found: "object",
+                },
+                "entry 4 is a JSON object, not a file name",
+            ),
+        ] {
+            assert_eq!(problem.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_non_image_entry_is_kept_and_exempted_by_its_position() {
+        // §6.1: the PDFs and the `.asd` and `.mp3` stay; an upper-case
+        // extension is still an image.
+        let legacy = LegacyPost {
+            images: json!([
+                name('a', "JPG"),
+                name('b', "pdf"),
+                name('c', "webp"),
+                name('d', "mp3"),
+                name('e', "jfif"),
+                name('f', "asd"),
+            ]),
+            ..post()
+        };
+        let (imported, exemptions) = imported(&legacy).expect("imported");
+        assert_eq!(imported.gallery.to_json(), legacy.images);
+        assert_eq!(
+            exemptions,
+            [2, 4, 6].map(|position| exempted(IMAGES_FIELD, Exemption::ImagesOnly { position }))
+        );
+    }
+
+    #[test]
+    fn a_legacy_token_is_kept_byte_for_byte_and_a_missing_one_is_generated() {
+        let legacy = LegacyPost {
+            preview_token: Some("Ab9".repeat(26) + "zZ"),
+            ..post()
+        };
+        let (imported_legacy, _) = imported(&legacy).expect("imported");
+        assert_eq!(
+            imported_legacy.preview_token.as_str(),
+            "Ab9".repeat(26) + "zZ"
+        );
+        assert!(!imported_legacy.preview_token.is_new());
+
+        let draft = LegacyPost {
+            preview_token: None,
+            published: false,
+            ..post()
+        };
+        let gallery = draft.gallery().expect("a gallery");
+        let mut calls = 0;
+        let (imported_new, _) = draft
+            .import(gallery, || {
+                calls += 1;
+                "n".repeat(32)
+            })
+            .expect("imported");
+        assert_eq!(calls, 1);
+        assert_eq!(
+            imported_new.preview_token,
+            PreviewToken::New("n".repeat(32))
+        );
+        assert!(imported_new.preview_token.is_new());
+    }
+
+    #[test]
+    fn a_draft_without_a_date_or_an_index_image_is_exempted_and_a_published_post_is_not() {
+        let draft = LegacyPost {
+            date: None,
+            index_image: None,
+            author_id: None,
+            published: false,
+            featured: false,
+            ..post()
+        };
+        let (imported_draft, exemptions) = imported(&draft).expect("imported");
+        assert_eq!((imported_draft.date, imported_draft.midnight), (None, None));
+        assert_eq!(imported_draft.revision_snapshot(Vec::new()).date, None);
+        assert_eq!(
+            exemptions,
+            [
+                exempted(DATE_FIELD, Exemption::DateRequired),
+                exempted(INDEX_IMAGE_FIELD, Exemption::IndexImageRequired),
+            ]
+        );
+        // The table's CHECKs refuse these; the import neither exempts nor
+        // refuses them itself.
+        let published = LegacyPost {
+            published: true,
+            ..draft
+        };
+        let (_, exemptions) = imported(&published).expect("left to the CHECKs");
+        assert_eq!(exemptions, Vec::new());
+    }
+
+    #[test]
+    fn texts_over_their_limits_are_exempted_and_an_empty_description_becomes_null() {
+        let (title, description) = ("Ő".repeat(255), "ű".repeat(1024));
+        let within = LegacyPost {
+            title: title.clone(),
+            description: Some(description.clone()),
+            ..post()
+        };
+        assert_eq!(imported(&within).expect("imported").1, Vec::new());
+        let over = LegacyPost {
+            title: format!("{title}x"),
+            description: Some(format!("{description}xy")),
+            ..post()
+        };
+        assert_eq!(
+            imported(&over).expect("imported").1,
+            [
+                exempted(
+                    TITLE_FIELD,
+                    Exemption::LengthLimit {
+                        chars: 256,
+                        max: 255
+                    }
+                ),
+                exempted(
+                    DESCRIPTION_FIELD,
+                    Exemption::LengthLimit {
+                        chars: 1026,
+                        max: 1024
+                    }
+                ),
+            ]
+        );
+        for description in [None, Some(""), Some(" \r\n"), Some("\u{a0}\u{feff}")] {
+            let legacy = LegacyPost {
+                description: description.map(ToOwned::to_owned),
+                ..post()
+            };
+            let (imported, _) = imported(&legacy).expect("imported");
+            assert_eq!(imported.description, None, "{description:?}");
+        }
+    }
+
+    #[test]
+    fn a_blank_title_a_colour_off_the_pattern_and_a_day_without_a_midnight_are_refused() {
+        let refused = |legacy: LegacyPost| imported(&legacy).expect_err("refused");
+        let field = |field, rule| TargetRule::Field(FieldError::new(field, rule));
+        for title in ["", " \u{a0}\n"] {
+            assert_eq!(
+                refused(LegacyPost {
+                    title: title.to_owned(),
+                    ..post()
+                }),
+                field(TITLE_FIELD, FieldRule::Required)
+            );
+        }
+        for color in ["", "#abc", " #aabbcc", "#aabbcg", "aabbcc"] {
+            assert_eq!(
+                refused(LegacyPost {
+                    color: color.to_owned(),
+                    ..post()
+                }),
+                field(COLOR_FIELD, FieldRule::InvalidColor),
+                "{color:?}"
+            );
+        }
+        assert_eq!(
+            refused(LegacyPost {
+                date: Some(day(CHRONO_TZ_LAST_CHANGE_YEAR + 1, 1, 1)),
+                ..post()
+            }),
+            field(
+                DATE_FIELD,
+                FieldRule::InvalidDay {
+                    max_year: CHRONO_TZ_LAST_CHANGE_YEAR
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn a_legacy_token_of_another_form_refuses_the_row_without_showing_it() {
+        // §6.1: every legacy token is 80 ASCII letters and digits. Anything
+        // else, an empty token included, is a credential of a form that
+        // no rule was written for.
+        let form = TargetRule::LegacyForm {
+            column: PREVIEW_TOKEN_COLUMN,
+            form: LEGACY_TOKEN_FORM,
+        };
+        for token in [
+            String::new(),
+            "a".repeat(79),
+            "a".repeat(81),
+            "a".repeat(32),
+            format!("{}-", "a".repeat(79)),
+            format!("{}+", "a".repeat(79)),
+            format!("{} ", "a".repeat(79)),
+            // 80 characters, but not ASCII.
+            format!("{}ő", "a".repeat(79)),
+            "ő".repeat(40),
+        ] {
+            let draft = LegacyPost {
+                preview_token: Some(token.clone()),
+                published: false,
+                ..post()
+            };
+            let refused = imported(&draft).expect_err("refused");
+            assert_eq!(refused, form, "{token:?}");
+            assert!(
+                token.is_empty() || !refused.to_string().contains(&token),
+                "{refused}"
+            );
+        }
+        // The field rules come first, as the columns do.
+        let both = LegacyPost {
+            color: "#abc".to_owned(),
+            preview_token: Some(String::new()),
+            ..post()
+        };
+        assert_eq!(
+            imported(&both).expect_err("refused"),
+            TargetRule::Field(FieldError::new(COLOR_FIELD, FieldRule::InvalidColor))
+        );
+        assert_eq!(
+            form.to_string(),
+            "legacy form rule: preview_token is not 80 ASCII letters and digits"
+        );
+        assert!(LEGACY_TOKEN_FORM.starts_with(&format!("{LEGACY_TOKEN_CHARS} ")));
+    }
+
+    #[test]
+    fn the_expected_cells_hold_the_legacy_values_and_the_transforms_without_a_new_token() {
+        let legacy = LegacyPost {
+            images: json!({ "1": name('b', "jpg"), "0": name('a', "jpg") }),
+            description: Some(" ".to_owned()),
+            ..post()
+        };
+        let (imported, _) = imported(&legacy).expect("imported");
+        let cells = legacy.expected_cells(&imported);
+        let value = |text: &str| ExpectedCell::Value(DigestValue::Text(text.to_owned()));
+        assert_eq!(
+            cells,
+            [
+                value(" Ballagás  2019 "),
+                value("#A0b1C2"),
+                ExpectedCell::Value(DigestValue::Null),
+                value(&format!("index/{}", name('e', "JPG"))),
+                ExpectedCell::Value(DigestValue::Integer(4)),
+                ExpectedCell::Value(DigestValue::Json(json!([
+                    name('a', "jpg"),
+                    name('b', "jpg")
+                ]))),
+                ExpectedCell::Value(DigestValue::Instant(instant("2019-05-02T22:00:00Z"))),
+                ExpectedCell::Value(DigestValue::Flag(true)),
+                ExpectedCell::Value(DigestValue::Flag(true)),
+                value(&"x".repeat(80)),
+                ExpectedCell::Value(DigestValue::Instant(instant("2019-05-03T08:15:00Z"))),
+                ExpectedCell::Value(DigestValue::Instant(instant("2019-05-04T09:00:30Z"))),
+            ]
+        );
+        // The row read back gives the same values in the same order.
+        let images = imported.gallery.to_json();
+        let found = PostColumns {
+            title: &imported.title,
+            color: &imported.color,
+            description: imported.description.as_deref(),
+            index_image: imported.index_image.as_deref(),
+            author_id: imported.author_id,
+            images: &images,
+            date: imported.midnight,
+            featured: imported.featured,
+            published: imported.published,
+            preview_token: imported.preview_token.as_str(),
+            created_at: imported.created_at,
+            updated_at: imported.updated_at,
+        };
+        assert_eq!(
+            cells,
+            found.values().map(ExpectedCell::Value).to_vec(),
+            "the found values"
+        );
+
+        let draft = LegacyPost {
+            preview_token: None,
+            published: false,
+            ..legacy
+        };
+        let gallery = draft.gallery().expect("a gallery");
+        let (imported, _) = draft.import(gallery, || "n".repeat(32)).expect("imported");
+        let cells = draft.expected_cells(&imported);
+        let token = DIGEST_COLUMNS
+            .iter()
+            .position(|column| column.name == PREVIEW_TOKEN_COLUMN)
+            .expect("compared");
+        assert_eq!(cells[token], ExpectedCell::Generated);
+        assert_eq!(
+            cells
+                .iter()
+                .filter(|cell| **cell == ExpectedCell::Generated)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn every_compared_column_is_named_once_and_only_the_transforms_are_marked_so() {
+        let mut names: Vec<&str> = DIGEST_COLUMNS.iter().map(|column| column.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), DIGEST_COLUMNS.len());
+        let transformed: Vec<&str> = DIGEST_COLUMNS
+            .iter()
+            .filter(|column| column.source == ColumnSource::Transform)
+            .map(|column| column.name)
+            .collect();
+        assert_eq!(transformed, [DESCRIPTION_FIELD, IMAGES_FIELD, DATE_FIELD]);
+    }
+
+    /// A gallery name of the required form, or one that is not.
+    fn any_name() -> impl Strategy<Value = String> {
+        prop_oneof![
+            ("[0-9a-f]{32}", "[A-Za-z0-9]{1,5}").prop_map(|(stem, ext)| format!("{stem}.{ext}")),
+            "[0-9a-zA-Z.]{0,40}",
+        ]
+    }
+
+    proptest! {
+        /// Whatever the object's keys, the gallery lists its values in the
+        /// numeric order of the keys, and refuses exactly the names that do
+        /// not match the pattern of §6.1.
+        #[test]
+        fn an_object_gallery_is_ordered_by_its_numeric_keys(
+            entries in proptest::collection::btree_map(0u64..100_000, any_name(), 0..8),
+        ) {
+            let object: serde_json::Map<String, Value> = entries
+                .iter()
+                .map(|(key, name)| (key.to_string(), Value::String(name.clone())))
+                .collect();
+            let legacy = LegacyPost { images: Value::Object(object), ..post() };
+            let pattern = |name: &str| {
+                let parts: Vec<&str> = name.splitn(2, '.').collect();
+                parts.len() == 2
+                    && parts[0].len() == 32
+                    && parts[0].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+                    && !parts[1].is_empty()
+                    && parts[1].chars().all(|c| c.is_ascii_alphanumeric())
+            };
+            // A BTreeMap of numbers iterates in numeric order.
+            let ordered: Vec<String> = entries.values().cloned().collect();
+            match ordered.iter().position(|name| !pattern(name)) {
+                None => {
+                    let gallery = legacy.gallery().expect("a gallery");
+                    prop_assert_eq!(gallery.names(), &ordered[..]);
+                }
+                Some(index) => prop_assert_eq!(
+                    legacy.gallery(),
+                    Err(refusal(GalleryProblem::EntryNotAFileName { position: index + 1 }))
+                ),
+            }
+        }
+
+        /// The import refuses what a post save refuses, but for an exempted
+        /// rule, and keeps what it imports verbatim.
+        #[test]
+        fn the_import_keeps_the_rules_of_a_post_save(
+            title in "[ a-zőű]{0,3}|[a-zőű]{250,260}",
+            description in proptest::option::of("[ \\n]{0,3}|[ a-zőű]{0,5}|[a-zőű]{1020,1030}"),
+            color in "#[0-9a-fA-F]{6}|#[0-9a-g]{5,6}| #[0-9a-f]{6}",
+            date in proptest::option::of(
+                (1984i32..=CHRONO_TZ_LAST_CHANGE_YEAR + 2, 1u32..=12, 1u32..=28)
+                    .prop_map(|(year, month, number)| day(year, month, number)),
+            ),
+            published in any::<bool>(),
+        ) {
+            let legacy = LegacyPost {
+                title: title.clone(),
+                description: description.clone(),
+                color: color.clone(),
+                date,
+                published,
+                ..post()
+            };
+            let saved = PostInput::check(
+                &title,
+                description.as_deref(),
+                date,
+                Vec::new(),
+                legacy.author_id,
+                &color,
+                PostFlags { featured: legacy.featured, published },
+            );
+            match imported(&legacy) {
+                Ok((imported, exemptions)) => {
+                    prop_assert_eq!(&imported.title, &title);
+                    prop_assert_eq!(&imported.color, &color);
+                    let date_exempted = exemptions
+                        .iter()
+                        .any(|row| row.exemption == Exemption::DateRequired);
+                    prop_assert_eq!(date_exempted, date.is_none() && !published);
+                    match saved {
+                        Ok(saved) => {
+                            prop_assert!(exemptions.is_empty(), "{:?}", exemptions);
+                            prop_assert_eq!(
+                                imported.description.as_deref().map(input::trim),
+                                saved.description()
+                            );
+                        }
+                        // A save refuses what the import only reports: a text
+                        // over its limit, or a missing date.
+                        Err(PostInputError::DateRequired) => prop_assert!(date.is_none()),
+                        Err(PostInputError::Field(error)) => prop_assert!(
+                            exemptions.iter().any(|row| row.field == error.field),
+                            "{} without an exemption",
+                            error
+                        ),
+                        Err(PostInputError::IndexImageRequired) => {
+                            prop_assert!(false, "no save check asks for the index image");
+                        }
+                    }
+                }
+                // Every refusal of the import is a field rule that a save
+                // keeps too, and the save makes the same refusal once it gets
+                // to that field, but for a colour with white space around it,
+                // which a save trims and the CHECK sees as it is.
+                Err(refused) => {
+                    let TargetRule::Field(refused) = refused else {
+                        // The token of `post()` has the legacy form.
+                        return Err(TestCaseError::fail(format!("refused by {refused}")));
+                    };
+                    // A save checks the title, the description, the date and
+                    // then the colour, with the limits that the import only
+                    // reports.
+                    let title_passes =
+                        input::required_text(TITLE_FIELD, &title, TITLE_MAX_CHARS).is_ok();
+                    let description_passes = input::optional_text(
+                        DESCRIPTION_FIELD,
+                        description.as_deref(),
+                        DESCRIPTION_MAX_CHARS,
+                    )
+                    .is_ok();
+                    let date_passes =
+                        date.is_some_and(|day| input::stored_day(DATE_FIELD, day).is_ok());
+                    let save_reaches_it = match refused.field {
+                        TITLE_FIELD => true,
+                        DATE_FIELD => title_passes && description_passes,
+                        COLOR_FIELD => title_passes && description_passes && date_passes,
+                        other => {
+                            return Err(TestCaseError::fail(format!("the import refused {other}")));
+                        }
+                    };
+                    match saved {
+                        Ok(_) => {
+                            prop_assert_eq!(
+                                &refused,
+                                &FieldError::new(COLOR_FIELD, FieldRule::InvalidColor)
+                            );
+                            prop_assert_ne!(input::trim(&color), color.as_str());
+                        }
+                        Err(saved) => if save_reaches_it {
+                            prop_assert_eq!(saved, PostInputError::Field(refused));
+                        },
+                    }
+                }
+            }
+        }
+
+        /// A legacy token is kept byte for byte exactly when it has the
+        /// legacy form, 80 ASCII letters and digits; any other refuses the
+        /// row, a draft's as a published post's.
+        #[test]
+        fn a_legacy_token_is_kept_exactly_when_it_has_the_legacy_form(
+            token in prop_oneof![
+                "[A-Za-z0-9]{80}",
+                "[A-Za-z0-9]{0,79}|[A-Za-z0-9]{81,90}",
+                "[A-Za-z0-9 +/=ő-]{78,82}",
+            ],
+            published in any::<bool>(),
+        ) {
+            let legacy = LegacyPost {
+                preview_token: Some(token.clone()),
+                published,
+                ..post()
+            };
+            let has_form = token.chars().count() == LEGACY_TOKEN_CHARS
+                && token.chars().all(|character| character.is_ascii_alphanumeric());
+            match imported(&legacy) {
+                Ok((imported, _)) => {
+                    prop_assert!(has_form, "{:?}", token);
+                    prop_assert_eq!(imported.preview_token, PreviewToken::Legacy(token));
+                }
+                Err(refused) => {
+                    prop_assert!(!has_form, "{:?}", token);
+                    prop_assert_eq!(
+                        refused,
+                        TargetRule::LegacyForm {
+                            column: PREVIEW_TOKEN_COLUMN,
+                            form: LEGACY_TOKEN_FORM,
+                        }
+                    );
+                }
+            }
+        }
+    }
+}

@@ -325,7 +325,7 @@ fn assert_report(run: &Run) {
             "table": "users", "source_table": "users", "source_rows": 3, "rows": 3,
             "dropped": [], "dropped_rows": 0, "merged": [], "refused": [], "exempted": [],
             "next_id": 51, "checks": { "V1": "passed", "V2": "passed", "V3": "passed" },
-            "files": null,
+            "files": null, "digests": null,
         })
     );
     assert_eq!(
@@ -333,7 +333,7 @@ fn assert_report(run: &Run) {
         json!({
             "table": "user_roles", "source_table": "model_has_roles", "source_rows": 4, "rows": 3,
             "dropped": [], "dropped_rows": 1, "merged": [], "refused": [], "exempted": [],
-            "next_id": null, "checks": { "V1": "passed" }, "files": null,
+            "next_id": null, "checks": { "V1": "passed" }, "files": null, "digests": null,
         })
     );
     assert_eq!(run.table("user_permissions")["rows"], 2);

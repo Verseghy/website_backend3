@@ -148,7 +148,7 @@ async fn apply_imports_the_authors_and_finds_their_photos() {
                         "detail": "1025 characters, over the limit of 1024",
                     }],
                     "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V7": "passed" },
-                    "files": { "checked": 3, "missing": [] },
+                    "files": { "checked": 3, "missing": [] }, "digests": null,
                 })
             );
 

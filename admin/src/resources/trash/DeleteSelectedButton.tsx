@@ -19,7 +19,11 @@ import { Button } from "@/components/ui/button"
 import { useT } from "@/i18n/keys"
 
 import { LASTING_NOTICE } from "./refusal-notice"
-import { AskFirstButton } from "./TrashButtons"
+import {
+  AskFirstButton,
+  MOVE_TO_TRASH,
+  type DeleteConsequence,
+} from "./TrashButtons"
 import { UNDO_NOTICE_DURATION } from "./UndoNotice"
 import {
   RefusedRecords,
@@ -132,6 +136,8 @@ export interface DeleteSelectedButtonProps {
   readonly resource: string
   /** The selected records, at least one and at most 100. */
   readonly records: readonly RaRecord[]
+  /** What the question says will happen; by default {@link MOVE_TO_TRASH}. */
+  readonly consequence?: DeleteConsequence
 }
 
 /**
@@ -140,7 +146,11 @@ export interface DeleteSelectedButtonProps {
  * @param props - see {@link DeleteSelectedButtonProps}.
  * @returns the button and its dialog.
  */
-function DeleteSelected({ resource, records }: DeleteSelectedButtonProps) {
+function DeleteSelected({
+  resource,
+  records,
+  consequence = MOVE_TO_TRASH,
+}: DeleteSelectedButtonProps) {
   const represent = useGetRecordRepresentation(resource)
   const rows = records.map((record) => ({
     resource,
@@ -161,9 +171,7 @@ function DeleteSelected({ resource, records }: DeleteSelectedButtonProps) {
       label="ra.action.delete"
       question={isOne ? "trash.delete.question" : "trash.delete.question_many"}
       values={isOne ? { name: trashRowLabel(rows[0]) } : { count: rows.length }}
-      consequence={
-        isOne ? "trash.delete.consequence" : "trash.delete.consequence_many"
-      }
+      consequence={isOne ? consequence.one : consequence.many}
       step={step}
     />
   )

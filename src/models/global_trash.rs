@@ -27,7 +27,7 @@ use sea_orm::{
 use super::{
     history,
     list_page::{self, Page},
-    trash::{Deletion, Trashable, column},
+    trash::{Deletion, Trashable, column, in_trash},
 };
 use crate::domain::{history::ShownActor, list_query::ListQuery};
 
@@ -60,7 +60,9 @@ struct TrashRow {
 ///
 /// - `resource`: the type's ra-core resource name.
 ///
-/// A type whose trash hides some rows adds its condition to the result.
+/// A type whose trash leaves out some rows with a `deleted_at` says so in
+/// its [`Trashable::trash_condition`]: an anonymised account is never in
+/// the trash (ADR 0006 §7).
 ///
 /// # Errors
 ///
@@ -77,7 +79,7 @@ pub fn trashed_rows<E: Trashable>(resource: &'static str) -> ModelResult<SelectS
         .column_as(label.cast_as("text"), "label")
         .column_as(deleted_at.into_simple_expr(), "deleted_at")
         .column_as(column::<E>("deleted_by")?.into_simple_expr(), "deleted_by")
-        .filter(deleted_at.is_not_null())
+        .filter(in_trash::<E>()?)
         .into_query())
 }
 

@@ -2,19 +2,23 @@
 //! NEW-10): the list, `GET /api/admin/users`, one account,
 //! `GET /api/admin/users/{id}`, the user editor's two writes,
 //! `POST /api/admin/users` (create) and `PUT /api/admin/users/{id}` (edit),
-//! and the account's state: `POST /api/admin/users/{id}/deactivate` and
+//! the account's state: `POST /api/admin/users/{id}/deactivate` and
 //! `.../activate`, and `POST /api/admin/users/bulk-deactivate` for the list's
-//! selected rows.
+//! selected rows; and its trash: `DELETE /api/admin/users/{id}` and
+//! `POST /api/admin/users/{id}/restore`, which the bulk delete and restore of
+//! the list (`super::trash`, ADR 0056) and the global trash take through
+//! [`UserTrash`].
 //!
 //! The list follows the shared admin list contract (recipe 11 of the project
 //! skill) with the accounts' allow-list, [`crate::domain::users::LIST`],
 //! which says what each filter means. It shows live accounts (ADR 0011 §3):
 //! a deactivated account is live and is listed with `active: false`, one in
-//! the trash is not listed, and an anonymised one is gone from both routes.
-//! The record route also answers an account in the trash, with its
-//! `deleted_at`, because other records keep naming it and their links must
-//! say what became of it (ADR 0006 §7, "marked as inactive"). It is the one
-//! record route that does (recipe 11 step 4).
+//! the trash is listed only by the trash filter (`trashed=true`, ADR 0011
+//! §8), and an anonymised one is gone from every route. The record route also
+//! answers an account in the trash, with its `deleted_at`, because other
+//! records keep naming it and their links must say what became of it
+//! (ADR 0006 §7, "marked as inactive"). It is the one record route that does
+//! (recipe 11 step 4).
 //!
 //! The create saves the name and the e-mail address, and the edit also the
 //! roles and the extra grants. Both follow the shared write contract (recipe
@@ -47,6 +51,15 @@
 //! single one, so a refused account keeps the others' results, and the entries
 //! share the request id.
 //!
+//! A delete is the trash of every entity (recipe 13 of the project skill)
+//! with what an account adds (ADR 0006 §7): it also deactivates the account
+//! and ends its sessions, and a restore makes it as active as it was before
+//! (`users::ActiveModel::move_to_trash`, `restore`). The delete meets the
+//! same guards as the deactivation, with the same codes, and the restore
+//! those of the activation: only an admin brings an admin back. An account
+//! has no purge route: its permanent delete is the anonymisation (ADR 0011
+//! §6), which comes with its own slice, so [`UserTrash`] refuses every purge.
+//!
 //! Who may call them: an account with `edit users` ([`READ`], [`WRITE`],
 //! [`HISTORY`]; ADR 0007 §4), and no other permission stands in for it (§5).
 //! An account's history (`super::history`) is the edit page's, so it answers
@@ -67,11 +80,15 @@ use axum::{
 };
 use chrono::Utc;
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
-use sea_orm::DatabaseTransaction;
+use sea_orm::{DatabaseTransaction, sea_query::SelectStatement};
 
 use super::{
-    client_context::ClientContext, envelope_response, error_response, json_rejection_response,
-    refusal_envelope, request_id_of, session::AdminSession, trash::StepOutcome,
+    client_context::ClientContext,
+    envelope_response, error_response,
+    history::deletion_response,
+    json_rejection_response, refusal_envelope, request_id_of,
+    session::AdminSession,
+    trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -96,7 +113,7 @@ use crate::{
         },
         write::{UpdateRequest, field_error_envelope},
     },
-    models::{activity_log::RequestContext, users},
+    models::{activity_log::RequestContext, global_trash::trashed_rows, users},
 };
 
 /// What both reads ask of the account: `edit users` (ADR 0007 §4).
@@ -150,18 +167,24 @@ fn user_response(user: users::Model, grants: AccountGrants) -> Result<UserRespon
         active: user.active,
         last_login_at: user.last_login_at.map(|at| at.with_timezone(&Utc)),
         deleted_at: user.deleted_at.map(|at| at.with_timezone(&Utc)),
+        deleted: None,
     })
 }
 
-/// `GET /api/admin/users`: one page of the live accounts and their total.
+/// `GET /api/admin/users`: one page of the live accounts and their total, or
+/// of the accounts in the trash with `trashed=true`, each with when and by
+/// whom it was deleted.
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
-///   `order` and the filters of `crate::domain::users::LIST`.
+///   `order` and the filters of `crate::domain::users::LIST`, the trash
+///   filter `trashed` among them.
 ///
 /// A query that the list contract refuses answers its `422` envelope before
-/// the database is asked anything.
+/// the database is asked anything. The trash asks for what a restore asks
+/// (ADR 0011 §8), `edit users`, which the route has checked: [`READ`] and
+/// [`WRITE`] are one requirement.
 ///
 /// # Errors
 ///
@@ -173,20 +196,30 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
-    let page = users::Model::list_live_page(&ctx.db, &query).await?;
-    let mut grants = users::Model::grants_of(&ctx.db, &page.rows).await?;
-    let data = page
-        .rows
+    let (rows, total): (Vec<_>, _) = if query.in_trash() {
+        let page = users::Model::list_trashed_page(&ctx.db, &query).await?;
+        let rows = page.rows.into_iter();
+        let trashed = rows.map(|(user, deletion)| (user, Some(deletion_response(deletion))));
+        (trashed.collect(), page.total)
+    } else {
+        let page = users::Model::list_live_page(&ctx.db, &query).await?;
+        let live = page.rows.into_iter().map(|user| (user, None));
+        (live.collect(), page.total)
+    };
+    let (accounts, deletions): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+    let mut grants = users::Model::grants_of(&ctx.db, &accounts).await?;
+    let data = accounts
         .into_iter()
-        .map(|user| {
+        .zip(deletions)
+        .map(|(user, deleted)| {
             let grants = grants.remove(&user.id).unwrap_or_default();
-            user_response(user, grants)
+            Ok(UserResponse {
+                deleted,
+                ..user_response(user, grants)?
+            })
         })
         .collect::<Result<_>>()?;
-    Ok(format::json(ListResponse {
-        data,
-        total: page.total,
-    })?)
+    Ok(format::json(ListResponse { data, total })?)
 }
 
 /// `GET /api/admin/users/{id}`: one account, live or in the trash.
@@ -597,4 +630,218 @@ async fn change_state(
         .await?;
     txn.commit().await?;
     Ok(Ok(user_response(user, grants)?))
+}
+
+/// `DELETE /api/admin/users/{id}`: moves a live account to the trash, which
+/// also deactivates it and ends its sessions, with a `delete` entry and no
+/// revision, and answers `200` with the account (ADR 0006 §2, §7; ADR 0011
+/// §3).
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   account's `deleted_by`, and its roles are what the guards read.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals, in order: `404 not_found` for an account that is missing, in
+/// the trash or anonymised, or an id that cannot name one, and the `403` of
+/// the first guard of ADR 0007 §6 (`user.own_state`, `user.admin_account`,
+/// `user.last_admin`). A refused delete writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the delete back.
+#[debug_handler]
+pub async fn delete(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    match delete_user(&ctx.db, &session, request_id_of(request_id), id).await? {
+        Ok(user) => Ok(format::json(user)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/users/{id}/restore`: brings an account back from the
+/// trash, as active as it was before its delete, with a `restore` entry and
+/// no revision, and answers `200` with the account (ADR 0006 §7). The
+/// sessions that the delete ended stay ended.
+///
+/// - `ctx`, `session`, `request_id`, `id`: as for [`delete`]; the actor
+///   becomes the account's `updated_by`.
+///
+/// The refusals, in order: `404 not_found` for an account that is missing,
+/// live or anonymised, or an id that cannot name one, and the `403` of the
+/// first guard (`user.own_state`, `user.admin_account`). A refused restore
+/// writes nothing.
+///
+/// # Errors
+///
+/// As [`delete`].
+#[debug_handler]
+pub async fn restore(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    match restore_user(&ctx.db, &session, request_id_of(request_id), id).await? {
+        Ok(user) => Ok(format::json(user)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// Moves one account to the trash in a transaction of its own, for [`delete`]
+/// and for the bulk delete ([`UserTrash`]): the account as stored, or the
+/// refusal, in [`delete`]'s order.
+///
+/// - `db`: the pool.
+/// - `session`: the checked admin session of the actor.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the account's id, unchecked.
+///
+/// The guards read the account and its roles under its row lock, as
+/// [`change_state`] does, so a save that gives it the admin role meanwhile
+/// counts, and of two admins who delete each other at once, one stays.
+///
+/// # Errors
+///
+/// As [`delete`].
+async fn delete_user(
+    db: &DatabaseConnection,
+    session: &AdminSession,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<UserResponse>> {
+    // A refusal drops the transaction, which wrote nothing.
+    let txn = db.begin().await?;
+    let user = match users::Model::lock_live_by_id(&txn, id).await {
+        Ok(user) => user,
+        Err(ModelError::EntityNotFound) => return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound))),
+        Err(error) => return Err(error.into()),
+    };
+    let grants = user.grants(&txn).await?;
+    let actor_id = session.user.id;
+    if let Err(guard) = check_state_change(&session.grants, actor_id == id, &grants) {
+        return Ok(Err(state_refusal_envelope(guard)));
+    }
+    // A deactivated admin is no active admin to lose. As for a deactivation,
+    // only a change since the request began can leave this account as the
+    // last one: the actor was an admin too.
+    let loses_an_admin = user.active && grants.is_admin();
+    if loses_an_admin && user.is_last_admin(&txn).await? {
+        return Ok(Err(state_refusal_envelope(StateGuard::LastAdmin)));
+    }
+    let user = user
+        .into_active_model()
+        .move_to_trash(&txn, Actor::User(actor_id), request_id)
+        .await?;
+    txn.commit().await?;
+    Ok(Ok(user_response(user, grants)?))
+}
+
+/// Restores one account in a transaction of its own, for [`restore`], the
+/// bulk restore and the global trash ([`UserTrash`]): the account as stored,
+/// or the refusal, in [`restore`]'s order.
+///
+/// - `db`, `session`, `request_id`, `id`: as for [`delete_user`].
+///
+/// # Errors
+///
+/// As [`restore`].
+async fn restore_user(
+    db: &DatabaseConnection,
+    session: &AdminSession,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<UserResponse>> {
+    let txn = db.begin().await?;
+    let user = match users::Model::lock_trashed_by_id(&txn, id).await {
+        Ok(user) => user,
+        Err(ModelError::EntityNotFound) => return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound))),
+        Err(error) => return Err(error.into()),
+    };
+    let grants = user.grants(&txn).await?;
+    let actor_id = session.user.id;
+    if let Err(guard) = check_state_change(&session.grants, actor_id == id, &grants) {
+        return Ok(Err(state_refusal_envelope(guard)));
+    }
+    let user = user
+        .into_active_model()
+        .restore(&txn, Actor::User(actor_id), request_id)
+        .await?;
+    txn.commit().await?;
+    Ok(Ok(user_response(user, grants)?))
+}
+
+/// The accounts as a type with a trash (`super::trash::REGISTRY`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UserTrash;
+
+#[async_trait::async_trait]
+impl TrashedType for UserTrash {
+    fn resource(&self) -> &'static str {
+        users::ENTITY_TYPE
+    }
+
+    fn restore_requires(&self) -> Requirement {
+        WRITE
+    }
+
+    fn rows(&self) -> ModelResult<SelectStatement> {
+        trashed_rows::<users::Entity>(self.resource())
+    }
+
+    async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let deleted = delete_user(&caller.ctx.db, caller.session, request_id, id).await?;
+        Ok(deleted.map(|_| ()))
+    }
+
+    async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let restored = restore_user(&caller.ctx.db, caller.session, request_id, id).await?;
+        Ok(restored.map(|_| ()))
+    }
+
+    /// An account is anonymised, never purged (ADR 0011 §6), and has no
+    /// purge route: every one is `not_found`, as an id that names no record.
+    ///
+    /// - `_caller`, `_id`: unused.
+    async fn purge(&self, _caller: &StepCaller<'_>, _id: i64) -> Result<StepOutcome<()>> {
+        Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_accounts_trash_asks_for_edit_users_and_lists_accounts_without_a_label() {
+        assert_eq!(UserTrash.resource(), "users");
+        assert_eq!(
+            UserTrash.restore_requires(),
+            Requirement::Permission(Permission::EditUsers)
+        );
+        // READ is WRITE, so the list's trash filter needs no check of its own.
+        assert_eq!(READ, WRITE);
+        let rows = UserTrash.rows().expect("the accounts have a trash");
+        let sql = rows.to_string(sea_orm::sea_query::PostgresQueryBuilder);
+        assert!(
+            sql.contains(r#""users"."anonymised_at" IS NULL"#),
+            "an anonymised account is never in the trash: {sql}"
+        );
+        assert!(sql.contains("CAST(NULL AS text)"), "no label: {sql}");
+    }
 }

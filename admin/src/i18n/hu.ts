@@ -801,6 +801,16 @@ export const hu = {
         "Az elemek a lomtárba kerülnek, onnan visszaállíthatók.",
       done_many: "%{count} elem a lomtárba került.",
       refused: "Nem sikerült törölni:",
+      // An account's delete keeps ADR 0011 §8's sentence and adds what more
+      // it does: it also ends the account's sessions, as its deactivation
+      // does. It says nothing of a sign-in after the restore, which brings
+      // back the account's earlier active flag but not its sessions
+      // (ADR 0006 §7): an account deactivated before its delete still cannot
+      // sign in once restored.
+      account_consequence:
+        "Az elem a lomtárba kerül, onnan visszaállítható. A lomtárban lévő fiókkal nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük.",
+      account_consequence_many:
+        "Az elemek a lomtárba kerülnek, onnan visszaállíthatók. A lomtárban lévő fiókokkal nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük őket.",
     },
     restore: {
       action: "Visszaállítás",
@@ -1351,7 +1361,7 @@ export const hu = {
       "A saját e-mail-címedet itt nem módosíthatod, csak a Fiókom oldalon, a jelenlegi jelszavaddal.",
     // The guards on an account's roles and extra permissions (ADR 0007 §6),
     // each shown at the refused checklist. The last one is also the refusal of
-    // the last admin's deactivation.
+    // the last admin's deactivation and delete.
     "user.own_grants":
       "A saját szerepköreidet és egyéni jogosultságaidat nem módosíthatod. Kérj meg rá egy másik felhasználókezelőt!",
     "user.admin_role":
@@ -1359,10 +1369,10 @@ export const hu = {
     "user.grant_not_held":
       "Csak olyan jogosultságot adhatsz, amely neked is megvan, és csak olyan szerepkört, amelynek minden jogosultsága neked is megvan.",
     "user.last_admin":
-      "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle, és a fiókja nem deaktiválható. Előbb adj másnak is ilyen szerepkört!",
+      "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle, és a fiókja nem deaktiválható és nem törölhető. Előbb adj másnak is ilyen szerepkört!",
     // An action on an account with the admin role by someone without it, such
-    // as the issue of a reset link or a change of the account's state (ADR 0007
-    // §6).
+    // as the issue of a reset link, a change of the account's state, its delete
+    // or its restore (ADR 0007 §6).
     "user.admin_account":
       "Egy adminisztrátor fiókjával ezt csak adminisztrátor teheti meg.",
     // A reset link for one's own account: one's own password changes with the
@@ -1373,9 +1383,9 @@ export const hu = {
     // role or an extra permission (ADR 0062 §2).
     "user.more_rights":
       "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért nem adhatsz ki hozzá linket. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
-    // Deactivating or activating one's own account (ADR 0007 §6).
+    // Deactivating, activating or deleting one's own account (ADR 0007 §6).
     "user.own_state":
-      "A saját fiókod állapotát nem módosíthatod. Kérj meg rá egy másik felhasználókezelőt!",
+      "A saját fiókod állapotát nem módosíthatod, és a fiókodat nem törölheted. Kérj meg rá egy másik felhasználókezelőt!",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",

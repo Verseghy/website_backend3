@@ -3,8 +3,9 @@
 //! the writer that every table step uses (`tasks::import_mysql::writer`).
 //!
 //! - **A row that a rule of the target refuses** ([`RowRefusal`]): a
-//!   `NOT NULL`, CHECK, unique or foreign-key rule of the database, or a
-//!   field rule of `src/domain/` that the import keeps ([`TargetRule`]).
+//!   `NOT NULL`, CHECK, unique or foreign-key rule of the database, a field
+//!   rule of `src/domain/` that the import keeps, or the documented form of
+//!   a legacy value that the import copies ([`TargetRule`]).
 //!   `apply` stops at the first; a dry run leaves the row out, lists it and
 //!   fails at its end (ADR 0047 §2). A field rule's refusal is collected like
 //!   a constraint's, because D49, which that ADR records, has a dry run "list
@@ -20,7 +21,8 @@
 //! - **The checks V1, V2 and V3** of an entity table ([`verify_table`], §10),
 //!   and V1 of a join table ([`verify_links`]), which has no id.
 //! - **The table's part of the run report** ([`TableReport`], §11.3), with
-//!   V7 for a table whose rows name files ([`super::files`]).
+//!   V7 for a table whose rows name files ([`super::files`]) and V4 for a
+//!   table whose step compares column digests ([`super::digests`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -32,8 +34,8 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
 use super::{
-    defects::DefectId, files::TableFiles, options::format_instant, resolutions::FileDigest,
-    source_tables::SourceTable, values::RowKey,
+    defects::DefectId, digests::TableDigests, files::TableFiles, options::format_instant,
+    resolutions::FileDigest, source_tables::SourceTable, values::RowKey,
 };
 use crate::domain::input::{FieldError, char_count, trim};
 
@@ -67,6 +69,19 @@ pub enum TargetRule {
     /// constraint repeats (data-migration.md §4.3: the importer calls the
     /// domain validators on every row).
     Field(FieldError),
+    /// The form that data-migration.md §6 documents for a legacy value that
+    /// is copied verbatim, which no admin save writes and no constraint
+    /// checks, such as a legacy preview token (§6.1). A value of another form
+    /// is no value the rules were written for, so the row is refused like
+    /// one that a field rule refuses, and the message names the form, never
+    /// the value.
+    LegacyForm {
+        /// The target column.
+        column: &'static str,
+        /// The documented form, as the end of a sentence that starts with
+        /// "is not": `80 ASCII letters and digits`.
+        form: &'static str,
+    },
 }
 
 impl TargetRule {
@@ -122,7 +137,8 @@ impl TargetRule {
 
 impl fmt::Display for TargetRule {
     /// `CHECK labels_color_format`, `NOT NULL name`, `field rule: name is
-    /// required, ...`.
+    /// required, ...`, `legacy form rule: preview_token is not 80 ASCII
+    /// letters and digits`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotNull { column } => write!(f, "NOT NULL {column}"),
@@ -130,6 +146,9 @@ impl fmt::Display for TargetRule {
             Self::Unique { constraint } => write!(f, "UNIQUE {constraint}"),
             Self::ForeignKey { constraint } => write!(f, "FOREIGN KEY {constraint}"),
             Self::Field(error) => write!(f, "field rule: {error}"),
+            Self::LegacyForm { column, form } => {
+                write!(f, "legacy form rule: {column} is not {form}")
+            }
         }
     }
 }
@@ -174,6 +193,23 @@ pub enum Exemption {
         /// The most characters a save accepts.
         max: usize,
     },
+    /// A gallery entry is no image: an upload takes images only (ADR 0015
+    /// §6), but the legacy non-image entries stay and are still served
+    /// (§6.1, parity POS-F02). The next save keeps them.
+    ImagesOnly {
+        /// The entry's place in the imported gallery, counted from 1. Its
+        /// name is not shown: §11.3 shows no stored value.
+        position: usize,
+    },
+    /// A draft without a date. Every save sets one (ADR 0018 §1.3), so the
+    /// next save of the draft asks for it (parity POS-H14). A published post
+    /// without one is the CHECK `posts_published_has_date`'s to refuse.
+    DateRequired,
+    /// A draft without an index image. A save may replace the image and
+    /// never clear it, so the next save of the draft asks for one (parity
+    /// POS-H13). A published post without one is the CHECK
+    /// `posts_published_has_index_image`'s to refuse (D3).
+    IndexImageRequired,
 }
 
 impl Exemption {
@@ -182,16 +218,27 @@ impl Exemption {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LengthLimit { .. } => "length_limit",
+            Self::ImagesOnly { .. } => "images_only",
+            Self::DateRequired => "date_required",
+            Self::IndexImageRequired => "index_image_required",
         }
     }
 }
 
 impl fmt::Display for Exemption {
-    /// `65 characters, over the limit of 64`.
+    /// `65 characters, over the limit of 64`, `entry 3 is no JPEG, PNG, GIF
+    /// or WebP image`, and so on.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LengthLimit { chars, max } => {
                 write!(f, "{chars} characters, over the limit of {max}")
+            }
+            Self::ImagesOnly { position } => {
+                write!(f, "entry {position} is no JPEG, PNG, GIF or WebP image")
+            }
+            Self::DateRequired => f.write_str("a draft without a date; its next save sets one"),
+            Self::IndexImageRequired => {
+                f.write_str("a draft without an index image; its next save sets one")
             }
         }
     }
@@ -384,6 +431,9 @@ pub struct TableReport {
     /// V7, the files that the written rows name, or `None` for a table whose
     /// rows name none.
     pub files: Option<TableFiles>,
+    /// V4, the column digests, or `None` for a table whose step compares
+    /// none yet ([`super::digests`]).
+    pub digests: Option<TableDigests>,
 }
 
 impl TableReport {
@@ -411,6 +461,7 @@ impl TableReport {
                 v3: CheckOutcome::NotRun,
             },
             files: None,
+            digests: None,
         }
     }
 
@@ -707,6 +758,20 @@ mod tests {
              admin before the final dump, or the importer gets a rule or a resolution entry for it \
              (§8). Never edit the legacy database (ADR 0017 §4)"
         );
+        // The form is named, never the value.
+        let refusal = RowRefusal {
+            table: "posts",
+            key: RowKey::id(92),
+            rule: TargetRule::LegacyForm {
+                column: "preview_token",
+                form: "80 ASCII letters and digits",
+            },
+        };
+        assert_eq!(
+            refusal.to_string(),
+            "`posts` id 92 is refused by legacy form rule: preview_token is not 80 ASCII letters \
+             and digits"
+        );
     }
 
     #[test]
@@ -714,6 +779,30 @@ mod tests {
         let exemption = Exemption::LengthLimit { chars: 65, max: 64 };
         assert_eq!(exemption.as_str(), "length_limit");
         assert_eq!(exemption.to_string(), "65 characters, over the limit of 64");
+    }
+
+    #[test]
+    fn the_post_exemptions_have_names_and_show_no_stored_value() {
+        for (exemption, name, detail) in [
+            (
+                Exemption::ImagesOnly { position: 3 },
+                "images_only",
+                "entry 3 is no JPEG, PNG, GIF or WebP image",
+            ),
+            (
+                Exemption::DateRequired,
+                "date_required",
+                "a draft without a date; its next save sets one",
+            ),
+            (
+                Exemption::IndexImageRequired,
+                "index_image_required",
+                "a draft without an index image; its next save sets one",
+            ),
+        ] {
+            assert_eq!(exemption.as_str(), name);
+            assert_eq!(exemption.to_string(), detail);
+        }
     }
 
     #[test]

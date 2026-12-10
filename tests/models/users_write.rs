@@ -45,7 +45,7 @@ fn input(name: &str, email: &str) -> UserInput {
 }
 
 /// Creates and commits an account as the system, and returns the stored row.
-async fn create(db: &DatabaseConnection, email: &str) -> Model {
+pub(super) async fn create(db: &DatabaseConnection, email: &str) -> Model {
     let txn = db.begin().await.expect("begin");
     let user = Model::create(&txn, Actor::System, &input("Próba Anna", email), None)
         .await
@@ -79,7 +79,7 @@ async fn edit(db: &DatabaseConnection, id: i64, next: &UserInput) -> ModelResult
 }
 
 /// The stored account `id`.
-async fn stored(db: &DatabaseConnection, id: i64) -> Model {
+pub(super) async fn stored(db: &DatabaseConnection, id: i64) -> Model {
     let user = Entity::find_by_id(id).one(db).await;
     user.expect("read the account").expect("the account exists")
 }
@@ -98,7 +98,7 @@ async fn totals(db: &DatabaseConnection) -> [u64; 3] {
 
 /// The accounts under the safety-net helper: each update a longer name and
 /// address.
-struct UserSaves;
+pub(super) struct UserSaves;
 
 impl SafetyNetEntity for UserSaves {
     type Snapshot = UserRevision;

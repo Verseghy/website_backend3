@@ -374,11 +374,13 @@ pub enum ErrorCode {
     #[serde(rename = "user.grant_not_held")]
     UserGrantNotHeld,
     /// `403`: the last active, live holder of the `admin` role would lose it
-    /// (`field`: `roles`) or be deactivated (no `field`).
+    /// (`field`: `roles`), be deactivated or be moved to the trash (no
+    /// `field`).
     #[serde(rename = "user.last_admin")]
     UserLastAdmin,
     /// `403`: an account without the `admin` role issued a credential for an
-    /// account that has it, or deactivated or activated such an account.
+    /// account that has it, or deactivated, activated, deleted or restored
+    /// such an account.
     #[serde(rename = "user.admin_account")]
     UserAdminAccount,
     /// `403`: an account issued a credential for itself. It changes its own
@@ -390,7 +392,7 @@ pub enum ErrorCode {
     /// hold. An admin, or an account manager who holds all of them, issues it.
     #[serde(rename = "user.more_rights")]
     UserMoreRights,
-    /// `403`: an account deactivated or activated itself.
+    /// `403`: an account deactivated, activated or deleted itself.
     #[serde(rename = "user.own_state")]
     UserOwnState,
     /// `422`: a path that is not one of the media library: outside
@@ -710,7 +712,7 @@ impl ErrorCode {
                  that holds the permission"
             }
             Self::UserLastAdmin => {
-                "The last active admin cannot lose the admin role or be deactivated"
+                "The last active admin cannot lose the admin role, be deactivated or be deleted"
             }
             Self::UserAdminAccount => {
                 "Only an account with the admin role can do this to an account that has it"
@@ -722,7 +724,7 @@ impl ErrorCode {
                 "A credential can be issued only for an account whose every permission the issuer \
                  holds"
             }
-            Self::UserOwnState => "An account cannot deactivate or activate itself",
+            Self::UserOwnState => "An account cannot deactivate, activate or delete itself",
             Self::MediaInvalidPath => "The path is not one of the media library",
             Self::MediaInvalidName => {
                 "The name holds a slash, a backslash or a control character, or starts with a dot"

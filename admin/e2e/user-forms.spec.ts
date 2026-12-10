@@ -6,10 +6,11 @@
  * which the form shows read only and the server refuses to change (ADR 0007
  * §6).
  *
- * It needs the seed account, which it never changes. Accounts have no trash
- * yet, so the one that a run creates stays in the local E2E database. Its name
- * sorts after the seed account's, which `users.spec.ts` looks for on the first
- * page of the list, and holds none of the terms that it searches for.
+ * It needs the seed account, which it never changes. Accounts have no
+ * permanent delete (their anonymisation comes with its own slice), so the one
+ * that a run creates stays in the local E2E database. Its name sorts after the
+ * seed account's, which `users.spec.ts` looks for on the first page of the
+ * list, and holds none of the terms that it searches for.
  */
 import { randomUUID } from "node:crypto"
 

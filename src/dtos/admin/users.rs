@@ -20,6 +20,12 @@
 //! answer the account, or the guard that refuses the change
 //! ([`state_refusal_envelope`]). `POST /api/admin/users/bulk-deactivate` reads
 //! and answers what a resource's bulk delete does (`super::trash`).
+//!
+//! `DELETE /api/admin/users/{id}` and `POST /api/admin/users/{id}/restore`
+//! answer the account too, or the same guards' refusal, and the bulk delete
+//! and restore of the list are `super::trash`'s. The list of the trash
+//! (`trashed=true`) sends each account with `deleted`, when and by whom it was
+//! deleted; no other answer has the member.
 
 use std::collections::BTreeSet;
 
@@ -30,6 +36,7 @@ use ts_rs::TS;
 use super::{
     authz::{Permission, Role},
     error::{ErrorCode, ErrorEnvelope},
+    trash::DeletionResponse,
     write::deserialize_object,
 };
 use crate::domain::{
@@ -65,9 +72,14 @@ pub struct UserResponse {
     #[ts(type = "string | null")]
     pub last_login_at: Option<DateTime<Utc>>,
     /// When the account was moved to the trash, as an RFC 3339 instant in
-    /// UTC; `null` for a live account. The list holds live accounts only.
+    /// UTC; `null` for a live account. The list holds live accounts only,
+    /// unless it shows the trash.
     #[ts(type = "string | null")]
     pub deleted_at: Option<DateTime<Utc>>,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
 }
 
 /// The body of a new account, `POST /api/admin/users`: its name and e-mail
@@ -209,9 +221,9 @@ pub fn grant_refusal_envelope(refusal: GrantRefusal) -> ErrorEnvelope {
     }
 }
 
-/// The admin error envelope of a deactivation or an activation that a guard of
-/// ADR 0007 §6 refuses: a `403` with the guard's own code. It has no `field`,
-/// because no input asked for it.
+/// The admin error envelope of a deactivation, an activation, a delete or a
+/// restore that a guard of ADR 0007 §6 refuses: a `403` with the guard's own
+/// code. It has no `field`, because no input asked for it.
 ///
 /// - `guard`: the guard.
 #[must_use]
@@ -243,7 +255,7 @@ mod tests {
     use super::*;
     use crate::{
         domain::{authz, users::NAME_FIELD},
-        dtos::admin::write::UpdateRequest,
+        dtos::admin::{history::ActorResponse, write::UpdateRequest},
     };
 
     #[test]
@@ -399,20 +411,34 @@ mod tests {
             active: true,
             last_login_at: Some(at("2026-10-24T12:05:00Z")),
             deleted_at: None,
+            deleted: None,
         };
-        assert_eq!(
-            serde_json::to_value(account).expect("serializes"),
-            json!({
-                "id": 7,
-                "name": "Próba Szerkesztő",
-                "email": "proba@example.test",
-                "roles": ["writer"],
-                "extra_permissions": ["view logs"],
-                "active": true,
-                "last_login_at": "2026-10-24T12:05:00Z",
-                "deleted_at": null,
-            })
-        );
+        let mut stored = json!({
+            "id": 7,
+            "name": "Próba Szerkesztő",
+            "email": "proba@example.test",
+            "roles": ["writer"],
+            "extra_permissions": ["view logs"],
+            "active": true,
+            "last_login_at": "2026-10-24T12:05:00Z",
+            "deleted_at": null,
+        });
+        assert_eq!(serde_json::to_value(&account).expect("serializes"), stored);
+
+        // The list of the trash adds when and by whom.
+        let trashed = UserResponse {
+            active: false,
+            deleted_at: Some(at("2026-11-15T08:30:00Z")),
+            deleted: Some(DeletionResponse {
+                at: at("2026-11-15T08:30:00Z"),
+                by: ActorResponse::System,
+            }),
+            ..account
+        };
+        stored["active"] = json!(false);
+        stored["deleted_at"] = json!("2026-11-15T08:30:00Z");
+        stored["deleted"] = json!({"at": "2026-11-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(serde_json::to_value(&trashed).expect("serializes"), stored);
     }
 
     #[test]

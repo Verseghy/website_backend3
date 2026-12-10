@@ -1,12 +1,16 @@
 /**
  * The readers of one account and of an issued reset link, the request of a
- * save, the address of a role's accounts, and the steps of an account's state.
+ * save, the address of a role's accounts, the steps of an account's state, and
+ * its trash, which has no purge.
  */
 import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { UserResponse } from "@/bindings/UserResponse"
-import { createDataProvider } from "@/data-provider/data-provider"
+import {
+  DataProviderNotImplementedError,
+  createDataProvider,
+} from "@/data-provider/data-provider"
 import { UnreadableAnswerError } from "@/data-provider/list-handlers"
 
 import {
@@ -43,6 +47,15 @@ describe("parseUser", () => {
     expect(parseUser(other)).toEqual(other)
   })
 
+  it("reads the deletion that the list of the trash sends with an account", () => {
+    const at = "2026-11-15T08:00:00Z"
+    const by = { kind: "user", name: "Próba Admin", active: true } as const
+    const trashed = { ...USER, active: false, deleted_at: at }
+    expect(
+      parseUser({ ...trashed, deleted: { at, by: { ...by, id: 3 } } })
+    ).toEqual({ ...trashed, deleted: { at, by } })
+  })
+
   it.each([
     ["no object", null],
     ["a list", [USER]],
@@ -56,6 +69,7 @@ describe("parseUser", () => {
     ["a sign-in that is no instant", { ...USER, last_login_at: "soha" }],
     ["no sign-in member", { ...USER, last_login_at: undefined }],
     ["no trash member", { ...USER, deleted_at: undefined }],
+    ["a deletion that is no deletion", { ...USER, deleted: { at: "tegnap" } }],
   ])("refuses %s", (_case, value) => {
     expect(parseUser(value)).toBeUndefined()
   })
@@ -174,6 +188,70 @@ describe("the steps of an account's state", () => {
       "/api/admin/users/bulk-deactivate",
       JSON.stringify({ ids: [7, 3] }),
     ])
+  })
+})
+
+describe("the trash of the accounts", () => {
+  /**
+   * The accounts' provider whose every answer is `body`.
+   *
+   * @param body - the answer's body.
+   * @returns the provider and the `fetch` stub.
+   */
+  const answering = (body: unknown) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(body)
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { users: createUserHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    return { fetch, provider }
+  }
+
+  it("deletes and restores one account at its routes, and returns it", async () => {
+    const { fetch, provider } = answering({ ...USER, extra: 1 })
+    await expect(
+      provider.delete("users", { id: 7, previousData: USER })
+    ).resolves.toEqual({ data: USER })
+    await expect(provider.restore("users", { id: 7 })).resolves.toEqual({
+      data: USER,
+    })
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["DELETE", "/api/admin/users/7"],
+      ["POST", "/api/admin/users/7/restore"],
+    ])
+  })
+
+  it.each([
+    ["trashMany", "/api/admin/users/delete"],
+    ["restoreMany", "/api/admin/users/restore"],
+  ] as const)(
+    "sends %s with the ids, and returns what became of each",
+    async (method, path) => {
+      const records = [7, 3].map((id) => ({ resource: "users", id }))
+      const results = records.map((record) => ({ ...record, refusal: null }))
+      const { fetch, provider } = answering({ results })
+      await expect(provider[method]("users", { records })).resolves.toEqual({
+        data: results,
+      })
+      const [url, init] = fetch.mock.calls[0]
+      expect([init?.method, url, init?.body]).toEqual([
+        "POST",
+        path,
+        JSON.stringify({ ids: [7, 3] }),
+      ])
+    }
+  )
+
+  it("has no purge, since an account is anonymised instead, and sends nothing", async () => {
+    const { fetch, provider } = answering({ ...USER })
+    await expect(provider.purge("users", { id: 7 })).rejects.toThrow(
+      DataProviderNotImplementedError
+    )
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
 

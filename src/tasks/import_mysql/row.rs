@@ -19,9 +19,10 @@
 
 use std::num::NonZeroU32;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use loco_rs::{Error, Result};
-use sqlx::{MySql, Row, mysql::MySqlRow};
+use serde_json::Value;
+use sqlx::{MySql, Row, mysql::MySqlRow, types::Json};
 
 use super::source::source_error;
 use crate::domain::import_mysql::{
@@ -98,6 +99,20 @@ impl<'r> LegacyRow<'r> {
         self.cell(column).reference(value).map_err(Error::msg)
     }
 
+    /// The id of another row in `column`, unchanged, or `None` for NULL,
+    /// which stays NULL (data-migration.md §5.3).
+    ///
+    /// - `column`: an unsigned integer column that admits NULL.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::reference`], but for NULL.
+    pub fn optional_reference(&self, column: &'static str) -> Result<Option<i64>> {
+        self.value::<u64>(column)?
+            .map(|value| self.cell(column).reference(value).map_err(Error::msg))
+            .transpose()
+    }
+
     /// The text in `column`, verbatim.
     ///
     /// - `column`: a text column that is `NOT NULL`.
@@ -137,6 +152,54 @@ impl<'r> LegacyRow<'r> {
     /// A column that is missing or of another type.
     pub fn optional_instant(&self, column: &'static str) -> Result<Option<DateTime<Utc>>> {
         self.value(column)
+    }
+
+    /// The instant in the `DATETIME` column `column`, which Laravel wrote as
+    /// UTC wall time and the import reads as UTC (data-migration.md §5.2).
+    /// The driver decodes a `DATETIME` with no conversion of time zone.
+    ///
+    /// - `column`: a `DATETIME` column that is `NOT NULL`.
+    ///
+    /// # Errors
+    ///
+    /// A value that is NULL, or a column that is missing or of another type.
+    /// MySQL's zero `DATETIME`, `0000-00-00 00:00:00`, counts as NULL: the
+    /// driver reads it so ([`Self::optional_date`]), and the run stops on it.
+    pub fn utc_datetime(&self, column: &'static str) -> Result<DateTime<Utc>> {
+        self.required(column)
+    }
+
+    /// The calendar day in the `DATE` column `column`, or `None` for NULL.
+    ///
+    /// MySQL's zero date, `0000-00-00`, is `None` too: sqlx-mysql 0.9.1
+    /// reads a zero `DATE`, `DATETIME` or `TIMESTAMP` as NULL and does not
+    /// make the raw value public, so this reader cannot tell the two apart.
+    /// A zero date therefore imports as no date: the table's CHECK refuses a
+    /// published post without one, and a draft is listed as exempted from
+    /// the date rule (data-migration.md §4.3). The legacy data holds no zero
+    /// date (research: SYNTHESIS §4.6.1, §4.10), and Laravel's strict
+    /// session refused one (`NO_ZERO_DATE`).
+    ///
+    /// - `column`: a `DATE` column that admits NULL.
+    ///
+    /// # Errors
+    ///
+    /// A column that is missing or of another type.
+    pub fn optional_date(&self, column: &'static str) -> Result<Option<NaiveDate>> {
+        self.value(column)
+    }
+
+    /// The JSON value in the `json` column `column`, as MySQL returns it.
+    ///
+    /// - `column`: a `json` column that is `NOT NULL`. MySQL accepts only
+    ///   valid JSON into one, so its value always parses.
+    ///
+    /// # Errors
+    ///
+    /// A value that is NULL or does not parse, or a column that is missing or
+    /// of another type.
+    pub fn json(&self, column: &'static str) -> Result<Value> {
+        self.required::<Json<Value>>(column).map(|json| json.0)
     }
 
     /// The flag in the `tinyint(1)` column `column`.
