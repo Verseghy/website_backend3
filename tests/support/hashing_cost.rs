@@ -1,6 +1,32 @@
-//! The check that several paths spend the same password hashing, for the
-//! tests that no answer's time tells whether a password was right or an
+//! The checks of the password hashing that a path spends, in CPU time, for
+//! the tests that no answer's time tells whether a password was right or an
 //! account exists (ADR 0023 §3; research: DECISIONS R39 (D171)).
+//!
+//! [`assert_same_hashing_cost`] measures paths against each other, so it
+//! holds only for paths of a few hashes. Its tolerance is half of one hash,
+//! while the CPU time of a path varies under load by an amount that grows
+//! with the path: on a busy machine, a path of ten Argon2id verifications
+//! varies from one run to the next by about one of them, so no number of
+//! rounds that a test can afford tells nine from ten. A test therefore times
+//! paths of a password check and at most a hash or two beside it, and proves
+//! a cost of many hashes by counting them instead. The blocking helpers that
+//! spend many hashes take the hashing as an argument for that: the comparison
+//! of a typed recovery code its verification
+//! (`users::find_open_recovery_code`,
+//! `users::check_password_and_recovery_code`), and the new codes' check
+//! their hashing (`users::check_password_for_new_codes`). A test gives the
+//! helper the real hashing with a counter around it, and times one hash, or
+//! the password's check, alone. Counting, unlike timing, gives the same
+//! answer on every machine.
+//!
+//! The count is taken on the blocking helper, not on the model method that
+//! runs it in a hashing permit. [`assert_hashing_cost_floor`] covers that
+//! method: it checks that each of its paths costs, beyond its password
+//! check, at least half of the hashes that the count proved. Load cannot
+//! make that fail, and a method that skips the counted hashes, or stops
+//! after a few of them, does not pass it. What the two leave out is a model
+//! method that does not run its helper and still spends at least half of
+//! the hashes.
 
 use std::time::Duration;
 
@@ -33,7 +59,8 @@ impl CpuInstant {
 
 /// Asserts that every one of `paths` costs the same, up to half of one hash.
 ///
-/// - `paths`: the paths to compare.
+/// - `paths`: the paths to compare, each of a few hashes at most (the module
+///   documentation says why).
 /// - `run`: takes one of them once.
 ///
 /// A path that skipped a bcrypt or an Argon2id hash which the others compute
@@ -77,4 +104,86 @@ pub async fn assert_same_hashing_cost<P: Copy>(paths: &[P], run: impl AsyncFn(P)
         }
     }
     panic!("the paths differ by more than half of {cheaper_check:?}: {fastest:?}");
+}
+
+/// How many times [`assert_hashing_cost_floor`] runs each path.
+///
+/// Only the cheapest run of a path counts, and load only makes a run dearer,
+/// so more rounds cannot make a path that spends all its hashes fail. They
+/// make a path that skipped most of them fail more surely: it passes only if
+/// every one of its runs is several hashes dearer than it should be. Four
+/// keep the cost of a path of ten hashes at a few seconds on a slow machine.
+const FLOOR_ROUNDS: usize = 4;
+
+/// Asserts that every one of `paths` costs at least what `beside` costs for
+/// it and half of `hashes` Argon2id hashes or verifications (the two cost
+/// the same).
+///
+/// - `paths`: the paths to check, each of many hashes.
+/// - `hashes`: how many Argon2id hashes or verifications each path makes
+///   besides what `beside` does, as a test has proven by counting them in
+///   the blocking helper that the path runs (the module documentation says
+///   why).
+/// - `beside`: takes, for one of `paths`, what the path spends besides those
+///   hashes, such as the password's check, once; `async |_| {}` when it
+///   spends nothing else. The floor is above it, so that a path that skipped
+///   the counted hashes fails whatever its password check costs: a bcrypt
+///   hash costs several Argon2id verifications on some machines and about
+///   one on others.
+/// - `run`: takes one of them once.
+///
+/// The unit is the cheapest of the single Argon2id verifications that the
+/// check measures, one after each run of a path, so that both see the same
+/// load. A path that makes all of its hashes costs at least what `beside`
+/// costs and that many units, because load only makes a run dearer, so it
+/// passes with a margin of half of its hashes, far more than the noise of a
+/// busy machine. A path that spends less than half of them beside `beside`,
+/// for example one that skipped them, or stopped at the first, fails, but for
+/// a run in which every one of its [`FLOOR_ROUNDS`] runs was dearer than it
+/// should be by half of its hashes. It cannot tell a path that skipped a few
+/// hashes: that is the count's part.
+///
+/// # Panics
+///
+/// When a path costs less than its floor, naming it by its index in
+/// `paths`, and when `hashes` is less than two, which gives no floor.
+pub async fn assert_hashing_cost_floor<P: Copy>(
+    paths: &[P],
+    hashes: usize,
+    beside: impl AsyncFn(P),
+    run: impl AsyncFn(P),
+) {
+    assert!(
+        hashes >= 2,
+        "a floor of half of {hashes} hashes checks nothing; time the path with \
+         assert_same_hashing_cost"
+    );
+    let half = u32::try_from(hashes / 2).expect("a test counts fewer hashes than u32 holds");
+    let mut fastest = vec![Duration::MAX; paths.len()];
+    let mut fastest_beside = vec![Duration::MAX; paths.len()];
+    let mut one = Duration::MAX;
+    for _ in 0..FLOOR_ROUNDS {
+        for (index, path) in paths.iter().enumerate() {
+            let start = CpuInstant::now();
+            run(*path).await;
+            fastest[index] = start.elapsed().min(fastest[index]);
+            let start = CpuInstant::now();
+            beside(*path).await;
+            fastest_beside[index] = start.elapsed().min(fastest_beside[index]);
+            let start = CpuInstant::now();
+            users::verify_dummy_password(PASSWORD);
+            one = one.min(start.elapsed());
+        }
+    }
+    for (index, (fastest, beside)) in fastest.iter().zip(&fastest_beside).enumerate() {
+        // Half of `hashes` units, rounded down for an odd number, above what
+        // the path spends besides them.
+        let floor = *beside + one * half;
+        assert!(
+            *fastest >= floor,
+            "path {index} cost {fastest:?}, below its floor of {floor:?} ({beside:?} beside the \
+             hashes, and half of {hashes} hashes of {one:?} each): it skips most of them, or \
+             does not run what the count proved"
+        );
+    }
 }

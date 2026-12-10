@@ -30,8 +30,15 @@
 //! from the operating system, ten for each code. A set never holds one code
 //! twice ([`recovery_code_set`]): two codes are the same only if 50 random
 //! bits repeat, and the caller then draws the whole set again.
+//!
+//! A typed code is compared with the hashes of the open codes by
+//! [`find_open_code`], which spends [`RECOVERY_CODE_COUNT`] verifications
+//! whatever it finds. The verification, which hashes, is an argument too:
+//! the caller runs it under a hashing permit, and a test counts it.
 
 use std::fmt;
+
+use super::password_hash::DUMMY_PASSWORD_HASH;
 
 /// How many codes a set has (ADR 0006 §6).
 pub const RECOVERY_CODE_COUNT: usize = 10;
@@ -173,6 +180,55 @@ pub fn typed_recovery_code(typed: &str) -> Result<RecoveryCode, RecoveryCodeForm
     }
 }
 
+/// Which of an account's open codes a typed code is: the index in `open` of
+/// the first hash that the code matches, or `None`. Every call costs the same
+/// number of verifications, [`RECOVERY_CODE_COUNT`], whatever it finds.
+///
+/// - `open`: the Argon2id hashes of the account's open codes, in the order
+///   they were stored. A set has [`RECOVERY_CODE_COUNT`] codes, so at most
+///   that many are open.
+/// - `verify`: one Argon2id verification of the typed code against the hash
+///   it is given: whether the code is the one that the hash was made of. The
+///   caller passes the real verification (`users::verify_recovery_code`),
+///   which blocks; a test passes one that also counts what it is given.
+///
+/// The hashes are salted, so a code cannot be looked up: it is verified
+/// against each of them. `verify` is given every hash of `open`, in order,
+/// and after a match too, then [`DUMMY_PASSWORD_HASH`] once for each code
+/// that the set no longer has open, which costs what an open code's hash
+/// costs (the same Argon2id parameters). So the time of a refusal that comes
+/// after the comparison (`429` when others locked the address meanwhile,
+/// `503`) tells neither which code matched nor how many are left
+/// (ADR 0006 §4, "Same answer for every failure"; ADR 0023 §3). More than
+/// [`RECOVERY_CODE_COUNT`] open hashes, which no stored set has, are each
+/// verified, with no dummy.
+///
+/// `verify` is a parameter so that the comparison stays pure (rule 1 of
+/// ADR 0008) and the number of verifications is proven by counting them: a
+/// check of their time could not tell nine verifications from ten on a busy
+/// machine. A closure costs nothing at run time: the compiler makes a copy
+/// of this function for the caller's verification.
+pub fn find_open_code<'hash>(
+    open: impl IntoIterator<Item = &'hash str>,
+    mut verify: impl FnMut(&str) -> bool,
+) -> Option<usize> {
+    let mut found = None;
+    let mut verified = 0;
+    for (index, hash) in open.into_iter().enumerate() {
+        // Every hash is verified, after a match too.
+        let matches = verify(hash);
+        if matches && found.is_none() {
+            found = Some(index);
+        }
+        verified += 1;
+    }
+    for _ in verified..RECOVERY_CODE_COUNT {
+        // Only the time spent matters: no code was made of the dummy hash.
+        let _ = verify(DUMMY_PASSWORD_HASH);
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -306,6 +362,97 @@ mod tests {
         );
     }
 
+    /// What [`find_open_code`] gave its verification, in order, and what it
+    /// found, for the open hashes `open`, with a verification that answers
+    /// the `n`-th hash it is given with `answers[n]` (`false` past the end).
+    fn comparison(open: &[&str], answers: &[bool]) -> (Vec<String>, Option<usize>) {
+        let mut given = Vec::new();
+        let found = find_open_code(open.iter().copied(), |hash| {
+            let answer = answers.get(given.len()).copied().unwrap_or(false);
+            given.push(hash.to_owned());
+            answer
+        });
+        (given, found)
+    }
+
+    /// `open` followed by the dummy hash until a set's count is reached: what
+    /// the comparison gives its verification.
+    fn open_then_dummies(open: &[&str]) -> Vec<String> {
+        let mut expected: Vec<String> = open.iter().map(|hash| (*hash).to_owned()).collect();
+        while expected.len() < RECOVERY_CODE_COUNT {
+            expected.push(DUMMY_PASSWORD_HASH.to_owned());
+        }
+        expected
+    }
+
+    /// Invented stand-ins for the hashes of `count` open codes; the
+    /// verification of these tests never reads them.
+    fn invented_hashes(count: usize) -> Vec<String> {
+        (0..count).map(|index| format!("open-{index}")).collect()
+    }
+
+    #[test]
+    fn a_typed_code_is_verified_against_every_open_hash_then_the_dummy() {
+        let (given, found) = comparison(&["a", "b", "c"], &[false, true, false]);
+        assert_eq!(found, Some(1));
+        assert_eq!(given, open_then_dummies(&["a", "b", "c"]));
+        assert_eq!(given.len(), RECOVERY_CODE_COUNT);
+    }
+
+    #[test]
+    fn every_path_costs_a_set_of_verifications() {
+        // Every number of open codes a set can have, with no match and with a
+        // match at each place: ten hashes for the verification on each path.
+        for open_count in 0..=RECOVERY_CODE_COUNT {
+            let hashes = invented_hashes(open_count);
+            let open: Vec<&str> = hashes.iter().map(String::as_str).collect();
+            for matched in (0..open_count).map(Some).chain([None]) {
+                let answers: Vec<bool> = (0..open_count).map(|at| Some(at) == matched).collect();
+                let (given, found) = comparison(&open, &answers);
+                assert_eq!(found, matched, "{open_count} open");
+                assert_eq!(given, open_then_dummies(&open), "{open_count} open");
+            }
+        }
+    }
+
+    #[test]
+    fn a_match_does_not_end_the_comparison() {
+        let hashes = invented_hashes(RECOVERY_CODE_COUNT);
+        let open: Vec<&str> = hashes.iter().map(String::as_str).collect();
+        let (given, found) = comparison(&open, &[true]);
+        assert_eq!(found, Some(0));
+        assert_eq!(given, hashes);
+    }
+
+    #[test]
+    fn the_first_match_counts() {
+        let (given, found) = comparison(&["a", "b", "c", "d"], &[false, true, true, true]);
+        assert_eq!(found, Some(1));
+        assert_eq!(given.len(), RECOVERY_CODE_COUNT);
+    }
+
+    #[test]
+    fn the_dummy_never_matches_an_open_code() {
+        // A verification that says yes to everything finds nothing in an
+        // empty set: the dummy's answer is not looked at.
+        let mut given = 0;
+        let found = find_open_code(Vec::<&str>::new(), |_| {
+            given += 1;
+            true
+        });
+        assert_eq!(found, None);
+        assert_eq!(given, RECOVERY_CODE_COUNT);
+    }
+
+    #[test]
+    fn more_open_hashes_than_a_set_has_are_each_verified_with_no_dummy() {
+        let hashes = invented_hashes(RECOVERY_CODE_COUNT + 2);
+        let open: Vec<&str> = hashes.iter().map(String::as_str).collect();
+        let (given, found) = comparison(&open, &[]);
+        assert_eq!(found, None);
+        assert_eq!(given, hashes);
+    }
+
     /// A typed spelling of `code`: each character in either case, a
     /// look-alike where it has one, and separators in between.
     fn spelling(code: &str, choices: &[(bool, bool, u8)]) -> String {
@@ -388,6 +535,23 @@ mod tests {
                     prop_assert!(typed.chars().any(|c| !c.is_whitespace() && c != '-'));
                 }
             }
+        }
+
+        #[test]
+        fn a_comparison_verifies_every_open_hash_and_a_set_in_all(
+            open in proptest::collection::vec("\\PC{0,12}", 0..=RECOVERY_CODE_COUNT + 2),
+            answers in proptest::collection::vec(any::<bool>(), 0..=RECOVERY_CODE_COUNT + 4),
+        ) {
+            let open: Vec<&str> = open.iter().map(String::as_str).collect();
+            let (given, found) = comparison(&open, &answers);
+            // Each open hash once, in order, then the dummy up to a set's
+            // count, however the verification answers.
+            prop_assert_eq!(&given[..open.len()], &open[..]);
+            prop_assert!(given[open.len()..].iter().all(|hash| hash == DUMMY_PASSWORD_HASH));
+            prop_assert_eq!(given.len(), open.len().max(RECOVERY_CODE_COUNT));
+            // The first open hash that matched, never a dummy.
+            let first = answers.iter().take(open.len()).position(|&answer| answer);
+            prop_assert_eq!(found, first);
         }
     }
 }
