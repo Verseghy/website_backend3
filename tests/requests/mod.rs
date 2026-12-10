@@ -2,6 +2,7 @@
 //! whole middleware stack exactly as in production.
 
 mod account;
+mod account_recovery_codes;
 mod account_totp;
 mod admin_activity;
 mod admin_authors;
@@ -50,6 +51,7 @@ mod auth_session;
 mod auth_throttle;
 mod auth_token;
 mod auth_totp;
+mod auth_totp_recovery;
 mod authz_matrix;
 mod error_log;
 mod media_upload;

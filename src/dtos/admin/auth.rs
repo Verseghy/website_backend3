@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use loco_rs::prelude::Uuid;
 use serde::{
     Deserialize, Deserializer, Serialize,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+    de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer},
 };
 use ts_rs::TS;
 
@@ -30,6 +30,7 @@ use ts_rs::TS;
 use super::{
     authz::{AccessAction, Permission, Role},
     error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    two_factor::{ONE_FACTOR, SecondFactor, present_string},
     write::deserialize_object,
 };
 use crate::domain::{
@@ -202,26 +203,28 @@ impl<'de> Deserialize<'de> for ChangePasswordRequest {
 }
 
 /// The body of the sign-in's TOTP step, `POST /api/admin/auth/totp`: the
-/// code that the authenticator app shows now (ADR 0006 §4).
+/// code that the authenticator app shows now, or one of the account's
+/// recovery codes in its place (ADR 0006 §4, §6).
 ///
-/// Read only from a JSON object with this member and no other. White space in
-/// the code is dropped; what is left must be six digits. The sign-in it
-/// completes comes in the `__Host-admin_mfa` cookie, never in the body.
-// Exported doc comment above. ADR 0006 §4 also lets the step take a
-// recovery code; that member comes with the recovery codes.
+/// Read only from a JSON object with exactly one of the members `code` and
+/// `recovery_code` and no other. White space in the code is dropped; what is
+/// left must be six digits. A recovery code is read as
+/// `crate::domain::recovery_codes` says. The sign-in it completes comes in
+/// the `__Host-admin_mfa` cookie, never in the body.
+// Exported doc comment above. No `Debug`, as on `SecondFactor`.
 #[derive(Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
-pub struct LoginTotpRequest {
-    /// The code the app shows now, as typed.
-    pub code: String,
-}
+pub struct LoginTotpRequest(pub SecondFactor);
 
 /// The members of a [`LoginTotpRequest`], read by serde's derive, which
 /// refuses any other member.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LoginTotpFields {
-    code: String,
+    #[serde(default, deserialize_with = "present_string")]
+    code: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    recovery_code: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for LoginTotpRequest {
@@ -230,9 +233,16 @@ impl<'de> Deserialize<'de> for LoginTotpRequest {
     ///
     /// - `deserializer`: the JSON body.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let LoginTotpFields { code } =
-            deserialize_object(deserializer, "a JSON object with the member code")?;
-        Ok(Self { code })
+        let LoginTotpFields {
+            code,
+            recovery_code,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the member code or recovery_code",
+        )?;
+        SecondFactor::from_members(code, recovery_code)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom(ONE_FACTOR))
     }
 }
 
@@ -725,17 +735,31 @@ mod tests {
     }
 
     #[test]
-    fn a_totp_step_request_has_exactly_the_code() {
+    fn a_totp_step_request_has_exactly_the_code_or_a_recovery_code() {
         let request: LoginTotpRequest =
             serde_json::from_value(json!({ "code": " 123 456 " })).expect("valid");
         // Read as sent: dropping the white space is the domain's.
-        assert_eq!(request.code, " 123 456 ");
+        assert!(matches!(
+            request,
+            LoginTotpRequest(SecondFactor::Code { code }) if code == " 123 456 "
+        ));
+        let request: LoginTotpRequest =
+            serde_json::from_value(json!({ "recovery_code": "abcde-fghjk" })).expect("valid");
+        assert!(matches!(
+            request,
+            LoginTotpRequest(SecondFactor::RecoveryCode { recovery_code })
+                if recovery_code == "abcde-fghjk"
+        ));
         for invalid in [
             r"{}",
             r#"{"code":123456}"#,
             r#"{"code":null}"#,
+            r#"{"recovery_code":null}"#,
+            r#"{"recovery_code":1}"#,
             r#"{"code":"123456","code":"654321"}"#,
+            r#"{"recovery_code":"a","recovery_code":"b"}"#,
             r#"{"code":"123456","recovery_code":"x"}"#,
+            r#"{"code":null,"recovery_code":"x"}"#,
             r#"{"code":"123456","email":"a@example.test"}"#,
             r#"["123456"]"#,
             r#""123456""#,
@@ -1183,8 +1207,23 @@ mod tests {
             LoginStep::decl(&config),
             r#"type LoginStep = "done" | "change_password" | "totp";"#
         );
-        let totp = LoginTotpRequest::decl(&config);
-        assert!(totp.contains("code: string"), "{totp}");
+        assert_eq!(
+            LoginTotpRequest::decl(&config),
+            "type LoginTotpRequest = SecondFactor;"
+        );
+        // Two objects of one member each, with the members' doc comments.
+        let factor = SecondFactor::decl(&config);
+        let (code, recovery_code) = factor
+            .split_once("} | {")
+            .unwrap_or_else(|| panic!("a union of two objects: {factor}"));
+        assert!(
+            code.starts_with("type SecondFactor = {") && code.contains("code: string,"),
+            "{factor}"
+        );
+        assert!(
+            recovery_code.contains("recovery_code: string,") && !recovery_code.contains("} | {"),
+            "{factor}"
+        );
         let response = LoginResponse::decl(&config);
         assert!(response.contains("step: LoginStep"), "{response}");
         let request = LoginRequest::decl(&config);

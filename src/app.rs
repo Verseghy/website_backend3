@@ -819,7 +819,9 @@ impl Hooks for App {
     /// `user_roles` and `user_permissions` stay with the accounts they
     /// belong to: emptying them alone would strip every kept account of its
     /// roles and grants, a state no operation produces. The
-    /// `password_reset_tokens` stay with them too. `roles` holds the
+    /// `password_reset_tokens` and the two-factor `user_recovery_codes` stay
+    /// with them too: without its codes, an account with two-factor on
+    /// would have lost its way back in. `roles` holds the
     /// four rows that only its migration writes, which nothing would put
     /// back (ADR 0007 §3).
     ///

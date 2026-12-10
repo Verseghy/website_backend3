@@ -1295,7 +1295,13 @@ outside the table; its documentation lists what a text check cannot see.
    hashes, dummy hashes included, with no database connection or transaction
    held across it, and after the throttle check
    (`login_throttle::throttle_check`), whose refusal is answered with
-   `too_many_attempts_response`. Its two steps in the database, the throttle
+   `too_many_attempts_response`. What the `run` hashes beside a password
+   (new recovery codes, a typed recovery code's comparison) is hashed for a
+   wrong password too: a refusal after the hashing, `429` when others locked
+   the address meanwhile or `503`, is the same for both, so its time must
+   not tell that the password was right (ADR 0023 §3; research: DECISIONS
+   R39 (D171)). A model test holds each such path to it with
+   `tests/support/hashing_cost.rs`. Its two steps in the database, the throttle
    check with the lookup before the hashing and the record of the outcome
    after it, each run inside `SignInConnections::step`
    (`src/models/sign_in_connections.rs`; `Attempt::step` in
@@ -1305,10 +1311,12 @@ outside the table; its documentation lists what a text check cannot see.
    change, ADR 0060 an own e-mail address change
    (`controllers/admin/account.rs`), ADR 0065 every check of the current
    password on the own account page, such as turning two-factor sign-in on
-   (ADR 0069) and off (`controllers/admin/two_factor.rs`), ADR 0066 the use
+   (ADR 0069) and off and new recovery codes
+   (`controllers/admin/two_factor.rs`), ADR 0066 the use
    of a one-time reset link (`controllers/admin/credentials.rs`; research:
    DECISIONS R50 (D219)), and ADR 0067 the sign-in's TOTP step, which checks
-   a code, not a password, and completes a password sign-in
+   a code of the app, or a recovery code in its place, not a password, and
+   completes a password sign-in
    (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)). The
    steps of any other check of a password or a code may run on only once an
    ADR names that check, with the maintainer's answer. `Busy` and

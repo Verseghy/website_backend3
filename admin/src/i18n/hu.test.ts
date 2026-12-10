@@ -274,6 +274,7 @@ describe("hu.ts", () => {
       "totp.not_enabled": [],
       "totp.not_started": [],
       "totp.code_malformed": [],
+      "totp.recovery_code_malformed": [],
       "totp.code_wrong": [],
       ...UPLOAD_REFUSAL_PARAMS,
       // The list contract's refusals name their parameter in `field` and

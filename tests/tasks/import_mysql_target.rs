@@ -123,6 +123,10 @@ const NEVER_WRITTEN: &[(&str, &str)] = &[
         "password_reset_tokens",
         "the one-time reset links, which are issued in backend3 only",
     ),
+    (
+        "user_recovery_codes",
+        "the recovery codes of two-factor sign-in, which backend3 alone issues (NEW-09)",
+    ),
 ];
 
 /// Every table of the migrated schema is on one of the lists, so an entity
