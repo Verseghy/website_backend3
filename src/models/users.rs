@@ -95,7 +95,10 @@
 //! sign-in sets `last_login_at`, replaces a legacy bcrypt hash, and writes
 //! `login` ([`ActiveModel::record_sign_in`]). One that goes on to the forced
 //! password change ([`ActiveModel::require_password_change`]) is complete
-//! only with the new password. The rehash writes no entry of its own, because
+//! only with the new password. One of an account with two-factor sign-in on
+//! records its password step ([`ActiveModel::record_password_step`]) and is
+//! complete only with the code ([`Model::sign_in_with_code`] in
+//! `users/two_factor.rs`). The rehash writes no entry of its own, because
 //! ADR 0011 §5 has no such action and the `login` entry already records the
 //! sign-in that made it. Every failed sign-in counts on
 //! the sign-in throttle, and one of a known account writes `login_failed`
@@ -169,7 +172,9 @@ use crate::settings::LoginThrottleSettings;
 
 mod two_factor;
 
-pub use two_factor::{DisableOutcome, EnableOutcome, StartOutcome, StoredSecretError};
+pub use two_factor::{
+    CodeInstants, CodeSignInOutcome, DisableOutcome, EnableOutcome, StartOutcome, StoredSecretError,
+};
 
 /// The roles and the extra grants of the account `$1`, in one statement:
 /// each row carries either a `user_roles.role_id` or a
@@ -447,10 +452,25 @@ pub enum SignInOutcome {
     /// may start a full session ([`password_step`]): the browser gets a
     /// `password_change` session, a script none (ADR 0006 §3, §4).
     MustChangePassword(Box<AcceptedSignIn>),
+    /// The password is right and the account has two-factor sign-in on: the
+    /// TOTP step comes next, and only it opens a session (ADR 0006 §4,
+    /// "Order of steps"). The browser gets an `mfa` token, and the password
+    /// step is recorded without completing the sign-in
+    /// ([`ActiveModel::record_password_step`]). The scripts' sign-in refuses
+    /// it like a wrong password until it takes the code itself (research:
+    /// DECISIONS R15 (D74)).
+    TwoFactorDue {
+        /// The sign-in whose password was right. Boxed, as in
+        /// [`SignInOutcome::Accepted`].
+        sign_in: Box<AcceptedSignIn>,
+        /// What the password rules decided, which the TOTP step applies
+        /// once the code is right: the full session or the forced password
+        /// change first.
+        step: PasswordStep,
+    },
     /// A live account has the address, but the sign-in failed: the password
-    /// is wrong, the account has none yet, it is inactive, its temporary
-    /// password has expired, or, until the two-factor step of ADR 0006 §4
-    /// exists, it has two-factor on (research: DECISIONS R15 (D74)).
+    /// is wrong, the account has none yet, it is inactive, or its temporary
+    /// password has expired.
     Refused {
         /// The account's id, for its activity entries
         /// ([`record_failed_sign_in`]).
@@ -476,6 +496,7 @@ impl SignInOutcome {
         match self {
             Self::Accepted(sign_in) => Some(sign_in.user),
             Self::MustChangePassword(_)
+            | Self::TwoFactorDue { .. }
             | Self::Refused { .. }
             | Self::UnknownAccount
             | Self::Busy(_) => None,
@@ -500,12 +521,13 @@ pub struct AcceptedSignIn {
 }
 
 impl IntoActiveModel<ActiveModel> for AcceptedSignIn {
-    /// The active model that [`ActiveModel::record_sign_in`] and
-    /// [`ActiveModel::require_password_change`] take for this sign-in: the
+    /// The active model that [`ActiveModel::record_sign_in`],
+    /// [`ActiveModel::require_password_change`] and
+    /// [`ActiveModel::record_password_step`] take for this sign-in: the
     /// checked account, every column unchanged but `password_hash`, which
     /// holds the rehash of a legacy password.
     ///
-    /// Both write the rehash in their one `UPDATE`, which matches
+    /// Each writes the rehash in its one `UPDATE`, which matches
     /// the row only while it still has the `token_version` that the sign-in
     /// checked. A password that an `edit users` holder replaced in the
     /// meantime ended every session, and so moved the version (ADR 0006 §2):
@@ -823,9 +845,50 @@ impl ActiveModel {
         self.store_sign_in(txn, None).await
     }
 
-    /// The one `UPDATE` of [`ActiveModel::record_sign_in`] and
-    /// [`ActiveModel::require_password_change`], which matches only the
-    /// account as the sign-in checked it.
+    /// Records on `txn` the password step of a sign-in that the TOTP step
+    /// completes (ADR 0006 §4, "Order of steps"): stores the rehash of a
+    /// legacy password and what the password rules decided, and returns the
+    /// account as stored afterwards, or `None`, with nothing written, when
+    /// the account changed since its password was checked, as
+    /// [`ActiveModel::record_sign_in`] does.
+    ///
+    /// - `txn`: the transaction of the password step's writes. The caller
+    ///   commits it. It resets no throttle counter: the sign-in is not
+    ///   complete, and a reset here would give every password step five more
+    ///   guesses of the code (`login_throttle::reset`).
+    /// - `step`: what [`password_step`] decided for the right password.
+    ///
+    /// `must_change_password` becomes `true` for
+    /// [`PasswordStep::ChangePassword`], as
+    /// [`ActiveModel::require_password_change`] sets it, and `false` for
+    /// [`PasswordStep::Done`], which [`password_step`] decides only for an
+    /// account whose flag is not set, so the value stays. Either way the
+    /// `UPDATE` has a column to set, and the TOTP step reads the decision
+    /// from the row: it has no password at hand to tell a short legacy one by
+    /// (ADR 0006 §6), and the flag goes with the rehash for the reason that
+    /// [`ActiveModel::require_password_change`] gives.
+    ///
+    /// The sign-in is not complete, so `last_login_at` stays and no entry is
+    /// written; `token_version` stays too, so the `mfa` token that the
+    /// password step issues names this version. An account event: no
+    /// revision, and `updated_at` and `updated_by` stay (ADR 0011 §4).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ActiveModel::require_password_change`].
+    pub async fn record_password_step(
+        mut self,
+        txn: &DatabaseTransaction,
+        step: PasswordStep,
+    ) -> ModelResult<Option<Model>> {
+        self.must_change_password = ActiveValue::Set(step == PasswordStep::ChangePassword);
+        self.store_sign_in(txn, None).await
+    }
+
+    /// The one `UPDATE` of [`ActiveModel::record_sign_in`],
+    /// [`ActiveModel::require_password_change`] and
+    /// [`ActiveModel::record_password_step`], which matches only the account
+    /// as the sign-in checked it.
     ///
     /// - `txn`: the transaction of the sign-in's writes.
     /// - `last_login_at`: the column's new value, for a completed sign-in.
@@ -1123,8 +1186,10 @@ fn check_sign_in(
         temporary_until: user.temp_password_expires_at.map(|until| until.to_utc()),
         short_legacy,
     };
-    // `None`: the sign-in fails.
-    let step = if check.matched() && user.active && user.totp_enabled_at.is_none() {
+    // `None`: the sign-in fails. Two-factor changes nothing here: the
+    // password rules decide the same step, which the TOTP step applies
+    // (ADR 0006 §4, "Order of steps"), and the cost stays the same.
+    let step = if check.matched() && user.active {
         password_step(state, now)
     } else {
         None
@@ -1147,10 +1212,14 @@ fn check_sign_in(
             account_id: user.id,
         });
     };
+    let two_factor = user.totp_enabled_at.is_some();
     let sign_in = Box::new(AcceptedSignIn {
         user,
         rehashed_password,
     });
+    if two_factor {
+        return Ok(SignInOutcome::TwoFactorDue { sign_in, step });
+    }
     Ok(match step {
         PasswordStep::Done => SignInOutcome::Accepted(sign_in),
         PasswordStep::ChangePassword => SignInOutcome::MustChangePassword(sign_in),
@@ -1357,15 +1426,16 @@ impl Model {
     ///
     /// A sign-in of a live account fails
     /// ([`SignInOutcome::Refused`]) when the password is wrong, when the
-    /// account has none, when it is inactive, when its temporary password has
-    /// expired, and, until the two-factor step of ADR 0006 §4 exists, when it
-    /// has two-factor turned on. Such an account must never get a session
-    /// from the password alone, and it gets the same failure as a wrong
-    /// password until then, also when its password must change (the
-    /// maintainer's answer of 2026-10-25, research: DECISIONS R15 (D74)).
+    /// account has none, when it is inactive, and when its temporary password
+    /// has expired.
     ///
     /// The right password of an account that must change it
-    /// ([`password_step`]) is [`SignInOutcome::MustChangePassword`].
+    /// ([`password_step`]) is [`SignInOutcome::MustChangePassword`]. The
+    /// right password of an account with two-factor sign-in on is
+    /// [`SignInOutcome::TwoFactorDue`], whatever the password rules decided:
+    /// such an account never gets a session from the password alone, and the
+    /// TOTP step applies the decision once the code is right (ADR 0006 §4,
+    /// "Order of steps"). It costs what every other outcome costs.
     ///
     /// The right password of an account that still has its legacy bcrypt
     /// hash comes with its Argon2id hash
@@ -1375,7 +1445,8 @@ impl Model {
     ///
     /// It writes nothing: the caller records the outcome
     /// ([`ActiveModel::record_sign_in`],
-    /// [`ActiveModel::require_password_change`], [`record_failed_sign_in`]).
+    /// [`ActiveModel::require_password_change`],
+    /// [`ActiveModel::record_password_step`], [`record_failed_sign_in`]).
     /// Pass it the account that [`login_throttle::throttle_check`] let the
     /// caller look up, so that a locked address is refused before this hashes
     /// anything (ADR 0023 §3).

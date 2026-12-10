@@ -332,9 +332,8 @@ async fn a_failed_sign_in_of_a_known_account_writes_login_failed() {
             new.password_hash = ActiveValue::Set(None);
         })
         .await;
-        // Until the two-factor step exists, the right password of such an
-        // account fails too (research: DECISIONS R15 (D74)), and the failure
-        // is recorded like any other.
+        // A wrong password of an account with two-factor on is recorded like
+        // any other; its right password leads to the code (`auth_totp.rs`).
         let two_factor = account(&ctx, "ketlepcsos@example.test", |new| {
             new.totp_enabled_at = ActiveValue::Set(Some(instant().fixed_offset()));
         })
@@ -355,9 +354,9 @@ async fn a_failed_sign_in_of_a_known_account_writes_login_failed() {
             ("inactive", "inaktiv@example.test", PASSWORD, &inactive),
             ("no password yet", "fuggo@example.test", PASSWORD, &pending),
             (
-                "two-factor on",
+                "two-factor on, wrong password",
                 "ketlepcsos@example.test",
-                PASSWORD,
+                "rossz jelszó",
                 &two_factor,
             ),
             (

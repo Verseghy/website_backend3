@@ -29,7 +29,19 @@
 //! record and as their actor, and hold the client address, as every account
 //! entry does (ADR 0011 §5). The caller issues the new session cookie from
 //! the returned row, whose `token_version` is the new one.
+//!
+//! The sign-in's TOTP step (ADR 0006 §4, parity AUTH-01, AUTH-03) is the
+//! fourth write, [`Model::sign_in_with_code`], on the row locked as the `mfa`
+//! token of the password step saw it: it checks a current code against the
+//! stored secret and the last used step, stores the code's step, and applies
+//! the password rules that the password step recorded
+//! ([`super::ActiveModel::record_password_step`]). A full sign-in sets
+//! `last_login_at` and writes `login`; one that goes on to the forced
+//! password change writes neither, as at the password step
+//! ([`super::ActiveModel::require_password_change`]). It ends no session:
+//! the session that the caller opens carries the same `token_version`.
 
+use chrono::{DateTime, Utc};
 use loco_rs::prelude::*;
 use sea_orm::{ActiveValue, DatabaseTransaction};
 
@@ -37,6 +49,7 @@ use super::{ActiveModel, Column, Entity, Model, account_entry};
 use crate::{
     domain::{
         activity::{Action, Actor},
+        password_step::{PasswordState, PasswordStep, password_step},
         totp::{self, CodeRejection, TotpSecret},
         totp_secret::{self, DecryptError, NONCE_LEN, TotpEncryptionKey},
     },
@@ -90,6 +103,51 @@ pub enum DisableOutcome {
     WrongCode(CodeRejection),
     /// As [`StartOutcome::SessionEnded`]. Nothing was written.
     SessionEnded,
+}
+
+/// What [`Model::sign_in_with_code`] did.
+#[derive(Debug)]
+pub enum CodeSignInOutcome {
+    /// The code is right, and the sign-in goes on as `step` says: complete,
+    /// with `last_login_at` and the `login` entry written, or on to the
+    /// forced password change, with neither.
+    SignedIn {
+        /// The account as stored afterwards, with the code's step as
+        /// `totp_last_step` and the `token_version` that the `mfa` token
+        /// carried. Boxed, as in [`EnableOutcome::Enabled`].
+        user: Box<Model>,
+        /// The session that the code opens: the full `admin` session, or a
+        /// `password_change` one.
+        step: PasswordStep,
+    },
+    /// The code is not one of the stored secret's codes now, or its step was
+    /// used already. Nothing was written; the caller counts it as a failed
+    /// attempt.
+    WrongCode(CodeRejection),
+    /// The account is no longer in the state that the `mfa` token was checked
+    /// against (its sessions ended, it was deactivated or trashed), or
+    /// two-factor is off. Nothing was written, and no code was checked.
+    SessionEnded,
+    /// The account's temporary password had expired when its password step
+    /// checked it, and an expired temporary password opens no session
+    /// (ADR 0006 §5). The password step refuses such a password itself, so
+    /// only an expiry changed outside backend3 between the two steps gets
+    /// here. Nothing was written, and no code was checked.
+    PasswordExpired,
+}
+
+/// The two instants that [`Model::sign_in_with_code`] judges by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeInstants {
+    /// The code step's instant from the app clock, which decides the
+    /// accepted steps of the code.
+    pub now: DateTime<Utc>,
+    /// The instant of the password step, the `mfa` token's `auth_time`, at
+    /// which the password rules judge whether a temporary password had
+    /// expired: the expiry is a rule of the sign-in's password, so whoever
+    /// typed it in time may finish (ADR 0061 §2; research: DECISIONS R48
+    /// (D207)).
+    pub password_checked: DateTime<Utc>,
 }
 
 /// A stored two-factor secret that cannot be used: a defect, never a client
@@ -289,6 +347,102 @@ impl Model {
         )
         .await?;
         Ok(DisableOutcome::Disabled(Box::new(user)))
+    }
+
+    /// Completes a sign-in at its TOTP step on `txn` when `code` is a current
+    /// code of the stored secret that was not used yet (ADR 0006 §4, §6).
+    ///
+    /// - `self`: the account as the `mfa` token's check saw it: its
+    ///   `token_version` is the token's.
+    /// - `txn`: the transaction of the step, on which the caller has reset
+    ///   the sign-in throttle: a right code completes the sign-in. The caller
+    ///   commits it after [`CodeSignInOutcome::SignedIn`] and rolls it back
+    ///   otherwise.
+    /// - `key`: the derived key of `settings.admin_auth.totp_encryption_key`
+    ///   (ADR 0008 rule 2).
+    /// - `code`: the typed code, read by
+    ///   [`crate::domain::totp_enrolment::typed_code`].
+    /// - `instants`: the code step's instant, which decides the accepted
+    ///   steps, and the password step's, at which a temporary password's
+    ///   expiry is judged.
+    /// - `request`: the request id and the client address, for the `login`
+    ///   entry.
+    ///
+    /// The code is checked against the locked row's `totp_last_step`, and its
+    /// step is stored there in the same `UPDATE`, so two requests with one
+    /// code cannot both sign in: the second waits for the row and then finds
+    /// the step used (ADR 0006 §6, "Replay").
+    ///
+    /// The session it opens follows the password rules
+    /// ([`password_step`]) over the locked row: `must_change_password`, which
+    /// the password step recorded ([`super::ActiveModel::record_password_step`]),
+    /// and the temporary password's expiry, judged at the password step's
+    /// instant ([`CodeInstants::password_checked`]), so a temporary password
+    /// that expires between the two steps still opens the forced change. The
+    /// full
+    /// session sets `last_login_at` and writes `login`
+    /// ([`super::ActiveModel::record_sign_in`]); the forced password change
+    /// writes neither, because the change completes the sign-in (ADR 0006 §4,
+    /// "`last_login_at`").
+    ///
+    /// # Errors
+    ///
+    /// [`StoredSecretError`] (as [`ModelError::Any`]) when the stored secret
+    /// is missing or does not decrypt, [`ModelError::DbErr`] when a statement
+    /// fails, [`ModelError::EntityNotFound`] when the locked row does not
+    /// match its own `UPDATE` (which the lock rules out), and the error of
+    /// [`activity_log::record`] when the entry is refused; the caller then
+    /// drops `txn`, which rolls everything back.
+    pub async fn sign_in_with_code(
+        &self,
+        txn: &DatabaseTransaction,
+        key: &TotpEncryptionKey,
+        code: &str,
+        instants: CodeInstants,
+        request: RequestContext,
+    ) -> ModelResult<CodeSignInOutcome> {
+        let Some(stored) = self.lock_unless_session_ended(txn).await? else {
+            return Ok(CodeSignInOutcome::SessionEnded);
+        };
+        // Turning two-factor off ends every session, so only a change
+        // outside backend3 gets here; the password alone never signs in.
+        if stored.totp_enabled_at.is_none() {
+            return Ok(CodeSignInOutcome::SessionEnded);
+        }
+        let rules = PasswordState {
+            must_change: stored.must_change_password,
+            temporary_until: stored.temp_password_expires_at.map(|until| until.to_utc()),
+            // The password step stored a short legacy password's verdict
+            // as `must_change_password`; the password is not at hand here.
+            short_legacy: false,
+        };
+        // Before the code: a sign-in that cannot complete tests no code and
+        // counts nothing.
+        let Some(step) = password_step(rules, instants.password_checked) else {
+            return Ok(CodeSignInOutcome::PasswordExpired);
+        };
+        let Some(secret) = stored.readable_secret(key)? else {
+            return Err(ModelError::wrap(StoredSecretError::Missing {
+                account_id: stored.id,
+            }));
+        };
+        let now = instants.now.timestamp();
+        let code_step = match totp::verify(&secret, code, stored.totp_last_step, now) {
+            Ok(code_step) => code_step,
+            Err(rejection) => return Ok(CodeSignInOutcome::WrongCode(rejection)),
+        };
+        let mut account = stored.into_active_model();
+        account.totp_last_step = ActiveValue::Set(Some(code_step));
+        let stored = match step {
+            PasswordStep::Done => account.record_sign_in(txn, request).await?,
+            PasswordStep::ChangePassword => account.store_sign_in(txn, None).await?,
+        };
+        // The row is locked and its state was checked: the update matches.
+        let signed_in = stored.ok_or(ModelError::EntityNotFound)?;
+        Ok(CodeSignInOutcome::SignedIn {
+            user: Box::new(signed_in),
+            step,
+        })
     }
 
     /// This row's stored secret ([`Model::totp_secret`]), or `None` when it

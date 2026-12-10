@@ -981,6 +981,16 @@ export const hu = {
       // A network failure, or an answer without a readable error envelope
       // (a server error without one, a proxy's page, an unknown step).
       failed: "A bejelentkezés most nem sikerült. Próbáld újra később!",
+      // The code step of an account with two-factor on (ADR 0006 §4): the
+      // password was right, and no session is open until the code is.
+      totp_title: "Kétlépcsős azonosítás",
+      totp_intro:
+        "Írd be a hitelesítő alkalmazásod által most mutatott hatjegyű kódot.",
+      totp_back: "Vissza",
+      // `401 unauthorized` at the code step: its five minutes are over, or
+      // the account changed since the password step.
+      totp_expired:
+        "Lejárt a kód megadására szánt idő, vagy közben megváltozott a fiók. Jelentkezz be újra a jelszavaddal!",
     },
     // The user menu's „Kijelentkezés” (`ra.auth.logout`), which ends every
     // session of the account on the server (ADR 0006 §2).
@@ -1038,8 +1048,9 @@ export const hu = {
       disable: "Kikapcsolás",
       disabled:
         "Kikapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
-      // The `401 invalid_credentials` at `code` of a turn-off: a wrong code,
-      // or one whose 30 seconds were used already (ADR 0006 §6, "Replay").
+      // The `401 invalid_credentials` at `code` of a turn-off and of the
+      // sign-in's code step (`POST /auth/totp`): a wrong code, or one whose
+      // 30 seconds were used already (ADR 0006 §6, "Replay").
       code_wrong:
         "A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját!",
       // No answer, or one without a readable envelope: a turn-on or turn-off

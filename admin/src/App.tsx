@@ -173,7 +173,8 @@ export function AdminApp({
     [authProvider]
   )
   const resume = useCallback(
-    (password: string) => authProvider.resumeSession(password),
+    (password: string, code?: string) =>
+      authProvider.resumeSession(password, code),
     [authProvider]
   )
   const layout = useMemo(

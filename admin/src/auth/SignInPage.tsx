@@ -27,6 +27,18 @@
  * The form posts through the auth provider (`auth-provider.ts`), which sets
  * the session cookie; this screen never sees a token.
  *
+ * An account with two-factor on signs in in two steps (ADR 0006 §4). A
+ * right password opens no session: `login` rejects with
+ * `TotpStepRequired`, and the screen swaps the form for the code step
+ * („Kétlépcsős azonosítás”), which asks for the code of the authenticator
+ * app and sends it with `login` again; that opens the session, and ra-core
+ * goes on as after a password alone. A wrong or used code keeps the code
+ * step, with `auth.two_factor.code_wrong`. A code step whose five minutes
+ * are over (`SignInError.restart`) goes back to the password, with the
+ * address kept and `auth.sign_in.totp_expired` shown; so does „Vissza”,
+ * without a message. Everything that a successful sign-in does here
+ * happens when the session opens, after the code.
+ *
  * What it shows when the sign-in fails, inline above the form so that a
  * screen reader announces it (`role="alert"`): `errors.invalid_credentials`
  * for every wrong address or password, the envelope's own code for an answer
@@ -80,9 +92,12 @@ import { SourceLink } from "@/source-link/SourceLink"
 import {
   SIGN_IN_FAILED_KEY,
   SignInError,
+  TotpStepRequired,
+  type CodeSignInParams,
   type SignInParams,
 } from "./auth-provider"
 import { SIGN_IN_PATH } from "./sign-in-navigation"
+import { CodeInput } from "./TwoFactorSection"
 
 /** The label keys of the two inputs; ra-core's `FieldTitle` translates them. */
 const EMAIL_LABEL = "auth.sign_in.email" satisfies MessageKey
@@ -90,6 +105,12 @@ const PASSWORD_LABEL = "auth.sign_in.password" satisfies MessageKey
 
 /** The values of a fresh form; only the user, or their browser, fills it. */
 const EMPTY: FieldValues = { email: "", password: "" }
+
+/** The values of a fresh code step. */
+const EMPTY_CODE: FieldValues = { code: "" }
+
+/** Which form the screen shows: the password, or the code that follows it. */
+type Step = "password" | "code"
 
 /** Both fields are required; the message is ra-core's `ra.validation.required`. */
 const REQUIRED = required()
@@ -129,11 +150,14 @@ export function createSignInPage(
     const login = useLogin()
     const queryClient = useQueryClient()
     const resetStore = useResetStore()
+    const [step, setStep] = useState<Step>("password")
     const [failure, setFailure] = useState<UiMessage | null>(null)
     const [pending, setPending] = useState(false)
     const form = useForm({ defaultValues: EMPTY })
+    const codeForm = useForm({ defaultValues: EMPTY_CODE })
     // What ra-core's `Form` does too: a notification beside the field errors.
     useNotifyIsFormInvalid(form.control)
+    useNotifyIsFormInvalid(codeForm.control)
 
     // react-router's own `navigate`: the admin's router provider takes every
     // navigation to this page for a sign-out.
@@ -149,6 +173,24 @@ export function createSignInPage(
       }
     }, [pageAsked, forgetAskedPage])
 
+    // Not after `login`, which has opened the next page by then.
+    const onSignedIn = () => {
+      resetStore()
+      queryClient.clear()
+      toast.dismiss()
+      // `login` read the asked page before, and still opens it.
+      if (pageAsked) {
+        forgetAskedPage()
+      }
+    }
+
+    /** Back to the password, with the address kept. */
+    const toPassword = (message: UiMessage | null) => {
+      form.resetField("password")
+      setFailure(message)
+      setStep("password")
+    }
+
     const submit = form.handleSubmit(async (values) => {
       setPending(true)
       setFailure(null)
@@ -156,19 +198,36 @@ export function createSignInPage(
         await login({
           email: values.email,
           password: values.password,
-          // Not after `login`, which has opened the next page by then.
-          onSignedIn() {
-            resetStore()
-            queryClient.clear()
-            toast.dismiss()
-            // `login` read the asked page before, and still opens it.
-            if (pageAsked) {
-              forgetAskedPage()
-            }
-          },
+          onSignedIn,
         } satisfies SignInParams)
       } catch (error) {
-        setFailure(signInErrorMessage(error))
+        if (error instanceof TotpStepRequired) {
+          codeForm.reset(EMPTY_CODE)
+          setStep("code")
+        } else {
+          setFailure(signInErrorMessage(error))
+        }
+      } finally {
+        setPending(false)
+      }
+    })
+
+    const submitCode = codeForm.handleSubmit(async (values) => {
+      setPending(true)
+      setFailure(null)
+      try {
+        await login({
+          code: String(values.code ?? ""),
+          onSignedIn,
+        } satisfies CodeSignInParams)
+      } catch (error) {
+        if (error instanceof SignInError && error.restart) {
+          toPassword(error.display)
+        } else {
+          // A wrong code is retyped from the app, never corrected.
+          codeForm.resetField("code")
+          setFailure(signInErrorMessage(error))
+        }
       } finally {
         setPending(false)
       }
@@ -184,10 +243,18 @@ export function createSignInPage(
             <div className="flex flex-col gap-2 text-center">
               <p className="text-sm text-muted-foreground">{t("app.title")}</p>
               <h1 className="text-2xl font-semibold tracking-tight">
-                {t("auth.sign_in.title")}
+                {t(
+                  step === "password"
+                    ? "auth.sign_in.title"
+                    : "auth.sign_in.totp_title"
+                )}
               </h1>
               <p className="text-sm text-muted-foreground">
-                {t("auth.sign_in.intro")}
+                {t(
+                  step === "password"
+                    ? "auth.sign_in.intro"
+                    : "auth.sign_in.totp_intro"
+                )}
               </p>
             </div>
             {failure !== null && (
@@ -199,41 +266,77 @@ export function createSignInPage(
                 </AlertDescription>
               </Alert>
             )}
-            <FormProvider {...form}>
-              <form
-                className="flex flex-col gap-6"
-                noValidate
-                onSubmit={(event) => {
-                  void submit(event)
-                }}
-              >
-                {/* aria-required: the marker itself is hidden from screen
-                    readers. */}
-                <TextInput
-                  label={EMAIL_LABEL}
-                  source="email"
-                  type="email"
-                  autoComplete="username"
-                  validate={REQUIRED}
-                  aria-required
-                />
-                <TextInput
-                  label={PASSWORD_LABEL}
-                  source="password"
-                  type="password"
-                  autoComplete="current-password"
-                  validate={REQUIRED}
-                  aria-required
-                />
-                <Button
-                  type="submit"
-                  className="cursor-pointer"
-                  disabled={pending}
+            {step === "code" && (
+              <FormProvider {...codeForm}>
+                <form
+                  className="flex flex-col gap-6"
+                  noValidate
+                  onSubmit={(event) => {
+                    void submitCode(event)
+                  }}
+                  data-testid="sign-in-code-step"
                 >
-                  {t("auth.sign_in.submit")}
-                </Button>
-              </form>
-            </FormProvider>
+                  <CodeInput />
+                  <Button
+                    type="submit"
+                    className="cursor-pointer"
+                    disabled={pending}
+                  >
+                    {t("auth.sign_in.submit")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="cursor-pointer"
+                    disabled={pending}
+                    onClick={() => {
+                      toPassword(null)
+                    }}
+                  >
+                    {t("auth.sign_in.totp_back")}
+                  </Button>
+                </form>
+              </FormProvider>
+            )}
+            {/* Unmounted at the code step; react-hook-form keeps the
+                address for the way back. */}
+            {step === "password" && (
+              <FormProvider {...form}>
+                <form
+                  className="flex flex-col gap-6"
+                  noValidate
+                  onSubmit={(event) => {
+                    void submit(event)
+                  }}
+                >
+                  {/* aria-required: the marker itself is hidden from screen
+                    readers. */}
+                  <TextInput
+                    label={EMAIL_LABEL}
+                    source="email"
+                    type="email"
+                    autoComplete="username"
+                    validate={REQUIRED}
+                    aria-required
+                  />
+                  <TextInput
+                    label={PASSWORD_LABEL}
+                    source="password"
+                    type="password"
+                    autoComplete="current-password"
+                    validate={REQUIRED}
+                    aria-required
+                  />
+                  <Button
+                    type="submit"
+                    className="cursor-pointer"
+                    disabled={pending}
+                  >
+                    {t("auth.sign_in.submit")}
+                  </Button>
+                </form>
+              </FormProvider>
+            )}
           </div>
         </main>
         <footer className="flex justify-center py-4 text-xs text-muted-foreground">

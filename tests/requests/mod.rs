@@ -45,6 +45,7 @@ mod auth_reset_password;
 mod auth_session;
 mod auth_throttle;
 mod auth_token;
+mod auth_totp;
 mod authz_matrix;
 mod error_log;
 mod media_upload;

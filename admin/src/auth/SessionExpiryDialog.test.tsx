@@ -2,7 +2,8 @@
  * The in-place sign-in dialog over a real retry queue, with the auth
  * provider's two calls as stubs: when it opens, what it shows in Hungarian,
  * and how each way out ends the waiting requests (ADR 0006, "Follow-up
- * work"; ADR 0021).
+ * work"; ADR 0021); and the code of an account with two-factor on (ADR 0006
+ * §4).
  */
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -14,6 +15,8 @@ import { renderHungarian } from "@/test/render"
 import {
   SignInError,
   SignOutError,
+  TOTP_CODE_WRONG_KEY,
+  TotpStepRequired,
   type ResumeOutcome,
   type SessionAccount,
 } from "./auth-provider"
@@ -24,7 +27,11 @@ const ACCOUNT: SessionAccount = {
   pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
   name: "Próba Szerkesztő",
   email: "proba@example.test",
+  totpEnabled: false,
 }
+
+/** The same account with two-factor sign-in on. */
+const TWO_FACTOR_ACCOUNT: SessionAccount = { ...ACCOUNT, totpEnabled: true }
 
 /**
  * Mounts the dialog over a fresh queue.
@@ -32,20 +39,22 @@ const ACCOUNT: SessionAccount = {
  * @param resume - the auth provider's `resumeSession` stand-in.
  * @param signOut - the confirmed sign-out's stand-in; it resolves, as for a
  *   sign-out that the server confirmed, unless the test says otherwise.
+ * @param account - the account whose session ended.
  * @returns the queue, the sign-out stand-in and Testing Library's render
  *   result.
  */
 function mountDialog(
-  resume: (password: string) => Promise<ResumeOutcome> = vi.fn(
+  resume: (password: string, code?: string) => Promise<ResumeOutcome> = vi.fn(
     async () => "resumed" as const
   ),
-  signOut: () => Promise<void> = vi.fn(async () => undefined)
+  signOut: () => Promise<void> = vi.fn(async () => undefined),
+  account: SessionAccount = ACCOUNT
 ) {
   const expiry = createSessionExpiry()
   const view = renderHungarian(
     <SessionExpiryDialog
       expiry={expiry}
-      account={() => ACCOUNT}
+      account={() => account}
       resume={resume}
       signOut={signOut}
     />
@@ -180,6 +189,100 @@ describe("SessionExpiryDialog", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     )
     expect(expiry.round()).toBe(1)
+  })
+
+  it("asks for the code too when the account signs in with two-factor", async () => {
+    const resume = vi.fn(async () => "resumed" as const)
+    const { expiry } = mountDialog(resume, undefined, TWO_FACTOR_ACCOUNT)
+    const wait = expire(expiry)
+    const dialog = await screen.findByRole("dialog")
+    const code = screen.getByLabelText("Hatjegyű kód")
+    expect(code).toHaveAttribute("autocomplete", "one-time-code")
+    expect(code).toHaveAttribute("inputmode", "numeric")
+    expect(code).toBeRequired()
+    expect(code).toHaveAccessibleDescription(
+      "Az a kód, amelyet a hitelesítő alkalmazás most mutat."
+    )
+    expect(within(dialog).getAllByText("*")).toHaveLength(2)
+    // The password still comes first.
+    await waitFor(() => expect(screen.getByLabelText("Jelszó")).toHaveFocus())
+
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("Jelszó"), "helyes jelszó")
+    await user.type(code, "123 456")
+    await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    await expect(wait).resolves.toBe("resumed")
+    expect(resume).toHaveBeenCalledExactlyOnceWith("helyes jelszó", "123 456")
+  })
+
+  it("asks for the code before it signs in", async () => {
+    const resume = vi.fn(async () => "resumed" as const)
+    const { expiry } = mountDialog(resume, undefined, TWO_FACTOR_ACCOUNT)
+    void expire(expiry)
+    await screen.findByRole("dialog")
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("Jelszó"), "helyes jelszó")
+    await user.type(screen.getByLabelText("Hatjegyű kód"), "   ")
+    await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    const code = screen.getByLabelText("Hatjegyű kód")
+    expect(code).toHaveAttribute("aria-invalid", "true")
+    expect(code).toHaveAccessibleDescription(
+      "Az a kód, amelyet a hitelesítő alkalmazás most mutat. Kötelező"
+    )
+    expect(code).toHaveFocus()
+    expect(screen.getByLabelText("Jelszó")).toHaveAttribute(
+      "aria-invalid",
+      "false"
+    )
+    expect(resume).not.toHaveBeenCalled()
+  })
+
+  it("shows the code input when the sign-in needs a code it did not ask for", async () => {
+    // Two-factor was turned on after the page read the account.
+    const resume = vi
+      .fn<(password: string, code?: string) => Promise<ResumeOutcome>>()
+      .mockRejectedValueOnce(new TotpStepRequired())
+      .mockResolvedValueOnce("resumed")
+    const { expiry } = mountDialog(resume)
+    const wait = expire(expiry)
+    await screen.findByRole("dialog")
+    expect(screen.queryByLabelText("Hatjegyű kód")).not.toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("Jelszó"), "helyes jelszó")
+    await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    const code = await screen.findByLabelText("Hatjegyű kód")
+    await waitFor(() => expect(code).toHaveFocus())
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(expiry.isWaiting()).toBe(true)
+    expect(resume).toHaveBeenCalledExactlyOnceWith("helyes jelszó")
+
+    await user.type(code, "123456")
+    await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    await expect(wait).resolves.toBe("resumed")
+    expect(resume).toHaveBeenLastCalledWith("helyes jelszó", "123456")
+  })
+
+  it("empties the code after a failed sign-in and shows why", async () => {
+    const resume = vi
+      .fn<(password: string, code?: string) => Promise<ResumeOutcome>>()
+      .mockRejectedValueOnce(
+        new SignInError(401, keyMessage(TOTP_CODE_WRONG_KEY))
+      )
+    const { expiry } = mountDialog(resume, undefined, TWO_FACTOR_ACCOUNT)
+    void expire(expiry)
+    await screen.findByRole("dialog")
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("Jelszó"), "helyes jelszó")
+    await user.type(screen.getByLabelText("Hatjegyű kód"), "111111")
+    await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját!"
+    )
+    expect(screen.getByLabelText("Hatjegyű kód")).toHaveValue("")
+    // The password stays, for the next code.
+    expect(screen.getByLabelText("Jelszó")).toHaveValue("helyes jelszó")
+    expect(expiry.isWaiting()).toBe(true)
   })
 
   it("signs in with the Enter key too", async () => {

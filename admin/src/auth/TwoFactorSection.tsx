@@ -399,7 +399,7 @@ function SecretText({ secret }: { readonly secret: string }) {
 }
 
 /** The input of a six-digit code, which phones fill from the app. */
-function CodeInput() {
+export function CodeInput() {
   return (
     <TextInput
       label={CODE_LABEL}
