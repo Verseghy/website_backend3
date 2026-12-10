@@ -22,6 +22,7 @@ mod pages;
 mod pages_write;
 mod posts;
 mod posts_preview_token;
+mod posts_trash;
 mod posts_write;
 mod reset_links;
 mod revisions;

@@ -218,7 +218,11 @@ async fn the_access_map_offers_the_label_screens_to_edit_labels_only() {
             .json::<Value>();
         assert_eq!(
             body["access"],
-            json!({"posts": ["list", "show", "create", "edit", "history"]})
+            json!({
+                "posts": [
+                    "list", "show", "create", "edit", "delete", "restore", "history"
+                ]
+            })
         );
     })
     .await;

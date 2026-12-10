@@ -4,7 +4,10 @@
 //! /api/admin/posts/defaults`, and the writes, `POST /api/admin/posts`
 //! (create), `PUT /api/admin/posts/{id}` (edit), `POST
 //! /api/admin/posts/{id}/index_image` (a new index image) and `POST
-//! /api/admin/posts/{id}/images` (a new image in the gallery).
+//! /api/admin/posts/{id}/images` (a new image in the gallery), and the trash
+//! (parity POS-H01, POS-H10): `DELETE /api/admin/posts/{id}`, `POST
+//! /api/admin/posts/{id}/restore` and `POST /api/admin/posts/{id}/purge`, with
+//! the list's bulk steps of `super::trash`.
 //!
 //! The reads follow the shared admin list contract (recipe 11 of the project
 //! skill), as the authors do: the query is checked against
@@ -12,7 +15,8 @@
 //! names the parameter. By default the latest post comes first and the
 //! drafts without a date last; `q` searches the titles and the authors'
 //! names, and `published=false` lists the drafts. A post in the trash is
-//! neither listed nor read.
+//! never read alone; the list shows it under `trashed=true` (ADR 0011 §8),
+//! with when and by whom it was deleted.
 //!
 //! The reads of posts and the writes answer the same [`PostResponse`], without
 //! the post's body, which comes with the content tab of the post form. The
@@ -59,9 +63,27 @@
 //! [`defaults`] computes from the app clock in Europe/Budapest (ADR 0018 §1.3,
 //! ADR 0010 point 7): an editor's PC may have a wrong clock or another zone.
 //!
-//! Who may call them: the reads ([`READ`]), the writes ([`WRITE`]) and the
-//! history ([`HISTORY`], served by `super::history`) an account with `edit
-//! posts` (ADR 0007 §4).
+//! **The trash** follows the trash convention (recipe 13), as the authors'
+//! does. A delete and a restore lock the post's row, then ask the writer lock
+//! (ADR 0018 §1.2, "Removing published posts"): a published post, or one that
+//! was published when it was deleted, may be moved only by an account with
+//! `publish posts`, or the step is `403 post.published_locked`, so a writer
+//! trashes and restores only drafts. A restore is then refused with `409
+//! post.restore_author_trashed` while the post's author is in the trash (ADR
+//! 0011 §3). Both answer the post. A post in the trash keeps its author, its
+//! labels and its files (parity POS-H10). The purge deletes the row, its links
+//! to labels and its revisions, and enqueues the removal of its index image's
+//! and its gallery's files after the commit (ADR 0011 §6); the editor's
+//! uploads under `uploads/posts/<id>/` stay. The steps of one record are the
+//! functions behind the global trash and the list's bulk steps too
+//! ([`PostTrash`]), which refuse a record for the same reasons. No step of the
+//! trash states a version (ADR 0064 §4): no form prepares it.
+//!
+//! Who may call them: the reads ([`READ`]), the writes ([`WRITE`]), the
+//! delete and the restore of the trash ([`WRITE`] too) and the history
+//! ([`HISTORY`], served by `super::history`) an account with `edit posts`
+//! (ADR 0007 §4), and the purge ([`PURGE`]) one with the `admin` role (ADR
+//! 0007 §2).
 
 use axum::{
     Extension, Json,
@@ -73,23 +95,28 @@ use axum::{
     http::StatusCode,
 };
 use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
-use sea_orm::DatabaseTransaction;
+use sea_orm::{DatabaseTransaction, sea_query::SelectStatement};
 
 use super::{
-    envelope_response, error_response, json_rejection_response,
+    envelope_response, error_response,
+    history::deletion_response,
+    json_rejection_response,
     media::{
         ImageFailure, MediaUploads, discard_rest, fields_part, media_uploads, opened,
         store_image_part, store_next_image, upload_error_response, version_part,
     },
     refusal_envelope, request_id_of,
     session::AdminSession,
+    trash::{StepCaller, StepOutcome, TrashedType},
 };
 use crate::{
     app::clock,
     controllers::error::HandlerResult,
     domain::{
         activity::Actor,
-        authz::{AccountGrants, Permission, PostSaveRefusal, Requirement, check_post_save},
+        authz::{
+            AccountGrants, Permission, PostSaveRefusal, Requirement, check_post_save, may_edit_post,
+        },
         budapest, list_query,
         media_rules::EntityImageFolder,
         owned_files::column_values,
@@ -103,16 +130,19 @@ use crate::{
             posts::{
                 PostDefaultsResponse, PostEditRequest, PostRequest, PostResponse,
                 post_input_envelope, post_save_refusal_code, publish_error_envelope,
+                restore_author_trashed_envelope,
             },
             write::UpdateRequest,
         },
         shared::{CalendarDate, WireTimeError},
     },
     models::{
+        global_trash::trashed_rows,
         media::StoredImage,
         posts::{self, EditedImages, PostRow},
         stale_save::{self, BasedOn},
     },
+    workers::delete_owned_files::{commit_then_enqueue, owned_files},
 };
 
 /// What the post reads ask of the account: `edit posts` (ADR 0007 §4).
@@ -126,6 +156,10 @@ pub const WRITE: Requirement = Requirement::Permission(Permission::EditPosts);
 /// does (ADR 0007 §4, „Előzmények”). Its routes are the generic ones of
 /// `super::history`.
 pub const HISTORY: Requirement = Requirement::Permission(Permission::EditPosts);
+
+/// What the permanent delete of a post asks of the account: the `admin` role
+/// (ADR 0007 §2), as for every record in the trash.
+pub const PURGE: Requirement = Requirement::AdminRole;
 
 /// The wire form of a post: the allow-listed columns only (ADR 0005).
 ///
@@ -186,20 +220,24 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
         date,
         published: post.published,
         version: post.updated_at.to_utc(),
+        deleted: None,
     })
 }
 
-/// `GET /api/admin/posts`: one page of the live posts, drafts included, and
-/// their total.
+/// `GET /api/admin/posts`: one page of the live posts, drafts included, or of
+/// those in the trash, and their total.
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
 /// - `raw`: the query string, still encoded: `page`, `perPage`, `sort`,
-///   `order`, the `id` and `published` filters and the search `q`
-///   (`crate::domain::posts::LIST`).
+///   `order`, the `id` and `published` filters, the search `q` and the trash
+///   filter `trashed` (`crate::domain::posts::LIST`).
 ///
 /// A query that the list contract refuses answers its `422` envelope before
-/// the database is asked anything.
+/// the database is asked anything. The trash of posts asks for what their
+/// delete and their restore ask, `edit posts` (ADR 0011 §8), which [`READ`]
+/// is already: no picker reads posts, so every account that the route lets in
+/// may see it. Each post in the trash comes with `deleted`.
 ///
 /// # Errors
 ///
@@ -211,16 +249,26 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
         Ok(query) => query,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
     };
-    let page = posts::Model::list_live_page(&ctx.db, &query).await?;
-    let data = page
-        .rows
-        .into_iter()
-        .map(post_response)
-        .collect::<std::result::Result<_, _>>()
-        .map_err(Error::wrap)?;
+    let (data, total) = if query.in_trash() {
+        let page = posts::Model::list_trashed_page(&ctx.db, &query).await?;
+        let trashed = |(post, deletion)| {
+            post_response(post).map(|post| PostResponse {
+                deleted: Some(deletion_response(deletion)),
+                ..post
+            })
+        };
+        let data: std::result::Result<Vec<_>, _> = page.rows.into_iter().map(trashed).collect();
+        (data, page.total)
+    } else {
+        let page = posts::Model::list_live_page(&ctx.db, &query).await?;
+        (
+            page.rows.into_iter().map(post_response).collect(),
+            page.total,
+        )
+    };
     Ok(format::json(ListResponse {
-        data,
-        total: page.total,
+        data: data.map_err(Error::wrap)?,
+        total,
     })?)
 }
 
@@ -874,6 +922,305 @@ pub async fn update(
             }
             None => Err(error.into()),
         },
+    }
+}
+
+/// `DELETE /api/admin/posts/{id}`: moves a live post to the trash, with a
+/// `delete` entry and no revision, and answers `200` with the post. Its
+/// author, its labels and its files stay (parity POS-H10).
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   post's `deleted_by`, and its grants decide the writer lock.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals: `404 not_found` for an id that names no live post, or that
+/// cannot name one, and `403 post.published_locked` for a published post
+/// when the account lacks `publish posts` (ADR 0018 §1.2): a writer trashes
+/// only drafts (parity POS-H01). A refused delete writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the delete back.
+#[debug_handler]
+pub async fn delete(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = post_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    match delete_post(&ctx.db, &session, request_id_of(request_id), id).await? {
+        Ok(post) => Ok(format::json(post)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/posts/{id}/restore`: brings a post back from the trash,
+/// with a `restore` entry and no revision, and answers `200` with the post,
+/// a published one published again.
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   post's `updated_by`, and its grants decide the writer lock.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals, in order: `404 not_found` for an id that names no post in
+/// the trash, or that cannot name one, `403 post.published_locked` for a
+/// post that was published when it was deleted, when the account lacks
+/// `publish posts` (ADR 0018 §1.2), and `409 post.restore_author_trashed`
+/// while the post's author is in the trash (ADR 0011 §3); it names the
+/// author. A refused restore writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the restore back.
+#[debug_handler]
+pub async fn restore(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = post_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    match restore_post(&ctx.db, &session, request_id_of(request_id), id).await? {
+        Ok(post) => Ok(format::json(post)?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// `POST /api/admin/posts/{id}/purge`, „Végleges törlés”: deletes a post in
+/// the trash for good, with its links to labels and its revisions, writes a
+/// `purge` entry that keeps its title, and answers `204 No Content` (ADR 0011
+/// §6). The files of its index image and its gallery, of the row and of every
+/// revision, go with a queue job after the commit; one that fails leaves them
+/// behind, and the post is deleted all the same. The editor's uploads under
+/// `uploads/posts/<id>/` stay.
+///
+/// - `ctx`: the application context; the handler takes the database, the
+///   file-owner registry and the queue from it.
+/// - `session`: the checked admin session, of an account with the `admin`
+///   role ([`PURGE`]), which holds `publish posts` too; its account is the
+///   actor.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no post in the trash, a live post's included, or that
+/// cannot name one, answers `404 not_found`.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the purge back.
+#[debug_handler]
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = post_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    match purge_post(&ctx, actor, request_id_of(request_id), id).await? {
+        Ok(()) => Ok(format::render().status(StatusCode::NO_CONTENT).empty()?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
+/// Moves one post to the trash in a transaction of its own, for [`delete`]
+/// and for the bulk delete ([`PostTrash`]): the deleted post, or the refusal
+/// that [`delete`] documents.
+///
+/// - `db`: the pool.
+/// - `session`: the checked session; its account deletes the post, and its
+///   grants decide the writer lock.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the post's id, unchecked.
+///
+/// The row is locked before the writer lock is asked, so nobody publishes
+/// the draft in between (ADR 0018 §1.2).
+///
+/// # Errors
+///
+/// An internal error when the database fails or a stored date is no
+/// Budapest midnight.
+async fn delete_post(
+    db: &DatabaseConnection,
+    session: &AdminSession,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<PostResponse>> {
+    let txn = db.begin().await?;
+    let post = match posts::Model::lock_live_by_id(&txn, id).await {
+        Ok(post) => post,
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !may_edit_post(post.published, &session.grants) {
+        txn.rollback().await?;
+        return Ok(Err(ErrorEnvelope::new(ErrorCode::PostPublishedLocked)));
+    }
+    let actor = Actor::User(session.user.id);
+    let post = post
+        .into_active_model()
+        .move_to_trash(&txn, actor, request_id)
+        .await?;
+    let row = posts::Model::find_trashed_row_by_id(&txn, post.id).await?;
+    let response = post_response(row).map_err(Error::wrap)?;
+    txn.commit().await?;
+    Ok(Ok(response))
+}
+
+/// Restores one post in a transaction of its own, for [`restore`], the bulk
+/// restore and the global trash ([`PostTrash`]): the restored post, or the
+/// refusal, in [`restore`]'s order.
+///
+/// - `db`, `session`, `request_id`, `id`: as for [`delete_post`].
+///
+/// # Errors
+///
+/// As for [`delete_post`].
+async fn restore_post(
+    db: &DatabaseConnection,
+    session: &AdminSession,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<PostResponse>> {
+    let txn = db.begin().await?;
+    let post = match posts::Model::lock_trashed_by_id(&txn, id).await {
+        Ok(post) => post,
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // The writer lock comes first, so a writer learns that the post is not
+    // theirs to restore and not which author is in the trash.
+    if !may_edit_post(post.published, &session.grants) {
+        txn.rollback().await?;
+        return Ok(Err(ErrorEnvelope::new(ErrorCode::PostPublishedLocked)));
+    }
+    let actor = Actor::User(session.user.id);
+    let restored = post
+        .into_active_model()
+        .restore(&txn, actor, request_id)
+        .await;
+    match restored {
+        Ok(post) => {
+            let row = posts::Model::find_live_row_by_id(&txn, post.id).await?;
+            let response = post_response(row).map_err(Error::wrap)?;
+            txn.commit().await?;
+            Ok(Ok(response))
+        }
+        Err(error) => {
+            let refusal = match posts::author_in_trash(&error) {
+                Some(author) => restore_author_trashed_envelope(&author.name),
+                None if matches!(error, ModelError::EntityNotFound) => {
+                    ErrorEnvelope::new(ErrorCode::NotFound)
+                }
+                None => return Err(error.into()),
+            };
+            txn.rollback().await?;
+            Ok(Err(refusal))
+        }
+    }
+}
+
+/// Deletes one post for good in a transaction of its own and enqueues the
+/// removal of its images' files, for [`purge`] and for the global trash
+/// ([`PostTrash`]), or says why not, as [`purge`] documents.
+///
+/// - `ctx`: the application context, whose queue takes the job.
+/// - `actor`: who deletes it.
+/// - `request_id`: Loco's request id, for the entry.
+/// - `id`: the post's id, unchecked.
+///
+/// # Errors
+///
+/// An internal error when the database fails.
+async fn purge_post(
+    ctx: &AppContext,
+    actor: Actor,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<()>> {
+    let owners = owned_files(ctx)?.owners;
+    // The purge marks this transaction as a permanent delete, so it is the
+    // outermost one (`activity_log::with_permanent_delete_flag`).
+    let txn = ctx.db.begin().await?;
+    let purged = match posts::Model::find_trashed_by_id(&txn, id).await {
+        Ok(post) => {
+            post.into_active_model()
+                .purge(&txn, actor, owners, request_id)
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    match purged {
+        Ok((_, files)) => {
+            commit_then_enqueue(ctx, txn, &files).await?;
+            Ok(Ok(()))
+        }
+        Err(ModelError::EntityNotFound) => {
+            txn.rollback().await?;
+            Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The posts as a type with a trash (`super::trash::REGISTRY`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PostTrash;
+
+#[async_trait::async_trait]
+impl TrashedType for PostTrash {
+    fn resource(&self) -> &'static str {
+        "posts"
+    }
+
+    /// `edit posts`, the route's; the writer lock on a post that was
+    /// published is asked of each record by [`restore_post`], whose `403
+    /// post.published_locked` the global trash passes on.
+    fn restore_requires(&self) -> Requirement {
+        WRITE
+    }
+
+    fn rows(&self) -> ModelResult<SelectStatement> {
+        trashed_rows::<posts::Entity>(self.resource())
+    }
+
+    async fn move_to_trash(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let deleted = delete_post(&caller.ctx.db, caller.session, request_id, id).await?;
+        Ok(deleted.map(|_| ()))
+    }
+
+    async fn restore(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        let restored = restore_post(&caller.ctx.db, caller.session, request_id, id).await?;
+        Ok(restored.map(|_| ()))
+    }
+
+    async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        purge_post(caller.ctx, caller.actor(), request_id, id).await
     }
 }
 

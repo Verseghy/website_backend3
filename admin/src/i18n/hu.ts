@@ -1409,7 +1409,8 @@ export const hu = {
     // ADR 0018 §1.3 gives this text.
     "post.date_required": "A dátum megadása kötelező.",
     // The writer lock, for publishing a post and for every save of a published
-    // one, and for a changed „Kiemelt”. ADR 0018 §1.2 gives both texts.
+    // one, its move to the trash and its restore included, and for a changed
+    // „Kiemelt”. ADR 0018 §1.2 gives both texts.
     "post.published_locked":
       "Közzétett bejegyzést csak a »Bejegyzések közzététele« jogosultsággal lehet módosítani.",
     "post.featured_requires_publish":
@@ -1423,6 +1424,11 @@ export const hu = {
     // 0018 §1.5).
     "post.not_draft":
       "Előnézeti linkje csak piszkozatnak van, ez a bejegyzés már közzé van téve.",
+    // A restore from the trash while the post's author is in the trash (ADR
+    // 0011 §3). It belongs to no field, so it is a notification; `author` is
+    // the author's name.
+    "post.restore_author_trashed":
+      "A bejegyzés nem állítható vissza, mert a szerzője, „%{author}”, a lomtárban van. Előbb a szerzőt állítsd vissza!",
     // A slug with another character than a to z, the digits and the hyphen
     // (ADR 0018 §2.3): the server never changes a typed slug.
     "page.slug_invalid":

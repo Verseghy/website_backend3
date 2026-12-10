@@ -18,11 +18,12 @@
  * A record refused with a code that the record's own route answers as a `403`
  * ({@link FORBIDDING_CODES}) may mean that the account's access has changed
  * since `/auth/me` was read, as such a `403` does (ADR 0007 §7): `forbidden`,
- * or a guard of an account, such as `user.admin_account` after the admin role
- * was taken away in another session. ra-core passes only rejected calls to the
- * auth provider's `checkError`, and this one succeeded, so the hook passes it
- * the refusal as the `403` that the record's own route would answer, which
- * reads `/auth/me` again.
+ * a guard of an account, such as `user.admin_account` after the admin role
+ * was taken away in another session, or the writer lock on a published post,
+ * `post.published_locked`, after `publish posts` was. ra-core passes only
+ * rejected calls to the auth provider's `checkError`, and this one succeeded,
+ * so the hook passes it the refusal as the `403` that the record's own route
+ * would answer, which reads `/auth/me` again.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
@@ -57,10 +58,12 @@ export type BulkTrashStep = keyof typeof METHODS
 
 /**
  * The refusals of a bulk step that the record's own route answers with a
- * `403` (the server's `ErrorCode::status`): `forbidden`, and the guards of
- * ADR 0007 §6 on an account's state. The deactivation of one account meets the
- * same codes as a `403`, which `checkError` turns into a new `/auth/me` read,
- * so the selected rows' do too.
+ * `403` (the server's `ErrorCode::status`): `forbidden`, the guards of ADR 0007
+ * §6 on an account's state, and the writer lock on a published post (ADR 0018
+ * §1.2), which a writer meets when `publish posts` was taken away in another
+ * session. The deactivation of one account, and the delete of one post, meet
+ * the same codes as a `403`, which `checkError` turns into a new `/auth/me`
+ * read, so the selected rows' do too.
  *
  * A set of any text, because an envelope's code is any text from the network;
  * `satisfies` keeps each entry a code that the server sends.
@@ -70,6 +73,7 @@ const FORBIDDING_CODES: ReadonlySet<string> = new Set([
   "user.own_state",
   "user.admin_account",
   "user.last_admin",
+  "post.published_locked",
 ] satisfies ErrorCode[])
 
 /** A record of a bulk step, as the notices name it. */

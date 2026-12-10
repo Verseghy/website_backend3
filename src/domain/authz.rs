@@ -736,11 +736,12 @@ pub struct ResourceAccess {
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
 ///   the trash add their actions with their routes.
-/// - `posts`: `list`, `show`, `create`, `edit` and `history`, for `edit
-///   posts`, and `publish`, for `edit posts` and `publish posts`: to set or
-///   clear `published` and `featured`, which the create and the update do
-///   (ADR 0018 §1.2). Which post an account may edit is a record rule,
-///   [`may_edit_post`]. The trash adds its actions with its routes.
+/// - `posts`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit posts`, `publish`, for `edit posts` and `publish
+///   posts`: to set or clear `published` and `featured`, which the create
+///   and the update do (ADR 0018 §1.2), and `purge`, for the `admin` role.
+///   Which post an account may edit, move to the trash or restore is a
+///   record rule, [`may_edit_post`].
 /// - `pages`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   pages` (ADR 0018 §2.5). The routes of `list` and `show` also let in
 ///   `edit menu` for the menu form's page picker, which is no screen, as for
@@ -922,6 +923,11 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::EditPosts)],
             ),
+            // As for `edit`, the writer lock: `may_edit_post`.
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
             ActionRule::new(
                 AccessAction::Publish,
                 &[
@@ -929,6 +935,12 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                     Requirement::Permission(Permission::PublishPosts),
                 ],
             ),
+            // As for `edit`, the writer lock: `may_edit_post`.
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditPosts)],
@@ -983,17 +995,21 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
     },
 ];
 
-/// The record-level rule of a post edit (ADR 0007 §5, ADR 0018 §1.2):
-/// whether an account that may edit posts may edit this one.
+/// The record-level rule of a post edit, and of its move to the trash and
+/// its restore (ADR 0007 §5, ADR 0018 §1.2): whether an account that may
+/// edit posts may edit this one.
 ///
-/// - `published`: whether the post is published, as stored.
+/// - `published`: whether the post is published, as stored; for a post in
+///   the trash, whether it was published when it was deleted, which a
+///   restore brings back.
 /// - `grants`: the account's roles and extra grants.
 ///
-/// A draft may be edited by every such account, a published post only with
-/// `publish posts`. The admin's `RECORD_RULES` (`admin/src/auth/access.ts`)
-/// mirrors this rule; the case table (`tests/fixtures/authz_cases.json`)
-/// holds the two together. A save asks [`check_post_save`], which also looks
-/// at what it would store.
+/// A draft may be edited, trashed and restored by every such account, a
+/// published post only with `publish posts`: the writer lock covers every
+/// write path (ADR 0018 §1.2, "Removing published posts"). The admin's
+/// `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule; the case
+/// table (`tests/fixtures/authz_cases.json`) holds the two together. A save
+/// asks [`check_post_save`], which also looks at what it would store.
 #[must_use]
 pub fn may_edit_post(published: bool, grants: &AccountGrants) -> bool {
     !published || Requirement::Permission(Permission::PublishPosts).is_met_by(grants)
@@ -1966,9 +1982,22 @@ mod tests {
 
     #[test]
     fn the_posts_row_offers_the_screens_to_edit_posts_and_publish_with_publish_posts_too() {
-        // ADR 0007 §4: `publish posts` alone opens no post screen.
-        let writer = ["list", "show", "create", "edit", "history"].as_slice();
-        let publisher = ["list", "show", "create", "edit", "publish", "history"].as_slice();
+        // ADR 0007 §4: `publish posts` alone opens no post screen. The trash's
+        // delete and restore come with `edit posts`, and the writer lock on a
+        // published post is a record rule (`may_edit_post`); the permanent
+        // delete is the `admin` role's (ADR 0007 §2).
+        let writer = [
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ]
+        .as_slice();
+        let publisher = [
+            "list", "show", "create", "edit", "delete", "publish", "restore", "history",
+        ]
+        .as_slice();
+        let admin = [
+            "list", "show", "create", "edit", "delete", "publish", "restore", "purge", "history",
+        ]
+        .as_slice();
         let both = [Permission::EditPosts, Permission::PublishPosts];
         for (grants, expected) in [
             (account(&[Role::Writer], &[]), writer),
@@ -1978,8 +2007,9 @@ mod tests {
                 publisher,
             ),
             (account(&[Role::Supervisor], &[]), publisher),
-            (account(&[Role::Admin], &[]), publisher),
+            (account(&[Role::Admin], &[]), admin),
             (account(&[], &both), publisher),
+            (account(&[], &Permission::ALL), publisher),
             (
                 account(&[], &[Permission::PublishPosts, Permission::EditAuthors]),
                 &[],
