@@ -36,14 +36,13 @@
 //! **Its database steps**, the account's lookup for the cookie, the throttle
 //! check and the code's check with its record, each run under one of the
 //! sign-ins' places, as the password step's do
-//! ([`super::sign_in_connections`], [`super::auth::Attempt::step`]): no free
-//! place or connection in time answers `503 server_busy` with `Retry-After`
-//! and counts nothing (ADR 0057 §2; research: DECISIONS R45 (D198)), and a
-//! step that has started runs to its end after a disconnect. That the last
-//! is allowed here rests on a reading that is still pending: this step
-//! completes a password sign-in, so it is read as part of the sign-in that
-//! ADR 0057 §1 lets run on, but no ADR names the code step yet, and the
-//! maintainer has not answered whether it may.
+//! ([`super::sign_in_connections`], [`super::auth::Attempt::step`];
+//! ADR 0067, which names this step in ADR 0057 §1 and §2; research:
+//! DECISIONS R51 (D229)): no free place or connection in time answers
+//! `503 server_busy` with `Retry-After` and counts nothing (ADR 0067 §2;
+//! research: DECISIONS R45 (D198)), and a step that has started runs to its
+//! end after a disconnect, so a wrong code is still counted and a right one
+//! still signs in (ADR 0067 §1).
 //!
 //! **A right code** stores its step as `totp_last_step`, so neither it nor an
 //! earlier step signs in again (ADR 0006 §6, "Replay"), and opens the session
@@ -237,7 +236,7 @@ struct PendingSignIn {
 /// answer that refuses the request: `401 unauthorized` when the cookie
 /// carries no sign-in that may complete (ADR 0006 §4, "The TOTP step reads
 /// its own cookie"), and `503 server_busy` when the account's lookup gets no
-/// database connection in time (ADR 0057 §2).
+/// database connection in time (ADR 0067 §2).
 ///
 /// - `ctx`: the application context; the `auth.jwt` configuration, the
 ///   database and the sign-ins' places.
@@ -254,9 +253,9 @@ struct PendingSignIn {
 /// The lookup runs under one of the sign-ins' places
 /// ([`crate::models::sign_in_connections::SignInConnections::step`]), as
 /// the password step's lookup does, so a busy pool gives this step the
-/// sign-in's `503` rather than an internal error (research: DECISIONS R45
-/// (D198)). It runs before the attempt exists, because the attempt counts on
-/// the account's address, which only the lookup knows.
+/// sign-in's `503` rather than an internal error (ADR 0067 §2; research:
+/// DECISIONS R45 (D198)). It runs before the attempt exists, because the
+/// attempt counts on the account's address, which only the lookup knows.
 ///
 /// # Errors
 ///
@@ -317,7 +316,7 @@ async fn pending_sign_in(
 
 /// The step of [`totp`] that checks the code and writes: what it owns,
 /// because it outlives a request that is dropped (`SignInConnections::step`;
-/// the module documentation says on which reading of ADR 0057 §1).
+/// ADR 0067 §1).
 // No `Debug`: the attempt and the key have none to give.
 struct CodeStep {
     /// The application context, for the `auth.jwt` configuration.

@@ -17,11 +17,13 @@
 //! lock the address, and a locked address answers `429` before any code is
 //! checked. A temporary password that expires between the steps still opens
 //! the forced change, because its expiry is judged at the password step
-//! (ADR 0061 §2). The code step's database steps run under the sign-ins'
-//! places: a busy pool answers `503 server_busy` and counts nothing, a
-//! request dropped while it waits for a place runs nothing, and one dropped
-//! during its write or its count still signs in or is still counted
-//! (ADR 0057; whether §1 covers this step awaits the maintainer). That the
+//! (ADR 0061 §2). Each of the code step's three database steps runs under a
+//! place of the sign-ins: one that gets none, or a lookup that gets no
+//! connection, answers `503 server_busy` with `Retry-After` and counts
+//! nothing, for a right code and a wrong one; a request dropped while it
+//! waits for a place runs nothing, and one dropped during its write or its
+//! count still signs in or is still counted (ADR 0067, which names this
+//! step in ADR 0057 §1 and §2). That the
 //! `mfa` token opens no other route, as the session cookie, as a Bearer token
 //! or in its own cookie, is
 //! `admin_routes::every_route_but_the_sign_in_steps_needs_a_signed_in_account`.
@@ -46,6 +48,7 @@ use backend3::{
     domain::{
         activity::Actor,
         connection_share::sign_in_places,
+        hashing_limits::retry_after_secs,
         session::SessionScope,
         session_cookie::{MFA_COOKIE_NAME, SESSION_COOKIE_NAME, cleared_mfa_cookie},
         throttle::ThrottleKey,
@@ -62,8 +65,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::future::poll_immediate;
 use loco_rs::{app::AppContext, auth::jwt::JWT};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue, ColumnTrait, ConnectOptions, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, QueryFilter, TransactionTrait,
+    ActiveModelTrait, ActiveValue, ColumnTrait, ConnectOptions, ConnectionTrait,
+    DatabaseConnection, DatabaseTransaction, DbBackend, EntityTrait, QueryFilter, Statement,
+    TransactionTrait,
 };
 use serde_json::{Value, json};
 use tokio::{sync::oneshot, time::timeout};
@@ -91,6 +95,14 @@ const ME: &str = "/api/admin/auth/me";
 const ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/";
 /// Ends a test that would hang; no passing test waits this long.
 const HANG: Duration = Duration::from_secs(120);
+/// The cookie's account lookup (`users::Model::find_by_pid`), the code
+/// step's first step, as `pg_stat_activity` shows it, for
+/// [`until_a_statement_waits`].
+const LOOKUP: &str = "SELECT%FROM \"users\"%";
+/// The throttle check (`login_throttle::throttle_check`), the code step's
+/// second step, as `pg_stat_activity` shows it, for
+/// [`until_a_statement_waits`].
+const THROTTLE_CHECK: &str = "SELECT account.failures%";
 
 /// The invented secret of every account below.
 fn secret() -> TotpSecret {
@@ -254,6 +266,34 @@ async fn failing(ctx: &AppContext, pool: &DatabaseConnection, count: u32) -> Dat
             .expect("not locked");
     }
     txn
+}
+
+/// Polls until a statement of the test's database whose text is `like`
+/// waits for a lock that another transaction holds, such as a table lock;
+/// panics after about 30 seconds.
+///
+/// - `db`: a pool for the poll; its own query waits for nothing.
+/// - `like`: a `LIKE` pattern of the statement's text, without a single
+///   quote: [`LOOKUP`] or [`THROTTLE_CHECK`].
+async fn until_a_statement_waits(db: &DatabaseConnection, like: &str) {
+    let sql = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+         AND wait_event_type = 'Lock' AND query LIKE '{like}'"
+    );
+    for _ in 0..3000 {
+        let found: i64 = db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql.as_str()))
+            .await
+            .expect("query")
+            .expect("one row")
+            .try_get_by_index(0)
+            .expect("a count");
+        if found == 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no statement like {like} waited for a lock");
 }
 
 /// The claims of `token`, which must validate with the configured secret.
@@ -781,9 +821,10 @@ async fn a_wrong_password_of_a_two_factor_account_gets_no_code_step() {
 
 #[tokio::test]
 async fn a_code_step_without_a_free_place_answers_503_and_counts_nothing() {
-    // ADR 0057 §2: the code step's database steps run under the sign-ins'
+    // ADR 0067 §2: the code step's database steps run under the sign-ins'
     // places, as the password step's do, and a request that gets none in
-    // time is no failed sign-in.
+    // time is no failed sign-in. Here the first of them, the cookie's
+    // account lookup, gets none; the next test covers the two after it.
     with_server_at(instant(), |server, ctx, _clock| async move {
         let user = two_factor_account(&ctx, EMAIL, |_| {}).await;
         let token = mfa_token(&password_step(&server, EMAIL, PASSWORD).await);
@@ -798,6 +839,9 @@ async fn a_code_step_without_a_free_place_answers_503_and_counts_nothing() {
                     "server_busy",
                     None,
                 );
+                // The 20 ms wait of `while_no_connection_is_free`, rounded
+                // up to whole seconds.
+                assert_eq!(response.header("retry-after"), "1", "{code}");
                 assert!(response.maybe_header("set-cookie").is_none());
             }
         })
@@ -809,6 +853,122 @@ async fn a_code_step_without_a_free_place_answers_503_and_counts_nothing() {
         let response = code_step(&server, Some(&cookie), &code_at(instant(), 0)).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(actions(&ctx).await, ["login"]);
+    })
+    .await;
+}
+
+/// The answer to `request`, a code step, when its step that reads `table`
+/// waits for a lock on that table with the only place of `connections`, and
+/// another step queues for the place meanwhile: the code step's next step
+/// then finds no place in time.
+///
+/// - `ctx`: the test's context; the poll uses its pool.
+/// - `connections`: the sign-ins' places, one in all, which the handler
+///   uses too.
+/// - `pool`: a second pool, whose transaction holds the lock.
+/// - `(table, statement)`: the table that the held step reads, and its
+///   statement for [`until_a_statement_waits`].
+/// - `request`: the code step's request, not yet sent.
+async fn answer_after_a_held_step(
+    ctx: &AppContext,
+    connections: &SignInConnections,
+    pool: &DatabaseConnection,
+    (table, statement): (&str, &str),
+    request: impl Future<Output = TestResponse>,
+) -> TestResponse {
+    let holding = pool.begin().await.expect("begin");
+    let lock = format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE");
+    holding.execute_unprepared(&lock).await.expect("lock");
+    let (release, released) = oneshot::channel::<()>();
+    let (answer, held) = tokio::join!(
+        async {
+            let answer = request.await;
+            release.send(()).expect("the other still has the place");
+            answer
+        },
+        async {
+            until_a_statement_waits(&ctx.db, statement).await;
+            let other = async move { Ok(timeout(HANG, released).await.is_ok()) };
+            let mut other = pin!(connections.step(other));
+            // Queued behind the step that holds the only place, so it gets
+            // the place before the code step's next step asks for it.
+            assert!(poll_immediate(other.as_mut()).await.is_none());
+            holding.commit().await.expect("commit");
+            other.await
+        }
+    );
+    assert_eq!(held.expect("no error"), Ok(true), "{table}");
+    answer
+}
+
+#[tokio::test]
+async fn a_later_step_of_the_code_step_without_a_place_answers_503_and_counts_nothing() {
+    // ADR 0067 §2: each of the code step's three database steps takes a
+    // place of its own, so each can find none: the throttle check after the
+    // account's lookup, and the code's check with its record after the
+    // throttle check. A right code and a wrong one get the same answer, and
+    // neither is counted.
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        let user = two_factor_account(&ctx, EMAIL, |_| {}).await;
+        let token = mfa_token(&password_step(&server, EMAIL, PASSWORD).await);
+        let before = stored(&ctx, &user).await;
+        // Long enough for the other step to wait for the end of the step
+        // that holds the place, on a loaded machine.
+        let wait = time_limit(Duration::from_secs(2));
+        let connections = SignInConnections::new(NonZeroUsize::MIN, wait);
+        ctx.shared_store.insert(connections.clone());
+        let retry_after = retry_after_secs(wait).to_string();
+        let uri = ctx.config.database.uri.clone();
+        let cookie = mfa_cookie_header(&token);
+        let (server, ctx, connections, cookie) = (&server, &ctx, &connections, &cookie);
+        let assert_busy = |response: &TestResponse, code: &str| {
+            assert_refused(
+                response,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "server_busy",
+                None,
+            );
+            assert_eq!(
+                response.header("retry-after"),
+                retry_after.as_str(),
+                "{code}"
+            );
+        };
+        // Boxed, as above.
+        Box::pin(with_second_pool(&uri, 1, |pool| async move {
+            // The throttle check finds no place. Other attempts have locked
+            // the address, so a throttle check that ran without a place
+            // would answer `429` instead.
+            earlier_failures(ctx, 5).await;
+            for code in [code_at(instant(), 0), wrong_code(instant())] {
+                let request = code_step(server, Some(cookie), &code);
+                let held = ("users", LOOKUP);
+                let answer = answer_after_a_held_step(ctx, connections, &pool, held, request);
+                assert_busy(&Box::pin(answer).await, &code);
+            }
+            assert_eq!(counted(ctx).await, [5]);
+            let unlocked = login_throttle_accounts::Entity::delete_many()
+                .exec(&ctx.db)
+                .await;
+            unlocked.expect("end the lock");
+
+            // The code's check finds no place. One that ran without a place
+            // would sign in with the right code and count the wrong one.
+            for code in [code_at(instant(), 0), wrong_code(instant())] {
+                let request = code_step(server, Some(cookie), &code);
+                let held = ("login_throttle_accounts", THROTTLE_CHECK);
+                let answer = answer_after_a_held_step(ctx, connections, &pool, held, request);
+                assert_busy(&Box::pin(answer).await, &code);
+            }
+        }))
+        .await;
+        assert_eq!(stored(ctx, &user).await, before);
+        assert_eq!(actions(ctx).await, Vec::<String>::new());
+        assert_eq!(counters(ctx).await, 0);
+        // The place is free again, and the same cookie and code sign in.
+        let response = code_step(server, Some(cookie), &code_at(instant(), 0)).await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        assert_eq!(actions(ctx).await, ["login"]);
     })
     .await;
 }
@@ -852,7 +1012,7 @@ async fn a_temporary_password_that_expires_between_the_steps_still_opens_the_cha
 
 #[tokio::test]
 async fn a_code_step_is_busy_while_other_requests_hold_the_whole_pool() {
-    // ADR 0057 §2 (research: DECISIONS R45 (D198)): the cookie's account
+    // ADR 0067 §2 (research: DECISIONS R45 (D198)): the cookie's account
     // lookup runs under a place too, so a pool that gives it no connection
     // answers the sign-in's `503`, not an internal error.
     with_server_at(instant(), |server, ctx, _clock| async move {
@@ -874,13 +1034,21 @@ async fn a_code_step_is_busy_while_other_requests_hold_the_whole_pool() {
                 .with_state(on_pool);
             let codes = test_server(router);
             let other = pool.begin().await.expect("the only connection");
-            let busy = code_step(&codes, Some(cookie), &code_at(instant(), 0)).await;
-            // The handler alone, without the admin API's `no-store` layer.
-            assert_eq!(busy.status_code(), StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(busy.json::<Value>()["error"], json!("server_busy"));
             let retry_after = wait.as_secs_f64().ceil().to_string();
-            assert_eq!(busy.header("retry-after"), retry_after);
-            assert!(busy.maybe_header("set-cookie").is_none());
+            // A right code and a wrong one get the same answer.
+            for code in [code_at(instant(), 0), wrong_code(instant())] {
+                let busy = code_step(&codes, Some(cookie), &code).await;
+                // The handler alone, without the admin API's `no-store`
+                // layer.
+                assert_eq!(
+                    busy.status_code(),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "{code}"
+                );
+                assert_eq!(busy.json::<Value>()["error"], json!("server_busy"));
+                assert_eq!(busy.header("retry-after"), retry_after);
+                assert!(busy.maybe_header("set-cookie").is_none());
+            }
             assert_eq!(stored(ctx, user).await, *user);
             assert_eq!(actions(ctx).await, Vec::<String>::new());
             assert_eq!(counters(ctx).await, 0);
@@ -897,7 +1065,7 @@ async fn a_code_step_is_busy_while_other_requests_hold_the_whole_pool() {
 
 #[tokio::test]
 async fn a_right_code_signs_in_when_the_client_disconnects_during_its_write() {
-    // A started step runs to its end (ADR 0057 §1, as read for this step).
+    // A started step runs to its end (ADR 0067 §1).
     with_app_at(instant(), |router, ctx, _clock| async move {
         let server = test_server(router.clone());
         let user = two_factor_account(&ctx, EMAIL, |_| {}).await;
@@ -950,7 +1118,7 @@ async fn a_right_code_signs_in_when_the_client_disconnects_during_its_write() {
 #[tokio::test]
 async fn a_wrong_code_is_counted_when_the_client_disconnects_during_the_count() {
     // A wrong code counts as a failed sign-in (ADR 0023 §3), in the step
-    // that checked it, which runs to its end.
+    // that checked it, which runs to its end (ADR 0067 §1).
     with_app_at(instant(), |router, ctx, _clock| async move {
         let server = test_server(router.clone());
         let user = two_factor_account(&ctx, EMAIL, |_| {}).await;
@@ -1002,7 +1170,7 @@ async fn a_wrong_code_is_counted_when_the_client_disconnects_during_the_count() 
 
 #[tokio::test]
 async fn a_code_step_dropped_while_it_waits_for_a_place_runs_nothing() {
-    // ADR 0057 §1, "Before the start": a client that disconnects while its
+    // ADR 0067 §1, "Before the start": a client that disconnects while its
     // request waits for a place leaves the queue, and nothing runs.
     with_app_at(instant(), |router, ctx, _clock| async move {
         let server = test_server(router.clone());
