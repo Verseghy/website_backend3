@@ -50,10 +50,10 @@ ADR 0005 (bindings) before changing anything here.
   from the same call, and `restoreMany` and `purgeMany` of the global trash,
   the activity log's `getActors`, the accounts its filter offers,
   `getDefaults`, what only the server can fill into a form
-  (`src/data-provider/defaults-methods.ts`), `issueResetLink`, whose answer
-  holds a credential and is never cached
-  (`src/data-provider/credential-methods.ts`), `activate`, `deactivate` and
-  `deactivateMany` of the accounts
+  (`src/data-provider/defaults-methods.ts`), `issueResetLink` and
+  `issueTemporaryPassword`, whose answers hold a credential and are never
+  cached (`src/data-provider/credential-methods.ts`), `activate`,
+  `deactivate` and `deactivateMany` of the accounts
   (`src/data-provider/account-state-methods.ts`), and `getPostLink` and
   `regeneratePreviewToken`, a post's address on the public website and a
   draft's new preview link, which the post form keeps only while it is open,
@@ -512,12 +512,12 @@ ADR 0005 (bindings) before changing anything here.
   with it. A save that such a rule refuses makes the page read the record
   again (`useReadAgainWhenLocked` of the post form), or the form would go on
   sending the old values; so does an action that such a rule refuses because
-  the record changed (`useReadAgainWhenStale` of `ResetLinkButton.tsx`), or
+  the record changed (`useReadAgainWhenStale` of `CredentialButtons.tsx`), or
   its button would stay offered. A switch that the account may not change gets
   `readOnly`, never `disabled`: react-hook-form leaves a disabled input out
   of the save. A question with more in its record than the stored fields
   (`toggled` or `credential` of a user) is a `useQuery` of its own under
-  `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx`, `ResetLinkButton.tsx` and
+  `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx`, `CredentialButtons.tsx` and
   `AccountStateButtons.tsx` of `src/resources/users/`.
   No kit button asks `canAccess`, so the create, edit and bulk-delete
   buttons are the wrappers of `src/auth/access-buttons.tsx`

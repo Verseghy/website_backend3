@@ -29,6 +29,7 @@ mod safety_net;
 mod search;
 mod sign_in_entries;
 mod task_lock;
+mod temporary_passwords;
 mod trash;
 mod users;
 mod users_list;

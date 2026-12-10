@@ -1,20 +1,33 @@
 /**
- * „Jelszó-visszaállító link” on an account's pages (parity AUTH-05, AUTH-09;
- * ADR 0006 §5): issues a one-time link with which the person sets a new
- * password, and shows it once.
+ * „Jelszó-visszaállító link” and „Ideiglenes jelszó” on an account's pages
+ * (parity AUTH-05, AUTH-09; ADR 0006 §5): the two credentials that an account
+ * editor issues for another account, each shown once.
  *
- * - The dialog says first what issuing does: the earlier link and the
+ * - The one-time reset link lets the person set a new password; the account's
+ *   password stays until then.
+ * - The temporary password replaces the account's password at once, and opens
+ *   only the forced password change, until it expires.
+ *
+ * Both buttons work alike, so they are one component with a kind:
+ *
+ * - The dialog says first what issuing does: what stops working, and that the
  *   account's sessions end.
- * - The link is shown in the same dialog, which a click beside it does not
- *   close, because nothing can show the link again. Closing the dialog forgets
+ * - The credential is shown in the same dialog, which a click beside it does
+ *   not close, because nothing can show it again. Closing the dialog forgets
  *   it: it is in no cache and no notification.
  * - Who may issue one is asked of `authProvider.canAccess`, as everything else
- *   (ADR 0007 §7). The server decides, and its refusal is a notification.
- *   A refusal that says the account changed since the page read it makes the
- *   page read it again, so that the button follows the account as it is.
+ *   (ADR 0007 §7), with one question for both, since one rule decides both
+ *   (ADR 0062). The server decides, and its refusal is a notification. A
+ *   refusal that says the account changed since the page read it makes the
+ *   page read it again, so that the buttons follow the account as it is.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Copy, KeyRound } from "lucide-react"
+import {
+  Copy,
+  KeyRound,
+  RectangleEllipsis,
+  type LucideIcon,
+} from "lucide-react"
 import {
   HttpError,
   useAuthProvider,
@@ -27,6 +40,7 @@ import { parseErrorEnvelope } from "@/api/error-envelope"
 import { CAN_ACCESS_QUERY_KEY } from "@/auth/access-checks"
 import type { ErrorCode } from "@/bindings/ErrorCode"
 import type { ResetLinkResponse } from "@/bindings/ResetLinkResponse"
+import type { TemporaryPasswordResponse } from "@/bindings/TemporaryPasswordResponse"
 import type { UserResponse } from "@/bindings/UserResponse"
 import { Button } from "@/components/ui/button"
 import {
@@ -44,8 +58,75 @@ import { formatInstant } from "@/i18n/dates"
 import { useT } from "@/i18n/keys"
 import { useRefreshHistory } from "@/resources/history/history-queries"
 import { useNotifyRejection } from "@/resources/notify-rejection"
+import { cn } from "@/lib/utils"
 
 import { USERS_RESOURCE } from "./user-handlers"
+
+/**
+ * The credentials that an account editor issues, as the keys of their texts
+ * under `resources.users` name them.
+ */
+export type CredentialKind = "reset_link" | "temporary_password"
+
+/** An issued credential, whichever its kind. */
+interface IssuedCredential {
+  /** The link or the password, to be handed to the person. */
+  readonly value: string
+  /** When it stops working, as an RFC 3339 instant. */
+  readonly expires_at: string
+}
+
+/** What differs between the kinds, apart from their texts. */
+interface KindParts {
+  /** The button's icon. */
+  readonly icon: LucideIcon
+  /**
+   * Whether the value is shown in a monospaced font: a password is read and
+   * typed character by character, a link is not.
+   */
+  readonly monospaced: boolean
+  /**
+   * Issues the credential through the data provider.
+   *
+   * @param dataProvider - the admin's data provider.
+   * @param id - the account's id.
+   * @returns the credential, or `null` when ra-core answered `{ data: {} }`,
+   *   as it does for a call that ended in a sign-out.
+   */
+  readonly issue: (
+    dataProvider: AdminDataProvider,
+    id: number
+  ) => Promise<IssuedCredential | null>
+}
+
+/** Each kind's parts. */
+const KINDS: Readonly<Record<CredentialKind, KindParts>> = {
+  reset_link: {
+    icon: KeyRound,
+    monospaced: false,
+    issue: async (dataProvider, id) => {
+      // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
+      const { data }: { data: Partial<ResetLinkResponse> } =
+        await dataProvider.issueResetLink(USERS_RESOURCE, { id })
+      const { link, expires_at } = data
+      return link === undefined || expires_at === undefined
+        ? null
+        : { value: link, expires_at }
+    },
+  },
+  temporary_password: {
+    icon: RectangleEllipsis,
+    monospaced: true,
+    issue: async (dataProvider, id) => {
+      const { data }: { data: Partial<TemporaryPasswordResponse> } =
+        await dataProvider.issueTemporaryPassword(USERS_RESOURCE, { id })
+      const { password, expires_at } = data
+      return password === undefined || expires_at === undefined
+        ? null
+        : { value: password, expires_at }
+    },
+  },
+}
 
 /**
  * The refusals of an issue after which the page reads the account again: each
@@ -53,7 +134,8 @@ import { USERS_RESOURCE } from "./user-handlers"
  * `admin` role, or another role or grant that the signed-in account lacks
  * (ADR 0062 §2), or it went to the trash, since the page read it. The other
  * refusals leave the account as it was read: `user.own_credential` is about
- * whose account it is, and a network failure says nothing about it.
+ * whose account it is, and `server_busy` (a temporary password whose hash got
+ * no hashing permit in time) and a network failure say nothing about it.
  */
 const STALE_ACCOUNT_REFUSALS: readonly string[] = [
   "user.admin_account",
@@ -69,7 +151,7 @@ const STALE_ACCOUNT_REFUSALS: readonly string[] = [
  * when a read of the record fails, so a read after a network failure would
  * send the user away from an account that is still there. Read again, the
  * account's roles and extra permissions come into the access question of
- * {@link useMayIssueCredential}, which then hides the button, and an account
+ * {@link useMayIssueCredential}, which then hides the buttons, and an account
  * in the trash shows as one; the signed-in account's own permissions are the
  * auth provider's, which reads `/auth/me` again after every `403`.
  *
@@ -99,7 +181,8 @@ function useReadAgainWhenStale(id: number): (error: Error) => void {
  * Not ra-core's `useCanAccess`, which caches an answer under the record's id,
  * where the question whether the account may be edited has its own. The key
  * starts like ra-core's, so a change of the signed-in account's access asks
- * again (`auth/access-checks.ts`).
+ * again (`auth/access-checks.ts`). Both buttons ask the same question, so
+ * react-query asks it once for both.
  *
  * The question holds the account's roles and extra permissions, which the
  * rule weighs against the signed-in account's own (ADR 0062), so a change of
@@ -129,21 +212,28 @@ function useMayIssueCredential({
 }
 
 /**
- * The issued link, with its copy button and its expiry.
+ * The issued credential, with its copy button and its expiry.
  *
- * @param props.issued - the server's answer.
+ * @param props.kind - the credential's kind.
+ * @param props.issued - the credential.
  * @returns the field and the texts under it.
  */
-function IssuedLink({ issued }: { readonly issued: ResetLinkResponse }) {
+function IssuedValue({
+  kind,
+  issued,
+}: {
+  readonly kind: CredentialKind
+  readonly issued: IssuedCredential
+}) {
   const t = useT()
   const id = useId()
   const [copy, setCopy] = useState<"copied" | "copy_failed">()
 
-  async function copyLink() {
+  async function copyValue() {
     try {
       // Missing outside a secure context, and refused without permission:
-      // both end in the catch, and the link can be copied by hand.
-      await navigator.clipboard.writeText(issued.link)
+      // both end in the catch, and the value can be copied by hand.
+      await navigator.clipboard.writeText(issued.value)
       setCopy("copied")
     } catch {
       setCopy("copy_failed")
@@ -152,41 +242,56 @@ function IssuedLink({ issued }: { readonly issued: ResetLinkResponse }) {
 
   return (
     <div className="flex flex-col gap-2">
-      <Label htmlFor={id}>{t("resources.users.reset_link.link")}</Label>
+      <Label htmlFor={id}>{t(`resources.users.${kind}.value`)}</Label>
       <div className="flex gap-2">
         <Input
           id={id}
           readOnly
-          value={issued.link}
+          value={issued.value}
+          // A shown credential is nothing to check or to complete.
+          spellCheck={false}
+          autoComplete="off"
+          className={cn(KINDS[kind].monospaced && "font-mono")}
           onFocus={(event) => {
             event.currentTarget.select()
           }}
         />
-        <Button type="button" variant="outline" onClick={() => void copyLink()}>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => void copyValue()}
+        >
           <Copy aria-hidden />
-          {t("resources.users.reset_link.copy")}
+          {t(`resources.users.${kind}.copy`)}
         </Button>
       </div>
       <p className="text-sm text-muted-foreground">
-        {t("resources.users.reset_link.expires", {
+        {t(`resources.users.${kind}.expires`, {
           until: formatInstant(issued.expires_at),
         })}
       </p>
       {/* Always there: a screen reader announces only a change inside it. */}
       <p role="status" className="text-sm">
-        {copy === undefined ? null : t(`resources.users.reset_link.${copy}`)}
+        {copy === undefined ? null : t(`resources.users.${kind}.${copy}`)}
       </p>
     </div>
   )
 }
 
 /**
- * The button and its dialog, for an account that may get a link.
+ * The button and its dialog, for an account that may get a credential.
  *
+ * @param props.kind - the credential's kind.
  * @param props.user - the account.
  * @returns the button.
  */
-function IssueResetLink({ user }: { readonly user: UserResponse }) {
+function IssueCredential({
+  kind,
+  user,
+}: {
+  readonly kind: CredentialKind
+  readonly user: UserResponse
+}) {
   const t = useT()
   const dataProvider = useDataProvider<AdminDataProvider>()
   const notifyRejection = useNotifyRejection()
@@ -202,17 +307,9 @@ function IssueResetLink({ user }: { readonly user: UserResponse }) {
     // Never held back until the network returns: it would be sent then,
     // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
     networkMode: "always",
-    // The link leaves the mutation cache with the dialog.
+    // The credential leaves the mutation cache with the dialog.
     gcTime: 0,
-    mutationFn: async () => {
-      const { data }: { data: Partial<ResetLinkResponse> } =
-        await dataProvider.issueResetLink(USERS_RESOURCE, { id: user.id })
-      const { link, expires_at } = data
-      // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
-      return link === undefined || expires_at === undefined
-        ? null
-        : { link, expires_at }
-    },
+    mutationFn: () => KINDS[kind].issue(dataProvider, user.id),
     onSuccess: (answer) => {
       if (answer === null) {
         setIsOpen(false)
@@ -228,6 +325,7 @@ function IssueResetLink({ user }: { readonly user: UserResponse }) {
     },
   })
   const isIssued = issued !== undefined && issued !== null
+  const Icon = KINDS[kind].icon
 
   return (
     <>
@@ -239,14 +337,14 @@ function IssueResetLink({ user }: { readonly user: UserResponse }) {
           setIsOpen(true)
         }}
       >
-        <KeyRound aria-hidden />
-        {t("resources.users.reset_link.title")}
+        <Icon aria-hidden />
+        {t(`resources.users.${kind}.title`)}
       </Button>
       <Dialog
         open={isOpen}
         disablePointerDismissal={isIssued}
         onOpenChange={(open) => {
-          // A link that is on its way would be lost with the dialog.
+          // A credential that is on its way would be lost with the dialog.
           if (!isPending) {
             setIsOpen(open)
           }
@@ -261,17 +359,17 @@ function IssueResetLink({ user }: { readonly user: UserResponse }) {
         {/* A name can be 191 characters without a space. */}
         <DialogContent className="wrap-anywhere">
           <DialogHeader>
-            <DialogTitle>{t("resources.users.reset_link.title")}</DialogTitle>
+            <DialogTitle>{t(`resources.users.${kind}.title`)}</DialogTitle>
             <DialogDescription>
               {t(
                 isIssued
-                  ? "resources.users.reset_link.once"
-                  : "resources.users.reset_link.ask",
+                  ? `resources.users.${kind}.once`
+                  : `resources.users.${kind}.ask`,
                 { name: user.name }
               )}
             </DialogDescription>
           </DialogHeader>
-          {isIssued ? <IssuedLink issued={issued} /> : null}
+          {isIssued ? <IssuedValue kind={kind} issued={issued} /> : null}
           <DialogFooter>
             <Button
               type="button"
@@ -291,7 +389,7 @@ function IssueResetLink({ user }: { readonly user: UserResponse }) {
                   issue()
                 }}
               >
-                {t("resources.users.reset_link.issue")}
+                {t(`resources.users.${kind}.issue`)}
               </Button>
             )}
           </DialogFooter>
@@ -302,24 +400,52 @@ function IssueResetLink({ user }: { readonly user: UserResponse }) {
 }
 
 /**
- * The button of one account, once it is known that it may get a link.
+ * The button of one account, once it is known that it may get a credential.
  *
+ * @param props.kind - the credential's kind.
  * @param props.user - the account.
  * @returns the button, or nothing.
  */
-function GatedResetLink({ user }: { readonly user: UserResponse }) {
-  return useMayIssueCredential(user) ? <IssueResetLink user={user} /> : null
+function GatedCredential({
+  kind,
+  user,
+}: {
+  readonly kind: CredentialKind
+  readonly user: UserResponse
+}) {
+  return useMayIssueCredential(user) ? (
+    <IssueCredential kind={kind} user={user} />
+  ) : null
+}
+
+/**
+ * The button of a credential for the account in the record context.
+ *
+ * @param props.kind - the credential's kind.
+ * @returns the button; nothing for an account in the trash, and for one that
+ *   the signed-in account may not issue a credential for.
+ */
+function CredentialButton({ kind }: { readonly kind: CredentialKind }) {
+  const user = useRecordContext<UserResponse>()
+  return user?.deleted_at === null ? (
+    <GatedCredential key={user.id} kind={kind} user={user} />
+  ) : null
 }
 
 /**
  * „Jelszó-visszaállító link” of the account in the record context.
  *
- * @returns the button; nothing for an account in the trash, and for one that
- *   the signed-in account may not issue a credential for.
+ * @returns the button, or nothing (see {@link CredentialButton}).
  */
 export function ResetLinkButton() {
-  const user = useRecordContext<UserResponse>()
-  return user?.deleted_at === null ? (
-    <GatedResetLink key={user.id} user={user} />
-  ) : null
+  return <CredentialButton kind="reset_link" />
+}
+
+/**
+ * „Ideiglenes jelszó” of the account in the record context.
+ *
+ * @returns the button, or nothing (see {@link CredentialButton}).
+ */
+export function TemporaryPasswordButton() {
+  return <CredentialButton kind="temporary_password" />
 }

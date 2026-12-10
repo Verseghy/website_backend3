@@ -59,8 +59,8 @@
 //! ([`check_state_change`]) and on issuing a credential for it
 //! ([`check_credential_issue`], with ADR 0062's rule that a credential
 //! reaches no account with more rights than its issuer), which
-//! [`credential_still_stands`] asks again when the credential is used. The
-//! guards on its delete join them with the slice that needs them.
+//! [`credential_still_stands`] asks again when a reset link is used (ADR 0062
+//! §2). The guards on its delete join them with the slice that needs them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1266,20 +1266,19 @@ pub fn check_state_change(
     }
 }
 
-/// Whether a credential that an account issued may still be used: whether
-/// that account could issue it again now.
+/// Whether a reset link that an account issued may still be used: whether
+/// that account could issue it again now (ADR 0062 §2).
 ///
 /// - `issuer`: the roles and grants that the issuer holds now. The caller has
 ///   checked that the issuer is live and active.
-/// - `own_account`: whether the credential is for the issuer's own account.
-/// - `target`: the roles and grants that the account of the credential holds
-///   now.
+/// - `own_account`: whether the link is for the issuer's own account.
+/// - `target`: the roles and grants that the account of the link holds now.
 ///
 /// The issue asked for `edit users` and [`check_credential_issue`]. Both are
-/// asked again, because a credential lives for a day or more: an account that
-/// became an admin meanwhile or gained a permission that the issuer lacks, or
-/// an issuer who is no longer one, would otherwise turn it into a way around
-/// ADR 0007 §6 and ADR 0062 §2.
+/// asked again when the link is used, because it works for a day: an account
+/// that became an admin meanwhile or gained a permission that the issuer
+/// lacks, or an issuer who is no longer one, would otherwise turn it into a
+/// way around ADR 0007 §6 and ADR 0062 §2.
 #[must_use]
 pub fn credential_still_stands(
     issuer: &AccountGrants,

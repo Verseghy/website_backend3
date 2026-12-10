@@ -83,7 +83,8 @@
 //! on its next request (ADR 0006 §2). Logout ([`ActiveModel::log_out`]) uses
 //! it, the own password change ([`Model::change_password`]), the issue and
 //! the use of a reset link ([`ActiveModel::issue_reset_link`],
-//! [`Model::redeem_reset_link`]), the deactivation, the delete
+//! [`Model::redeem_reset_link`]), the issue of a temporary password
+//! ([`ActiveModel::issue_temporary_password`]), the deactivation, the delete
 //! ([`ActiveModel::move_to_trash`], in its own statement) and turning
 //! two-factor sign-in on or off ([`Model::enable_two_factor`],
 //! [`Model::disable_two_factor`] in `users/two_factor.rs`) too, and so will the
@@ -105,12 +106,15 @@
 //! `password_changed` ([`Model::change_password`]). A reset link issued for an
 //! account writes `reset_link_issued` ([`ActiveModel::issue_reset_link`]), with
 //! the issuer as its actor, and its use `password_changed`
-//! ([`Model::redeem_reset_link`]), with the account. Each entry is about the
-//! account (`entity` `users/<id>`, never a label: ADR 0011 §5 keeps names of
-//! people out of the log) and holds the request id and the client address of
-//! the request ([`RequestContext`]). The entries of a completed sign-in, a
-//! logout and a password change record a change of the account and are
-//! written on its transaction; a
+//! ([`Model::redeem_reset_link`]), with the account. A temporary password
+//! issued for an account writes `temporary_password_issued`
+//! ([`ActiveModel::issue_temporary_password`]), with the issuer as its actor,
+//! or the system. Each entry is about the account (`entity` `users/<id>`,
+//! never a label: ADR 0011 §5 keeps names of people out of the log) and holds
+//! the request id and the client address of the request ([`RequestContext`]),
+//! but for the system's, which has no request. The entries of a completed
+//! sign-in, a logout and a password change record a change of the account and
+//! are written on its transaction; a
 //! failed sign-in changes nothing but its throttle counters, and its entries
 //! commit with them, on a transaction of their own (ADR 0011 §5). The
 //! [`Authenticable`] impl lets Loco's `JWTWithUser` extractor load the
@@ -948,6 +952,66 @@ impl ActiveModel {
         )
         .await?;
         Ok(link)
+    }
+
+    /// Gives the account a temporary password on `txn`: stores its hash with
+    /// `must_change_password` and its expiry, ends every session of the
+    /// account ([`ActiveModel::revoke_sessions`], in the same `UPDATE`), voids
+    /// its unused reset links and writes the `temporary_password_issued`
+    /// entry, and returns the account as stored afterwards (ADR 0006 §2, §5;
+    /// ADR 0011 §5).
+    ///
+    /// - `self`: the account, from [`Model::lock_live_by_id`], without changes.
+    /// - `txn`: the transaction of the issue, which the caller commits, or
+    ///   drops on any error.
+    /// - `issuer`: who issues it, the entry's actor: an account, which the
+    ///   caller has asked `crate::domain::authz::check_credential_issue`
+    ///   about, or [`Actor::System`] for the account-creation task (parity
+    ///   AUTH-09).
+    /// - `password_hash`: the Argon2id hash of the temporary password
+    ///   ([`hash_password`] of `crate::domain::credentials::TemporaryPassword`).
+    /// - `expires_at`: from when the password opens nothing, from the app
+    ///   clock (`admin_auth.temp_password_ttl_secs` after the issue).
+    /// - `request`: the request id and the issuer's client address, or none
+    ///   for the system.
+    ///
+    /// The old password stops working at once, unlike with a reset link: the
+    /// account has one password. The first sign-in with the new one opens
+    /// only the forced password change (`crate::domain::password_step`), which
+    /// takes another password and clears both columns again
+    /// ([`Model::change_password`], ADR 0061). A deactivated account gets it
+    /// and stays deactivated. A lock that failed sign-ins put on the
+    /// account's e-mail address stays: only a used reset link ends one
+    /// (ADR 0066 §3). Like every account event, the issue writes no revision
+    /// and leaves `updated_at` and `updated_by` alone (ADR 0011 §4). The
+    /// `UPDATE` comes first, so two issues for one account run one after the
+    /// other on its row lock, as two reset links do.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ActiveModel::revoke_sessions`] and
+    /// [`activity_log::record`], and [`ModelError::DbErr`] when another
+    /// statement fails. Nothing is changed once `txn` is dropped.
+    pub async fn issue_temporary_password(
+        mut self,
+        txn: &DatabaseTransaction,
+        issuer: Actor,
+        password_hash: String,
+        expires_at: DateTime<Utc>,
+        request: RequestContext,
+    ) -> ModelResult<Model> {
+        self.password_hash = ActiveValue::Set(Some(password_hash));
+        self.must_change_password = ActiveValue::Set(true);
+        self.temp_password_expires_at = ActiveValue::Set(Some(expires_at.into()));
+        let user = self.revoke_sessions(txn).await?;
+        password_reset_tokens::Model::void_unused(txn, user.id).await?;
+        activity_log::record(
+            txn,
+            issuer,
+            account_entry(Action::TemporaryPasswordIssued, user.id, request),
+        )
+        .await?;
+        Ok(user)
     }
 
     /// Ends every session of this account: increments `token_version` by one

@@ -1309,6 +1309,11 @@ outside the table; its documentation lists what a text check cannot see.
    an ADR names that check, with the maintainer's answer. `Busy` and
    `NoConnection` are answered with `server_busy_response` and count as no
    failure.
+   A handler that sets a password without checking one, the issue of a
+   temporary password (`controllers/admin/credentials.rs`), has neither the
+   throttle check nor those steps: it hashes with no transaction open, then
+   asks again, on the transaction that stores the hash, what it asked
+   before the hash, so that a change made meanwhile is judged too.
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
    and on a new blocking helper in `src/models/users.rs` that hashes until its
    `HASHING_FUNCTIONS` names it.

@@ -2,7 +2,8 @@
  * The data-provider handlers of the admin accounts, „felhasználók” (parity
  * RBAC-02, NEW-10): the generic list, write and history handlers over
  * `/api/admin/users`, with the reader of one account, the request of a save,
- * and the list's filter names; the issue of a reset link (ADR 0006 §5); the
+ * and the list's filter names; the issue of a reset link and of a temporary
+ * password (ADR 0006 §5); the
  * steps that deactivate an account and activate it; and the trash (ADR 0011
  * §3, §8): the delete and the restore of one account and of the list's
  * selected rows. An account has no purge: it is anonymised instead (ADR 0011
@@ -13,6 +14,7 @@ import type { Identifier } from "ra-core"
 import { isPermission, isRole, readPermissions, readRoles } from "@/auth/authz"
 import type { ResetLinkResponse } from "@/bindings/ResetLinkResponse"
 import type { Role } from "@/bindings/Role"
+import type { TemporaryPasswordResponse } from "@/bindings/TemporaryPasswordResponse"
 import type { UserEditRequest } from "@/bindings/UserEditRequest"
 import type { UserRequest } from "@/bindings/UserRequest"
 import type { UserResponse } from "@/bindings/UserResponse"
@@ -174,6 +176,56 @@ export function parseResetLink(value: unknown): ResetLinkResponse | undefined {
 }
 
 /**
+ * Reads the answer to the issue of a temporary password.
+ *
+ * @param value - the answer's body.
+ * @returns the password and its expiry, or `undefined` for anything else,
+ *   an empty password included: nobody could sign in with it.
+ */
+export function parseTemporaryPassword(
+  value: unknown
+): TemporaryPasswordResponse | undefined {
+  if (typeof value !== "object" || value === null) {
+    return undefined
+  }
+  const { password, expires_at } = value as Record<string, unknown>
+  return typeof password === "string" &&
+    password !== "" &&
+    isInstant(expires_at)
+    ? { password, expires_at }
+    : undefined
+}
+
+/**
+ * Issues a credential for an account: `POST /users/{id}/<path>`, which reads no
+ * body.
+ *
+ * @param context - the provider's context, whose `request` sends it.
+ * @param id - the account's id.
+ * @param path - the route's last segment, `reset-link` or
+ *   `temporary-password`.
+ * @param parse - the reader of its answer.
+ * @returns the answer, which holds the credential.
+ * @throws as `requestJson` and `recordPath` do, and
+ *   {@link UnreadableAnswerError} for an answer that `parse` refuses.
+ */
+async function issueCredential<Answer>(
+  context: DataProviderContext,
+  id: Identifier,
+  path: "reset-link" | "temporary-password",
+  parse: (value: unknown) => Answer | undefined
+): Promise<{ data: Answer }> {
+  const target = `${recordPath(USERS_PATH, id)}/${path}`
+  // The route reads no body; the empty one makes it a POST.
+  const { status, body } = await requestJson(context, target, undefined, {})
+  const data = parse(body)
+  if (data === undefined) {
+    throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
+  }
+  return { data }
+}
+
+/**
  * Deactivates one account, or activates it.
  *
  * @param context - the provider's context, whose `request` sends it.
@@ -203,7 +255,8 @@ async function takeStateStep(
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash's
  *   `delete`, `restore`, `trashMany` and `restoreMany`, the history methods,
- *   `issueResetLink` and the steps of the accounts' state for `users`.
+ *   `issueResetLink`, `issueTemporaryPassword` and the steps of the accounts'
+ *   state for `users`.
  */
 export function createUserHandlers(): ResourceHandlers {
   const resource = { path: USERS_PATH, parseRow: parseUser }
@@ -221,19 +274,15 @@ export function createUserHandlers(): ResourceHandlers {
     trashMany: trash.trashMany,
     restoreMany: trash.restoreMany,
     ...createHistoryHandlers(USERS_PATH),
-    async issueResetLink({ id }, context) {
-      const target = `${recordPath(USERS_PATH, id)}/reset-link`
-      // The route reads no body; the empty one makes it a POST.
-      const { status, body } = await requestJson(context, target, undefined, {})
-      const data = parseResetLink(body)
-      if (data === undefined) {
-        throw new UnreadableAnswerError(
-          `${context.apiBaseUrl}${target}`,
-          status
-        )
-      }
-      return { data }
-    },
+    issueResetLink: ({ id }, context) =>
+      issueCredential(context, id, "reset-link", parseResetLink),
+    issueTemporaryPassword: ({ id }, context) =>
+      issueCredential(
+        context,
+        id,
+        "temporary-password",
+        parseTemporaryPassword
+      ),
     activate: ({ id }, context) => takeStateStep(context, id, "activate"),
     deactivate: ({ id }, context) => takeStateStep(context, id, "deactivate"),
     deactivateMany: ({ records }, context) =>

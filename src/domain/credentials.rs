@@ -1,13 +1,21 @@
 //! The credentials that an `edit users` holder issues for another account
-//! (ADR 0006 §5): so far the one-time reset link. Nobody types a password for
-//! another person, so the server makes each credential, from random bytes that
-//! the caller passes in (ADR 0008 rule 1).
+//! (ADR 0006 §5): the one-time reset link and the temporary password. Nobody
+//! types a password for another person, so the server makes each credential,
+//! from random bytes that the caller passes in (ADR 0008 rule 1).
 //!
 //! A reset link is the page [`RESET_PAGE`] with a [`ResetToken`] in the URL
 //! fragment. Browsers never send the fragment, so the token stays out of the
 //! access logs of the server and the router. Only the token's SHA-256 is
 //! stored ([`reset_token_sha256`]). A plain hash is enough: the token has 256
 //! random bits, so nobody finds it by guessing, as they could a password.
+//!
+//! A temporary password ([`TemporaryPassword`]) is
+//! [`TEMPORARY_PASSWORD_LENGTH`] characters of [`TEMPORARY_PASSWORD_ALPHABET`],
+//! an alphabet without look-alike characters, because a person reads it from
+//! a screen or a note and types it once. It is stored like any password, as
+//! the account's Argon2id hash, and the sign-in that it opens leads only to
+//! the forced password change (ADR 0006 §4, §5). The account-creation task of
+//! parity AUTH-09, a later slice, will make its password here too.
 
 use std::{fmt, num::NonZeroU64};
 
@@ -72,6 +80,64 @@ pub fn reset_token_sha256(token: &str) -> [u8; 32] {
     Sha256::digest(token).into()
 }
 
+/// How many characters a temporary password has (ADR 0006 §5).
+pub const TEMPORARY_PASSWORD_LENGTH: usize = 16;
+
+/// The characters of a temporary password: the digits and the capital
+/// letters, without `0`, `O`, `1` and `I`, which look alike.
+///
+/// One case only, so that no letter has a twin of the other case (`c` and
+/// `C`, `s` and `S`), and nobody reading it aloud has to say which; the
+/// lower-case look-alikes (`l`, `o`) are left out with their case. The 32
+/// characters give each of the [`TEMPORARY_PASSWORD_LENGTH`] characters 5
+/// random bits, 80 bits in all, for a password that is hashed with Argon2id,
+/// counted by the sign-in throttle (ADR 0023 §3) and works for
+/// `admin_auth.temp_password_ttl_secs` only.
+pub const TEMPORARY_PASSWORD_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+// Every random byte picks a character with its remainder, which is uniform
+// only while the alphabet's size divides 256.
+const _: () = assert!(256 % TEMPORARY_PASSWORD_ALPHABET.len() == 0);
+
+/// A new temporary password, as it is handed to the person.
+///
+/// It is the credential itself, so it has no `Display`, and its `Debug` hides
+/// it. [`TemporaryPassword::as_str`] gives it out, for its hash and for the
+/// one answer that shows it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TemporaryPassword(String);
+
+impl TemporaryPassword {
+    /// The password of `random`: each byte picks one character of
+    /// [`TEMPORARY_PASSWORD_ALPHABET`] with its remainder by the alphabet's
+    /// size.
+    ///
+    /// - `random`: bytes from the operating system's random source, fresh for
+    ///   every password. The alphabet's size divides 256, so every character
+    ///   is equally likely and no byte is wasted.
+    #[must_use]
+    pub fn from_random(random: [u8; TEMPORARY_PASSWORD_LENGTH]) -> Self {
+        let alphabet = TEMPORARY_PASSWORD_ALPHABET;
+        let password = random
+            .iter()
+            .map(|byte| char::from(alphabet[usize::from(*byte) % alphabet.len()]))
+            .collect();
+        Self(password)
+    }
+
+    /// The password as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for TemporaryPassword {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("TemporaryPassword(<redacted>)")
+    }
+}
+
 /// When a credential that is issued at `now` expires.
 ///
 /// - `now`: the app clock's instant of the issue.
@@ -92,6 +158,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::domain::password_rule::check_new_password;
 
     fn origin() -> AdminOrigin {
         AdminOrigin::parse("https://admin.example.test").expect("an origin")
@@ -129,6 +196,52 @@ mod tests {
     }
 
     #[test]
+    fn a_temporary_password_takes_one_character_per_byte() {
+        // Each byte picks the character at its remainder by 32: 0 and 32 the
+        // first, 31 and 255 the last.
+        let random = [0, 1, 2, 7, 8, 9, 15, 16, 22, 23, 30, 31, 32, 63, 224, 255];
+        let password = TemporaryPassword::from_random(random);
+        assert_eq!(password.as_str(), "2349ABHJQRYZ2Z2Z");
+    }
+
+    #[test]
+    fn the_alphabet_has_no_look_alikes_and_no_character_twice() {
+        let alphabet = std::str::from_utf8(TEMPORARY_PASSWORD_ALPHABET).expect("ASCII");
+        for look_alike in ['0', 'O', '1', 'I', 'l', 'o'] {
+            assert!(!alphabet.contains(look_alike), "{look_alike}");
+        }
+        assert!(
+            alphabet
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+        );
+        let mut sorted = TEMPORARY_PASSWORD_ALPHABET.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), TEMPORARY_PASSWORD_ALPHABET.len());
+    }
+
+    #[test]
+    fn every_byte_value_picks_each_character_equally_often() {
+        // 256 byte values over 32 characters: 8 each, so no character is
+        // likelier than another.
+        let mut counts = std::collections::BTreeMap::<char, usize>::new();
+        for byte in 0..=u8::MAX {
+            let password = TemporaryPassword::from_random([byte; TEMPORARY_PASSWORD_LENGTH]);
+            let first = password.as_str().chars().next().expect("a character");
+            *counts.entry(first).or_default() += 1;
+        }
+        assert_eq!(counts.len(), TEMPORARY_PASSWORD_ALPHABET.len());
+        assert!(counts.values().all(|count| *count == 8), "{counts:?}");
+    }
+
+    #[test]
+    fn debug_hides_the_temporary_password() {
+        let password = TemporaryPassword::from_random([7; TEMPORARY_PASSWORD_LENGTH]);
+        assert_eq!(format!("{password:?}"), "TemporaryPassword(<redacted>)");
+    }
+
+    #[test]
     fn a_credential_expires_its_lifetime_after_the_issue() {
         let now: DateTime<Utc> = "2026-12-09T10:00:00.5Z".parse().expect("RFC 3339");
         let next_day: DateTime<Utc> = "2026-12-10T10:00:00.5Z".parse().expect("RFC 3339");
@@ -160,6 +273,40 @@ mod tests {
             prop_assert_eq!(
                 reset_token_sha256(&left) == reset_token_sha256(&right),
                 left == right
+            );
+        }
+
+        #[test]
+        fn every_temporary_password_has_sixteen_characters_that_the_rule_takes(
+            random: [u8; TEMPORARY_PASSWORD_LENGTH],
+        ) {
+            let password = TemporaryPassword::from_random(random);
+            let text = password.as_str();
+            prop_assert_eq!(text.len(), TEMPORARY_PASSWORD_LENGTH);
+            prop_assert!(text.bytes().all(|byte| TEMPORARY_PASSWORD_ALPHABET.contains(&byte)));
+            // One rule for every password (ADR 0006 §6): the person never
+            // gets one that a password change would refuse.
+            prop_assert_eq!(check_new_password(text), Ok(()));
+            // Each character tells its byte's remainder back, so no two
+            // remainders give the same password.
+            let positions: Vec<u8> = text
+                .bytes()
+                .map(|byte| {
+                    let at = TEMPORARY_PASSWORD_ALPHABET.iter().position(|c| *c == byte);
+                    u8::try_from(at.expect("in the alphabet")).expect("below 32")
+                })
+                .collect();
+            prop_assert_eq!(positions, random.map(|byte| byte % 32).to_vec());
+        }
+
+        #[test]
+        fn different_remainders_give_different_temporary_passwords(
+            left: [u8; TEMPORARY_PASSWORD_LENGTH],
+            right: [u8; TEMPORARY_PASSWORD_LENGTH],
+        ) {
+            prop_assert_eq!(
+                TemporaryPassword::from_random(left) == TemporaryPassword::from_random(right),
+                left.map(|byte| byte % 32) == right.map(|byte| byte % 32)
             );
         }
 

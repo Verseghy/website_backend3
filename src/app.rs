@@ -20,8 +20,8 @@
 //!   which the sliding refresh of the admin session reads, the sign-in
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
 //!   §8 and the sign-in throttle of ADR 0023 §3), which the two password
-//!   sign-ins read, what the reset links take from the settings
-//!   ([`ResetLinks`]), what two-factor sign-in takes from them
+//!   sign-ins read, what the issued credentials take from the settings
+//!   ([`CredentialSettings`]), what two-factor sign-in takes from them
 //!   ([`TwoFactorSettings`]: the TOTP key of ADR 0006 §6, and the issuer,
 //!   the admin origin's host), the
 //!   permits under which passwords are hashed
@@ -150,7 +150,7 @@ use crate::{
     controllers::{
         self,
         admin::{
-            auth::SignInRules, credentials::ResetLinks, media::MediaUploads,
+            auth::SignInRules, credentials::CredentialSettings, media::MediaUploads,
             media_library::MediaLibrary, origin::set_admin_origin, password_hashing,
             post_links::PostLinks, session::SessionLimits, two_factor::TwoFactorSettings,
         },
@@ -519,9 +519,9 @@ impl Hooks for App {
     /// limits that the sliding refresh reads ([`SessionLimits`]), the rule of
     /// a short legacy password and the throttle that the sign-ins read
     /// ([`SignInRules`]),
-    /// the sign-in metrics that they record ([`LoginMetrics`]), what the reset
-    /// links take from the settings ([`ResetLinks`]), what two-factor sign-in
-    /// takes from them ([`TwoFactorSettings`]),
+    /// the sign-in metrics that they record ([`LoginMetrics`]), what the
+    /// issued credentials take from the settings ([`CredentialSettings`]),
+    /// what two-factor sign-in takes from them ([`TwoFactorSettings`]),
     /// the hashing permits ([`PasswordHashing`]) and the sign-ins' share of
     /// the database pool ([`SignInConnections`]), one set of each per process,
     /// and the admin origin of `settings.admin_auth.origin`
@@ -572,8 +572,9 @@ impl Hooks for App {
         // The password sign-ins' legacy password rule (ADR 0006 §6, §8) and
         // throttle (ADR 0023 §3).
         ctx.shared_store.insert(SignInRules::new(&settings));
-        // The origin and the lifetime of the reset links (ADR 0006 §5, §8).
-        ctx.shared_store.insert(ResetLinks::new(&settings));
+        // The admin origin of the reset links and the lifetimes of the reset
+        // links and the temporary passwords (ADR 0006 §5, §8).
+        ctx.shared_store.insert(CredentialSettings::new(&settings));
         // The TOTP key of two-factor sign-in (ADR 0006 §6), and the issuer
         // that authenticator apps show, the admin origin's host.
         ctx.shared_store.insert(TwoFactorSettings::new(&settings));

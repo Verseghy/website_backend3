@@ -1,13 +1,23 @@
 //! The credentials that an `edit users` holder issues for another account
-//! (ADR 0006 §5): so far the one-time reset link (parity AUTH-05, AUTH-09),
-//! which `POST /api/admin/users/{id}/reset-link` issues and
-//! `POST /api/admin/auth/reset-password` uses.
+//! (ADR 0006 §5): the one-time reset link (parity AUTH-05, AUTH-09), which
+//! `POST /api/admin/users/{id}/reset-link` issues and
+//! `POST /api/admin/auth/reset-password` uses, and the temporary password
+//! (parity AUTH-05), which `POST /api/admin/users/{id}/temporary-password`
+//! issues and the sign-in takes until it expires.
 //!
 //! The server makes the credential and shows it once, in the answer. Who may
 //! issue one for which account is
 //! [`check_credential_issue`](crate::domain::authz::check_credential_issue):
 //! never for one's own account, and only for an account none of whose
-//! permissions the issuer lacks (ADR 0062).
+//! permissions the issuer lacks (ADR 0062). Both issues ask it in the same
+//! way ([`lock_target`]).
+//!
+//! A temporary password is a password like any other once it is stored: the
+//! sign-in checks it, under the sign-in throttle, and opens with it only the
+//! forced password change (`password_change`, ADR 0006 §4), which refuses the
+//! temporary password itself as the new one (ADR 0061 §1). From its expiry on
+//! the sign-in refuses it like a wrong password; a `password_change` session
+//! opened before that may still finish the change (ADR 0061 §2).
 //!
 //! The person who got the link has no session, so its use is a public route,
 //! behind the sign-in throttle (ADR 0023 §3). It counts on the token's hash
@@ -46,6 +56,7 @@ use axum::{
     http::StatusCode,
 };
 use loco_rs::prelude::*;
+use sea_orm::DatabaseTransaction;
 
 use super::{
     auth::Attempt, client_context::ClientContext, envelope_response, error_response,
@@ -57,7 +68,10 @@ use crate::{
     domain::{
         activity::Actor,
         authz::{CredentialGuard, check_credential_issue},
-        credentials::{RESET_TOKEN_BYTES, ResetToken, expires_at, reset_token_sha256},
+        credentials::{
+            RESET_TOKEN_BYTES, ResetToken, TEMPORARY_PASSWORD_LENGTH, TemporaryPassword,
+            expires_at, reset_token_sha256,
+        },
         origin::AdminOrigin,
         password_rule::check_new_password,
         throttle::{Locked, ThrottleKey},
@@ -65,24 +79,28 @@ use crate::{
     },
     dtos::admin::{
         auth::password_rule_envelope,
-        credentials::{ResetLinkResponse, ResetPasswordRequest},
+        credentials::{ResetLinkResponse, ResetPasswordRequest, TemporaryPasswordResponse},
         error::ErrorCode,
     },
     models::{activity_log::RequestContext, password_reset_tokens, users},
     settings::Settings,
 };
 
-/// What the reset links take from the settings. `App::after_context` puts it
-/// into the shared store.
+/// What the issued credentials take from the settings. `App::after_context`
+/// puts it into the shared store.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResetLinks {
-    /// `settings.admin_auth.origin`, the start of every link.
+pub struct CredentialSettings {
+    /// `settings.admin_auth.origin`, the start of every reset link.
     pub origin: AdminOrigin,
-    /// `settings.admin_auth.reset_link_ttl_secs`.
-    pub lifetime_secs: NonZeroU64,
+    /// `settings.admin_auth.reset_link_ttl_secs`, how long a reset link stays
+    /// open.
+    pub reset_link_lifetime_secs: NonZeroU64,
+    /// `settings.admin_auth.temp_password_ttl_secs`, how long a temporary
+    /// password opens the forced password change.
+    pub temporary_password_lifetime_secs: NonZeroU64,
 }
 
-impl ResetLinks {
+impl CredentialSettings {
     /// The handle for `settings`.
     ///
     /// - `settings`: the validated settings of the process.
@@ -90,12 +108,13 @@ impl ResetLinks {
     pub fn new(settings: &Settings) -> Self {
         Self {
             origin: settings.admin_auth.origin.clone(),
-            lifetime_secs: settings.admin_auth.reset_link_ttl_secs,
+            reset_link_lifetime_secs: settings.admin_auth.reset_link_ttl_secs,
+            temporary_password_lifetime_secs: settings.admin_auth.temp_password_ttl_secs,
         }
     }
 }
 
-/// The reset link handle of this app context.
+/// The credential handle of this app context.
 ///
 /// - `ctx`: the request's app context.
 ///
@@ -103,10 +122,10 @@ impl ResetLinks {
 ///
 /// [`Error::Message`] when the context carries none: every context Loco
 /// builds has one (`App::after_context`), one built by hand does not.
-fn reset_links(ctx: &AppContext) -> Result<ResetLinks> {
-    ctx.shared_store.get::<ResetLinks>().ok_or_else(|| {
+fn credential_settings(ctx: &AppContext) -> Result<CredentialSettings> {
+    ctx.shared_store.get::<CredentialSettings>().ok_or_else(|| {
         Error::string(
-            "the reset link handle is missing from the shared store; App::after_context \
+            "the credential handle is missing from the shared store; App::after_context \
              registers it, so this context was not built by App::boot",
         )
     })
@@ -124,6 +143,21 @@ fn new_reset_token() -> Result<ResetToken> {
     Ok(ResetToken::from_random(random))
 }
 
+/// A new temporary password, from the operating system's random source.
+///
+/// # Errors
+///
+/// [`Error::Message`] when the random source fails.
+fn new_temporary_password() -> Result<TemporaryPassword> {
+    let mut random = [0; TEMPORARY_PASSWORD_LENGTH];
+    getrandom::fill(&mut random).map_err(|error| {
+        Error::string(&format!(
+            "no random bytes for a temporary password: {error}"
+        ))
+    })?;
+    Ok(TemporaryPassword::from_random(random))
+}
+
 /// The error code of a refused issue.
 ///
 /// - `guard`: the guard that refused it.
@@ -135,12 +169,48 @@ const fn guard_code(guard: CredentialGuard) -> ErrorCode {
     }
 }
 
+/// Locks the account that a credential is issued for on `txn` and asks the
+/// issue's guards about it: the account, or the answer that refuses the
+/// issue.
+///
+/// - `txn`: the issue's transaction. The caller rolls it back on a refusal.
+/// - `session`: the issuer's session, whose grants the guards compare.
+/// - `id`: the account's id from the path.
+///
+/// The row is locked before its grants are read: an edit of the account's
+/// roles and extra grants takes the same lock, so the guards judge the
+/// permissions that the credential meets. The refusals are those of
+/// [`issue_reset_link`]: `404 not_found` for an id that names no live
+/// account, and the `403` of [`check_credential_issue`]'s guard.
+///
+/// # Errors
+///
+/// [`ModelError`] when a statement fails.
+async fn lock_target(
+    txn: &DatabaseTransaction,
+    session: &AdminSession,
+    id: i64,
+) -> ModelResult<std::result::Result<users::Model, Response>> {
+    let user = match users::Model::lock_live_by_id(txn, id).await {
+        Ok(user) => user,
+        Err(ModelError::EntityNotFound) => return Ok(Err(error_response(ErrorCode::NotFound))),
+        Err(error) => return Err(error),
+    };
+    let target = user.grants(txn).await?;
+    let own_account = session.user.id == user.id;
+    Ok(
+        check_credential_issue(&session.grants, own_account, &target)
+            .map(|()| user)
+            .map_err(|guard| error_response(guard_code(guard))),
+    )
+}
+
 /// `POST /api/admin/users/{id}/reset-link`: issues a one-time link with which
 /// the person sets a new password, and answers `200` with the link, which
 /// nothing can show again. The request has no body.
 ///
 /// - `ctx`: the application context; the handler takes the database, the clock
-///   and the [`ResetLinks`] from it.
+///   and the [`CredentialSettings`] from it.
 /// - `session`: the checked admin session; its account is the issuer.
 /// - `client`: the request id and the client address, for the entry.
 /// - `id`: the path's id, as text, or why axum could not read it.
@@ -169,26 +239,16 @@ pub async fn issue_reset_link(
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
-    let links = reset_links(&ctx)?;
-    let expires_at = expires_at(clock(&ctx)?.now(), links.lifetime_secs);
+    let settings = credential_settings(&ctx)?;
+    let expires_at = expires_at(clock(&ctx)?.now(), settings.reset_link_lifetime_secs);
     let txn = ctx.db.begin().await?;
-    // Locked before the grants are read: an edit of the account's roles and
-    // extra grants takes the same lock, so the guard below judges the
-    // permissions that the link meets.
-    let user = match users::Model::lock_live_by_id(&txn, id).await {
+    let user = match lock_target(&txn, &session, id).await? {
         Ok(user) => user,
-        Err(ModelError::EntityNotFound) => {
+        Err(refusal) => {
             txn.rollback().await?;
-            return Ok(error_response(ErrorCode::NotFound));
+            return Ok(refusal);
         }
-        Err(error) => return Err(error.into()),
     };
-    let target = user.grants(&txn).await?;
-    if let Err(guard) = check_credential_issue(&session.grants, session.user.id == user.id, &target)
-    {
-        txn.rollback().await?;
-        return Ok(error_response(guard_code(guard)));
-    }
     let token = new_reset_token()?;
     user.into_active_model()
         .issue_reset_link(
@@ -201,7 +261,92 @@ pub async fn issue_reset_link(
         .await?;
     txn.commit().await?;
     Ok(format::json(ResetLinkResponse {
-        link: token.link(&links.origin),
+        link: token.link(&settings.origin),
+        expires_at,
+    })?)
+}
+
+/// `POST /api/admin/users/{id}/temporary-password`: gives the account a new
+/// temporary password, and answers `200` with the password, which nothing can
+/// show again. The request has no body.
+///
+/// - `ctx`: the application context; the handler takes the database, the
+///   clock, the hashing permits and the [`CredentialSettings`] from it.
+/// - `session`: the checked admin session; its account is the issuer.
+/// - `client`: the request id and the client address, for the entry.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The account's old password stops working at once, its unused reset links
+/// with it, and its sessions end
+/// ([`users::ActiveModel::issue_temporary_password`]). The new password opens
+/// only the forced password change, until `admin_auth.temp_password_ttl_secs`
+/// after the issue (ADR 0006 §4, §5). A deactivated account can get one,
+/// which does not activate it.
+///
+/// The refusals, which write nothing, are those of [`issue_reset_link`]:
+/// `404 not_found`, `403 user.own_credential`, `403 user.admin_account` and
+/// `403 user.more_rights` (ADR 0062). One more answer writes nothing: `503
+/// server_busy` with `Retry-After` when no hashing permit became free in time
+/// (recipe 10 step 1 of the project skill).
+///
+/// The guards are asked twice. First on a transaction of their own, which is
+/// rolled back, so that a refused issue costs no hash; then the password is
+/// hashed with no connection held, and the guards are asked again on the
+/// transaction that stores it, which judges any change of the account (its
+/// trash, its roles and extra grants) made while it was hashed. The expiry
+/// comes from the one reading of the app clock, as the request came in.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database, the random source or the
+/// hashing fails, or when the context lacks one of the parts above. Nothing
+/// is changed then.
+#[debug_handler]
+pub async fn issue_temporary_password(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    ClientContext(client): ClientContext,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let settings = credential_settings(&ctx)?;
+    let hashing = password_hashing(&ctx)?;
+    let lifetime = settings.temporary_password_lifetime_secs;
+    let expires_at = expires_at(clock(&ctx)?.now(), lifetime);
+    let check = ctx.db.begin().await?;
+    let checked = lock_target(&check, &session, id).await?;
+    check.rollback().await?;
+    if let Err(refusal) = checked {
+        return Ok(refusal);
+    }
+    let password = new_temporary_password()?;
+    let text = password.as_str().to_owned();
+    let password_hash = match hashing.run(move || users::hash_password(&text)).await? {
+        Ok(hash) => hash?,
+        Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
+    };
+    let txn = ctx.db.begin().await?;
+    let user = match lock_target(&txn, &session, id).await? {
+        Ok(user) => user,
+        Err(refusal) => {
+            txn.rollback().await?;
+            return Ok(refusal);
+        }
+    };
+    user.into_active_model()
+        .issue_temporary_password(
+            &txn,
+            Actor::User(session.user.id),
+            password_hash,
+            expires_at,
+            client,
+        )
+        .await?;
+    txn.commit().await?;
+    Ok(format::json(TemporaryPasswordResponse {
+        password: password.as_str().to_owned(),
         expires_at,
     })?)
 }
@@ -401,6 +546,16 @@ mod tests {
         assert_ne!(
             new_reset_token().expect("random bytes").sha256(),
             new_reset_token().expect("random bytes").sha256()
+        );
+    }
+
+    #[test]
+    fn two_temporary_passwords_differ() {
+        // 80 random bits each: equal ones would mean that the random source
+        // is not read.
+        assert_ne!(
+            new_temporary_password().expect("random bytes"),
+            new_temporary_password().expect("random bytes")
         );
     }
 }
