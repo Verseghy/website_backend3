@@ -130,6 +130,23 @@
 //! [`Model::seed_account`] creates the invented account of the development,
 //! test and E2E seed (`crate::domain::seed`) with its roles.
 //!
+//! **A credential's issuer at its use.** Both credentials that an
+//! `edit users` holder issues for another account name their issuer: a reset
+//! link in `password_reset_tokens.issued_by`, a temporary password in the
+//! account's own `temp_password_issued_by`, which the issue sets and every
+//! write that ends the temporary password clears with its expiry (the own
+//! password change and the use of a reset link; the CHECK
+//! `users_temp_password_issuer_pending` holds the code to it). The use of
+//! either asks the issue's rule again, on the account's locked row, with the
+//! grants and the states that both accounts have then
+//! (`Model::issued_credential_stands`, ADR 0062 §2, ADR 0070 §2): the
+//! redemption of a link, and the password step of a sign-in with a
+//! temporary password ([`ActiveModel::require_password_change`],
+//! [`ActiveModel::record_password_step`]), which a refusal turns into a
+//! failed sign-in, counted like a wrong password. Issuing a temporary
+//! password, like using a link, also ends the lock that failed sign-ins put
+//! on the account's e-mail address (ADR 0066 §3, ADR 0070 §3).
+//!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`), so a [`Model`] can be neither a response nor a request
 //! body: accounts go out only through allow-listed DTOs, without the password
@@ -840,9 +857,13 @@ impl ActiveModel {
     /// Records on `txn` that this sign-in goes on to the forced password
     /// change (ADR 0006 §4, §6): sets `must_change_password` and stores the
     /// rehash of a legacy password, and returns the account as stored
-    /// afterwards, or `None`, with nothing written, when the account changed
-    /// since its password was checked, as [`ActiveModel::record_sign_in`]
-    /// does.
+    /// afterwards, or `None` when the sign-in may not go on: the account
+    /// changed since its password was checked, as
+    /// [`ActiveModel::record_sign_in`] says, or its password is a temporary
+    /// one whose issuer could not issue it now
+    /// (`Model::temporary_password_stands`, ADR 0070 §2). The caller then
+    /// rolls `txn` back, which takes back what the `UPDATE` wrote, and counts
+    /// the sign-in as a failed one, like a wrong password.
     ///
     /// - `txn`: the transaction of the sign-in's writes. The caller commits
     ///   it.
@@ -857,21 +878,24 @@ impl ActiveModel {
     ///
     /// # Errors
     ///
-    /// Those of [`ActiveModel::record_sign_in`], but for the entry's.
+    /// Those of [`ActiveModel::record_sign_in`], but for the entry's, and
+    /// those of `Model::temporary_password_stands`.
     pub async fn require_password_change(
         mut self,
         txn: &DatabaseTransaction,
     ) -> ModelResult<Option<Model>> {
         self.must_change_password = ActiveValue::Set(true);
-        self.store_sign_in(txn, None).await
+        self.store_password_step(txn).await
     }
 
     /// Records on `txn` the password step of a sign-in that the TOTP step
     /// completes (ADR 0006 §4, "Order of steps"): stores the rehash of a
     /// legacy password and what the password rules decided, and returns the
-    /// account as stored afterwards, or `None`, with nothing written, when
-    /// the account changed since its password was checked, as
-    /// [`ActiveModel::record_sign_in`] does.
+    /// account as stored afterwards, or `None` when the sign-in may not go
+    /// on, as [`ActiveModel::require_password_change`] says: the account
+    /// changed since its password was checked, or its temporary password's
+    /// issuer could not issue it now (ADR 0070 §2). The caller rolls `txn`
+    /// back then.
     ///
     /// - `txn`: the transaction of the password step's writes. The caller
     ///   commits it. It resets no throttle counter: the sign-in is not
@@ -889,6 +913,11 @@ impl ActiveModel {
     /// (ADR 0006 §6), and the flag goes with the rehash for the reason that
     /// [`ActiveModel::require_password_change`] gives.
     ///
+    /// The issue's rule is asked here, at the password step, and not again at
+    /// the code step, which judges the temporary password's expiry at this
+    /// step's instant too ([`CodeInstants::password_checked`], ADR 0061 §2;
+    /// ADR 0070 §2).
+    ///
     /// The sign-in is not complete, so `last_login_at` stays and no entry is
     /// written; `token_version` stays too, so the `mfa` token that the
     /// password step issues names this version. An account event: no
@@ -903,7 +932,37 @@ impl ActiveModel {
         step: PasswordStep,
     ) -> ModelResult<Option<Model>> {
         self.must_change_password = ActiveValue::Set(step == PasswordStep::ChangePassword);
-        self.store_sign_in(txn, None).await
+        self.store_password_step(txn).await
+    }
+
+    /// The write of a sign-in's password step that opens no full session yet
+    /// ([`ActiveModel::require_password_change`],
+    /// [`ActiveModel::record_password_step`]): [`ActiveModel::store_sign_in`]
+    /// without `last_login_at`, then, for a temporary password, the issue's
+    /// rule again on the row that the `UPDATE` has locked (ADR 0070 §2).
+    ///
+    /// - `txn`: the transaction of the password step's writes.
+    ///
+    /// A stored `temp_password_expires_at` means that the right password is
+    /// the account's pending temporary password: the issue replaced the
+    /// account's one password with it, every write that ends it clears the
+    /// expiry, and [`password_step`] has already refused one that expired.
+    /// The `UPDATE` matched the `token_version` that the sign-in checked, so
+    /// it is the temporary password whose hash the sign-in verified, and not
+    /// one issued since.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ActiveModel::store_sign_in`] and
+    /// [`Model::temporary_password_stands`].
+    async fn store_password_step(self, txn: &DatabaseTransaction) -> ModelResult<Option<Model>> {
+        let Some(user) = self.store_sign_in(txn, None).await? else {
+            return Ok(None);
+        };
+        if user.temp_password_expires_at.is_some() && !user.temporary_password_stands(txn).await? {
+            return Ok(None);
+        }
+        Ok(Some(user))
     }
 
     /// The one `UPDATE` of [`ActiveModel::record_sign_in`],
@@ -1035,19 +1094,21 @@ impl ActiveModel {
     }
 
     /// Gives the account a temporary password on `txn`: stores its hash with
-    /// `must_change_password` and its expiry, ends every session of the
-    /// account ([`ActiveModel::revoke_sessions`], in the same `UPDATE`), voids
-    /// its unused reset links and writes the `temporary_password_issued`
-    /// entry, and returns the account as stored afterwards (ADR 0006 §2, §5;
-    /// ADR 0011 §5).
+    /// `must_change_password`, its expiry and its issuer, ends every session
+    /// of the account ([`ActiveModel::revoke_sessions`], in the same
+    /// `UPDATE`), voids its unused reset links, ends the lock that failed
+    /// sign-ins put on its e-mail address and writes the
+    /// `temporary_password_issued` entry, and returns the account as stored
+    /// afterwards (ADR 0006 §2, §5; ADR 0011 §5; ADR 0070).
     ///
     /// - `self`: the account, from [`Model::lock_live_by_id`], without changes.
     /// - `txn`: the transaction of the issue, which the caller commits, or
     ///   drops on any error.
-    /// - `issuer`: who issues it, the entry's actor: an account, which the
-    ///   caller has asked `crate::domain::authz::check_credential_issue`
-    ///   about, or [`Actor::System`] for the account-creation task (parity
-    ///   AUTH-09).
+    /// - `issuer`: who issues it, the entry's actor and the stored
+    ///   `temp_password_issued_by`: an account, which the caller has asked
+    ///   `crate::domain::authz::check_credential_issue` about, or
+    ///   [`Actor::System`] for the account-creation task (parity AUTH-09),
+    ///   stored as NULL.
     /// - `password_hash`: the Argon2id hash of the temporary password
     ///   ([`hash_password`] of `crate::domain::credentials::TemporaryPassword`).
     /// - `expires_at`: from when the password opens nothing, from the app
@@ -1058,20 +1119,32 @@ impl ActiveModel {
     /// The old password stops working at once, unlike with a reset link: the
     /// account has one password. The first sign-in with the new one opens
     /// only the forced password change (`crate::domain::password_step`), which
-    /// takes another password and clears both columns again
-    /// ([`Model::change_password`], ADR 0061). A deactivated account gets it
-    /// and stays deactivated. A lock that failed sign-ins put on the
-    /// account's e-mail address stays: only a used reset link ends one
-    /// (ADR 0066 §3). Like every account event, the issue writes no revision
-    /// and leaves `updated_at` and `updated_by` alone (ADR 0011 §4). The
-    /// `UPDATE` comes first, so two issues for one account run one after the
-    /// other on its row lock, as two reset links do.
+    /// takes another password and clears the temporary password's columns
+    /// again ([`Model::change_password`], ADR 0061). Every sign-in with it
+    /// first asks the issue's rule again with the issuer that this stores
+    /// ([`ActiveModel::require_password_change`], ADR 0070 §2). A deactivated
+    /// account gets it and stays deactivated.
+    ///
+    /// The lock that failed sign-ins put on the account's e-mail address ends
+    /// here, as after a used reset link ([`login_throttle::end_lock`] of the
+    /// address as stored now, under the row lock; ADR 0066 §3, ADR 0070 §3;
+    /// research: DECISIONS R53 (D232)), so that the person signs in with the
+    /// new password at once. The failures of client addresses stay, and no
+    /// `account_unlocked` entry is written: `temporary_password_issued`
+    /// records the issue, and that action stays the unlock from the account's
+    /// page.
+    ///
+    /// Like every account event, the issue writes no revision and leaves
+    /// `updated_at` and `updated_by` alone (ADR 0011 §4). The `UPDATE` comes
+    /// first, so two issues for one account run one after the other on its
+    /// row lock, as two reset links do.
     ///
     /// # Errors
     ///
     /// The errors of [`ActiveModel::revoke_sessions`] and
     /// [`activity_log::record`], and [`ModelError::DbErr`] when another
-    /// statement fails. Nothing is changed once `txn` is dropped.
+    /// statement fails, the foreign key's refusal of an issuer that is no
+    /// account included. Nothing is changed once `txn` is dropped.
     pub async fn issue_temporary_password(
         mut self,
         txn: &DatabaseTransaction,
@@ -1083,8 +1156,15 @@ impl ActiveModel {
         self.password_hash = ActiveValue::Set(Some(password_hash));
         self.must_change_password = ActiveValue::Set(true);
         self.temp_password_expires_at = ActiveValue::Set(Some(expires_at.into()));
+        self.temp_password_issued_by = ActiveValue::Set(issuer.user_id());
         let user = self.revoke_sessions(txn).await?;
         password_reset_tokens::Model::void_unused(txn, user.id).await?;
+        // The address as stored now, under the account's row lock. An
+        // account without one is anonymised, and `lock_live_by_id` has
+        // refused it.
+        if let Some(email) = user.email.as_deref() {
+            login_throttle::end_lock(txn, &ThrottleKey::email(email)).await?;
+        }
         activity_log::record(
             txn,
             issuer,
@@ -1611,7 +1691,8 @@ impl Model {
     /// afterwards, from which the caller issues the new session cookie
     /// (ADR 0006 §2; ADR 0011 §5). The new password is the account's own, so
     /// it is neither temporary nor to be changed any more: that clears
-    /// `must_change_password` and `temp_password_expires_at` (ADR 0006 §5).
+    /// `must_change_password`, `temp_password_expires_at` and
+    /// `temp_password_issued_by` (ADR 0006 §5, ADR 0070 §1).
     ///
     /// - `txn`: the transaction of the change, so that the password, the
     ///   revocation and the entry commit or roll back together. The caller
@@ -1675,7 +1756,9 @@ impl Model {
         let mut account = self.into_active_model();
         account.password_hash = ActiveValue::Set(Some(password_hash));
         account.must_change_password = ActiveValue::Set(false);
+        // The temporary password, if any, ends with its issuer (ADR 0070 §1).
         account.temp_password_expires_at = ActiveValue::Set(None);
+        account.temp_password_issued_by = ActiveValue::Set(None);
         let user = account.revoke_sessions(txn).await?;
         activity_log::record(
             txn,
@@ -1712,16 +1795,8 @@ impl Model {
     ///
     /// - it is not open ([`password_reset_tokens`]);
     /// - its account is deactivated, in the trash or anonymised;
-    /// - the account that issued it could not issue it now: it is no longer
-    ///   live and active, or [`credential_still_stands`] refuses it. A link
-    ///   that the system issued (`issued_by` NULL) has no such account, and
-    ///   stands. NULL means nothing else: the foreign key keeps the issuer's
-    ///   row.
-    ///
-    /// The account's row is locked before its grants are read, as at the
-    /// issue, so a role given at the same moment is either seen here or comes
-    /// after the new password. The issuer's row is not locked: two people who
-    /// issued links for each other could deadlock.
+    /// - the account that issued it could not issue it now
+    ///   (`Model::issued_credential_stands`).
     ///
     /// An account event: no revision, and `updated_at` and `updated_by` stay
     /// as they are (ADR 0011 §4). The entry's actor is the account itself,
@@ -1729,9 +1804,9 @@ impl Model {
     ///
     /// # Errors
     ///
-    /// The errors of [`Model::grants`], [`ActiveModel::revoke_sessions`] and
-    /// [`activity_log::record`], and [`ModelError::DbErr`] when another
-    /// statement fails.
+    /// The errors of `Model::issued_credential_stands`,
+    /// [`ActiveModel::revoke_sessions`] and [`activity_log::record`], and
+    /// [`ModelError::DbErr`] when another statement fails.
     pub async fn redeem_reset_link(
         txn: &DatabaseTransaction,
         token_sha256: [u8; 32],
@@ -1748,19 +1823,8 @@ impl Model {
             Ok(_) | Err(ModelError::EntityNotFound) => return Ok(None),
             Err(error) => return Err(error),
         };
-        if let Some(issuer_id) = link.issued_by {
-            let issuer = Self::find_live()
-                .filter(Column::Id.eq(issuer_id))
-                .filter(Column::Active.eq(true))
-                .one(txn)
-                .await?;
-            let Some(issuer) = issuer else {
-                return Ok(None);
-            };
-            let (held, target) = (issuer.grants(txn).await?, user.grants(txn).await?);
-            if !credential_still_stands(&held, issuer.id == user.id, &target) {
-                return Ok(None);
-            }
+        if !user.issued_credential_stands(txn, link.issued_by).await? {
+            return Ok(None);
         }
         if !link.mark_used(txn, now).await? {
             return Ok(None);
@@ -1774,6 +1838,83 @@ impl Model {
         user.set_own_password(txn, password_hash, request)
             .await
             .map(Some)
+    }
+
+    /// Whether a credential that `issued_by` issued for this account may
+    /// still be used: whether that account could issue it again now
+    /// (ADR 0062 §2, as ADR 0070 §2 amends it). The one check at the use of
+    /// both credentials: the redemption of a reset link
+    /// ([`Model::redeem_reset_link`]) and the sign-in with a temporary
+    /// password ([`Model::temporary_password_stands`]).
+    ///
+    /// - `self`: the account that the credential is for, as stored now, its
+    ///   row locked on `txn`. The caller has checked its own state (live,
+    ///   active).
+    /// - `txn`: the transaction of the use.
+    /// - `issued_by`: the account that issued the credential, or `None` for
+    ///   one that the system issued, which has no such account and stands.
+    ///   `None` means nothing else: the foreign keys of
+    ///   `password_reset_tokens.issued_by` and `users.temp_password_issued_by`
+    ///   keep the issuer's row.
+    ///
+    /// The issuer must be live (neither in the trash nor anonymised) and
+    /// active, and [`credential_still_stands`] must allow it with the roles
+    /// and extra grants that both accounts hold now: `edit users` for the
+    /// issuer, then the issue's guards ([`check_credential_issue`](crate::domain::authz::check_credential_issue)).
+    ///
+    /// The account's row is locked before its grants are read, as at the
+    /// issue, so a role or a grant given at the same moment is either seen
+    /// here or comes after the use. The issuer's row is not locked: two
+    /// people who issued credentials for each other could deadlock.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when a query fails, and the errors of
+    /// [`Model::grants`].
+    async fn issued_credential_stands(
+        &self,
+        txn: &DatabaseTransaction,
+        issued_by: Option<i64>,
+    ) -> ModelResult<bool> {
+        let Some(issuer_id) = issued_by else {
+            return Ok(true);
+        };
+        let issuer = Self::find_live()
+            .filter(Column::Id.eq(issuer_id))
+            .filter(Column::Active.eq(true))
+            .one(txn)
+            .await?;
+        let Some(issuer) = issuer else {
+            return Ok(false);
+        };
+        let (held, target) = (issuer.grants(txn).await?, self.grants(txn).await?);
+        Ok(credential_still_stands(
+            &held,
+            issuer.id == self.id,
+            &target,
+        ))
+    }
+
+    /// Whether this account's pending temporary password may still sign in:
+    /// [`Model::issued_credential_stands`] for its issuer,
+    /// `temp_password_issued_by` (ADR 0070 §2; research: DECISIONS R53
+    /// (D231)).
+    ///
+    /// - `self`: the account as the sign-in's password step stored it, its
+    ///   row locked on `txn` by that step's `UPDATE`, which also matched it
+    ///   as live, active and at the `token_version` that the sign-in checked.
+    /// - `txn`: the transaction of the password step's writes.
+    ///
+    /// Call it only for an account with a pending temporary password
+    /// (`temp_password_expires_at` set): the issuer of none is NULL like the
+    /// system's, which stands.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Model::issued_credential_stands`].
+    async fn temporary_password_stands(&self, txn: &DatabaseTransaction) -> ModelResult<bool> {
+        self.issued_credential_stands(txn, self.temp_password_issued_by)
+            .await
     }
 
     /// Locks this account's row on `txn` and returns it as stored, or `None`

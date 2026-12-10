@@ -408,7 +408,7 @@ Roots in served order: 7, then 15. The menu resource is capped at two levels (de
 | `last_login_at` | none | NULL |
 | `token_version` | none | 0 |
 | `must_change_password` | none | `false` |
-| `temp_password_expires_at` and the two-factor columns | none | NULL (two-factor off) |
+| `temp_password_expires_at`, `temp_password_issued_by` (ADR 0070) and the two-factor columns | none | NULL (no temporary password; two-factor off) |
 | `created_at`, `updated_at` | same | `TIMESTAMP` UTC; NULL becomes `snapshot_at` |
 
 Dropped: `remember_token` (decision 10a), which is not even read. The report shows users as counts only, never e-mail addresses, names or hashes; a refusal names an account by its id. The step is `src/tasks/import_mysql/accounts.rs`, with the rules of §6.12-§6.15 in `src/domain/import_mysql/accounts.rs`. The assertions of these sections run before the first table is written, stop a dry run as they stop `apply`, and name everything that differs at once.

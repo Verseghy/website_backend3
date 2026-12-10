@@ -15,7 +15,10 @@
 //! failure answers the same
 //! `401 invalid_credentials` envelope, sets no cookie and costs the same
 //! password verifications ([`users::Model::authenticate`]): a wrong password,
-//! an unknown address, an account that may not sign in.
+//! an unknown address, an account that may not sign in, an expired temporary
+//! password, and a temporary password whose issuer could no longer issue it,
+//! which the password step's record asks with the grants and the states
+//! that both accounts have then (ADR 0062 §2, ADR 0070 §2).
 //!
 //! The right password of an account with two-factor sign-in on opens no
 //! session: it answers `{"step": "totp"}` and sets the `__Host-admin_mfa`
@@ -140,13 +143,19 @@
 //!   sign-in fails like any other;
 //! - a sign-in that goes on to the forced password change removes the throttle
 //!   counter too, since its password was right, but it is not complete: no
-//!   `last_login_at` and no entry. The password change completes it (below);
+//!   `last_login_at` and no entry. The password change completes it (below).
+//!   A temporary password whose issuer could not issue it now
+//!   ([`users::ActiveModel::require_password_change`], ADR 0070 §2) fails it
+//!   instead, like a wrong password: the counter's removal is rolled back
+//!   and the failure counted, with its entries;
 //! - a password step that goes on to the TOTP step is not complete either,
 //!   and keeps the throttle counter: a reset there would give every password
 //!   step five more guesses of the code (`login_throttle::reset`). It stores
 //!   only the rehash of a legacy password and what the password rules decided
 //!   ([`users::ActiveModel::record_password_step`]), and an account that
-//!   changed meanwhile fails it like any other sign-in. The code completes it
+//!   changed meanwhile fails it like any other sign-in, and so does a temporary
+//!   password whose issuer could not issue it now (ADR 0070 §2), with no
+//!   `mfa` cookie. The code completes it
 //!   ([`super::totp_step`]);
 //! - every failed sign-in commits one transaction of its own before its
 //!   `401`: the throttle counters and, for an account that the sign-in finds,
@@ -808,7 +817,8 @@ impl Attempt {
     /// - `account_id`: the account that the sign-in found, if it found one.
     ///
     /// Returns whether the sign-in holds. An accepted one whose account
-    /// changed meanwhile ([`Attempt::complete`]) counts as a failure, in the
+    /// changed meanwhile, or whose temporary password's issuer could not
+    /// issue it now ([`Attempt::complete`]), counts as a failure, in the
     /// same step: waiting for a second place could take long enough to tell
     /// that the password was right. Returns [`Locked`], with nothing counted,
     /// when other attempts locked the e-mail or the client address while the
@@ -856,8 +866,15 @@ impl Attempt {
     /// other attempts locked the e-mail or the client address while the
     /// password was being verified, and `false` when the account was
     /// deactivated, trashed or had its sessions ended (a new password
-    /// included) in that time, so that the session token is already void.
-    /// Nothing is written then, the rehash included.
+    /// included) in that time, so that the session token is already void, or
+    /// when its password is a temporary one whose issuer could not issue it
+    /// now, which the records of the forced change
+    /// ([`users::ActiveModel::require_password_change`]) and of the password
+    /// step that goes on to the TOTP step
+    /// ([`users::ActiveModel::record_password_step`]) ask on the account's
+    /// locked row; the code step does not ask again (ADR 0070 §2). Nothing is
+    /// written then, the rehash included, and the caller counts the sign-in
+    /// as a failure.
     ///
     /// # Errors
     ///

@@ -1318,7 +1318,10 @@ outside the table; its documentation lists what a text check cannot see.
    temporary password (`controllers/admin/credentials.rs`), has neither the
    throttle check nor those steps: it hashes with no transaction open, then
    asks again, on the transaction that stores the hash, what it asked
-   before the hash, so that a change made meanwhile is judged too.
+   before the hash, so that a change made meanwhile is judged too. On that
+   transaction it also ends the lock on the account's e-mail address with
+   `login_throttle::end_lock`, which never waits for the counter's row, as
+   the use of a reset link does (ADR 0066 §3, ADR 0070 §3).
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
    and on a new blocking helper in `src/models/users.rs` that hashes until its
    `HASHING_FUNCTIONS` names it.
@@ -1357,6 +1360,14 @@ outside the table; its documentation lists what a text check cannot see.
    answers its own `403` code. A rule about what a save may change compares
    the submitted values with those of the locked row, as `check_post_save`
    does for the posts, and is asked before the model's own refusals.
+   A credential that an account issues for another one names its issuer
+   (`password_reset_tokens.issued_by`, `users.temp_password_issued_by`,
+   NULL for the system's), and its use asks the issue's rule again on the
+   account's locked row, with the grants and the states of both accounts
+   then (`credential_still_stands`, ADR 0062 §2, ADR 0070 §2): the
+   redemption of a reset link and the password step of a sign-in with a
+   temporary password, which a refusal turns into a wrong password. A new
+   kind of credential does the same.
    A change that can take an active admin away
    (its role, its state, its record) also asks
    `users::Model::is_last_admin`, after it has locked every account that it

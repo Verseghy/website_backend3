@@ -268,18 +268,22 @@ column users.created_by: bigint
 column users.updated_by: bigint
 column users.deleted_at: timestamp with time zone
 column users.deleted_by: bigint
+column users.temp_password_issued_by: bigint
 constraint users.users_anonymised_shape: CHECK (((anonymised_at IS NULL) OR ((email IS NULL) AND (password_hash IS NULL) AND (totp_secret_encrypted IS NULL) AND (NOT active) AND (deleted_at IS NOT NULL))))
 constraint users.users_created_by_fkey: FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT
 constraint users.users_deleted_by_fkey: FOREIGN KEY (deleted_by) REFERENCES users(id) ON DELETE RESTRICT
 constraint users.users_email_present: CHECK (((email IS NOT NULL) OR (anonymised_at IS NOT NULL)))
 constraint users.users_pid_key: UNIQUE (pid)
 constraint users.users_pkey: PRIMARY KEY (id)
+constraint users.users_temp_password_issued_by_fkey: FOREIGN KEY (temp_password_issued_by) REFERENCES users(id) ON DELETE RESTRICT
+constraint users.users_temp_password_issuer_pending: CHECK (((temp_password_issued_by IS NULL) OR (temp_password_expires_at IS NOT NULL)))
 constraint users.users_updated_by_fkey: FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT
 index users.users_created_by_idx: CREATE INDEX users_created_by_idx ON public.users USING btree (created_by)
 index users.users_deleted_by_idx: CREATE INDEX users_deleted_by_idx ON public.users USING btree (deleted_by)
 index users.users_lower_email_key: CREATE UNIQUE INDEX users_lower_email_key ON public.users USING btree (lower(email))
 index users.users_pid_key: CREATE UNIQUE INDEX users_pid_key ON public.users USING btree (pid)
 index users.users_pkey: CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)
+index users.users_temp_password_issued_by_idx: CREATE INDEX users_temp_password_issued_by_idx ON public.users USING btree (temp_password_issued_by)
 index users.users_updated_by_idx: CREATE INDEX users_updated_by_idx ON public.users USING btree (updated_by)
 
 function activity_log_check_update(): CREATE OR REPLACE FUNCTION public.activity_log_check_update()

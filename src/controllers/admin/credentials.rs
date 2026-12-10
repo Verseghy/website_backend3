@@ -17,7 +17,12 @@
 //! forced password change (`password_change`, ADR 0006 §4), which refuses the
 //! temporary password itself as the new one (ADR 0061 §1). From its expiry on
 //! the sign-in refuses it like a wrong password; a `password_change` session
-//! opened before that may still finish the change (ADR 0061 §2).
+//! opened before that may still finish the change (ADR 0061 §2). The account
+//! stores its issuer beside it (`users.temp_password_issued_by`), and every
+//! sign-in with it asks the issue's rule again at its password step, with the
+//! grants and the states that both accounts have then, as the use of a reset
+//! link does: one whose issuer could not issue it now is refused and counted
+//! like a wrong password (ADR 0070 §2; research: DECISIONS R53 (D231)).
 //!
 //! The person who got the link has no session, so its use is a public route,
 //! behind the sign-in throttle (ADR 0023 §3). It counts on the token's hash
@@ -30,10 +35,11 @@
 //! for reset links ("No, as built", research: DECISIONS R50 (D220);
 //! ADR 0066 §4).
 //!
-//! A used link also ends a lock that failed sign-ins put on its account's
-//! e-mail address, on the transaction of the new password, so that the
-//! person signs in with it at once; locks of client addresses stay
-//! (ADR 0066 §3; research: DECISIONS R50 (D221)).
+//! A used link and an issued temporary password also end a lock that failed
+//! sign-ins put on their account's e-mail address, on the transaction that
+//! stores the new password, so that the person signs in with it at once;
+//! locks of client addresses stay (ADR 0066 §3, ADR 0070 §3; research:
+//! DECISIONS R50 (D221), R53 (D232)).
 //!
 //! The use of a link reads and writes the database in the sign-ins' steps,
 //! as the own password change does
@@ -280,8 +286,11 @@ pub async fn issue_reset_link(
 /// with it, and its sessions end
 /// ([`users::ActiveModel::issue_temporary_password`]). The new password opens
 /// only the forced password change, until `admin_auth.temp_password_ttl_secs`
-/// after the issue (ADR 0006 §4, §5). A deactivated account can get one,
-/// which does not activate it.
+/// after the issue (ADR 0006 §4, §5), and only while the session's account
+/// could still issue it (ADR 0070 §2): the account stores it as the issuer.
+/// The issue also ends the lock that failed sign-ins put on the account's
+/// e-mail address, while the failures of client addresses stay (ADR 0070
+/// §3). A deactivated account can get one, which does not activate it.
 ///
 /// The refusals, which write nothing, are those of [`issue_reset_link`]:
 /// `404 not_found`, `403 user.own_credential`, `403 user.admin_account` and
