@@ -417,8 +417,9 @@ impl Word {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Value {
     /// SQL NULL, shown `none` in the report, as the resolution file writes
-    /// it; the sign-off sheet words it in Hungarian
-    /// (`super::signoff::NO_VALUE`).
+    /// it; the sign-off sheet words it in Hungarian, as a post without a
+    /// date for D1 and D5 (`super::signoff::NO_DATE`) and as
+    /// `super::signoff::NO_VALUE` otherwise.
     Null,
     /// A legacy id.
     Id(NonZeroU32),
@@ -574,6 +575,12 @@ pub struct Instance<R> {
 /// The rows and the public paths that `subject` itself gives: a post's id
 /// and `/posts/<id>`, a page's or canteen day's id; nothing for a date, a
 /// group or a menu level, whose rule adds them to its instances.
+///
+/// A [`Subject::Post`] does not say whether the post is published, so its
+/// path is a published post's. A draft has no page on the live site, which
+/// shows it only through its preview link (data-migration.md §8.2), so a
+/// rule whose posts may be drafts replaces the path with
+/// [`Instance::with_paths`], as D1 and D5 do (`post_dates::PostDay::paths`).
 fn subject_rows_and_paths(subject: &Subject) -> (Vec<NonZeroU32>, Vec<PublicPath>) {
     match subject {
         Subject::Post(id) => (vec![*id], vec![PublicPath::Post(*id)]),
@@ -588,7 +595,11 @@ impl<R> Instance<R> {
     /// An instance of `subject` with the source value `found`, no proposed
     /// default, and the rows and paths that the subject itself gives: a
     /// post's id and `/posts/<id>`, a page's or canteen day's id; nothing
-    /// for a date, a group or a menu level, whose rule adds them.
+    /// for a date, a group or a menu level, whose rule adds them. A rule
+    /// whose posts may be drafts gives a draft no path ([`Self::with_paths`]
+    /// with none): the live site shows a draft only through its preview
+    /// link, which never goes on the sign-off sheet (data-migration.md
+    /// §8.2).
     ///
     /// - `subject`: what the instance is about.
     /// - `found`: the source value that a precondition compares.
@@ -1678,9 +1689,11 @@ mod tests {
         }
     }
 
-    /// A D1 rule over synthetic posts, as posts-import-dates will have it:
-    /// a post created before the cut-off with a real date is one day early;
-    /// the default and an entry move it one day later.
+    /// A D1 rule over synthetic posts, in the shape of the posts step's
+    /// (`post_dates::EarlyDates`), but over rows that also hold an author and
+    /// tell only whether they were created before the cut-off: such a post
+    /// with a real date is one day early; the default and an entry move it
+    /// one day later.
     struct DateShift;
 
     impl DefectRule for DateShift {
@@ -3283,17 +3296,19 @@ expect_content_sha256 = \"{digest}\"
         #[test]
         fn every_policy_judges_instances_and_entries_and_apply_stops_at_the_dry_runs_first_problem(
             dates in testing::any_dates(),
+            sentinels in testing::any_sentinels(),
             listed in testing::any_listed(),
             images in testing::any_index_images(),
             hidden in testing::any_hidden(),
             bodies in testing::any_bodies(),
             signed in testing::any_file(),
         ) {
-            // One rule per policy: D1 needs an entry for every instance,
-            // D4 has none, D10's are optional, D3's pin a fix made in the
-            // source, and N7's accept their instance and are listed as no
-            // longer needed once the rule stops finding an unchanged row.
+            // One rule per policy: D1 and D5 need an entry for every
+            // instance, D4 has none, D10's are optional, D3's pin a fix made
+            // in the source, and N7's accept their instance and are listed as
+            // no longer needed once the rule stops finding an unchanged row.
             judged_by_policy(&dates, &[], &signed)?;
+            judged_by_policy(&sentinels, &[], &signed)?;
             judged_by_policy(&listed, &[], &signed)?;
             judged_by_policy(&images, &[], &signed)?;
             judged_by_policy(&hidden, &[], &signed)?;
@@ -3377,6 +3392,7 @@ expect_content_sha256 = \"{digest}\"
                 DefectId::D1,
                 DefectId::D3,
                 DefectId::D4,
+                DefectId::D5,
                 DefectId::D6,
                 DefectId::D8,
                 DefectId::D10,
@@ -3626,7 +3642,7 @@ pub(crate) mod testing {
         options::Mode,
         resolutions::{
             BodyRow, CanteenDuplicate, FileDigest, LabelDuplicate, N7Accept, PageHidden,
-            PostDateShift, PostIndexImage, ResolutionFile,
+            PostDateShift, PostIndexImage, PostSentinelDate, ResolutionFile, SENTINEL_DATE,
         },
     };
 
@@ -3687,8 +3703,8 @@ pub(crate) mod testing {
     }
 
     /// A rule that finds exactly the instances it was given, for the
-    /// defect whose entries are `E` (D1, D3, D4, D6, D8, D10 or N7); an entry
-    /// resolves its instance to its own precondition, and is shown so.
+    /// defect whose entries are `E` (D1, D3, D4, D5, D6, D8, D10 or N7); an
+    /// entry resolves its instance to its own precondition, and is shown so.
     #[derive(Debug)]
     pub struct Given<E> {
         /// The instances [`DefectRule::detect`] returns.
@@ -3738,6 +3754,7 @@ pub(crate) mod testing {
     }
 
     given_rule!(PostDateShift, DefectId::D1);
+    given_rule!(PostSentinelDate, DefectId::D5);
     given_rule!(PostIndexImage, DefectId::D3);
     given_rule!(NoEntry, DefectId::D4);
     given_rule!(CanteenDuplicate, DefectId::D6);
@@ -3816,6 +3833,39 @@ pub(crate) mod testing {
                     })
                     .collect();
                 Given::new(instances, found.map(|days| Value::Date(day(days))))
+            })
+    }
+
+    /// Any D5 instances (drafts dated with the sentinel, which have no page
+    /// on the live site, with or without the default of no date), and what
+    /// the rule reads for an entry that covers none: no row, no date, the
+    /// sentinel or a real day. Their ids are apart from D1's, as the
+    /// validation of the resolution file keeps them ([`any_file`]).
+    pub fn any_sentinels() -> impl Strategy<Value = Given<PostSentinelDate>> {
+        (
+            collection::btree_map(30_u32..45, any::<bool>(), 0..4),
+            proptest::option::of(proptest::option::of(proptest::option::of(0_i64..40))),
+        )
+            .prop_map(|(drafts, found)| {
+                let instances = drafts
+                    .into_iter()
+                    .map(|(draft, cleared)| {
+                        let instance =
+                            Instance::new(Subject::Post(id(draft)), Value::Date(SENTINEL_DATE))
+                                .with_paths(Vec::new());
+                        if cleared {
+                            instance.with_proposed(proposal(Value::Null))
+                        } else {
+                            instance
+                        }
+                    })
+                    .collect();
+                let found = found.map(|date| match date {
+                    None => Value::Null,
+                    Some(None) => Value::Date(SENTINEL_DATE),
+                    Some(Some(days)) => Value::Date(day(days)),
+                });
+                Given::new(instances, found)
             })
     }
 
@@ -3970,80 +4020,93 @@ pub(crate) mod testing {
             })
     }
 
-    /// Any D1, D3, D6, D8, D10 and N7 entries over the same ids, dates,
+    /// Any D1, D3, D5, D6, D8, D10 and N7 entries over the same ids, dates,
     /// instants, images and digests as the instances, so some match, some
-    /// do not and some cover nothing.
+    /// do not and some cover nothing. D1's and D5's ids are apart, as the
+    /// validation of a real file keeps them.
     pub fn any_file() -> impl Strategy<Value = ResolutionFile> {
         (
             collection::btree_map(1_u32..30, 0_i64..40, 0..6),
+            collection::btree_set(30_u32..45, 0..4),
             collection::btree_map(1_u32..30, 0_usize..IMAGES.len(), 0..4),
             collection::btree_map(0_i64..20, collection::btree_set(1_u32..2_000, 2..4), 0..3),
             any_label_ids(),
             collection::btree_map(1_u32..60, 0_i64..1_000, 0..3),
             collection::btree_map(0_u32..20, any::<u8>(), 0..4),
         )
-            .prop_map(|(shifts, images, duplicates, labels, hidden, accepted)| {
-                ResolutionFile {
-                    post_date_shift: shifts
-                        .into_iter()
-                        .map(|(post, days)| PostDateShift {
-                            post_id: id(post),
-                            expect_date: day(days),
-                        })
-                        .collect(),
-                    post_index_image: images
-                        .into_iter()
-                        .map(|(post, at)| PostIndexImage {
-                            post_id: id(post),
-                            expect_index_image: IMAGES[at].to_owned(),
-                        })
-                        .collect(),
-                    canteen_duplicate: duplicates
-                        .into_iter()
-                        .map(|(days, ids)| {
-                            let ids: Vec<NonZeroU32> = ids.into_iter().map(id).collect();
-                            CanteenDuplicate {
-                                date: day(days),
-                                keep: ids[0],
-                                expect_ids: ids,
-                            }
-                        })
-                        .collect(),
-                    label_duplicate: labels
-                        .into_iter()
-                        .map(|(lowest, others)| LabelDuplicate {
-                            expect_ids: group(lowest, others),
-                            keep: id(lowest),
-                        })
-                        .collect(),
-                    page_hidden: hidden
-                        .into_iter()
-                        .map(|(page, seconds)| PageHidden {
-                            page_id: id(page),
-                            expect_updated_at: instant(seconds),
-                        })
-                        .collect(),
-                    n7_accept: accepted
-                        .into_iter()
-                        .map(|(seed, sha)| N7Accept {
-                            body: body(seed),
-                            expect_content_sha256: digest(sha),
-                        })
-                        .collect(),
-                    ..ResolutionFile::default()
-                }
-            })
+            .prop_map(
+                |(shifts, sentinels, images, duplicates, labels, hidden, accepted)| {
+                    ResolutionFile {
+                        post_date_shift: shifts
+                            .into_iter()
+                            .map(|(post, days)| PostDateShift {
+                                post_id: id(post),
+                                expect_date: day(days),
+                            })
+                            .collect(),
+                        post_sentinel_date: sentinels
+                            .into_iter()
+                            .map(|post| PostSentinelDate { post_id: id(post) })
+                            .collect(),
+                        post_index_image: images
+                            .into_iter()
+                            .map(|(post, at)| PostIndexImage {
+                                post_id: id(post),
+                                expect_index_image: IMAGES[at].to_owned(),
+                            })
+                            .collect(),
+                        canteen_duplicate: duplicates
+                            .into_iter()
+                            .map(|(days, ids)| {
+                                let ids: Vec<NonZeroU32> = ids.into_iter().map(id).collect();
+                                CanteenDuplicate {
+                                    date: day(days),
+                                    keep: ids[0],
+                                    expect_ids: ids,
+                                }
+                            })
+                            .collect(),
+                        label_duplicate: labels
+                            .into_iter()
+                            .map(|(lowest, others)| LabelDuplicate {
+                                expect_ids: group(lowest, others),
+                                keep: id(lowest),
+                            })
+                            .collect(),
+                        page_hidden: hidden
+                            .into_iter()
+                            .map(|(page, seconds)| PageHidden {
+                                page_id: id(page),
+                                expect_updated_at: instant(seconds),
+                            })
+                            .collect(),
+                        n7_accept: accepted
+                            .into_iter()
+                            .map(|(seed, sha)| N7Accept {
+                                body: body(seed),
+                                expect_content_sha256: digest(sha),
+                            })
+                            .collect(),
+                        ..ResolutionFile::default()
+                    }
+                },
+            )
     }
 
-    /// Any part that a run of the seven synthetic rules can leave: any
-    /// instances of D1 (posts), D3 (posts), D4 (posts, no section), D6
-    /// (canteen dates), D8 (label groups), D10 (pages, with or without a
-    /// slug) and N7 (post and page bodies), any entries of their sections
-    /// that match some and miss others, either mode, and either a run that
-    /// reached its end or one that stopped.
+    /// Any part that a run of the eight synthetic rules can leave: any
+    /// instances of D1 (posts), D5 (drafts), D3 (posts), D4 (posts, no
+    /// section), D6 (canteen dates), D8 (label groups), D10 (pages, with or
+    /// without a slug) and N7 (post and page bodies), any entries of their
+    /// sections that match some and miss others, either mode, and either a
+    /// run that reached its end or one that stopped.
     pub fn any_part() -> impl Strategy<Value = DefectsPart> {
         (
-            (any_dates(), any_index_images(), any_listed()),
+            (
+                any_dates(),
+                any_sentinels(),
+                any_index_images(),
+                any_listed(),
+            ),
             (any_duplicates(), any_label_groups()),
             (any_hidden(), any_bodies()),
             any_file(),
@@ -4052,7 +4115,7 @@ pub(crate) mod testing {
         )
             .prop_map(
                 |(
-                    (dates, images, listed),
+                    (dates, sentinels, images, listed),
                     (duplicates, labels),
                     (hidden, bodies),
                     file,
@@ -4063,9 +4126,11 @@ pub(crate) mod testing {
                     let detector = DefectDetector::new(mode, &file);
                     let mut part = DefectsPart::default();
                     // An apply run stops at its first problem, as the import
-                    // does; the part keeps what it recorded.
+                    // does; the part keeps what it recorded. The posts step
+                    // runs D1, then D5.
                     let ran = detector
                         .run(&dates, &[], &mut part)
+                        .and_then(|_| detector.run(&sentinels, &[], &mut part))
                         .and_then(|_| detector.run(&images, &[], &mut part))
                         .and_then(|_| detector.run(&listed, &[], &mut part))
                         .and_then(|_| detector.run(&duplicates, &[], &mut part))

@@ -147,7 +147,7 @@ pub(super) fn fields(json: &str) -> Vec<u8> {
 /// post has, or [`IMAGE`] for a post without an index image. An update
 /// states the post's stored version unless `body` names one
 /// (`support::stale_save::versioned_body`).
-pub(super) async fn send(
+pub(crate) async fn send(
     server: &TestServer,
     ctx: &AppContext,
     method: &Method,
@@ -184,7 +184,7 @@ fn address_of(post: Option<&posts::Model>) -> Value {
 }
 
 /// A writer, who holds `edit posts` and not `publish posts` (ADR 0007 §2).
-pub(super) async fn writer(ctx: &AppContext) -> User {
+pub(crate) async fn writer(ctx: &AppContext) -> User {
     account_with(ctx, "iro@example.test", &[Role::Writer], &[], |_| {}).await
 }
 

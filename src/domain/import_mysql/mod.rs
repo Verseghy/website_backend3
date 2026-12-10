@@ -62,6 +62,9 @@
 //! - [`labels`]: the labels step's row (§6.2);
 //! - [`posts`]: the posts step's row: the gallery, the date, the preview
 //!   token and the exemptions of a legacy post (§6.1);
+//! - [`post_dates`]: D1 and D5, the defects of a legacy post's date (§8.1),
+//!   as rules of the detector, and the day that the posts step writes once
+//!   they are decided;
 //! - [`report`]: the run report's `summary.json` and its Markdown skeleton
 //!   (data-migration.md §11.3), from the instants the task read from the app
 //!   clock, with the source session's, the defect detectors' and the table
@@ -88,6 +91,7 @@ pub mod labels;
 pub mod n7_review;
 pub mod not_migrated;
 pub mod options;
+pub mod post_dates;
 pub mod posts;
 pub mod report;
 pub mod resolutions;

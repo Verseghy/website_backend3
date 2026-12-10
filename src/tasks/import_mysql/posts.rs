@@ -16,21 +16,30 @@
 //! index image (D2, D3). A dry run lists every such row and goes on without
 //! it; `apply` stops at the first (ADR 0047 §2).
 //!
+//! **D1 and D5 come first.** The step runs the two defect rules of a post's
+//! date (`domain::import_mysql::post_dates`, §8.1) before it builds a row:
+//! a post created before 2022-01-21 with a real date gets the day after it
+//! (D1), a draft dated 1970-01-01 gets none (D5). Each instance needs a
+//! signed entry of the resolution file whose precondition, the source date,
+//! still holds; without one, a dry run applies the default above, lists the
+//! post in the report and on the sign-off sheet and fails at its end, while
+//! `apply` stops before `posts` is written (ADR 0047). The posts that a
+//! resolution changed are named in the table's `import` activity entry
+//! (§5.4).
+//!
 //! **What later steps add.** The bodies (`content`, `content_text`, N0-N9)
-//! and the labels (`post_labels`, with D8's merges) have their own step, and
-//! D1 and D5, which change some legacy days, are defect rules of their own;
-//! until they are written, this step writes NULL as the body, `''` as its
-//! search text and the legacy day as it is, a dry run lists no D1 or D5 row,
-//! and the revision snapshots hold no label.
+//! and the labels (`post_labels`, with D8's merges) have their own step;
+//! until it is written, this step writes NULL as the body and `''` as its
+//! search text, and the revision snapshots hold no label.
 //!
 //! **The revisions are written with the table.** `revisions` is append-only
 //! (ADR 0011 §5: no UPDATE, no TRUNCATE), and the writer appends every
 //! post's `import` revision as soon as it writes `posts`, before the
-//! `post_labels` step runs. So no later step can amend a snapshot: the step
-//! that adds the labels and the bodies gives this one what the snapshots
-//! need (the posts' label ids after D8's merges, and each changed body's
-//! `import_original` revision before its `import` one, §5.4) before `posts`
-//! is written.
+//! `post_labels` step runs. So no later step can amend a snapshot: D1 and D5
+//! are decided before the rows are built, and the step that adds the labels
+//! and the bodies gives this one what the snapshots need (the posts' label
+//! ids after D8's merges, and each changed body's `import_original`
+//! revision before its `import` one, §5.4) before `posts` is written.
 
 use loco_rs::{Error, Result};
 use sea_orm::ActiveValue::Set;
@@ -42,7 +51,9 @@ use super::{
 };
 use crate::{
     domain::import_mysql::{
+        defects::DefectDetector,
         digests::{DigestValue, ExpectedRows},
+        post_dates::{EarlyDates, PostDates, PostDay, SentinelDates},
         posts::{DIGEST_COLUMNS, Gallery, LEGACY_TABLE, LegacyPost, PostColumns},
         report::ReportParts,
         source_tables::SourceTable,
@@ -114,30 +125,47 @@ pub fn decode(read: &SourceRead) -> Result<Vec<SourcePost>> {
         .collect()
 }
 
-/// Writes the legacy posts into `posts`.
+/// Resolves D1 and D5, then writes the legacy posts into `posts`.
 ///
 /// - `writer`: the run's table writer.
+/// - `detector`: the run's defect detector, which judges every D1 and D5
+///   instance against the resolution file.
 /// - `source`: the decoded source rows ([`decode`]).
 /// - `new_token`: the generator of the preview token of a draft that has
 ///   none (`models::posts::new_preview_token`); a test hands in its own.
-/// - `parts`: the run's report, which gains the table report of `posts`,
-///   also when the step fails.
+/// - `parts`: the run's report, which gains the D1 and D5 records and the
+///   table report of `posts`, also when the step fails.
 ///
 /// # Errors
 ///
-/// Every error of [`TableWriter::write_with_digests`]. A file that is
-/// missing is only recorded, and fails the run at its end
-/// (`ReportParts::conclude`).
+/// In `apply`, the first D1 or D5 problem (an instance that no entry
+/// covers, or an entry whose precondition does not hold), before anything
+/// is written; and every error of [`TableWriter::write_with_digests`]. A
+/// file that is missing is only recorded, and fails the run at its end, as
+/// a D1 or D5 problem of a dry run does (`ReportParts::conclude`).
 pub async fn import(
     writer: &TableWriter<'_>,
+    detector: &DefectDetector<'_>,
     source: &[SourcePost],
     mut new_token: impl FnMut() -> String,
     parts: &mut ReportParts,
 ) -> Result<()> {
+    // Decided before a row is built: the revision that the writer appends
+    // with each row cannot be amended (the module documentation).
+    let days: Vec<PostDay> = source.iter().map(|row| PostDay::from(&row.post)).collect();
+    let early = detector
+        .run(&EarlyDates, &days, &mut parts.defects)
+        .map_err(Error::msg)?;
+    let sentinels = detector
+        .run(&SentinelDates, &days, &mut parts.defects)
+        .map_err(Error::msg)?;
+    let dates = PostDates::new(&early, &sentinels);
+
     let mut table = EntityTable::new(SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?);
+    table.resolved.extend(dates.resolved());
     let mut expected = ExpectedRows::new(&DIGEST_COLUMNS);
     for SourcePost { post, gallery } in source {
-        let (imported, exempted) = match post.import(gallery.clone(), &mut new_token) {
+        let (imported, exempted) = match post.import(gallery.clone(), &dates, &mut new_token) {
             Ok(imported) => imported,
             Err(refused) => {
                 table.refuse(post.id, refused);
