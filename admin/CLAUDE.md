@@ -153,7 +153,8 @@ ADR 0005 (bindings) before changing anything here.
   notes are the page's, in memory, and a sign-in on the sign-in page forgets
   them (`forgetOwnSaves`, One sign-out, below). A request that the write
   handlers do not send states the version itself (`ownVersion`) and notes its
-  answer. „Fiókom” shows the same notice (`StaleSaveAlert`). Under the form
+  answer, unless it moves no version, as „Zárolás feloldása”
+  (`resources/users/SignInLock.tsx`). „Fiókom” shows the same notice (`StaleSaveAlert`). Under the form
   `ResourceEdit`
   shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the

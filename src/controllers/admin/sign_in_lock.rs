@@ -20,6 +20,14 @@
 //! entry is written, as for every unlock (the Audit row of ADR 0023 §3, as
 //! ADR 0050 §4 gives it).
 //!
+//! The unlock states no version and moves none (ADR 0064). A version guards
+//! the values that a form read (§1), and the unlock replaces none of them: it
+//! is an account event that writes no column of the account (ADR 0011 §4),
+//! not one of the account's single state steps that §2 names, which change
+//! its `active`. So, as a draft's new preview link (§4, ADR 0068), it is
+//! never refused as `409 record_changed`, and the account's page takes its
+//! next step with the version that it read before the click.
+//!
 //! The refusals, in order, each with nothing written: an id that is not a live
 //! account's is `404 not_found`; one's own lock is `403 user.own_unlock`, as
 //! for the other account actions on one's own account; and an account with

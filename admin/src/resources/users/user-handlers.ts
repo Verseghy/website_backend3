@@ -9,7 +9,7 @@
  * selected rows. An account has no purge: it is anonymised instead (ADR 0011
  * §6), so the accounts have no `purge` handler.
  */
-import { HttpError } from "ra-core"
+import { HttpError, type Identifier } from "ra-core"
 
 import { errorCodeKey } from "@/api/error-envelope"
 import { isPermission, isRole, readPermissions, readRoles } from "@/auth/authz"
@@ -234,7 +234,9 @@ async function sendLockRequest(
   signal?: AbortSignal
 ): Promise<{ data: SignInLockResponse }> {
   const target = `${recordPath(USERS_PATH, id)}/${step}`
-  // The unlock reads no body; the empty one makes it a POST.
+  // The unlock reads no body; the empty one makes it a POST. It states no
+  // version, unlike `takeStateStep`, and notes no own save: it moves no
+  // version of the account (ADR 0064 §4, `SignInLock.tsx`).
   const { status, body } =
     step === "unlock"
       ? await requestJson(context, target, undefined, {})

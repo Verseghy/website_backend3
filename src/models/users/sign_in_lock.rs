@@ -114,11 +114,12 @@ impl Model {
     ///   entry.
     ///
     /// An account event (ADR 0011 §4, §5): no revision, and `updated_at` and
-    /// `updated_by` stay. The entry is about the account and has no label, as
-    /// every account entry; its address is the actor's. An account without
-    /// an address, which only the anonymisation leaves, has no lock and gets
-    /// no entry: it is not live, so [`Model::find_live_by_id`] never gives it
-    /// to the unlock.
+    /// `updated_by` stay, so the account's version stays too (ADR 0064 §1)
+    /// and the unlock compares none. The entry is about the account and has
+    /// no label, as every account entry; its address is the actor's. An
+    /// account without an address, which only the anonymisation leaves, has
+    /// no lock and gets no entry: it is not live, so
+    /// [`Model::find_live_by_id`] never gives it to the unlock.
     ///
     /// # Errors
     ///

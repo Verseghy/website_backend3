@@ -41,6 +41,7 @@ const ME: MeResponse = {
   permissions: ["edit users"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: { users: ["list", "show", "create", "edit", "history"] },
 }
 
@@ -50,6 +51,7 @@ const ADMIN: MeResponse = { ...ME, roles: ["admin"], is_admin: true }
 /** Another person's account. */
 const ANNA: UserResponse = {
   id: 7,
+  version: "2026-11-30T08:00:00.000001Z",
   name: "Próba Anna",
   email: "anna@example.test",
   roles: ["writer"],
@@ -95,8 +97,8 @@ interface Stub {
  *
  * @param entry - the initial path.
  * @param stub - see {@link Stub}.
- * @returns the query client, and the writes, the readings of the account and
- *   the readings of its lock received so far.
+ * @returns the query client, and the writes with their bodies, the readings
+ *   of the account and the readings of its lock received so far.
  */
 function mount(
   entry: string,
@@ -110,6 +112,7 @@ function mount(
 ) {
   const requests = {
     writes: [] as string[],
+    bodies: [] as unknown[],
     account: 0,
     lock: 0,
   }
@@ -119,6 +122,7 @@ function mount(
     const method = init?.method ?? "GET"
     if (method !== "GET") {
       requests.writes.push(`${method} ${path}`)
+      requests.bodies.push(init?.body)
       return answer()
     }
     switch (path) {
@@ -290,6 +294,9 @@ describe("the button", () => {
       )
     ).toBeVisible()
     expect(requests.writes).toEqual(["POST /users/7/unlock"])
+    // It states no version (ADR 0064 §4): it writes no column of the
+    // account, so the version that the page read stays the stored one.
+    expect(requests.bodies).toEqual(["{}"])
     // The answer is the lock: it is not read again, and the button is gone.
     expect(requests.lock).toBe(1)
     expect(

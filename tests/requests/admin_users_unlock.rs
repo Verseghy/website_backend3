@@ -13,6 +13,11 @@
 //! answered the same: its failures, if any, are forgotten too, and the entry
 //! is written, as for every unlock (ADR 0050 §4).
 //!
+//! The unlock states no version and moves none (ADR 0064 §1, §4): it is an
+//! account event that writes no column of the account, like a draft's new
+//! preview link (ADR 0068), so the account's page takes its next step with
+//! the version that it read before the click.
+//!
 //! Who may: `edit users`, for any live account, deactivated ones included,
 //! but never for one's own (`403 user.own_unlock`, an admin included), and for
 //! an account with the `admin` role only with that role
@@ -46,12 +51,13 @@ use sea_orm::{ActiveValue, EntityTrait, PaginatorTrait, QueryOrder, TransactionT
 use serde_json::{Value, json};
 
 use super::{
-    admin_authors_write::{assert_envelope, granted, request_id, write},
+    admin_authors_write::{assert_envelope, granted, request_id, send_raw, write},
     admin_reset_link::stored,
 };
 use crate::support::{
     ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
+    stale_save::NO_RECORD_VERSION,
     with_server_at,
 };
 
@@ -329,6 +335,61 @@ async fn an_unlock_without_a_running_lock_forgets_the_failures_and_writes_its_en
             .map(|entry| (entry.actor().expect("an actor"), entry.entity_id))
             .collect();
         assert_eq!(made, [(Actor::User(manager.id), Some(user.id)); 3]);
+    })
+    .await;
+}
+
+/// The account `id`'s record as `user` reads it, `GET /api/admin/users/{id}`,
+/// as the account's page holds it.
+async fn account_page(server: &TestServer, ctx: &AppContext, user: &User, id: i64) -> Value {
+    let path = format!("/api/admin/users/{id}");
+    let response = send_raw(server, ctx, &Method::GET, &path, Some(user), String::new()).await;
+    assert_eq!(response.status_code(), StatusCode::OK, "read {path}");
+    response.json::<Value>()
+}
+
+#[tokio::test]
+async fn an_unlock_moves_no_version_so_the_page_s_next_step_goes_through() {
+    // The unlock is an account event that writes no column of the account
+    // (ADR 0011 §4), so it states no version and moves none (ADR 0064 §1,
+    // §4, as a draft's new preview link, ADR 0068). The account's page, which
+    // read the account before the click, therefore takes its next step,
+    // „Deaktiválás”, with the version that it read, and is not refused as a
+    // stale one (`409 record_changed`).
+    with_server_at(instant(), |server, ctx, _clock| async move {
+        let manager = granted(&ctx, "kezelo@example.test", &[Permission::EditUsers]).await;
+        let user = with_password(&ctx, "zarolt@example.test", &[]).await;
+        fail(&ctx, "zarolt@example.test", CLIENT, 5).await;
+        let page = account_page(&server, &ctx, &manager, user.id).await;
+        assert!(page["version"].is_string(), "{page}");
+
+        // A body is not read, so a version sent with it changes nothing
+        // either: the unlock goes through whatever it states.
+        let stale = json!({ "version": NO_RECORD_VERSION }).to_string();
+        let path = format!("/api/admin/users/{}/unlock", user.id);
+        let response = send_raw(&server, &ctx, &Method::POST, &path, Some(&manager), stale).await;
+        assert_lock(&response, &unlocked(), "unlocked");
+        assert_eq!(
+            account_page(&server, &ctx, &manager, user.id).await,
+            page,
+            "the account answers as before, its version included"
+        );
+
+        let step = format!("/api/admin/users/{}/deactivate", user.id);
+        let based_on = json!({ "version": page["version"] }).to_string();
+        let response = send_raw(
+            &server,
+            &ctx,
+            &Method::POST,
+            &step,
+            Some(&manager),
+            based_on,
+        )
+        .await;
+        assert_eq!(response.status_code(), StatusCode::OK, "deactivated");
+        let deactivated = response.json::<Value>();
+        assert_eq!(deactivated["active"], json!(false));
+        assert_ne!(deactivated["version"], page["version"]);
     })
     .await;
 }

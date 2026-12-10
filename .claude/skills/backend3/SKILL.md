@@ -1990,7 +1990,9 @@ updates, and both answer the saved record as the record route sends it.
     nothing, so that its answer is either the page's own save or the version
     that it sent. A create, a trash step and a bulk step state no version,
     and neither does a draft's new preview token, which is no content update
-    and moves no version (ADR 0068).
+    and moves no version (ADR 0068), nor an account's „Zárolás feloldása”,
+    an account event that writes no column of the account (ADR 0011 §4,
+    `controllers/admin/sign_in_lock.rs`).
     Tests: `tests/support/stale_save.rs` adds the stored version to a test's
     update (`versioned_body`, `image_upload_version`) and takes it out of an
     answer that a test compares whole (`unversioned`); the resource joins
@@ -2004,7 +2006,8 @@ updates, and both answer the saved record as the record route sends it.
     with „Újabb változat betöltése” and „Mentés így is”, and the page's own
     saves (`data-provider/stale-save.ts`). A step that the write handlers do
     not send states the version itself and notes its answer with
-    `noteOwnSave` (`resources/users/user-handlers.ts`). Test a refusal on the
+    `noteOwnSave` (`resources/users/user-handlers.ts`), unless it moves no
+    version, as the unlock there. Test a refusal on the
     resource's form (`resources/labels/LabelForm.test.tsx`).
 
 ---

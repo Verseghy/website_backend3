@@ -21,6 +21,11 @@
  *   it ends no session and takes nothing away. It forgets the failures even
  *   when the lock ran out just before the click, and the server writes its
  *   entry then too, so „Zárolás feloldva” is true either way.
+ * - The unlock states no version and notes no own save
+ *   (`data-provider/stale-save.ts`): it writes no column of the account, so
+ *   the account's version stays the one that the page read, and its
+ *   „Deaktiválás” or „Aktiválás” after the unlock is based on it (ADR 0064
+ *   §1, §4, as a draft's new preview link, ADR 0068).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { LockOpen } from "lucide-react"
