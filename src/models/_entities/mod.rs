@@ -7,6 +7,7 @@ pub mod authors;
 pub mod labels;
 pub mod login_throttle_accounts;
 pub mod login_throttle_addresses;
+pub mod menu_items;
 pub mod pages;
 pub mod password_reset_tokens;
 pub mod post_labels;
