@@ -209,6 +209,13 @@ pub fn table() -> Vec<AdminRoute> {
             Requirement::AnyActiveUser,
             two_factor::disable,
         ),
+        // A new set of its recovery codes (ADR 0006 §6), with the password
+        // and a current code, for the account itself only, as above.
+        AdminRoute::post(
+            "/account/totp/recovery-codes",
+            Requirement::AnyActiveUser,
+            two_factor::regenerate,
+        ),
         // Labels (LBL-01): the list and the record, which `edit labels`
         // reads and `edit posts` reads for the post form's label picker
         // (ADR 0007 §4). The access map offers the screens to `edit labels`
@@ -1004,6 +1011,7 @@ mod tests {
             own_post("/api/admin/account/totp/start", full),
             own_post("/api/admin/account/totp/confirm", full),
             own_post("/api/admin/account/totp/disable", full),
+            own_post("/api/admin/account/totp/recovery-codes", full),
             // ADR 0007 §4: labels are read with `edit labels`, or with
             // `edit posts` for the post form's picker.
             (

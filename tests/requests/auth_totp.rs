@@ -89,20 +89,20 @@ use crate::support::{
 };
 
 const LOGIN: &str = "/api/admin/auth/login";
-const TOTP: &str = "/api/admin/auth/totp";
+pub(super) const TOTP: &str = "/api/admin/auth/totp";
 const ME: &str = "/api/admin/auth/me";
 /// The attributes of both cookies of the admin (ADR 0006 §1, §4).
 const ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/";
 /// Ends a test that would hang; no passing test waits this long.
-const HANG: Duration = Duration::from_secs(120);
+pub(super) const HANG: Duration = Duration::from_secs(120);
 /// The cookie's account lookup (`users::Model::find_by_pid`), the code
 /// step's first step, as `pg_stat_activity` shows it, for
 /// [`until_a_statement_waits`].
-const LOOKUP: &str = "SELECT%FROM \"users\"%";
+pub(super) const LOOKUP: &str = "SELECT%FROM \"users\"%";
 /// The throttle check (`login_throttle::throttle_check`), the code step's
 /// second step, as `pg_stat_activity` shows it, for
 /// [`until_a_statement_waits`].
-const THROTTLE_CHECK: &str = "SELECT account.failures%";
+pub(super) const THROTTLE_CHECK: &str = "SELECT account.failures%";
 
 /// The invented secret of every account below.
 fn secret() -> TotpSecret {
@@ -115,7 +115,7 @@ fn key() -> TotpEncryptionKey {
 }
 
 /// The code of [`secret`] for the step `offset` steps from the one of `now`.
-fn code_at(now: DateTime<Utc>, offset: i64) -> String {
+pub(super) fn code_at(now: DateTime<Utc>, offset: i64) -> String {
     let step = step_at(now.timestamp()) + offset;
     code_for_step(
         &secret(),
@@ -137,7 +137,7 @@ fn wrong_code(now: DateTime<Utc>) -> String {
 /// Inserts the live, active account `email` with [`PASSWORD`] and
 /// two-factor on with [`secret`], after `change` has adjusted it, and
 /// returns it as stored.
-async fn two_factor_account(
+pub(super) async fn two_factor_account(
     ctx: &AppContext,
     email: &str,
     change: impl FnOnce(&mut ActiveModel),
@@ -165,7 +165,7 @@ async fn two_factor_account(
 
 /// Changes the stored row of `user` with `columns`, outside every write of
 /// backend3, and returns it as stored.
-async fn update(ctx: &AppContext, user: &Model, columns: ActiveModel) -> Model {
+pub(super) async fn update(ctx: &AppContext, user: &Model, columns: ActiveModel) -> Model {
     Entity::update_many()
         .set(columns)
         .filter(Column::Id.eq(user.id))
@@ -176,7 +176,11 @@ async fn update(ctx: &AppContext, user: &Model, columns: ActiveModel) -> Model {
 }
 
 /// The browser's password step for `email` with `password`.
-async fn password_step(server: &TestServer, email: &str, password: &str) -> TestResponse {
+pub(super) async fn password_step(
+    server: &TestServer,
+    email: &str,
+    password: &str,
+) -> TestResponse {
     server
         .post(LOGIN)
         .add_header("x-forwarded-for", CLIENT)
@@ -187,7 +191,7 @@ async fn password_step(server: &TestServer, email: &str, password: &str) -> Test
 /// The `mfa` token of the password step's answer, after checking that it is
 /// the one cookie that the answer sets, with the session cookie's
 /// attributes and five minutes.
-fn mfa_token(response: &TestResponse) -> String {
+pub(super) fn mfa_token(response: &TestResponse) -> String {
     assert_eq!(
         response.status_code(),
         StatusCode::OK,
@@ -207,7 +211,7 @@ fn mfa_token(response: &TestResponse) -> String {
 
 /// The `Cookie` header with `token` in the `mfa` cookie, beside another
 /// cookie.
-fn mfa_cookie_header(token: &str) -> String {
+pub(super) fn mfa_cookie_header(token: &str) -> String {
     format!("theme=dark; {MFA_COOKIE_NAME}={token}")
 }
 
@@ -218,7 +222,11 @@ async fn code_step(server: &TestServer, cookie: Option<&str>, code: &str) -> Tes
 }
 
 /// Posts `body` to the code step with the `Cookie` header `cookie`.
-async fn code_step_body(server: &TestServer, cookie: Option<&str>, body: &Value) -> TestResponse {
+pub(super) async fn code_step_body(
+    server: &TestServer,
+    cookie: Option<&str>,
+    body: &Value,
+) -> TestResponse {
     let request = server
         .post(TOTP)
         .add_header(ORIGIN, ADMIN_ORIGIN)
@@ -233,7 +241,7 @@ async fn code_step_body(server: &TestServer, cookie: Option<&str>, body: &Value)
 
 /// The code step's request with `token` in the `mfa` cookie and `body`, for a
 /// router whose client the test can disconnect ([`disconnect_once`]).
-fn code_request(token: &str, body: &Value) -> Request<Body> {
+pub(super) fn code_request(token: &str, body: &Value) -> Request<Body> {
     Request::post(TOTP)
         .header(CONTENT_TYPE, "application/json")
         .header(COOKIE, mfa_cookie_header(token))
@@ -255,7 +263,11 @@ fn code_body_of_length(code: &str, len: usize) -> String {
 /// Counts `count` failures of [`EMAIL`] at [`instant`] on a transaction of
 /// `pool` and returns it uncommitted, so that a later count of the same
 /// address waits for it.
-async fn failing(ctx: &AppContext, pool: &DatabaseConnection, count: u32) -> DatabaseTransaction {
+pub(super) async fn failing(
+    ctx: &AppContext,
+    pool: &DatabaseConnection,
+    count: u32,
+) -> DatabaseTransaction {
     let throttle = sign_in_rules(ctx).expect("rules").throttle;
     let txn = pool.begin().await.expect("begin");
     for _ in 0..count {
@@ -275,7 +287,7 @@ async fn failing(ctx: &AppContext, pool: &DatabaseConnection, count: u32) -> Dat
 /// - `db`: a pool for the poll; its own query waits for nothing.
 /// - `like`: a `LIKE` pattern of the statement's text, without a single
 ///   quote: [`LOOKUP`] or [`THROTTLE_CHECK`].
-async fn until_a_statement_waits(db: &DatabaseConnection, like: &str) {
+pub(super) async fn until_a_statement_waits(db: &DatabaseConnection, like: &str) {
     let sql = format!(
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
          AND wait_event_type = 'Lock' AND query LIKE '{like}'"
@@ -306,7 +318,7 @@ fn claims(ctx: &AppContext, token: &str) -> Value {
 
 /// The session token of the code step's answer, after checking its two
 /// cookies: the `mfa` cookie cleared, then the session cookie for two hours.
-fn session_token(response: &TestResponse) -> String {
+pub(super) fn session_token(response: &TestResponse) -> String {
     let cookies = set_cookies(response);
     let [cleared, session] = &cookies[..] else {
         panic!("two Set-Cookie expected: {cookies:?}");
@@ -321,7 +333,7 @@ fn session_token(response: &TestResponse) -> String {
 
 /// The `scope` that `/auth/me` answers for `token`, or the status when it
 /// refuses.
-async fn me_scope(server: &TestServer, token: &str) -> Result<String, StatusCode> {
+pub(super) async fn me_scope(server: &TestServer, token: &str) -> Result<String, StatusCode> {
     let response = server
         .get(ME)
         .add_header(COOKIE, cookie_header(token))
@@ -334,7 +346,7 @@ async fn me_scope(server: &TestServer, token: &str) -> Result<String, StatusCode
 }
 
 /// The actions of every activity entry, oldest first.
-async fn actions(ctx: &AppContext) -> Vec<String> {
+pub(super) async fn actions(ctx: &AppContext) -> Vec<String> {
     entries(ctx)
         .await
         .into_iter()
@@ -343,7 +355,7 @@ async fn actions(ctx: &AppContext) -> Vec<String> {
 }
 
 /// The failures of every throttle counter of an e-mail address.
-async fn counted(ctx: &AppContext) -> Vec<i32> {
+pub(super) async fn counted(ctx: &AppContext) -> Vec<i32> {
     let rows = login_throttle_accounts::Entity::find().all(&ctx.db).await;
     rows.expect("read the counters")
         .into_iter()
@@ -869,7 +881,7 @@ async fn a_code_step_without_a_free_place_answers_503_and_counts_nothing() {
 /// - `(table, statement)`: the table that the held step reads, and its
 ///   statement for [`until_a_statement_waits`].
 /// - `request`: the code step's request, not yet sent.
-async fn answer_after_a_held_step(
+pub(super) async fn answer_after_a_held_step(
     ctx: &AppContext,
     connections: &SignInConnections,
     pool: &DatabaseConnection,

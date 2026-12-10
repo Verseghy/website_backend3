@@ -41,6 +41,8 @@ pub enum Relation {
     Revisions,
     #[sea_orm(has_many = "super::user_permissions::Entity")]
     UserPermissions,
+    #[sea_orm(has_many = "super::user_recovery_codes::Entity")]
+    UserRecoveryCodes,
     #[sea_orm(has_many = "super::user_roles::Entity")]
     UserRoles,
     #[sea_orm(
@@ -84,6 +86,12 @@ impl Related<super::revisions::Entity> for Entity {
 impl Related<super::user_permissions::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::UserPermissions.def()
+    }
+}
+
+impl Related<super::user_recovery_codes::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::UserRecoveryCodes.def()
     }
 }
 

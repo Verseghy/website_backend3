@@ -294,6 +294,8 @@ export function AdminApp({
                 startTotp: () => authProvider.startTotp(),
                 confirmTotp: (request) => authProvider.confirmTotp(request),
                 disableTotp: (request) => authProvider.disableTotp(request),
+                regenerateRecoveryCodes: (request) =>
+                  authProvider.regenerateRecoveryCodes(request),
               }}
             />
           }

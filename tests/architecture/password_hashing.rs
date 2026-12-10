@@ -35,6 +35,10 @@ const HASHING_FUNCTIONS: &[&str] = &[
     "check_sign_in",
     "check_current_password",
     "check_own_password",
+    "hash_recovery_codes",
+    "find_open_recovery_code",
+    "check_password_for_new_codes",
+    "check_password_and_recovery_code",
 ];
 
 /// The crates whose functions hash.

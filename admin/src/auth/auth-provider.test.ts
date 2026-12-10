@@ -24,6 +24,9 @@ import {
   isSignOutRequest,
   parseLoginResponse,
   parseMeResponse,
+  parseRecoveryCodesResponse,
+  RECOVERY_CODE_COUNT,
+  RECOVERY_CODES_ENDPOINT,
   REFRESH_PATH,
   REFRESH_TIMEOUT_MS,
   refreshOutcome,
@@ -753,11 +756,45 @@ describe("login with two-factor on", () => {
     }
   )
 
+  it("posts only a recovery code in place of the code, as typed", async () => {
+    const called: string[] = []
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      json(200, { step: "done" })
+    )
+    const provider = createAuthProvider({
+      apiBaseUrl: "/api/admin",
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      provider.login({
+        recovery_code: "ABCDE-fghjk",
+        onSignedIn: () => called.push("onSignedIn"),
+      })
+    ).resolves.toBeUndefined()
+    expect(called).toEqual(["onSignedIn"])
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe(`/api/admin${TOTP_PATH}`)
+    // The server reads it in either case, with or without the hyphen.
+    expect(JSON.parse(String(init?.body))).toEqual({
+      recovery_code: "ABCDE-fghjk",
+    })
+  })
+
   it.each([
     [
       "a wrong or used code",
       json(401, { ...envelope("invalid_credentials"), field: "code" }),
       "auth.two_factor.code_wrong",
+      false,
+    ],
+    [
+      "a wrong or used recovery code",
+      json(401, {
+        ...envelope("invalid_credentials"),
+        field: "recovery_code",
+      }),
+      "auth.two_factor.recovery_code_wrong",
       false,
     ],
     [
@@ -795,6 +832,29 @@ describe("login with two-factor on", () => {
 })
 
 describe("totpStepError", () => {
+  it("names a wrong recovery code apart from a wrong code", () => {
+    const error = totpStepError(401, {
+      ...envelope("invalid_credentials"),
+      field: "recovery_code",
+    })
+    expect(error.display).toEqual({
+      kind: "key",
+      key: "auth.two_factor.recovery_code_wrong",
+      values: {},
+    })
+    expect(error.restart).toBe(false)
+    expect(
+      totpStepError(422, {
+        ...envelope("totp.recovery_code_malformed"),
+        field: "recovery_code",
+      }).display
+    ).toEqual({
+      kind: "key",
+      key: "errors.totp.recovery_code_malformed",
+      values: {},
+    })
+  })
+
   it("names a wrong code, whatever its status, and never starts again for it", () => {
     for (const status of [401, 400]) {
       const error = totpStepError(status, {
@@ -2811,6 +2871,22 @@ describe("startTotp", () => {
   })
 })
 
+/** A new set of recovery codes, as the server answers it. */
+const CODES = {
+  recovery_codes: [
+    "019ahjyz0z",
+    "abcdefghjk",
+    "mnpqrstvwx",
+    "yz01234567",
+    "89abcdefgh",
+    "jkmnpqrstv",
+    "wxyz012345",
+    "6789abcdef",
+    "ghjkmnpqrs",
+    "tvwxyz0123",
+  ],
+}
+
 describe("confirmTotp and disableTotp", () => {
   const CONFIRM = { current_password: "jó jelszó", code: "123456" }
   const DISABLE = { current_password: "jó jelszó", code: "123456" }
@@ -2821,6 +2897,9 @@ describe("confirmTotp and disableTotp", () => {
       request: CONFIRM,
       send: (provider: ReturnType<typeof createAuthProvider>) =>
         provider.confirmTotp(CONFIRM),
+      // The first recovery codes come with it.
+      answer: () => json(200, CODES),
+      resolved: CODES,
       after: true,
     },
     {
@@ -2829,17 +2908,27 @@ describe("confirmTotp and disableTotp", () => {
       request: DISABLE,
       send: (provider: ReturnType<typeof createAuthProvider>) =>
         provider.disableTotp(DISABLE),
+      answer: () => new Response(null, { status: 204 }),
+      resolved: undefined,
       after: false,
     },
   ] as const
 
-  for (const { name, endpoint, request, send, after } of CHANGES) {
+  for (const {
+    name,
+    endpoint,
+    request,
+    send,
+    answer,
+    resolved,
+    after,
+  } of CHANGES) {
     it(`${name}: posts the form, then reads /auth/me again`, async () => {
       const { provider, fetch } = providerWithDialog(
-        new Response(null, { status: 204 }),
+        answer(),
         json(200, { ...ME, totp_enabled: after })
       )
-      await expect(send(provider)).resolves.toBeUndefined()
+      await expect(send(provider)).resolves.toEqual(resolved)
       expect(fetch).toHaveBeenCalledTimes(2)
       const [url, init] = fetch.mock.calls[0]
       expect(url).toBe(`/api/admin${endpoint}`)
@@ -2861,10 +2950,10 @@ describe("confirmTotp and disableTotp", () => {
 
     it(`${name}: resolves when the read after the change fails`, async () => {
       const { provider, fetch } = providerWithDialog(
-        new Response(null, { status: 204 }),
+        answer(),
         json(503, envelope("server_busy"))
       )
-      await expect(send(provider)).resolves.toBeUndefined()
+      await expect(send(provider)).resolves.toEqual(resolved)
       expect(fetch).toHaveBeenCalledTimes(2)
     })
 
@@ -2885,13 +2974,13 @@ describe("confirmTotp and disableTotp", () => {
     it(`${name}: waits for the in-place sign-in when the session ended, then sends the change again`, async () => {
       const { provider, fetch, sessionExpiry, opened } = providerWithDialog(
         json(401, envelope("unauthorized")),
-        new Response(null, { status: 204 }),
+        answer(),
         json(200, ME)
       )
       const change = send(provider)
       await vi.waitFor(() => expect(opened).toHaveBeenCalled())
       sessionExpiry.resume()
-      await expect(change).resolves.toBeUndefined()
+      await expect(change).resolves.toEqual(resolved)
       expect(fetch).toHaveBeenCalledTimes(3)
     })
 
@@ -2916,12 +3005,16 @@ describe("confirmTotp and disableTotp", () => {
     })
 
     it(`${name}: rejects without a field when the answer is not a confirmation`, async () => {
-      for (const answer of [
+      for (const other of [
         new TypeError("Failed to fetch"),
         json(500, { error: "internal_server_error", description: "d" }),
         json(200, {}),
+        // The other change's answer.
+        name === "confirmTotp"
+          ? new Response(null, { status: 204 })
+          : json(200, CODES),
       ]) {
-        const { provider } = providerAnswering(answer)
+        const { provider } = providerAnswering(other)
         expect(await rejection(send(provider))).toMatchObject({
           field: null,
           message: "auth.two_factor.failed",
@@ -2929,6 +3022,190 @@ describe("confirmTotp and disableTotp", () => {
       }
     })
   }
+})
+
+describe("disableTotp with a recovery code", () => {
+  it("posts the recovery code in place of the code, and names a wrong one at its input", async () => {
+    const request = {
+      current_password: "jó jelszó",
+      recovery_code: "abcde-fghjk",
+    }
+    const { provider, fetch } = providerWithDialog(
+      json(401, { ...envelope("invalid_credentials"), field: "recovery_code" }),
+      new Response(null, { status: 204 }),
+      json(200, { ...ME, totp_enabled: false })
+    )
+    expect(await rejection(provider.disableTotp(request))).toMatchObject({
+      field: "recovery_code",
+      message: "auth.two_factor.recovery_code_wrong",
+    })
+    await expect(provider.disableTotp(request)).resolves.toBeUndefined()
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual(request)
+    expect(fetch.mock.calls[0][0]).toBe(`/api/admin${TOTP_DISABLE_ENDPOINT}`)
+  })
+})
+
+describe("regenerateRecoveryCodes", () => {
+  const REQUEST = { current_password: "jó jelszó", code: "123456" }
+
+  it("posts the password and the code and answers the new set, without reading /auth/me", async () => {
+    const { provider, fetch } = providerAnswering(json(200, CODES))
+    await expect(provider.regenerateRecoveryCodes(REQUEST)).resolves.toEqual(
+      CODES
+    )
+    // Two-factor stays on and every session holds: nothing to read again.
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe(`/api/admin${RECOVERY_CODES_ENDPOINT}`)
+    expect(url).toBe("/api/admin/account/totp/recovery-codes")
+    expect(init).toMatchObject({ method: "POST", credentials: "same-origin" })
+    expect(JSON.parse(String(init?.body))).toEqual(REQUEST)
+    expect(provider.sessionAccount()).toBeUndefined()
+  })
+
+  it("waits for the in-place sign-in when the session ended, then asks again", async () => {
+    const { provider, fetch, sessionExpiry, opened } = providerWithDialog(
+      json(401, envelope("unauthorized")),
+      json(200, CODES)
+    )
+    const asked = provider.regenerateRecoveryCodes(REQUEST)
+    await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+    sessionExpiry.resume()
+    await expect(asked).resolves.toEqual(CODES)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it("never answers a page that a sign-out left", async () => {
+    const { provider, sessionExpiry, opened } = providerWithDialog(
+      json(401, envelope("unauthorized"))
+    )
+    const asked = provider.regenerateRecoveryCodes(REQUEST)
+    await vi.waitFor(() => expect(opened).toHaveBeenCalled())
+    sessionExpiry.leave()
+    expect(await staysPending(asked)).toBe(true)
+  })
+
+  it("rejects a wrong password or code at its input, and a refusal of the request above the form", async () => {
+    for (const [answer, field, message] of [
+      [
+        json(401, WRONG),
+        "current_password",
+        "auth.change_password.current_wrong",
+      ],
+      [
+        json(401, { ...envelope("invalid_credentials"), field: "code" }),
+        "code",
+        "auth.two_factor.code_wrong",
+      ],
+      [
+        json(422, { ...envelope("totp.code_malformed"), field: "code" }),
+        "code",
+        "errors.totp.code_malformed",
+      ],
+      [
+        json(409, envelope("totp.not_enabled")),
+        null,
+        "errors.totp.not_enabled",
+      ],
+    ] as const) {
+      const { provider, opened } = providerWithDialog(answer)
+      const error = await rejection(provider.regenerateRecoveryCodes(REQUEST))
+      expect(error).toBeInstanceOf(TwoFactorError)
+      expect(error).toMatchObject({ field, message })
+      expect(opened).not.toHaveBeenCalled()
+    }
+  })
+
+  it("rejects an answer without the codes with its own message: the old set may be void", async () => {
+    for (const answer of [
+      new TypeError("Failed to fetch"),
+      json(500, { error: "internal_server_error", description: "d" }),
+      json(200, {}),
+      json(200, { recovery_codes: CODES.recovery_codes.slice(1) }),
+      new Response(null, { status: 204 }),
+    ]) {
+      const { provider } = providerAnswering(answer)
+      expect(
+        await rejection(provider.regenerateRecoveryCodes(REQUEST))
+      ).toMatchObject({
+        field: null,
+        message: "auth.two_factor.regenerate_failed",
+      })
+    }
+  })
+})
+
+describe("parseRecoveryCodesResponse", () => {
+  it("reads ten distinct codes of the server's form", () => {
+    expect(parseRecoveryCodesResponse(CODES)).toEqual(CODES)
+    // Members it does not know are dropped, and the list is a copy.
+    const read = parseRecoveryCodesResponse({ ...CODES, extra: 1 })
+    expect(read).toEqual(CODES)
+    expect(read?.recovery_codes).not.toBe(CODES.recovery_codes)
+    expect(RECOVERY_CODE_COUNT).toBe(10)
+  })
+
+  it("refuses anything else", () => {
+    const codes = CODES.recovery_codes
+    const replaced = (code: unknown) => ({
+      recovery_codes: [code, ...codes.slice(1)],
+    })
+    for (const body of [
+      undefined,
+      null,
+      [],
+      codes,
+      {},
+      { recovery_codes: "019ahjyz0z" },
+      { recovery_codes: codes.slice(1) },
+      { recovery_codes: [...codes, "zzzzzzzzzz"] },
+      // Ten, but one twice.
+      { recovery_codes: [codes[1], ...codes.slice(1)] },
+      replaced("019AHJYZ0Z"),
+      replaced("019ah-jyz0z"),
+      replaced("019ahjyz0"),
+      replaced("019ahjyz0zz"),
+      replaced("019ahjyz0u"),
+      replaced("019ahjyz0i"),
+      replaced("019ahjyz0l"),
+      replaced("019ahjyz0o"),
+      replaced(7),
+      replaced(null),
+    ]) {
+      expect(
+        parseRecoveryCodesResponse(body),
+        JSON.stringify(body)
+      ).toBeUndefined()
+    }
+  })
+
+  it("accepts every code of the alphabet and refuses every other character", () => {
+    const alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+    const rest = CODES.recovery_codes.slice(1)
+    fc.assert(
+      fc.property(
+        fc.string({
+          minLength: 10,
+          maxLength: 10,
+          unit: fc.constantFrom(...alphabet),
+        }),
+        fc.string({ minLength: 1, maxLength: 12 }),
+        (code, other) => {
+          fc.pre(!rest.includes(code) && !rest.includes(other))
+          expect(
+            parseRecoveryCodesResponse({ recovery_codes: [code, ...rest] })
+          ).toEqual({ recovery_codes: [code, ...rest] })
+          const valid =
+            other.length === 10 &&
+            [...other].every((char) => alphabet.includes(char))
+          expect(
+            parseRecoveryCodesResponse({ recovery_codes: [other, ...rest] }) !==
+              undefined
+          ).toBe(valid)
+        }
+      )
+    )
+  })
 })
 
 describe("parseTotpStartResponse", () => {
@@ -2984,6 +3261,15 @@ describe("twoFactorError", () => {
     expect(
       twoFactorError({ ...envelope("invalid_credentials"), field: "code" })
     ).toMatchObject({ field: "code", message: "auth.two_factor.code_wrong" })
+    expect(
+      twoFactorError({
+        ...envelope("invalid_credentials"),
+        field: "recovery_code",
+      })
+    ).toMatchObject({
+      field: "recovery_code",
+      message: "auth.two_factor.recovery_code_wrong",
+    })
     for (const field of ["current_password", null, "email"]) {
       expect(
         twoFactorError({ ...envelope("invalid_credentials"), field })
@@ -3000,6 +3286,8 @@ describe("twoFactorError", () => {
       ["field_required", "current_password"],
       ["totp.code_malformed", "code"],
       ["totp.code_wrong", "code"],
+      ["field_required", "recovery_code"],
+      ["totp.recovery_code_malformed", "recovery_code"],
     ]) {
       expect(twoFactorError({ ...envelope(code), field })).toMatchObject({
         field,
@@ -3024,6 +3312,13 @@ describe("twoFactorError", () => {
     expect(twoFactorError(undefined)).toMatchObject({
       field: null,
       message: "auth.two_factor.failed",
+    })
+    // The request for new codes names its own failure.
+    expect(
+      twoFactorError("<html></html>", "auth.two_factor.regenerate_failed")
+    ).toMatchObject({
+      field: null,
+      message: "auth.two_factor.regenerate_failed",
     })
   })
 })

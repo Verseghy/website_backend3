@@ -59,6 +59,7 @@ pub mod post_links;
 pub mod posts;
 pub mod proc_stat;
 pub mod public_urls;
+pub mod recovery_codes;
 pub mod revision;
 pub mod rich_text;
 pub mod route_coverage;

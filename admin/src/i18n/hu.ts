@@ -999,7 +999,7 @@ export const hu = {
       totp_enabled: "Kétlépcsős azonosítás bekapcsolása",
       totp_disabled: "Kétlépcsős azonosítás kikapcsolása",
       totp_reset: "Kétlépcsős azonosítás alaphelyzetbe állítása",
-      recovery_code_used: "Belépés helyreállító kóddal",
+      recovery_code_used: "Helyreállító kód használata",
       recovery_codes_regenerated: "Új helyreállító kódok",
       account_locked: "Bejelentkezési zárolás",
       account_unlocked: "Bejelentkezési zárolás feloldása",
@@ -1040,6 +1040,10 @@ export const hu = {
       totp_intro:
         "Írd be a hitelesítő alkalmazásod által most mutatott hatjegyű kódot.",
       totp_back: "Vissza",
+      // The code step with a recovery code in place of the app's code
+      // (ADR 0006 §4, §6).
+      recovery_intro:
+        "Írd be az egyik helyreállító kódodat. Mindegyik kód csak egyszer használható.",
       // `401 unauthorized` at the code step: its five minutes are over, or
       // the account changed since the password step.
       totp_expired:
@@ -1101,6 +1105,8 @@ export const hu = {
         "Bekapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
       disable_intro:
         "A kikapcsoláshoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot.",
+      disable_recovery_intro:
+        "A kikapcsoláshoz add meg a jelszavadat és az egyik helyreállító kódodat.",
       disable: "Kikapcsolás",
       disabled:
         "Kikapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
@@ -1109,6 +1115,36 @@ export const hu = {
       // 30 seconds were used already (ADR 0006 §6, "Replay").
       code_wrong:
         "A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját!",
+      // The recovery codes, „Helyreállító kódok” (ADR 0006 §6): ten codes
+      // that each stand in for the app's code once, at the sign-in and to
+      // turn two-factor off.
+      recovery_code: "Helyreállító kód",
+      recovery_code_hint:
+        "Tíz betű és számjegy, ahogy leírtad; a kötőjel elhagyható.",
+      use_recovery_code: "Helyreállító kódot használok",
+      use_app_code: "A hitelesítő alkalmazás kódját használom",
+      // The `401 invalid_credentials` at `recovery_code`: none of the
+      // account's unused codes.
+      recovery_code_wrong: "A helyreállító kód hibás, vagy már felhasználtad.",
+      recovery_codes_title: "Helyreállító kódok",
+      recovery_codes_intro:
+        "Ha nem éred el a hitelesítő alkalmazást, egy helyreállító kóddal is bejelentkezhetsz. Mindegyik kód csak egyszer használható.",
+      // Shown once, with a new set; the server keeps only their hashes.
+      codes_shown:
+        "Írd le vagy nyomtasd ki ezeket a kódokat, és őrizd őket biztonságos helyen. Ha nem éred el a hitelesítő alkalmazást, mindegyikkel egyszer bejelentkezhetsz. A kódokat csak most mutatjuk meg.",
+      codes_saved: "Elmentettem a kódokat",
+      regenerate: "Új helyreállító kódok",
+      regenerate_intro:
+        "Az új kódokhoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot. A régi kódok ezzel érvénytelenné válnak.",
+      regenerate_submit: "Új kódok kérése",
+      // A new set ends no session: ADR 0006 §2 names only turning
+      // two-factor on and off among the events that end every session.
+      regenerated:
+        "Új helyreállító kódokat kaptál; a régiek már nem érvényesek.",
+      // No answer, or one without the new codes: the old set may be void
+      // all the same.
+      regenerate_failed:
+        "Nem tudjuk, sikerült-e az új kódok kérése. Kérj új kódokat még egyszer, mert lehet, hogy a régiek már nem érvényesek!",
       // No answer, or one without a readable envelope: a turn-on or turn-off
       // may have happened all the same.
       failed:
@@ -1484,6 +1520,8 @@ export const hu = {
     "totp.not_started":
       "A beállítást újra kell kezdeni. Kattints a Bekapcsolás gombra!",
     "totp.code_malformed": "A kód hat számjegyből áll.",
+    "totp.recovery_code_malformed":
+      "A helyreállító kód tíz betűből és számjegyből áll.",
     // A wrong first code of a set-up; it is not counted as a failed sign-in.
     "totp.code_wrong":
       "A kód hibás. Írd be a hitelesítő alkalmazás által most mutatott kódot!",

@@ -105,12 +105,14 @@
 //! Two-factor sign-in on the own account page (ADR 0006 §6) adds the `409`s
 //! of a state that another tab may have changed, `totp.already_enabled`,
 //! `totp.not_enabled` and `totp.not_started`, and the `422`s of a typed code,
-//! `totp.code_malformed` and the set-up's `totp.code_wrong`. A wrong current
+//! `totp.code_malformed` and the set-up's `totp.code_wrong`, and the `422` of a
+//! typed recovery code, `totp.recovery_code_malformed`. A wrong current
 //! password of either change is `invalid_credentials` with the `field`
 //! `current_password` (for the set-up, ADR 0069). A wrong code that should
-//! turn two-factor off is `invalid_credentials` with the `field` `code`, a
-//! failed attempt on the sign-in throttle like a wrong current password
-//! (`dtos::admin::two_factor`).
+//! turn two-factor off is `invalid_credentials` with the `field` `code`, and
+//! a wrong recovery code `invalid_credentials` with the `field`
+//! `recovery_code`, each a failed attempt on the sign-in throttle like a
+//! wrong current password (`dtos::admin::two_factor`).
 //!
 //! The user editor adds `user.own_email`, the `403` of a save that changes the
 //! e-mail address of the account that makes it: that takes the current
@@ -499,6 +501,11 @@ pub enum ErrorCode {
     /// code now. `field`: the code.
     #[serde(rename = "totp.code_wrong")]
     TotpCodeWrong,
+    /// `422`: a recovery code is not ten characters of its alphabet, once its
+    /// white space and hyphens are dropped (`domain::recovery_codes`).
+    /// `field`: the recovery code.
+    #[serde(rename = "totp.recovery_code_malformed")]
+    TotpRecoveryCodeMalformed,
     /// `422`: a reset link sets no password. It is unknown, used or expired,
     /// a newer one replaced it, or the account or its issuer changed
     /// meanwhile; the body never says which
@@ -610,6 +617,7 @@ impl ErrorCode {
             // A typed code of two-factor sign-in (ADR 0006 §6).
             | Self::TotpCodeMalformed
             | Self::TotpCodeWrong
+            | Self::TotpRecoveryCodeMalformed
             // A one-time reset link (ADR 0006 §5).
             | Self::ResetInvalidOrExpired => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
@@ -809,6 +817,7 @@ impl ErrorCode {
             Self::TotpCodeWrong => {
                 "The code is not the authenticator app's current code for the new secret"
             }
+            Self::TotpRecoveryCodeMalformed => "The recovery code is not ten letters and digits",
             Self::ResetInvalidOrExpired => "The reset link is invalid or has expired",
         }
     }
@@ -1016,6 +1025,11 @@ mod tests {
             (ErrorCode::TotpCodeMalformed, 422, "totp.code_malformed"),
             (ErrorCode::TotpCodeWrong, 422, "totp.code_wrong"),
             (
+                ErrorCode::TotpRecoveryCodeMalformed,
+                422,
+                "totp.recovery_code_malformed",
+            ),
+            (
                 ErrorCode::ResetInvalidOrExpired,
                 422,
                 "reset.invalid_or_expired",
@@ -1079,7 +1093,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "page.slug_invalid" | "page.slug_taken" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "page.slug_invalid" | "page.slug_taken" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

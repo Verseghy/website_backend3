@@ -12,5 +12,6 @@ pub use super::posts::Entity as Posts;
 pub use super::revisions::Entity as Revisions;
 pub use super::roles::Entity as Roles;
 pub use super::user_permissions::Entity as UserPermissions;
+pub use super::user_recovery_codes::Entity as UserRecoveryCodes;
 pub use super::user_roles::Entity as UserRoles;
 pub use super::users::Entity as Users;
