@@ -645,7 +645,7 @@ Serves the `/archive` page's month list. No parameters.
 
 Response `200`: `ArchiveMonth[]`, one row per (year, month) of the `date` of visible posts, ordered `year DESC, month DESC`. `count` is the number of visible posts in that month. Months without posts are absent.
 
-There is no 1970 bucket: the legacy `1970-01-01` dates exist only on drafts and the importer turns them into `NULL` (research: DECISIONS 20).
+There is no 1970 bucket: the importer turns the legacy `1970-01-01` dates of drafts into `NULL` (research: DECISIONS 20), and gives a published post with that date the date that its signed D5 entry names, never `1970-01-01` ([data-migration.md](data-migration.md) §8.1; research: DECISIONS R53 (D233)).
 
 Tests: counts per month; a trashed or unpublished post is not counted; ordering across a year boundary; the empty database gives `[]`.
 
@@ -937,7 +937,7 @@ The REST draft (research: gap-10 §6) left 18 decisions open with a recorded def
 | DEC-4b | `page_link` to a missing or deleted page | the item is omitted, with its children; hidden pages count as not visible | recorded default; Q22 |
 | DEC-5a | Post `content` NULL | `""` | recorded default |
 | DEC-5b | Colleague `category` or `name` NULL | `0` and `""` on the wire; the schema forbids NULL | recorded default |
-| DEC-5c | Post `date` NULL or `1970-01-01` | never null for a published post; the importer turns the draft-only 1970 dates into NULL; publishing requires a date that defaults to today; a preview of an undated draft shows today | recorded default; Q20, Q21 |
+| DEC-5c | Post `date` NULL or `1970-01-01` | never null for a published post; the importer turns the 1970 dates of drafts into NULL and gives a published post with one the date that its D5 entry names ([data-migration.md](data-migration.md) §8.1); publishing requires a date that defaults to today; a preview of an undated draft shows today | recorded default; Q20, Q21 |
 | DEC-5d | `index_image` NULL | `indexImage: null`, never a directory URL. Only a draft can have none: domain validation requires an index image on save, `CHECK (NOT published OR index_image IS NOT NULL)` backs it ([ADR 0009](adr/0009-clean-domain-schema-with-preserved-integer-ids.md)), and the legacy D3 post gets an image before the final dump ([ADR 0017](adr/0017-legacy-data-import-normalisation-and-defect-resolution.md)) | recorded default; Q20 |
 | DEC-5e | `author_id` NULL | nullable on the wire; never null for a published post (importer resolution list, publish requires an author); an author cannot be trashed while a live post has it ([ADR 0011](adr/0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md)) | recorded default; Q20 |
 | DEC-5f | `images` neither array nor object | `[]` and a warning; the importer turns object-shaped values into arrays | recorded default; Q19, Q20 |
@@ -1204,6 +1204,7 @@ These shapes exist only in the legacy data; the new schema or the admin forbids 
 | Days breaking the 2-3 dish rule (D7) | 1 day with no dish, 15 with one | one of each | imported as they are; the 2-3 dish rule applies to new writes in the admin (research: DECISIONS 39) |
 | Duplicate label names (D8) | 2 groups, 5 rows (same name under the legacy collation) | two labels whose names differ only in case, on different posts | merged by the import rule (D8): one label; each post carries it once |
 | 1970 and NULL dates on drafts (D5) | 11 and 5 drafts | one of each | both have no date; preview shows today |
+| 1970 date on a published post (D5) | none; D5 lists one all the same (research: DECISIONS R53 (D233)) | one such published post with a resolution entry that gives its date, and the same post without one | the first is served with the entry's date and counted in its archive month; the second makes the import stop and name the post, because a published post keeps a date |
 | Posts dated one day early (D1) | posts created before 2022-01-21; 181 rows in scope of the repair | a post created on 2021-10-01 10:00 UTC with date 2021-09-30 | `date` is `2021-10-01`; the archive counts it in 2021/10 |
 | Event wall times | 293 events stored as naive Budapest wall time, 136 with odd seconds | events at `2019-03-15 00:00:52`, `2019-07-01 23:59:00` and `2019-12-01 00:01:00`, and one on the day of a daylight-saving change | rendered byte-identical |
 | Legacy preview token | 573 drafts and posts, 80 characters of `[A-Za-z0-9]` | one draft with such a token | preview works with the token unchanged |

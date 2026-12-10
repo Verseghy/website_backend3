@@ -50,6 +50,11 @@
 //! post_id = 65
 //! expect_date = 1970-01-01       # precondition: always the sentinel
 //!
+//! [[post_sentinel_date]]         # D5: a published post with the sentinel
+//! post_id = 80
+//! expect_date = 1970-01-01
+//! set_date = 2023-09-01          # the date it keeps; only a published post's entry has one
+//!
 //! [[canteen_duplicate]]          # D6: one canteen day kept per duplicate date
 //! date = 2022-04-01
 //! expect_ids = [393, 398]        # precondition: the rows on that date
@@ -84,6 +89,17 @@
 //! written out, so that every entry states its precondition and a detector
 //! names expected and found the same way for every defect.
 //!
+//! D5 lists every post dated with the sentinel, a published one too
+//! (data-migration.md §8.1; the maintainer's answer of 2026-12-10, research:
+//! DECISIONS R53 (D233)). A draft's entry has no `set_date`: the draft is
+//! imported without a date, as the admin asks for one at its next save. A
+//! published post keeps a date (ADR 0018 §1.3, `CHECK (NOT published OR
+//! date IS NOT NULL)`), so its entry gives the one it gets in `set_date`,
+//! which the editors choose. Whether `set_date` is there also states the
+//! post's state at sign-off, which is part of the entry's precondition: an
+//! entry signed for a draft no longer holds once its post is published, nor
+//! one signed for a published post once it is a draft again.
+//!
 //! D4 (posts without a body) and D7 (canteen days outside the 2-3 dish
 //! rule) have no section: their rows are imported unchanged
 //! (data-migration.md §8.1, ADR 0017 §3), so no entry changes how one is
@@ -97,7 +113,9 @@
 //! field ([`ResolutionError`]). It refuses: text that is not TOML; a missing
 //! or other `version` (checked first: a file of another schema is not read
 //! any further); an unknown key or field; a value of the wrong type or out
-//! of range; a precondition that cannot hold for its defect; a `keep` that
+//! of range; a precondition that cannot hold for its defect; a D5
+//! `set_date` that is the sentinel itself or a day that a post cannot store
+//! (`budapest::date_to_stored_midnight`, ADR 0041 §2); a `keep` that
 //! is not among `expect_ids`; a served order that is not a permutation of
 //! the unpositioned items; and an entry for a row, date, group or parent
 //! that an earlier entry of its section already covers, or a post in both
@@ -118,6 +136,8 @@ use toml::{
     value::{Datetime, Offset},
 };
 
+use crate::domain::budapest::{self, CHRONO_TZ_LAST_CHANGE_YEAR};
+
 /// The schema version that this build reads and writes: the value of the
 /// file's `version` key.
 pub const SCHEMA_VERSION: i64 = 1;
@@ -130,7 +150,8 @@ pub const SCHEMA_VERSION: i64 = 1;
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
 
 /// The sentinel date that backend2's fix 13 wrote into undated drafts, which
-/// D5 turns back into NULL (data-migration.md §8.1).
+/// D5 turns back into NULL on a draft, and into the date that its entry
+/// gives on a post that is published (data-migration.md §8.1).
 pub const SENTINEL_DATE: NaiveDate =
     NaiveDate::from_ymd_opt(1970, 1, 1).expect("1970-01-01 is a calendar date");
 
@@ -177,7 +198,8 @@ pub enum Section {
     PostAuthor,
     /// D3: the index image editors set on a published post in the old admin.
     PostIndexImage,
-    /// D5: a draft's 1970 sentinel date becomes NULL.
+    /// D5: a post's 1970 sentinel date becomes NULL on a draft and the
+    /// signed date on a published post.
     PostSentinelDate,
     /// D6: one canteen day is kept per duplicate date.
     CanteenDuplicate,
@@ -243,11 +265,13 @@ impl Section {
     /// The fields an entry of the section may have, in the order
     /// [`ResolutionFile::to_toml`] writes them. Every one is required,
     /// except that an `N7-accept` entry has exactly one of `post_id` and
-    /// `page_id`.
+    /// `page_id`, and that only a `post_sentinel_date` entry for a
+    /// published post has `set_date`.
     #[must_use]
     pub const fn fields(self) -> &'static [&'static str] {
         match self {
-            Self::PostDateShift | Self::PostSentinelDate => &["post_id", "expect_date"],
+            Self::PostDateShift => &["post_id", "expect_date"],
+            Self::PostSentinelDate => &["post_id", "expect_date", "set_date"],
             Self::PostAuthor => &["post_id", "expect_author_id", "set_author"],
             Self::PostIndexImage => &["post_id", "expect_index_image"],
             Self::CanteenDuplicate => &["date", "expect_ids", "keep"],
@@ -261,7 +285,8 @@ impl Section {
     /// The fields of [`Self::fields`] as the messages name them.
     const fn fields_text(self) -> &'static str {
         match self {
-            Self::PostDateShift | Self::PostSentinelDate => "post_id and expect_date",
+            Self::PostDateShift => "post_id and expect_date",
+            Self::PostSentinelDate => "post_id and expect_date, and set_date for a published post",
             Self::PostAuthor => "post_id, expect_author_id and set_author",
             Self::PostIndexImage => "post_id and expect_index_image",
             Self::CanteenDuplicate => "date, expect_ids and keep",
@@ -323,13 +348,32 @@ pub struct PostIndexImage {
     pub expect_index_image: String,
 }
 
-/// D5: a draft dated with the 1970 sentinel, whose date becomes NULL. The
+/// D5: a post dated with the 1970 sentinel. A draft's date becomes NULL; a
+/// published post keeps a date (ADR 0018 §1.3), so its entry gives the one
+/// it gets (data-migration.md §8.1; research: DECISIONS R53 (D233)). The
 /// file also writes the precondition, `expect_date = 1970-01-01`
-/// ([`SENTINEL_DATE`]), which for D5 always holds.
+/// ([`SENTINEL_DATE`]), the one date that D5 finds.
+///
+/// Whether the entry has a `set_date` also states the post's state at
+/// sign-off, which belongs to the precondition ([`Self::published`]): the
+/// detector compares it with the source on every run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostSentinelDate {
-    /// The draft (`posts_data.id`).
+    /// The post (`posts_data.id`).
     pub post_id: NonZeroU32,
+    /// The date a published post gets, which the editors chose: `None` for
+    /// a draft, which gets no date. Never [`SENTINEL_DATE`], and always a
+    /// day that a post can store (`budapest::date_to_stored_midnight`).
+    pub set_date: Option<NaiveDate>,
+}
+
+impl PostSentinelDate {
+    /// Whether the entry was signed for a published post: it gives a
+    /// `set_date`, which only a published post's entry does.
+    #[must_use]
+    pub const fn published(&self) -> bool {
+        self.set_date.is_some()
+    }
 }
 
 /// D6: a canteen date with more than one row, and the row that is kept; the
@@ -490,8 +534,12 @@ impl ResolutionFile {
             )
         }));
         blocks.extend(self.post_sentinel_date.iter().map(|entry| {
+            let set_date = entry
+                .set_date
+                .map(|date| format!("set_date = {}\n", toml_date(date)))
+                .unwrap_or_default();
             format!(
-                "\n[[post_sentinel_date]]\npost_id = {}\nexpect_date = {}\n",
+                "\n[[post_sentinel_date]]\npost_id = {}\nexpect_date = {}\n{set_date}",
                 entry.post_id,
                 toml_date(SENTINEL_DATE)
             )
@@ -922,7 +970,7 @@ impl<'a> Parser<'a> {
                         "expect_date",
                         format!(
                             "{SENTINEL_DATE} is the sentinel date, which post_sentinel_date (D5) \
-                             sets to NULL: D1 shifts real dates only"
+                             resolves: D1 shifts real dates only"
                         ),
                     );
                     None
@@ -1055,11 +1103,19 @@ impl<'a> Parser<'a> {
             let precondition = entry.with("expect_date", |value| match date_value(value) {
                 Ok(date) if date == SENTINEL_DATE => Ok(()),
                 Ok(date) => Err(format!(
-                    "must be the sentinel {SENTINEL_DATE}, which D5 sets to NULL, found {date}: \
-                     a real date that is one day early belongs in post_date_shift (D1)"
+                    "must be the sentinel {SENTINEL_DATE}, which D5 resolves, found {date}: a \
+                     real date that is one day early belongs in post_date_shift (D1)"
                 )),
                 Err(problem) => Err(problem),
             });
+            // Optional: only a published post's entry has one (the type's
+            // documentation). `None` here is a problem, `Some(None)` a
+            // draft's entry.
+            let set_date = if table.contains_key("set_date") {
+                entry.with("set_date", set_date_value).map(Some)
+            } else {
+                Some(None)
+            };
             entry.unknown_fields();
             if let Some(post_id) = post_id {
                 if let Some(other) = d1_index.get(&post_id) {
@@ -1067,15 +1123,15 @@ impl<'a> Parser<'a> {
                         "post_id",
                         format!(
                             "post {post_id} is also in {} (D1): a post has either a real date \
-                             that D1 shifts or the sentinel that D5 clears",
+                             that D1 shifts or the sentinel that D5 resolves",
                             Section::PostDateShift.entry(*other)
                         ),
                     );
                 }
                 entry.once(&mut seen, post_id, "post_id", &format!("post {post_id}"));
             }
-            if let (Some(post_id), Some(())) = (post_id, precondition) {
-                entries.push(PostSentinelDate { post_id });
+            if let (Some(post_id), Some(()), Some(set_date)) = (post_id, precondition, set_date) {
+                entries.push(PostSentinelDate { post_id, set_date });
             }
         }
         entries
@@ -1508,6 +1564,33 @@ fn date_value(value: &Value) -> Result<NaiveDate, String> {
     }
 }
 
+/// The date that a D5 entry gives a published post ([`date_value`]), or the
+/// problem. It is checked here, before the source is read, against what
+/// the post can hold: not the sentinel, which would import the placeholder
+/// that D5 resolves, and a day with a Budapest midnight that backend3
+/// stores (`budapest::date_to_stored_midnight`, ADR 0041 §2), which the
+/// posts step would otherwise refuse only when it writes the row. One
+/// message names both causes, as `input::stored_day` does for the admin's
+/// date field: either comes only from a mistyped year and is fixed the same
+/// way, by giving another day.
+fn set_date_value(value: &Value) -> Result<NaiveDate, String> {
+    let date = date_value(value)?;
+    if date == SENTINEL_DATE {
+        return Err(format!(
+            "{SENTINEL_DATE} is the sentinel that D5 resolves: give the real date that the \
+             published post keeps"
+        ));
+    }
+    budapest::date_to_stored_midnight(date).map_err(|_| {
+        format!(
+            "{date} is a day that a post cannot store: one after \
+             {CHRONO_TZ_LAST_CHANGE_YEAR}, or one of the few before 1984 without a Budapest \
+             midnight (ADR 0041 §2)"
+        )
+    })?;
+    Ok(date)
+}
+
 /// An instant from a TOML offset date-time in UTC (`2024-03-01T10:00:00Z`,
 /// or with `+00:00`), with whole seconds, or the problem.
 fn instant_value(value: &Value) -> Result<DateTime<Utc>, String> {
@@ -1731,6 +1814,11 @@ expect_index_image = "index/0123456789abcdef0123456789abcdef.JPG"
 post_id = 65
 expect_date = 1970-01-01
 
+[[post_sentinel_date]]
+post_id = 80
+expect_date = 1970-01-01
+set_date = 2023-09-01
+
 [[canteen_duplicate]]
 date = 2022-04-01
 expect_ids = [393, 398]
@@ -1785,7 +1873,16 @@ expect_content_sha256 = "abababababababababababababababababababababababababababa
                 post_id: id(70),
                 expect_index_image: "index/0123456789abcdef0123456789abcdef.JPG".to_owned(),
             }],
-            post_sentinel_date: vec![PostSentinelDate { post_id: id(65) }],
+            post_sentinel_date: vec![
+                PostSentinelDate {
+                    post_id: id(65),
+                    set_date: None,
+                },
+                PostSentinelDate {
+                    post_id: id(80),
+                    set_date: Some(day("2023-09-01")),
+                },
+            ],
             canteen_duplicate: vec![CanteenDuplicate {
                 date: day("2022-04-01"),
                 expect_ids: vec![id(393), id(398)],
@@ -1838,7 +1935,7 @@ expect_content_sha256 = "abababababababababababababababababababababababababababa
     fn a_file_with_every_section_parses_to_its_entries() {
         let file = parse(FULL).expect("valid");
         assert_eq!(file, full());
-        assert_eq!(file.entry_count(), 12);
+        assert_eq!(file.entry_count(), 13);
     }
 
     #[test]
@@ -1902,6 +1999,11 @@ expect_index_image = \"index/0123456789abcdef0123456789abcdef.JPG\"
 [[post_sentinel_date]]
 post_id = 65
 expect_date = 1970-01-01
+
+[[post_sentinel_date]]
+post_id = 80
+expect_date = 1970-01-01
+set_date = 2023-09-01
 
 [[canteen_duplicate]]
 date = 2022-04-01
@@ -2176,7 +2278,7 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
                 "[[post_date_shift]]\npost_id = 12\nexpect_date = 1970-01-01\n"
             )),
             "post_date_shift[1] (D1), field expect_date: 1970-01-01 is the sentinel date, which \
-             post_sentinel_date (D5) sets to NULL: D1 shifts real dates only"
+             post_sentinel_date (D5) resolves: D1 shifts real dates only"
         );
         assert_eq!(
             problem(&v1(
@@ -2283,8 +2385,8 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
                 "[[post_sentinel_date]]\npost_id = 65\nexpect_date = 2019-05-02\n"
             )),
             "post_sentinel_date[1] (D5), field expect_date: must be the sentinel 1970-01-01, \
-             which D5 sets to NULL, found 2019-05-02: a real date that is one day early belongs \
-             in post_date_shift (D1)"
+             which D5 resolves, found 2019-05-02: a real date that is one day early belongs in \
+             post_date_shift (D1)"
         );
         assert_eq!(
             problem(&v1(
@@ -2300,7 +2402,7 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
                  [[post_sentinel_date]]\npost_id = 65\nexpect_date = 1970-01-01\n"
             )),
             "post_sentinel_date[1] (D5), field post_id: post 65 is also in post_date_shift[2] \
-             (D1): a post has either a real date that D1 shifts or the sentinel that D5 clears"
+             (D1): a post has either a real date that D1 shifts or the sentinel that D5 resolves"
         );
         assert_eq!(
             problem(&v1(
@@ -2310,6 +2412,103 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
             "post_sentinel_date[2] (D5), field post_id: post 65 is already in \
              post_sentinel_date[1]: one entry each"
         );
+    }
+
+    #[test]
+    fn a_d5_entry_gives_a_published_post_a_real_date_that_a_post_can_store() {
+        // research: DECISIONS R53 (D233): a published post with the sentinel
+        // gets the date its entry gives; a draft's entry has none.
+        let entry = |set_date: &str| {
+            v1(&format!(
+                "[[post_sentinel_date]]\npost_id = 80\nexpect_date = 1970-01-01\n{set_date}"
+            ))
+        };
+        let file = parse(&entry("set_date = 2023-09-01\n")).expect("a published post's entry");
+        assert_eq!(
+            file.post_sentinel_date,
+            [PostSentinelDate {
+                post_id: id(80),
+                set_date: Some(day("2023-09-01")),
+            }]
+        );
+        assert!(file.post_sentinel_date[0].published());
+        let draft = parse(&entry("")).expect("a draft's entry");
+        assert!(!draft.post_sentinel_date[0].published());
+        // Days that a post can store (ADR 0041 §2): the first spring change
+        // that has a Budapest midnight (since 1984 the clocks change at 02:00),
+        // the last day of the tz table, and the days around the sentinel.
+        for edge in ["1984-03-25", "2099-12-31", "1969-12-31", "1970-01-02"] {
+            let file = parse(&entry(&format!("set_date = {edge}\n"))).expect(edge);
+            assert_eq!(file.post_sentinel_date[0].set_date, Some(day(edge)));
+        }
+
+        for (set_date, expected) in [
+            (
+                "set_date = 1970-01-01\n",
+                "post_sentinel_date[1] (D5), field set_date: 1970-01-01 is the sentinel that D5 \
+                 resolves: give the real date that the published post keeps",
+            ),
+            (
+                "set_date = 2100-01-01\n",
+                "post_sentinel_date[1] (D5), field set_date: 2100-01-01 is a day that a post \
+                 cannot store: one after 2099, or one of the few before 1984 without a Budapest \
+                 midnight (ADR 0041 §2)",
+            ),
+            // The clocks skipped 00:00 on that day (budapest.rs), so it has
+            // no midnight to store.
+            (
+                "set_date = 1981-03-29\n",
+                "post_sentinel_date[1] (D5), field set_date: 1981-03-29 is a day that a post \
+                 cannot store: one after 2099, or one of the few before 1984 without a Budapest \
+                 midnight (ADR 0041 §2)",
+            ),
+            (
+                "set_date = \"2023-09-01\"\n",
+                "post_sentinel_date[1] (D5), field set_date: expected a date such as 2022-04-01, \
+                 without a time and without quotes, found the string \"2023-09-01\"",
+            ),
+            (
+                "set_date = 2023-09-01T10:00:00Z\n",
+                "post_sentinel_date[1] (D5), field set_date: expected a date such as 2022-04-01, \
+                 without a time and without quotes, found the date-time 2023-09-01T10:00:00Z",
+            ),
+        ] {
+            assert_eq!(problem(&entry(set_date)), expected, "{set_date}");
+        }
+        // A field the section does not have is named with the optional one.
+        assert_eq!(
+            problem(&entry("set_author = \"generic\"\n")),
+            "post_sentinel_date[1] (D5), field set_author: unknown field: every \
+             post_sentinel_date entry has post_id and expect_date, and set_date for a published \
+             post, and nothing else"
+        );
+        // A refused set_date drops the entry, as any refused field does,
+        // so the run never takes it for a draft's.
+        assert!(parse(&entry("set_date = 1970-01-01\n")).is_err());
+    }
+
+    #[test]
+    fn a_d5_entry_round_trips_with_and_without_its_set_date() {
+        let file = ResolutionFile {
+            post_sentinel_date: vec![
+                PostSentinelDate {
+                    post_id: id(65),
+                    set_date: None,
+                },
+                PostSentinelDate {
+                    post_id: id(80),
+                    set_date: Some(day("2023-09-01")),
+                },
+            ],
+            ..ResolutionFile::default()
+        };
+        assert_eq!(
+            file.to_toml(),
+            "version = 1\n\n[[post_sentinel_date]]\npost_id = 65\nexpect_date = 1970-01-01\n\n\
+             [[post_sentinel_date]]\npost_id = 80\nexpect_date = 1970-01-01\nset_date = \
+             2023-09-01\n"
+        );
+        assert_eq!(parse(&file.to_toml()), Ok(file));
     }
 
     #[test]
@@ -2323,7 +2522,7 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
                  [[post_sentinel_date]]\npost_id = 65\nexpect_date = 1970-01-01\n"
             ))[1],
             "post_sentinel_date[1] (D5), field post_id: post 65 is also in post_date_shift[2] \
-             (D1): a post has either a real date that D1 shifts or the sentinel that D5 clears"
+             (D1): a post has either a real date that D1 shifts or the sentinel that D5 resolves"
         );
     }
 
@@ -2700,7 +2899,7 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
                 "post_date_shift[1] (D1), field post_id: 0 is not a row id: write a whole number \
                  from 1 to 4294967295",
                 "post_date_shift[1] (D1), field expect_date: 1970-01-01 is the sentinel date, \
-                 which post_sentinel_date (D5) sets to NULL: D1 shifts real dates only",
+                 which post_sentinel_date (D5) resolves: D1 shifts real dates only",
                 // keep = 9 is a row id; whether it is among expect_ids
                 // cannot be checked while expect_ids is refused.
                 "label_duplicate[1] (D8), field expect_ids: lists 1 label: a group of duplicate \
@@ -2871,11 +3070,30 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
         })
     }
 
+    /// The `set_date` of a D5 entry: none for a draft's entry, or a day
+    /// that a post can store and that is not the sentinel, as validation
+    /// keeps it ([`set_date_value`]).
+    fn any_set_date() -> impl Strategy<Value = Option<NaiveDate>> {
+        prop::option::of(
+            (1900_i32..=CHRONO_TZ_LAST_CHANGE_YEAR, 1_u32..=365)
+                .prop_map(|(year, ordinal)| NaiveDate::from_yo_opt(year, ordinal).expect("a day"))
+                .prop_filter("a day that a post can store", |day| {
+                    *day != SENTINEL_DATE && budapest::date_to_stored_midnight(*day).is_ok()
+                }),
+        )
+    }
+
     fn any_post_sentinel_date() -> impl Strategy<Value = Vec<PostSentinelDate>> {
-        distinct_ids(1_000_001..=u32::MAX, 4).prop_map(|ids| {
-            ids.into_iter()
-                .map(|post_id| PostSentinelDate { post_id })
-                .collect()
+        distinct_ids(1_000_001..=u32::MAX, 4).prop_flat_map(|ids| {
+            let count = ids.len();
+            (Just(ids), collection::vec(any_set_date(), count..=count)).prop_map(
+                |(ids, set_dates)| {
+                    ids.into_iter()
+                        .zip(set_dates)
+                        .map(|(post_id, set_date)| PostSentinelDate { post_id, set_date })
+                        .collect()
+                },
+            )
         })
     }
 
@@ -3025,7 +3243,7 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
     /// one of the kinds the fields take, often of the wrong kind or range.
     const TOML_LIKE_LINE: &str = concat!(
         "(post_id|page_id|keep|parent_id|set_author|expect_ids|served_order",
-        "|expect_null_lft|expect_date|expect_updated_at) = ",
+        "|expect_null_lft|expect_date|expect_updated_at|set_date) = ",
         "(-?[0-9]{1,11}|\"[a-z]{0,6}\"|\\[[0-9, ]{0,12}\\]",
         "|19[0-9]{2}-0[1-9]-[0-2][0-9](T10:00:00(Z|\\+01:00)?)?)",
     );
@@ -3057,6 +3275,7 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
                     Just("[[post_author]]".to_owned()),
                     Just("[[N7-accept]]".to_owned()),
                     Just("[[menu_unpositioned]]".to_owned()),
+                    Just("[[post_sentinel_date]]".to_owned()),
                     TOML_LIKE_LINE,
                 ],
                 0..20,
@@ -3083,7 +3302,16 @@ expect_content_sha256 = \"ababababababababababababababababababababababababababab
             let names: Vec<String> = fields.keys().cloned().collect();
             let removed = names[field.index(names.len())].clone();
             fields.remove(&removed);
-            let errors = parse(&toml::to_string(&table).expect("TOML")).expect_err("refused");
+            let text = toml::to_string(&table).expect("TOML");
+            if section == Section::PostSentinelDate && removed == "set_date" {
+                // The one optional field: without it, the published post's
+                // entry is a draft's, which is valid.
+                let mut drafted = file.clone();
+                drafted.post_sentinel_date[index].set_date = None;
+                prop_assert_eq!(parse(&text), Ok(drafted));
+                return Ok(());
+            }
+            let errors = parse(&text).expect_err("refused");
             let expected = if section == Section::N7Accept && removed != "expect_content_sha256" {
                 ResolutionError::entry(
                     section,

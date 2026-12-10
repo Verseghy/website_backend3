@@ -69,6 +69,8 @@
 //!   that an admin write answers `409` (the write contract); a model module
 //!   without an entity.
 //! - [`user_permissions`]: each account's extra grants (ADR 0007 §3).
+//! - [`user_recovery_codes`]: the recovery codes of each account's two-factor
+//!   sign-in, stored as Argon2id hashes (ADR 0006 §6, §7).
 //! - [`user_roles`]: the roles each account holds (ADR 0007 §3).
 //! - [`users`]: the admin accounts (ADR 0006), with the roles and grants
 //!   they hold (`users::Model::grants`).
@@ -115,5 +117,6 @@ pub mod task_lock;
 pub mod trash;
 pub mod unique_index;
 pub mod user_permissions;
+pub mod user_recovery_codes;
 pub mod user_roles;
 pub mod users;

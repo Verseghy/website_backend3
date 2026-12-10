@@ -472,6 +472,128 @@ describe("SignInPage, the code step", () => {
   })
 })
 
+describe("SignInPage, a recovery code at the code step", () => {
+  /** Switches the code step to the recovery code. */
+  async function useRecoveryCode() {
+    await screen.findByLabelText(/Hatjegyű kód/)
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: "Helyreállító kódot használok" })
+      )
+  }
+
+  /**
+   * Types `code` into the recovery code's input and submits it.
+   *
+   * @param code - the code to type.
+   */
+  async function enterRecoveryCode(code: string) {
+    const user = userEvent.setup()
+    const input = screen.getByLabelText(/Helyreállító kód/)
+    await user.clear(input)
+    await user.type(input, code)
+    await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+  }
+
+  it("signs in with a recovery code in place of the code, and sends only it", async () => {
+    const fetch = twoFactorFetch(json(200, { step: "done" }))
+    const { store } = renderSignInPage(fetch)
+    await signIn("proba@example.test", "titkos jelszó")
+    await useRecoveryCode()
+    expect(
+      screen.getByText(
+        "Írd be az egyik helyreállító kódodat. Mindegyik kód csak egyszer használható."
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByLabelText(/Hatjegyű kód/)).not.toBeInTheDocument()
+    const input = screen.getByLabelText(/Helyreállító kód/)
+    expect(input).toBeRequired()
+    expect(input).toHaveAttribute("autocomplete", "off")
+
+    await enterRecoveryCode("ABCDE-fghjk")
+    await waitFor(() =>
+      expect(store.getItem("labels.selectedIds")).toBeUndefined()
+    )
+    expect(fetch).toHaveBeenCalledTimes(2)
+    const [url, init] = fetch.mock.calls[1]
+    expect(url).toBe("/api/admin/auth/totp")
+    expect(JSON.parse(String(init?.body))).toEqual({
+      recovery_code: "ABCDE-fghjk",
+    })
+  })
+
+  it("requires the recovery code, in Hungarian, before it sends it", async () => {
+    const fetch = twoFactorFetch()
+    renderSignInPage(fetch)
+    await signIn("proba@example.test", "titkos jelszó")
+    await useRecoveryCode()
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    expect(await screen.findByText("Kötelező")).toBeInTheDocument()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the code step and what was typed for a wrong or used recovery code", async () => {
+    const fetch = twoFactorFetch(
+      refusal(401, "invalid_credentials", "recovery_code"),
+      refusal(422, "totp.recovery_code_malformed", "recovery_code"),
+      json(200, { step: "done" })
+    )
+    renderSignInPage(fetch)
+    await signIn("proba@example.test", "titkos jelszó")
+    await useRecoveryCode()
+    await enterRecoveryCode("abcde-fghjz")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A helyreállító kód hibás, vagy már felhasználtad."
+    )
+    // Copied from paper: kept for a fix.
+    expect(screen.getByLabelText(/Helyreállító kód/)).toHaveValue("abcde-fghjz")
+    await enterRecoveryCode("abcde-fghj")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A helyreállító kód tíz betűből és számjegyből áll."
+    )
+    await enterRecoveryCode("abcde-fghjk")
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4))
+    expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({
+      recovery_code: "abcde-fghjk",
+    })
+  })
+
+  it("goes back to the app's code, and a new code step starts with it", async () => {
+    const fetch = twoFactorFetch(json(200, { step: "done" }))
+    renderSignInPage(fetch)
+    await signIn("proba@example.test", "titkos jelszó")
+    await useRecoveryCode()
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole("button", {
+        name: "A hitelesítő alkalmazás kódját használom",
+      })
+    )
+    expect(screen.queryByLabelText(/Helyreállító kód/)).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "Írd be a hitelesítő alkalmazásod által most mutatott hatjegyű kódot."
+      )
+    ).toBeInTheDocument()
+    // „Vissza” and a right password again: the code step asks for the
+    // app's code first.
+    await useRecoveryCode()
+    await user.click(screen.getByRole("button", { name: "Vissza" }))
+    // The address is kept.
+    await user.type(screen.getByLabelText(/Jelszó/), "titkos jelszó")
+    await user.click(screen.getByRole("button", { name: "Bejelentkezés" }))
+    expect(await screen.findByLabelText(/Hatjegyű kód/)).toBeInTheDocument()
+    await enterCode("123456")
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
+      code: "123456",
+    })
+  })
+})
+
 describe("signInErrorMessage", () => {
   it("uses the provider's message for a SignInError", () => {
     const display = { kind: "text", text: "x" } as const

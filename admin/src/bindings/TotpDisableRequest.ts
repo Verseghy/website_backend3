@@ -2,16 +2,22 @@
 
 /**
  * The body of `POST /api/admin/account/totp/disable`: the password and a
- * current code, which turn two-factor sign-in off (ADR 0006 §6).
+ * current code, or a recovery code in its place, which turn two-factor
+ * sign-in off (ADR 0006 §6).
  *
- * Read only from a JSON object with these members and no other.
+ * Read only from a JSON object with `current_password` and exactly one of
+ * `code` and `recovery_code`, and no other member.
  */
 export type TotpDisableRequest = { 
 /**
  * The password the account has now, as typed.
  */
-current_password: string, 
+current_password: string, } & ({ 
 /**
- * The code the authenticator app shows now, as typed.
+ * The code the app shows now, as typed.
  */
-code: string, };
+code: string, } | { 
+/**
+ * One of the account's unused recovery codes, as typed.
+ */
+recovery_code: string, });

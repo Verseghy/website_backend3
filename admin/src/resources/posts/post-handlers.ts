@@ -7,7 +7,8 @@
  * fills in, the history of `src/data-provider/history-handlers.ts`, and the
  * post's address outside the admin with a draft's new preview link (POS-H06,
  * POS-H07), which no list or record answer holds: whoever has a draft's
- * preview link reads the draft without signing in.
+ * preview link reads the draft without signing in. The trash is
+ * `src/data-provider/trash-handlers.ts`'s (POS-H01, POS-H10).
  *
  * The server answers a post as the `PostResponse` binding, without its body.
  * A create sends the `PostRequest` binding and the index image in one request,
@@ -15,8 +16,10 @@
  * images of the gallery. An update uploads the newly chosen images and then
  * sends the `PostEditRequest`. Every route asks for `edit
  * posts` (ADR 0007 §4), and a save that publishes or features a post, or
- * changes a published one, for `publish posts` too (ADR 0018 §1.2). The trash
- * comes with its own slice.
+ * changes a published one, for `publish posts` too (ADR 0018 §1.2), as the
+ * delete and the restore of a published one do. A restore is refused while
+ * the post's author is in the trash (`post.restore_author_trashed`, ADR 0011
+ * §3). The permanent delete needs the `admin` role.
  */
 import type { PostDefaultsResponse } from "@/bindings/PostDefaultsResponse"
 import type { PostEditRequest } from "@/bindings/PostEditRequest"
@@ -34,8 +37,13 @@ import {
   requestJson,
 } from "@/data-provider/list-handlers"
 import { isVersion } from "@/data-provider/stale-save"
+import {
+  createTrashHandlers,
+  parseDeletion,
+} from "@/data-provider/trash-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { parseDay } from "@/i18n/dates"
+import { isWebAddress } from "@/resources/web-address"
 
 /** The ra-core resource name of the posts, as the access map names it. */
 export const POSTS_RESOURCE = "posts"
@@ -91,8 +99,9 @@ function isPostFile(value: unknown): value is string {
  * @param value - one row of the list's `data`, or the record route's body.
  * @returns the post, with exactly the binding's fields, when each has its
  *   type, `index_image` is an address below `/storage/posts_images/` or
- *   `null`, every item of `images` is such an address, and `version` is a
- *   version (`isVersion`); otherwise `undefined`.
+ *   `null`, every item of `images` is such an address, `version` is a
+ *   version (`isVersion`), and `deleted`, which only the list of the trash
+ *   sends, a deletion if it is there; otherwise `undefined`.
  */
 export function parsePost(value: unknown): PostResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -112,6 +121,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
     date,
     published,
     version,
+    deleted,
   } = value as Record<string, unknown>
   if (
     !isRecordId(id) ||
@@ -131,7 +141,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
   ) {
     return undefined
   }
-  return {
+  const post = {
     id,
     title,
     description,
@@ -146,6 +156,11 @@ export function parsePost(value: unknown): PostResponse | undefined {
     published,
     version,
   }
+  if (deleted === undefined) {
+    return post
+  }
+  const deletion = parseDeletion(deleted)
+  return deletion && { ...post, deleted: deletion }
 }
 
 /**
@@ -218,28 +233,6 @@ export function postEditRequest(
 }
 
 /**
- * Whether `value` is an address on the web, as the server builds the public
- * site's: `http:` or `https:`, and nothing that a link could run.
- *
- * @param value - a member of a JSON answer.
- * @returns `true` for such an address.
- */
-function isWebAddress(value: unknown): value is string {
-  if (typeof value !== "string") {
-    return false
-  }
-  // `new URL` in a `try`, not `URL.canParse`: that needs Safari 17 or
-  // Chrome 120, newer than any other API the admin uses, and Vite does not
-  // polyfill it.
-  try {
-    const { protocol } = new URL(value)
-    return protocol === "http:" || protocol === "https:"
-  } catch {
-    return false
-  }
-}
-
-/**
  * Reads a post's address outside the admin.
  *
  * @param value - the body of the link route, or of a new preview token.
@@ -262,9 +255,9 @@ export function parsePostLink(value: unknown): PostLinkResponse | undefined {
  * Builds the posts' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `getDefaults`,
- *   the history methods, `getPostLink` and `regeneratePreviewToken` for
- *   `posts`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, `delete`,
+ *   `restore`, `purge`, `trashMany`, `restoreMany`, `getDefaults`, the history
+ *   methods, `getPostLink` and `regeneratePreviewToken` for `posts`.
  */
 export function createPostHandlers(): ResourceHandlers {
   const resource = { path: POSTS_PATH, parseRow: parsePost }
@@ -278,6 +271,7 @@ export function createPostHandlers(): ResourceHandlers {
       createsWithImage: true,
       galleryField: "images",
     }),
+    ...createTrashHandlers(resource),
     ...createHistoryHandlers(POSTS_PATH),
     async getDefaults({ signal }, context) {
       const target = `${POSTS_PATH}/defaults`

@@ -24,7 +24,9 @@
 //! what is left must be the six ASCII digits that
 //! [`super::totp::verify`] compares. A code that is not even that is refused
 //! before the sign-in throttle counts anything, like a password that breaks
-//! the password rule (ADR 0006 §6).
+//! the password rule (ADR 0006 §6). A script's sign-in may send a code beside
+//! its password (ADR 0006 §3), which [`optional_typed_code`] reads the same
+//! way: there a missing or blank code is no code, not a refusal.
 
 use super::{
     origin::AdminOrigin,
@@ -178,6 +180,34 @@ pub fn typed_code(typed: &str) -> Result<String, CodeFormatError> {
     }
 }
 
+/// The code that a script's sign-in sends beside its password, if it sends
+/// one (ADR 0006 §3), read as [`typed_code`] reads a code.
+///
+/// - `typed`: the request member as sent, or `None` when the request left it
+///   out or sent `null`.
+///
+/// A member that is left out, `null`, empty or only white space is no code at
+/// all, as an optional text of the admin API is no value (SHR-09,
+/// `super::input`): only an account with two-factor sign-in on needs a code,
+/// so the member is optional, and "required" would be the wrong refusal for
+/// it. The caller checks a code only for such an account; for any other it
+/// checks nothing, so a script may send one every time. The sign-in refuses
+/// a code that is not six digits before it looks anything up. The
+/// maintainer kept these readings as built (research: DECISIONS R54 (D240)).
+///
+/// # Errors
+///
+/// [`CodeFormatError::NotSixDigits`] when something other than white space
+/// was typed and what is left is not exactly [`DIGITS`] ASCII digits; never
+/// [`CodeFormatError::Empty`].
+pub fn optional_typed_code(typed: Option<&str>) -> Result<Option<String>, CodeFormatError> {
+    match typed.map(typed_code) {
+        None | Some(Err(CodeFormatError::Empty)) => Ok(None),
+        Some(Ok(code)) => Ok(Some(code)),
+        Some(Err(error)) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -287,6 +317,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_script_s_code_is_optional_and_otherwise_read_as_a_typed_code() {
+        for (typed, expected) in [
+            (None, Ok(None)),
+            (Some(""), Ok(None)),
+            (Some(" \t\n"), Ok(None)),
+            (Some("123456"), Ok(Some("123456"))),
+            (Some(" 123 456 "), Ok(Some("123456"))),
+            (Some("12345"), Err(CodeFormatError::NotSixDigits)),
+            (Some("1234567"), Err(CodeFormatError::NotSixDigits)),
+            (Some("12a456"), Err(CodeFormatError::NotSixDigits)),
+            (Some("١٢٣٤٥٦"), Err(CodeFormatError::NotSixDigits)),
+        ] {
+            let expected = expected.map(|code| code.map(str::to_owned));
+            assert_eq!(optional_typed_code(typed), expected, "{typed:?}");
+        }
+    }
+
     fn any_secret() -> impl Strategy<Value = TotpSecret> {
         any::<[u8; SECRET_LEN]>().prop_map(TotpSecret::from_bytes)
     }
@@ -370,6 +418,19 @@ mod tests {
                 Err(CodeFormatError::NotSixDigits) => {
                     prop_assert!(!kept.is_empty() && !six_digits);
                 }
+            }
+        }
+
+        #[test]
+        fn a_script_s_code_is_no_code_exactly_when_nothing_but_white_space_came(
+            typed in proptest::option::of("[0-9 \\t]{0,12}|\\PC{0,12}"),
+        ) {
+            let read = optional_typed_code(typed.as_deref());
+            match typed.as_deref().map(typed_code) {
+                // Missing, or blank: no code, never the refusal of an empty one.
+                None | Some(Err(CodeFormatError::Empty)) => prop_assert_eq!(read, Ok(None)),
+                // Otherwise exactly what a typed code gives.
+                Some(other) => prop_assert_eq!(read, other.map(Some)),
             }
         }
     }

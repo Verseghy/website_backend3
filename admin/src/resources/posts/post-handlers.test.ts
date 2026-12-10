@@ -50,6 +50,17 @@ describe("parsePost", () => {
     expect(parsePost(DRAFT)).toEqual(DRAFT)
   })
 
+  it("reads the deletion that the list of the trash sends with each post", () => {
+    const trashed = {
+      ...DRAFT,
+      deleted: {
+        at: "2026-12-01T08:00:00Z",
+        by: { kind: "user", name: "Próba Szerkesztő", active: true },
+      },
+    }
+    expect(parsePost(trashed)).toEqual(trashed)
+  })
+
   it.each([
     ["no object", "bejegyzés"],
     ["null", null],
@@ -85,6 +96,11 @@ describe("parsePost", () => {
     ["a featured that is no boolean", { ...POST, featured: 1 }],
     ["a date that is not text", { ...POST, date: 20261024 }],
     ["no state", { ...POST, published: undefined }],
+    ["a deletion of another shape", { ...POST, deleted: true }],
+    [
+      "a deletion without its instant",
+      { ...POST, deleted: { by: { kind: "system" } } },
+    ],
   ])("refuses %s", (_what, value) => {
     expect(parsePost(value)).toBeUndefined()
   })
@@ -294,6 +310,79 @@ describe("the link methods", () => {
         status: 404,
       })
       expect(fetch).not.toHaveBeenCalled()
+    }
+  )
+})
+
+describe("the trash methods", () => {
+  /**
+   * The real provider with the posts' handlers, answering every request with
+   * `body`.
+   *
+   * @param body - the answer's body.
+   * @returns the provider and the `fetch` stub.
+   */
+  function provider(body: unknown) {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
+    )
+    return {
+      fetch,
+      provider: createDataProvider({
+        apiBaseUrl: "/api/admin",
+        resources: { posts: createPostHandlers() },
+        fetch,
+        sessionExpiry: createSessionExpiry(),
+      }),
+    }
+  }
+
+  it("move a post to the trash and back, and read each answer as a post", async () => {
+    const { provider: data, fetch } = provider(DRAFT)
+    await expect(
+      data.delete("posts", { id: 7, previousData: DRAFT })
+    ).resolves.toEqual({ data: DRAFT })
+    await expect(data.restore("posts", { id: 7 })).resolves.toEqual({
+      data: DRAFT,
+    })
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["DELETE", "/api/admin/posts/7"],
+      ["POST", "/api/admin/posts/7/restore"],
+    ])
+  })
+
+  it("refuse an answer to a step that is no post", async () => {
+    const { provider: data } = provider({ ...DRAFT, images: null })
+    await expect(data.restore("posts", { id: 7 })).rejects.toThrow()
+  })
+
+  it.each([
+    ["trashMany", "/api/admin/posts/delete"],
+    ["restoreMany", "/api/admin/posts/restore"],
+  ] as const)(
+    "send %s with the ids, and return what became of each",
+    async (method, path) => {
+      const records = [7, 3].map((id) => ({ resource: "posts", id }))
+      const locked = {
+        error: "post.published_locked",
+        field: null,
+        params: {},
+        description: "Publishing a post needs the permission",
+      }
+      const results = [
+        { ...records[0], refusal: null },
+        { ...records[1], refusal: locked },
+      ]
+      const { provider: data, fetch } = provider({ results })
+      await expect(data[method]("posts", { records })).resolves.toEqual({
+        data: results,
+      })
+      const [url, init] = fetch.mock.calls[0]
+      expect([init?.method, url, init?.body]).toEqual([
+        "POST",
+        path,
+        JSON.stringify({ ids: [7, 3] }),
+      ])
     }
   )
 })

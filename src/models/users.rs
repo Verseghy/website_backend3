@@ -171,7 +171,7 @@ use super::{
     roles,
     stale_save::{self, BasedOn, Versioned},
     trash::{self, Deletion, Trashable},
-    unique_index, user_permissions, user_roles,
+    unique_index, user_permissions, user_recovery_codes, user_roles,
 };
 use crate::domain::{
     activity::{Action, Actor},
@@ -182,6 +182,7 @@ use crate::domain::{
     },
     password_rule::is_same_password,
     password_step::{PasswordState, PasswordStep, password_step},
+    recovery_codes::{RECOVERY_CODE_COUNT, RecoveryCode},
     revision::Reason,
     seed::SeedAccount,
     session::{AUTH_TIME_CLAIM, AccountState, SCOPE_CLAIM, SessionScope, TOKEN_VERSION_CLAIM},
@@ -195,7 +196,8 @@ use crate::settings::LoginThrottleSettings;
 mod two_factor;
 
 pub use two_factor::{
-    CodeInstants, CodeSignInOutcome, DisableOutcome, EnableOutcome, StartOutcome, StoredSecretError,
+    CodeInstants, CodeSignInOutcome, DisableOutcome, EnableOutcome, RegenerateOutcome, SetUpCheck,
+    StartOutcome, StoredSecretError,
 };
 
 /// The roles and the extra grants of the account `$1`, in one statement:
@@ -493,9 +495,10 @@ pub enum SignInOutcome {
     /// TOTP step comes next, and only it opens a session (ADR 0006 §4,
     /// "Order of steps"). The browser gets an `mfa` token, and the password
     /// step is recorded without completing the sign-in
-    /// ([`ActiveModel::record_password_step`]). The scripts' sign-in refuses
-    /// it like a wrong password until it takes the code itself (research:
-    /// DECISIONS R15 (D74)).
+    /// ([`ActiveModel::record_password_step`]). A script's sign-in checks the
+    /// code that came with the password when it records the sign-in
+    /// ([`ActiveModel::record_sign_in_with_code`]), and refuses one without
+    /// a code like a wrong password (ADR 0006 §3).
     TwoFactorDue {
         /// The sign-in whose password was right. Boxed, as in
         /// [`SignInOutcome::Accepted`].
@@ -559,8 +562,9 @@ pub struct AcceptedSignIn {
 
 impl IntoActiveModel<ActiveModel> for AcceptedSignIn {
     /// The active model that [`ActiveModel::record_sign_in`],
-    /// [`ActiveModel::require_password_change`] and
-    /// [`ActiveModel::record_password_step`] take for this sign-in: the
+    /// [`ActiveModel::require_password_change`],
+    /// [`ActiveModel::record_password_step`] and
+    /// [`ActiveModel::record_sign_in_with_code`] take for this sign-in: the
     /// checked account, every column unchanged but `password_hash`, which
     /// holds the rehash of a legacy password.
     ///
@@ -1437,6 +1441,124 @@ fn check_own_password(
     })
 }
 
+/// What [`Model::confirm_password_and_recovery_code`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryCodeCheck {
+    /// The current password is wrong; the recovery code was not compared.
+    WrongPassword,
+    /// The password is right, and the recovery code is none of the open
+    /// codes that were read.
+    WrongCode,
+    /// The password is right, and the recovery code is the open code of this
+    /// row (`user_recovery_codes.id`), which the caller marks as used.
+    Matched(i64),
+}
+
+/// The Argon2id hashes of a new set of recovery codes, in their order, made
+/// with [`hash_password`] (ADR 0006 §6: "Stored as Argon2id hashes"). It
+/// blocks.
+///
+/// - `codes`: the new codes, from
+///   [`crate::domain::recovery_codes::recovery_code_set`].
+///
+/// # Errors
+///
+/// The error of [`hash_password`].
+fn hash_recovery_codes(codes: &[RecoveryCode]) -> ModelResult<Vec<String>> {
+    codes
+        .iter()
+        .map(|code| hash_password(code.as_str()))
+        .collect()
+}
+
+/// The row of the open recovery code that `typed` is, of `open`, or `None`.
+/// It blocks.
+///
+/// - `open`: the account's open codes, as
+///   [`user_recovery_codes::Model::open_of`] read them.
+/// - `typed`: the code as typed, in its canonical form.
+///
+/// The hashes are salted, so the code cannot be looked up: it is verified
+/// against each of them. Every call costs [`RECOVERY_CODE_COUNT`] Argon2id
+/// verifications, whatever it finds: it never stops at a match, and it
+/// verifies the dummy hash for each code that the set no longer has open,
+/// so that the time of a refusal tells neither which code matched nor how
+/// many are left (ADR 0006 §4, "Same answer for every failure").
+fn find_open_recovery_code(
+    open: &[user_recovery_codes::OpenCode],
+    typed: &RecoveryCode,
+) -> Option<i64> {
+    let mut found = None;
+    for code in open {
+        // Every hash is verified, after a match too.
+        let matches = hash::verify_password(typed.as_str(), &code.code_hash);
+        if matches && found.is_none() {
+            found = Some(code.id);
+        }
+    }
+    for _ in open.len()..RECOVERY_CODE_COUNT {
+        verify_dummy_password(typed.as_str());
+    }
+    found
+}
+
+/// The part of [`Model::confirm_password_for_new_codes`] that hashes: checks
+/// the current password and hashes the new codes. It blocks.
+///
+/// - `stored`: the account's `users.password_hash`.
+/// - `current`: the current password as typed.
+/// - `codes`: the new codes.
+///
+/// The codes are hashed whatever the password, and dropped for a wrong one,
+/// so both cost what [`check_current_password`] and the codes' hashes cost.
+/// The change can still be refused after the hashing, with an answer that a
+/// wrong password can get too: `429` when other attempts locked the address
+/// meanwhile, `503` without a place. The time of that answer must not tell
+/// that the password was right (ADR 0023 §3; research: DECISIONS R39
+/// (D171)), as in [`check_own_password`]. A wrong password is counted by the
+/// sign-in throttle, so the codes it hashes in vain are bounded.
+///
+/// # Errors
+///
+/// The error of [`hash_password`].
+fn check_password_for_new_codes(
+    stored: Option<&str>,
+    current: &str,
+    codes: &[RecoveryCode],
+) -> ModelResult<Option<Vec<String>>> {
+    let right = check_current_password(stored, current);
+    let hashes = hash_recovery_codes(codes)?;
+    Ok(right.then_some(hashes))
+}
+
+/// The part of [`Model::confirm_password_and_recovery_code`] that hashes:
+/// checks the current password and finds the recovery code among the open
+/// ones ([`find_open_recovery_code`]). It blocks.
+///
+/// - `stored`: the account's `users.password_hash`.
+/// - `current`: the current password as typed.
+/// - `open`: the account's open recovery codes.
+/// - `typed`: the recovery code as typed, in its canonical form.
+///
+/// The recovery code is compared whatever the password, and the result
+/// dropped for a wrong one, for the reason that
+/// [`check_password_for_new_codes`] gives: every path costs one password
+/// check and [`RECOVERY_CODE_COUNT`] verifications.
+fn check_password_and_recovery_code(
+    stored: Option<&str>,
+    current: &str,
+    open: &[user_recovery_codes::OpenCode],
+    typed: &RecoveryCode,
+) -> RecoveryCodeCheck {
+    let right = check_current_password(stored, current);
+    let found = find_open_recovery_code(open, typed);
+    match (right, found) {
+        (false, _) => RecoveryCodeCheck::WrongPassword,
+        (true, None) => RecoveryCodeCheck::WrongCode,
+        (true, Some(id)) => RecoveryCodeCheck::Matched(id),
+    }
+}
+
 impl Model {
     /// Finds the live account whose e-mail address is `email`, ignoring case,
     /// for sign-in.
@@ -1607,7 +1729,8 @@ impl Model {
     /// It writes nothing: the caller records the outcome
     /// ([`ActiveModel::record_sign_in`],
     /// [`ActiveModel::require_password_change`],
-    /// [`ActiveModel::record_password_step`], [`record_failed_sign_in`]).
+    /// [`ActiveModel::record_password_step`],
+    /// [`ActiveModel::record_sign_in_with_code`], [`record_failed_sign_in`]).
     /// Pass it the account that [`login_throttle::throttle_check`] let the
     /// caller look up, so that a locked address is refused before this hashes
     /// anything (ADR 0023 §3).
@@ -1963,6 +2086,108 @@ impl Model {
         let stored = self.password_hash.clone();
         hashing
             .run(move || check_current_password(stored.as_deref(), &current))
+            .await
+    }
+
+    /// Checks whether `current` is this account's password, as
+    /// [`Model::confirm_password`] does, and when it is, hashes a new set of
+    /// recovery codes in the same hashing permit: for turning two-factor
+    /// sign-in on and for new codes (ADR 0006 §6).
+    ///
+    /// - `hashing`: the process's hashing permits.
+    /// - `current`: the current password as typed.
+    /// - `codes`: the new set, which the caller shows once the change is
+    ///   committed.
+    ///
+    /// Returns the codes' Argon2id hashes, in order, for a right password,
+    /// `None` for a wrong one, and [`Busy`] when no permit became free in
+    /// time. The codes are hashed for a wrong password too, and the hashes
+    /// dropped, so that a right and a wrong password cost the same: a
+    /// refusal after the hashing must not tell by its time that the password
+    /// was right (`check_password_for_new_codes`). An empty `codes` hashes
+    /// nothing. The hashes are made before the change's step, because no
+    /// database connection may wait for the hashing
+    /// (`super::password_hashing`); a change that is then refused drops
+    /// them. It writes nothing, and belongs behind
+    /// [`login_throttle::throttle_check`].
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hashing panics or fails.
+    pub async fn confirm_password_for_new_codes(
+        &self,
+        hashing: &PasswordHashing,
+        current: String,
+        codes: Vec<RecoveryCode>,
+    ) -> ModelResult<Result<Option<Vec<String>>, Busy>> {
+        let stored = self.password_hash.clone();
+        let checked = hashing
+            .run(move || check_password_for_new_codes(stored.as_deref(), &current, &codes))
+            .await?;
+        checked.map_or_else(|busy| Ok(Err(busy)), |check| check.map(Ok))
+    }
+
+    /// Checks whether `current` is this account's password, as
+    /// [`Model::confirm_password`] does, and when it is, which of the open
+    /// recovery codes `typed` is, in the same hashing permit: for turning
+    /// two-factor sign-in off with a recovery code (ADR 0006 §6).
+    ///
+    /// - `hashing`: the process's hashing permits.
+    /// - `current`: the current password as typed.
+    /// - `typed`: the recovery code as typed, in its canonical form.
+    /// - `open`: the account's open codes, which the throttle check's step
+    ///   read ([`user_recovery_codes::Model::open_of`]).
+    ///
+    /// Returns [`Busy`] when no permit became free in time; nothing is known
+    /// then. The recovery code is compared for a wrong password too, so that
+    /// both cost the same, for the reason that
+    /// [`Model::confirm_password_for_new_codes`] gives. A match only says
+    /// that the code was open when `open` was read:
+    /// the change marks it as used, under the account's row lock, and only
+    /// then is it spent ([`user_recovery_codes::Model::mark_used`]). It
+    /// writes nothing, and belongs behind [`login_throttle::throttle_check`].
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hashing panics.
+    pub async fn confirm_password_and_recovery_code(
+        &self,
+        hashing: &PasswordHashing,
+        current: String,
+        typed: RecoveryCode,
+        open: Vec<user_recovery_codes::OpenCode>,
+    ) -> ModelResult<Result<RecoveryCodeCheck, Busy>> {
+        let stored = self.password_hash.clone();
+        hashing
+            .run(move || {
+                check_password_and_recovery_code(stored.as_deref(), &current, &open, &typed)
+            })
+            .await
+    }
+
+    /// Which of the open recovery codes `typed` is, for the sign-in's TOTP
+    /// step (ADR 0006 §4): the row's id, or `None`.
+    ///
+    /// - `hashing`: the process's hashing permits.
+    /// - `typed`: the recovery code as typed, in its canonical form.
+    /// - `open`: the account's open codes, which the throttle check's step
+    ///   read.
+    ///
+    /// Returns [`Busy`] when no permit became free in time. Every call costs
+    /// the same ([`RECOVERY_CODE_COUNT`] Argon2id verifications), and a match
+    /// is spent only when the sign-in marks it, as for
+    /// [`Model::confirm_password_and_recovery_code`].
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hashing panics.
+    pub async fn find_recovery_code(
+        hashing: &PasswordHashing,
+        typed: RecoveryCode,
+        open: Vec<user_recovery_codes::OpenCode>,
+    ) -> ModelResult<Result<Option<i64>, Busy>> {
+        hashing
+            .run(move || find_open_recovery_code(&open, &typed))
             .await
     }
 

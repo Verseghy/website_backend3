@@ -185,11 +185,25 @@ function mayIssueCredential(
 }
 
 /**
+ * The actions on a post that the writer lock covers (ADR 0018 §1.2,
+ * "Removing published posts"): every change of a published post, its move to
+ * the trash and its restore included. Reading it and its history are not.
+ */
+const POST_LOCKED_ACTIONS: ReadonlySet<string> = new Set([
+  "edit",
+  "delete",
+  "restore",
+])
+
+/**
  * The record-level rules, by ra-core resource name: the admin's mirror of
  * the rules in `src/domain/authz.rs` (ADR 0007 §5, §7).
  *
- * - `posts`: a published post is edited only with `publish posts`, the writer
- *   lock (`may_edit_post`; ADR 0018 §1.2).
+ * - `posts`: a published post is edited, moved to the trash and restored
+ *   only with `publish posts`, the writer lock (`may_edit_post`; ADR 0018
+ *   §1.2), which {@link POST_LOCKED_ACTIONS} lists the actions of. A post in
+ *   the trash keeps its `published`, so „Visszaállítás” asks about the
+ *   post as it was.
  * - `users`: {@link mayToggle}, which the edit page asks about each role and
  *   permission of its checklists (`resources/users/GrantInputs.tsx`) and
  *   „Deaktiválás” and „Aktiválás” about the state
@@ -214,7 +228,7 @@ function mayIssueCredential(
  */
 export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
   posts: (action, record, { permissions }) =>
-    action !== "edit" ||
+    !POST_LOCKED_ACTIONS.has(action) ||
     record.published !== true ||
     permissions.includes("publish posts"),
   users: (action, record, subject) => {

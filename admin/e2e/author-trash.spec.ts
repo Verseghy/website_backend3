@@ -7,9 +7,9 @@
  * shares is tested with the labels (`label-trash.spec.ts`).
  *
  * It needs the seed account, an admin, and writes authors of its own
- * (`written-authors.ts`). Posts have no trash yet, so the draft that a run
- * writes stays in the local E2E database, without an author; its title holds
- * none of the terms that `posts.spec.ts` searches for.
+ * (`written-authors.ts`) and a draft (`written-posts.ts`), which it deletes for
+ * good after each test, the draft first; its title holds none of the terms
+ * that `posts.spec.ts` searches for.
  */
 import { readFile } from "node:fs/promises"
 
@@ -18,6 +18,7 @@ import type { Page } from "@playwright/test"
 import { expect, signIn, test } from "./fixtures.ts"
 import { createMediaRoot, imageFixture } from "./image-field.ts"
 import { purgeAuthors, writtenAuthorName } from "./written-authors.ts"
+import { purgePosts } from "./written-posts.ts"
 
 /** A written author. */
 interface Author {
@@ -43,18 +44,17 @@ interface Draft {
   readonly version: string
 }
 
-/** The draft that has an author, until its test has taken it off. */
-let draftWithAuthor: Draft | undefined
+/** The ids of the drafts that the running test has created. */
+let writtenPosts: number[] = []
 
 test.beforeAll(createMediaRoot)
 
 test.afterEach(async ({ page }) => {
-  const [ids, draft] = [written, draftWithAuthor]
+  const [ids, posts] = [written, writtenPosts]
   written = []
-  draftWithAuthor = undefined
-  if (draft !== undefined) {
-    await takeAuthorOff(page, draft)
-  }
+  writtenPosts = []
+  // The drafts first: an author that a post has cannot go for good.
+  await purgePosts(page, posts)
   await purgeAuthors(page, ids)
 })
 
@@ -248,9 +248,10 @@ test.describe("an author with a post", () => {
     const title = `E2E lomtárteszt ${start.slice(-8)}`
     // A new post brings its index image with it (POS-H13).
     const fields = JSON.stringify(draftOf(title, busy.id))
-    draftWithAuthor = (await write(page, "POST", "/posts", {
+    const draft = (await write(page, "POST", "/posts", {
       multipart: { fields, file: await gif() },
     })) as Draft
+    writtenPosts.push(draft.id)
     const reason = `A szerző nem törölhető, mert 1 bejegyzésnél szerepel. Előbb adj meg ott másik szerzőt! Bejegyzések: „${title}”`
 
     await openList(page, start)
@@ -281,8 +282,7 @@ test.describe("an author with a post", () => {
     await expect(rowOf(page, free.name)).toBeVisible()
 
     // Once the post has no author, it goes.
-    await takeAuthorOff(page, draftWithAuthor)
-    draftWithAuthor = undefined
+    await takeAuthorOff(page, draft)
     await openList(page, start)
     await rowOf(page, busy.name)
       .getByRole("button", { name: "Törlés", exact: true })

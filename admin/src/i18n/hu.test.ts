@@ -57,11 +57,12 @@ const UPLOAD_REFUSAL_PARAMS = {
  * The `params` of each refusal of a create, an update or a step of the trash
  * (the write contract and the trash convention), as src/dtos/admin/error.rs
  * documents them and src/dtos/admin/write.rs, src/dtos/admin/labels.rs,
- * src/dtos/admin/authors.rs, src/dtos/admin/account.rs,
+ * src/dtos/admin/authors.rs, src/dtos/admin/posts.rs, src/dtos/admin/account.rs,
  * src/dtos/admin/users.rs and, for the password rule, src/dtos/admin/auth.rs
  * send them, and src/controllers/admin/credentials.rs for a reset link; the
  * Rust tests of those modules, tests/requests/admin_labels_write.rs,
  * tests/requests/admin_labels_trash.rs, tests/requests/admin_authors_trash.rs,
+ * tests/requests/admin_posts_trash.rs,
  * tests/requests/account.rs, tests/requests/auth_change_password.rs,
  * tests/requests/auth_password_step.rs and
  * tests/requests/auth_reset_password.rs pin the same names.
@@ -69,6 +70,7 @@ const UPLOAD_REFUSAL_PARAMS = {
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
   field_too_long: ["max"],
+  field_too_short: ["min"],
   field_invalid_character: [],
   field_invalid_color: [],
   field_invalid_day: ["max_year"],
@@ -87,6 +89,9 @@ const WRITE_REFUSAL_PARAMS = {
   "post.author_required": [],
   "post.index_image_required": [],
   "post.not_draft": [],
+  "post.restore_author_trashed": ["author"],
+  "page.slug_invalid": [],
+  "page.slug_taken": ["slug"],
   "media.invalid_path": [],
   "media.invalid_name": [],
   "media.name_too_long": ["max"],
@@ -271,6 +276,7 @@ describe("hu.ts", () => {
       "totp.not_enabled": [],
       "totp.not_started": [],
       "totp.code_malformed": [],
+      "totp.recovery_code_malformed": [],
       "totp.code_wrong": [],
       ...UPLOAD_REFUSAL_PARAMS,
       // The list contract's refusals name their parameter in `field` and

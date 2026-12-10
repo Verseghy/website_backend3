@@ -115,7 +115,8 @@ pub enum ActivityAction {
     TotpDisabled,
     /// An admin reset an account's two-factor sign-in.
     TotpReset,
-    /// A recovery code was used to sign in.
+    /// A recovery code was used in place of the authenticator app's code: to
+    /// sign in, or to turn two-factor sign-in off.
     RecoveryCodeUsed,
     /// A new set of recovery codes replaced the old one.
     RecoveryCodesRegenerated,

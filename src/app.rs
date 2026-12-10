@@ -151,8 +151,9 @@ use crate::{
         self,
         admin::{
             auth::SignInRules, credentials::CredentialSettings, media::MediaUploads,
-            media_library::MediaLibrary, origin::set_admin_origin, password_hashing,
-            post_links::PostLinks, session::SessionLimits, two_factor::TwoFactorSettings,
+            media_library::MediaLibrary, origin::set_admin_origin, pages::PageLinks,
+            password_hashing, post_links::PostLinks, session::SessionLimits,
+            two_factor::TwoFactorSettings,
         },
         admin_ui::{self, DistRequirement},
         compression::Compression,
@@ -561,6 +562,9 @@ impl Hooks for App {
         // The public site address of the posts' preview links and public
         // addresses (ADR 0018 §1.5).
         ctx.shared_store.insert(PostLinks::new(&settings));
+        // The public site address of the pages' „Megnyitás a honlapon”
+        // (ADR 0018 §2.5).
+        ctx.shared_store.insert(PageLinks::new(&settings));
         // The handles of the DeleteOwnedFiles worker: the media settings and
         // the file-owner registry, refused here when a name in it is not a
         // plain identifier, because the worker writes the names into SQL.
@@ -816,7 +820,9 @@ impl Hooks for App {
     /// `user_roles` and `user_permissions` stay with the accounts they
     /// belong to: emptying them alone would strip every kept account of its
     /// roles and grants, a state no operation produces. The
-    /// `password_reset_tokens` stay with them too. `roles` holds the
+    /// `password_reset_tokens` and the two-factor `user_recovery_codes` stay
+    /// with them too: without its codes, an account with two-factor on
+    /// would have lost its way back in. `roles` holds the
     /// four rows that only its migration writes, which nothing would put
     /// back (ADR 0007 §3).
     ///

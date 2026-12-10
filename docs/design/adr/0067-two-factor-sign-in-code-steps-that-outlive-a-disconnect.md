@@ -1,6 +1,6 @@
 # 0067. Two-factor sign-in code steps that outlive a disconnect
 
-- Status: Accepted (2026-12-09)
+- Status: Amended by [0072](0072-a-script-s-sign-in-code-check-that-outlives-a-disconnect.md) and [0074](0074-the-database-steps-of-a-sign-in-with-a-recovery-code.md) (2026-12-10)
 - Decision questions: none: records the maintainer's answer of 2026-12-09 to item D229 of the third decision register (research: DECISIONS R51 (D229)), on the code step of a two-factor sign-in whose client disconnects. It amends [ADR 0057](0057-sign-in-database-steps-that-outlive-a-disconnect.md) §1 and §2, as [ADR 0060](0060-own-e-mail-change-steps-that-outlive-a-disconnect.md) §3, [ADR 0065](0065-own-account-password-check-steps-that-outlive-a-disconnect.md) §3 and [ADR 0066](0066-reset-link-steps-that-outlive-a-disconnect-and-end-the-addre.md) §5 give them.
 
 ## Context
@@ -28,6 +28,7 @@ The maintainer answered on 2026-12-09, with the recommended option:
 - **Before the start.** A client that disconnects while its request waits for a place starts no further step. It gets no answer, nothing is counted or changed, and its `mfa` cookie still holds for the rest of its five minutes.
 - **Every check stays.** The cookie and its account are checked before the throttle, and the throttle before the code (ADR 0006 §4, ADR 0023 §3). This ADR changes only what a disconnect and a busy pool do.
 - **Not covered.** A code checked anywhere else than at the sign-in's code step is not covered by this ADR: ADR 0065 decides the checks of the own account page.
+- **Both bodies of the route.** ADR 0006 §4 gives `POST /api/admin/auth/totp` the code of the authenticator app or, in its place, one of the account's recovery codes (`{code}` or `{recovery_code}`; §6, "Recovery codes"), and ADR 0023 §3 throttles both. The steps that "What" names are the route's whichever body it holds. This bullet is an editorial clarification under [ADR 0001](0001-record-architecture-decisions.md) §6: this section names the route, which has both bodies.
 
 ### 2. No connection in time is `503 server_busy`
 

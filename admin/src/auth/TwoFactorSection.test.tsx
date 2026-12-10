@@ -2,9 +2,10 @@
  * „Kétlépcsős azonosítás” on „Fiókom” through the whole admin, over the real
  * auth provider and retry queue, with a `fetch` stub for the admin API: the
  * set-up shows the secret in both forms and turns two-factor on with the
- * password and one code (ADR 0069), the password and a code turn it off,
- * and every refusal shows at its input or above the form, never as the
- * sign-in dialog.
+ * password and one code (ADR 0069), the password and a code or a recovery
+ * code turn it off, the first recovery codes and every new set are shown
+ * once (ADR 0006 §6), and every refusal shows at its input or above the
+ * form, never as the sign-in dialog.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
@@ -21,7 +22,7 @@ import { adminRoutes } from "@/router"
 
 import { createAuthProvider } from "./auth-provider"
 import { createSessionExpiry } from "./session-expiry"
-import { secretGroups } from "./TwoFactorSection"
+import { formatRecoveryCode, secretGroups } from "./TwoFactorSection"
 
 const ME: MeResponse = {
   pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
@@ -43,11 +44,29 @@ const STARTED = {
   secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
 }
 
+/** A set of recovery codes, as the server answers it. */
+const CODES = [
+  "019ahjyz0z",
+  "abcdefghjk",
+  "mnpqrstvwx",
+  "yz01234567",
+  "89abcdefgh",
+  "jkmnpqrstv",
+  "wxyz012345",
+  "6789abcdef",
+  "ghjkmnpqrs",
+  "tvwxyz0123",
+]
+
+/** Another set, which replaces {@link CODES}. */
+const NEW_CODES = CODES.map((code) => [...code].reverse().join(""))
+
 const OFF =
   "A kétlépcsős azonosítás ki van kapcsolva. Bekapcsolása után a jelszavad mellett a telefonodon futó hitelesítő alkalmazás hatjegyű kódja is kell a bejelentkezéshez."
 const ON =
   "A kétlépcsős azonosítás be van kapcsolva: a jelszavad mellett a hitelesítő alkalmazásod hatjegyű kódjával jelentkezel be."
 const CODE = "Hatjegyű kód *"
+const RECOVERY_CODE = "Helyreállító kód *"
 const PASSWORD = "Jelenlegi jelszó *"
 const QR = "QR-kód a hitelesítő alkalmazásnak"
 
@@ -96,10 +115,15 @@ function mountAdmin(enabled: boolean, ...refusals: Response[]) {
       if (path.endsWith("/start")) {
         return Response.json(STARTED)
       }
+      if (path.endsWith("/recovery-codes")) {
+        return Response.json({ recovery_codes: NEW_CODES })
+      }
       if (!frozen) {
         stored = { ...stored, totp_enabled: path.endsWith("/confirm") }
       }
-      return new Response(null, { status: 204 })
+      return path.endsWith("/confirm")
+        ? Response.json({ recovery_codes: CODES })
+        : new Response(null, { status: 204 })
     }
     return Response.json(stored)
   })
@@ -193,6 +217,19 @@ describe("TwoFactorSection", () => {
     // The secret is gone with the set-up.
     expect(screen.queryByTestId("totp-secret")).not.toBeInTheDocument()
     expect(screen.queryByRole("img", { name: QR })).not.toBeInTheDocument()
+    // The first recovery codes, once, in two groups each, in place of the
+    // forms until they are saved.
+    const codes = screen.getByRole("region", { name: "Helyreállító kódok" })
+    expect(
+      within(codes)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(CODES.map(formatRecoveryCode))
+    expect(codes).toHaveTextContent("A kódokat csak most mutatjuk meg.")
+    expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
+    await click("Elmentettem a kódokat")
+    expect(screen.queryByTestId("recovery-codes")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Kikapcsolás" })).toBeVisible()
     // The server trims the code, so the page sends it as typed.
     expect(sent).toEqual([
       { path: "start", body: undefined },
@@ -360,6 +397,191 @@ describe("TwoFactorSection", () => {
     await click("Kikapcsolás")
     await waitFor(() => expect(shown).toHaveTextContent(OFF))
     expect(screen.getByRole("button", { name: "Bekapcsolás" })).toBeVisible()
+  })
+})
+
+describe("TwoFactorSection recovery codes", () => {
+  it("turns two-factor off with the password and a recovery code in place of the code", async () => {
+    const { sent } = mountAdmin(
+      true,
+      refusal(401, "invalid_credentials", "recovery_code")
+    )
+    const shown = await section()
+    await waitFor(() => expect(shown).toHaveTextContent(ON))
+    await type(PASSWORD, "jó jelszó")
+    await type(CODE, "654321")
+    await click("Helyreállító kódot használok")
+    expect(screen.queryByLabelText(CODE)).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        "A kikapcsoláshoz add meg a jelszavadat és az egyik helyreállító kódodat."
+      )
+    ).toBeInTheDocument()
+    const input = screen.getByLabelText(RECOVERY_CODE)
+    expect(input).toBeRequired()
+    expect(input).toHaveAttribute("autocomplete", "off")
+    expect(input).toHaveAttribute("spellcheck", "false")
+
+    // Nothing is sent without the recovery code.
+    await click("Kikapcsolás")
+    expect(await screen.findByText("Kötelező")).toBeInTheDocument()
+    expect(sent).toEqual([])
+
+    await type(RECOVERY_CODE, "ABCDE-FGHJZ")
+    await click("Kikapcsolás")
+    await waitFor(() =>
+      expect(screen.getByLabelText(RECOVERY_CODE)).toHaveAccessibleDescription(
+        /A helyreállító kód hibás, vagy már felhasználtad./
+      )
+    )
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    // What was typed stays for a fix.
+    expect(screen.getByLabelText(RECOVERY_CODE)).toHaveValue("ABCDE-FGHJZ")
+
+    await type(RECOVERY_CODE, "abcde-fghjk")
+    await click("Kikapcsolás")
+    await waitFor(() => expect(shown).toHaveTextContent(OFF))
+    // Only the member of the input on screen, as typed.
+    expect(sent).toEqual([
+      {
+        path: "disable",
+        body: { current_password: "jó jelszó", recovery_code: "ABCDE-FGHJZ" },
+      },
+      {
+        path: "disable",
+        body: { current_password: "jó jelszó", recovery_code: "abcde-fghjk" },
+      },
+    ])
+  })
+
+  it("goes back to the app's code, and sends only the code then", async () => {
+    const { sent } = mountAdmin(true)
+    const shown = await section()
+    await waitFor(() => expect(shown).toHaveTextContent(ON))
+    await click("Helyreállító kódot használok")
+    await type(RECOVERY_CODE, "abcde-fghjk")
+    await click("A hitelesítő alkalmazás kódját használom")
+    expect(screen.queryByLabelText(RECOVERY_CODE)).not.toBeInTheDocument()
+    await type(PASSWORD, "jó jelszó")
+    await type(CODE, "654321")
+    await click("Kikapcsolás")
+    await waitFor(() => expect(shown).toHaveTextContent(OFF))
+    expect(sent).toEqual([
+      {
+        path: "disable",
+        body: { current_password: "jó jelszó", code: "654321" },
+      },
+    ])
+  })
+
+  it("asks for a new set with the password and a code, shows it once, and keeps two-factor on", async () => {
+    const { sent } = mountAdmin(
+      true,
+      refusal(401, "invalid_credentials", "code")
+    )
+    const shown = await section()
+    await waitFor(() => expect(shown).toHaveTextContent(ON))
+    expect(shown).toHaveTextContent(
+      "Ha nem éred el a hitelesítő alkalmazást, egy helyreállító kóddal is bejelentkezhetsz."
+    )
+    await click("Új helyreállító kódok")
+    const request = screen.getByTestId("recovery-codes-request")
+    expect(request).toHaveTextContent(
+      "A régi kódok ezzel érvénytelenné válnak."
+    )
+    // One form at a time: the turn-off is gone meanwhile.
+    expect(screen.queryByRole("button", { name: "Kikapcsolás" })).toBeNull()
+    for (const label of [PASSWORD, CODE]) {
+      expect(screen.getByLabelText(label)).toBeRequired()
+    }
+    // No recovery code stands in for the code here.
+    expect(
+      screen.queryByRole("button", { name: "Helyreállító kódot használok" })
+    ).toBeNull()
+
+    await type(PASSWORD, "jó jelszó")
+    await type(CODE, "000000")
+    await click("Új kódok kérése")
+    await waitFor(() =>
+      expect(screen.getByLabelText(CODE)).toHaveAccessibleDescription(
+        /A kód hibás, vagy már felhasználtad./
+      )
+    )
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+
+    await type(CODE, "123456")
+    await click("Új kódok kérése")
+    expect(
+      await screen.findByText(
+        "Új helyreállító kódokat kaptál; a régiek már nem érvényesek."
+      )
+    ).toBeInTheDocument()
+    const codes = screen.getByTestId("recovery-codes")
+    expect(
+      within(codes)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent)
+    ).toEqual(NEW_CODES.map(formatRecoveryCode))
+    expect(shown).toHaveTextContent(ON)
+    await click("Elmentettem a kódokat")
+    expect(screen.queryByTestId("recovery-codes")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Kikapcsolás" })).toBeVisible()
+    expect(sent).toEqual([
+      {
+        path: "recovery-codes",
+        body: { current_password: "jó jelszó", code: "000000" },
+      },
+      {
+        path: "recovery-codes",
+        body: { current_password: "jó jelszó", code: "123456" },
+      },
+    ])
+  })
+
+  it("goes back to the turn-off on „Mégse”, and shows an unanswered request above the form", async () => {
+    const { sent } = mountAdmin(
+      true,
+      new Response("<html></html>", { status: 502 })
+    )
+    const shown = await section()
+    await waitFor(() => expect(shown).toHaveTextContent(ON))
+    await click("Új helyreállító kódok")
+    await click("Mégse")
+    expect(screen.queryByTestId("recovery-codes-request")).toBeNull()
+    expect(screen.getByRole("button", { name: "Kikapcsolás" })).toBeVisible()
+    expect(sent).toEqual([])
+
+    await click("Új helyreállító kódok")
+    await type(PASSWORD, "jó jelszó")
+    await type(CODE, "123456")
+    await click("Új kódok kérése")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Nem tudjuk, sikerült-e az új kódok kérése."
+    )
+    expect(screen.queryByTestId("recovery-codes")).not.toBeInTheDocument()
+  })
+})
+
+describe("formatRecoveryCode", () => {
+  it("shows a code in two groups of five", () => {
+    expect(formatRecoveryCode("019ahjyz0z")).toBe("019ah-jyz0z")
+    expect(formatRecoveryCode("abcde")).toBe("abcde")
+    expect(formatRecoveryCode("")).toBe("")
+  })
+
+  it("keeps every character in order, with one hyphen after the fifth", () => {
+    fc.assert(
+      fc.property(fc.string(), (code) => {
+        const shown = formatRecoveryCode(code)
+        if (code.length <= 5) {
+          expect(shown).toBe(code)
+        } else {
+          expect(shown.slice(0, 5)).toBe(code.slice(0, 5))
+          expect(shown[5]).toBe("-")
+          expect(shown.slice(6)).toBe(code.slice(5))
+        }
+      })
+    )
   })
 })
 

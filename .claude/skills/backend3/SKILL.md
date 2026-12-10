@@ -1295,7 +1295,13 @@ outside the table; its documentation lists what a text check cannot see.
    hashes, dummy hashes included, with no database connection or transaction
    held across it, and after the throttle check
    (`login_throttle::throttle_check`), whose refusal is answered with
-   `too_many_attempts_response`. Its two steps in the database, the throttle
+   `too_many_attempts_response`. What the `run` hashes beside a password
+   (new recovery codes, a typed recovery code's comparison) is hashed for a
+   wrong password too: a refusal after the hashing, `429` when others locked
+   the address meanwhile or `503`, is the same for both, so its time must
+   not tell that the password was right (ADR 0023 §3; research: DECISIONS
+   R39 (D171)). A model test holds each such path to it with
+   `tests/support/hashing_cost.rs`. Its two steps in the database, the throttle
    check with the lookup before the hashing and the record of the outcome
    after it, each run inside `SignInConnections::step`
    (`src/models/sign_in_connections.rs`; `Attempt::step` in
@@ -1305,11 +1311,20 @@ outside the table; its documentation lists what a text check cannot see.
    change, ADR 0060 an own e-mail address change
    (`controllers/admin/account.rs`), ADR 0065 every check of the current
    password on the own account page, such as turning two-factor sign-in on
-   (ADR 0069) and off (`controllers/admin/two_factor.rs`), ADR 0066 the use
+   (ADR 0069) and off and new recovery codes
+   (`controllers/admin/two_factor.rs`), ADR 0066 the use
    of a one-time reset link (`controllers/admin/credentials.rs`; research:
-   DECISIONS R50 (D219)), and ADR 0067 the sign-in's TOTP step, which checks
-   a code, not a password, and completes a password sign-in
-   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)). The
+   DECISIONS R50 (D219)), ADR 0067 the sign-in's TOTP step, which checks
+   a code of the app, or a recovery code in its place, not a password, and
+   completes a password sign-in
+   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)), and
+   ADR 0072 the check of the TOTP code that a script's sign-in
+   (`/auth/token`) sends with its password (ADR 0006 §3). That code is
+   checked inside the step that records the script's sign-in, which runs to
+   its end like every step of a password sign-in, so a right code still
+   signs in and a wrong code that was checked is still counted; the check
+   adds no step of its own (`Attempt::check_script_code` in
+   `controllers/admin/auth.rs`; research: DECISIONS R54 (D239)). The
    steps of any other check of a password or a code may run on only once an
    ADR names that check, with the maintainer's answer. `Busy` and
    `NoConnection` are answered with `server_busy_response` and count as no
@@ -1755,7 +1770,8 @@ updates, and both answer the saved record as the record route sends it.
    tests in `src/domain/input.rs`, an `ErrorCode` with its arm in
    `dtos::admin::write::field_error_envelope`, and a Hungarian message; the
    codes of these shared rules are `snake_case` (`field_required`,
-   `field_too_long` with `max`, `field_invalid_character`,
+   `field_too_long` with `max`, `field_too_short` with `min`, from
+   `required_text_between` (a page's title), `field_invalid_character`,
    `field_invalid_color`, `field_invalid_day` with `max_year`, for a day whose
    midnight `input::stored_day` cannot store, `field_invalid_email`,
    `field_unknown_image`, step 9, and `field_unavailable_record`, step 3, which
@@ -1801,7 +1817,15 @@ updates, and both answer the saved record as the record route sends it.
    write's error with `models::unique_index::conflict_or_error(error,
    INDEX)`, which turns that index's refusal, and only that one, into
    `ModelError::EntityAlreadyExists` (the labels: `LIVE_NAME_INDEX`). The
-   transaction is aborted then, and the caller only rolls it back.
+   transaction is aborted then, and the caller only rolls it back. A conflict
+   whose answer names the value is a typed error inside `ModelError::wrap`
+   (`models::pages::SlugTaken`, found with `slug_taken`). A value that the
+   server makes, such as a new page's slug from its title (ADR 0018 §2.3), is
+   written inside a savepoint (`txn.begin()`), so that the index's refusal of
+   a value that another save took meanwhile rolls back only that write, and
+   is made and written once more before it is answered as the conflict: the
+   backstop that ADR 0018 §2.4 sets for a page's Clone, where the unique index
+   decides and the endpoint "retries once on a conflict".
    A field that names other records (a post's `label_ids` and `author_id`)
    names live ones (POS-H11): before any write the model locks the named live
    rows `FOR SHARE` until the save ends, and a missing one is a `FieldError`
@@ -2092,8 +2116,12 @@ anonymised instead of purged.
    `domain::authz::check_state_change` (not one's own account, and an admin's
    only with the `admin` role, for the restore too) and, for the delete of an
    active admin, the last-admin rule, as the deactivation does, each a `403`
-   with the deactivation's codes. Users have no purge route, so their
-   `TrashedType::purge` refuses every record as `not_found`.
+   with the deactivation's codes. The posts' (`delete_post`, `restore_post`)
+   lock the row and then ask the writer lock (`domain::authz::may_edit_post`,
+   ADR 0018 §1.2): a published post, or one that was published when it was
+   deleted, needs `publish posts`, or `403 post.published_locked`. Users have
+   no purge route, so their `TrashedType::purge` refuses every record as
+   `not_found`.
 
    A restore whose unique value a live row has taken is a `409` with a code of
    its own, `<resource>.restore_<value>_taken`, whose `params` name the live
@@ -2101,6 +2129,15 @@ anonymised instead of purged.
    is `null`: the create's `409` asks for another value at a field, and a
    restore has no field. The index's refusal aborts the transaction, so roll
    it back first and look the live row up on the pool.
+
+   A restore that a trashed row it depends on is in the way of (ADR 0011 §3)
+   is a `409` with a code of its own too, whose `params` name that row: a
+   post whose author is in the trash, `post.restore_author_trashed`
+   (`dtos::admin::posts::restore_author_trashed_envelope`). The model locks
+   the row it depends on `FOR SHARE` whatever its state, and a delete of that
+   row locks it too, so of the two steps the second sees the first: a restore
+   after the delete is refused, and a delete after the restore finds the
+   restored record (`models::posts`, `ActiveModel::restore`).
 
    A delete or a purge that other rows are in the way of is a `409` too, with
    a code for each, because only the purge's message speaks of rows in the
@@ -2188,6 +2225,14 @@ anonymised instead of purged.
    „Lomtár” screen of every type (`GlobalTrashList`) needs nothing more: it
    names a type with `resources.<name>.name`, and offers a row the steps that
    the access map has for its resource.
+   A record-level rule that the server asks of a delete or a restore is in
+   `RECORD_RULES` for `delete` and `restore` too (the posts' writer lock), so
+   that „Törlés” and „Visszaállítás” show only where they may, and the
+   selection's „Törlés” only while every selected row may go; its `403` code
+   goes into `FORBIDDING_CODES` of `use-bulk-trash-step.tsx`, so that a bulk
+   step refused with it reads `/auth/me` again. The tick boxes are the
+   table's first column: an E2E helper that read a row's first cell reads
+   the second.
 
 ---
 
@@ -2256,9 +2301,10 @@ one revision. The handlers are generic over the entity
    when that differs from `resources.<resource>.fields.<field>`, and the
    notice names it while the form holds another value than the revision.
    Only the post form does, for `published` and `featured` (ADR 0063;
-   research: DECISIONS R49 (D209)); keeping a field of another resource out
-   needs the maintainer's answer and an ADR, since ADR 0011 §4 loads every
-   field.
+   research: DECISIONS R49 (D209)), and the page form, for `published`
+   (ADR 0073; research: DECISIONS R51 (D223)); keeping a field of another
+   resource out needs the maintainer's answer and an ADR, since ADR 0011 §4
+   loads every field.
 5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
    the resource's request tests. It checks who may read the three routes,
    their `404`s and the list contract's `422`s. What the answers hold is
@@ -2266,4 +2312,5 @@ one revision. The handlers are generic over the entity
    the revert in the admin (`LoadedRevision.test.tsx`). A resource with a list
    or a picker in its form tests that a revert fills it, in the list's order,
    and one with `keepOnRevert` tests that a revert leaves those fields as the
-   form holds them and fills the others (`posts/PostForm.test.tsx`).
+   form holds them and fills the others (`posts/PostForm.test.tsx`,
+   `pages/PageForm.test.tsx`).

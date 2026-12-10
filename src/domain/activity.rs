@@ -172,7 +172,7 @@ actions! {
         TotpEnabled => "totp_enabled", "Two-factor sign-in was turned on.";
         TotpDisabled => "totp_disabled", "Two-factor sign-in was turned off.";
         TotpReset => "totp_reset", "An admin reset an account's two-factor sign-in.";
-        RecoveryCodeUsed => "recovery_code_used", "A recovery code was used to sign in.";
+        RecoveryCodeUsed => "recovery_code_used", "A recovery code was used in place of the authenticator app's code.";
         RecoveryCodesRegenerated => "recovery_codes_regenerated", "A new set of recovery codes replaced the old one.";
         AccountLocked => "account_locked", "Failed sign-ins locked a known account (ADR 0050).";
         AccountUnlocked => "account_unlocked", "An admin cleared an account's sign-in lock.";

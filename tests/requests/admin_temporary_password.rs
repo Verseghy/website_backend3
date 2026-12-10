@@ -21,14 +21,19 @@
 //! password change, which refuses it as the new one (ADR 0061 §1) and clears
 //! the issuer with the expiry, and nothing from its expiry on, while a
 //! session opened in time still finishes (§2). An account with two-factor
-//! sign-in on takes its code between the password and the change (ADR 0067).
+//! sign-in on takes its code between the password and the change (ADR 0067),
+//! or one of its recovery codes in the code's place (ADR 0074), and a
+//! script sends the code beside the password (ADR 0006 §3, ADR 0072).
 //!
 //! Every sign-in with it asks the issue's rule again (ADR 0070 §2): one
 //! whose issuer lost `edit users`, was deactivated or moved to the trash, or
 //! whose account got the `admin` role or a permission that the issuer lacks,
 //! is a wrong password, byte for byte, counted and locking like one, while
-//! one that the system issued stands. Every account and password is
-//! invented.
+//! one that the system issued stands. The rule belongs to the password step:
+//! a script's code is checked only after it, so a refusal leaves a right
+//! code unused, and the code step that follows a passed check, with the
+//! app's code or a recovery code, asks it no more. Every account and
+//! password is invented.
 
 use axum::http::{
     Method, StatusCode,
@@ -42,6 +47,7 @@ use backend3::{
         credentials::{TEMPORARY_PASSWORD_ALPHABET, TEMPORARY_PASSWORD_LENGTH},
         session::SessionScope,
         session_cookie::SESSION_COOKIE_NAME,
+        totp::step_at,
     },
     models::{
         activity_log::{self, RequestContext},
@@ -75,6 +81,7 @@ use super::{
         code_at, code_step, me_scope, mfa_cookie_header, mfa_token,
         session_token as code_step_session, two_factor_account,
     },
+    auth_totp_recovery::{recovery_step, used_codes, with_codes},
 };
 use crate::support::{
     ADMIN_ORIGIN,
@@ -170,6 +177,17 @@ async fn sign_in_from(
         .post(path)
         .add_header("x-forwarded-for", client)
         .json(&json!({ "email": email, "password": password }))
+        .await
+}
+
+/// Signs [`EMAIL`] in at the scripts' sign-in with `password` and the code
+/// of the authenticator app beside it (ADR 0006 §3, ADR 0072), from
+/// [`SIGN_IN_CLIENT`].
+async fn script_sign_in(server: &TestServer, password: &str, code: &str) -> TestResponse {
+    server
+        .post(TOKEN)
+        .add_header("x-forwarded-for", SIGN_IN_CLIENT)
+        .json(&json!({ "email": EMAIL, "password": password, "code": code }))
         .await
 }
 
@@ -312,8 +330,10 @@ async fn the_password_opens_only_the_forced_change_which_refuses_it() {
 async fn a_two_factor_account_signs_in_with_it_and_its_code_to_the_forced_change() {
     // The temporary password replaces the password step only: two-factor
     // sign-in stays on, so the code step comes between the password and the
-    // forced change (ADR 0006 §4, §6, ADR 0067), and a script, which takes no
-    // code, gets nothing with it.
+    // forced change (ADR 0006 §4, §6, ADR 0067), and a script that sends it
+    // without the code gets the `401` of a wrong password (ADR 0006 §3,
+    // ADR 0072); one with the code is
+    // `a_two_factor_account_is_refused_at_the_password_step_with_no_code_step`'s.
     let now = instant();
     with_server_at(now, |server, ctx, _clock| async move {
         let editor = editor(&ctx).await;
@@ -945,6 +965,11 @@ async fn a_refused_password_works_once_its_reason_is_gone_and_the_systems_always
 async fn a_two_factor_account_is_refused_at_the_password_step_with_no_code_step() {
     // The check belongs to the password step (ADR 0070 §2): a refusal sets no
     // `mfa` cookie, and a passed check goes on to the code and the change.
+    // A script sends its code with the password, and the code is checked
+    // after the password (ADR 0006 §3, ADR 0072 §1), so a right code that
+    // comes with a refused temporary password is not checked: the sign-in
+    // fails like a wrong password, counted once, and the code stays unused,
+    // so that it opens the forced change once the reason is gone.
     let now = instant();
     with_server_at(now, |server, ctx, _clock| async move {
         let editor = editor(&ctx).await;
@@ -952,6 +977,8 @@ async fn a_two_factor_account_is_refused_at_the_password_step_with_no_code_step(
         let password = password_of(&issue(&server, &ctx, Some(&editor), target.id).await);
         let deactivate = format!("UPDATE users SET active = false WHERE id = {}", editor.id);
         write(&ctx, &deactivate).await;
+        let before = stored(&ctx, target.id).await;
+        let entries_before = entries(&ctx).await.len();
 
         let refused = sign_in(&server, LOGIN, &password).await;
         let wrong = sign_in(&server, LOGIN, WRONG).await;
@@ -963,20 +990,92 @@ async fn a_two_factor_account_is_refused_at_the_password_step_with_no_code_step(
         );
         assert!(refused.maybe_header("set-cookie").is_none());
         assert_eq!(observable(&refused), observable(&wrong));
-        assert_eq!(
-            stored(&ctx, target.id).await.totp_last_step,
-            target.totp_last_step
+
+        let code = code_at(now, 0);
+        let script = script_sign_in(&server, &password, &code).await;
+        let script_wrong = script_sign_in(&server, WRONG, &code).await;
+        assert_refused(
+            &script,
+            StatusCode::UNAUTHORIZED,
+            "invalid_credentials",
+            None,
         );
+        assert_eq!(observable(&script), observable(&script_wrong));
+
+        // Nothing of the account changed, the code's step included, and each
+        // attempt counted as one failed sign-in of the account.
+        assert_eq!(stored(&ctx, target.id).await, before);
+        let failed = (String::from("login_failed"), Some(target.id), Actor::System);
+        assert_eq!(entries(&ctx).await[entries_before..], vec![failed; 4]);
 
         let activate = format!("UPDATE users SET active = true WHERE id = {}", editor.id);
         write(&ctx, &activate).await;
+        // The same code, never checked, now opens the script's forced change,
+        // which uses it (ADR 0006 §3, §6).
+        let script = script_sign_in(&server, &password, &code).await;
+        let status = StatusCode::FORBIDDEN;
+        assert_refused(&script, status, "password_change_required", None);
+        let after = stored(&ctx, target.id).await;
+        assert_eq!(after.totp_last_step, Some(step_at(now.timestamp())));
+        assert!(after.must_change_password);
+
+        // The browser's code step, with the next code, as the used one never
+        // signs in again.
         let step = sign_in(&server, LOGIN, &password).await;
         assert_eq!(step.text(), r#"{"step":"totp"}"#);
         let cookie = mfa_cookie_header(&mfa_token(&step));
-        let code = code_step(&server, Some(&cookie), &code_at(now, 0)).await;
+        let code = code_step(&server, Some(&cookie), &code_at(now, 1)).await;
         assert_eq!(code.text(), r#"{"step":"change_password"}"#);
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_recovery_code_after_a_passed_check_opens_only_the_change_and_asks_no_more() {
+    // A recovery code stands in for the app's code at the code step
+    // (ADR 0006 §6, ADR 0074 §1): after a temporary password it opens only
+    // the forced change, as the app's code does, and the issue's rule, which
+    // belongs to the password step, is not asked there again (ADR 0070 §2),
+    // so an issuer deactivated after a passed check does not stop it.
+    let test = with_server_at(instant(), |server, ctx, _clock| async move {
+        let editor = editor(&ctx).await;
+        let target = two_factor_account(&ctx, EMAIL, |_| {}).await;
+        let codes = with_codes(&ctx, &target).await;
+        let password = password_of(&issue(&server, &ctx, Some(&editor), target.id).await);
+
+        let step = sign_in(&server, LOGIN, &password).await;
+        assert_eq!(step.text(), r#"{"step":"totp"}"#);
+        let cookie = mfa_cookie_header(&mfa_token(&step));
+        let deactivate = format!("UPDATE users SET active = false WHERE id = {}", editor.id);
+        write(&ctx, &deactivate).await;
+
+        let response = recovery_step(&server, &cookie, &codes[0]).await;
+        assert_eq!(
+            response.status_code(),
+            StatusCode::OK,
+            "{}",
+            response.text()
+        );
+        assert_eq!(response.text(), r#"{"step":"change_password"}"#);
+        let session = code_step_session(&response);
+        let scope = me_scope(&server, &session).await;
+        assert_eq!(scope, Ok("password_change".to_owned()));
+        assert_eq!(used_codes(&ctx).await, 1);
+        let account = stored(&ctx, target.id).await;
+        assert_eq!(account.last_login_at, None);
+        assert_eq!(account.temp_password_issued_by, Some(editor.id));
+
+        // The change finishes, as after the app's code, and ends the
+        // temporary password with its issuer.
+        let changed = change(&server, &session, &password, NEW).await;
+        assert_eq!(changed.status_code(), StatusCode::NO_CONTENT);
+        let account = stored(&ctx, target.id).await;
+        assert_eq!(account.temp_password_expires_at, None);
+        assert_eq!(account.temp_password_issued_by, None);
+        assert!(!account.must_change_password);
+    });
+    // Boxed: the future is larger than clippy's `large_futures` allows.
+    Box::pin(test).await;
 }
 
 #[tokio::test]

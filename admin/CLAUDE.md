@@ -117,8 +117,9 @@ ADR 0005 (bindings) before changing anything here.
   the list passes `storeKey={false}`, which also makes it forget its page and
   search. Every other table passes `bulkActionButtons={false}`. A bulk request
   answers `200` with one result per record, so a record refused with a code
-  that its own route answers as a `403` (`forbidden`, or a guard of an
-  account such as `user.admin_account`: `FORBIDDING_CODES`) reaches
+  that its own route answers as a `403` (`forbidden`, a guard of an account
+  such as `user.admin_account`, or the writer lock on a published post,
+  `post.published_locked`: `FORBIDDING_CODES`) reaches
   `checkError`, which reads `/auth/me` again, only if the caller passes it on
   (`useBulkTrashStep`, which also deactivates the selected accounts).
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
@@ -162,7 +163,8 @@ ADR 0005 (bindings) before changing anything here.
   with its input's `label` when that is not the field's own: the post form
   keeps `published` and `featured`, which say who sees the post, so that a
   restore never takes a post off the website (ADR 0063; research: DECISIONS
-  R49 (D209)). Such a field keeps what the form holds, „Betöltés
+  R49 (D209)), and the page form keeps `published` (ADR 0073; research:
+  DECISIONS R51 (D223)). Such a field keeps what the form holds, „Betöltés
   visszavonása” leaves it alone, and the notice above the form names those
   whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
@@ -300,7 +302,9 @@ ADR 0005 (bindings) before changing anything here.
   right password is answered with the `totp` step: the provider's `login`
   rejects with `TotpStepRequired`, because ra-core's `useLogin` navigates
   whenever `login` resolves, and the screen then asks for the code, which
-  `login({ code })` posts to `/auth/totp` (ADR 0006 §4). A code step whose
+  `login({ code })` posts to `/auth/totp` (ADR 0006 §4), or one of the
+  account's recovery codes in its place (`login({ recovery_code })`, §6,
+  „Helyreállító kódot használok”). A code step whose
   time ran out, or whose account changed since the password, goes back to
   the password with the address kept (`SignInError.restart`). A refused
   request's message comes from its error envelope through
@@ -346,8 +350,13 @@ ADR 0005 (bindings) before changing anything here.
   (`src/auth/TwoFactorSection.tsx`, ADR 0006 §6) turns two-factor sign-in on
   with the provider's `startTotp` and `confirmTotp`, and off with
   `disableTotp`; both of the last two take the password and a code
-  (ADR 0069 for turning it on), and a wrong password keeps the shown secret
-  for another try. The new secret is shown once, as text and as
+  (ADR 0069 for turning it on), the turn-off also a recovery code in place
+  of the code, and a wrong password keeps the shown secret for another try.
+  `confirmTotp` answers the first recovery codes, and
+  `regenerateRecoveryCodes` a new set for the password and a code; the page
+  shows each set once, until the user says it is saved, and keeps it in that
+  component's state only, as the secret. The new secret is shown once, as
+  text and as
   qrcode.react's `QRCodeSVG`, an inline `<svg>`: never draw it as an image
   with a `data:` address, which the admin CSP refuses.
   The secret stays in that component's state, never in ra-core's store or

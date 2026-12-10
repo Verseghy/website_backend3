@@ -2,6 +2,7 @@
 //! whole middleware stack exactly as in production.
 
 mod account;
+mod account_recovery_codes;
 mod account_totp;
 mod admin_activity;
 mod admin_authors;
@@ -18,10 +19,12 @@ mod admin_media_upload;
 mod admin_media_urls;
 mod admin_origin;
 mod admin_pages;
+mod admin_pages_write;
 mod admin_posts;
 mod admin_posts_gallery;
 mod admin_posts_image;
 mod admin_posts_links;
+mod admin_posts_trash;
 // Its request helpers also drive the next save of an imported post
 // (`tasks::import_post_dates`).
 pub(crate) mod admin_posts_write;
@@ -49,7 +52,9 @@ mod auth_reset_password;
 mod auth_session;
 mod auth_throttle;
 mod auth_token;
+mod auth_token_totp;
 mod auth_totp;
+mod auth_totp_recovery;
 mod authz_matrix;
 mod error_log;
 mod media_upload;

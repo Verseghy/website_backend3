@@ -6,7 +6,8 @@
 //! of its own here, as [`media_url`] is the media library's „URL másolása”
 //! (ADR 0015 §5), [`post_url`] a published post's address and
 //! [`post_preview_url`] a draft's preview link (ADR 0018 §1.5, parity
-//! POS-H07).
+//! POS-H07), and [`page_url`] an information page's address, which the
+//! page form's „Megnyitás a honlapon” opens (ADR 0018 §2.5).
 //!
 //! These are never the media URLs of the public API, which start with
 //! `media.public_base_url` (public-api.md §2.3), nor the URLs that the admin
@@ -98,6 +99,25 @@ pub fn post_preview_url(site: &BaseUrl, id: i64, token: &str) -> String {
     url
 }
 
+/// The path segment of the public site under which an information page is
+/// served, as the Angular router of the public site has it
+/// (`/information/:slug`, ADR 0018 §2.5).
+const INFORMATION_SEGMENT: &str = "information";
+
+/// The public address of an information page, `{site}/information/{slug}`
+/// (ADR 0018 §2.5, parity PAGE-01): what the page form's „Megnyitás a
+/// honlapon” opens. Whether the page is published, and so whether the
+/// address shows it, is the caller's question.
+///
+/// - `site`: `settings.public_site_url`.
+/// - `slug`: the page's stored slug. A stored slug is lowercase ASCII letters,
+///   digits and `-` (`domain::slug::is_slug`), which need no encoding; any
+///   other text is percent-encoded with [`SEGMENT`], as every segment is.
+#[must_use]
+pub fn page_url(site: &BaseUrl, slug: &str) -> String {
+    public_url(site, [INFORMATION_SEGMENT, slug])
+}
+
 #[cfg(test)]
 mod tests {
     use percent_encoding::percent_decode_str;
@@ -155,6 +175,18 @@ mod tests {
         assert_eq!(
             post_url(&site("http://localhost:5150/site"), 7),
             "http://localhost:5150/site/posts/7"
+        );
+    }
+
+    #[test]
+    fn a_page_url_is_the_information_address_of_its_slug() {
+        assert_eq!(
+            page_url(&site("https://verseghy-gimnazium.net"), "felveteli-2026"),
+            "https://verseghy-gimnazium.net/information/felveteli-2026"
+        );
+        assert_eq!(
+            page_url(&site("http://localhost:5150/site"), "a--b"),
+            "http://localhost:5150/site/information/a--b"
         );
     }
 
@@ -223,6 +255,24 @@ mod tests {
             prop_assert_eq!(
                 segments_below(text, &parsed),
                 vec!["posts".to_owned(), id.to_string()]
+            );
+        }
+
+        #[test]
+        fn a_page_url_is_canonical_and_names_the_slug(
+            site_index in 0..SITES.len(),
+            slug in "[a-z0-9-]{1,191}",
+        ) {
+            let text = SITES[site_index];
+            let url = page_url(&site(text), &slug);
+            let parsed = Url::parse(&url).expect("a URL");
+            prop_assert_eq!(parsed.as_str(), url.as_str());
+            // A slug needs no encoding, so the address ends with it.
+            prop_assert_eq!(url, format!("{text}/information/{slug}"));
+            prop_assert_eq!(parsed.query(), None);
+            prop_assert_eq!(
+                segments_below(text, &parsed),
+                vec!["information".to_owned(), slug.clone()]
             );
         }
 

@@ -77,9 +77,55 @@
 //! as they carry no credential cookie (ADR 0044 §2 and its reading 1,
 //! research: DECISIONS R35 (D151)), so a script needs no `Origin` header. The
 //! right password of an account that must change it answers
-//! `403 password_change_required`, with no token (ADR 0006 §3). An account
-//! that has two-factor on is refused like a wrong password until the token's
-//! TOTP code exists (research: DECISIONS R15 (D74)).
+//! `403 password_change_required`, with no token (ADR 0006 §3).
+//!
+//! An account that has two-factor sign-in on needs the code of its
+//! authenticator app beside the password, in the body's `code` (ADR 0006
+//! §3): a script's sign-in is the browser's two steps in one request. The
+//! code is checked after the password, behind the same throttle, against the
+//! stored secret and the account's last used step, which both sign-ins share,
+//! so a code that has signed in at either never signs in again
+//! ([`users::ActiveModel::record_sign_in_with_code`]; ADR 0006 §6, "Replay").
+//! A right code completes the sign-in as the browser's TOTP step does: the
+//! token of a full `admin` session, or, when the password must change first,
+//! the `403`, after which that code is used. A missing, wrong or used code
+//! is a failed sign-in, counted with its `login_failed` entry, and answers
+//! the one `401` of a wrong password, so the answer does not tell that
+//! two-factor sign-in is on. When the password is the account's temporary
+//! one, the record first asks whether its issuer could still issue it, as
+//! the browser's password step does (ADR 0070 §2): the password comes
+//! before the code (ADR 0072 §1), so a refusal there checks no code, leaves
+//! it unused and answers the same counted `401`.
+//!
+//! The maintainer's answer of 2026-12-10 keeps five readings of a script's
+//! code as built (research: DECISIONS R54 (D240)):
+//!
+//! - A code that is not six digits once its white space is gone answers
+//!   `422 totp.code_malformed` on `code` before any lookup, the same for
+//!   every address and password, and counts nothing.
+//! - A missing, `null` or blank code is no code, as an optional text of the
+//!   admin API is no value (SHR-09): for an account with two-factor sign-in
+//!   on, that is the counted `401` of a wrong password.
+//! - An account without two-factor sign-in needs no code, and one that is
+//!   sent for it, once its format passes, is not checked and stores nothing.
+//! - When the account's password rules changed between the password check
+//!   and the record, so that the code would open another session than the
+//!   answer was built for, the sign-in is refused like one whose account
+//!   changed meanwhile, counted with the `401`
+//!   ([`Attempt::check_script_code`]); the next attempt follows the new
+//!   rules.
+//! - The code is checked, and a wrong one counted, after the password, in
+//!   the step that records the sign-in, so a right password with a wrong
+//!   code may take a little longer to answer than a wrong password, while
+//!   the answers are the same. That tells only that the password was right,
+//!   which the browser's password step says outright (`{"step": "totp"}`).
+//!
+//! The code adds no database step: it is checked in the step that records
+//! the sign-in ([`Attempt::record`]), which runs to its end after a
+//! disconnect, so a right code whose client went away still signs in, and a
+//! wrong one that was checked is still counted, as at the browser's TOTP
+//! step (ADR 0072, which names this check in ADR 0057 §1; ADR 0067 §1;
+//! research: DECISIONS R54 (D239)).
 //!
 //! Both sign-ins check the password the same way. A legacy bcrypt hash
 //! (`$2y$`, `$2a$`, `$2b$`), which the importer copies unchanged, is
@@ -93,7 +139,8 @@
 //! ([`users::ActiveModel::require_password_change`]). The setting comes from
 //! [`SignInRules`], which `App::after_context` stores.
 //!
-//! A body that is not a JSON `{email, password}` is not a credential
+//! A body that is not a JSON `{email, password}`, with the scripts' optional
+//! `code`, is not a credential
 //! failure: it answers `422 invalid_body`, or `413 body_too_large` above the
 //! request body limit ([`super::json_rejection_response`]; the maintainer's
 //! answer of 2026-10-25, research: DECISIONS R15 (D74)). It is refused before
@@ -157,6 +204,12 @@
 //!   password whose issuer could not issue it now (ADR 0070 §2), with no
 //!   `mfa` cookie. The code completes it
 //!   ([`super::totp_step`]);
+//! - a script's sign-in that brings a right code with the password records
+//!   both steps on one transaction, the code's step against replay
+//!   included, and then removes the counter, sets `last_login_at` and writes
+//!   `login`, or, when the password must change first, neither of the two
+//!   ([`users::ActiveModel::record_sign_in_with_code`]). A wrong or used code
+//!   rolls all of it back and is counted as a failed sign-in (below);
 //! - every failed sign-in commits one transaction of its own before its
 //!   `401`: the throttle counters and, for an account that the sign-in finds,
 //!   `login_failed`, with `account_locked` when the failure locks the account
@@ -248,6 +301,7 @@ use super::{
         AdminOrPasswordChange, AdminSession, renewed_session_cookie, session_limits, session_times,
     },
     sign_in_connections, too_many_attempts_response,
+    two_factor::two_factor_settings,
 };
 use crate::{
     app::clock,
@@ -259,6 +313,8 @@ use crate::{
         session::{SessionScope, explicit_renewal},
         session_cookie::{MFA_LIFETIME_SECS, cleared_session_cookie, mfa_cookie, session_cookie},
         throttle::{Locked, ThrottleKey},
+        totp_enrolment::optional_typed_code,
+        totp_secret::TotpEncryptionKey,
     },
     dtos::admin::{
         auth::{
@@ -267,12 +323,13 @@ use crate::{
             unchanged_password_envelope, wrong_current_password_envelope,
         },
         error::ErrorCode,
+        two_factor::code_format_envelope,
     },
     models::{
         activity_log::RequestContext,
         login_throttle,
         sign_in_connections::SignInConnections,
-        users::{self, AcceptedSignIn, PasswordChangeCheck, SignInOutcome},
+        users::{self, AcceptedSignIn, CodeSignInOutcome, PasswordChangeCheck, SignInOutcome},
     },
     settings::{LoginThrottleSettings, Settings},
 };
@@ -387,13 +444,22 @@ pub async fn login(
         // The token travels only in an `HttpOnly` cookie, never in the
         // body (ADR 0006 §3).
         let token = right.token()?;
-        let (cookie, step) = match right.next {
+        let (cookie, step) = match *right.next {
             Next::Session(step) => {
                 let lifetime = right.jwt.expiration;
                 let cookie = session_cookie(&token, lifetime).map_err(Error::wrap)?;
                 (cookie, step.into())
             }
             Next::TwoFactor(_) => (mfa_cookie(&token).map_err(Error::wrap)?, LoginStep::Totp),
+            // `TwoFactor::Step` sends the browser's code to its own step;
+            // its body has no code.
+            Next::Code(..) => {
+                return Err(Error::string(
+                    "the browser sign-in was handed a script's code, which TwoFactor::Step rules \
+                     out",
+                )
+                .into());
+            }
         };
         Ok(format::render()
             .header(SET_COOKIE, cookie)
@@ -402,12 +468,14 @@ pub async fn login(
     .await
 }
 
-/// `POST /api/admin/auth/token`: signs a script in with an e-mail address
-/// and a password, and answers a Bearer token of a full `admin` session in
-/// the body (ADR 0006 §3).
+/// `POST /api/admin/auth/token`: signs a script in with an e-mail address,
+/// a password and, for an account with two-factor sign-in on, the code of
+/// its authenticator app, and answers a Bearer token of a full `admin`
+/// session in the body (ADR 0006 §3).
 ///
 /// - `ctx`: the application context; the handler takes the database, the app
-///   clock, the sign-in rules and the `auth.jwt` configuration from it.
+///   clock, the sign-in rules, the `auth.jwt` configuration and, with a code,
+///   the two-factor handle from it.
 /// - `client`: the request id and the client address, for the activity
 ///   entry.
 /// - `body`: the JSON body, or why it could not be read.
@@ -427,38 +495,69 @@ pub async fn login(
 /// and without a credential cookie the `Origin` check does not apply to it
 /// (ADR 0044 §2).
 ///
+/// Where [`login`] would go on to the TOTP step, the code of the body
+/// decides, once it is checked in the step that records the sign-in: a
+/// right one gives the token, or the `403` when the password must change
+/// first, and a missing, wrong or used one the `401` of a wrong password,
+/// counted (the module documentation says why). A code that is not six
+/// digits answers `422 totp.code_malformed` on `code` before any lookup; one
+/// that is blank is no code.
+///
 /// # Errors
 ///
-/// The errors of [`login`], and an internal error when the signed token
-/// cannot be read back for its `exp`, which only a defect can cause.
+/// The errors of [`login`]; an internal error when the signed token
+/// cannot be read back for its `exp`, which only a defect can cause; and,
+/// for a code, when the context has no two-factor handle, or the stored
+/// secret is missing or does not decrypt.
 #[debug_handler]
 pub async fn token(
     State(ctx): State<AppContext>,
     ClientContext(client): ClientContext,
     body: Result<Json<TokenRequest>, JsonRejection>,
 ) -> HandlerResult {
-    let request = match body {
+    let TokenRequest {
+        email,
+        password,
+        code,
+    } = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
-    let sign_in = SignIn {
-        email: &request.email,
-        password: request.password,
-        two_factor: TwoFactor::Refuse,
+    // Before any lookup, as the body is read: the same answer for every
+    // address, which tells nothing about the account or its two-factor
+    // (research: DECISIONS R54 (D240)).
+    let code = match optional_typed_code(code.as_deref()) {
+        Ok(code) => code,
+        Err(error) => return Ok(envelope_response(code_format_envelope(error))),
     };
-    sign_in_with_password(&ctx, client, sign_in, |right| match right.next {
-        Next::Session(PasswordStep::Done) => {
+    let code = match code {
+        Some(code) => Some(ScriptCode {
+            code,
+            key: two_factor_settings(&ctx)?.key,
+        }),
+        None => None,
+    };
+    let sign_in = SignIn {
+        email: &email,
+        password,
+        two_factor: TwoFactor::Code(code),
+    };
+    sign_in_with_password(&ctx, client, sign_in, |right| match *right.next {
+        Next::Session(PasswordStep::Done) | Next::Code(PasswordStep::Done, _) => {
             let token = right.token()?;
             let expires_at = token_expiry(&right.jwt.secret, &token)?;
             Ok(format::json(TokenResponse { token, expires_at })?)
         }
-        Next::Session(PasswordStep::ChangePassword) => {
+        // Built before the code is checked, as the token is; a wrong code
+        // replaces it with the `401` (`sign_in_with_password`).
+        Next::Session(PasswordStep::ChangePassword)
+        | Next::Code(PasswordStep::ChangePassword, _) => {
             Ok(error_response(ErrorCode::PasswordChangeRequired))
         }
-        // `TwoFactor::Refuse` counts such a sign-in as failed before any
-        // answer is built; never an `mfa` token for a script (ADR 0006 §3).
+        // `TwoFactor::Code` checks the code itself; never an `mfa` token
+        // for a script (ADR 0006 §3).
         Next::TwoFactor(_) => Err(Error::string(
-            "the scripts' sign-in was handed a two-factor step, which TwoFactor::Refuse rules out",
+            "the scripts' sign-in was handed a two-factor step, which TwoFactor::Code rules out",
         )
         .into()),
     })
@@ -467,25 +566,39 @@ pub async fn token(
 
 /// What a password sign-in does with the right password of an account that
 /// has two-factor sign-in on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TwoFactor {
     /// Goes on to the TOTP step, with an `mfa` token: the browser sign-in
     /// (ADR 0006 §4).
     Step,
-    /// Refuses it like a wrong password, counted: the scripts' sign-in, until
-    /// it takes the code in its own body (ADR 0006 §3; research: DECISIONS
-    /// R15 (D74)).
-    Refuse,
+    /// Checks the code that came with the password when it records the
+    /// sign-in: the scripts' sign-in (ADR 0006 §3). Without a code, the
+    /// sign-in fails like one with a wrong password, and is counted.
+    Code(Option<ScriptCode>),
+}
+
+/// The code that a script sends beside its password, with the key of the
+/// stored secret that it is checked against (ADR 0006 §3, §6).
+// No `Debug` on purpose: the code is a secret until it is used.
+struct ScriptCode {
+    /// The typed code, without white space
+    /// ([`optional_typed_code`]).
+    code: String,
+    /// The derived key of `settings.admin_auth.totp_encryption_key`.
+    key: TotpEncryptionKey,
 }
 
 /// How a sign-in with a right password goes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// No `Debug`, as for the `ScriptCode` in it.
 enum Next {
     /// A session of the step's scope opens now.
     Session(PasswordStep),
     /// The TOTP step comes first, and opens the session of the step's scope
     /// once the code is right (ADR 0006 §4, "Order of steps").
     TwoFactor(PasswordStep),
+    /// A session of the step's scope opens now if the code that came with
+    /// the password is right, which the record of the sign-in checks: the
+    /// scripts' sign-in of an account with two-factor on (ADR 0006 §3).
+    Code(PasswordStep, ScriptCode),
 }
 
 /// A password sign-in, as [`login`] and [`token`] hand it to
@@ -504,7 +617,7 @@ struct RightPassword<'a> {
     /// The account, as the sign-in checked it.
     user: &'a users::Model,
     /// How the sign-in goes on.
-    next: Next,
+    next: &'a Next,
     /// The `auth.jwt` configuration, which signs the token.
     jwt: &'a JwtConfig,
     /// The instant of the attempt, the token's `auth_time`.
@@ -516,7 +629,10 @@ impl RightPassword<'_> {
     /// step's scope for two hours, or an `mfa` token for
     /// [`MFA_LIFETIME_SECS`]. Either carries the attempt's instant as its
     /// `auth_time`, so the session that the TOTP step opens counts its
-    /// absolute limit from the password step (ADR 0006 §1).
+    /// absolute limit from the password step (ADR 0006 §1). A script's
+    /// session token is signed before its code is checked: the code's check
+    /// changes no `token_version`, so the token holds once the code is right,
+    /// and a wrong code drops it unsent.
     ///
     /// # Errors
     ///
@@ -528,8 +644,8 @@ impl RightPassword<'_> {
         let JwtConfig {
             secret, expiration, ..
         } = self.jwt;
-        let (scope, lifetime) = match self.next {
-            Next::Session(step) => (step.scope(), *expiration),
+        let (scope, lifetime) = match *self.next {
+            Next::Session(step) | Next::Code(step, _) => (step.scope(), *expiration),
             Next::TwoFactor(_) => (SessionScope::Mfa, MFA_LIFETIME_SECS),
         };
         let token = self
@@ -565,7 +681,9 @@ impl RightPassword<'_> {
 /// token. An account that changed between the password check and the write
 /// gets the failure's `401` and its `login_failed` entry, and no rehash; an
 /// attempt whose e-mail or client address others locked in the meantime gets
-/// the `429`.
+/// the `429`. A script's code is checked in that same record, so a missing,
+/// wrong or used one gets the failure's `401` too, in place of the answer
+/// that `answer` built.
 ///
 /// # Errors
 ///
@@ -601,6 +719,10 @@ where
     };
     let outcome =
         users::Model::authenticate(account, &hashing, password, force_change_short, now).await?;
+    // Without two-factor on, the outcome is never `TwoFactorDue`, so a code
+    // that a script sent is dropped unchecked: ADR 0006 §3 asks for one only
+    // "when the account has two-factor enabled" (research: DECISIONS R54
+    // (D240)).
     let (accepted, account_id) = match outcome {
         SignInOutcome::Busy(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
         SignInOutcome::Accepted(sign_in) => {
@@ -617,7 +739,11 @@ where
             let account_id = sign_in.user.id;
             let accepted = match two_factor {
                 TwoFactor::Step => Some((Next::TwoFactor(step), *sign_in)),
-                TwoFactor::Refuse => None,
+                TwoFactor::Code(Some(code)) => Some((Next::Code(step, code), *sign_in)),
+                // No code: a failed sign-in like a wrong password, and the
+                // same `401`, which does not tell that two-factor is on
+                // (ADR 0006 §3).
+                TwoFactor::Code(None) => None,
             };
             (accepted, Some(account_id))
         }
@@ -627,7 +753,7 @@ where
     let success = match &accepted {
         Some((next, sign_in)) => Some(answer(RightPassword {
             user: &sign_in.user,
-            next: *next,
+            next,
             jwt: ctx.config.get_jwt_config()?,
             now,
         })?),
@@ -654,7 +780,7 @@ where
 ///
 /// A step owns a clone of it, because it outlives a request that is dropped
 /// ([`SignInConnections::step`]; ADR 0057 §1, ADR 0060, ADR 0065, ADR 0066,
-/// ADR 0067, ADR 0069).
+/// ADR 0067, ADR 0069, ADR 0072).
 // No `Debug`, as for the `ThrottleKey` in it.
 #[derive(Clone)]
 pub(super) struct Attempt {
@@ -817,11 +943,14 @@ impl Attempt {
     /// - `account_id`: the account that the sign-in found, if it found one.
     ///
     /// Returns whether the sign-in holds. An accepted one whose account
-    /// changed meanwhile, or whose temporary password's issuer could not
-    /// issue it now ([`Attempt::complete`]), counts as a failure, in the
-    /// same step: waiting for a second place could take long enough to tell
-    /// that the password was right. Returns [`Locked`], with nothing counted,
-    /// when other attempts locked the e-mail or the client address while the
+    /// changed meanwhile, whose temporary password's issuer could not issue
+    /// it now (ADR 0070 §2), or whose script sent a wrong or used code
+    /// ([`Attempt::complete`]), counts as a failure, in the same step:
+    /// waiting for a second place could take long enough to tell that the
+    /// password was right, and a wrong code must be counted even when its
+    /// client has gone (ADR 0057 §1 and ADR 0072, as ADR 0067 §1 has it for
+    /// the browser's code). Returns [`Locked`], with nothing counted, when
+    /// other attempts locked the e-mail or the client address while the
     /// password was being verified.
     ///
     /// # Errors
@@ -858,8 +987,16 @@ impl Attempt {
     /// others locked the address meanwhile ([`Attempt::confirm_accepted`]), so
     /// a burst of guesses learns no more than the rules allow.
     ///
+    /// A script's sign-in that brought a code takes both steps here, on the
+    /// transaction that removes the counter: the password step's writes,
+    /// then the code's check against the locked row, with its step stored
+    /// ([`users::ActiveModel::record_sign_in_with_code`]). Only a right code
+    /// commits them, so the counter stays for a wrong or used one, which the
+    /// caller then counts.
+    ///
     /// - `next`: how the sign-in goes on. Either way the password was right,
-    ///   which resets the throttle when the session opens now (ADR 0023 §3).
+    ///   which resets the throttle when the session opens now (ADR 0023 §3),
+    ///   with the script's code right too.
     /// - `sign_in`: the sign-in whose password was right.
     ///
     /// Returns `true` once everything is committed. Returns [`Locked`] when
@@ -872,20 +1009,26 @@ impl Attempt {
     /// ([`users::ActiveModel::require_password_change`]) and of the password
     /// step that goes on to the TOTP step
     /// ([`users::ActiveModel::record_password_step`]) ask on the account's
-    /// locked row; the code step does not ask again (ADR 0070 §2). Nothing is
-    /// written then, the rehash included, and the caller counts the sign-in
-    /// as a failure.
+    /// locked row, a script's code step included, which takes the password
+    /// step first and so checks no code after such a refusal; the browser's
+    /// code step does not ask again (ADR 0070 §2). It is also `false` when a
+    /// script's code is wrong or used, or the session that its code would
+    /// open is not the one its answer was built for
+    /// ([`Attempt::check_script_code`]). Nothing is written then, the rehash
+    /// included, and the caller counts the sign-in as a failure.
     ///
     /// # Errors
     ///
-    /// [`ModelError`] when a write fails; every write is rolled back.
+    /// [`ModelError`] when a write fails, or when a script's code meets a
+    /// stored secret that is missing or does not decrypt; every write is
+    /// rolled back.
     async fn complete(
         &self,
         next: Next,
         sign_in: AcceptedSignIn,
     ) -> ModelResult<Result<bool, Locked>> {
         let txn = match next {
-            Next::Session(_) => match self.begin_accepted().await? {
+            Next::Session(_) | Next::Code(..) => match self.begin_accepted().await? {
                 Ok(txn) => txn,
                 Err(locked) => return Ok(Err(locked)),
             },
@@ -898,6 +1041,7 @@ impl Attempt {
                 self.db.begin().await?
             }
         };
+        let account_id = sign_in.user.id;
         let account = sign_in.into_active_model();
         let recorded = match next {
             Next::Session(PasswordStep::Done) => {
@@ -907,6 +1051,10 @@ impl Attempt {
                 account.require_password_change(&txn).await?
             }
             Next::TwoFactor(step) => account.record_password_step(&txn, step).await?,
+            Next::Code(step, code) => {
+                let check = self.check_script_code(&txn, account, account_id, step, code);
+                check.await?
+            }
         };
         let recorded = recorded.is_some();
         if recorded {
@@ -917,6 +1065,105 @@ impl Attempt {
             txn.rollback().await?;
         }
         Ok(Ok(recorded))
+    }
+
+    /// Records a script's sign-in whose password was right on `txn`, if the
+    /// code that came with the password is right
+    /// ([`users::ActiveModel::record_sign_in_with_code`]).
+    ///
+    /// - `txn`: the transaction of the record, on which the throttle counter
+    ///   is removed. The caller commits it when this returns the account,
+    ///   and rolls it back otherwise.
+    /// - `account`: the active model of the sign-in whose password was right.
+    /// - `account_id`: its account's id, for the log.
+    /// - `step`: what the password rules decided for the right password.
+    /// - `code`: the code that came with the password, and the key of the
+    ///   stored secret.
+    ///
+    /// Returns the account as stored afterwards, or `None` when the code is
+    /// wrong or was used already, the account changed since its password
+    /// was checked, or its password is a temporary one whose issuer could
+    /// not issue it now, which the password step asks before the code is
+    /// checked (ADR 0070 §2, ADR 0072 §1: the password before the code); the
+    /// caller then counts a failed sign-in. Each is logged at `DEBUG` with
+    /// the account's id, never the code.
+    ///
+    /// The answer was built from `step` before this runs (the token, or the
+    /// `403`), while the code's check decides the session again from the
+    /// locked row, as the browser's TOTP step does. The two agree unless the
+    /// account's password rules changed outside backend3 between the
+    /// password check and the row lock (a temporary password's expiry set
+    /// without ending the sessions, which the record's `UPDATE` does not
+    /// compare). Such a sign-in is refused as one whose account changed, so
+    /// that a script never gets an `admin` token for a row that records a
+    /// due password change; the next attempt sees the new rules (research:
+    /// DECISIONS R54 (D240)).
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError`] when a write fails, or when the stored secret is
+    /// missing or does not decrypt (a defect, not a wrong code).
+    async fn check_script_code(
+        &self,
+        txn: &DatabaseTransaction,
+        account: users::ActiveModel,
+        account_id: i64,
+        step: PasswordStep,
+        code: ScriptCode,
+    ) -> ModelResult<Option<users::Model>> {
+        let ScriptCode { code, key } = code;
+        let checked =
+            account.record_sign_in_with_code(txn, step, &key, &code, self.now, self.client.clone());
+        Ok(match checked.await? {
+            CodeSignInOutcome::SignedIn {
+                user,
+                step: settled,
+            } if settled == step => Some(*user),
+            CodeSignInOutcome::SignedIn { step: settled, .. } => {
+                tracing::debug!(
+                    user_id = account_id,
+                    answered = ?step,
+                    ?settled,
+                    "scripts' sign-in: the account's password rules changed since its password \
+                     was checked"
+                );
+                None
+            }
+            CodeSignInOutcome::WrongCode(rejection) => {
+                tracing::debug!(
+                    user_id = account_id,
+                    ?rejection,
+                    "scripts' sign-in: wrong code"
+                );
+                None
+            }
+            // The record checks the app's code only: a recovery code is
+            // taken only at the browser's TOTP step, never with a script's
+            // password (ADR 0006 §3, §4), so this does not come back from
+            // it. Were it to, nothing was written, and the sign-in fails as
+            // with a wrong code.
+            CodeSignInOutcome::WrongRecoveryCode => {
+                tracing::debug!(
+                    user_id = account_id,
+                    "scripts' sign-in: wrong recovery code"
+                );
+                None
+            }
+            // The password step's `UPDATE` found the account changed, or,
+            // once it matched and locked the row, its temporary password's
+            // issuer could not issue it now (ADR 0070 §2), or the code's check
+            // found two-factor off or the temporary password expired: changes
+            // between the password check and the lock, the last two outside
+            // backend3.
+            CodeSignInOutcome::SessionEnded | CodeSignInOutcome::PasswordExpired => {
+                tracing::debug!(
+                    user_id = account_id,
+                    "scripts' sign-in: the account changed since its password was checked, \
+                     or its temporary password's issuer could not issue it now"
+                );
+                None
+            }
+        })
     }
 
     /// Counts this attempt as failed, with the activity entries of a known

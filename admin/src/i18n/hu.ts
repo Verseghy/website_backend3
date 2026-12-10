@@ -552,10 +552,38 @@ export const hu = {
       fields: {
         title: "Cím",
         slug: "URL-név",
-        // Published or hidden, shown as `enums.page_state`.
+        internal_note: "Belső megjegyzés",
+        seo_description: "SEO-leírás",
+        // Published or hidden, shown as `enums.page_state`; the form's
+        // switch is labelled `enums.page_state.published`.
         published: "Állapot",
         updated_at: "Utolsó módosítás",
       },
+      // The help texts under the inputs (SHR-08): where the public site shows
+      // the value. The page's address is its „link”, because „cím” is also
+      // the page's title on this form (ADR 0021 §6: one term per concept).
+      // `slug` is the create form's, where an empty slug is made from the
+      // title; `slug_edit` the edit form's, where it is required (ADR 0018
+      // §2.3).
+      help: {
+        slug: "Az oldal linkjének vége a honlapon (/information/…). Csak kisbetű (a–z), számjegy és kötőjel lehet benne. Ha üresen hagyod, a címből készül; a cím módosítása nem változtatja meg.",
+        slug_edit:
+          "Az oldal linkjének vége a honlapon (/information/…). Csak kisbetű (a–z), számjegy és kötőjel lehet benne. A cím módosítása nem változtatja meg.",
+        internal_note: "Csak itt, az adminban látszik, a honlapon nem.",
+        seo_description:
+          "A keresők a találatok között, a megosztott hivatkozások az előnézetükben mutatják az oldal leírásaként.",
+        published:
+          "Bekapcsolva az oldal a mentés után megjelenik a honlapon, kikapcsolva rejtett.",
+      },
+      // Under the slug of a published page whose slug the form changes
+      // (ADR 0018 §2.3).
+      slug_change_warning:
+        "Ez az oldal közzé van téve: ha megváltoztatod az URL-nevét, a régi linkje nem működik tovább, és a máshonnan rá mutató hivatkozások sem.",
+      // The edit page's button (ADR 0018 §2.5), and the hint of a hidden
+      // page, for which it is disabled.
+      open_on_site: "Megnyitás a honlapon",
+      open_on_site_hidden:
+        "A rejtett oldal nem látszik a honlapon. Kapcsold be a „Közzétéve” kapcsolót, és mentsd az oldalt!",
     },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
@@ -972,7 +1000,7 @@ export const hu = {
       totp_enabled: "Kétlépcsős azonosítás bekapcsolása",
       totp_disabled: "Kétlépcsős azonosítás kikapcsolása",
       totp_reset: "Kétlépcsős azonosítás alaphelyzetbe állítása",
-      recovery_code_used: "Belépés helyreállító kóddal",
+      recovery_code_used: "Helyreállító kód használata",
       recovery_codes_regenerated: "Új helyreállító kódok",
       account_locked: "Bejelentkezési zárolás",
       account_unlocked: "Bejelentkezési zárolás feloldása",
@@ -1013,6 +1041,10 @@ export const hu = {
       totp_intro:
         "Írd be a hitelesítő alkalmazásod által most mutatott hatjegyű kódot.",
       totp_back: "Vissza",
+      // The code step with a recovery code in place of the app's code
+      // (ADR 0006 §4, §6).
+      recovery_intro:
+        "Írd be az egyik helyreállító kódodat. Mindegyik kód csak egyszer használható.",
       // `401 unauthorized` at the code step: its five minutes are over, or
       // the account changed since the password step.
       totp_expired:
@@ -1074,6 +1106,8 @@ export const hu = {
         "Bekapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
       disable_intro:
         "A kikapcsoláshoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot.",
+      disable_recovery_intro:
+        "A kikapcsoláshoz add meg a jelszavadat és az egyik helyreállító kódodat.",
       disable: "Kikapcsolás",
       disabled:
         "Kikapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
@@ -1082,6 +1116,36 @@ export const hu = {
       // 30 seconds were used already (ADR 0006 §6, "Replay").
       code_wrong:
         "A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját!",
+      // The recovery codes, „Helyreállító kódok” (ADR 0006 §6): ten codes
+      // that each stand in for the app's code once, at the sign-in and to
+      // turn two-factor off.
+      recovery_code: "Helyreállító kód",
+      recovery_code_hint:
+        "Tíz betű és számjegy, ahogy leírtad; a kötőjel elhagyható.",
+      use_recovery_code: "Helyreállító kódot használok",
+      use_app_code: "A hitelesítő alkalmazás kódját használom",
+      // The `401 invalid_credentials` at `recovery_code`: none of the
+      // account's unused codes.
+      recovery_code_wrong: "A helyreállító kód hibás, vagy már felhasználtad.",
+      recovery_codes_title: "Helyreállító kódok",
+      recovery_codes_intro:
+        "Ha nem éred el a hitelesítő alkalmazást, egy helyreállító kóddal is bejelentkezhetsz. Mindegyik kód csak egyszer használható.",
+      // Shown once, with a new set; the server keeps only their hashes.
+      codes_shown:
+        "Írd le vagy nyomtasd ki ezeket a kódokat, és őrizd őket biztonságos helyen. Ha nem éred el a hitelesítő alkalmazást, mindegyikkel egyszer bejelentkezhetsz. A kódokat csak most mutatjuk meg.",
+      codes_saved: "Elmentettem a kódokat",
+      regenerate: "Új helyreállító kódok",
+      regenerate_intro:
+        "Az új kódokhoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot. A régi kódok ezzel érvénytelenné válnak.",
+      regenerate_submit: "Új kódok kérése",
+      // A new set ends no session: ADR 0006 §2 names only turning
+      // two-factor on and off among the events that end every session.
+      regenerated:
+        "Új helyreállító kódokat kaptál; a régiek már nem érvényesek.",
+      // No answer, or one without the new codes: the old set may be void
+      // all the same.
+      regenerate_failed:
+        "Nem tudjuk, sikerült-e az új kódok kérése. Kérj új kódokat még egyszer, mert lehet, hogy a régiek már nem érvényesek!",
       // No answer, or one without a readable envelope: a turn-on or turn-off
       // may have happened all the same.
       failed:
@@ -1307,9 +1371,11 @@ export const hu = {
     // A field of a create or an update that the server cannot store (the
     // write contract, SHR-13). `field` names the input, so the form shows
     // these at it: they speak of „ez a mező” and never name the field.
-    // `field_too_long` gets `max`, the limit in characters.
+    // `field_too_long` gets `max`, the limit in characters, and
+    // `field_too_short` `min`, the least number of characters.
     field_required: "Ezt a mezőt ki kell tölteni.",
     field_too_long: "Legfeljebb %{max} karakter lehet.",
+    field_too_short: "Legalább %{min} karakter legyen.",
     field_invalid_character:
       "A szöveg nem tárolható vezérlőkaraktert (U+0000) tartalmaz. Töröld, vagy írd be újra a szöveget!",
     field_invalid_color:
@@ -1359,7 +1425,8 @@ export const hu = {
     // ADR 0018 §1.3 gives this text.
     "post.date_required": "A dátum megadása kötelező.",
     // The writer lock, for publishing a post and for every save of a published
-    // one, and for a changed „Kiemelt”. ADR 0018 §1.2 gives both texts.
+    // one, its move to the trash and its restore included, and for a changed
+    // „Kiemelt”. ADR 0018 §1.2 gives both texts.
     "post.published_locked":
       "Közzétett bejegyzést csak a »Bejegyzések közzététele« jogosultsággal lehet módosítani.",
     "post.featured_requires_publish":
@@ -1373,6 +1440,19 @@ export const hu = {
     // 0018 §1.5).
     "post.not_draft":
       "Előnézeti linkje csak piszkozatnak van, ez a bejegyzés már közzé van téve.",
+    // A restore from the trash while the post's author is in the trash (ADR
+    // 0011 §3). It belongs to no field, so it is a notification; `author` is
+    // the author's name.
+    "post.restore_author_trashed":
+      "A bejegyzés nem állítható vissza, mert a szerzője, „%{author}”, a lomtárban van. Előbb a szerzőt állítsd vissza!",
+    // A slug with another character than a to z, the digits and the hyphen
+    // (ADR 0018 §2.3): the server never changes a typed slug.
+    "page.slug_invalid":
+      "Az URL-névben csak kisbetű (a–z), számjegy és kötőjel lehet, ékezetes betű, nagybetű és szóköz nem.",
+    // A slug that another live page has (ADR 0021 §4's 409 row); `slug` is
+    // the slug as stored, typed or made from the title. It names no empty
+    // field as a way out: an edit refuses one (ADR 0018 §2.3).
+    "page.slug_taken": "Már van „%{slug}” URL-nevű oldal. Adj meg másikat!",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":
@@ -1441,6 +1521,8 @@ export const hu = {
     "totp.not_started":
       "A beállítást újra kell kezdeni. Kattints a Bekapcsolás gombra!",
     "totp.code_malformed": "A kód hat számjegyből áll.",
+    "totp.recovery_code_malformed":
+      "A helyreállító kód tíz betűből és számjegyből áll.",
     // A wrong first code of a set-up; it is not counted as a failed sign-in.
     "totp.code_wrong":
       "A kód hibás. Írd be a hitelesítő alkalmazás által most mutatott kódot!",

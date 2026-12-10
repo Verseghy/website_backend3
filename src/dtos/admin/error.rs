@@ -47,7 +47,8 @@
 //!
 //! The shared write contract (the first writes, labels, parity SHR-10 and
 //! SHR-13) adds the refusals of a field that a create or an update cannot
-//! store: `field_required`, `field_too_long` (`params`: `max`),
+//! store: `field_required`, `field_too_long` (`params`: `max`), with the
+//! page's title `field_too_short` (`params`: `min`),
 //! `field_invalid_character`, `field_invalid_color`, with the first calendar
 //! day (the post's) `field_invalid_day` (`params`: `max_year`), since the own
 //! account page `field_invalid_email`, with the first entity image (the
@@ -75,6 +76,13 @@
 //! token for a post that is published: only a draft has a preview link (ADR
 //! 0018 §1.5), whoever asks, so it is no `403` of the writer lock.
 //!
+//! The page writes (parity PAGE-01, PAGE-02; ADR 0018 §2.1, §2.3) add the
+//! `422` `page.slug_invalid`, a typed URL-név that the slug CHECK of the
+//! `pages` table would refuse, and the `409` `page.slug_taken`, a URL-név
+//! that a live page already has: the partial unique index decides, as for
+//! a label's name. Both are the page's own, since no other resource has a
+//! slug.
+//!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
 //! It is a code of its own, because its message names the live label and
@@ -82,7 +90,11 @@
 //! authors' trash adds the first refusals for rows that depend on the record
 //! (ADR 0011 §3, §6), `author.has_live_posts` of a delete and
 //! `author.has_posts` of a purge: two codes, because only the second message
-//! speaks of the posts in the trash.
+//! speaks of the posts in the trash. The posts' trash adds
+//! `post.restore_author_trashed`, the `409` of a restore while the post's
+//! author is in the trash (ADR 0011 §3), whose message names the author; the
+//! writer lock refuses a delete or a restore of a published post with
+//! `post.published_locked`, as it does a save (ADR 0018 §1.2).
 //!
 //! The own password change adds the two refusals of the password rule
 //! (ADR 0006 §6), `password.too_short` and `password.too_long`
@@ -97,12 +109,14 @@
 //! Two-factor sign-in on the own account page (ADR 0006 §6) adds the `409`s
 //! of a state that another tab may have changed, `totp.already_enabled`,
 //! `totp.not_enabled` and `totp.not_started`, and the `422`s of a typed code,
-//! `totp.code_malformed` and the set-up's `totp.code_wrong`. A wrong current
+//! `totp.code_malformed` and the set-up's `totp.code_wrong`, and the `422` of a
+//! typed recovery code, `totp.recovery_code_malformed`. A wrong current
 //! password of either change is `invalid_credentials` with the `field`
 //! `current_password` (for the set-up, ADR 0069). A wrong code that should
-//! turn two-factor off is `invalid_credentials` with the `field` `code`, a
-//! failed attempt on the sign-in throttle like a wrong current password
-//! (`dtos::admin::two_factor`).
+//! turn two-factor off is `invalid_credentials` with the `field` `code`, and
+//! a wrong recovery code `invalid_credentials` with the `field`
+//! `recovery_code`, each a failed attempt on the sign-in throttle like a
+//! wrong current password (`dtos::admin::two_factor`).
 //!
 //! The user editor adds `user.own_email`, the `403` of a save that changes the
 //! e-mail address of the account that makes it: that takes the current
@@ -290,6 +304,10 @@ pub enum ErrorCode {
     /// limit, counted in characters once trimmed. `field`: the field;
     /// `params`: `max`, the limit.
     FieldTooLong,
+    /// `422`: a text field of a create or an update is shorter than its
+    /// least length, counted in characters once trimmed, but not empty.
+    /// `field`: the field; `params`: `min`, the least length.
+    FieldTooShort,
     /// `422`: a text field of a create or an update holds the character
     /// U+0000, which the database cannot store. `field`: the field.
     FieldInvalidCharacter,
@@ -343,7 +361,8 @@ pub enum ErrorCode {
     #[serde(rename = "post.date_required")]
     PostDateRequired,
     /// `403`: publishing a post, or a save of a published one, also to
-    /// unpublish it, by an account without `publish posts`.
+    /// unpublish it, or a move of a published post to the trash or its
+    /// restore, by an account without `publish posts`.
     #[serde(rename = "post.published_locked")]
     PostPublishedLocked,
     /// `403`: a save that changes whether a post is featured, by an account
@@ -362,6 +381,19 @@ pub enum ErrorCode {
     /// has a preview link; a published post is seen at its public address.
     #[serde(rename = "post.not_draft")]
     PostNotDraft,
+    /// `409`: a post cannot be restored from the trash while its author is in
+    /// the trash. `params`: `author`, the author's name.
+    #[serde(rename = "post.restore_author_trashed")]
+    PostRestoreAuthorTrashed,
+    /// `422`: a page's URL-név (slug) holds a character other than the
+    /// lowercase letters `a` to `z`, the digits and `-`. `field`: `slug`.
+    #[serde(rename = "page.slug_invalid")]
+    PageSlugInvalid,
+    /// `409`: a page that is not in the trash already has the URL-név (slug).
+    /// `field`: `slug`; `params`: `slug`, the slug that the save would have
+    /// stored, typed or made from the title.
+    #[serde(rename = "page.slug_taken")]
+    PageSlugTaken,
     /// `409`: another account, one in the trash included, already has the
     /// e-mail address, compared without regard to case. `field`: `email`;
     /// `params`: `email`, the address as sent, trimmed.
@@ -470,6 +502,11 @@ pub enum ErrorCode {
     /// code now. `field`: the code.
     #[serde(rename = "totp.code_wrong")]
     TotpCodeWrong,
+    /// `422`: a recovery code is not ten characters of its alphabet, once its
+    /// white space and hyphens are dropped (`domain::recovery_codes`).
+    /// `field`: the recovery code.
+    #[serde(rename = "totp.recovery_code_malformed")]
+    TotpRecoveryCodeMalformed,
     /// `422`: a reset link sets no password. It is unknown, used or expired,
     /// a newer one replaced it, or the account or its issuer changed
     /// meanwhile; the body never says which
@@ -556,6 +593,7 @@ impl ErrorCode {
             // (SHR-13).
             | Self::FieldRequired
             | Self::FieldTooLong
+            | Self::FieldTooShort
             | Self::FieldInvalidCharacter
             | Self::FieldInvalidColor
             | Self::FieldInvalidDay
@@ -566,6 +604,7 @@ impl ErrorCode {
             | Self::PostDateRequired
             | Self::PostAuthorRequired
             | Self::PostIndexImageRequired
+            | Self::PageSlugInvalid
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
@@ -577,6 +616,7 @@ impl ErrorCode {
             // A typed code of two-factor sign-in (ADR 0006 §6).
             | Self::TotpCodeMalformed
             | Self::TotpCodeWrong
+            | Self::TotpRecoveryCodeMalformed
             // A one-time reset link (ADR 0006 §5).
             | Self::ResetInvalidOrExpired => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
@@ -587,6 +627,8 @@ impl ErrorCode {
             | Self::AuthorHasLivePosts
             | Self::AuthorHasPosts
             | Self::PostNotDraft
+            | Self::PostRestoreAuthorTrashed
+            | Self::PageSlugTaken
             | Self::UserEmailTaken
             | Self::MediaNameTaken
             | Self::MediaFileExists
@@ -675,6 +717,7 @@ impl ErrorCode {
             // fallbacks.
             Self::FieldRequired => "The field is required",
             Self::FieldTooLong => "The field is longer than its limit",
+            Self::FieldTooShort => "The field is shorter than its least length",
             Self::FieldInvalidCharacter => "The field holds a character that cannot be stored",
             Self::FieldInvalidColor => "The colour is not of the form #rrggbb",
             Self::FieldInvalidDay => "The day cannot be stored",
@@ -702,7 +745,8 @@ impl ErrorCode {
             }
             Self::PostDateRequired => "The post's date is required",
             Self::PostPublishedLocked => {
-                "Publishing a post and saving a published one need the permission `publish posts`"
+                "Publishing a post, and saving, deleting or restoring a published one, need the \
+                 permission `publish posts`"
             }
             Self::PostFeaturedRequiresPublish => {
                 "Changing whether a post is featured needs the permission `publish posts`"
@@ -714,6 +758,13 @@ impl ErrorCode {
             Self::PostNotDraft => {
                 "Only a draft has a preview link to replace; the post is published"
             }
+            Self::PostRestoreAuthorTrashed => {
+                "The post cannot be restored while its author is in the trash; restore the author first"
+            }
+            Self::PageSlugInvalid => {
+                "The slug may hold only the lowercase letters a to z, the digits and hyphens"
+            }
+            Self::PageSlugTaken => "A page that is not in the trash already has this slug",
             Self::UserEmailTaken => {
                 "Another account already has this e-mail address, compared without regard to case"
             }
@@ -765,6 +816,7 @@ impl ErrorCode {
             Self::TotpCodeWrong => {
                 "The code is not the authenticator app's current code for the new secret"
             }
+            Self::TotpRecoveryCodeMalformed => "The recovery code is not ten letters and digits",
             Self::ResetInvalidOrExpired => "The reset link is invalid or has expired",
         }
     }
@@ -900,6 +952,7 @@ mod tests {
             (ErrorCode::SearchInvalidTerm, 422, "search.invalid_term"),
             (ErrorCode::FieldRequired, 422, "field_required"),
             (ErrorCode::FieldTooLong, 422, "field_too_long"),
+            (ErrorCode::FieldTooShort, 422, "field_too_short"),
             (
                 ErrorCode::FieldInvalidCharacter,
                 422,
@@ -938,6 +991,13 @@ mod tests {
                 "post.index_image_required",
             ),
             (ErrorCode::PostNotDraft, 409, "post.not_draft"),
+            (
+                ErrorCode::PostRestoreAuthorTrashed,
+                409,
+                "post.restore_author_trashed",
+            ),
+            (ErrorCode::PageSlugInvalid, 422, "page.slug_invalid"),
+            (ErrorCode::PageSlugTaken, 409, "page.slug_taken"),
             (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
             (ErrorCode::UserOwnEmail, 403, "user.own_email"),
             (ErrorCode::UserOwnGrants, 403, "user.own_grants"),
@@ -966,6 +1026,11 @@ mod tests {
             (ErrorCode::TotpNotStarted, 409, "totp.not_started"),
             (ErrorCode::TotpCodeMalformed, 422, "totp.code_malformed"),
             (ErrorCode::TotpCodeWrong, 422, "totp.code_wrong"),
+            (
+                ErrorCode::TotpRecoveryCodeMalformed,
+                422,
+                "totp.recovery_code_malformed",
+            ),
             (
                 ErrorCode::ResetInvalidOrExpired,
                 422,
@@ -1030,7 +1095,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

@@ -89,20 +89,21 @@ use crate::support::{
 };
 
 const LOGIN: &str = "/api/admin/auth/login";
-const TOTP: &str = "/api/admin/auth/totp";
+pub(super) const TOTP: &str = "/api/admin/auth/totp";
 const ME: &str = "/api/admin/auth/me";
 /// The attributes of both cookies of the admin (ADR 0006 §1, §4).
 const ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/";
 /// Ends a test that would hang; no passing test waits this long.
-const HANG: Duration = Duration::from_secs(120);
+pub(super) const HANG: Duration = Duration::from_secs(120);
 /// The cookie's account lookup (`users::Model::find_by_pid`), the code
 /// step's first step, as `pg_stat_activity` shows it, for
-/// [`until_a_statement_waits`].
-const LOOKUP: &str = "SELECT%FROM \"users\"%";
+/// [`until_a_statement_waits`]. It matches the password sign-in's lookup
+/// (`users::Model::find_for_sign_in`) too.
+pub(super) const LOOKUP: &str = "SELECT%FROM \"users\"%";
 /// The throttle check (`login_throttle::throttle_check`), the code step's
 /// second step, as `pg_stat_activity` shows it, for
 /// [`until_a_statement_waits`].
-const THROTTLE_CHECK: &str = "SELECT account.failures%";
+pub(super) const THROTTLE_CHECK: &str = "SELECT account.failures%";
 
 /// The invented secret of every account below.
 fn secret() -> TotpSecret {
@@ -124,7 +125,7 @@ pub(super) fn code_at(now: DateTime<Utc>, offset: i64) -> String {
 }
 
 /// A code that no step around `now` has, so it is wrong whatever was used.
-fn wrong_code(now: DateTime<Utc>) -> String {
+pub(super) fn wrong_code(now: DateTime<Utc>) -> String {
     let window: Vec<String> = (-SKEW_STEPS..=SKEW_STEPS)
         .map(|offset| code_at(now, offset))
         .collect();
@@ -165,7 +166,7 @@ pub(super) async fn two_factor_account(
 
 /// Changes the stored row of `user` with `columns`, outside every write of
 /// backend3, and returns it as stored.
-async fn update(ctx: &AppContext, user: &Model, columns: ActiveModel) -> Model {
+pub(super) async fn update(ctx: &AppContext, user: &Model, columns: ActiveModel) -> Model {
     Entity::update_many()
         .set(columns)
         .filter(Column::Id.eq(user.id))
@@ -176,7 +177,11 @@ async fn update(ctx: &AppContext, user: &Model, columns: ActiveModel) -> Model {
 }
 
 /// The browser's password step for `email` with `password`.
-async fn password_step(server: &TestServer, email: &str, password: &str) -> TestResponse {
+pub(super) async fn password_step(
+    server: &TestServer,
+    email: &str,
+    password: &str,
+) -> TestResponse {
     server
         .post(LOGIN)
         .add_header("x-forwarded-for", CLIENT)
@@ -222,7 +227,11 @@ pub(super) async fn code_step(
 }
 
 /// Posts `body` to the code step with the `Cookie` header `cookie`.
-async fn code_step_body(server: &TestServer, cookie: Option<&str>, body: &Value) -> TestResponse {
+pub(super) async fn code_step_body(
+    server: &TestServer,
+    cookie: Option<&str>,
+    body: &Value,
+) -> TestResponse {
     let request = server
         .post(TOTP)
         .add_header(ORIGIN, ADMIN_ORIGIN)
@@ -237,7 +246,7 @@ async fn code_step_body(server: &TestServer, cookie: Option<&str>, body: &Value)
 
 /// The code step's request with `token` in the `mfa` cookie and `body`, for a
 /// router whose client the test can disconnect ([`disconnect_once`]).
-fn code_request(token: &str, body: &Value) -> Request<Body> {
+pub(super) fn code_request(token: &str, body: &Value) -> Request<Body> {
     Request::post(TOTP)
         .header(CONTENT_TYPE, "application/json")
         .header(COOKIE, mfa_cookie_header(token))
@@ -259,7 +268,11 @@ fn code_body_of_length(code: &str, len: usize) -> String {
 /// Counts `count` failures of [`EMAIL`] at [`instant`] on a transaction of
 /// `pool` and returns it uncommitted, so that a later count of the same
 /// address waits for it.
-async fn failing(ctx: &AppContext, pool: &DatabaseConnection, count: u32) -> DatabaseTransaction {
+pub(super) async fn failing(
+    ctx: &AppContext,
+    pool: &DatabaseConnection,
+    count: u32,
+) -> DatabaseTransaction {
     let throttle = sign_in_rules(ctx).expect("rules").throttle;
     let txn = pool.begin().await.expect("begin");
     for _ in 0..count {
@@ -279,7 +292,7 @@ async fn failing(ctx: &AppContext, pool: &DatabaseConnection, count: u32) -> Dat
 /// - `db`: a pool for the poll; its own query waits for nothing.
 /// - `like`: a `LIKE` pattern of the statement's text, without a single
 ///   quote: [`LOOKUP`] or [`THROTTLE_CHECK`].
-async fn until_a_statement_waits(db: &DatabaseConnection, like: &str) {
+pub(super) async fn until_a_statement_waits(db: &DatabaseConnection, like: &str) {
     let sql = format!(
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
          AND wait_event_type = 'Lock' AND query LIKE '{like}'"
@@ -301,7 +314,7 @@ async fn until_a_statement_waits(db: &DatabaseConnection, like: &str) {
 }
 
 /// The claims of `token`, which must validate with the configured secret.
-fn claims(ctx: &AppContext, token: &str) -> Value {
+pub(super) fn claims(ctx: &AppContext, token: &str) -> Value {
     let data = JWT::new(&jwt_secret(ctx))
         .validate(token)
         .expect("a valid token");
@@ -338,7 +351,7 @@ pub(super) async fn me_scope(server: &TestServer, token: &str) -> Result<String,
 }
 
 /// The actions of every activity entry, oldest first.
-async fn actions(ctx: &AppContext) -> Vec<String> {
+pub(super) async fn actions(ctx: &AppContext) -> Vec<String> {
     entries(ctx)
         .await
         .into_iter()
@@ -347,7 +360,7 @@ async fn actions(ctx: &AppContext) -> Vec<String> {
 }
 
 /// The failures of every throttle counter of an e-mail address.
-async fn counted(ctx: &AppContext) -> Vec<i32> {
+pub(super) async fn counted(ctx: &AppContext) -> Vec<i32> {
     let rows = login_throttle_accounts::Entity::find().all(&ctx.db).await;
     rows.expect("read the counters")
         .into_iter()
@@ -861,10 +874,11 @@ async fn a_code_step_without_a_free_place_answers_503_and_counts_nothing() {
     .await;
 }
 
-/// The answer to `request`, a code step, when its step that reads `table`
-/// waits for a lock on that table with the only place of `connections`, and
-/// another step queues for the place meanwhile: the code step's next step
-/// then finds no place in time.
+/// The answer to `request`, a code step or a script's sign-in with its
+/// code (`auth_token_totp.rs`), when its step that reads `table` waits for a
+/// lock on that table with the only place of `connections`, and another step
+/// queues for the place meanwhile: the request's next step then finds no
+/// place in time.
 ///
 /// - `ctx`: the test's context; the poll uses its pool.
 /// - `connections`: the sign-ins' places, one in all, which the handler
@@ -872,8 +886,8 @@ async fn a_code_step_without_a_free_place_answers_503_and_counts_nothing() {
 /// - `pool`: a second pool, whose transaction holds the lock.
 /// - `(table, statement)`: the table that the held step reads, and its
 ///   statement for [`until_a_statement_waits`].
-/// - `request`: the code step's request, not yet sent.
-async fn answer_after_a_held_step(
+/// - `request`: the request, not yet sent.
+pub(super) async fn answer_after_a_held_step(
     ctx: &AppContext,
     connections: &SignInConnections,
     pool: &DatabaseConnection,
