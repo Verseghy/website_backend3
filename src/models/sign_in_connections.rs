@@ -37,10 +37,12 @@
 //!   own password change, ADR 0060 for the own e-mail address change, ADR 0065
 //!   for every check of the current password on the own account page, such as
 //!   turning two-factor sign-in on (ADR 0069) or off, ADR 0066 for the use of
-//!   a reset link (research: DECISIONS R50 (D219)), and ADR 0067 for the
+//!   a reset link (research: DECISIONS R50 (D219)), ADR 0067 for the
 //!   sign-in's TOTP step, which checks a code (research: DECISIONS R51
-//!   (D229)). The steps of any other check of a password or a code may run on
-//!   only once an ADR names that check.
+//!   (D229)), and ADR 0072 for the code that a script's sign-in sends with
+//!   its password, which the step that records that sign-in checks (research:
+//!   DECISIONS R54 (D239)). The steps of any other check of a password or a
+//!   code may run on only once an ADR names that check.
 //!
 //! Three rules for callers:
 //!
@@ -129,10 +131,10 @@ impl SignInConnections {
     ///
     /// The request normally awaits the work. After a disconnect it runs on and
     /// nobody awaits it: the one exception to ADR 0016 §3, accepted in ADR 0057
-    /// §1, ADR 0060, ADR 0065, ADR 0066 and ADR 0067. No job is handed over
-    /// that has to be done later: the client was promised nothing, and work
-    /// that the end of the process cuts short is rolled back and needs no
-    /// retry.
+    /// §1, ADR 0060, ADR 0065, ADR 0066, ADR 0067 and ADR 0072. No job is
+    /// handed over that has to be done later: the client was promised
+    /// nothing, and work that the end of the process cuts short is rolled
+    /// back and needs no retry.
     ///
     /// # Errors
     ///

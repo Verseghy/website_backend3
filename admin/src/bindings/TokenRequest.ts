@@ -2,10 +2,14 @@
 
 /**
  * The body of a script's sign-in: the account's e-mail address and
- * password.
+ * password, and the code that the authenticator app shows now when the
+ * account has two-factor sign-in on (ADR 0006 §3).
  *
- * Read only from a JSON object with exactly these two string members, as
- * the browser sign-in's body is.
+ * Read only from a JSON object with the string members `email` and
+ * `password`, an optional `code`, and no other member. White space in the
+ * code is dropped; what is left must be six digits, whatever the account.
+ * An account without two-factor sign-in needs no code, and one that is sent
+ * for it is not checked any further.
  */
 export type TokenRequest = { 
 /**
@@ -15,4 +19,9 @@ email: string,
 /**
  * The password as typed.
  */
-password: string, };
+password: string, 
+/**
+ * The code the authenticator app shows now, as typed. Left out, `null`,
+ * empty or only white space, it is no code.
+ */
+code?: string, };

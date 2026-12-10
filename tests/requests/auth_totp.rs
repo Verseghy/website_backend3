@@ -97,7 +97,8 @@ const ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/";
 pub(super) const HANG: Duration = Duration::from_secs(120);
 /// The cookie's account lookup (`users::Model::find_by_pid`), the code
 /// step's first step, as `pg_stat_activity` shows it, for
-/// [`until_a_statement_waits`].
+/// [`until_a_statement_waits`]. It matches the password sign-in's lookup
+/// (`users::Model::find_for_sign_in`) too.
 pub(super) const LOOKUP: &str = "SELECT%FROM \"users\"%";
 /// The throttle check (`login_throttle::throttle_check`), the code step's
 /// second step, as `pg_stat_activity` shows it, for
@@ -124,7 +125,7 @@ pub(super) fn code_at(now: DateTime<Utc>, offset: i64) -> String {
 }
 
 /// A code that no step around `now` has, so it is wrong whatever was used.
-fn wrong_code(now: DateTime<Utc>) -> String {
+pub(super) fn wrong_code(now: DateTime<Utc>) -> String {
     let window: Vec<String> = (-SKEW_STEPS..=SKEW_STEPS)
         .map(|offset| code_at(now, offset))
         .collect();
@@ -217,7 +218,11 @@ pub(super) fn mfa_cookie_header(token: &str) -> String {
 
 /// Posts `code` to the code step with the `Cookie` header `cookie`, from the
 /// admin origin, as the admin UI does.
-async fn code_step(server: &TestServer, cookie: Option<&str>, code: &str) -> TestResponse {
+pub(super) async fn code_step(
+    server: &TestServer,
+    cookie: Option<&str>,
+    code: &str,
+) -> TestResponse {
     code_step_body(server, cookie, &json!({ "code": code })).await
 }
 
@@ -309,7 +314,7 @@ pub(super) async fn until_a_statement_waits(db: &DatabaseConnection, like: &str)
 }
 
 /// The claims of `token`, which must validate with the configured secret.
-fn claims(ctx: &AppContext, token: &str) -> Value {
+pub(super) fn claims(ctx: &AppContext, token: &str) -> Value {
     let data = JWT::new(&jwt_secret(ctx))
         .validate(token)
         .expect("a valid token");
@@ -869,10 +874,11 @@ async fn a_code_step_without_a_free_place_answers_503_and_counts_nothing() {
     .await;
 }
 
-/// The answer to `request`, a code step, when its step that reads `table`
-/// waits for a lock on that table with the only place of `connections`, and
-/// another step queues for the place meanwhile: the code step's next step
-/// then finds no place in time.
+/// The answer to `request`, a code step or a script's sign-in with its
+/// code (`auth_token_totp.rs`), when its step that reads `table` waits for a
+/// lock on that table with the only place of `connections`, and another step
+/// queues for the place meanwhile: the request's next step then finds no
+/// place in time.
 ///
 /// - `ctx`: the test's context; the poll uses its pool.
 /// - `connections`: the sign-ins' places, one in all, which the handler
@@ -880,7 +886,7 @@ async fn a_code_step_without_a_free_place_answers_503_and_counts_nothing() {
 /// - `pool`: a second pool, whose transaction holds the lock.
 /// - `(table, statement)`: the table that the held step reads, and its
 ///   statement for [`until_a_statement_waits`].
-/// - `request`: the code step's request, not yet sent.
+/// - `request`: the request, not yet sent.
 pub(super) async fn answer_after_a_held_step(
     ctx: &AppContext,
     connections: &SignInConnections,

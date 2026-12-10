@@ -51,6 +51,7 @@ mod auth_reset_password;
 mod auth_session;
 mod auth_throttle;
 mod auth_token;
+mod auth_token_totp;
 mod auth_totp;
 mod auth_totp_recovery;
 mod authz_matrix;
