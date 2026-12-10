@@ -4,9 +4,10 @@
  * of them activated again from its page, and one's own account, which has no
  * button and which the server refuses to deactivate.
  *
- * It needs the seed account, which it never changes. Accounts have no trash
- * yet, so the two that a run creates stay in the local E2E database; their
- * names are like those of `user-forms.spec.ts`, for the same reasons.
+ * It needs the seed account, which it never changes. Accounts have no
+ * permanent delete (their anonymisation comes with its own slice), so the two
+ * that a run creates stay in the local E2E database; their names are like
+ * those of `user-forms.spec.ts`, for the same reasons.
  */
 import { randomUUID } from "node:crypto"
 

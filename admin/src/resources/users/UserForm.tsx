@@ -3,8 +3,8 @@
  * ADR 0006 §7): the name and the e-mail address, both required, and on the
  * edit page the roles and the extra permissions (`GrantInputs.tsx`). A new
  * account starts without either. An account is deactivated in the list and on
- * its page (`AccountStateButtons.tsx`). The temporary password and the trash
- * come with their own slices.
+ * its page (`AccountStateButtons.tsx`). The temporary password comes with its
+ * own slice.
  *
  * - A new account has no password, so the create page says what comes next
  *   (ADR 0006 §5).
@@ -13,7 +13,8 @@
  *   (`user.own_email`).
  * - An account in the trash has a page but no form: its edit page leads there.
  * - The edit page also issues the „Jelszó-visszaállító link”, because „Mentés és
- *   szerkesztés” of a new account leads here.
+ *   szerkesztés” of a new account leads here, and has „Törlés”, which moves the
+ *   account to the trash and ends its sessions (ADR 0011, ADR 0006 §7).
  *
  * Every other rule is the server's alone, shown at its input in Hungarian
  * (SHR-18), as on the label form. The browser's own check of an address is off
@@ -41,9 +42,11 @@ import {
   ResourceEdit,
   ResourceForm,
 } from "@/resources/ResourceForms"
+import { MoveToTrashButton } from "@/resources/trash/TrashButtons"
 
 import { GrantInputs } from "./GrantInputs"
 import { ResetLinkButton } from "./ResetLinkButton"
+import { ACCOUNT_DELETE } from "./user-fields"
 import { USERS_RESOURCE } from "./user-handlers"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
@@ -214,8 +217,12 @@ export function UserEdit() {
   const ownEmail: string | undefined = identity?.email
   return (
     <ResourceEdit
-      // In place of „Törlés”: accounts have no trash yet.
-      actions={<ResetLinkButton />}
+      actions={
+        <div className="flex flex-wrap justify-end gap-2">
+          <ResetLinkButton />
+          <MoveToTrashButton leadsToList consequence={ACCOUNT_DELETE} />
+        </div>
+      }
       mutationOptions={{
         // Not onSuccess, which would replace ra-core's notice and redirect,
         // and which „Mentés és szerkesztés” replaces with its own.

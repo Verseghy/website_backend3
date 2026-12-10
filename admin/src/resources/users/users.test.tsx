@@ -1,7 +1,8 @@
 /**
  * The „Felhasználók” list and an account's page (parity RBAC-02, NEW-10),
- * mounted as `main.tsx` mounts the admin, over one `fetch` stub that plays
- * `/api/admin/auth/me` and the two account endpoints.
+ * with the accounts' trash (NEW-05), mounted as `main.tsx` mounts the admin,
+ * over one `fetch` stub that plays `/api/admin/auth/me` and the account
+ * endpoints.
  *
  * The stub answers the same accounts whatever the query: sorting and
  * filtering are the server's (`tests/models/users_list.rs`). These tests check
@@ -14,6 +15,7 @@ import { QueryClient } from "@tanstack/react-query"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
+import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { AdminApp } from "@/App"
@@ -41,7 +43,9 @@ const ME: MeResponse = {
   permissions: ["edit users"],
   is_admin: false,
   totp_enabled: false,
-  access: { users: ["list", "show", "create", "edit", "history"] },
+  access: {
+    users: ["list", "show", "create", "edit", "delete", "restore", "history"],
+  },
 }
 
 /** The invented accounts: two live ones, and one in the trash. */
@@ -72,6 +76,30 @@ const TRASHED: UserResponse = {
   deleted_at: "2026-11-15T08:00:00Z",
 }
 
+/** {@link TRASHED} as the list of the trash sends it, with its deletion. */
+const TRASHED_ROW: UserResponse = {
+  ...TRASHED,
+  deleted: {
+    at: "2026-11-15T08:00:00Z",
+    by: { kind: "user", name: "Próba Törlő", active: true },
+  },
+}
+
+/** The signed-in account's own, and an admin's, both invented. */
+const OWN: UserResponse = {
+  ...BELA,
+  id: 4,
+  name: "Próba Kezelő",
+  email: ME.email,
+}
+const ADMIN: UserResponse = {
+  ...BELA,
+  id: 5,
+  name: "Próba Admin",
+  email: "admin@example.test",
+  roles: ["admin"],
+}
+
 /**
  * A JSON answer.
  *
@@ -91,24 +119,46 @@ function json(status: number, body: unknown): Response {
  *
  * @param entry - the initial path.
  * @param users - the accounts that the list answers.
- * @returns the memory router, the query client, and functions that give the
+ * @returns the memory router, the query client, functions that give the
  *   sorts and the filters of the list requests sent so far, the filters as
- *   query strings without paging and sort.
+ *   query strings without paging and sort, and one that gives the writes sent
+ *   so far, each as its method, its path and its body.
  */
 function mountAdmin(entry: string, users = [ANNA, BELA]) {
-  const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
-    const { pathname } = new URL(String(input), "https://backend3.example")
-    switch (pathname) {
-      case "/api/admin/auth/me":
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const { pathname, searchParams } = new URL(
+      String(input),
+      "https://backend3.example"
+    )
+    const method = init?.method ?? "GET"
+    switch (`${method} ${pathname}`) {
+      case "GET /api/admin/auth/me":
         return json(200, ME)
-      case "/api/admin/users":
-        return json(200, { data: users, total: users.length })
-      case "/api/admin/users/1":
+      case "GET /api/admin/users": {
+        const rows =
+          searchParams.get("trashed") === "true" ? [TRASHED_ROW] : users
+        return json(200, { data: rows, total: rows.length })
+      }
+      case "GET /api/admin/users/1":
         return json(200, ANNA)
-      case "/api/admin/users/3":
+      case "DELETE /api/admin/users/1":
+        return json(200, {
+          ...ANNA,
+          active: false,
+          deleted_at: TRASHED.deleted_at,
+        })
+      case "GET /api/admin/users/3":
         return json(200, TRASHED)
+      case "POST /api/admin/users/3/restore":
+        return json(200, { ...TRASHED, deleted_at: null })
+      case "POST /api/admin/users/delete": {
+        const { ids } = JSON.parse(String(init?.body)) as { ids: number[] }
+        return json(200, {
+          results: ids.map((id) => ({ resource: "users", id, refusal: null })),
+        })
+      }
       default:
-        throw new Error(`unexpected request: ${pathname}`)
+        throw new Error(`unexpected request: ${method} ${pathname}`)
     }
   })
   const queryClient = new QueryClient()
@@ -147,6 +197,14 @@ function mountAdmin(entry: string, users = [ANNA, BELA]) {
   return {
     router,
     queryClient,
+    writes: () =>
+      fetch.mock.calls
+        .filter(([, init]) => (init?.method ?? "GET") !== "GET")
+        .map(([input, init]) => [
+          init?.method,
+          new URL(String(input), "https://backend3.example").pathname,
+          init?.body,
+        ]),
     listSorts: () =>
       listSearches().map((search) =>
         [search.get("sort"), search.get("order")].join(" ")
@@ -203,9 +261,22 @@ const removeFilter = async () =>
 const filtersSettled = () =>
   act(() => new Promise((resolve) => setTimeout(resolve, 800)))
 
+/**
+ * The row of an account in the list.
+ *
+ * @param name - the account's name.
+ * @returns the row's queries, once it is shown.
+ */
+async function rowOf(name: string) {
+  const cell = await screen.findByRole("cell", { name })
+  return within(cell.closest("tr") as HTMLElement)
+}
+
 beforeEach(() => {
-  // ra-core keeps list parameters in localStorage, which the tests share.
+  // ra-core keeps list parameters in localStorage, which the tests share, and
+  // sonner keeps its notices.
   localStorage.clear()
+  toast.dismiss()
 })
 
 describe("the „Felhasználók” list", () => {
@@ -246,7 +317,7 @@ describe("the „Felhasználók” list", () => {
         [hu.enums.permission["view logs"]],
         "Aktív",
         "2026. 10. 24. 14:05",
-        "Deaktiválás",
+        "DeaktiválásTörlés",
       ],
       [
         "",
@@ -256,7 +327,7 @@ describe("the „Felhasználók” list", () => {
         "",
         "Inaktív",
         "Soha nem lépett be",
-        "Aktiválás",
+        "AktiválásTörlés",
       ],
     ])
     expect(
@@ -459,12 +530,33 @@ describe("an account's page", () => {
     })
   })
 
-  it("marks an account in the trash, which cannot be edited", async () => {
+  it("marks an account in the trash, which cannot be edited or deleted", async () => {
     const { queryClient } = mountAdmin("/admin/users/3/show")
     expect(await screen.findByText("Lomtárban")).toBeInTheDocument()
     expect(screen.queryByText("Aktív")).toBeNull()
     await accessChecksAnswered(queryClient)
     expect(screen.queryByRole("link", { name: hu.ra.action.edit })).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: hu.ra.action.delete })
+    ).toBeNull()
+  })
+
+  it("moves a live account to the trash, and leads to the list", async () => {
+    const { router, writes } = mountAdmin("/admin/users/1/show")
+    await userEvent.click(
+      await screen.findByRole("button", { name: hu.ra.action.delete })
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByText(hu.trash.delete.account_consequence)
+    ).toBeInTheDocument()
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.delete })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/users")
+    })
+    expect(writes()).toEqual([["DELETE", "/api/admin/users/1", undefined]])
   })
 
   it("opens instead of the form of an account in the trash", async () => {
@@ -472,5 +564,115 @@ describe("an account's page", () => {
     expect(await screen.findByText("Lomtárban")).toBeInTheDocument()
     expect(router.state.location.pathname).toBe("/admin/users/3/show")
     expect(screen.queryByRole("textbox")).toBeNull()
+  })
+})
+
+describe("the accounts' trash", () => {
+  it("asks before „Törlés” of a row, says that the sessions end, and moves the account", async () => {
+    const { writes } = mountAdmin("/admin/users")
+    const row = await rowOf("Próba Anna")
+    await userEvent.click(
+      await row.findByRole("button", { name: hu.ra.action.delete })
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByText(hu.trash.delete.account_consequence)
+    ).toBeInTheDocument()
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.delete })
+    )
+    expect(
+      await screen.findByText("A lomtárba került: „Próba Anna”.")
+    ).toBeInTheDocument()
+    expect(writes()).toEqual([["DELETE", "/api/admin/users/1", undefined]])
+  })
+
+  it("deletes the selected rows together, beside their „Deaktiválás”", async () => {
+    const { writes } = mountAdmin("/admin/users")
+    for (const name of ["Próba Anna", "Próba Béla"]) {
+      const row = await rowOf(name)
+      await userEvent.click(
+        await row.findByRole("checkbox", { name: hu.ra.action.select_row })
+      )
+    }
+    const text = await screen.findByText("2 elem kijelölve")
+    const bar = within(text.closest('[data-slot="card"]') as HTMLElement)
+    // Only Anna is active, so the deactivation names her alone.
+    expect(
+      await bar.findByRole("button", { name: hu.trash.deactivate.action })
+    ).toBeInTheDocument()
+    await userEvent.click(
+      await bar.findByRole("button", { name: hu.ra.action.delete })
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByText(hu.trash.delete.account_consequence_many)
+    ).toBeInTheDocument()
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.delete })
+    )
+    expect(
+      await screen.findByText("2 elem a lomtárba került.")
+    ).toBeInTheDocument()
+    expect(writes()).toEqual([
+      ["POST", "/api/admin/users/delete", JSON.stringify({ ids: [1, 2] })],
+    ])
+  })
+
+  it("lists the trash with when and by whom, and offers only „Visszaállítás”", async () => {
+    const { listFilters, queryClient } = mountAdmin("/admin/users")
+    await rowOf("Próba Anna")
+    await userEvent.click(screen.getByRole("button", { name: hu.trash.name }))
+    const row = await rowOf("Próba Csaba")
+    expect(row.getByText("Lomtárban")).toBeInTheDocument()
+    expect(row.getByText("2026. 11. 15. 09:00")).toBeInTheDocument()
+    expect(row.getByText("Próba Törlő")).toBeInTheDocument()
+    expect(new Set(listFilters())).toEqual(new Set(["", "trashed=true"]))
+    await accessChecksAnswered(queryClient)
+    expect(
+      await row.findByRole("button", { name: hu.trash.restore.action })
+    ).toBeInTheDocument()
+    // An account is anonymised instead of a permanent delete (ADR 0011 §6),
+    // and the rows of the trash are not selected.
+    for (const name of [
+      hu.trash.purge.action,
+      hu.trash.deactivate.action,
+      hu.trash.activate.action,
+      hu.ra.action.delete,
+    ]) {
+      expect(row.queryByRole("button", { name })).toBeNull()
+    }
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0)
+  })
+
+  it("restores an account of the trash", async () => {
+    const { writes } = mountAdmin("/admin/users")
+    await rowOf("Próba Anna")
+    await userEvent.click(screen.getByRole("button", { name: hu.trash.name }))
+    const row = await rowOf("Próba Csaba")
+    await userEvent.click(
+      await row.findByRole("button", { name: hu.trash.restore.action })
+    )
+    expect(
+      await screen.findByText("Visszaállítva: „Próba Csaba”.")
+    ).toBeInTheDocument()
+    expect(writes()).toEqual([
+      ["POST", "/api/admin/users/3/restore", undefined],
+    ])
+  })
+
+  it("offers no „Törlés” of one's own account, nor of an admin's to one without the role", async () => {
+    const { queryClient } = mountAdmin("/admin/users", [ANNA, OWN, ADMIN])
+    const anna = await rowOf("Próba Anna")
+    await accessChecksAnswered(queryClient)
+    expect(
+      await anna.findByRole("button", { name: hu.ra.action.delete })
+    ).toBeInTheDocument()
+    for (const name of ["Próba Kezelő", "Próba Admin"]) {
+      const row = await rowOf(name)
+      expect(
+        row.queryByRole("button", { name: hu.ra.action.delete })
+      ).toBeNull()
+    }
   })
 })

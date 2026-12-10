@@ -1,5 +1,5 @@
 {
-  "description": "The access cases of ADR 0007 §7. Each case is an account, described as /auth/me describes it (its effective permissions in the order of ADR 0007 §1, and whether it holds the admin role), and one authProvider.canAccess question about it: an ra-core resource, an action and the record it is asked for (null for none). `access` is the list of actions that /auth/me sends that account for that resource, in AccessAction order ([] when it sends none), and `expected` is the answer. The Rust test (tests/domain/authz_cases.rs) checks `access` against the server's access table (src/domain/authz.rs, RESOURCE_ACCESS) and `expected` against it and the Rust record-level rules; the admin's Vitest test (admin/src/auth/authz-cases.test.ts) checks `expected` against authProvider.canAccess and its TypeScript mirror of those rules. The account's own address is proba@example.test, which tells a users record that is the account's own. A users record may name a role or a permission in `toggled`: the question is then whether a save may give it to that user, or take it away when the record has it (ADR 0007 §6; that the last admin keeps the role is the server's check alone). With `toggled` `active`, it is whether the account may be deactivated, or activated again. A users record with a `credential` member asks whether a credential may be issued for that user (ADR 0006 §5, ADR 0062): it holds the user's `roles` and `extra_permissions`, whose every permission the account must hold. `roles` is what each role gives (ADR 0007 §2), which both sides compare with their own constant. Every account is invented. Each resource slice adds a case that allows and a case that refuses for its row, and each record-level rule adds cases with a record.",
+  "description": "The access cases of ADR 0007 §7. Each case is an account, described as /auth/me describes it (its effective permissions in the order of ADR 0007 §1, and whether it holds the admin role), and one authProvider.canAccess question about it: an ra-core resource, an action and the record it is asked for (null for none). `access` is the list of actions that /auth/me sends that account for that resource, in AccessAction order ([] when it sends none), and `expected` is the answer. The Rust test (tests/domain/authz_cases.rs) checks `access` against the server's access table (src/domain/authz.rs, RESOURCE_ACCESS) and `expected` against it and the Rust record-level rules; the admin's Vitest test (admin/src/auth/authz-cases.test.ts) checks `expected` against authProvider.canAccess and its TypeScript mirror of those rules. The account's own address is proba@example.test, which tells a users record that is the account's own. A users record may name a role or a permission in `toggled`: the question is then whether a save may give it to that user, or take it away when the record has it (ADR 0007 §6; that the last admin keeps the role is the server's check alone). With `toggled` `active`, it is whether the account may be deactivated, or activated again; the `delete` and `restore` of a users record ask whether it may be moved to the trash or brought back, under the same guards. A users record with a `credential` member asks whether a credential may be issued for that user (ADR 0006 §5, ADR 0062): it holds the user's `roles` and `extra_permissions`, whose every permission the account must hold. `roles` is what each role gives (ADR 0007 §2), which both sides compare with their own constant. Every account is invented. Each resource slice adds a case that allows and a case that refuses for its row, and each record-level rule adds cases with a record.",
   "roles": {
     "writer": ["edit posts", "edit labels", "edit authors", "manage media"],
     "secretary": ["edit events", "edit canteens", "edit colleagues"],
@@ -786,7 +786,7 @@
       "resource": "users",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -796,7 +796,7 @@
       "resource": "users",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -816,7 +816,7 @@
       "resource": "users",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -852,7 +852,7 @@
       "resource": "users",
       "action": "edit",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -888,7 +888,7 @@
       "resource": "users",
       "action": "history",
       "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -899,16 +899,6 @@
       "action": "history",
       "record": { "id": 7 },
       "access": [],
-      "expected": false
-    },
-    {
-      "name": "the user delete is not offered before its route exists",
-      "permissions": ["edit users"],
-      "is_admin": false,
-      "resource": "users",
-      "action": "delete",
-      "record": { "id": 7 },
-      "access": ["list", "show", "create", "edit", "history"],
       "expected": false
     },
     {
@@ -1255,7 +1245,7 @@
         "extra_permissions": [],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1271,7 +1261,7 @@
         "extra_permissions": ["edit users"],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1287,7 +1277,7 @@
         "extra_permissions": [],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1303,7 +1293,7 @@
         "extra_permissions": ["view logs"],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1325,7 +1315,7 @@
         "extra_permissions": [],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1347,7 +1337,7 @@
         "extra_permissions": [],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1369,7 +1359,7 @@
         "extra_permissions": ["view logs"],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1385,7 +1375,7 @@
         "extra_permissions": [],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1418,7 +1408,7 @@
         "extra_permissions": [],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1451,7 +1441,7 @@
         "extra_permissions": [],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1484,7 +1474,7 @@
         "extra_permissions": [],
         "credential": true
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1519,7 +1509,7 @@
         "roles": [],
         "extra_permissions": ["edit users"]
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1552,7 +1542,7 @@
         "extra_permissions": [],
         "toggled": "writer"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1585,7 +1575,7 @@
         "extra_permissions": [],
         "toggled": "admin"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1601,7 +1591,7 @@
         "extra_permissions": ["edit users"],
         "toggled": "edit users"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1634,7 +1624,7 @@
         "extra_permissions": [],
         "toggled": "admin"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1667,7 +1657,7 @@
         "extra_permissions": [],
         "toggled": "admin"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1700,7 +1690,7 @@
         "extra_permissions": [],
         "toggled": "admin"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1733,7 +1723,7 @@
         "extra_permissions": [],
         "toggled": "admin"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1766,7 +1756,7 @@
         "extra_permissions": [],
         "toggled": "writer"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1799,7 +1789,7 @@
         "extra_permissions": [],
         "toggled": "view logs"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1821,7 +1811,7 @@
         "extra_permissions": [],
         "toggled": "writer"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1842,7 +1832,7 @@
         "extra_permissions": [],
         "toggled": "writer"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1858,7 +1848,7 @@
         "extra_permissions": [],
         "toggled": "writer"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1874,7 +1864,7 @@
         "extra_permissions": [],
         "toggled": "view logs"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1890,7 +1880,7 @@
         "extra_permissions": [],
         "toggled": "view logs"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1906,7 +1896,7 @@
         "extra_permissions": ["view logs"],
         "toggled": "view logs"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -1939,7 +1929,7 @@
         "extra_permissions": [],
         "toggled": "active"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -1972,7 +1962,7 @@
         "extra_permissions": [],
         "toggled": "active"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -2005,7 +1995,7 @@
         "extra_permissions": [],
         "toggled": "active"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {
@@ -2021,8 +2011,292 @@
         "extra_permissions": [],
         "toggled": "active"
       },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
+    },
+    {
+      "name": "edit users alone deletes a user without the admin role",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "delete",
+      "record": {
+        "id": 7,
+        "email": "anna@example.test",
+        "roles": ["writer"],
+        "extra_permissions": []
+      },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "every permission but edit users does not delete a user",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "users",
+      "action": "delete",
+      "record": {
+        "id": 7,
+        "email": "anna@example.test",
+        "roles": ["writer"],
+        "extra_permissions": []
+      },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "nobody deletes their own account",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "users",
+      "action": "delete",
+      "record": {
+        "id": 7,
+        "email": "proba@example.test",
+        "roles": ["admin"],
+        "extra_permissions": []
+      },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "every permission as an extra grant does not delete an admin",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "users",
+      "action": "delete",
+      "record": {
+        "id": 7,
+        "email": "anna@example.test",
+        "roles": ["admin"],
+        "extra_permissions": []
+      },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "an admin deletes another admin",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "users",
+      "action": "delete",
+      "record": {
+        "id": 7,
+        "email": "anna@example.test",
+        "roles": ["admin"],
+        "extra_permissions": []
+      },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit users alone restores a user without the admin role",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "users",
+      "action": "restore",
+      "record": {
+        "id": 7,
+        "email": "anna@example.test",
+        "roles": ["supervisor"],
+        "extra_permissions": []
+      },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "every permission but edit users does not restore a user",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "users",
+      "action": "restore",
+      "record": {
+        "id": 7,
+        "email": "anna@example.test",
+        "roles": ["writer"],
+        "extra_permissions": []
+      },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "every permission as an extra grant does not restore an admin",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "users",
+      "action": "restore",
+      "record": {
+        "id": 7,
+        "email": "anna@example.test",
+        "roles": ["writer", "admin"],
+        "extra_permissions": []
+      },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "an admin restores another admin",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "users",
+      "action": "restore",
+      "record": {
+        "id": 7,
+        "email": "anna@example.test",
+        "roles": ["admin"],
+        "extra_permissions": []
+      },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "an account has no purge, even for the admin role: it is anonymised",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "users",
+      "action": "purge",
+      "record": {
+        "id": 7,
+        "email": "anna@example.test",
+        "roles": [],
+        "extra_permissions": []
+      },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
     }
   ]
 }

@@ -61,6 +61,15 @@
 //! revision, the audit columns and the `update` entry, and writes
 //! `user_deactivated` or `user_activated` beside that entry.
 //!
+//! The trash ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`]) is
+//! the one of every entity (`super::trash`, ADR 0011 §3), with what the
+//! accounts add to it (ADR 0006 §7): a delete also deactivates the account
+//! and ends its sessions, in the same `UPDATE`, and a restore makes it as
+//! active as its latest revision says it was before. Neither writes a
+//! revision. An anonymised account keeps its `deleted_at` but is never in the
+//! trash ([`Trashable::trash_condition`]), so it is neither listed there nor
+//! restored.
+//!
 //! An action's entry never takes the place of the save's own: ADR 0011 §5
 //! names the actions without saying so, and the maintainer's answer keeps
 //! both, about the same revision and with the same request id, so that the
@@ -74,8 +83,9 @@
 //! on its next request (ADR 0006 §2). Logout ([`ActiveModel::log_out`]) uses
 //! it, the own password change ([`Model::change_password`]), the issue and
 //! the use of a reset link ([`ActiveModel::issue_reset_link`],
-//! [`Model::redeem_reset_link`]), the deactivation and turning two-factor
-//! sign-in on or off ([`Model::enable_two_factor`],
+//! [`Model::redeem_reset_link`]), the deactivation, the delete
+//! ([`ActiveModel::move_to_trash`], in its own statement) and turning
+//! two-factor sign-in on or off ([`Model::enable_two_factor`],
 //! [`Model::disable_two_factor`] in `users/two_factor.rs`) too, and so will the
 //! other events of that section.
 //!
@@ -135,7 +145,7 @@ use super::{
     password_reset_tokens,
     revisions::{self, Save},
     roles,
-    trash::Trashable,
+    trash::{self, Deletion, Trashable},
     unique_index, user_permissions, user_roles,
 };
 use crate::domain::{
@@ -2053,6 +2063,169 @@ impl Trashable for Entity {
     fn label_expr() -> Option<Expr> {
         None
     }
+
+    /// Not anonymised: an anonymised account keeps its `deleted_at`, but it
+    /// is never in the trash and cannot be restored (ADR 0006 §7).
+    fn trash_condition() -> Option<Expr> {
+        Some(Column::AnonymisedAt.is_null())
+    }
+}
+
+/// The trash of the accounts, „Lomtár” (parity RBAC-02, NEW-05; ADR 0006 §2,
+/// §7; ADR 0011 §3, §8). An account is never purged: its permanent delete is
+/// the anonymisation (ADR 0011 §6).
+impl Model {
+    /// One page of the accounts in the trash and their total, each with when
+    /// and by whom it was deleted, as a checked list request asks
+    /// (`trashed=true`). An anonymised account is not among them.
+    ///
+    /// - `db`: the pool.
+    /// - `query`: the request, checked against `crate::domain::users::LIST`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`trash::trashed_page`].
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &crate::domain::list_query::ListQuery,
+    ) -> ModelResult<super::list_page::Page<(Self, Deletion)>> {
+        trash::trashed_page::<Entity>(db, query).await
+    }
+
+    /// The account with `id` in the trash, locked until `txn` ends: what a
+    /// restore brings back, whose roles its guards read
+    /// (`crate::domain::authz::check_state_change`).
+    ///
+    /// - `txn`: the restore's transaction.
+    /// - `id`: the account's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no account has the id, or it is
+    /// live or anonymised; [`ModelError::DbErr`] when the query fails.
+    pub async fn lock_trashed_by_id(txn: &DatabaseTransaction, id: i64) -> ModelResult<Self> {
+        Entity::find_by_id(id)
+            .filter(trash::in_trash::<Entity>()?)
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+}
+
+impl ActiveModel {
+    /// Moves this live account to the trash as `actor`, deactivated and with
+    /// its sessions ended, writes the `delete` entry, and returns the stored
+    /// row (ADR 0006 §2, §7; ADR 0011 §3).
+    ///
+    /// - `self`: the account, from a stored row. Only its `id` is read.
+    /// - `txn`: the delete's transaction, which holds the account locked
+    ///   ([`Model::lock_live_by_id`]); the caller commits it, or rolls it back
+    ///   on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`, NULL for
+    ///   [`Actor::System`].
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// The caller has checked who may do it
+    /// (`crate::domain::authz::check_state_change`, [`Model::is_last_admin`]).
+    ///
+    /// The one `UPDATE` of the trash also sets `active` to false and
+    /// increments `token_version` ([`ActiveModel::revoke_sessions`] says
+    /// why), so every session of the account ends on its next request. It
+    /// writes no revision (ADR 0011 §4): the latest revision keeps the
+    /// `active` from before the delete, which [`ActiveModel::restore`] brings
+    /// back. Neither `user_deactivated` nor an `update` entry: the `delete`
+    /// entry is the step's one entry.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`trash::move_to_trash`]: [`ModelError::EntityNotFound`] when
+    /// no live account has the id.
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let also = vec![
+            (Column::Active, Expr::value(false)),
+            (Column::TokenVersion, token_version_plus_one()),
+        ];
+        trash::move_to_trash_with::<Entity>(txn, actor, self, also, request_id).await
+    }
+
+    /// Brings this account back from the trash as `actor`, as active as it
+    /// was before its delete, writes the `restore` entry, and returns the
+    /// stored row (ADR 0006 §7, "active flag as before"; ADR 0011 §3).
+    ///
+    /// - `self`: the account, from a stored row. Only its `id` is read.
+    /// - `txn`: the restore's transaction, which holds the account locked
+    ///   ([`Model::lock_trashed_by_id`]); the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`, NULL for
+    ///   [`Actor::System`].
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// The caller has checked who may do it
+    /// (`crate::domain::authz::check_state_change`).
+    ///
+    /// The `active` comes from the account's latest revision
+    /// ([`active_before_delete`]). The sessions that the delete ended stay
+    /// ended: the person signs in again, with the password they had.
+    ///
+    /// # Errors
+    ///
+    /// - those of [`trash::restore`]: [`ModelError::EntityNotFound`] when no
+    ///   account in the trash has the id, an anonymised one included;
+    /// - [`ModelError::Any`] with the [`revisions::ReadSnapshotError`] of a
+    ///   latest revision that cannot be read.
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = trash::record_id::<Entity>(&self)?;
+        let active = active_before_delete(txn, id).await?;
+        let also = vec![(Column::Active, Expr::value(active))];
+        trash::restore_with::<Entity>(txn, actor, self, also, request_id).await
+    }
+}
+
+/// Whether account `id` was active before it was moved to the trash: the
+/// `active` of its latest revision.
+///
+/// - `txn`: the restore's transaction.
+/// - `id`: the account's id.
+///
+/// Every change of `active` is a save with a revision ([`Model::set_active`],
+/// and the create and the import before it), and the delete writes none, so
+/// the latest revision holds the value from before the delete. An account
+/// without a revision was written by none of them: only a seed or a test
+/// writes one. It stays deactivated, which an editor undoes with one click,
+/// whereas an account that came back active by mistake could sign in.
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the query fails, and [`ModelError::Any`] with
+/// the [`revisions::ReadSnapshotError`] of a revision that cannot be read as
+/// a [`UserRevision`].
+async fn active_before_delete(txn: &DatabaseTransaction, id: i64) -> ModelResult<bool> {
+    let latest = revisions::Entity::find()
+        .filter(revisions::Column::EntityType.eq(ENTITY_TYPE))
+        .filter(revisions::Column::EntityId.eq(id))
+        .order_by_desc(revisions::Column::RevisionNo)
+        .one(txn)
+        .await?;
+    let Some(latest) = latest else {
+        return Ok(false);
+    };
+    let snapshot = latest
+        .read_snapshot::<UserRevision>()
+        .map_err(ModelError::wrap)?;
+    Ok(snapshot.active)
 }
 
 /// Why [`ActiveModel::edit`] refused an account before it wrote anything. A

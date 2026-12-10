@@ -46,7 +46,7 @@ use sea_orm::sea_query::SelectStatement;
 
 use super::{
     authors, envelope_response, history::deletion_response, json_rejection_response, labels,
-    request_id_of, session::AdminSession,
+    request_id_of, session::AdminSession, users,
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -78,7 +78,11 @@ pub const PURGE: Requirement = Requirement::AdminRole;
 /// Every type of record with a trash, in the order the resources joined: what
 /// the global trash lists, restores and purges, and what the resources' own
 /// bulk steps take.
-pub const REGISTRY: &[&dyn TrashedType] = &[&labels::LabelTrash, &authors::AuthorTrash];
+pub const REGISTRY: &[&dyn TrashedType] = &[
+    &labels::LabelTrash,
+    &authors::AuthorTrash,
+    &users::UserTrash,
+];
 
 /// What a step did with one record: `T`, or the envelope that says why the
 /// record was left as it was.

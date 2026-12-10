@@ -4,8 +4,10 @@
  * törlés”. Each shows only to an account that may take its step (ADR 0007
  * §7).
  *
- * The delete asks first and says that the record can come back; its notice
- * then offers „Visszavonás” (`UndoNotice.tsx`). The permanent delete has a
+ * The delete asks first and says that the record can come back, and what
+ * else a resource's delete does (`DeleteConsequence`, such as the end of an
+ * account's sessions); its notice then offers „Visszavonás”
+ * (`UndoNotice.tsx`). The permanent delete has a
  * question of its own, which names the record and says that nothing brings
  * it back. A restore asks nothing: it can be undone with a delete.
  *
@@ -40,6 +42,24 @@ import { useTrashStep, type TrashStepState } from "./use-trash-step"
 /** The look of a button that removes something, as the kit's delete has. */
 const DESTRUCTIVE =
   "cursor-pointer hover:bg-destructive/10! text-destructive! border-destructive! focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40"
+
+/**
+ * What the question of a delete says will happen: that the records go to the
+ * trash, from which they can come back, and what else the resource's delete
+ * does.
+ */
+export interface DeleteConsequence {
+  /** For one record. */
+  readonly one: MessageKey
+  /** For several records. */
+  readonly many: MessageKey
+}
+
+/** What the delete of most resources does: nothing but the move. */
+export const MOVE_TO_TRASH: DeleteConsequence = {
+  one: "trash.delete.consequence",
+  many: "trash.delete.consequence_many",
+}
 
 /** A record and its resource. */
 interface RecordProps {
@@ -159,6 +179,8 @@ export interface MoveToTrashButtonProps {
    * whose record is gone then.
    */
   readonly leadsToList?: boolean
+  /** What the question says will happen; by default {@link MOVE_TO_TRASH}. */
+  readonly consequence?: DeleteConsequence
 }
 
 /**
@@ -167,7 +189,10 @@ export interface MoveToTrashButtonProps {
  * @param props - see {@link MoveToTrashButtonProps}.
  * @returns the button and its dialog.
  */
-function MoveToTrash({ leadsToList = false }: MoveToTrashButtonProps) {
+function MoveToTrash({
+  leadsToList = false,
+  consequence = MOVE_TO_TRASH,
+}: MoveToTrashButtonProps) {
   const { resource, record } = useSurroundingRecord()
   const name = useRecordName(resource, record)
   const navigate = useNavigate()
@@ -185,7 +210,7 @@ function MoveToTrash({ leadsToList = false }: MoveToTrashButtonProps) {
       label="ra.action.delete"
       question="trash.delete.question"
       values={{ name }}
-      consequence="trash.delete.consequence"
+      consequence={consequence.one}
       step={step}
       onDone={() => {
         if (leadsToList) {

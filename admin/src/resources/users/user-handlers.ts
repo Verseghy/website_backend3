@@ -2,8 +2,11 @@
  * The data-provider handlers of the admin accounts, „felhasználók” (parity
  * RBAC-02, NEW-10): the generic list, write and history handlers over
  * `/api/admin/users`, with the reader of one account, the request of a save,
- * and the list's filter names; the issue of a reset link (ADR 0006 §5); and
- * the steps that deactivate an account and activate it.
+ * and the list's filter names; the issue of a reset link (ADR 0006 §5); the
+ * steps that deactivate an account and activate it; and the trash (ADR 0011
+ * §3, §8): the delete and the restore of one account and of the list's
+ * selected rows. An account has no purge: it is anonymised instead (ADR 0011
+ * §6), so the accounts have no `purge` handler.
  */
 import type { Identifier } from "ra-core"
 
@@ -25,7 +28,11 @@ import {
   recordPath,
   requestJson,
 } from "@/data-provider/list-handlers"
-import { takeBulkStep } from "@/data-provider/trash-handlers"
+import {
+  createTrashHandlers,
+  parseDeletion,
+  takeBulkStep,
+} from "@/data-provider/trash-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { isInstant } from "@/i18n/dates"
 import { filterSearch } from "@/resources/list-link"
@@ -64,15 +71,16 @@ export function usersWithRoleSearch(role: Role): string {
  *
  * @param value - one row of a list's `data`, or a record answer's body.
  * @returns the account, with exactly the binding's fields, when each has the
- *   binding's type and names only roles and permissions this build knows;
- *   otherwise `undefined`.
+ *   binding's type and names only roles and permissions this build knows, and
+ *   with `deleted`, which only the list of the trash sends, when it is a
+ *   deletion; otherwise `undefined`.
  */
 export function parseUser(value: unknown): UserResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined
   }
   const row = value as Record<string, unknown>
-  const { id, name, email, active, last_login_at, deleted_at } = row
+  const { id, name, email, active, last_login_at, deleted_at, deleted } = row
   const roles = readRoles(row.roles)
   const extra_permissions = readPermissions(row.extra_permissions)
   if (
@@ -87,7 +95,7 @@ export function parseUser(value: unknown): UserResponse | undefined {
   ) {
     return undefined
   }
-  return {
+  const user = {
     id,
     name,
     email,
@@ -97,6 +105,11 @@ export function parseUser(value: unknown): UserResponse | undefined {
     last_login_at,
     deleted_at,
   }
+  if (deleted === undefined) {
+    return user
+  }
+  const deletion = parseDeletion(deleted)
+  return deletion && { ...user, deleted: deletion }
 }
 
 /**
@@ -188,12 +201,13 @@ async function takeStateStep(
 /**
  * Builds the accounts' handlers.
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the history
- *   methods, `issueResetLink` and the steps of the accounts' state for
- *   `users`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash's
+ *   `delete`, `restore`, `trashMany` and `restoreMany`, the history methods,
+ *   `issueResetLink` and the steps of the accounts' state for `users`.
  */
 export function createUserHandlers(): ResourceHandlers {
   const resource = { path: USERS_PATH, parseRow: parseUser }
+  const trash = createTrashHandlers(resource)
   return {
     ...createListHandlers(resource),
     ...createWriteHandlers({
@@ -201,6 +215,11 @@ export function createUserHandlers(): ResourceHandlers {
       toRequest: userRequest,
       toUpdateRequest: userEditRequest,
     }),
+    // Not `purge`: the server has no such route for an account.
+    delete: trash.delete,
+    restore: trash.restore,
+    trashMany: trash.trashMany,
+    restoreMany: trash.restoreMany,
     ...createHistoryHandlers(USERS_PATH),
     async issueResetLink({ id }, context) {
       const target = `${recordPath(USERS_PATH, id)}/reset-link`

@@ -171,6 +171,35 @@ describe("decideAccess", () => {
     expect(toggle("edit", "view logs")).toBe(false)
   })
 
+  it("asks the state's guards on a delete and a restore, and refuses roles it cannot read", () => {
+    const step = (
+      action: AccessAction,
+      record: Readonly<Record<string, unknown>>,
+      is_admin = false
+    ) => RECORD_RULES.users(action, record, { ...WRITER, is_admin })
+    for (const action of ["delete", "restore"] as const) {
+      const anna = { id: 7, email: "anna@example.test" }
+      expect(step(action, { ...anna, roles: ["writer"] })).toBe(true)
+      expect(step(action, { ...anna, roles: ["writer", "admin"] })).toBe(false)
+      expect(step(action, { ...anna, roles: ["admin"] }, true)).toBe(true)
+      // Roles that cannot be read may hold the admin role.
+      for (const unreadable of [undefined, null, "writer", ["owner"]]) {
+        const record = { ...anna, roles: unreadable }
+        expect(step(action, record)).toBe(false)
+        expect(step(action, record, true)).toBe(true)
+      }
+      // Never one's own, also for an admin.
+      const own = { id: 8, email: WRITER.email, roles: [] }
+      expect(step(action, own, true)).toBe(false)
+    }
+    // Neither guard holds a read, nor does the purge's rule, which the access
+    // map leaves to the admin role.
+    const own = { id: 8, email: WRITER.email, roles: ["admin"] }
+    for (const action of ["show", "list", "purge", "history"] as const) {
+      expect(step(action, own)).toBe(true)
+    }
+  })
+
   it("asks the credential guards on an edit only, and refuses lists it cannot read", () => {
     const issue = (
       action: AccessAction,

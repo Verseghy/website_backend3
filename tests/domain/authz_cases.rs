@@ -175,6 +175,11 @@ fn record_rule_allows(
             toggled.is_none_or(|toggled| may_toggle(toggled, record, grants))
                 && (!record.contains_key("credential") || may_issue_credential(record, grants))
         }
+        // Into the trash and back: the guards of the account's state.
+        ("users", AccessAction::Delete | AccessAction::Restore) => {
+            let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
+            check_state_change(grants, own_account, &stored_grants(record)).is_ok()
+        }
         _ => true,
     }
 }

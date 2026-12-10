@@ -286,7 +286,7 @@ async fn the_access_map_offers_the_lists_and_the_users_to_edit_users() {
             json!({
                 "permissions": ["list"],
                 "roles": ["list"],
-                "users": ["list", "show", "create", "edit", "history"],
+                "users": ["list", "show", "create", "edit", "delete", "restore", "history"],
             })
         );
     })

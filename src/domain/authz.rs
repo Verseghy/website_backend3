@@ -872,6 +872,16 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::EditUsers)],
             ),
+            // No `purge`: an account's permanent delete is its anonymisation
+            // (ADR 0011 §6), which comes with its own slice.
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditUsers)],
@@ -1205,23 +1215,24 @@ pub fn check_credential_issue(
     }
 }
 
-/// A guard of ADR 0007 §6 on whether an account is active.
+/// A guard of ADR 0007 §6 on whether an account is active or in the trash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateGuard {
-    /// Nobody deactivates their own account.
+    /// Nobody deactivates or deletes their own account.
     OwnAccount,
-    /// Only a holder of the `admin` role deactivates an account that holds it,
-    /// or activates it again.
+    /// Only a holder of the `admin` role deactivates or deletes an account
+    /// that holds it, or activates or restores it again.
     AdminAccount,
-    /// The last active, live holder of the `admin` role stays active. The
-    /// stored accounts decide it, so the caller does
+    /// The last active, live holder of the `admin` role stays active and out
+    /// of the trash. The stored accounts decide it, so the caller does
     /// (`models::users::Model::is_last_admin`), after [`check_state_change`]
     /// has passed.
     LastAdmin,
 }
 
-/// The guards of ADR 0007 §6 on deactivating an account, and on activating it
-/// again, but for the last admin's ([`StateGuard::LastAdmin`]).
+/// The guards of ADR 0007 §6 on deactivating an account and on moving it to
+/// the trash, and on activating or restoring it again, but for the last
+/// admin's ([`StateGuard::LastAdmin`]).
 ///
 /// - `actor`: what the account that makes the change holds.
 /// - `own_account`: whether it changes itself.
@@ -1230,9 +1241,10 @@ pub enum StateGuard {
 /// The activation asks for the same, because the account actions on an admin
 /// are an admin's (ADR 0007 §2): otherwise any `edit users` holder could bring
 /// back an admin that an admin had shut out. ADR 0007 §6 names only the
-/// deactivation, and the maintainer confirmed the activation too ("No, only
-/// an admin", research: DECISIONS R49 (D213)). An own account that could be
-/// activated has no session to ask with.
+/// deactivation and the delete, and the maintainer confirmed the activation
+/// too ("No, only an admin", research: DECISIONS R49 (D213)). A restore brings
+/// an admin back as the activation does, so it asks for the same. An own
+/// account that could be activated or restored has no session to ask with.
 ///
 /// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
 /// the case table (`tests/fixtures/authz_cases.json`) holds the two together.

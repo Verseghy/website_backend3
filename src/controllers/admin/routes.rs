@@ -422,6 +422,25 @@ pub fn table() -> Vec<AdminRoute> {
             users::bulk_deactivate,
         )
         .serving("users", &[AccessAction::Edit]),
+        // The account trash (RBAC-02, NEW-05), as the labels' is, without a
+        // purge: an account is anonymised instead (ADR 0011 §6). Whose may go
+        // is the handlers' check (ADR 0007 §6).
+        AdminRoute::delete("/users/{id}", users::WRITE, users::delete)
+            .serving("users", &[AccessAction::Delete]),
+        AdminRoute::post("/users/{id}/restore", users::WRITE, users::restore)
+            .serving("users", &[AccessAction::Restore]),
+        AdminRoute::post(
+            "/users/delete",
+            users::WRITE,
+            trash::delete_ids::<users::UserTrash>,
+        )
+        .serving("users", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/users/restore",
+            users::WRITE,
+            trash::restore_ids::<users::UserTrash>,
+        )
+        .serving("users", &[AccessAction::Restore]),
         AdminRoute::get(
             "/users/{id}/revisions",
             users::HISTORY,
@@ -1124,8 +1143,8 @@ mod tests {
 
     #[test]
     fn every_user_route_asks_for_edit_users() {
-        // ADR 0007 §4, §5. The temporary password and the trash come with
-        // their own slices.
+        // ADR 0007 §4, §5. The temporary password and the anonymisation come
+        // with their own slices.
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -1146,6 +1165,10 @@ mod tests {
             (Method::POST, "/{id}/deactivate"),
             (Method::POST, "/{id}/activate"),
             (Method::POST, "/bulk-deactivate"),
+            (Method::DELETE, "/{id}"),
+            (Method::POST, "/{id}/restore"),
+            (Method::POST, "/delete"),
+            (Method::POST, "/restore"),
             (Method::GET, "/{id}/revisions"),
             (Method::GET, "/{id}/revisions/{no}"),
             (Method::GET, "/{id}/activity"),
