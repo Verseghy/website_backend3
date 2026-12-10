@@ -121,6 +121,9 @@ function mount(
         return Response.json({ data: [], total: 0 })
       case "/users/7/revisions":
         return Response.json({ data: [], total: 0 })
+      // The account's page reads its sign-in lock too (`SignInLock.tsx`).
+      case "/users/7/sign-in-lock":
+        return Response.json({ locked_until: null })
       default:
         throw new Error(`unexpected request: ${method} ${path}`)
     }

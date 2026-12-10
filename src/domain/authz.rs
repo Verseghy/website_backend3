@@ -56,11 +56,12 @@
 //! the writer lock of published posts ([`may_edit_post`],
 //! [`check_post_save`]), and the guards of §6 on an account: on its roles and
 //! extra grants ([`check_grant_change`]), on whether it is active
-//! ([`check_state_change`]) and on issuing a credential for it
+//! ([`check_state_change`]), on issuing a credential for it
 //! ([`check_credential_issue`], with ADR 0062's rule that a credential
 //! reaches no account with more rights than its issuer), which
-//! [`credential_still_stands`] asks again when the credential is used. The
-//! guards on its delete join them with the slice that needs them.
+//! [`credential_still_stands`] asks again when the credential is used, and on
+//! clearing its sign-in lock ([`check_unlock`]). The guards on its delete
+//! join them with the slice that needs them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -731,7 +732,8 @@ pub struct ResourceAccess {
 ///   author picker, which is no screen, as for the labels (D153).
 /// - `users`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   users`. Deactivating an account and activating it come with `edit`: whose
-///   account is a record rule, [`check_state_change`]. The trash adds its
+///   account is a record rule, [`check_state_change`]. So does clearing its
+///   sign-in lock, whose record rule is [`check_unlock`]. The trash adds its
 ///   actions with its routes.
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
@@ -1261,6 +1263,63 @@ pub fn check_state_change(
         Err(StateGuard::OwnAccount)
     } else if target.is_admin() && !actor.is_admin() {
         Err(StateGuard::AdminAccount)
+    } else {
+        Ok(())
+    }
+}
+
+/// Why an account may not clear a sign-in lock ([`check_unlock`]). Each guard
+/// has its own error code (ADR 0007 §6: "Each guard has its own error
+/// message").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnlockGuard {
+    /// The lock is the account's own: it is cleared by another account
+    /// manager, or runs out.
+    OwnAccount,
+    /// The account has the `admin` role, and the account that clears its lock
+    /// does not (ADR 0006 §5, ADR 0007 §6).
+    AdminAccount,
+}
+
+/// The record-level rule of „Zárolás feloldása”: whether an account with `edit
+/// users` may clear the sign-in lock that failed sign-ins put on this
+/// account's e-mail address (ADR 0006 §5, ADR 0023 §3).
+///
+/// - `actor`: the roles and grants of the account that clears it.
+/// - `own_account`: whether the lock is the actor's own. It may not clear it.
+/// - `target`: the roles and grants of the locked account, as stored.
+///
+/// Nobody clears their own lock, an admin included, as nobody issues a
+/// credential for their own account (ADR 0062 §1): the checks of the current
+/// password on one's own account page count on the same lock as the sign-in
+/// (ADR 0023 §3, ADR 0065), so that whoever reaches an open session learns no
+/// more about the password than a sign-in would. ADR 0007 §6's "No
+/// self-changes" row does not name the unlock; this guard extends it to the
+/// unlock, as ADR 0062 §1 extends it to credentials.
+///
+/// Only the `admin` role clears an admin's lock (ADR 0007 §6), because the
+/// lock is what stands between a guesser and the admin's password: every
+/// permission as an extra grant is still not the role (§2). Whether the
+/// account is live is the caller's check, which answers `404` first.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
+/// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The [`UnlockGuard`] that refuses it, the own account's first:
+/// [`UnlockGuard::OwnAccount`] for the actor's own lock, and
+/// [`UnlockGuard::AdminAccount`] for an account with the `admin` role when
+/// `actor` does not hold it.
+pub fn check_unlock(
+    actor: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> Result<(), UnlockGuard> {
+    if own_account {
+        Err(UnlockGuard::OwnAccount)
+    } else if target.is_admin() && !actor.is_admin() {
+        Err(UnlockGuard::AdminAccount)
     } else {
         Ok(())
     }
@@ -1798,6 +1857,93 @@ mod tests {
                 check_state_change(actor, true, target),
                 Err(StateGuard::OwnAccount)
             );
+        }
+    }
+
+    #[test]
+    fn an_admin_s_lock_is_cleared_by_admins_and_any_other_by_every_account_manager() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        // Every permission as an extra grant is still not the role.
+        let everything = account(&[], &Permission::ALL);
+        let nothing = account(&[], &[]);
+        for (actor, target, expected) in [
+            (&admin, &admin, Ok(())),
+            (&admin, &editor, Ok(())),
+            (&admin, &nothing, Ok(())),
+            (&editor, &editor, Ok(())),
+            (&editor, &everything, Ok(())),
+            (&editor, &nothing, Ok(())),
+            (&everything, &everything, Ok(())),
+            (&editor, &admin, Err(UnlockGuard::AdminAccount)),
+            (&everything, &admin, Err(UnlockGuard::AdminAccount)),
+            (&nothing, &admin, Err(UnlockGuard::AdminAccount)),
+        ] {
+            assert_eq!(
+                check_unlock(actor, false, target),
+                expected,
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nobody_clears_their_own_lock_and_that_refusal_comes_first() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        let everything = account(&[], &Permission::ALL);
+        // An admin's own lock too, and before the admin guard would answer.
+        for (actor, target) in [
+            (&admin, &admin),
+            (&editor, &editor),
+            (&everything, &everything),
+            (&editor, &admin),
+        ] {
+            assert_eq!(
+                check_unlock(actor, true, target),
+                Err(UnlockGuard::OwnAccount),
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    proptest! {
+        /// ADR 0007 §6 read from its words, with the own account's guard
+        /// first: one's own lock never, an admin's only with the role, any
+        /// other account's whatever the actor holds (the route has asked for
+        /// `edit users`), and the actor's other roles and grants never matter.
+        #[test]
+        fn a_lock_is_refused_exactly_for_one_s_own_or_an_admin_s_without_the_role(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let expected = if own_account {
+                Err(UnlockGuard::OwnAccount)
+            } else if target_roles.contains(&Role::Admin)
+                && !actor_roles.contains(&Role::Admin)
+            {
+                Err(UnlockGuard::AdminAccount)
+            } else {
+                Ok(())
+            };
+            prop_assert_eq!(check_unlock(&actor, own_account, &target), expected);
+            // One's own lock stays whatever anybody holds.
+            prop_assert_eq!(
+                check_unlock(&actor, true, &target),
+                Err(UnlockGuard::OwnAccount)
+            );
+            // Every permission as an extra grant never stands in for the role,
+            // and the role clears every other account's lock.
+            let granted = account(&[], &Permission::ALL);
+            prop_assert_eq!(
+                check_unlock(&granted, false, &target).is_ok(),
+                !target_roles.contains(&Role::Admin)
+            );
+            let admin = account(&[Role::Admin], &actor_extra);
+            prop_assert_eq!(check_unlock(&admin, false, &target), Ok(()));
         }
     }
 

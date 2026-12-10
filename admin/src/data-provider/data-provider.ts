@@ -56,7 +56,8 @@
  * deactivate an account and activate it, `ACCOUNT_STATE_METHODS`
  * (`./account-state-methods.ts`), and a post's address outside the admin
  * and a draft's new preview link, `POST_LINK_METHODS`
- * (`./post-link-methods.ts`).
+ * (`./post-link-methods.ts`), and an account's sign-in lock and its
+ * end, `SIGN_IN_LOCK_METHODS` (`./sign-in-lock-methods.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -88,6 +89,10 @@ import {
 } from "./history-methods"
 import { POST_LINK_METHODS, type PostLinkMethods } from "./post-link-methods"
 import {
+  SIGN_IN_LOCK_METHODS,
+  type SignInLockMethods,
+} from "./sign-in-lock-methods"
+import {
   BULK_TRASH_METHODS,
   TRASH_METHODS,
   type BulkTrashMethods,
@@ -118,6 +123,7 @@ export const ALL_METHODS = [
   ...CREDENTIAL_METHODS,
   ...ACCOUNT_STATE_METHODS,
   ...POST_LINK_METHODS,
+  ...SIGN_IN_LOCK_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
@@ -132,7 +138,8 @@ export type AdminDataProvider = DataProvider &
   BulkTrashMethods &
   CredentialMethods &
   AccountStateMethods &
-  PostLinkMethods
+  PostLinkMethods &
+  SignInLockMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

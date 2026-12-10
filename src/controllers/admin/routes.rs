@@ -128,7 +128,7 @@ use super::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
-    trash, two_factor, users,
+    sign_in_lock, trash, two_factor, users,
 };
 use crate::{
     controllers::error::loco_error_response,
@@ -416,6 +416,21 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("users", &[AccessAction::Edit]),
         AdminRoute::post("/users/{id}/activate", users::WRITE, users::activate)
             .serving("users", &[AccessAction::Edit]),
+        // The sign-in lock of an account (ADR 0006 §5, ADR 0023 §3): its page
+        // reads it with `show`, and clearing it comes with `edit`; whose may be
+        // cleared is the handler's check (ADR 0007 §6).
+        AdminRoute::get(
+            "/users/{id}/sign-in-lock",
+            sign_in_lock::READ,
+            sign_in_lock::show,
+        )
+        .serving("users", &[AccessAction::Show]),
+        AdminRoute::post(
+            "/users/{id}/unlock",
+            sign_in_lock::WRITE,
+            sign_in_lock::unlock,
+        )
+        .serving("users", &[AccessAction::Edit]),
         AdminRoute::post(
             "/users/bulk-deactivate",
             users::WRITE,
@@ -1164,6 +1179,8 @@ mod tests {
             (Method::POST, "/{id}/reset-link"),
             (Method::POST, "/{id}/deactivate"),
             (Method::POST, "/{id}/activate"),
+            (Method::GET, "/{id}/sign-in-lock"),
+            (Method::POST, "/{id}/unlock"),
             (Method::POST, "/bulk-deactivate"),
             (Method::DELETE, "/{id}"),
             (Method::POST, "/{id}/restore"),

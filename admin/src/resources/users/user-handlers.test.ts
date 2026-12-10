@@ -1,7 +1,8 @@
 /**
- * The readers of one account and of an issued reset link, the request of a
- * save, the address of a role's accounts, the steps of an account's state, and
- * its trash, which has no purge.
+ * The readers of one account, of an issued reset link and of a sign-in lock,
+ * the request of a save, the address of a role's accounts, the steps of an
+ * account's state, the read and the unlock of its sign-in lock, and its trash,
+ * which has no purge.
  */
 import { describe, expect, it, vi } from "vitest"
 
@@ -16,6 +17,7 @@ import { UnreadableAnswerError } from "@/data-provider/list-handlers"
 import {
   createUserHandlers,
   parseResetLink,
+  parseSignInLock,
   parseUser,
   userEditRequest,
   userRequest,
@@ -189,6 +191,91 @@ describe("the steps of an account's state", () => {
       JSON.stringify({ ids: [7, 3] }),
     ])
   })
+})
+
+describe("parseSignInLock", () => {
+  it("reads a lock's end, and no lock", () => {
+    const locked = { locked_until: "2026-12-10T08:01:00Z" }
+    expect(parseSignInLock(locked)).toEqual(locked)
+    expect(parseSignInLock({ locked_until: null })).toEqual({
+      locked_until: null,
+    })
+  })
+
+  it.each([
+    ["no object", null],
+    ["an array", [null]],
+    ["no member", {}],
+    ["an end that is no instant", { locked_until: "holnap" }],
+    ["another member", { locked_until: null, failures: 5 }],
+  ])("refuses %s", (_case, value) => {
+    expect(parseSignInLock(value)).toBeUndefined()
+  })
+})
+
+describe("an account's sign-in lock", () => {
+  /**
+   * The accounts' provider over one canned answer.
+   *
+   * @param body - the answer's body.
+   * @returns the provider and the `fetch` stub.
+   */
+  const answering = (body: unknown) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(body)
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { users: createUserHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    return { fetch, provider }
+  }
+
+  it("reads the lock with a GET that passes the signal on", async () => {
+    const locked = { locked_until: "2026-12-10T08:01:00Z" }
+    const { fetch, provider } = answering(locked)
+    const { signal } = new AbortController()
+    await expect(
+      provider.getSignInLock("users", { id: 7, signal })
+    ).resolves.toEqual({ data: locked })
+    const [url, init] = fetch.mock.calls[0]
+    expect([init?.method, url, init?.body]).toEqual([
+      "GET",
+      "/api/admin/users/7/sign-in-lock",
+      undefined,
+    ])
+    expect(init?.signal).toBe(signal)
+  })
+
+  it("unlocks with a POST without a body that the server reads", async () => {
+    const { fetch, provider } = answering({ locked_until: null })
+    await expect(provider.unlock("users", { id: "7" })).resolves.toEqual({
+      data: { locked_until: null },
+    })
+    const [url, init] = fetch.mock.calls[0]
+    expect([init?.method, url, init?.body]).toEqual([
+      "POST",
+      "/api/admin/users/7/unlock",
+      "{}",
+    ])
+  })
+
+  it.each(["getSignInLock", "unlock"] as const)(
+    "%s sends nothing for an id that names no account, and refuses an answer that is no lock",
+    async (method) => {
+      const { fetch, provider } = answering({ locked_until: null })
+      await expect(
+        provider[method]("users", { id: "x" })
+      ).rejects.toMatchObject({ status: 404 })
+      expect(fetch).not.toHaveBeenCalled()
+      const unreadable = answering({ ...USER }).provider
+      await expect(unreadable[method]("users", { id: 7 })).rejects.toThrow(
+        UnreadableAnswerError
+      )
+    }
+  )
 })
 
 describe("the trash of the accounts", () => {

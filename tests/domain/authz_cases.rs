@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use backend3::domain::authz::{
     AccessAction, AccountGrants, GrantChange, Permission, RESOURCE_ACCESS, ROLE_PERMISSIONS,
     ResourceAccess, Role, access_map, check_credential_issue, check_grant_change,
-    check_state_change, may_edit_post,
+    check_state_change, check_unlock, may_edit_post,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -174,6 +174,7 @@ fn record_rule_allows(
             let toggled = record.get("toggled").and_then(Value::as_str);
             toggled.is_none_or(|toggled| may_toggle(toggled, record, grants))
                 && (!record.contains_key("credential") || may_issue_credential(record, grants))
+                && (!record.contains_key("unlock") || may_unlock(record, grants))
         }
         // Into the trash and back: the guards of the account's state.
         ("users", AccessAction::Delete | AccessAction::Restore) => {
@@ -217,6 +218,14 @@ fn may_issue_credential(record: &Map<String, Value>, grants: &AccountGrants) -> 
     let target = stored_grants(record);
     let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
     check_credential_issue(grants, own_account, &target).is_ok()
+}
+
+/// Whether an account with `grants` may clear the sign-in lock of the user
+/// `record`, whose address tells one's own and whose roles the rule reads
+/// (ADR 0006 §5, ADR 0007 §6).
+fn may_unlock(record: &Map<String, Value>, grants: &AccountGrants) -> bool {
+    let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
+    check_unlock(grants, own_account, &stored_grants(record)).is_ok()
 }
 
 /// The roles and extra grants of the user `record`, from its `roles` and

@@ -11,10 +11,14 @@
 //! - [`end_lock`] forgets the failures of another key, which the success
 //!   proves the right to: the use of a reset link ends the lock of its
 //!   account's e-mail address (ADR 0066 §3).
+//! - [`account_lock`] reads the lock of a key that runs now, and
+//!   [`clear_account_lock`] forgets the key's failures and so ends it, for
+//!   „Zárolás feloldása” on an account's page (ADR 0006 §5, ADR 0023 §3).
 //! - [`purge_expired`] removes the rows that no longer count, for the daily
 //!   `purge_login_throttle` task. Otherwise only a success removes a row: the
 //!   counter of its own key, or of the address whose account a reset link
-//!   gave a new password, never the row of a client network.
+//!   gave a new password, or one that an account manager unlocked, never the
+//!   row of a client network.
 //!
 //! The rules are `crate::domain::throttle`'s. The counters of the keys are
 //! rows of `login_throttle_accounts`, and the failures of the client
@@ -48,7 +52,9 @@
 //! account's address ([`end_lock`]), but only when no other transaction holds
 //! it: it never waits for that row, so it closes no circle either. The purge
 //! locks many rows, but of one table per transaction, so it can wait for an
-//! attempt and never in a circle with one.
+//! attempt and never in a circle with one. The unlock waits for one counter
+//! and holds no other row of these tables, and no account's row, while it
+//! waits ([`clear_account_lock`]), so it never closes one either.
 //!
 //! **Connections.** Attempts of one key or one client address wait for each
 //! other's row locks, each with a connection of the pool. The handlers
@@ -128,6 +134,12 @@ const REMOVE_UNLESS_HELD: &str = concat!(
      (SELECT key_sha256 FROM login_throttle_accounts WHERE key_sha256 = ",
     key_sha256!(),
     " FOR UPDATE SKIP LOCKED)"
+);
+
+/// The counter of the key `$1`, if it has one.
+const FIND_COUNTER: &str = concat!(
+    "SELECT failures, last_failed_at FROM login_throttle_accounts WHERE key_sha256 = ",
+    key_sha256!()
 );
 
 /// Locks the failures of the client network `$1`, if it has any, and returns
@@ -430,6 +442,79 @@ pub async fn end_lock(txn: &DatabaseTransaction, key: &ThrottleKey) -> ModelResu
         .execute_raw(statement(REMOVE_UNLESS_HELD, key, []))
         .await?;
     Ok(removed.rows_affected() > 0)
+}
+
+/// The lock that failed attempts put on `key` and that runs at `now`, if any.
+/// The failures of client addresses are not asked: they lock a client, not
+/// the key.
+///
+/// - `db`: the connection to read on. It reads one row and locks nothing.
+/// - `rules`: `settings.login_throttle`; its `account` part decides.
+/// - `now`: the app clock's instant to judge the counter at.
+/// - `key`: the counter to read, such as `ThrottleKey::email` of an account's
+///   stored address, which every spelling that finds the account shares.
+///
+/// The end of a lock is not stored: it follows from the counter and the rules
+/// (`crate::domain::throttle`), so it is the end that a sign-in at `now`
+/// would be refused until.
+///
+/// # Errors
+///
+/// [`ModelError`] when the query fails or a column does not decode.
+pub async fn account_lock<C>(
+    db: &C,
+    rules: LoginThrottleSettings,
+    now: DateTime<Utc>,
+    key: &ThrottleKey,
+) -> ModelResult<Option<Locked>>
+where
+    C: ConnectionTrait,
+{
+    let row = db.query_one_raw(statement(FIND_COUNTER, key, [])).await?;
+    let counter = row.as_ref().map(failures).transpose()?;
+    Ok(rules.account.locked(counter, now))
+}
+
+/// Forgets the failures of `key` on `txn`, and with them the lock that they
+/// put on it, and returns the lock that ran at `now`, if any („Zárolás
+/// feloldása”, ADR 0006 §5, ADR 0023 §3).
+///
+/// - `txn`: the transaction of the unlock, which also writes its entry. The
+///   caller commits it. It holds the counter's row until it ends, so keep it
+///   short.
+/// - `rules`: `settings.login_throttle`; its `account` part judges the
+///   forgotten counter.
+/// - `now`: the app clock's instant of the unlock.
+/// - `key`: the counter, such as `ThrottleKey::email` of the account's stored
+///   address.
+///
+/// The counter goes whether a lock runs at `now` or not, as when a reset link
+/// gives the account a new password ([`end_lock`], ADR 0066 §3): failures
+/// whose lock has run out would otherwise lock the key again at the next
+/// failure, and for longer, after an account manager has cleared it. After
+/// the unlock the next failure therefore counts from none. The failures of
+/// every client address stay, so a client whose window is full is still
+/// refused.
+///
+/// The `DELETE` waits for an attempt that records its outcome on the same
+/// counter at that moment, and then removes what the attempt stored: a
+/// failure that locked the key is forgotten with the rest, and its lock is
+/// the one returned. The caller holds no row of these tables and no account's
+/// row while it waits, which keeps the lock order of the module
+/// documentation.
+///
+/// # Errors
+///
+/// [`ModelError`] when the statement fails or a column does not decode.
+pub async fn clear_account_lock(
+    txn: &DatabaseTransaction,
+    rules: LoginThrottleSettings,
+    now: DateTime<Utc>,
+    key: &ThrottleKey,
+) -> ModelResult<Option<Locked>> {
+    let row = txn.query_one_raw(statement(REMOVE, key, [])).await?;
+    let counter = row.as_ref().map(failures).transpose()?;
+    Ok(rules.account.locked(counter, now))
 }
 
 /// How many rows [`purge_expired`] removed.

@@ -286,6 +286,56 @@ describe("decideAccess", () => {
     )
   })
 
+  it("clears an admin's sign-in lock only with the role, never one's own, and refuses roles it cannot read", () => {
+    const unlock = (
+      action: AccessAction,
+      record: Readonly<Record<string, unknown>>,
+      is_admin = false
+    ) =>
+      RECORD_RULES.users(
+        action,
+        { id: 7, email: "anna@example.test", unlock: true, ...record },
+        { ...WRITER, is_admin }
+      )
+    expect(unlock("edit", { roles: ["writer"] })).toBe(true)
+    expect(unlock("edit", { roles: [] })).toBe(true)
+    expect(unlock("edit", { roles: ["writer", "admin"] })).toBe(false)
+    expect(unlock("edit", { roles: ["admin"] }, true)).toBe(true)
+    // Never one's own lock, an admin's included (`check_unlock`).
+    expect(unlock("edit", { email: WRITER.email, roles: ["writer"] })).toBe(
+      false
+    )
+    expect(
+      unlock("edit", { email: WRITER.email, roles: ["admin"] }, true)
+    ).toBe(false)
+    // Without the member, the question is about one's own fields.
+    expect(
+      RECORD_RULES.users(
+        "edit",
+        { id: 7, email: WRITER.email, roles: ["writer"] },
+        WRITER
+      )
+    ).toBe(true)
+    // Roles that cannot be read may hold the admin role.
+    for (const unreadable of [undefined, null, "writer", ["owner"]]) {
+      expect(unlock("edit", { roles: unreadable })).toBe(false)
+      expect(unlock("edit", { roles: unreadable }, true)).toBe(true)
+      expect(unlock("show", { roles: unreadable })).toBe(true)
+    }
+    // Every permission is still not the role (ADR 0007 §2).
+    const everything: AccessSubject = {
+      ...WRITER,
+      permissions: Object.keys(KNOWN_PERMISSIONS) as Permission[],
+      is_admin: false,
+    }
+    const admin = { id: 7, email: "anna@example.test", roles: ["admin"] }
+    expect(
+      RECORD_RULES.users("edit", { ...admin, unlock: true }, everything)
+    ).toBe(false)
+    // Without the member, the question is about the account's fields.
+    expect(RECORD_RULES.users("edit", admin, everything)).toBe(true)
+  })
+
   it("never allows what the map does not list, whatever the rule says", () => {
     const allowAll: RecordRule = () => true
     fc.assert(

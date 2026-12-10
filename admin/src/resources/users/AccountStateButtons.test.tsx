@@ -149,6 +149,11 @@ function mountAdmin(entry: string, users: UserResponse[], me = EDITOR) {
       }))
       return json(200, { results })
     }
+    // The account's page reads its sign-in lock too (`SignInLock.tsx`); it
+    // is no step.
+    if (method === "GET" && path.endsWith("/sign-in-lock")) {
+      return json(200, { locked_until: null })
+    }
     const [, , id, step] = path.split("/")
     if (step !== undefined) {
       steps.push(`${method} ${step} ${id}`)

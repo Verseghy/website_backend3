@@ -185,6 +185,25 @@ function mayIssueCredential(
 }
 
 /**
+ * The guards on clearing an account's sign-in lock, „Zárolás feloldása”
+ * (`check_unlock`; ADR 0006 §5, ADR 0007 §6): never one's own, and an account
+ * with the `admin` role only with that role, the same as for its state
+ * ({@link mayChangeState}).
+ *
+ * @param record - the account as stored, with an `unlock` member and its
+ *   `roles`. A question without `unlock` is about the account's fields, which
+ *   this guard does not hold.
+ * @param subject - the signed-in account.
+ * @returns whether the guard allows it.
+ */
+function mayUnlock(
+  record: Readonly<Record<string, unknown>>,
+  subject: AccessSubject
+): boolean {
+  return record.unlock === undefined || mayChangeState(record, subject)
+}
+
+/**
  * The record-level rules, by ra-core resource name: the admin's mirror of
  * the rules in `src/domain/authz.rs` (ADR 0007 §5, §7).
  *
@@ -195,8 +214,10 @@ function mayIssueCredential(
  *   „Deaktiválás” and „Aktiválás” about the state
  *   (`resources/users/AccountStateButtons.tsx`), and
  *   {@link mayIssueCredential}, which `resources/users/ResetLinkButton.tsx`
- *   asks. Each lets a question through that is not its own. „Törlés” and
- *   „Visszaállítás” (`resources/trash/`) ask {@link mayChangeState}.
+ *   asks, and {@link mayUnlock}, which „Zárolás feloldása”
+ *   (`resources/users/SignInLock.tsx`) asks. Each lets a question through
+ *   that is not its own. „Törlés” and „Visszaállítás” (`resources/trash/`)
+ *   ask {@link mayChangeState}.
  *
  * A rule comes with the same rule in Rust and the cases with a record in
  * `tests/fixtures/authz_cases.json`; `./authz-cases.test.ts` fails for a rule
@@ -219,7 +240,11 @@ export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
   users: (action, record, subject) => {
     switch (action) {
       case "edit":
-        return mayIssueCredential(record, subject) && mayToggle(record, subject)
+        return (
+          mayIssueCredential(record, subject) &&
+          mayToggle(record, subject) &&
+          mayUnlock(record, subject)
+        )
       case "delete":
       case "restore":
         return mayChangeState(record, subject)

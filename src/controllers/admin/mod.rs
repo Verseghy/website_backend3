@@ -76,6 +76,7 @@ pub mod post_links;
 pub mod posts;
 pub mod routes;
 pub mod session;
+pub mod sign_in_lock;
 pub mod trash;
 pub mod two_factor;
 pub mod users;

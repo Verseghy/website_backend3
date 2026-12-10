@@ -141,6 +141,9 @@ function mountAdmin(entry: string, users = [ANNA, BELA]) {
       }
       case "GET /api/admin/users/1":
         return json(200, ANNA)
+      // The account's page reads its sign-in lock too (`SignInLock.tsx`).
+      case "GET /api/admin/users/1/sign-in-lock":
+        return json(200, { locked_until: null })
       case "DELETE /api/admin/users/1":
         return json(200, {
           ...ANNA,

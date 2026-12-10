@@ -54,13 +54,16 @@ ADR 0005 (bindings) before changing anything here.
   holds a credential and is never cached
   (`src/data-provider/credential-methods.ts`), `activate`, `deactivate` and
   `deactivateMany` of the accounts
-  (`src/data-provider/account-state-methods.ts`), and `getPostLink` and
+  (`src/data-provider/account-state-methods.ts`), `getPostLink` and
   `regeneratePreviewToken`, a post's address on the public website and a
   draft's new preview link, which the post form keeps only while it is open,
   because whoever has a draft's link reads the draft
-  (`src/data-provider/post-link-methods.ts`). They are called through
-  `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
-  and `useBulkTrashStep` of `src/resources/trash/`.
+  (`src/data-provider/post-link-methods.ts`), and `getSignInLock` and
+  `unlock`, an account's sign-in lock, which no answer of its record holds,
+  and „Zárolás feloldása” (`src/data-provider/sign-in-lock-methods.ts`).
+  They are called through `useDataProvider<AdminDataProvider>()`, the
+  trash's only by `useTrashStep` and `useBulkTrashStep` of
+  `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -516,9 +519,9 @@ ADR 0005 (bindings) before changing anything here.
   its button would stay offered. A switch that the account may not change gets
   `readOnly`, never `disabled`: react-hook-form leaves a disabled input out
   of the save. A question with more in its record than the stored fields
-  (`toggled` or `credential` of a user) is a `useQuery` of its own under
-  `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx`, `ResetLinkButton.tsx` and
-  `AccountStateButtons.tsx` of `src/resources/users/`.
+  (`toggled`, `credential` or `unlock` of a user) is a `useQuery` of its own
+  under `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx`, `ResetLinkButton.tsx`,
+  `AccountStateButtons.tsx` and `SignInLock.tsx` of `src/resources/users/`.
   No kit button asks `canAccess`, so the create, edit and bulk-delete
   buttons are the wrappers of `src/auth/access-buttons.tsx`
   (`CanAccessCreateButton`, `CanAccessEditButton`,

@@ -26,6 +26,14 @@
 //! and restore of the list are `super::trash`'s. The list of the trash
 //! (`trashed=true`) sends each account with `deleted`, when and by whom it was
 //! deleted; no other answer has the member.
+//!
+//! `GET /api/admin/users/{id}/sign-in-lock` answers the account's sign-in lock
+//! as a [`SignInLockResponse`], and `POST /api/admin/users/{id}/unlock`, which
+//! reads no body, the same after it has cleared the lock, or the guard that
+//! refuses it ([`unlock_refusal_envelope`]). The lock is a read of its own, not
+//! a member of [`UserResponse`]: every answer of that shape would have to read
+//! the sign-in throttle, the list's rows included, and an answer without it
+//! would put an account's page in ra-core's cache with a wrong lock.
 
 use std::collections::BTreeSet;
 
@@ -40,7 +48,8 @@ use super::{
     write::deserialize_object,
 };
 use crate::domain::{
-    authz::{AccountGrants, GrantGuard, GrantList, GrantRefusal, StateGuard},
+    authz::{AccountGrants, GrantGuard, GrantList, GrantRefusal, StateGuard, UnlockGuard},
+    throttle::Locked,
     users::{EMAIL_FIELD, EXTRA_PERMISSIONS_FIELD, ROLES_FIELD},
 };
 
@@ -80,6 +89,36 @@ pub struct UserResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deleted: Option<DeletionResponse>,
+}
+
+/// An account's sign-in lock, „Bejelentkezési zárolás”: whether failed
+/// sign-ins lock its e-mail address now, and until when (ADR 0023 §3).
+///
+/// Only the account's own lock: a client address whose failures fill its
+/// window stays locked for every account, and clearing the account's lock
+/// leaves it so.
+// The doc comments here and on the field are exported into the TypeScript
+// binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct SignInLockResponse {
+    /// When the lock ends, as an RFC 3339 instant in UTC; `null` when the
+    /// account is not locked. From that instant on the account may sign in
+    /// again, and the next failures lock it for longer.
+    #[ts(type = "string | null")]
+    pub locked_until: Option<DateTime<Utc>>,
+}
+
+impl From<Option<Locked>> for SignInLockResponse {
+    /// The wire form of the lock that runs, if any.
+    ///
+    /// - `locked`: the lock, from the throttle's rules over the stored
+    ///   counter.
+    fn from(locked: Option<Locked>) -> Self {
+        Self {
+            locked_until: locked.map(|locked| locked.until),
+        }
+    }
 }
 
 /// The body of a new account, `POST /api/admin/users`: its name and e-mail
@@ -232,6 +271,19 @@ pub fn state_refusal_envelope(guard: StateGuard) -> ErrorEnvelope {
         StateGuard::OwnAccount => ErrorCode::UserOwnState,
         StateGuard::AdminAccount => ErrorCode::UserAdminAccount,
         StateGuard::LastAdmin => ErrorCode::UserLastAdmin,
+    })
+}
+
+/// The admin error envelope of „Zárolás feloldása” that a guard of
+/// `check_unlock` refuses: a `403` with the guard's own code. It has no
+/// `field`, because no input asked for it.
+///
+/// - `guard`: the guard.
+#[must_use]
+pub fn unlock_refusal_envelope(guard: UnlockGuard) -> ErrorEnvelope {
+    ErrorEnvelope::new(match guard {
+        UnlockGuard::OwnAccount => ErrorCode::UserOwnUnlock,
+        UnlockGuard::AdminAccount => ErrorCode::UserAdminUnlock,
     })
 }
 
@@ -389,6 +441,45 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<UserRequest>(body).is_err(), "{body}");
         }
+    }
+
+    #[test]
+    fn a_refused_unlock_has_its_guard_s_own_code_and_no_field() {
+        assert_eq!(
+            unlock_refusal_envelope(UnlockGuard::OwnAccount),
+            ErrorEnvelope::new(ErrorCode::UserOwnUnlock)
+        );
+        assert_eq!(
+            unlock_refusal_envelope(UnlockGuard::AdminAccount),
+            ErrorEnvelope::new(ErrorCode::UserAdminUnlock)
+        );
+        // Not the codes of the other account actions on one's own or an
+        // admin's account.
+        assert_ne!(ErrorCode::UserOwnUnlock, ErrorCode::UserOwnCredential);
+        assert_ne!(ErrorCode::UserOwnUnlock, ErrorCode::UserOwnState);
+        assert_ne!(ErrorCode::UserAdminUnlock, ErrorCode::UserAdminAccount);
+    }
+
+    #[test]
+    fn a_lock_is_its_end_or_null() {
+        let until = "2026-12-10T08:04:00Z"
+            .parse::<DateTime<Utc>>()
+            .expect("RFC 3339");
+        let locked = SignInLockResponse::from(Some(Locked { until }));
+        assert_eq!(
+            serde_json::to_value(locked).expect("serializes"),
+            json!({"locked_until": "2026-12-10T08:04:00Z"})
+        );
+        let none = SignInLockResponse::from(None);
+        assert_eq!(
+            serde_json::to_value(none).expect("serializes"),
+            json!({"locked_until": null})
+        );
+        let declaration = SignInLockResponse::decl(&ts_rs::Config::default());
+        assert!(
+            declaration.contains("locked_until: string | null"),
+            "{declaration}"
+        );
     }
 
     #[test]
