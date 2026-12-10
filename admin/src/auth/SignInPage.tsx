@@ -33,7 +33,12 @@
  * („Kétlépcsős azonosítás”), which asks for the code of the authenticator
  * app and sends it with `login` again; that opens the session, and ra-core
  * goes on as after a password alone. A wrong or used code keeps the code
- * step, with `auth.two_factor.code_wrong`. A code step whose five minutes
+ * step, with `auth.two_factor.code_wrong`. „Helyreállító kódot használok”
+ * swaps the code's input for a recovery code's, which stands in for the
+ * code once (ADR 0006 §4, §6), and back; a wrong or used recovery code
+ * keeps the code step with `auth.two_factor.recovery_code_wrong` and what
+ * was typed, since a recovery code is copied from paper and may only need a
+ * fix. A code step whose five minutes
  * are over (`SignInError.restart`) goes back to the password, with the
  * address kept and `auth.sign_in.totp_expired` shown; so does „Vissza”,
  * without a message. Everything that a successful sign-in does here
@@ -98,7 +103,7 @@ import {
   type SignInParams,
 } from "./auth-provider"
 import { SIGN_IN_PATH } from "./sign-in-navigation"
-import { CodeInput } from "./TwoFactorSection"
+import { CodeInput, RecoveryCodeInput } from "./TwoFactorSection"
 
 /** The label keys of the two inputs; ra-core's `FieldTitle` translates them. */
 const EMAIL_LABEL = "auth.sign_in.email" satisfies MessageKey
@@ -108,7 +113,7 @@ const PASSWORD_LABEL = "auth.sign_in.password" satisfies MessageKey
 const EMPTY: FieldValues = { email: "", password: "" }
 
 /** The values of a fresh code step. */
-const EMPTY_CODE: FieldValues = { code: "" }
+const EMPTY_CODE: FieldValues = { code: "", recovery_code: "" }
 
 /** Which form the screen shows: the password, or the code that follows it. */
 type Step = "password" | "code"
@@ -152,6 +157,8 @@ export function createSignInPage(
     const queryClient = useQueryClient()
     const resetStore = useResetStore()
     const [step, setStep] = useState<Step>("password")
+    // Whether a recovery code stands in for the app's code at the code step.
+    const [recovery, setRecovery] = useState(false)
     const [failure, setFailure] = useState<UiMessage | null>(null)
     const [pending, setPending] = useState(false)
     const form = useForm({ defaultValues: EMPTY })
@@ -207,6 +214,7 @@ export function createSignInPage(
       } catch (error) {
         if (error instanceof TotpStepRequired) {
           codeForm.reset(EMPTY_CODE)
+          setRecovery(false)
           setStep("code")
         } else {
           setFailure(signInErrorMessage(error))
@@ -220,16 +228,28 @@ export function createSignInPage(
       setPending(true)
       setFailure(null)
       try {
-        await login({
-          code: String(values.code ?? ""),
-          onSignedIn,
-        } satisfies CodeSignInParams)
+        // Only the member of the input on screen: the server takes exactly
+        // one of the two.
+        await login(
+          (recovery
+            ? {
+                recovery_code: String(values.recovery_code ?? ""),
+                onSignedIn,
+              }
+            : {
+                code: String(values.code ?? ""),
+                onSignedIn,
+              }) satisfies CodeSignInParams
+        )
       } catch (error) {
         if (error instanceof SignInError && error.restart) {
           toPassword(error.display)
         } else {
-          // A wrong code is retyped from the app, never corrected.
-          codeForm.resetField("code")
+          // A wrong code is retyped from the app, never corrected; a
+          // recovery code stays for a fix.
+          if (!recovery) {
+            codeForm.resetField("code")
+          }
           setFailure(signInErrorMessage(error))
         }
       } finally {
@@ -257,7 +277,9 @@ export function createSignInPage(
                 {t(
                   step === "password"
                     ? "auth.sign_in.intro"
-                    : "auth.sign_in.totp_intro"
+                    : recovery
+                      ? "auth.sign_in.recovery_intro"
+                      : "auth.sign_in.totp_intro"
                 )}
               </p>
             </div>
@@ -280,7 +302,26 @@ export function createSignInPage(
                   }}
                   data-testid="sign-in-code-step"
                 >
-                  <CodeInput />
+                  {/* Unmounted when hidden, so react-hook-form validates
+                      only the input on screen. */}
+                  {recovery ? <RecoveryCodeInput /> : <CodeInput />}
+                  <Button
+                    type="button"
+                    variant="link"
+                    className="cursor-pointer self-start px-0"
+                    disabled={pending}
+                    onClick={() => {
+                      codeForm.clearErrors(recovery ? "recovery_code" : "code")
+                      setFailure(null)
+                      setRecovery(!recovery)
+                    }}
+                  >
+                    {t(
+                      recovery
+                        ? "auth.two_factor.use_app_code"
+                        : "auth.two_factor.use_recovery_code"
+                    )}
+                  </Button>
                   <Button
                     type="submit"
                     className="cursor-pointer"

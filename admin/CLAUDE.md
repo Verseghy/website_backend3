@@ -301,7 +301,9 @@ ADR 0005 (bindings) before changing anything here.
   right password is answered with the `totp` step: the provider's `login`
   rejects with `TotpStepRequired`, because ra-core's `useLogin` navigates
   whenever `login` resolves, and the screen then asks for the code, which
-  `login({ code })` posts to `/auth/totp` (ADR 0006 §4). A code step whose
+  `login({ code })` posts to `/auth/totp` (ADR 0006 §4), or one of the
+  account's recovery codes in its place (`login({ recovery_code })`, §6,
+  „Helyreállító kódot használok”). A code step whose
   time ran out, or whose account changed since the password, goes back to
   the password with the address kept (`SignInError.restart`). A refused
   request's message comes from its error envelope through
@@ -347,8 +349,13 @@ ADR 0005 (bindings) before changing anything here.
   (`src/auth/TwoFactorSection.tsx`, ADR 0006 §6) turns two-factor sign-in on
   with the provider's `startTotp` and `confirmTotp`, and off with
   `disableTotp`; both of the last two take the password and a code
-  (ADR 0069 for turning it on), and a wrong password keeps the shown secret
-  for another try. The new secret is shown once, as text and as
+  (ADR 0069 for turning it on), the turn-off also a recovery code in place
+  of the code, and a wrong password keeps the shown secret for another try.
+  `confirmTotp` answers the first recovery codes, and
+  `regenerateRecoveryCodes` a new set for the password and a code; the page
+  shows each set once, until the user says it is saved, and keeps it in that
+  component's state only, as the secret. The new secret is shown once, as
+  text and as
   qrcode.react's `QRCodeSVG`, an inline `<svg>`: never draw it as an image
   with a `data:` address, which the admin CSP refuses.
   The secret stays in that component's state, never in ra-core's store or

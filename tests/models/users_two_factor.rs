@@ -141,6 +141,7 @@ async fn each_write_reads_the_two_factor_state_of_the_locked_row() {
             &key,
             &code,
             now().timestamp(),
+            Ok(&[]),
             RequestContext::default(),
         );
         assert!(
@@ -170,6 +171,7 @@ async fn each_write_reads_the_two_factor_state_of_the_locked_row() {
             &key,
             &code,
             now().timestamp(),
+            Ok(&[]),
             RequestContext::default(),
         );
         assert!(
@@ -208,6 +210,7 @@ async fn a_stored_secret_that_cannot_be_used_is_an_error_and_changes_nothing() {
             &key,
             &code,
             now().timestamp(),
+            Ok(&[]),
             RequestContext::default(),
         );
         let error = enabled.await.expect_err("an unreadable secret");
@@ -302,6 +305,7 @@ async fn a_session_that_ended_meanwhile_changes_nothing() {
                 &key,
                 &code,
                 now().timestamp(),
+                Ok(&[]),
                 RequestContext::default(),
             );
             let enabled = enabled.await.expect("no error");

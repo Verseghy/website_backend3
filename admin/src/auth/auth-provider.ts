@@ -19,9 +19,11 @@
  *   password step answers `totp` and opens no session, so `login` rejects
  *   with {@link TotpStepRequired} and the sign-in page asks for the code of
  *   the authenticator app; `login` with that code posts `/auth/totp`, which
- *   opens the session. The code step names its refusals
- *   ({@link totpStepError}): a wrong or used code, and a step whose five
- *   minutes are over, which starts again from the password.
+ *   opens the session. One of the account's recovery codes may stand in for
+ *   the code, once (`{recovery_code}`, ADR 0006 §6). The code step names its
+ *   refusals ({@link totpStepError}): a wrong or used code or recovery code,
+ *   and a step whose five minutes are over, which starts again from the
+ *   password.
  * - A failed sign-in shows the generic `errors.invalid_credentials` for every
  *   `401` of the password step, whatever the body says, so the screen tells
  *   nothing about which part was wrong (ADR 0006 §4, "Same answer for every
@@ -159,8 +161,11 @@
  *   other session and sets this one's new cookie, as a password change does,
  *   and then reads `/auth/me` again, whose `totp_enabled` the page shows. A
  *   wrong password of either (ADR 0069 for turning it on), or a wrong code
- *   of a turn-off, answers `401 invalid_credentials`, which is no ended
- *   session either.
+ *   or recovery code of a turn-off, answers `401 invalid_credentials`, which
+ *   is no ended session either. Turning it on answers the first recovery
+ *   codes, and `regenerateRecoveryCodes` a new set in place of the old one,
+ *   which ends no session; the provider keeps none of them, as no later
+ *   answer shows them again.
  * - `resetPassword` posts the use of a one-time reset link (ADR 0006 §5). It
  *   needs no session and opens none, so it changes nothing that the provider
  *   keeps. The token goes in the body, never in a URL.
@@ -185,6 +190,8 @@ import type { LoginResponse } from "@/bindings/LoginResponse"
 import type { LoginStep } from "@/bindings/LoginStep"
 import type { LoginTotpRequest } from "@/bindings/LoginTotpRequest"
 import type { MeResponse } from "@/bindings/MeResponse"
+import type { RecoveryCodesRequest } from "@/bindings/RecoveryCodesRequest"
+import type { RecoveryCodesResponse } from "@/bindings/RecoveryCodesResponse"
 import type { ResetPasswordRequest } from "@/bindings/ResetPasswordRequest"
 import type { TotpConfirmRequest } from "@/bindings/TotpConfirmRequest"
 import type { TotpDisableRequest } from "@/bindings/TotpDisableRequest"
@@ -228,6 +235,8 @@ export const TOTP_START_ENDPOINT = "/account/totp/start"
 export const TOTP_CONFIRM_ENDPOINT = "/account/totp/confirm"
 /** Turning two-factor sign-in off, relative to the API base path. */
 export const TOTP_DISABLE_ENDPOINT = "/account/totp/disable"
+/** A new set of recovery codes, relative to the API base path. */
+export const RECOVERY_CODES_ENDPOINT = "/account/totp/recovery-codes"
 
 /** The message of a sign-in that failed for any reason but a refusal. */
 export const SIGN_IN_FAILED_KEY = "auth.sign_in.failed" satisfies MessageKey
@@ -276,12 +285,26 @@ export const CURRENT_PASSWORD_WRONG_KEY =
 export const TWO_FACTOR_FAILED_KEY =
   "auth.two_factor.failed" satisfies MessageKey
 /**
+ * The message of a request for new recovery codes that the server neither
+ * answered with the codes nor refused with a readable error envelope: the
+ * old set may be void all the same.
+ */
+export const RECOVERY_CODES_FAILED_KEY =
+  "auth.two_factor.regenerate_failed" satisfies MessageKey
+/**
  * The message of a `401 invalid_credentials` at `code`, of a turn-off or of
  * the sign-in's code step (`POST /auth/totp`, {@link totpStepError}): the
  * code is wrong, or its 30 seconds were used already.
  */
 export const TOTP_CODE_WRONG_KEY =
   "auth.two_factor.code_wrong" satisfies MessageKey
+/**
+ * The message of a `401 invalid_credentials` at `recovery_code`, of a
+ * turn-off or of the sign-in's code step: the recovery code is none of the
+ * account's unused ones.
+ */
+export const RECOVERY_CODE_WRONG_KEY =
+  "auth.two_factor.recovery_code_wrong" satisfies MessageKey
 /**
  * What the sign-in's code step says: the password was right, and the code of
  * the authenticator app comes next.
@@ -317,12 +340,22 @@ export interface SignInParams extends LoginRequest {
 
 /**
  * What the sign-in page's code step passes to `login`, after `login` with
- * {@link SignInParams} rejected with {@link TotpStepRequired}.
+ * {@link SignInParams} rejected with {@link TotpStepRequired}: the code of
+ * the authenticator app, or a recovery code in its place.
+ *
+ * A type, not an interface: the generated `LoginTotpRequest` is a union,
+ * which an interface cannot extend.
  */
-export interface CodeSignInParams extends LoginTotpRequest {
+export type CodeSignInParams = LoginTotpRequest & {
   /** As {@link SignInParams.onSignedIn}: called once the code opened a session. */
   readonly onSignedIn?: () => void
 }
+
+/**
+ * The members of the own account's two-factor requests that a refusal can
+ * name: the password, the code, or the recovery code in its place.
+ */
+export type TwoFactorField = "current_password" | "code" | "recovery_code"
 
 /**
  * Whether ra-core's `logout` call is the user's sign-out.
@@ -575,7 +608,7 @@ export interface SavedAccount extends SessionAccount {
  */
 export class TwoFactorError extends Error {
   /** The request member that the message belongs to, or `null`. */
-  readonly field: keyof TotpDisableRequest | null
+  readonly field: TwoFactorField | null
   /** What the account page shows, at the field's input if there is one. */
   readonly display: UiMessage
 
@@ -584,7 +617,7 @@ export class TwoFactorError extends Error {
    *   the whole request.
    * @param display - the message to show.
    */
-  constructor(field: keyof TotpDisableRequest | null, display: UiMessage) {
+  constructor(field: TwoFactorField | null, display: UiMessage) {
     super(display.kind === "key" ? display.key : display.text)
     this.name = "TwoFactorError"
     this.field = field
@@ -812,20 +845,38 @@ export interface BackendAuthProvider extends AuthProvider {
    * {@link BackendAuthProvider.disableTotp} does.
    *
    * @param request - the password and the code as typed.
-   * @throws {TwoFactorError} unless the server answered `204`, with the
+   * @returns the first recovery codes, which no later answer shows again.
+   * @throws {TwoFactorError} unless the server answered them, with the
    *   message to show and the input it belongs to.
    */
-  confirmTotp(request: TotpConfirmRequest): Promise<void>
+  confirmTotp(request: TotpConfirmRequest): Promise<RecoveryCodesResponse>
   /**
    * Posts `/account/totp/disable`: turns two-factor sign-in off with the
-   * current password and a current code. The sessions end and go on as for
+   * current password and a current code, or a recovery code in its place.
+   * The sessions end and go on as for
    * {@link BackendAuthProvider.confirmTotp}.
    *
-   * @param request - the password and the code as typed.
+   * @param request - the password and the code or the recovery code as
+   *   typed.
    * @throws {TwoFactorError} unless the server answered `204`, with the
    *   message to show and the input it belongs to.
    */
   disableTotp(request: TotpDisableRequest): Promise<void>
+  /**
+   * Posts `/account/totp/recovery-codes`: a new set of recovery codes in
+   * place of the old one, with the current password and a current code of
+   * the app. Two-factor stays on and every session holds, so nothing that
+   * `/auth/me` says changes. When this session has ended, the request waits
+   * for the in-place sign-in and is sent again.
+   *
+   * @param request - the password and the code as typed.
+   * @returns the new codes, which no later answer shows again.
+   * @throws {TwoFactorError} unless the server answered them, with the
+   *   message to show and the input it belongs to.
+   */
+  regenerateRecoveryCodes(
+    request: RecoveryCodesRequest
+  ): Promise<RecoveryCodesResponse>
 }
 
 /**
@@ -900,19 +951,25 @@ const KNOWN_LOGIN_STEPS: Readonly<Record<LoginStep, true>> = {
  * values, or the code step's.
  *
  * @param params - what ra-core's `useLogin` passes on from the form.
- * @returns the request body of `/auth/login` or of `/auth/totp`.
+ * @returns the request body of `/auth/login` or of `/auth/totp`: only the
+ *   `code` when `params` holds one, otherwise only the `recovery_code` when
+ *   it holds one.
  * @throws {TypeError} when `params` holds neither two strings `email` and
- *   `password` nor one string `code`: the sign-in page always sends one of
- *   them, so anything else is a programming error.
+ *   `password` nor one string `code` or `recovery_code`: the sign-in page
+ *   always sends one of them, so anything else is a programming error.
  */
 function signInRequest(
   params: unknown
 ):
   | { readonly step: "password"; readonly body: LoginRequest }
   | { readonly step: "code"; readonly body: LoginTotpRequest } {
-  const code = (params as { code?: unknown } | null)?.code
+  const { code, recovery_code } =
+    (params as { code?: unknown; recovery_code?: unknown } | null) ?? {}
   if (typeof code === "string") {
     return { step: "code", body: { code } }
+  }
+  if (typeof recovery_code === "string") {
+    return { step: "code", body: { recovery_code } }
   }
   return { step: "password", body: loginRequest(params) }
 }
@@ -1017,6 +1074,46 @@ export function parseTotpStartResponse(
   return { otpauth_uri, secret }
 }
 
+/** How many recovery codes a new set holds (ADR 0006 §6). */
+export const RECOVERY_CODE_COUNT = 10
+
+/**
+ * One recovery code as the server sends it: ten characters of Crockford's
+ * base32 alphabet in lower case (`0-9` and `a-z` without `i`, `l`, `o` and
+ * `u`), without separators (`src/domain/recovery_codes.rs`).
+ */
+const RECOVERY_CODE = /^[0-9a-hjkmnp-tv-z]{10}$/
+
+/**
+ * Reads a `200` answer of `/account/totp/confirm` or
+ * `/account/totp/recovery-codes`.
+ *
+ * @param body - the parsed JSON body.
+ * @returns the new set, or `undefined` when the body is not a
+ *   `RecoveryCodesResponse` of {@link RECOVERY_CODE_COUNT} distinct codes of
+ *   the server's form: the page would ask the user to keep codes that the
+ *   server never stored, the only time it shows them.
+ */
+export function parseRecoveryCodesResponse(
+  body: unknown
+): RecoveryCodesResponse | undefined {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return undefined
+  }
+  const { recovery_codes } = body as Record<string, unknown>
+  if (
+    !Array.isArray(recovery_codes) ||
+    recovery_codes.length !== RECOVERY_CODE_COUNT ||
+    new Set(recovery_codes).size !== RECOVERY_CODE_COUNT ||
+    !recovery_codes.every(
+      (code) => typeof code === "string" && RECOVERY_CODE.test(code)
+    )
+  ) {
+    return undefined
+  }
+  return { recovery_codes: [...(recovery_codes as string[])] }
+}
+
 /**
  * The account that an `/auth/me` answer names, as the in-place sign-in and
  * the own account's page see it.
@@ -1076,17 +1173,26 @@ export function signInFailureMessage(status: number, body: unknown): UiMessage {
  *
  * @param status - the HTTP status.
  * @param body - the parsed JSON body, or `undefined` when it was not JSON.
- * @returns `auth.two_factor.code_wrong` for an `invalid_credentials` (a
- *   wrong code, or one whose 30 seconds were used already); for any other
- *   `401`, `auth.sign_in.totp_expired` with {@link SignInError.restart}
- *   set; the envelope's message for any other refusal that carries one (too
- *   many attempts, a code that is not six digits); otherwise
+ * @returns for an `invalid_credentials`, `auth.two_factor.recovery_code_wrong`
+ *   when the envelope names the recovery code, otherwise
+ *   `auth.two_factor.code_wrong` (a wrong code, or one whose 30 seconds were
+ *   used already); for any other `401`, `auth.sign_in.totp_expired` with
+ *   {@link SignInError.restart} set; the envelope's message for any other
+ *   refusal that carries one (too many attempts, a code that is not six
+ *   digits, a recovery code that is not ten characters); otherwise
  *   `auth.sign_in.failed`.
  */
 export function totpStepError(status: number, body: unknown): SignInError {
   const envelope = parseErrorEnvelope(body)
   if (envelope?.error === "invalid_credentials") {
-    return new SignInError(status, keyMessage(TOTP_CODE_WRONG_KEY))
+    return new SignInError(
+      status,
+      keyMessage(
+        envelope.field === "recovery_code"
+          ? RECOVERY_CODE_WRONG_KEY
+          : TOTP_CODE_WRONG_KEY
+      )
+    )
   }
   if (status === 401) {
     return new SignInError(status, keyMessage(TOTP_STEP_EXPIRED_KEY), true)
@@ -1181,28 +1287,46 @@ export function accountError(body: unknown): AccountError {
  * the expected one.
  *
  * @param body - the parsed JSON body, or `undefined` when it was not JSON.
+ * @param failed - the message without a readable envelope:
+ *   `auth.two_factor.failed`, or {@link RECOVERY_CODES_FAILED_KEY} for a
+ *   request for new recovery codes.
  * @returns for an `invalid_credentials`: `auth.two_factor.code_wrong` at
- *   `code` when the envelope names the code, otherwise
- *   `auth.change_password.current_wrong` at `current_password`; the
- *   envelope's message for any other envelope, at the input of the field
- *   that it names; otherwise `auth.two_factor.failed`.
+ *   `code` when the envelope names the code,
+ *   `auth.two_factor.recovery_code_wrong` at `recovery_code` when it names
+ *   the recovery code, otherwise `auth.change_password.current_wrong` at
+ *   `current_password`; the envelope's message for any other envelope, at
+ *   the input of the field that it names; otherwise `failed`.
  */
-export function twoFactorError(body: unknown): TwoFactorError {
+export function twoFactorError(
+  body: unknown,
+  failed: MessageKey = TWO_FACTOR_FAILED_KEY
+): TwoFactorError {
   const envelope = parseErrorEnvelope(body)
   if (envelope === undefined) {
-    return new TwoFactorError(null, keyMessage(TWO_FACTOR_FAILED_KEY))
+    return new TwoFactorError(null, keyMessage(failed))
   }
   const { field } = envelope
   if (envelope.error === "invalid_credentials") {
-    return field === "code"
-      ? new TwoFactorError("code", keyMessage(TOTP_CODE_WRONG_KEY))
-      : new TwoFactorError(
-          "current_password",
-          keyMessage(CURRENT_PASSWORD_WRONG_KEY)
-        )
+    if (field === "code") {
+      return new TwoFactorError("code", keyMessage(TOTP_CODE_WRONG_KEY))
+    }
+    if (field === "recovery_code") {
+      return new TwoFactorError(
+        "recovery_code",
+        keyMessage(RECOVERY_CODE_WRONG_KEY)
+      )
+    }
+    return new TwoFactorError(
+      "current_password",
+      keyMessage(CURRENT_PASSWORD_WRONG_KEY)
+    )
   }
   return new TwoFactorError(
-    field === "code" || field === "current_password" ? field : null,
+    field === "code" ||
+      field === "recovery_code" ||
+      field === "current_password"
+      ? field
+      : null,
     envelopeMessage(envelope)
   )
 }
@@ -1270,7 +1394,8 @@ function timeoutOption(
  *   `checkError`, `getIdentity` and `canAccess`, and backend3's
  *   `refreshSession`, `sessionAccount`, `hadSession`, `resumeSession`,
  *   `changePassword`, `passwordChangeDue`, `subscribePasswordChangeDue`,
- *   `updateAccount`, `startTotp`, `confirmTotp` and `disableTotp`. It has no
+ *   `updateAccount`, `startTotp`, `confirmTotp`, `disableTotp` and
+ *   `regenerateRecoveryCodes`. It has no
  *   `getPermissions`: the access map of `/auth/me` answers every access
  *   question, and the admin API decides every request itself (ADR 0007).
  * @throws {AuthProviderConfigError} when the options are invalid.
@@ -1449,6 +1574,7 @@ export function createAuthProvider(
       | ResetPasswordRequest
       | TotpConfirmRequest
       | TotpDisableRequest
+      | RecoveryCodesRequest
   ): Promise<Response | undefined> => {
     // A request without a body (a two-factor start) sends no content type
     // either.
@@ -1486,17 +1612,29 @@ export function createAuthProvider(
    * @param endpoint - {@link TOTP_CONFIRM_ENDPOINT} or
    *   {@link TOTP_DISABLE_ENDPOINT}.
    * @param request - the form's values.
-   * @throws {TwoFactorError} unless the server answered `204`.
+   * @param accept - reads the answer that confirms the change, from its
+   *   status and its JSON body (`undefined` when it has none); `undefined`
+   *   for any other answer.
+   * @returns what `accept` read.
+   * @throws {TwoFactorError} unless `accept` read the answer.
    */
-  const changeTwoFactor = async (
+  const changeTwoFactor = async <T>(
     endpoint: string,
-    request: TotpConfirmRequest | TotpDisableRequest
-  ): Promise<void> => {
+    request: TotpConfirmRequest | TotpDisableRequest,
+    accept: (status: number, body: unknown) => T | undefined
+  ): Promise<T> => {
     const began = sessionExpiry.round()
     const send = async () => {
       const response = await sendForm("POST", endpoint, request)
-      if (response?.status !== 204) {
-        throw twoFactorError(response && (await readJson(response)))
+      // A `204` has no body to read.
+      const body =
+        response === undefined || response.status === 204
+          ? undefined
+          : await readJson(response)
+      const changed =
+        response === undefined ? undefined : accept(response.status, body)
+      if (changed === undefined) {
+        throw twoFactorError(body)
       }
       // A read still on its way may carry the old state.
       dropReads()
@@ -1506,8 +1644,9 @@ export function createAuthProvider(
         // The change holds all the same; the page asks `/auth/me` again by
         // itself.
       }
+      return changed
     }
-    await answerUnlessLeft(send(), sessionExpiry, began)
+    return answerUnlessLeft(send(), sessionExpiry, began)
   }
 
   /**
@@ -2056,10 +2195,39 @@ export function createAuthProvider(
     },
 
     confirmTotp: (request: TotpConfirmRequest) =>
-      changeTwoFactor(TOTP_CONFIRM_ENDPOINT, request),
+      changeTwoFactor(TOTP_CONFIRM_ENDPOINT, request, (status, body) =>
+        status === 200 ? parseRecoveryCodesResponse(body) : undefined
+      ),
 
-    disableTotp: (request: TotpDisableRequest) =>
-      changeTwoFactor(TOTP_DISABLE_ENDPOINT, request),
+    async disableTotp(request: TotpDisableRequest): Promise<void> {
+      await changeTwoFactor(TOTP_DISABLE_ENDPOINT, request, (status) =>
+        status === 204 ? true : undefined
+      )
+    },
+
+    async regenerateRecoveryCodes(
+      request: RecoveryCodesRequest
+    ): Promise<RecoveryCodesResponse> {
+      const began = sessionExpiry.round()
+      const send = async () => {
+        const response = await sendForm(
+          "POST",
+          RECOVERY_CODES_ENDPOINT,
+          request
+        )
+        const body = response && (await readJson(response))
+        const codes =
+          response?.status === 200
+            ? parseRecoveryCodesResponse(body)
+            : undefined
+        if (codes === undefined) {
+          throw twoFactorError(body, RECOVERY_CODES_FAILED_KEY)
+        }
+        // Nothing that `/auth/me` says changed: no read again.
+        return codes
+      }
+      return answerUnlessLeft(send(), sessionExpiry, began)
+    },
 
     async refreshSession(): Promise<RefreshOutcome> {
       let response: Response

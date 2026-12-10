@@ -11,10 +11,20 @@
  *   confirms it with the right password.
  *   „Mégse” only hides the secret: a set-up that is never confirmed turns
  *   nothing on, and the next start replaces its secret.
- * - On: the password and a current code turn it off.
+ * - On: the password and a current code turn it off, or the password and a
+ *   recovery code in place of the code („Helyreállító kódot használok”),
+ *   for an account whose app is gone. „Új helyreállító kódok” asks for a new
+ *   set with the password and a current code; the old set stops working.
  *
- * Either change ends every other session of the account, so the notice says
- * so. The page learns the state from the identity (`/auth/me`'s
+ * Turning it on and asking for a new set answer ten recovery codes
+ * („Helyreállító kódok”, ADR 0006 §6), which this page shows once, in two
+ * groups of five characters ({@link formatRecoveryCode}), until the user
+ * says that they are saved. No later answer shows them again: the server
+ * keeps only their hashes. They are held in this component's state only,
+ * as the secret is.
+ *
+ * Turning it on or off ends every other session of the account, so the
+ * notice says so; a new set ends none. The page learns the state from the identity (`/auth/me`'s
  * `totp_enabled`), which it asks for again after a change; until that answer
  * comes, it shows the state that the change made.
  *
@@ -37,6 +47,8 @@ import {
 } from "react-hook-form"
 
 import { keyMessage, type UiMessage } from "@/api/error-envelope"
+import type { RecoveryCodesRequest } from "@/bindings/RecoveryCodesRequest"
+import type { RecoveryCodesResponse } from "@/bindings/RecoveryCodesResponse"
 import type { TotpConfirmRequest } from "@/bindings/TotpConfirmRequest"
 import type { TotpDisableRequest } from "@/bindings/TotpDisableRequest"
 import type { TotpStartResponse } from "@/bindings/TotpStartResponse"
@@ -49,6 +61,10 @@ import { TWO_FACTOR_FAILED_KEY, TwoFactorError } from "./auth-provider"
 
 const CODE_LABEL = "auth.two_factor.code" satisfies MessageKey
 const CODE_HINT = "auth.two_factor.code_hint" satisfies MessageKey
+const RECOVERY_CODE_LABEL = "auth.two_factor.recovery_code" satisfies MessageKey
+const RECOVERY_CODE_HINT =
+  "auth.two_factor.recovery_code_hint" satisfies MessageKey
+const REGENERATED = "auth.two_factor.regenerated" satisfies MessageKey
 const PASSWORD_LABEL = "auth.change_password.current" satisfies MessageKey
 const ENABLED = "auth.two_factor.enabled" satisfies MessageKey
 const DISABLED = "auth.two_factor.disabled" satisfies MessageKey
@@ -75,14 +91,44 @@ export function secretGroups(secret: string): string[] {
   return groups
 }
 
+/** The characters of each of the two groups of a shown recovery code. */
+const RECOVERY_GROUP_LENGTH = 5
+
+/**
+ * A recovery code as the page shows it: in two groups joined by a hyphen,
+ * `abcde-fghjk`, so that it can be read and written down in parts. The
+ * server reads it back with or without the hyphen, in either case.
+ *
+ * @param code - the code as the server sent it, ten characters.
+ * @returns the code with a hyphen after its fifth character; a code of five
+ *   characters or fewer, which the server never sends, as it is.
+ */
+export function formatRecoveryCode(code: string): string {
+  return code.length <= RECOVERY_GROUP_LENGTH
+    ? code
+    : `${code.slice(0, RECOVERY_GROUP_LENGTH)}-${code.slice(RECOVERY_GROUP_LENGTH)}`
+}
+
 /** The auth provider's methods of two-factor sign-in. */
 export interface TwoFactorActions {
   /** Asks for a new secret: the auth provider's `startTotp`. */
   readonly startTotp: () => Promise<TotpStartResponse>
-  /** Turns two-factor on: the auth provider's `confirmTotp`. */
-  readonly confirmTotp: (request: TotpConfirmRequest) => Promise<void>
+  /**
+   * Turns two-factor on and answers the first recovery codes: the auth
+   * provider's `confirmTotp`.
+   */
+  readonly confirmTotp: (
+    request: TotpConfirmRequest
+  ) => Promise<RecoveryCodesResponse>
   /** Turns two-factor off: the auth provider's `disableTotp`. */
   readonly disableTotp: (request: TotpDisableRequest) => Promise<void>
+  /**
+   * Replaces the recovery codes with a new set: the auth provider's
+   * `regenerateRecoveryCodes`.
+   */
+  readonly regenerateRecoveryCodes: (
+    request: RecoveryCodesRequest
+  ) => Promise<RecoveryCodesResponse>
 }
 
 /** Props of {@link TwoFactorSection}. */
@@ -131,6 +177,8 @@ export function TwoFactorSection({
     setChanged({ from: enabled, to })
     refresh()
   }
+  // A new set of recovery codes, shown until the user says it is saved.
+  const [codes, setCodes] = useState<readonly string[] | null>(null)
   return (
     <section
       aria-labelledby={headingId}
@@ -144,17 +192,31 @@ export function TwoFactorSection({
         {t(on ? "auth.two_factor.on" : "auth.two_factor.off")}
       </p>
       {failure !== null && <Failure message={failure} />}
-      {on ? (
-        <DisableForm
+      {codes !== null ? (
+        <RecoveryCodes
+          codes={codes}
+          saved={() => {
+            setCodes(null)
+          }}
+        />
+      ) : on ? (
+        <EnabledForms
           disable={actions.disableTotp}
-          done={() => changedTo(false)}
+          regenerate={actions.regenerateRecoveryCodes}
+          disabled={() => changedTo(false)}
+          regenerated={(next) => {
+            setCodes(next.recovery_codes)
+          }}
           report={report}
         />
       ) : (
         <Enrolment
           start={actions.startTotp}
           confirm={actions.confirmTotp}
-          done={() => changedTo(true)}
+          done={(first) => {
+            setCodes(first.recovery_codes)
+            changedTo(true)
+          }}
           report={report}
         />
       )}
@@ -227,8 +289,8 @@ interface EnrolmentProps {
   readonly start: TwoFactorActions["startTotp"]
   /** Turns two-factor on. */
   readonly confirm: TwoFactorActions["confirmTotp"]
-  /** Called once two-factor is on. */
-  readonly done: () => void
+  /** Called once two-factor is on, with the first recovery codes. */
+  readonly done: (codes: RecoveryCodesResponse) => void
   /** Shows a failure of a whole request, or none. */
   readonly report: (message: UiMessage | null) => void
 }
@@ -248,9 +310,9 @@ function Enrolment({ start, confirm, done, report }: EnrolmentProps) {
         started={started}
         confirm={confirm}
         cancel={() => setStarted(null)}
-        done={() => {
+        done={(codes) => {
           setStarted(null)
-          done()
+          done(codes)
         }}
         report={report}
       />
@@ -289,8 +351,8 @@ interface ConfirmFormProps {
   readonly confirm: TwoFactorActions["confirmTotp"]
   /** Hides the secret. */
   readonly cancel: () => void
-  /** Called once two-factor is on. */
-  readonly done: () => void
+  /** Called once two-factor is on, with the first recovery codes. */
+  readonly done: (codes: RecoveryCodesResponse) => void
   /** Shows a failure of a whole request, or none. */
   readonly report: (message: UiMessage | null) => void
 }
@@ -318,12 +380,12 @@ function ConfirmForm({
   const submit = form.handleSubmit(async (values) => {
     report(null)
     try {
-      await confirm({
+      const codes = await confirm({
         current_password: String(values.current_password ?? ""),
         code: String(values.code ?? ""),
       })
       notify(ENABLED, { type: "success" })
-      done()
+      done(codes)
     } catch (error) {
       showRejection(error, form, report, t)
     }
@@ -442,22 +504,161 @@ export function CodeInput() {
   )
 }
 
-/** Props of {@link DisableForm}. */
-interface DisableFormProps {
+/**
+ * The input of a recovery code, which stands in for the code at the
+ * sign-in's code step and when two-factor is turned off. It is typed from
+ * paper, so the browser neither fills nor corrects it.
+ */
+export function RecoveryCodeInput() {
+  return (
+    <TextInput
+      label={RECOVERY_CODE_LABEL}
+      source="recovery_code"
+      autoComplete="off"
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellCheck={false}
+      helperText={RECOVERY_CODE_HINT}
+      validate={REQUIRED}
+      aria-required
+    />
+  )
+}
+
+/** Props of {@link RecoveryCodes}. */
+interface RecoveryCodesProps {
+  /** The new set, as the server sent it. */
+  readonly codes: readonly string[]
+  /** Hides the codes, once the user has saved them. */
+  readonly saved: () => void
+}
+
+/**
+ * A new set of recovery codes, shown once, and „Elmentettem a kódokat”.
+ *
+ * @param props - see {@link RecoveryCodesProps}.
+ */
+function RecoveryCodes({ codes, saved }: RecoveryCodesProps) {
+  const t = useT()
+  const headingId = useId()
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col gap-4">
+      <h3 id={headingId} className="font-semibold">
+        {t("auth.two_factor.recovery_codes_title")}
+      </h3>
+      <p className="text-sm">{t("auth.two_factor.codes_shown")}</p>
+      <ol
+        className="grid grid-cols-2 gap-x-8 gap-y-1 self-start font-mono text-base"
+        data-testid="recovery-codes"
+      >
+        {codes.map((code) => (
+          // The codes of a set are distinct, so each is its own key.
+          <li key={code}>{formatRecoveryCode(code)}</li>
+        ))}
+      </ol>
+      <Button
+        type="button"
+        className="cursor-pointer self-start"
+        onClick={saved}
+      >
+        {t("auth.two_factor.codes_saved")}
+      </Button>
+    </section>
+  )
+}
+
+/** Props of {@link EnabledForms}. */
+interface EnabledFormsProps {
   /** Turns two-factor off. */
   readonly disable: TwoFactorActions["disableTotp"]
+  /** Asks for a new set of recovery codes. */
+  readonly regenerate: TwoFactorActions["regenerateRecoveryCodes"]
   /** Called once two-factor is off. */
-  readonly done: () => void
+  readonly disabled: () => void
+  /** Called with the new set of recovery codes. */
+  readonly regenerated: (codes: RecoveryCodesResponse) => void
   /** Shows a failure of a whole request, or none. */
   readonly report: (message: UiMessage | null) => void
 }
 
 /**
- * The password and a current code, and „Kikapcsolás”.
+ * The forms while two-factor is on: the turn-off, and „Új helyreállító
+ * kódok”, which opens the request for a new set in its place. One form at
+ * a time, as both have the same inputs.
  *
- * @param props - see {@link DisableFormProps}.
+ * @param props - see {@link EnabledFormsProps}.
  */
-function DisableForm({ disable, done, report }: DisableFormProps) {
+function EnabledForms({
+  disable,
+  regenerate,
+  disabled,
+  regenerated,
+  report,
+}: EnabledFormsProps) {
+  const t = useT()
+  const [asking, setAsking] = useState(false)
+  if (asking) {
+    return (
+      <RegenerateForm
+        regenerate={regenerate}
+        cancel={() => {
+          report(null)
+          setAsking(false)
+        }}
+        done={(codes) => {
+          setAsking(false)
+          regenerated(codes)
+        }}
+        report={report}
+      />
+    )
+  }
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <p className="text-sm">{t("auth.two_factor.recovery_codes_intro")}</p>
+        <Button
+          type="button"
+          variant="outline"
+          className="cursor-pointer self-start"
+          onClick={() => {
+            report(null)
+            setAsking(true)
+          }}
+        >
+          {t("auth.two_factor.regenerate")}
+        </Button>
+      </div>
+      <DisableForm disable={disable} done={disabled} report={report} />
+    </>
+  )
+}
+
+/** Props of {@link RegenerateForm}. */
+interface RegenerateFormProps {
+  /** Asks for a new set of recovery codes. */
+  readonly regenerate: TwoFactorActions["regenerateRecoveryCodes"]
+  /** Goes back to the turn-off without a new set. */
+  readonly cancel: () => void
+  /** Called with the new set. */
+  readonly done: (codes: RecoveryCodesResponse) => void
+  /** Shows a failure of a whole request, or none. */
+  readonly report: (message: UiMessage | null) => void
+}
+
+/**
+ * The password and a current code of the app, and „Új kódok kérése”. A
+ * recovery code cannot stand in for the code here: the new set is for an
+ * account that still has its app (ADR 0006 §6).
+ *
+ * @param props - see {@link RegenerateFormProps}.
+ */
+function RegenerateForm({
+  regenerate,
+  cancel,
+  done,
+  report,
+}: RegenerateFormProps) {
   const t = useT()
   const notify = useNotify()
   const form = useForm<FieldValues>({
@@ -468,12 +669,12 @@ function DisableForm({ disable, done, report }: DisableFormProps) {
   const submit = form.handleSubmit(async (values) => {
     report(null)
     try {
-      await disable({
+      const codes = await regenerate({
         current_password: String(values.current_password ?? ""),
         code: String(values.code ?? ""),
       })
-      notify(DISABLED, { type: "success" })
-      done()
+      notify(REGENERATED, { type: "success" })
+      done(codes)
     } catch (error) {
       showRejection(error, form, report, t)
     }
@@ -486,10 +687,119 @@ function DisableForm({ disable, done, report }: DisableFormProps) {
         onSubmit={(event) => {
           void submit(event)
         }}
+        data-testid="recovery-codes-request"
       >
-        <p className="text-sm">{t("auth.two_factor.disable_intro")}</p>
+        <p className="text-sm">{t("auth.two_factor.regenerate_intro")}</p>
         <PasswordInput />
         <CodeInput />
+        <div className="flex gap-2">
+          <Button
+            type="submit"
+            className="cursor-pointer"
+            disabled={isSubmitting}
+          >
+            {t("auth.two_factor.regenerate_submit")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="cursor-pointer"
+            disabled={isSubmitting}
+            onClick={cancel}
+          >
+            {t("auth.two_factor.cancel")}
+          </Button>
+        </div>
+      </form>
+    </FormProvider>
+  )
+}
+
+/** Props of {@link DisableForm}. */
+interface DisableFormProps {
+  /** Turns two-factor off. */
+  readonly disable: TwoFactorActions["disableTotp"]
+  /** Called once two-factor is off. */
+  readonly done: () => void
+  /** Shows a failure of a whole request, or none. */
+  readonly report: (message: UiMessage | null) => void
+}
+
+/**
+ * The password and a current code, or a recovery code in its place, and
+ * „Kikapcsolás”.
+ *
+ * @param props - see {@link DisableFormProps}.
+ */
+function DisableForm({ disable, done, report }: DisableFormProps) {
+  const t = useT()
+  const notify = useNotify()
+  // Whether a recovery code stands in for the app's code.
+  const [recovery, setRecovery] = useState(false)
+  const form = useForm<FieldValues>({
+    defaultValues: { current_password: "", code: "", recovery_code: "" },
+  })
+  const { isSubmitting } = useFormState({ control: form.control })
+  useNotifyIsFormInvalid(form.control)
+  const submit = form.handleSubmit(async (values) => {
+    report(null)
+    const current_password = String(values.current_password ?? "")
+    try {
+      // Only the member of the input on screen: the server takes exactly
+      // one of the two.
+      await disable(
+        recovery
+          ? {
+              current_password,
+              recovery_code: String(values.recovery_code ?? ""),
+            }
+          : { current_password, code: String(values.code ?? "") }
+      )
+      notify(DISABLED, { type: "success" })
+      done()
+    } catch (error) {
+      showRejection(error, form, report, t)
+    }
+  })
+  const toggle = () => {
+    // The input that goes keeps no error that would hold back the next
+    // submit.
+    form.clearErrors(recovery ? "recovery_code" : "code")
+    setRecovery(!recovery)
+  }
+  return (
+    <FormProvider {...form}>
+      <form
+        className="flex flex-col gap-4"
+        noValidate
+        onSubmit={(event) => {
+          void submit(event)
+        }}
+      >
+        <p className="text-sm">
+          {t(
+            recovery
+              ? "auth.two_factor.disable_recovery_intro"
+              : "auth.two_factor.disable_intro"
+          )}
+        </p>
+        <PasswordInput />
+        {/* Unmounted when hidden, so react-hook-form validates only the
+            input on screen. */}
+        {recovery ? <RecoveryCodeInput /> : <CodeInput />}
+        <Button
+          type="button"
+          variant="link"
+          className="cursor-pointer self-start px-0"
+          disabled={isSubmitting}
+          onClick={toggle}
+        >
+          {t(
+            recovery
+              ? "auth.two_factor.use_app_code"
+              : "auth.two_factor.use_recovery_code"
+          )}
+        </Button>
         <Button
           type="submit"
           variant="destructive"

@@ -12,8 +12,9 @@
  * account's save (§7), because the other tests sign in with the address that
  * it changes, and turning two-factor sign-in on and off (§6), which ends the
  * other sessions too and makes the account's sign-ins ask for a code (§4),
- * which the test computes from the shown key. Every test also passes the CSP
- * and console guard of `fixtures.ts`.
+ * which the test computes from the shown key, or one of the recovery codes
+ * that turning it on and a new set show once (§6). Every test also passes
+ * the CSP and console guard of `fixtures.ts`.
  *
  * Why its own Playwright project: logout ends every session of the account,
  * and the suite has one account, the seed account (ADR 0040), which every
@@ -27,7 +28,7 @@
  */
 import { createServer } from "node:http"
 
-import type { Page } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 
 import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
@@ -450,6 +451,8 @@ test.describe("turning two-factor sign-in on and off", () => {
   const CONFIRM = "/api/admin/account/totp/confirm"
   /** The turn-off's endpoint. */
   const DISABLE = "/api/admin/account/totp/disable"
+  /** The request for a new set of recovery codes. */
+  const RECOVERY_CODES = "/api/admin/account/totp/recovery-codes"
   /** The sign-in's code step (ADR 0006 §4). */
   const TOTP = "/api/admin/auth/totp"
 
@@ -467,13 +470,13 @@ test.describe("turning two-factor sign-in on and off", () => {
     ],
   })
 
-  // Turns two-factor off for the seed account, also after a failed test.
-  // Every later test and run signs in with the seed account through
-  // `signIn`, which types no code. No admin route turns it off without a
-  // code.
+  // Turns two-factor off for the seed account, also after a failed test,
+  // and deletes its recovery codes, as a turn-off does. Every later test and
+  // run signs in with the seed account through `signIn`, which types no
+  // code. No admin route turns it off without a code.
   test.afterEach(async () => {
     await updateOneRow(
-      `UPDATE users SET totp_secret_encrypted = NULL, totp_enabled_at = NULL, totp_last_step = NULL WHERE email = '${SEED_ACCOUNT.email}'`
+      `WITH codes AS (DELETE FROM user_recovery_codes WHERE user_id = (SELECT id FROM users WHERE email = '${SEED_ACCOUNT.email}')) UPDATE users SET totp_secret_encrypted = NULL, totp_enabled_at = NULL, totp_last_step = NULL WHERE email = '${SEED_ACCOUNT.email}'`
     )
   })
 
@@ -499,13 +502,52 @@ test.describe("turning two-factor sign-in on and off", () => {
   })
 
   /**
-   * Turns two-factor on for the signed-in seed account on „Fiókom”, with its
-   * password and the first code (ADR 0069).
+   * Reads the recovery codes that „Fiókom” shows once, and hides them with
+   * „Elmentettem a kódokat”.
+   *
+   * @param section - the two-factor section.
+   * @returns the ten codes as shown, in two groups of five.
+   */
+  async function savedCodes(section: Locator): Promise<string[]> {
+    const shown = section.getByTestId("recovery-codes").getByRole("listitem")
+    await expect(shown).toHaveCount(10)
+    const codes = await shown.allTextContents()
+    for (const code of codes) {
+      expect(code).toMatch(/^[0-9a-hjkmnp-tv-z]{5}-[0-9a-hjkmnp-tv-z]{5}$/)
+    }
+    expect(new Set(codes).size).toBe(10)
+    await section.getByRole("button", { name: "Elmentettem a kódokat" }).click()
+    await expect(section.getByTestId("recovery-codes")).toHaveCount(0)
+    return codes
+  }
+
+  /**
+   * Signs the seed account out through the user menu, and in again with its
+   * password up to the code step.
    *
    * @param page - the signed-in page.
-   * @returns the shown key, as base32 text.
    */
-  async function turnOn(page: Page): Promise<string> {
+  async function toCodeStep(page: Page) {
+    await page.getByRole("button", { name: "Profil" }).click()
+    await page.getByRole("menuitem", { name: "Kijelentkezés" }).click()
+    await expect(page.getByTestId("sign-in-page")).toBeVisible()
+    await page.getByLabel("E-mail-cím").fill(SEED_ACCOUNT.email)
+    await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByTestId("sign-in-code-step")).toBeVisible()
+  }
+
+  /**
+   * Turns two-factor on for the signed-in seed account on „Fiókom”, with its
+   * password and the first code (ADR 0069), and saves the first recovery
+   * codes.
+   *
+   * @param page - the signed-in page.
+   * @returns the shown key, as base32 text, and the first recovery codes.
+   */
+  async function turnOn(
+    page: Page
+  ): Promise<{ readonly secret: string; readonly codes: string[] }> {
     await page.getByRole("button", { name: "Profil" }).click()
     await page.getByRole("menuitem", { name: "Fiókom" }).click()
     const section = page.getByTestId("two-factor")
@@ -521,14 +563,14 @@ test.describe("turning two-factor sign-in on and off", () => {
       .fill(totpCode(secret, Date.now()))
     await section.getByRole("button", { name: "Megerősítés" }).click()
     await expect(section).toContainText("be van kapcsolva")
-    return secret
+    return { secret, codes: await savedCodes(section) }
   }
 
   test("signs in with the password and then the code, and a wrong code keeps the code step", async ({
     page,
   }) => {
     await signIn(page)
-    const secret = await turnOn(page)
+    const { secret } = await turnOn(page)
     await page.getByRole("button", { name: "Profil" }).click()
     await page.getByRole("menuitem", { name: "Kijelentkezés" }).click()
     await expect(page.getByTestId("sign-in-page")).toBeVisible()
@@ -612,7 +654,7 @@ test.describe("turning two-factor sign-in on and off", () => {
     const confirmed = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === CONFIRM &&
-        response.status() === 204
+        response.status() === 200
     )
     await password.fill(SEED_ACCOUNT.password)
     await code.fill(totpCode(secret, Date.now()))
@@ -626,6 +668,8 @@ test.describe("turning two-factor sign-in on and off", () => {
     ).toBeVisible()
     await expect(section).toContainText("be van kapcsolva")
     await expect(section.getByTestId("totp-secret")).toHaveCount(0)
+    // The first recovery codes, shown once.
+    await savedCodes(section)
 
     // A wrong code is refused at its input, and two-factor stays on.
     const turnOff = section.getByRole("button", { name: "Kikapcsolás" })
@@ -654,5 +698,89 @@ test.describe("turning two-factor sign-in on and off", () => {
     // This session holds through both changes.
     await page.goto("/admin/about")
     await expect(page.getByTestId("about-page")).toBeVisible()
+  })
+
+  test("a recovery code signs in once, a new set voids the old one, and a recovery code turns it off", async ({
+    page,
+  }) => {
+    await signIn(page)
+    const { secret, codes } = await turnOn(page)
+
+    // A recovery code in place of the app's code, typed as written down.
+    await toCodeStep(page)
+    await page
+      .getByRole("button", { name: "Helyreállító kódot használok" })
+      .click()
+    const recovery = page.getByLabel("Helyreállító kód")
+    await recovery.fill(codes[0].toUpperCase())
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByTestId("dashboard")).toBeVisible()
+
+    // The same code again is refused, and another of the set signs in.
+    await toCodeStep(page)
+    await page
+      .getByRole("button", { name: "Helyreállító kódot használok" })
+      .click()
+    await recovery.fill(codes[0])
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByRole("alert")).toContainText(
+      "A helyreállító kód hibás, vagy már felhasználtad."
+    )
+    // What was typed stays for a fix.
+    await expect(recovery).toHaveValue(codes[0])
+    await recovery.fill(codes[1].replace("-", ""))
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByTestId("dashboard")).toBeVisible()
+
+    // A new set with the password and the app's code; the session holds.
+    await page.getByRole("button", { name: "Profil" }).click()
+    await page.getByRole("menuitem", { name: "Fiókom" }).click()
+    const section = page.getByTestId("two-factor")
+    await section.getByRole("button", { name: "Új helyreállító kódok" }).click()
+    await section
+      .locator('input[name="current_password"]')
+      .fill(SEED_ACCOUNT.password)
+    // The turn-on used this step's code, so the app's next one.
+    await section
+      .locator('input[name="code"]')
+      .fill(totpCode(secret, Date.now() + STEP_MS))
+    const regenerated = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === RECOVERY_CODES
+    )
+    await section.getByRole("button", { name: "Új kódok kérése" }).click()
+    const answer = await regenerated
+    expect(answer.status()).toBe(200)
+    // No new cookie: every session holds.
+    expect(await answer.headerValue("set-cookie")).toBeNull()
+    await expect(
+      page.getByText("Új helyreállító kódokat kaptál", { exact: false })
+    ).toBeVisible()
+    const fresh = await savedCodes(section)
+    expect(fresh.filter((code) => codes.includes(code))).toEqual([])
+
+    // An old code no longer turns two-factor off; a new one does.
+    await section
+      .getByRole("button", { name: "Helyreállító kódot használok" })
+      .click()
+    const password = section.locator('input[name="current_password"]')
+    const turnOffWith = section.locator('input[name="recovery_code"]')
+    await password.fill(SEED_ACCOUNT.password)
+    await turnOffWith.fill(codes[2])
+    const turnOff = section.getByRole("button", { name: "Kikapcsolás" })
+    await turnOff.click()
+    await expect(
+      section.getByText("A helyreállító kód hibás, vagy már felhasználtad.", {
+        exact: false,
+      })
+    ).toBeVisible()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await turnOffWith.fill(fresh[9])
+    await turnOff.click()
+    await expect(
+      page.getByText("Kikapcsoltad a kétlépcsős azonosítást.", {
+        exact: false,
+      })
+    ).toBeVisible()
+    await expect(section).toContainText("ki van kapcsolva")
   })
 })

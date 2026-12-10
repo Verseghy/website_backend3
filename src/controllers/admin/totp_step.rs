@@ -58,6 +58,25 @@
 //! that instant too, when the password was checked: the expiry is a rule of
 //! the sign-in's password, and whoever typed it in time may finish
 //! (ADR 0061 §2; research: DECISIONS R48 (D207)).
+//!
+//! **A recovery code** stands in for the code once (ADR 0006 §4,
+//! `{recovery_code}`; §6, "Recovery codes"), with the same three database
+//! steps (ADR 0067 §1 covers the route whichever body it holds). The
+//! throttle check's step also reads the account's open codes, and the typed
+//! one is compared with them in a hashing permit between that step and the
+//! next ([`users::Model::find_recovery_code`]), as the password step hashes
+//! between its own two; no permit free in time answers `503 server_busy`
+//! and counts nothing, as for a password that could not be hashed in time
+//! (research: DECISIONS R41 (D183)). The comparison always costs ten
+//! verifications, so its time tells neither which code matched nor how many
+//! are left. The third step checks the account on its locked row first, as
+//! for the app's code, so a sign-in that cannot complete spends and counts
+//! no recovery code. Then a match is spent: the step marks the code as used
+//! and writes `recovery_code_used` before `login`
+//! ([`users::Model::sign_in_with_recovery_code`]); a recovery code that
+//! matches none of the open ones, or that another request used meanwhile,
+//! counts as a failed sign-in like a wrong code (ADR 0023 §3), and is
+//! answered at its own field.
 
 use axum::{
     Json,
@@ -69,10 +88,11 @@ use loco_rs::{auth::jwt::JWT, controller::extractor::auth::extract_token_from_co
 use super::{
     auth::{Attempt, signed_in_email},
     client_context::ClientContext,
-    envelope_response, error_response, json_rejection_response, server_busy_response,
+    envelope_response, error_response, json_rejection_response, password_hashing,
+    server_busy_response,
     session::{scoped_session_cookie, session_limits, session_times},
     sign_in_connections,
-    two_factor::two_factor_settings,
+    two_factor::{CheckedFactor, TypedFactor, two_factor_settings},
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -81,16 +101,16 @@ use crate::{
         session::{Renewal, SessionScope, SessionTimes, check_session, renewal},
         session_cookie::{MFA_COOKIE_NAME, cleared_mfa_cookie},
         throttle::Locked,
-        totp_enrolment::typed_code,
         totp_secret::TotpEncryptionKey,
     },
     dtos::admin::{
         auth::{LoginResponse, LoginTotpRequest},
         error::{ErrorCode, ErrorEnvelope},
-        two_factor::{code_format_envelope, wrong_current_code_envelope},
+        two_factor::{wrong_current_code_envelope, wrong_recovery_code_envelope},
     },
     models::{
         activity_log::RequestContext,
+        user_recovery_codes,
         users::{self, CodeInstants, CodeSignInOutcome},
     },
 };
@@ -100,7 +120,8 @@ use crate::{
 const MFA_ONLY: &[SessionScope] = &[SessionScope::Mfa];
 
 /// `POST /api/admin/auth/totp`: completes a browser sign-in with the code of
-/// the authenticator app (ADR 0006 §4).
+/// the authenticator app, or with one of the account's recovery codes in its
+/// place (ADR 0006 §4, §6).
 ///
 /// - `ctx`: the application context; the handler takes the database, the
 ///   sign-ins' places, the app clock, the sign-in rules, the two-factor
@@ -121,26 +142,31 @@ const MFA_ONLY: &[SessionScope] = &[SessionScope::Mfa];
 ///   gets no database connection in time;
 /// - `422 invalid_body` or `413 body_too_large` for a body that is not a
 ///   [`LoginTotpRequest`];
-/// - `422 field_required` or `totp.code_malformed` on `code`;
+/// - `422 field_required` or `totp.code_malformed` on `code`, and
+///   `field_required` or `totp.recovery_code_malformed` on `recovery_code`;
 /// - `429 too_many_attempts` when the account's address or the client
 ///   address is locked, and `503 server_busy` when the sign-in gets no
 ///   database connection in time;
+/// - `503 server_busy` when no hashing permit is free in time for a
+///   recovery code; nothing is counted;
 /// - `401 invalid_credentials` on `code` for a code that is wrong or was used
-///   already, once it is counted as a failed sign-in; the `mfa` cookie stays,
-///   so the next code may follow;
+///   already, and on `recovery_code` for a recovery code that is none of the
+///   account's unused ones, once it is counted as a failed sign-in; the `mfa`
+///   cookie stays, so the next code may follow;
 /// - `401 unauthorized` when the account changed meanwhile: the sign-in
 ///   starts again. A temporary password that expired after the password
 ///   step is no such change: its expiry is judged at the password step.
 ///
 /// The answer is `200` with [`LoginResponse`] (`done` or `change_password`)
-/// and the cookies that the module documentation names.
+/// and the cookies that the module documentation names. A recovery code that
+/// signed in is used up, with its `recovery_code_used` entry.
 ///
 /// # Errors
 ///
 /// An internal error (`500`) when the database fails other than by having
 /// no connection to give, a refused `login` entry or a failure that cannot
-/// be counted included, when the stored secret is missing or does not
-/// decrypt, when the `mfa` token's `auth_time` is outside chrono's range,
+/// be counted included, when the hashing fails, when the stored secret is
+/// missing or does not decrypt, when the `mfa` token's `auth_time` is outside chrono's range,
 /// when the context lacks one of the parts above, or when the session token
 /// or its cookie cannot be built. Nothing is written then.
 #[debug_handler]
@@ -157,25 +183,41 @@ pub async fn totp(
     // The head goes back with its extensions, so the route's body limit
     // still applies.
     let body = Json::<LoginTotpRequest>::from_request(Request::from_parts(parts, body), &ctx);
-    let LoginTotpRequest { code } = match body.await {
+    let LoginTotpRequest(factor) = match body.await {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
     };
-    let code = match typed_code(&code) {
-        Ok(code) => code,
-        Err(error) => return Ok(envelope_response(code_format_envelope(error))),
+    let factor = match TypedFactor::of(factor) {
+        Ok(factor) => factor,
+        Err(refusal) => return Ok(envelope_response(refusal)),
     };
     let settings = two_factor_settings(&ctx)?;
     // On the account's address: the counter of its password step.
     let attempt = Attempt::new(&ctx, signed_in_email(&pending.user)?, client.clone())?;
-    // The cookie's check has read the account: nothing to look up.
+    // The cookie's check has read the account: only the open recovery codes
+    // are left to read, for a recovery code. Behind the check, so a locked
+    // address reads nothing.
     let check = {
         let attempt = attempt.clone();
-        async move { attempt.check(|| async { Ok(()) }).await }
+        let db = ctx.db.clone();
+        let user_id = pending.user.id;
+        let reads_open_codes = matches!(factor, TypedFactor::RecoveryCode(_));
+        async move {
+            attempt
+                .check(|| async move {
+                    if reads_open_codes {
+                        user_recovery_codes::Model::open_of(&db, user_id).await
+                    } else {
+                        Ok(Vec::new())
+                    }
+                })
+                .await
+        }
     };
-    if let Err(refusal) = attempt.step(check).await? {
-        return Ok(refusal);
-    }
+    let open = match attempt.step(check).await? {
+        Ok(open) => open,
+        Err(refusal) => return Ok(refusal),
+    };
     let limit = session_limits(&ctx)?.absolute;
     // At most five minutes after the password step, so the two hours fit
     // unless the limit is barely above them; only a clock that jumped leaves
@@ -196,12 +238,22 @@ pub async fn totp(
                 pending.times.auth_time
             ))
         })?;
+    let factor = match factor {
+        TypedFactor::Code(code) => CheckedFactor::Code(code),
+        TypedFactor::RecoveryCode(typed) => {
+            let hashing = password_hashing(&ctx)?;
+            match users::Model::find_recovery_code(&hashing, typed, open).await? {
+                Ok(found) => CheckedFactor::RecoveryCode(found),
+                Err(busy) => return Ok(server_busy_response(busy.retry_after_secs)),
+            }
+        }
+    };
     let code_step = CodeStep {
         ctx: ctx.clone(),
         attempt: attempt.clone(),
         user: pending.user,
         key: settings.key,
-        code,
+        factor,
         instants: CodeInstants {
             now: attempt.now(),
             password_checked,
@@ -327,8 +379,8 @@ struct CodeStep {
     user: users::Model,
     /// The derived key of the stored secrets.
     key: TotpEncryptionKey,
-    /// The typed code, without white space.
-    code: String,
+    /// The code, or the recovery code's row.
+    factor: CheckedFactor,
     /// The attempt's instant and the password step's, which the code's check
     /// and the password rules judge by.
     instants: CodeInstants,
@@ -346,17 +398,21 @@ type SignedIn = (String, PasswordStep);
 
 impl CodeStep {
     /// Resets the throttle and completes the sign-in on one transaction, or
-    /// counts a wrong code as a failed sign-in.
+    /// counts a wrong code or recovery code as a failed sign-in.
     ///
     /// Returns the session cookie and its step once everything is committed,
     /// or the refusal, with nothing written: `401 invalid_credentials` on
-    /// `code` once a wrong code is counted, or `401 unauthorized`. Returns
+    /// `code` or `recovery_code` once a wrong one is counted, or
+    /// `401 unauthorized`. Returns
     /// [`Locked`] when other attempts locked the e-mail or the client address
     /// since the check; nothing is counted then.
     ///
     /// A wrong code is counted in this same step, as a sign-in that turns out
     /// to fail is (`super::auth`): waiting for a second place could take long
-    /// enough to tell the codes apart.
+    /// enough to tell the codes apart. A recovery code that matched none of
+    /// the open ones is counted the same way, once the locked row has passed
+    /// the same checks as for a code: a sign-in that cannot complete counts
+    /// neither.
     ///
     /// # Errors
     ///
@@ -369,7 +425,7 @@ impl CodeStep {
             attempt,
             user,
             key,
-            code,
+            factor,
             instants,
             times,
             renewed,
@@ -379,8 +435,21 @@ impl CodeStep {
             Ok(txn) => txn,
             Err(locked) => return Ok(Err(locked)),
         };
-        let signed_in = user.sign_in_with_code(&txn, &key, &code, instants, client);
-        let refusal = match signed_in.await? {
+        let signed_in = match factor {
+            CheckedFactor::Code(code) => {
+                user.sign_in_with_code(&txn, &key, &code, instants, client)
+                    .await?
+            }
+            // One that matched none is refused there too, after the same
+            // checks of the locked row as a code: a sign-in that cannot
+            // complete counts nothing.
+            CheckedFactor::RecoveryCode(code_id) => {
+                let checked = instants.password_checked;
+                user.sign_in_with_recovery_code(&txn, code_id, checked, client)
+                    .await?
+            }
+        };
+        let refusal = match signed_in {
             CodeSignInOutcome::SignedIn { user, step } => {
                 // Built before the commit: a cookie that cannot be built
                 // records nothing.
@@ -400,6 +469,13 @@ impl CodeStep {
                 );
                 let counted = attempt.record_failure(Some(user.id)).await?;
                 return Ok(counted.map(|()| Err(wrong_current_code_envelope())));
+            }
+            CodeSignInOutcome::WrongRecoveryCode => {
+                // The counter stays too, as for a wrong code.
+                txn.rollback().await?;
+                tracing::debug!(user_id = user.id, "two-factor sign-in: wrong recovery code");
+                let counted = attempt.record_failure(Some(user.id)).await?;
+                return Ok(counted.map(|()| Err(wrong_recovery_code_envelope())));
             }
             CodeSignInOutcome::SessionEnded | CodeSignInOutcome::PasswordExpired => {
                 ErrorEnvelope::new(ErrorCode::Unauthorized)

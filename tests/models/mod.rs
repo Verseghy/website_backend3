@@ -34,6 +34,7 @@ mod task_lock;
 mod trash;
 mod users;
 mod users_list;
+mod users_recovery_codes;
 mod users_trash;
 mod users_two_factor;
 mod users_write;

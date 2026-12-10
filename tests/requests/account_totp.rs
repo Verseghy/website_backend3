@@ -32,6 +32,7 @@ use backend3::{
     controllers::admin::{auth::sign_in_rules, routes::routes, two_factor::TwoFactorSettings},
     domain::{
         activity::Actor,
+        recovery_codes::{ALPHABET, RECOVERY_CODE_COUNT, RECOVERY_CODE_LEN},
         session::SessionScope,
         session_cookie::cleared_session_cookie,
         throttle::ThrottleKey,
@@ -40,13 +41,17 @@ use backend3::{
         totp_secret::{PUBLISHED_LOCAL_KEY, TotpEncryptionKey, decrypt},
     },
     models::{
-        activity_log, login_throttle, revisions, sign_in_connections::SignInConnections,
-        users::Model,
+        activity_log, login_throttle, revisions,
+        sign_in_connections::SignInConnections,
+        user_recovery_codes,
+        users::{self, Model},
     },
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use loco_rs::{app::AppContext, controller::AppRoutes};
-use sea_orm::{ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait, TransactionTrait};
+use sea_orm::{
+    ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryOrder, TransactionTrait,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -65,13 +70,18 @@ use crate::support::{
     test_server, with_app_at, with_server_at,
 };
 
-const START: &str = "/api/admin/account/totp/start";
-const CONFIRM: &str = "/api/admin/account/totp/confirm";
-const DISABLE: &str = "/api/admin/account/totp/disable";
+pub(super) const START: &str = "/api/admin/account/totp/start";
+pub(super) const CONFIRM: &str = "/api/admin/account/totp/confirm";
+pub(super) const DISABLE: &str = "/api/admin/account/totp/disable";
 
 /// Posts `body`, or no body, to `path` with `token` in the session cookie,
 /// as the admin UI does.
-async fn post(server: &TestServer, path: &str, token: &str, body: Option<&Value>) -> TestResponse {
+pub(super) async fn post(
+    server: &TestServer,
+    path: &str,
+    token: &str,
+    body: Option<&Value>,
+) -> TestResponse {
     let request = server
         .post(path)
         .add_header(COOKIE, cookie_header(token))
@@ -90,13 +100,13 @@ fn confirming(password: &str, code: &str) -> Value {
 }
 
 /// The body of a turn-off with `password` and `code`.
-fn turning_off(password: &str, code: &str) -> Value {
+pub(super) fn turning_off(password: &str, code: &str) -> Value {
     json!({ "current_password": password, "code": code })
 }
 
 /// The key that the application encrypts the secrets with, as
 /// `App::after_context` derived it from the test configuration.
-fn key(ctx: &AppContext) -> TotpEncryptionKey {
+pub(super) fn key(ctx: &AppContext) -> TotpEncryptionKey {
     ctx.shared_store
         .get::<TwoFactorSettings>()
         .expect("the two-factor handle")
@@ -104,7 +114,7 @@ fn key(ctx: &AppContext) -> TotpEncryptionKey {
 }
 
 /// The secret stored for `user` now.
-async fn stored_secret(ctx: &AppContext, user: &Model) -> TotpSecret {
+pub(super) async fn stored_secret(ctx: &AppContext, user: &Model) -> TotpSecret {
     stored(ctx, user)
         .await
         .totp_secret(&key(ctx))
@@ -113,13 +123,13 @@ async fn stored_secret(ctx: &AppContext, user: &Model) -> TotpSecret {
 }
 
 /// The code of `secret` for the step `offset` steps after the one of `now`.
-fn code_at(secret: &TotpSecret, now: DateTime<Utc>, offset: i64) -> String {
+pub(super) fn code_at(secret: &TotpSecret, now: DateTime<Utc>, offset: i64) -> String {
     let step = step_at(now.timestamp()) + offset;
     code_for_step(secret, u64::try_from(step).expect("a step after the epoch"))
 }
 
 /// A code that no step around `now` has, so it is wrong whatever was used.
-fn wrong_code(secret: &TotpSecret, now: DateTime<Utc>) -> String {
+pub(super) fn wrong_code(secret: &TotpSecret, now: DateTime<Utc>) -> String {
     let window: Vec<String> = (-SKEW_STEPS..=SKEW_STEPS)
         .map(|offset| code_at(secret, now, offset))
         .collect();
@@ -132,25 +142,62 @@ fn wrong_code(secret: &TotpSecret, now: DateTime<Utc>) -> String {
 /// Starts and confirms two-factor for `user` with the session `session`, at
 /// the app clock's `now`, and returns the token of the new cookie and the
 /// stored row.
-async fn enrol(
+pub(super) async fn enrol(
     server: &TestServer,
     ctx: &AppContext,
     user: &Model,
     session: &str,
     now: DateTime<Utc>,
 ) -> (String, Model) {
+    let (session, enrolled, _codes) = enrol_with_codes(server, ctx, user, session, now).await;
+    (session, enrolled)
+}
+
+/// [`enrol`], which also returns the recovery codes that the confirmation
+/// answered.
+pub(super) async fn enrol_with_codes(
+    server: &TestServer,
+    ctx: &AppContext,
+    user: &Model,
+    session: &str,
+    now: DateTime<Utc>,
+) -> (String, Model, Vec<String>) {
     let started = post(server, START, session, None).await;
     assert_eq!(started.status_code(), StatusCode::OK);
     let secret = stored_secret(ctx, user).await;
     let body = confirming(PASSWORD, &code_at(&secret, now, 0));
     let confirmed = post(server, CONFIRM, session, Some(&body)).await;
-    assert_eq!(confirmed.status_code(), StatusCode::NO_CONTENT);
+    assert_eq!(confirmed.status_code(), StatusCode::OK);
+    let codes = recovery_codes(&confirmed);
     let cookie = renewed_cookie(&confirmed).expect("a new session cookie");
-    (cookie.token, stored(ctx, user).await)
+    (cookie.token, stored(ctx, user).await, codes)
+}
+
+/// The recovery codes of a `200` answer that shows a new set, checked for
+/// their form: ten distinct codes of ten characters of the alphabet.
+pub(super) fn recovery_codes(response: &TestResponse) -> Vec<String> {
+    let body = response.json::<Value>();
+    let Value::Object(members) = &body else {
+        panic!("an object: {body}");
+    };
+    assert_eq!(members.len(), 1, "the codes only: {body}");
+    let codes: Vec<String> = serde_json::from_value(body["recovery_codes"].clone())
+        .unwrap_or_else(|error| panic!("a list of strings ({error}): {body}"));
+    assert_eq!(codes.len(), RECOVERY_CODE_COUNT, "{body}");
+    for code in &codes {
+        assert_eq!(code.len(), RECOVERY_CODE_LEN, "{code}");
+        assert!(code.bytes().all(|byte| ALPHABET.contains(&byte)), "{code}");
+    }
+    let mut distinct = codes.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    // Two equal codes would need 50 random bits to repeat.
+    assert_eq!(distinct.len(), codes.len(), "{body}");
+    codes
 }
 
 /// The `/auth/me` answer for `token`.
-async fn me_body(server: &TestServer, token: &str) -> TestResponse {
+pub(super) async fn me_body(server: &TestServer, token: &str) -> TestResponse {
     server
         .get(ME)
         .add_header(COOKIE, cookie_header(token))
@@ -171,7 +218,12 @@ async fn revision_count(ctx: &AppContext) -> u64 {
 /// - `user`: the account as stored now, which signs the session token: one
 ///   with a started set-up for a confirmation, an enrolled one for a
 ///   turn-off.
-fn change_request(path: &str, ctx: &AppContext, user: &Model, body: &Value) -> Request<Body> {
+pub(super) fn change_request(
+    path: &str,
+    ctx: &AppContext,
+    user: &Model,
+    body: &Value,
+) -> Request<Body> {
     Request::post(path)
         .header(CONTENT_TYPE, "application/json")
         .header(COOKIE, cookie_header(&token(ctx, user)))
@@ -273,9 +325,23 @@ async fn a_confirmed_code_turns_two_factor_on_and_keeps_this_session_only() {
 
         let body = confirming(PASSWORD, &spaced);
         let response = post(&server, CONFIRM, &browser, Some(&body)).await;
-        assert_eq!(response.status_code(), StatusCode::NO_CONTENT);
-        assert!(response.as_bytes().is_empty());
+        assert_eq!(response.status_code(), StatusCode::OK);
+        // The first recovery codes, once (ADR 0006 §6), stored as Argon2id
+        // hashes only.
+        let codes = recovery_codes(&response);
         assert_eq!(response.header("cache-control"), "no-store");
+        let stored_codes = user_recovery_codes::Entity::find()
+            .order_by_asc(user_recovery_codes::Column::Id)
+            .all(&ctx.db)
+            .await
+            .expect("read the codes");
+        assert_eq!(stored_codes.len(), codes.len());
+        for (code, row) in codes.iter().zip(&stored_codes) {
+            assert_eq!(row.user_id, user.id);
+            assert_eq!(row.used_at, None);
+            assert!(row.code_hash.starts_with("$argon2id$"), "{}", row.code_hash);
+            assert!(users::verify_stored_password(Some(&row.code_hash), code));
+        }
         let cookie = renewed_cookie(&response).expect("a new session cookie");
         assert_eq!(cookie.max_age, 7200);
         // The absolute limit still counts from the sign-in.
@@ -369,7 +435,7 @@ async fn a_wrong_password_counts_as_a_failed_sign_in_and_keeps_the_set_up() {
             Some(&confirming(PASSWORD, &code)),
         )
         .await;
-        assert_eq!(right.status_code(), StatusCode::NO_CONTENT);
+        assert_eq!(right.status_code(), StatusCode::OK);
 
         // The failure's entry is a failed sign-in's, with the system as its
         // actor (research: DECISIONS R43 (D192)); the right password cleared
@@ -1003,7 +1069,7 @@ async fn a_bearer_token_ends_with_the_change_and_the_cookie_is_cleared() {
             .add_header(AUTHORIZATION, format!("Bearer {bearer}"))
             .json(&confirming(PASSWORD, &code_at(&secret, instant(), 0)))
             .await;
-        assert_eq!(confirmed.status_code(), StatusCode::NO_CONTENT);
+        assert_eq!(confirmed.status_code(), StatusCode::OK);
         assert_eq!(set_cookies(&confirmed), [cleared_session_cookie()]);
         let ended = server
             .get(ME)
@@ -1463,7 +1529,12 @@ async fn a_client_that_disconnects_during_the_password_check_changes_and_counts_
             // The permit and the place are free again.
             let body = turning_off(PASSWORD, &code);
             let done = post(&server, path, &token(&ctx, &changed), Some(&body)).await;
-            assert_eq!(done.status_code(), StatusCode::NO_CONTENT, "{path}");
+            let changed = if path == CONFIRM {
+                StatusCode::OK
+            } else {
+                StatusCode::NO_CONTENT
+            };
+            assert_eq!(done.status_code(), changed, "{path}");
         })
         .await;
     }

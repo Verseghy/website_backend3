@@ -28,6 +28,7 @@ The maintainer answered on 2026-12-09, with the recommended option:
 - **Before the start.** A client that disconnects while its request waits for a place starts no further step. It gets no answer, nothing is counted or changed, and its `mfa` cookie still holds for the rest of its five minutes.
 - **Every check stays.** The cookie and its account are checked before the throttle, and the throttle before the code (ADR 0006 §4, ADR 0023 §3). This ADR changes only what a disconnect and a busy pool do.
 - **Not covered.** A code checked anywhere else than at the sign-in's code step is not covered by this ADR: ADR 0065 decides the checks of the own account page.
+- **Both bodies of the route.** ADR 0006 §4 gives `POST /api/admin/auth/totp` the code of the authenticator app or, in its place, one of the account's recovery codes (`{code}` or `{recovery_code}`; §6, "Recovery codes"), and ADR 0023 §3 throttles both. The steps that "What" names are the route's whichever body it holds. This bullet is an editorial clarification under [ADR 0001](0001-record-architecture-decisions.md) §6: this section names the route, which has both bodies.
 
 ### 2. No connection in time is `503 server_busy`
 
