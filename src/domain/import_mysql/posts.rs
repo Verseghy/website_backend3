@@ -28,12 +28,13 @@
 //!   credential, whoever holds it reads the draft (public-api.md §7.3), and
 //!   no save or constraint checks a token that the import copies. One of
 //!   another form, an empty one included, refuses its row
-//!   ([`TargetRule::LegacyForm`]).
+//!   ([`TargetRule::LegacyForm`]); the maintainer confirmed this refusal as
+//!   built on 2026-12-10 (research: DECISIONS R52 (D230)).
 //! - **The description**: one that is empty or only white space becomes
 //!   NULL, the one form of "no description" that backend3 stores (parity
-//!   SHR-09), as the authors step does. This is the build's reading of §6.1,
-//!   which waits for the maintainer's answer; no legacy description is
-//!   empty (research: SYNTHESIS §4.3.1).
+//!   SHR-09), as the authors step does. The maintainer confirmed this
+//!   reading of §6.1 as built on 2026-12-10 (research: DECISIONS R52
+//!   (D230)); no legacy description is empty (research: SYNTHESIS §4.3.1).
 //!
 //! The copied values still have to meet the post rules of
 //! [`crate::domain::posts`], which every admin save meets, with the
@@ -42,11 +43,11 @@
 //! [`Exemption`]: a title or description over its length limit, a gallery
 //! entry that is no image (the legacy non-image entries stay, parity
 //! POS-F02), and a draft without a date (POS-H14) or without an index image
-//! (POS-H13; the build's reading of §4.3, which waits for the maintainer's
-//! answer, and no legacy draft lacks one). What a published post must have
-//! (an author, a date and an index image, POS-H12, POS-H13) is not exempted:
-//! the table's CHECKs refuse such a row, so a dry run lists it and `apply`
-//! stops at it (D2, D3).
+//! (POS-H13; a reading of §4.3 that the maintainer confirmed as built on
+//! 2026-12-10, research: DECISIONS R52 (D230), and no legacy draft lacks
+//! one). What a published post must have (an author, a date and an index
+//! image, POS-H12, POS-H13) is not exempted: the table's CHECKs refuse such
+//! a row, so a dry run lists it and `apply` stops at it (D2, D3).
 //!
 //! V4 ([`super::digests`]) compares every column of [`DIGEST_COLUMNS`] with
 //! what the step computed: the verbatim columns with the legacy row, and the
