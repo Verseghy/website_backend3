@@ -12,22 +12,35 @@
 //!   `[[post_date_shift]]` entry is the source date (`expect_date`); the
 //!   entry's resolution, and the default that a dry run proposes without
 //!   one, is the day after it.
-//! - **D5, the 1970 sentinel on drafts** ([`SentinelDates`], parity
-//!   POS-H14). backend2's fix 13 wrote `1970-01-01` ([`SENTINEL_DATE`]) into
-//!   the drafts that had no date. A draft is an instance when its date is the
-//!   sentinel; the precondition of its `[[post_sentinel_date]]` entry is that
-//!   source value, and the resolution, and the default, is no date at all
-//!   ([`NoDate`]). A published post is never one: §8.1 names drafts only,
-//!   and the table's CHECK keeps a date on every published post.
+//! - **D5, the 1970 sentinel** ([`SentinelDates`], parity POS-H14).
+//!   backend2's fix 13 wrote `1970-01-01` ([`SENTINEL_DATE`]) into the
+//!   drafts that had no date. Every post dated with the sentinel is an
+//!   instance, a draft or a published post (the maintainer's answer of
+//!   2026-12-10, research: DECISIONS R53 (D233)): no post is imported with
+//!   the placeholder without a decision. The precondition of its
+//!   `[[post_sentinel_date]]` entry is the sentinel on a post in the state
+//!   the editors signed it in ([`Value::PostDate`]), so an entry signed for
+//!   a draft no longer holds once its post is published, and the other way
+//!   round. The two states are resolved differently
+//!   ([`SentinelResolution`]):
+//!   - a **draft** gets no date at all, the resolution of its entry and the
+//!     default that a dry run proposes without one;
+//!   - a **published post** keeps a date: ADR 0018 §1.3 requires one on
+//!     every published post, and the table's `CHECK (NOT published OR date
+//!     IS NOT NULL)` refuses a row without one. So its entry gives the date
+//!     it gets (`set_date`), which the editors choose, and the rule
+//!     proposes no default: a dry run lists the post, keeps its source date
+//!     in the rolled-back rows and fails at its end, and `apply` stops at
+//!     it. Nothing chooses a published post's date silently.
 //!
 //! Both defects need an entry for every instance
 //! ([`super::defects::EntryPolicy::Required`]): without one, a dry run
-//! applies the default, lists the post and fails at its end, while `apply`
-//! stops at the first. A draft whose date is NULL in the source is no
-//! instance of either: it is imported without a date, like the drafts that
-//! D5 resolves, and all of them are listed with the exemption
-//! `date_required` (§4.3). The admin asks for a date at the next save of
-//! each, prefilled with today's (ADR 0018 §1.3).
+//! applies the default where the rule has one, lists the post and fails at
+//! its end, while `apply` stops at the first. A draft whose date is NULL in
+//! the source is no instance of either: it is imported without a date, like
+//! the drafts that D5 resolves, and all of them are listed with the
+//! exemption `date_required` (§4.3). The admin asks for a date at the next
+//! save of each, prefilled with today's (ADR 0018 §1.3).
 //!
 //! **Decided before the row is written.** `revisions` is append-only (ADR
 //! 0011 §5), and the shared writer appends each post's `import` revision as
@@ -41,7 +54,9 @@
 //! preview link, whose token is a credential and never goes on the sheet
 //! (public-api.md §7.3). The sheet shows each post's date in the current
 //! database beside the proposed one, the value that the entry's
-//! `expect_date` records (`super::signoff`).
+//! `expect_date` records (`super::signoff`). A published D5 post without an
+//! entry proposes nothing, which the sheet says, so the editors give its
+//! date.
 //!
 //! The rules read only a post's id, its creation instant, its day and
 //! whether it is published ([`PostDay`]), never a title or another value
@@ -108,10 +123,11 @@ impl PostDay {
             .filter(|day| self.created_at < EARLY_DATES_BEFORE && *day != SENTINEL_DATE)
     }
 
-    /// Whether D5 finds the post: a draft dated with the sentinel.
+    /// Whether D5 finds the post: it is dated with the sentinel, whether it
+    /// is a draft or published (research: DECISIONS R53 (D233)).
     #[must_use]
     pub fn has_sentinel(&self) -> bool {
-        !self.published && self.date == Some(SENTINEL_DATE)
+        self.date == Some(SENTINEL_DATE)
     }
 
     /// Where the editors can see the post on the live site: `/posts/<id>`
@@ -126,10 +142,19 @@ impl PostDay {
         }
     }
 
-    /// The post's date as a precondition compares it: the day, or
+    /// The post's date as D1's precondition compares it: the day, or
     /// [`Value::Null`] for none.
     fn found(&self) -> Value {
         self.date.map_or(Value::Null, Value::Date)
+    }
+
+    /// The post's date as D5's precondition compares it: the day, or none,
+    /// on a draft or a published post ([`Value::PostDate`]).
+    fn found_in_state(&self) -> Value {
+        Value::PostDate {
+            date: self.date,
+            published: self.published,
+        }
     }
 }
 
@@ -156,29 +181,54 @@ fn shifted(day: NaiveDate) -> Proposal<NaiveDate> {
     }
 }
 
-/// D5's resolution: the draft is imported without a date (`posts.date` is
-/// NULL), which the report shows as `none` and the sign-off sheet as
-/// „dátum nélkül” (`super::signoff`).
+/// D5's resolution of a post dated with the sentinel (the module
+/// documentation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NoDate;
+pub enum SentinelResolution {
+    /// A draft is imported without a date (`posts.date` is NULL), which the
+    /// report shows as `none` and the sign-off sheet as „dátum nélkül”
+    /// (`super::signoff`): a draft's entry's resolution and the default.
+    NoDate,
+    /// A published post is imported with the date that its entry gives
+    /// (`set_date`), which the report and the sheet show as that day. No
+    /// default gives one.
+    Date(NaiveDate),
+}
 
-impl NoDate {
+impl SentinelResolution {
     /// The resolution as the report and the sign-off sheet show it.
-    const fn proposal() -> Proposal<Self> {
+    const fn proposal(self) -> Proposal<Self> {
         Proposal {
-            resolution: Self,
-            shown: Value::Null,
+            resolution: self,
+            shown: match self {
+                Self::NoDate => Value::Null,
+                Self::Date(date) => Value::Date(date),
+            },
+        }
+    }
+
+    /// The day that the resolution writes: none, or the entry's date.
+    #[must_use]
+    pub const fn day(self) -> Option<NaiveDate> {
+        match self {
+            Self::NoDate => None,
+            Self::Date(date) => Some(date),
         }
     }
 }
 
-/// The date of the post that `subject` names in `rows`, in the form of an
+/// The D1 date of the post that `subject` names in `rows`, in the form of an
 /// entry's `expect_date`, or `None` when no row is that post.
 fn found_date(rows: &[PostDay], subject: &Subject) -> Option<Value> {
+    find(rows, subject).map(PostDay::found)
+}
+
+/// The row of the post that `subject` names, if any.
+fn find<'a>(rows: &'a [PostDay], subject: &Subject) -> Option<&'a PostDay> {
     let Subject::Post(id) = subject else {
         return None;
     };
-    rows.iter().find(|row| row.id == *id).map(PostDay::found)
+    rows.iter().find(|row| row.id == *id)
 }
 
 /// The D1 rule (data-migration.md §8.1, parity POS-H15): a post created
@@ -223,42 +273,54 @@ impl DefectRule for EarlyDates {
     }
 }
 
-/// The D5 rule (data-migration.md §8.1, parity POS-H14): a draft whose date
-/// is the 1970 sentinel has no date. Its instance's precondition is the
-/// sentinel, and its default no date, as an entry's resolution is.
+/// The D5 rule (data-migration.md §8.1, parity POS-H14): a post whose date
+/// is the 1970 sentinel, a draft or a published one. Its instance's
+/// precondition is the sentinel on a post in its current state; a draft's
+/// default is no date, and a published post has no default (the module
+/// documentation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SentinelDates;
 
 impl DefectRule for SentinelDates {
     type Row = PostDay;
     type Entry = PostSentinelDate;
-    type Resolution = NoDate;
+    type Resolution = SentinelResolution;
     const DEFECT: DefectId = DefectId::D5;
 
-    /// Every draft dated with the sentinel, without a public page (a
-    /// draft's is its preview link), and no date as the proposed default.
-    fn detect(&self, rows: &[PostDay]) -> Vec<Instance<NoDate>> {
+    /// Every post dated with the sentinel: a draft without a public page (a
+    /// draft's is its preview link) and with no date as the proposed
+    /// default; a published post with its page and no default, because
+    /// only the editors can say which date it keeps.
+    fn detect(&self, rows: &[PostDay]) -> Vec<Instance<SentinelResolution>> {
         rows.iter()
             .filter(|row| row.has_sentinel())
             .map(|row| {
-                Instance::new(Subject::Post(row.id), Value::Date(SENTINEL_DATE))
-                    .with_paths(row.paths())
-                    .with_proposed(NoDate::proposal())
+                let instance = Instance::new(Subject::Post(row.id), row.found_in_state())
+                    .with_paths(row.paths());
+                if row.published {
+                    instance
+                } else {
+                    instance.with_proposed(SentinelResolution::NoDate.proposal())
+                }
             })
             .collect()
     }
 
-    /// The post's date, whatever it is now (a real day, a NULL, or the
-    /// sentinel of a post that was published since), or `None` when the
-    /// post is gone.
+    /// The post's date and state, whatever they are now (a real day, or a
+    /// NULL, on a draft or a published post), or `None` when the post is
+    /// gone.
     fn found(&self, rows: &[PostDay], subject: &Subject) -> Option<Value> {
-        found_date(rows, subject)
+        find(rows, subject).map(PostDay::found_in_state)
     }
 
-    /// No date, whatever the entry: its precondition is always the
-    /// sentinel ([`PostSentinelDate`]).
-    fn resolution(&self, _entry: &PostSentinelDate) -> Proposal<NoDate> {
-        NoDate::proposal()
+    /// No date for a draft's entry, the entry's `set_date` for a published
+    /// post's. Its precondition, the sentinel on a post in the state that
+    /// the entry states, holds here, so the post is in that state.
+    fn resolution(&self, entry: &PostSentinelDate) -> Proposal<SentinelResolution> {
+        entry
+            .set_date
+            .map_or(SentinelResolution::NoDate, SentinelResolution::Date)
+            .proposal()
     }
 }
 
@@ -268,14 +330,15 @@ impl DefectRule for SentinelDates {
 ///
 /// The decisions are the detector's: an entry's resolution, the default
 /// that a dry run applies to an instance without a valid entry, or nothing
-/// where the source value is kept. A post that neither rule found keeps its
-/// legacy day.
+/// where the source value is kept (a published D5 post without a valid
+/// entry in a dry run). A post that neither rule found keeps its legacy
+/// day.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostDates {
     /// The posts that D1 moves, with their new day.
     shifted: BTreeMap<NonZeroU32, NaiveDate>,
-    /// The drafts that D5 leaves without a date.
-    cleared: BTreeSet<NonZeroU32>,
+    /// The posts whose sentinel D5 resolves, each with its resolution.
+    sentinels: BTreeMap<NonZeroU32, SentinelResolution>,
 }
 
 impl PostDates {
@@ -284,7 +347,7 @@ impl PostDates {
     /// - `early`: what the detector decided for D1 ([`EarlyDates`]).
     /// - `sentinels`: what it decided for D5 ([`SentinelDates`]).
     #[must_use]
-    pub fn new(early: &Decisions<NaiveDate>, sentinels: &Decisions<NoDate>) -> Self {
+    pub fn new(early: &Decisions<NaiveDate>, sentinels: &Decisions<SentinelResolution>) -> Self {
         let post = |subject: &Subject| match subject {
             Subject::Post(id) => Some(*id),
             _ => None,
@@ -294,23 +357,22 @@ impl PostDates {
                 .iter()
                 .filter_map(|(subject, decision)| Some((post(subject)?, *decision.resolution()?)))
                 .collect(),
-            cleared: sentinels
+            sentinels: sentinels
                 .iter()
-                .filter(|(_, decision)| decision.resolution().is_some())
-                .filter_map(|(subject, _)| post(subject))
+                .filter_map(|(subject, decision)| Some((post(subject)?, *decision.resolution()?)))
                 .collect(),
         }
     }
 
-    /// The day that the import writes for the post `id`: D1's new day, no
-    /// day after D5, otherwise `legacy`.
+    /// The day that the import writes for the post `id`: D5's (none, or
+    /// the entry's date), D1's new day, otherwise `legacy`.
     ///
     /// - `id`: the post.
     /// - `legacy`: its day as the source holds it.
     #[must_use]
     pub fn day_of(&self, id: NonZeroU32, legacy: Option<NaiveDate>) -> Option<NaiveDate> {
-        if self.cleared.contains(&id) {
-            return None;
+        if let Some(resolution) = self.sentinels.get(&id) {
+            return resolution.day();
         }
         self.shifted.get(&id).copied().or(legacy)
     }
@@ -321,8 +383,8 @@ impl PostDates {
     #[must_use]
     pub fn resolved(&self) -> ResolvedIds {
         let shifted: BTreeSet<i64> = self.shifted.keys().map(|id| id.get().into()).collect();
-        let cleared: BTreeSet<i64> = self.cleared.iter().map(|id| id.get().into()).collect();
-        [(DefectId::D1, shifted), (DefectId::D5, cleared)]
+        let sentinels: BTreeSet<i64> = self.sentinels.keys().map(|id| id.get().into()).collect();
+        [(DefectId::D1, shifted), (DefectId::D5, sentinels)]
             .into_iter()
             .filter(|(_, changed)| !changed.is_empty())
             .collect()
@@ -335,10 +397,13 @@ mod tests {
     use proptest::{collection, prelude::*};
 
     use super::*;
-    use crate::domain::import_mysql::{
-        defects::{Decision, DefectDetector, DefectOutcome, DefectRecord, DefectsPart},
-        options::Mode,
-        resolutions::{ResolutionFile, parse},
+    use crate::domain::{
+        budapest,
+        import_mysql::{
+            defects::{Decision, DefectDetector, DefectOutcome, DefectRecord, DefectsPart},
+            options::Mode,
+            resolutions::{ResolutionFile, parse},
+        },
     };
 
     fn id(number: u32) -> NonZeroU32 {
@@ -363,6 +428,15 @@ mod tests {
         }
     }
 
+    /// The sentinel on a draft or a published post, as D5's precondition
+    /// reads it.
+    fn sentinel_on(published: bool) -> Value {
+        Value::PostDate {
+            date: Some(SENTINEL_DATE),
+            published,
+        }
+    }
+
     /// The synthetic source: the shapes of public-api.md §17.2 and the
     /// edges of both rules.
     ///
@@ -373,7 +447,9 @@ mod tests {
     /// - 65: a draft dated 1970-01-01 (D5).
     /// - 66: a draft without a date, which neither rule finds.
     /// - 67: an early draft with the sentinel: D5's, not D1's.
-    /// - 68: a published post with the sentinel, which §8.1 does not name.
+    /// - 68: an early published post with the sentinel: D5's too, which
+    ///   keeps the date that its entry gives (research: DECISIONS R53
+    ///   (D233)).
     fn source() -> Vec<PostDay> {
         vec![
             post(21, "2021-10-01T10:00:00Z", Some("2021-09-30"), true),
@@ -408,6 +484,10 @@ expect_date = 1970-01-01
 [[post_sentinel_date]]
 post_id = 67
 expect_date = 1970-01-01
+[[post_sentinel_date]]
+post_id = 68
+expect_date = 1970-01-01
+set_date = 2018-06-01
 ";
 
     #[test]
@@ -456,20 +536,45 @@ expect_date = 1970-01-01
     }
 
     #[test]
-    fn d5_finds_drafts_with_the_sentinel_and_proposes_no_date() {
+    fn d5_finds_every_post_with_the_sentinel_and_proposes_no_date_for_a_draft_only() {
         let instances = SentinelDates.detect(&source());
+        let found: Vec<(Subject, Value, Option<Value>, Vec<PublicPath>)> = instances
+            .into_iter()
+            .map(|instance| {
+                (
+                    instance.subject,
+                    instance.found,
+                    instance.proposed.map(|proposal| proposal.shown),
+                    instance.paths,
+                )
+            })
+            .collect();
         assert_eq!(
-            instances
-                .iter()
-                .map(|instance| &instance.subject)
-                .collect::<Vec<_>>(),
-            [&Subject::Post(id(65)), &Subject::Post(id(67))]
+            found,
+            [
+                // A draft has no live page, and its default is no date.
+                (
+                    Subject::Post(id(65)),
+                    sentinel_on(false),
+                    Some(Value::Null),
+                    vec![]
+                ),
+                (
+                    Subject::Post(id(67)),
+                    sentinel_on(false),
+                    Some(Value::Null),
+                    vec![]
+                ),
+                // A published post has its page, and no default: only its
+                // entry gives the date it keeps.
+                (
+                    Subject::Post(id(68)),
+                    sentinel_on(true),
+                    None,
+                    vec![PublicPath::Post(id(68))],
+                ),
+            ]
         );
-        for instance in instances {
-            assert_eq!(instance.found, Value::Date(SENTINEL_DATE));
-            assert_eq!(instance.paths, Vec::new(), "a draft has no live page");
-            assert_eq!(instance.proposed, Some(NoDate::proposal()));
-        }
     }
 
     #[test]
@@ -492,6 +597,12 @@ expect_date = 1970-01-01
                 part.records()
             );
             part.conclude().expect("no problem");
+            assert_eq!(
+                sentinels.get(&Subject::Post(id(68))),
+                Some(&Decision::Entry(SentinelResolution::Date(day(
+                    "2018-06-01"
+                ))))
+            );
             let dates = PostDates::new(&early, &sentinels);
             let written: Vec<Option<NaiveDate>> = source()
                 .iter()
@@ -507,7 +618,9 @@ expect_date = 1970-01-01
                     None,
                     None,
                     None,
-                    Some(SENTINEL_DATE),
+                    // The published post keeps the date that its entry
+                    // gives, never the sentinel.
+                    Some(day("2018-06-01")),
                 ],
                 "{mode:?}"
             );
@@ -515,8 +628,23 @@ expect_date = 1970-01-01
                 dates.resolved(),
                 ResolvedIds::from([
                     (DefectId::D1, BTreeSet::from([21, 22, 23])),
-                    (DefectId::D5, BTreeSet::from([65, 67])),
+                    (DefectId::D5, BTreeSet::from([65, 67, 68])),
                 ])
+            );
+            // The report and the sheet show the entry's date.
+            let shown: Vec<Option<&Value>> = part
+                .records()
+                .iter()
+                .filter(|record| record.defect == DefectId::D5)
+                .map(|record| record.proposed.as_ref())
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    Some(&Value::Null),
+                    Some(&Value::Null),
+                    Some(&Value::Date(day("2018-06-01")))
+                ]
             );
         }
     }
@@ -538,16 +666,49 @@ expect_date = 1970-01-01
         );
         assert_eq!(
             sentinels.get(&Subject::Post(id(65))),
-            Some(&Decision::Default(NoDate))
+            Some(&Decision::Default(SentinelResolution::NoDate))
         );
+        // No default dates the published post: the dry run keeps its
+        // source value in the rows it rolls back, and lists it.
+        assert_eq!(sentinels.get(&Subject::Post(id(68))), Some(&Decision::Kept));
         let dates = PostDates::new(&early, &sentinels);
         assert_eq!(
             dates.day_of(id(21), Some(day("2021-09-30"))),
             Some(day("2021-10-01"))
         );
         assert_eq!(dates.day_of(id(65), Some(SENTINEL_DATE)), None);
-        let problems = part.conclude().expect_err("five uncovered instances");
-        assert_eq!((problems.uncovered, problems.refused), (5, 0));
+        assert_eq!(
+            dates.day_of(id(68), Some(SENTINEL_DATE)),
+            Some(SENTINEL_DATE)
+        );
+        assert_eq!(
+            dates.resolved(),
+            ResolvedIds::from([
+                (DefectId::D1, BTreeSet::from([21, 22, 23])),
+                (DefectId::D5, BTreeSet::from([65, 67])),
+            ])
+        );
+        let record = part
+            .records()
+            .iter()
+            .find(|record| record.subject == Subject::Post(id(68)))
+            .expect("the published post is listed");
+        assert_eq!(
+            (
+                record.outcome,
+                &record.paths,
+                &record.found,
+                &record.proposed
+            ),
+            (
+                DefectOutcome::Uncovered,
+                &vec![PublicPath::Post(id(68))],
+                &Some(sentinel_on(true)),
+                &None
+            )
+        );
+        let problems = part.conclude().expect_err("six uncovered instances");
+        assert_eq!((problems.uncovered, problems.refused), (6, 0));
         assert_eq!(
             problems.lines[0],
             "D1 post 21 is not covered by the resolution file (its source value is 2021-09-30): \
@@ -556,9 +717,15 @@ expect_date = 1970-01-01
         );
         assert_eq!(
             problems.lines[3],
-            "D5 post 65 is not covered by the resolution file (its source value is 1970-01-01): \
-             add a post_sentinel_date entry for it once the editors have signed it \
+            "D5 post 65 is not covered by the resolution file (its source value is 1970-01-01 \
+             on a draft): add a post_sentinel_date entry for it once the editors have signed it \
              (data-migration.md §8.2)"
+        );
+        assert_eq!(
+            problems.lines[5],
+            "D5 post 68 is not covered by the resolution file (its source value is 1970-01-01 \
+             on a published post): add a post_sentinel_date entry for it once the editors have \
+             signed it (data-migration.md §8.2)"
         );
 
         let mut part = DefectsPart::default();
@@ -579,6 +746,44 @@ expect_date = 1970-01-01
                 .to_string()
                 .starts_with("refusing to import: D5 post 65 is not covered"),
             "{refusal}"
+        );
+    }
+
+    /// research: DECISIONS R53 (D233): with the drafts signed, `apply`
+    /// stops at the published post, which is never imported with the
+    /// placeholder or without a date.
+    #[test]
+    fn with_the_drafts_signed_apply_stops_at_the_published_post() {
+        let drafts_only = file(
+            "version = 1
+[[post_sentinel_date]]
+post_id = 65
+expect_date = 1970-01-01
+[[post_sentinel_date]]
+post_id = 67
+expect_date = 1970-01-01
+",
+        );
+        // A dry run resolves the drafts as signed and lists the published
+        // post, whose source date it keeps in the rows it rolls back.
+        let mut part = DefectsPart::default();
+        let decisions = DefectDetector::new(Mode::DryRun, &drafts_only)
+            .run(&SentinelDates, &source(), &mut part)
+            .expect("a dry run goes on");
+        assert_eq!(
+            decisions.get(&Subject::Post(id(65))),
+            Some(&Decision::Entry(SentinelResolution::NoDate))
+        );
+        assert_eq!(decisions.get(&Subject::Post(id(68))), Some(&Decision::Kept));
+        assert_eq!(part.uncovered(), 1);
+        let refusal = DefectDetector::new(Mode::Apply, &drafts_only)
+            .run(&SentinelDates, &source(), &mut DefectsPart::default())
+            .expect_err("apply stops at post 68");
+        assert_eq!(
+            refusal.to_string(),
+            "refusing to import: D5 post 68 is not covered by the resolution file (its source \
+             value is 1970-01-01 on a published post): add a post_sentinel_date entry for it \
+             once the editors have signed it (data-migration.md §8.2)"
         );
     }
 
@@ -638,11 +843,13 @@ expect_date = 1970-01-01
              (expect_date is 2020-01-01, the source has no such row): the row is gone, so remove \
              the entry (data-migration.md §8.2)",
             "D5 post 66: post_sentinel_date[1] covers it, but the D5 rule no longer finds it \
-             (expect_date is 1970-01-01, the source has none): the row no longer has the defect, \
-             so remove the entry or sign it again (data-migration.md §8.2)",
+             (expect_date is 1970-01-01 on a draft, the source has none on a draft): the row no \
+             longer has the defect, so remove the entry or sign it again (data-migration.md \
+             §8.2)",
             "D5 post 69: post_sentinel_date[2] covers it, but the D5 rule no longer finds it \
-             (expect_date is 1970-01-01, the source has 2024-02-03): the row no longer has the \
-             defect, so remove the entry or sign it again (data-migration.md §8.2)",
+             (expect_date is 1970-01-01 on a draft, the source has 2024-02-03 on a draft): the \
+             row no longer has the defect, so remove the entry or sign it again \
+             (data-migration.md §8.2)",
         ] {
             assert!(
                 problems.iter().any(|problem| problem == expected),
@@ -661,6 +868,106 @@ expect_date = 1970-01-01
         );
     }
 
+    /// research: DECISIONS R53 (D233). Post 68 was a draft when the editors
+    /// signed its entry, and has been published since; draft 65 was signed
+    /// as a published post and is a draft again. Neither entry holds: a
+    /// dry run gives the draft its default, keeps the published post's
+    /// source date (no default dates it), lists both and fails at its end,
+    /// and `apply` stops at the first, each with a message that says which
+    /// state the entry and the post have and how they can have parted.
+    #[test]
+    fn an_entry_signed_in_the_other_state_no_longer_holds() {
+        let signed = file(
+            "version = 1
+[[post_sentinel_date]]
+post_id = 65
+expect_date = 1970-01-01
+set_date = 2023-05-01
+[[post_sentinel_date]]
+post_id = 67
+expect_date = 1970-01-01
+[[post_sentinel_date]]
+post_id = 68
+expect_date = 1970-01-01
+",
+        );
+        let mut part = DefectsPart::default();
+        let sentinels = DefectDetector::new(Mode::DryRun, &signed)
+            .run(&SentinelDates, &source(), &mut part)
+            .expect("a dry run goes on");
+        let outcomes: Vec<(&Subject, DefectOutcome)> = part
+            .records()
+            .iter()
+            .map(|record| (&record.subject, record.outcome))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                (&Subject::Post(id(65)), DefectOutcome::Changed),
+                (&Subject::Post(id(67)), DefectOutcome::Covered),
+                (&Subject::Post(id(68)), DefectOutcome::Changed),
+            ]
+        );
+        assert_eq!(
+            sentinels.get(&Subject::Post(id(65))),
+            Some(&Decision::Default(SentinelResolution::NoDate))
+        );
+        // The draft's entry never gives the published post no date.
+        assert_eq!(sentinels.get(&Subject::Post(id(68))), Some(&Decision::Kept));
+        let dates = PostDates::new(&no_d1(), &sentinels);
+        assert_eq!(
+            dates.day_of(id(68), Some(SENTINEL_DATE)),
+            Some(SENTINEL_DATE)
+        );
+        let published_since = "D5 post 68: the precondition of post_sentinel_date[3] does not \
+                               hold: the entry has no set_date, which states a draft, but the \
+                               post is published (expect_date is 1970-01-01 on a draft, the \
+                               source has 1970-01-01 on a published post): the post was \
+                               published after the sign-off, or the entry lacks its set_date. \
+                               A published post keeps a date: sign the entry again with the \
+                               date it gets in set_date (data-migration.md §8.1, §8.2)";
+        let draft_again = "D5 post 65: the precondition of post_sentinel_date[1] does not hold: \
+                           the entry has a set_date, which states a published post, but the \
+                           post is a draft (expect_date is 1970-01-01 on a published post, the \
+                           source has 1970-01-01 on a draft): the post was made a draft after \
+                           the sign-off, or the entry has a set_date that a draft does not take. \
+                           A draft gets no date: sign the entry again without set_date \
+                           (data-migration.md §8.1, §8.2)";
+        let problems = part.conclude().expect_err("two entries no longer hold");
+        assert_eq!((problems.uncovered, problems.refused), (0, 2));
+        assert_eq!(problems.lines, [draft_again, published_since]);
+
+        let refusal = DefectDetector::new(Mode::Apply, &signed)
+            .run(&SentinelDates, &source(), &mut DefectsPart::default())
+            .expect_err("apply stops at post 65");
+        assert_eq!(
+            refusal.to_string(),
+            format!("refusing to import: {draft_again}")
+        );
+        // Re-signed with only the published post's draft entry left, apply
+        // stops there.
+        let draft_entry = file(
+            "version = 1
+[[post_sentinel_date]]
+post_id = 65
+expect_date = 1970-01-01
+[[post_sentinel_date]]
+post_id = 67
+expect_date = 1970-01-01
+[[post_sentinel_date]]
+post_id = 68
+expect_date = 1970-01-01
+",
+        );
+        let refusal = DefectDetector::new(Mode::Apply, &draft_entry)
+            .run(&SentinelDates, &source(), &mut DefectsPart::default())
+            .expect_err("apply stops at post 68");
+        assert_eq!(
+            refusal.to_string(),
+            format!("refusing to import: {published_since}")
+        );
+    }
+
     #[test]
     fn the_day_after_the_last_day_is_the_last_day() {
         assert_eq!(day_after(day("2021-09-30")), day("2021-10-01"));
@@ -676,6 +983,24 @@ expect_date = 1970-01-01
             assert_eq!(dates.day_of(id(4), legacy), legacy);
         }
         assert_eq!(dates.resolved(), ResolvedIds::new());
+    }
+
+    #[test]
+    fn a_resolution_writes_its_day_and_shows_it() {
+        assert_eq!(SentinelResolution::NoDate.day(), None);
+        assert_eq!(
+            SentinelResolution::NoDate.proposal(),
+            Proposal {
+                resolution: SentinelResolution::NoDate,
+                shown: Value::Null,
+            }
+        );
+        let date = day("2018-06-01");
+        assert_eq!(SentinelResolution::Date(date).day(), Some(date));
+        assert_eq!(
+            SentinelResolution::Date(date).proposal().shown,
+            Value::Date(date)
+        );
     }
 
     /// Any synthetic post's creation, as hours from the cut-off, its date
@@ -702,6 +1027,17 @@ expect_date = 1970-01-01
         })
     }
 
+    /// Any day that a D5 entry can give a published post: one that a post
+    /// can store, and not the sentinel (the validation of the resolution
+    /// file).
+    fn any_set_date() -> impl Strategy<Value = NaiveDate> {
+        (0_i64..60_000)
+            .prop_map(|days| day("1960-01-01") + chrono::TimeDelta::days(days))
+            .prop_filter("a day that a post can store", |date| {
+                *date != SENTINEL_DATE && budapest::date_to_stored_midnight(*date).is_ok()
+            })
+    }
+
     proptest! {
         /// `day_after` gives every day but chrono's last the calendar day
         /// that follows it: exactly one day later, across every month's
@@ -715,11 +1051,12 @@ expect_date = 1970-01-01
         }
 
         /// D1 and D5 never find the same post, D1 finds exactly the early
-        /// posts with a real date and D5 exactly the drafts with the
-        /// sentinel; without entries, a dry run writes every D1 post one day
-        /// later, every D5 draft without a date, and every other post with
-        /// its legacy day, and the activity entry names exactly the posts it
-        /// changed.
+        /// posts with a real date and D5 exactly the posts with the
+        /// sentinel, a draft or published; without entries, a dry run
+        /// writes every D1 post one day later, every D5 draft without a
+        /// date, every D5 published post with its source date (it has no
+        /// default) and every other post with its legacy day, and the
+        /// activity entry names exactly the posts it changed.
         #[test]
         fn the_rules_split_the_posts_and_the_defaults_give_each_its_day(
             posts in collection::btree_map(1_u32..200, any_post(), 0..30),
@@ -744,7 +1081,7 @@ expect_date = 1970-01-01
                 let subject = Subject::Post(row.id);
                 let is_early = row.created_at < EARLY_DATES_BEFORE
                     && row.date.is_some_and(|date| date != SENTINEL_DATE);
-                let is_sentinel = !row.published && row.date == Some(SENTINEL_DATE);
+                let is_sentinel = row.date == Some(SENTINEL_DATE);
                 prop_assert!(!(is_early && is_sentinel));
                 prop_assert_eq!(early.get(&subject).is_some(), is_early);
                 prop_assert_eq!(sentinels.get(&subject).is_some(), is_sentinel);
@@ -753,10 +1090,12 @@ expect_date = 1970-01-01
                     let legacy = row.date.expect("a real date");
                     prop_assert_eq!(written, Some(day_after(legacy)));
                     changed.entry(DefectId::D1).or_default().insert(i64::from(row.id.get()));
-                } else if is_sentinel {
+                } else if is_sentinel && !row.published {
                     prop_assert_eq!(written, None);
                     changed.entry(DefectId::D5).or_default().insert(i64::from(row.id.get()));
                 } else {
+                    // A published post with the sentinel too: nothing
+                    // decides its date without an entry.
                     prop_assert_eq!(written, row.date);
                 }
                 // Only a published post has a page on the live site.
@@ -800,5 +1139,88 @@ expect_date = 1970-01-01
                 Some(&Decision::Default(day_after(legacy)))
             );
         }
+
+        /// A D5 post, created at any time, draft or published: an entry
+        /// signed in the post's state resolves it in both modes, a draft to
+        /// no date and a published post to the entry's date; an entry
+        /// signed in the other state never applies its resolution, so a
+        /// published post is never imported without a date and a draft
+        /// never gets a published post's date. `apply` stops at it, and a
+        /// dry run gives a draft its default and a published post its
+        /// source date.
+        #[test]
+        fn an_entry_resolves_a_d5_post_only_in_the_state_it_was_signed_in(
+            hours in -400_i64..400,
+            published in any::<bool>(),
+            signed_published in any::<bool>(),
+            set_date in any_set_date(),
+            apply in any::<bool>(),
+        ) {
+            let rows = [PostDay {
+                id: id(7),
+                created_at: EARLY_DATES_BEFORE + chrono::TimeDelta::hours(hours),
+                date: Some(SENTINEL_DATE),
+                published,
+            }];
+            let entry = PostSentinelDate {
+                post_id: id(7),
+                set_date: signed_published.then_some(set_date),
+            };
+            let signed = file(&ResolutionFile {
+                post_sentinel_date: vec![entry],
+                ..ResolutionFile::default()
+            }.to_toml());
+            let mode = if apply { Mode::Apply } else { Mode::DryRun };
+            let mut part = DefectsPart::default();
+            let ran = DefectDetector::new(mode, &signed).run(&SentinelDates, &rows, &mut part);
+            let subject = Subject::Post(id(7));
+            if published == signed_published {
+                let decisions = ran.expect("signed in the post's state");
+                let expected = if published {
+                    SentinelResolution::Date(set_date)
+                } else {
+                    SentinelResolution::NoDate
+                };
+                prop_assert_eq!(decisions.get(&subject), Some(&Decision::Entry(expected)));
+                let dates = PostDates::new(&no_d1(), &decisions);
+                prop_assert_eq!(dates.day_of(id(7), Some(SENTINEL_DATE)), expected.day());
+            } else if apply {
+                let refusal = ran.expect_err("apply stops at the changed post");
+                let states = if published {
+                    "the entry has no set_date, which states a draft, but the post is published"
+                } else {
+                    "the entry has a set_date, which states a published post, but the post is a \
+                     draft"
+                };
+                prop_assert!(refusal.to_string().contains(states), "{}", refusal);
+            } else {
+                let decisions = ran.expect("a dry run goes on");
+                let expected = if published {
+                    Decision::Kept
+                } else {
+                    Decision::Default(SentinelResolution::NoDate)
+                };
+                prop_assert_eq!(decisions.get(&subject), Some(&expected));
+                prop_assert_eq!(part.records()[0].outcome, DefectOutcome::Changed);
+            }
+            // No resolution leaves a published post without a date or
+            // gives it the placeholder.
+            if published && let Ok(decisions) = DefectDetector::new(Mode::DryRun, &signed)
+                .run(&SentinelDates, &rows, &mut DefectsPart::default())
+            {
+                let dates = PostDates::new(&no_d1(), &decisions);
+                let written = dates.day_of(id(7), Some(SENTINEL_DATE));
+                prop_assert!(written.is_some());
+                prop_assert!(written == Some(SENTINEL_DATE) || written == Some(set_date));
+            }
+        }
+    }
+
+    /// The D1 decisions of a run over no row, which decide nothing, for
+    /// the D5 tests that hand [`PostDates::new`] only D5's.
+    fn no_d1() -> Decisions<NaiveDate> {
+        DefectDetector::new(Mode::DryRun, &ResolutionFile::default())
+            .run(&EarlyDates, &[], &mut DefectsPart::default())
+            .expect("no row")
     }
 }

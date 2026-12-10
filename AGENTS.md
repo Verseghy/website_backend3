@@ -216,8 +216,9 @@ resolution list says, and `posts` from `posts_data` without the bodies and
 labels (`src/tasks/import_mysql/posts.rs`: object galleries become arrays in
 numeric key order, legacy preview tokens stay byte for byte, one of another
 form than data-migration.md §6.1's refuses its row, and a missing one is
-generated; D1 and D5, the post dates one day early and the 1970 sentinel on
-drafts, are resolved first by `src/domain/import_mysql/post_dates.rs`; the
+generated; D1 and D5, the post dates one day early and the 1970 sentinel
+(which a draft loses, while a published post gets the date that its entry
+gives), are resolved first by `src/domain/import_mysql/post_dates.rs`; the
 posts' `import` revisions are written with the table and cannot be amended
 later, so the step that adds the labels must hand their label ids in
 first): bulk inserts with every value explicit, an `import`

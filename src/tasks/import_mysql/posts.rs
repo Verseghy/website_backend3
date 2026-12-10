@@ -19,13 +19,17 @@
 //! **D1 and D5 come first.** The step runs the two defect rules of a post's
 //! date (`domain::import_mysql::post_dates`, §8.1) before it builds a row:
 //! a post created before 2022-01-21 with a real date gets the day after it
-//! (D1), a draft dated 1970-01-01 gets none (D5). Each instance needs a
-//! signed entry of the resolution file whose precondition, the source date,
-//! still holds; without one, a dry run applies the default above, lists the
-//! post in the report and on the sign-off sheet and fails at its end, while
-//! `apply` stops before `posts` is written (ADR 0047). The posts that a
-//! resolution changed are named in the table's `import` activity entry
-//! (§5.4).
+//! (D1), a draft dated 1970-01-01 gets none, and a published post dated
+//! 1970-01-01 the date that its entry gives, because a published post keeps
+//! a date (D5; research: DECISIONS R53 (D233)). Each instance needs a
+//! signed entry of the resolution file whose precondition, the source date
+//! (for D5, on a post in the state the entry was signed in), still holds;
+//! without one, a dry run applies the default above where there is one (a
+//! published D5 post has none and keeps its source date in the rows that
+//! the dry run rolls back), lists the post in the report and on the
+//! sign-off sheet and fails at its end, while `apply` stops before `posts`
+//! is written (ADR 0047). The posts that a resolution changed are named in
+//! the table's `import` activity entry (§5.4).
 //!
 //! **What later steps add.** The bodies (`content`, `content_text`, N0-N9)
 //! and the labels (`post_labels`, with D8's merges) have their own step;
