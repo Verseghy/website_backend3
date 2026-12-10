@@ -154,3 +154,74 @@ describe("the pages' handlers", () => {
     })
   })
 })
+
+describe("clone", () => {
+  /**
+   * A provider over a `fetch` that answers `body` with `status`.
+   *
+   * @param body - the answer's body.
+   * @param status - its status.
+   * @returns the provider and its `fetch`.
+   */
+  function provider(body: unknown, status = 201) {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(Response.json(body, { status }))
+    )
+    return {
+      fetch,
+      provider: createDataProvider({
+        apiBaseUrl: "/api/admin",
+        resources: { [PAGES_RESOURCE]: createPageHandlers() },
+        fetch,
+        sessionExpiry: createSessionExpiry(),
+      }),
+    }
+  }
+
+  /** The copy of {@link PAGE}, as the server answers it. */
+  const COPY = {
+    ...PAGE,
+    id: 8,
+    slug: "oszi-probaoldal-1",
+    published: false,
+    public_url: "http://localhost:5150/information/oszi-probaoldal-1",
+  }
+
+  it("posts to the page's copy route without values or a version, and answers the copy", async () => {
+    const { provider: data, fetch } = provider(COPY)
+    await expect(data.clone(PAGES_RESOURCE, { id: 7 })).resolves.toEqual({
+      data: COPY,
+    })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      `/api/admin${PAGES_PATH}/7/clone`,
+      expect.objectContaining({ method: "POST", body: "{}" })
+    )
+  })
+
+  it("refuses an answer that is no page", async () => {
+    const { provider: data } = provider({ ...COPY, version: undefined })
+    await expect(data.clone(PAGES_RESOURCE, { id: 7 })).rejects.toThrow()
+  })
+
+  it("rejects the server's refusal with its envelope", async () => {
+    const envelope = {
+      error: "page.clone_slug_taken",
+      description: "taken",
+      field: null,
+      params: { slug: "oszi-probaoldal-2" },
+    }
+    const { provider: data } = provider(envelope, 409)
+    await expect(data.clone(PAGES_RESOURCE, { id: 7 })).rejects.toMatchObject({
+      status: 409,
+      body: envelope,
+    })
+  })
+
+  it("sends nothing for an id that names no page", async () => {
+    const { provider: data, fetch } = provider(COPY)
+    await expect(
+      data.clone(PAGES_RESOURCE, { id: "abc" })
+    ).rejects.toMatchObject({ status: 404 })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})

@@ -8,7 +8,13 @@
 //! save is committed or rolled back only once the database shows the
 //! second one waiting for its lock ([`until_one_waits`],
 //! [`commit_once_one_waits`]), so the test checks what happens to a save
-//! that really waited, on a slow machine too.
+//! that really waited, on a slow machine too. A save that meets several
+//! other transactions in turn, such as a made slug that two of them take
+//! one after the other, waits for each by its session
+//! ([`until_blocked_by`], [`backend_pid`]). A save that must see what
+//! another committed meanwhile runs where the sessions start under a
+//! stricter isolation level than PostgreSQL's default, to show that it sets
+//! its own ([`default_isolation_level`], [`isolation_level`]).
 
 use std::{future::Future, panic::AssertUnwindSafe, time::Duration};
 
@@ -17,6 +23,8 @@ use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DatabaseTransaction, DbBackend,
     Statement,
 };
+
+use super::time_limit;
 
 /// Runs `test` with a pool of its own on the test's database, with room for
 /// `connections` sessions at once (the test configuration's pool has two),
@@ -106,4 +114,97 @@ pub async fn until_waiting(db: &DatabaseConnection, sessions: i64) {
 pub async fn commit_once_one_waits(db: &DatabaseConnection, first: DatabaseTransaction) {
     until_one_waits(db).await;
     first.commit().await.expect("commit the first transaction");
+}
+
+/// Polls until a session of the test's database waits for the lock of the
+/// session `blocker`; panics after about five seconds (times the time limit
+/// factor). Unlike [`until_one_waits`], it tells which transaction a save
+/// waits for, so a test can end several in turn, each once the save meets it
+/// (a made slug that two other saves take, one after the other).
+///
+/// - `db`: a connection to the test's database, outside the sessions that
+///   take part.
+/// - `blocker`: the backend process id of the session that holds the lock
+///   ([`backend_pid`]).
+pub async fn until_blocked_by(db: &DatabaseConnection, blocker: i32) {
+    let sql = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+         AND {blocker} = ANY (pg_blocking_pids(pid))"
+    );
+    let deadline = tokio::time::Instant::now() + time_limit(Duration::from_secs(5));
+    while tokio::time::Instant::now() < deadline {
+        let waiting: i64 = db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql.clone()))
+            .await
+            .expect("poll")
+            .expect("one row")
+            .try_get_by_index(0)
+            .expect("a count");
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no session ever waited for session {blocker}");
+}
+
+/// The backend process id of the session of `txn`, for
+/// [`until_blocked_by`].
+///
+/// - `txn`: an open transaction.
+pub async fn backend_pid(txn: &DatabaseTransaction) -> i32 {
+    txn.query_one_raw(Statement::from_string(
+        DbBackend::Postgres,
+        "SELECT pg_backend_pid()",
+    ))
+    .await
+    .expect("the pid")
+    .expect("one row")
+    .try_get_by_index(0)
+    .expect("an int")
+}
+
+/// Makes `level` the default isolation level of every session that opens on
+/// the test's database from now on (`ALTER DATABASE ... SET
+/// default_transaction_isolation`), as a setting of the server, the database
+/// or the role may in production. A pool that opens afterwards
+/// ([`with_second_pool`]) starts under it; the sessions that are open keep
+/// their level. The setting goes with the test's database, which `with_app`
+/// drops.
+///
+/// - `db`: a connection to the test's database.
+/// - `level`: the level as PostgreSQL spells it, such as `repeatable read`.
+pub async fn default_isolation_level(db: &DatabaseConnection, level: &str) {
+    // `ALTER DATABASE` takes no bind parameters, so the server quotes them.
+    let format = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT format('ALTER DATABASE %I SET default_transaction_isolation = %L', \
+         current_database(), $1)",
+        [level.into()],
+    );
+    let alter: String = db
+        .query_one_raw(format)
+        .await
+        .expect("quote the statement")
+        .expect("one row")
+        .try_get_by_index(0)
+        .expect("text");
+    db.execute_unprepared(&alter)
+        .await
+        .unwrap_or_else(|error| panic!("{alter}: {error}"));
+}
+
+/// The isolation level of `txn`, as PostgreSQL spells it (`read committed`).
+///
+/// - `txn`: an open transaction.
+pub async fn isolation_level(txn: &DatabaseTransaction) -> String {
+    txn.query_one_raw(Statement::from_string(
+        DbBackend::Postgres,
+        "SELECT current_setting('transaction_isolation')",
+    ))
+    .await
+    .expect("the isolation level")
+    .expect("one row")
+    .try_get_by_index(0)
+    .expect("text")
 }

@@ -416,8 +416,9 @@ pub fn table() -> Vec<AdminRoute> {
         .serving("posts", &[AccessAction::History]),
         // Pages (PAGE-01, PAGE-02): the list and the record, which `edit pages`
         // reads, and so does `edit menu` for the menu form's page picker
-        // (ADR 0007 §4); the create, the edit and the history, `edit pages`
-        // only (ADR 0018 §2.5).
+        // (ADR 0007 §4); the create, the edit, the copy (Clone is a create,
+        // ADR 0007 §4, ADR 0018 §2.4) and the history, `edit pages` only
+        // (ADR 0018 §2.5).
         AdminRoute::get("/pages", pages::READ, pages::list).serving("pages", &[AccessAction::List]),
         AdminRoute::get("/pages/{id}", pages::READ, pages::show)
             .serving("pages", &[AccessAction::Show]),
@@ -425,6 +426,8 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("pages", &[AccessAction::Create]),
         AdminRoute::put("/pages/{id}", pages::WRITE, pages::update)
             .serving("pages", &[AccessAction::Edit]),
+        AdminRoute::post("/pages/{id}/clone", pages::WRITE, pages::clone_page)
+            .serving("pages", &[AccessAction::Create]),
         AdminRoute::get(
             "/pages/{id}/revisions",
             pages::HISTORY,
@@ -1327,6 +1330,7 @@ mod tests {
                 (Method::GET, "/api/admin/pages/{id}".to_owned(), read),
                 (Method::POST, "/api/admin/pages".to_owned(), edit),
                 (Method::PUT, "/api/admin/pages/{id}".to_owned(), edit),
+                (Method::POST, "/api/admin/pages/{id}/clone".to_owned(), edit),
                 (
                     Method::GET,
                     "/api/admin/pages/{id}/revisions".to_owned(),

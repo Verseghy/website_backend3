@@ -585,6 +585,10 @@ export const hu = {
       open_on_site: "Megnyitás a honlapon",
       open_on_site_hidden:
         "A rejtett oldal nem látszik a honlapon. Kapcsold be a „Közzétéve” kapcsolót, és mentsd az oldalt!",
+      // The notice after a copy (ADR 0018 §2.4), on the copy's edit page;
+      // `slug` is the copy's. The button is `ra.action.clone`.
+      cloned:
+        "Elkészült a másolat „%{slug}” URL-névvel. Rejtett, amíg be nem kapcsolod a „Közzétéve” kapcsolót.",
     },
     // The Információk menü's items (ADR 0021 §6: an item is a „menüpont”, a
     // top-level one with items under it a „menücsoport”; never „menü”
@@ -1489,6 +1493,11 @@ export const hu = {
     // the slug as stored, typed or made from the title. It names no empty
     // field as a way out: an edit refuses one (ADR 0018 §2.3).
     "page.slug_taken": "Már van „%{slug}” URL-nevű oldal. Adj meg másikat!",
+    // A copy whose made slug other saves took twice at the same moment
+    // (ADR 0018 §2.4); `slug` is the one it made last. The copy has no slug
+    // input, so the way out is to copy again, which takes the next number.
+    "page.clone_slug_taken":
+      "A másolat nem készült el, mert közben egy másik oldal kapta meg a „%{slug}” URL-nevet. Próbáld újra!",
     // A page or a link that the item's kind does not use (ADR 0018 §3.2).
     // The admin sends only the one that the kind uses, so only another
     // client meets it.

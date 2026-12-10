@@ -745,8 +745,9 @@ pub struct ResourceAccess {
 /// - `pages`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   pages` (ADR 0018 §2.5). The routes of `list` and `show` also let in
 ///   `edit menu` for the menu form's page picker, which is no screen, as for
-///   the labels (D153). Clone and the trash add their actions with their
-///   routes.
+///   the labels (D153). The copy of a page (Clone, ADR 0018 §2.4) is a
+///   `create` (ADR 0007 §4) and needs no action of its own. The trash adds
+///   its actions with its routes.
 /// - `menu_items`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   menu` (ADR 0018 §3.3: "Every menu operation requires `edit menu`"), the
 ///   „Információk menü” screen. The tree, the moves and the trash add their
