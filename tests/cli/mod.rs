@@ -21,5 +21,6 @@ mod password_hashing;
 mod png_effort;
 mod precheck;
 mod public_site_url;
+mod queue_table;
 mod session_secret;
 mod task_arguments;
