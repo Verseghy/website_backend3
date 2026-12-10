@@ -39,6 +39,7 @@ use super::{
 use crate::support::{
     admin_probe::account_with,
     concurrent::{until_waiting, with_second_pool},
+    stale_save::version_request,
     trash::{GLOBAL_TRASH, assert_delete_and_restore_routes, bulk_step, call, post_json},
     with_server,
 };
@@ -46,7 +47,10 @@ use crate::support::{
 /// The accounts' list, below which every route of the trash is.
 const LIST: &str = "/api/admin/users";
 
-/// Takes `step` of account `id` as `user`: `delete` or `restore`.
+/// Takes `step` of account `id` as `user`: `delete` or `restore`, the trash
+/// steps, which state no version (ADR 0064 §4), or `deactivate`, a single
+/// state step, based on the version that the account has when it is sent, as
+/// the admin does with an account that nobody else saved meanwhile.
 async fn step(
     server: &TestServer,
     ctx: &AppContext,
@@ -55,11 +59,17 @@ async fn step(
     id: i64,
 ) -> TestResponse {
     let record = format!("{LIST}/{id}");
-    let (method, path) = match step {
-        "delete" => (Method::DELETE, record),
-        step => (Method::POST, format!("{record}/{step}")),
-    };
-    call(server, ctx, method, &path, Some(user)).await
+    match step {
+        "delete" => call(server, ctx, Method::DELETE, &record, Some(user)).await,
+        "restore" => {
+            let path = format!("{record}/restore");
+            call(server, ctx, Method::POST, &path, Some(user)).await
+        }
+        step => {
+            let body = version_request(&ctx.db, "users", id).await;
+            post_json(server, ctx, &format!("{record}/{step}"), user, &body).await
+        }
+    }
 }
 
 /// Takes `step` of account `id` as `user`, which must answer `200`, and

@@ -72,6 +72,7 @@ use crate::support::{
     concurrent::{commit_once_one_waits, with_second_pool},
     history::assert_history_routes,
     image_fixture,
+    stale_save::{NO_RECORD_VERSION, unversioned, versioned_body},
     trash::call,
     with_server_at,
 };
@@ -143,7 +144,9 @@ pub(super) fn fields(json: &str) -> Vec<u8> {
 
 /// `method path` with the JSON `body` and a full session of `user`. A body of
 /// an edit that does not name the index image or the gallery gets what the
-/// post has, or [`IMAGE`] for a post without an index image.
+/// post has, or [`IMAGE`] for a post without an index image. An update
+/// states the post's stored version unless `body` names one
+/// (`support::stale_save::versioned_body`).
 pub(super) async fn send(
     server: &TestServer,
     ctx: &AppContext,
@@ -152,7 +155,7 @@ pub(super) async fn send(
     user: &User,
     body: &Value,
 ) -> TestResponse {
-    let mut body = body.clone();
+    let mut body = versioned_body(&ctx.db, method, path, body).await;
     if let (&Method::PUT, Some(members)) = (method, body.as_object_mut()) {
         let id = path.rsplit('/').next().and_then(|id| id.parse().ok());
         let post = posts::Entity::find_by_id(id.unwrap_or(0_i64))
@@ -386,7 +389,7 @@ async fn a_create_answers_201_with_a_trimmed_draft_and_writes_its_safety_net() {
         let post = stored(&ctx, id).await;
         // No preview token: whoever holds it reads the draft (ADR 0018 §1.5).
         assert_eq!(
-            saved,
+            unversioned(saved.clone()),
             json!({
                 "id": id,
                 "title": "Őszi hír",
@@ -497,9 +500,9 @@ async fn an_edit_answers_200_with_the_author_and_keeps_the_token() {
             "date": "2026-12-01",
             "published": false,
         });
-        assert_eq!(response.json::<Value>(), expected);
+        assert_eq!(unversioned(response.json::<Value>()), expected);
         let read = call(&server, &ctx, Method::GET, &path, Some(&editor)).await;
-        assert_eq!(read.json::<Value>(), expected);
+        assert_eq!(unversioned(read.json::<Value>()), expected);
 
         let saved = stored(&ctx, id).await;
         assert_eq!(saved.preview_token, created.preview_token);
@@ -1359,6 +1362,8 @@ async fn an_edit_of_a_post_that_is_missing_trashed_or_unnamable_is_404() {
         let mut valid = post("Új cím");
         valid["index_image"] = json!(IMAGE);
         valid["images"] = json!([]);
+        // With a version: the body is read before the record (ADR 0064).
+        valid["version"] = json!(NO_RECORD_VERSION);
         let valid = valid.to_string();
         for (id, body) in [
             (trashed.as_str(), valid.as_str()),

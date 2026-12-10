@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 use crate::support::{
     admin_probe::account_with,
+    stale_save::unversioned,
     trash::{assert_trash_routes, call, post_json},
     with_server,
 };
@@ -92,7 +93,11 @@ async fn delete_and_restore_answer_the_label_and_a_purge_keeps_its_name_in_the_l
         ] {
             let response = call(&server, &ctx, method.clone(), &path, Some(&editor)).await;
             assert_eq!(response.status_code(), StatusCode::OK, "{method} {path}");
-            assert_eq!(response.json::<Value>(), sent, "{method} {path}");
+            assert_eq!(
+                unversioned(response.json::<Value>()),
+                sent,
+                "{method} {path}"
+            );
         }
         let revisions = revisions::Model::for_record(&ctx.db, "labels", id)
             .await
@@ -173,7 +178,16 @@ async fn list(
 ) -> (StatusCode, Value) {
     let path = format!("{LIST}?{query}");
     let response = call(server, ctx, Method::GET, &path, Some(user)).await;
-    (response.status_code(), response.json())
+    let body = response.json::<Value>();
+    let status = response.status_code();
+    (
+        status,
+        if status == StatusCode::OK {
+            unversioned(body)
+        } else {
+            body
+        },
+    )
 }
 
 #[tokio::test]

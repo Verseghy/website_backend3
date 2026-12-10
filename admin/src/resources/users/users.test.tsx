@@ -43,6 +43,7 @@ const ME: MeResponse = {
   permissions: ["edit users"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {
     users: ["list", "show", "create", "edit", "delete", "restore", "history"],
   },
@@ -51,6 +52,7 @@ const ME: MeResponse = {
 /** The invented accounts: two live ones, and one in the trash. */
 const ANNA: UserResponse = {
   id: 1,
+  version: "2026-11-30T08:00:00.000001Z",
   name: "Próba Anna",
   email: "anna@example.test",
   roles: ["writer", "supervisor"],
@@ -61,6 +63,7 @@ const ANNA: UserResponse = {
 }
 const BELA: UserResponse = {
   id: 2,
+  version: "2026-11-30T08:00:00.000001Z",
   name: "Próba Béla",
   email: "bela@example.test",
   roles: [],

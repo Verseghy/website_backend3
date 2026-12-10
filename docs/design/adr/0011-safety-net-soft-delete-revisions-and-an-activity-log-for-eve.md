@@ -1,6 +1,6 @@
 # 0011. Safety net: soft delete, revisions and an activity log for every entity
 
-- Status: Amended by [0050](0050-account-locked-entries-for-known-accounts-only.md), [0053](0053-media-folder-create-entries-for-new-media-library-folders.md) and [0056](0056-deleting-several-records-at-once-from-a-list.md) (2026-12-08) and by [0063](0063-a-post-s-publishing-switches-kept-when-a-version-is-restored.md) (2026-12-09)
+- Status: Amended by [0050](0050-account-locked-entries-for-known-accounts-only.md), [0053](0053-media-folder-create-entries-for-new-media-library-folders.md) and [0056](0056-deleting-several-records-at-once-from-a-list.md) (2026-12-08) and by [0063](0063-a-post-s-publishing-switches-kept-when-a-version-is-restored.md) and [0068](0068-a-draft-s-new-preview-link-not-a-content-update.md) (2026-12-09)
 - Decision questions: Q11, 11b (the scope answer). Related: Q30 (the newsletter is retired, so it is out of scope), Q19 (the importer keeps each original body as a revision), Q28 (the Logs screen is retired as a documented parity exception; operators use `oc logs` and the runbook. The activity log exists because of Q11, not as a Logs replacement)
 
 ## Context

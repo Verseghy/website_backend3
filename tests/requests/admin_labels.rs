@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::support::{
     admin_probe::{account_with, session_token},
+    stale_save::unversioned,
     with_server,
 };
 
@@ -262,7 +263,7 @@ async fn the_list_answers_live_labels_in_hungarian_order_with_their_fields() {
         assert_eq!(body["total"], json!(10));
         // Each row is exactly the label DTO.
         assert_eq!(
-            body["data"][0],
+            unversioned(body["data"][0].clone()),
             json!({"id": 9, "name": "ábra", "color": "#1E88E5"})
         );
     })
@@ -503,7 +504,7 @@ async fn the_record_route_answers_a_live_label_and_404_for_anything_else() {
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
         assert_eq!(
-            response.json::<Value>(),
+            unversioned(response.json::<Value>()),
             json!({"id": 5, "name": "Ünnepség", "color": "#a1b2c3"})
         );
         // Leading zeros name the same id, as in the public API.

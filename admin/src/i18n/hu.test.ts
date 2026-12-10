@@ -76,6 +76,7 @@ const WRITE_REFUSAL_PARAMS = {
   field_unknown_image: [],
   field_unavailable_record: [],
   invalid_revert_of: [],
+  record_changed: [],
   "label.name_taken": ["name"],
   "label.restore_name_taken": ["name"],
   "author.has_live_posts": ["count", "posts"],

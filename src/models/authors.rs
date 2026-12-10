@@ -69,6 +69,7 @@ use super::{
     owned_files::{files_of_record, kept_image},
     posts,
     revisions::{self, Save},
+    stale_save::Versioned,
     trash::{self, Deletion, Trashable},
 };
 use crate::domain::{
@@ -136,6 +137,21 @@ pub fn posts_in_the_way(error: &ModelError) -> Option<&Dependents> {
             .downcast_ref::<PostsInTheWay>()
             .map(|refusal| &refusal.posts),
         _ => None,
+    }
+}
+
+/// Every update of an author states the version that it is based on (ADR 0064).
+impl Versioned for Entity {
+    fn live_rows() -> sea_orm::Select<Self> {
+        Model::find_live()
+    }
+
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn updated_at_column() -> Column {
+        Column::UpdatedAt
     }
 }
 

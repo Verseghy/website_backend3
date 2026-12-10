@@ -7,11 +7,13 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { UserResponse } from "@/bindings/UserResponse"
+import type { VersionRequest } from "@/bindings/VersionRequest"
 import {
   DataProviderNotImplementedError,
   createDataProvider,
 } from "@/data-provider/data-provider"
 import { UnreadableAnswerError } from "@/data-provider/list-handlers"
+import { forgetOwnSaves, ownVersion } from "@/data-provider/stale-save"
 
 import {
   createUserHandlers,
@@ -22,9 +24,13 @@ import {
   usersWithRoleSearch,
 } from "./user-handlers"
 
+/** A version of the account that a screen shows, older than {@link USER}'s. */
+const SHOWN = "2026-11-30T07:00:00.000001Z"
+
 /** An invented account, as the server sends it. */
 const USER: UserResponse = {
   id: 7,
+  version: "2026-11-30T08:00:00.000001Z",
   name: "Próba Szerkesztő",
   email: "proba@example.test",
   roles: ["writer", "supervisor"],
@@ -155,25 +161,121 @@ describe("the steps of an account's state", () => {
     "sends %s to its route and returns the account",
     async (step) => {
       const { fetch, provider } = answering({ ...USER, extra: 1 })
-      await expect(provider[step]("users", { id: "7" })).resolves.toEqual({
+      const shown = { id: "7", version: SHOWN }
+      await expect(provider[step]("users", shown)).resolves.toEqual({
         data: USER,
       })
       const [url, init] = fetch.mock.calls[0]
-      expect([init?.method, url]).toEqual([
+      // With the version that the screen shows (ADR 0064).
+      expect([init?.method, url, init?.body]).toEqual([
         "POST",
         `/api/admin/users/7/${step}`,
+        JSON.stringify({ version: SHOWN }),
       ])
       // Neither an id that names no record nor an answer that is no account.
-      await expect(provider[step]("users", { id: "x" })).rejects.toMatchObject({
-        status: 404,
-      })
+      await expect(
+        provider[step]("users", { id: "x", version: SHOWN })
+      ).rejects.toMatchObject({ status: 404 })
       expect(fetch).toHaveBeenCalledOnce()
       const unreadable = answering({ results: [] }).provider
-      await expect(unreadable[step]("users", { id: 7 })).rejects.toThrow(
-        UnreadableAnswerError
-      )
+      await expect(
+        unreadable[step]("users", { id: 7, version: SHOWN })
+      ).rejects.toThrow(UnreadableAnswerError)
     }
   )
+
+  it("bases a step on the version that this tab's own step saved", async () => {
+    const { fetch, provider } = answering(USER)
+    // The screen still shows the version before the first step.
+    await provider.deactivate("users", { id: 7, version: SHOWN })
+    await provider.activate("users", { id: 7, version: SHOWN })
+    const bodies = fetch.mock.calls.map(([, init]) => init?.body)
+    expect(bodies).toEqual([
+      JSON.stringify({ version: SHOWN }),
+      JSON.stringify({ version: USER.version }),
+    ])
+    // Another tab's screen, after a sign-in, knows nothing of it.
+    forgetOwnSaves()
+    await provider.activate("users", { id: 7, version: SHOWN })
+    expect(fetch.mock.calls[2][1]?.body).toBe(
+      JSON.stringify({ version: SHOWN })
+    )
+  })
+
+  it("rejects a step over a newer version with the record_changed refusal", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        { error: "record_changed", description: "", field: null, params: {} },
+        { status: 409 }
+      )
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { users: createUserHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      provider.activate("users", { id: 7, version: SHOWN })
+    ).rejects.toMatchObject({ status: 409, body: { error: "record_changed" } })
+    // A refused step saved nothing, so the next one states the same version.
+    await provider.activate("users", { id: 7, version: SHOWN }).catch(() => {})
+    expect(fetch.mock.calls[1][1]?.body).toBe(
+      JSON.stringify({ version: SHOWN })
+    )
+  })
+
+  it("notes nothing for a step that found the account as it asked", async () => {
+    // Based on the stored version, such a step writes nothing and answers the
+    // version that it sent (ADR 0064 §3): no save of this page to note.
+    const { fetch, provider } = answering({ ...USER, version: SHOWN })
+    await provider.activate("users", { id: 7, version: SHOWN })
+    expect(ownVersion("/users", 7, SHOWN)).toBe(SHOWN)
+    await provider.activate("users", { id: 7, version: SHOWN })
+    expect(fetch.mock.calls[1][1]?.body).toBe(
+      JSON.stringify({ version: SHOWN })
+    )
+  })
+
+  it("never takes another person's newer version for its own, also when the step would change nothing", async () => {
+    // Another editor changed the roles and then deactivated the account; this
+    // screen still shows it active, at the version before both. The server
+    // compares every single step (ADR 0064 §3), so the stale „Deaktiválás”
+    // is refused, and the form of this page stays based on what it showed:
+    // its next save is refused too, instead of replacing the roles unseen.
+    const stored = { ...USER, active: false }
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      const { version } = JSON.parse(String(init?.body)) as VersionRequest
+      return version === stored.version
+        ? Response.json(stored)
+        : Response.json(
+            {
+              error: "record_changed",
+              description: "",
+              field: null,
+              params: {},
+            },
+            { status: 409 }
+          )
+    })
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { users: createUserHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      provider.deactivate("users", { id: 7, version: SHOWN })
+    ).rejects.toMatchObject({ status: 409, body: { error: "record_changed" } })
+    expect(ownVersion("/users", 7, SHOWN)).toBe(SHOWN)
+    // Read again, the screen shows the stored version, and the step based on
+    // it changes nothing and notes nothing.
+    await expect(
+      provider.deactivate("users", { id: 7, version: stored.version })
+    ).resolves.toEqual({ data: stored })
+    expect(ownVersion("/users", 7, SHOWN)).toBe(SHOWN)
+    expect(ownVersion("/users", 7, stored.version)).toBe(stored.version)
+  })
 
   it("deactivates several with their ids, and returns what became of each", async () => {
     const records = [7, 3].map((id) => ({ resource: "users", id }))

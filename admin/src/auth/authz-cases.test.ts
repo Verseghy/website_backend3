@@ -121,6 +121,7 @@ function meText(entry: AccessCase): string {
     permissions: entry.permissions,
     is_admin: entry.is_admin,
     totp_enabled: false,
+    version: "2026-12-09T08:00:00.000001Z",
   }
   // JSON.stringify of an object built with a computed key keeps a
   // `__proto__` member as an own member, as the server would send it.

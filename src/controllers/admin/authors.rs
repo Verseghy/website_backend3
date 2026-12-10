@@ -67,7 +67,10 @@ use super::{
     envelope_response, error_response,
     history::deletion_response,
     json_rejection_response,
-    media::{ImageFailure, MediaUploads, media_uploads, store_image_part},
+    media::{
+        ImageFailure, MediaUploads, discard_rest, media_uploads, opened, store_image_part,
+        version_part,
+    },
     refusal_envelope, request_id_of,
     session::AdminSession,
     trash::{StepCaller, StepOutcome, TrashedType},
@@ -92,6 +95,7 @@ use crate::{
         authors::{self, posts_in_the_way},
         global_trash::trashed_rows,
         media::StoredImage,
+        stale_save::{self, BasedOn},
     },
     workers::delete_owned_files::{commit_then_enqueue, owned_files},
 };
@@ -146,6 +150,7 @@ fn author_response(author: authors::Model) -> AuthorResponse {
         name: author.name,
         description: author.description,
         image,
+        version: author.updated_at.to_utc(),
         deleted: None,
     }
 }
@@ -279,6 +284,8 @@ pub async fn create(
 /// `revert_of` in the body, the revision and the entry are a `revert` (ADR
 /// 0011 §4). The image is kept, cleared or brought back from the author's
 /// history, never a new file ([`upload_image`]).
+/// The body states the version of the author that the form read (`version`,
+/// and `overwrite` to save over a newer one on purpose; ADR 0064).
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
@@ -292,7 +299,8 @@ pub async fn create(
 /// The refusals, in order: `404 not_found` for an id that cannot name an
 /// author, `422 invalid_body` (or `413 body_too_large`), a `422` on the first
 /// refused text field, `404 not_found` for an author that is missing or in the
-/// trash, `422 field_unknown_image` for an image that the author never had,
+/// trash, `409 record_changed` when the author was saved again after the
+/// version that the body states, `422 field_unknown_image` for an image that the author never had,
 /// and `422 invalid_revert_of` for a revision that the author does not have. A
 /// refused save writes nothing.
 ///
@@ -314,6 +322,7 @@ pub async fn update(
     let UpdateRequest {
         fields: request,
         revert_of,
+        based_on,
     } = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -326,17 +335,18 @@ pub async fn update(
     let request_id = request_id_of(request_id);
     let image = request.image.as_deref();
     let txn = ctx.db.begin().await?;
-    // The edit reads and writes only a live row, so an author trashed between
-    // this read and the write is a `404` too.
-    let saved = match authors::Model::find_live_by_id(&txn, id).await {
-        Ok(author) => {
-            author
-                .into_active_model()
-                .edit(&txn, actor, &input, image, revert_of, request_id)
-                .await
-        }
-        Err(error) => Err(error),
-    };
+    // The row stays locked from the version check to the commit, so no other
+    // save comes in between (ADR 0064). The edit reads and writes only a live
+    // row, so an author trashed meanwhile is a `404` too.
+    let saved = async {
+        stale_save::lock_and_check::<authors::Entity>(&txn, id, based_on).await?;
+        authors::Model::find_live_by_id(&txn, id)
+            .await?
+            .into_active_model()
+            .edit(&txn, actor, &input, image, revert_of, request_id)
+            .await
+    }
+    .await;
     match saved {
         Ok(author) => {
             txn.commit().await?;
@@ -367,12 +377,19 @@ pub async fn update(
 /// - `request_id`: Loco's request id, which the revision and the entry
 ///   record.
 /// - `id`: the path's id, as text, or why axum could not read it.
-/// - `multipart`: the request's multipart reader, or why axum refused it.
+/// - `multipart`: the request's multipart reader, or why axum refused it. Its
+///   parts are `fields`, the version of the author that the editor saw (a
+///   `VersionRequest`, ADR 0064), and then `file`, the image
+///   (`super::media`).
 ///
-/// The refusals, in order: `404 not_found` for an author that is missing or in
-/// the trash, before the body is read, and the upload's own
+/// The refusals, in order: `404 not_found` for an id that cannot name an
+/// author and for an author that is missing or in the trash, both before the
+/// body is read, then `422 invalid_body` for a request whose first part is
+/// not the version, and `409 record_changed` when the author was saved again
+/// after the version, both before the file is read, and the upload's own
 /// (`super::media::upload_error_envelope`). A refused upload changes nothing.
-/// An author that goes to the trash while its image arrives is a `404` too.
+/// An author that goes to the trash, or is saved again, while its image
+/// arrives is refused so too.
 ///
 /// # Errors
 ///
@@ -424,14 +441,27 @@ async fn save_image(
     multipart: std::result::Result<Multipart, MultipartRejection>,
 ) -> std::result::Result<(authors::Model, StoredImage), ImageFailure> {
     let id = id.ok_or(ModelError::EntityNotFound)?;
+    // Before the body: a missing author is refused without reading it.
     let author = authors::Model::find_live_by_id(db, id).await?;
+    let mut multipart = opened(multipart)?;
+    let based_on = match unchanged_author(&author, &mut multipart).await {
+        Ok(based_on) => based_on,
+        Err(failure) => {
+            discard_rest(multipart).await;
+            return Err(failure);
+        }
+    };
     let stored = store_image_part(multipart, EntityImageFolder::AuthorImages, uploads).await?;
     let value = stored.stored_value.clone();
     // The whole transaction: without a free connection, or when the commit
     // fails, the file stays behind just as it does when the author is gone.
     let saved = async {
         let txn = db.begin().await?;
-        let saved = author
+        // Compared again on the locked row: the author may have been saved
+        // while the file arrived.
+        stale_save::lock_and_check::<authors::Entity>(&txn, id, based_on).await?;
+        let saved = authors::Model::find_live_by_id(&txn, id)
+            .await?
             .into_active_model()
             .set_image(&txn, actor, value, request_id)
             .await?;
@@ -439,15 +469,49 @@ async fn save_image(
         Ok::<_, ModelError>(saved)
     }
     .await
-    .inspect_err(|error| {
+    .map_err(refused_or_failed)
+    .inspect_err(|failure| {
         tracing::warn!(
             author_id = id,
             path = %stored.path,
-            %error,
+            error = %failure,
             "the author's new image was stored but not saved; its file may be left as an orphan"
         );
     })?;
     Ok((saved, stored))
+}
+
+/// The version that an image upload of a live author is based on, read from
+/// the request's first part and compared with the author's before the file is
+/// read, so that a refused upload neither optimises the file nor leaves it
+/// behind. The author was read without a lock: only the comparison on the
+/// locked row, after the file, lets the upload save.
+///
+/// - `author`: the live author, as read before the body.
+/// - `multipart`: the request's reader, at its start.
+///
+/// # Errors
+///
+/// The refusals of [`upload_image`] that come after the author's lookup and
+/// before the file.
+async fn unchanged_author(
+    author: &authors::Model,
+    multipart: &mut Multipart,
+) -> std::result::Result<BasedOn, ImageFailure> {
+    let based_on = version_part(multipart).await?;
+    stale_save::check_stored(author.updated_at, based_on).map_err(refused_or_failed)?;
+    Ok(based_on)
+}
+
+/// The failure of an image save that the model refused for what the request
+/// asked, such as `409 record_changed` ([`refusal_envelope`]), or that failed.
+///
+/// - `error`: the model's error.
+fn refused_or_failed(error: ModelError) -> ImageFailure {
+    match refusal_envelope(&error) {
+        Some(envelope) => ImageFailure::Refused(envelope),
+        None => ImageFailure::Record(error),
+    }
 }
 
 /// `DELETE /api/admin/authors/{id}`: moves a live author to the trash, with a

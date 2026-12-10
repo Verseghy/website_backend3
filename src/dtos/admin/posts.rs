@@ -18,6 +18,7 @@
 //! `POST /api/admin/posts/{id}/preview-token`, which replaces a draft's
 //! preview token (parity POS-H06, POS-H07).
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
@@ -82,6 +83,12 @@ pub struct PostResponse {
     pub date: Option<CalendarDate>,
     /// Whether the post is published; a post that is not is a draft.
     pub published: bool,
+    /// The version of the record that this answer shows, its `updated_at` as an
+    /// RFC 3339 instant in UTC: an update and an upload of the index image or
+    /// of a gallery image send it back unchanged as `version` (ADR 0064).
+    /// Compare it only for equality, as text.
+    #[ts(type = "string")]
+    pub version: DateTime<Utc>,
 }
 
 /// What the post form fills in when it opens: the same for every account.

@@ -56,6 +56,7 @@ const ME: MeResponse = {
   permissions: ["edit posts", "edit labels", "edit authors", "manage media"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {},
 }
 
@@ -1239,12 +1240,14 @@ describe("checkError", () => {
 describe("getIdentity", () => {
   it("answers the account of /auth/me, its pid as the id", async () => {
     const { provider } = providerAnswering(json(200, ME))
+    // With its version, which the own account's save is based on.
     await expect(provider.getIdentity?.()).resolves.toEqual({
       id: ME.pid,
       fullName: ME.name,
       email: ME.email,
       scope: "admin",
       totpEnabled: false,
+      version: ME.version,
     })
   })
 
@@ -1606,6 +1609,9 @@ describe("parseMeResponse", () => {
     ["an admin flag that is not a boolean", { ...ME, is_admin: "true" }],
     ["no two-factor flag", { ...ME, totp_enabled: undefined }],
     ["a two-factor flag that is not a boolean", { ...ME, totp_enabled: 1 }],
+    ["no version", { ...ME, version: undefined }],
+    ["an empty version", { ...ME, version: "" }],
+    ["a version that is not a text", { ...ME, version: 1 }],
     ["no access map", { ...ME, access: undefined }],
     ["an access map that is a list", { ...ME, access: [] }],
     ["an unknown action", { ...ME, access: { probes: ["export"] } }],
@@ -2622,12 +2628,19 @@ describe("changePasswordError", () => {
 })
 
 describe("updateAccount", () => {
+  // Based on the version of the account that the page read (ADR 0064).
   const REQUEST = {
     name: "Minta Olga",
     email: "uj@example.test",
     current_password: "jó jelszó",
+    version: ME.version,
   }
-  const SAVED: MeResponse = { ...ME, name: REQUEST.name, email: REQUEST.email }
+  const SAVED: MeResponse = {
+    ...ME,
+    name: REQUEST.name,
+    email: REQUEST.email,
+    version: "2026-12-09T08:00:00.000002Z",
+  }
   const ACCOUNT = {
     pid: ME.pid,
     name: REQUEST.name,
@@ -2637,12 +2650,40 @@ describe("updateAccount", () => {
 
   it("puts the account and keeps the saved one for the in-place sign-in", async () => {
     const { provider, fetch } = providerAnswering(json(200, SAVED))
-    await expect(provider.updateAccount(REQUEST)).resolves.toEqual(ACCOUNT)
+    // The answer's version is what the next save is based on.
+    await expect(provider.updateAccount(REQUEST)).resolves.toEqual({
+      ...ACCOUNT,
+      version: SAVED.version,
+    })
     const [url, init] = fetch.mock.calls[0]
     expect(url).toBe(`/api/admin${ACCOUNT_ENDPOINT}`)
     expect(init).toMatchObject({ method: "PUT", credentials: "same-origin" })
     expect(JSON.parse(String(init?.body))).toEqual(REQUEST)
     expect(provider.sessionAccount()).toEqual(ACCOUNT)
+  })
+
+  it("sends overwrite when the editor saves over a newer version on purpose", async () => {
+    const { provider, fetch } = providerAnswering(json(200, SAVED))
+    await provider.updateAccount({ ...REQUEST, overwrite: true })
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      ...REQUEST,
+      overwrite: true,
+    })
+  })
+
+  it("rejects a save over a newer version as one, without a field", async () => {
+    const { provider } = providerAnswering(
+      json(409, envelope("record_changed"))
+    )
+    const error = await rejection(provider.updateAccount(REQUEST))
+    expect(error).toBeInstanceOf(AccountError)
+    expect(error).toMatchObject({
+      field: null,
+      message: "errors.record_changed",
+      recordChanged: true,
+    })
+    // Nothing was saved, so the provider keeps no account of it.
+    expect(provider.sessionAccount()).toBeUndefined()
   })
 
   it("rejects a wrong current password at its field and opens no sign-in dialog", async () => {
@@ -2652,6 +2693,7 @@ describe("updateAccount", () => {
     expect(error).toMatchObject({
       field: "current_password",
       message: "auth.change_password.current_wrong",
+      recordChanged: false,
     })
     expect(opened).not.toHaveBeenCalled()
     expect(fetch).toHaveBeenCalledTimes(1)
@@ -2665,7 +2707,7 @@ describe("updateAccount", () => {
     const save = provider.updateAccount(REQUEST)
     await vi.waitFor(() => expect(opened).toHaveBeenCalled())
     sessionExpiry.resume()
-    await expect(save).resolves.toEqual(ACCOUNT)
+    await expect(save).resolves.toMatchObject(ACCOUNT)
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 

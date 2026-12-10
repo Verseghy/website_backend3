@@ -1,5 +1,5 @@
 //! A post's link columns and a draft's new preview token in the `posts` model
-//! (parity POS-H06, POS-H07; ADR 0011 §4, §5, ADR 0018 §1.5):
+//! (parity POS-H06, POS-H07; ADR 0011 §4, §5, ADR 0018 §1.5, ADR 0068):
 //! `Model::find_live_link_row` reads the id, the state, the author and the
 //! token of a live post only, into a row whose `Debug` form hides the token;
 //! `ActiveModel::regenerate_preview_token`, given only the id, gives a
@@ -161,7 +161,7 @@ async fn a_new_token_ends_the_old_link_with_one_entry_and_nothing_else_changes()
             .await
             .expect("read by the old token");
         assert_eq!(old, None);
-        // Nothing but the token changed: no `updated_at`, no `updated_by`.
+        // Nothing but the token changed: no `updated_at`, no `updated_by` (ADR 0068).
         let unchanged = Model {
             preview_token: before.preview_token.clone(),
             ..first.clone()
@@ -191,7 +191,7 @@ async fn a_new_token_ends_the_old_link_with_one_entry_and_nothing_else_changes()
         assert_eq!(entry.label.as_deref(), Some("Vázlat"));
         assert_eq!(entry.request_id.as_deref(), Some("elonezet-1"));
         assert_eq!((entry.revision_id, entry.ip), (None, None));
-        // No revision: the token is no content field (ADR 0011 §4).
+        // No revision: the token is no content field (ADR 0068).
         let history = revisions::Model::for_record(db, "posts", 1)
             .await
             .expect("revisions");

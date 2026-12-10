@@ -45,6 +45,7 @@ const ME: MeResponse = {
   permissions: ["edit users"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {
     users: ["list", "show", "create", "edit", "delete", "restore", "history"],
   },
@@ -61,6 +62,7 @@ const ADMIN: MeResponse = {
 /** Another person's account. */
 const ANNA: UserResponse = {
   id: 7,
+  version: "2026-11-30T08:00:00.000001Z",
   name: "Próba Anna",
   email: "anna@example.test",
   roles: ["writer"],
@@ -314,6 +316,7 @@ describe("editing an account", () => {
             email: "uj@example.test",
             roles: ["writer"],
             extra_permissions: [],
+            version: ANNA.version,
           },
         ],
       ])
@@ -352,6 +355,7 @@ describe("editing an account", () => {
             email: ANNA.email,
             roles: [],
             extra_permissions: ["edit users"],
+            version: ANNA.version,
           },
         ],
       ])
@@ -501,6 +505,7 @@ describe("editing an account", () => {
             roles: [],
             extra_permissions: [],
             revert_of: 1,
+            version: ANNA.version,
           },
         ],
       ])
@@ -541,6 +546,7 @@ describe("editing one's own account", () => {
             email: OWN.email,
             roles: ["writer"],
             extra_permissions: [],
+            version: OWN.version,
           },
         ],
       ])
@@ -567,6 +573,7 @@ describe("editing one's own account", () => {
             roles: ["writer"],
             extra_permissions: [],
             revert_of: 1,
+            version: OWN.version,
           },
         ],
       ])
@@ -632,5 +639,54 @@ describe("editing one's own account", () => {
       await screen.findByText(hu.errors["user.own_email"])
     ).toBeInTheDocument()
     expect(emailInput()).toBeInvalid()
+  })
+})
+
+describe("an account saved elsewhere meanwhile (ADR 0064)", () => {
+  it("refuses the save, and loads the account as it is now in the place of what was typed", async () => {
+    const { saves, session } = mount(
+      "/admin/users/7",
+      refusal(409, "record_changed")
+    )
+    await userEvent.type(await nameInput(), " Mária")
+    // Another editor's save, which the form has not read.
+    const newer = "2026-11-30T08:00:00.000002Z"
+    session.anna = { ...ANNA, name: "Más Anna", version: newer }
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    const notice = await screen.findByTestId("stale-save")
+    expect(notice).toHaveTextContent(hu.errors.record_changed)
+    expect(await nameInput()).toHaveValue(`${ANNA.name} Mária`)
+
+    await userEvent.click(
+      within(notice).getByRole("button", { name: hu.app.form.stale_save.load })
+    )
+    await waitFor(async () => {
+      expect(await nameInput()).toHaveValue("Más Anna")
+    })
+    expect(screen.queryByTestId("stale-save")).toBeNull()
+    await userEvent.type(await nameInput(), "!")
+    await click(save_and_edit)
+    await waitFor(() => {
+      expect(saves).toHaveLength(2)
+    })
+    expect(saves[0]).toEqual([
+      "PUT /users/7",
+      expect.objectContaining({
+        name: `${ANNA.name} Mária`,
+        version: ANNA.version,
+      }),
+    ])
+    // Based on the version that was loaded, without an overwrite.
+    expect(saves[1]).toEqual([
+      "PUT /users/7",
+      {
+        name: "Más Anna!",
+        email: ANNA.email,
+        roles: ["writer"],
+        extra_permissions: [],
+        version: newer,
+      },
+    ])
   })
 })

@@ -181,7 +181,11 @@ test.describe("the account forms", () => {
     ).toBeChecked()
 
     const id = /\/(\d+)$/.exec(new URL(page.url()).pathname)?.[1]
+    // Based on the stored version, so that the guards, not ADR 0064, refuse.
+    const stored = await page.request.get(`${USERS_PATH}/${id}`)
+    const { version } = (await stored.json()) as { version: string }
     const own = {
+      version,
       name: SEED_ACCOUNT.name,
       email: SEED_ACCOUNT.email,
       roles: ["admin"],
