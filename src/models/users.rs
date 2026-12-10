@@ -474,9 +474,10 @@ pub enum SignInOutcome {
     /// TOTP step comes next, and only it opens a session (ADR 0006 §4,
     /// "Order of steps"). The browser gets an `mfa` token, and the password
     /// step is recorded without completing the sign-in
-    /// ([`ActiveModel::record_password_step`]). The scripts' sign-in refuses
-    /// it like a wrong password until it takes the code itself (research:
-    /// DECISIONS R15 (D74)).
+    /// ([`ActiveModel::record_password_step`]). A script's sign-in checks the
+    /// code that came with the password when it records the sign-in
+    /// ([`ActiveModel::record_sign_in_with_code`]), and refuses one without
+    /// a code like a wrong password (ADR 0006 §3).
     TwoFactorDue {
         /// The sign-in whose password was right. Boxed, as in
         /// [`SignInOutcome::Accepted`].
@@ -540,8 +541,9 @@ pub struct AcceptedSignIn {
 
 impl IntoActiveModel<ActiveModel> for AcceptedSignIn {
     /// The active model that [`ActiveModel::record_sign_in`],
-    /// [`ActiveModel::require_password_change`] and
-    /// [`ActiveModel::record_password_step`] take for this sign-in: the
+    /// [`ActiveModel::require_password_change`],
+    /// [`ActiveModel::record_password_step`] and
+    /// [`ActiveModel::record_sign_in_with_code`] take for this sign-in: the
     /// checked account, every column unchanged but `password_hash`, which
     /// holds the rehash of a legacy password.
     ///
@@ -1583,7 +1585,8 @@ impl Model {
     /// It writes nothing: the caller records the outcome
     /// ([`ActiveModel::record_sign_in`],
     /// [`ActiveModel::require_password_change`],
-    /// [`ActiveModel::record_password_step`], [`record_failed_sign_in`]).
+    /// [`ActiveModel::record_password_step`],
+    /// [`ActiveModel::record_sign_in_with_code`], [`record_failed_sign_in`]).
     /// Pass it the account that [`login_throttle::throttle_check`] let the
     /// caller look up, so that a locked address is refused before this hashes
     /// anything (ADR 0023 §3).

@@ -65,6 +65,13 @@
 //! on the transaction that holds the account's row lock, as every write of
 //! the codes does ([`user_recovery_codes::Model::mark_used`]): of two
 //! requests with one code, the second finds it used and changes nothing.
+//!
+//! A script sends the code with its password, to `/auth/token` (ADR 0006 §3),
+//! so its sign-in takes both steps on one transaction
+//! ([`ActiveModel::record_sign_in_with_code`]): the password step as the
+//! browser's is recorded, then the code as the TOTP step checks it, on the
+//! same locked row. The two sign-ins thus share one `totp_last_step`, and a
+//! code that signed in at either never signs in again.
 
 use chrono::{DateTime, Utc};
 use loco_rs::prelude::*;
@@ -192,10 +199,12 @@ pub enum CodeSignInOutcome {
     /// [`DisableOutcome::WrongRecoveryCode`] says. Nothing was written; the
     /// caller counts it as a failed attempt.
     WrongRecoveryCode,
-    /// The account is no longer in the state that the `mfa` token was checked
-    /// against (its sessions ended, it was deactivated or trashed), or
-    /// two-factor is off. Nothing was written, and no code was checked or
-    /// counted.
+    /// The account is no longer in the state that the `mfa` token, or a
+    /// script's password, was checked against (its sessions ended, it was
+    /// deactivated or trashed), or two-factor is off. Nothing was written,
+    /// and no code was checked. The browser's code step counts nothing for
+    /// it; a script's sign-in counts it as a failed attempt, as a password
+    /// sign-in whose account changed before its record is counted.
     SessionEnded,
     /// The account's temporary password had expired when its password step
     /// checked it, and an expired temporary password opens no session
@@ -215,7 +224,8 @@ pub struct CodeInstants {
     /// which the password rules judge whether a temporary password had
     /// expired: the expiry is a rule of the sign-in's password, so whoever
     /// typed it in time may finish (ADR 0061 §2; research: DECISIONS R48
-    /// (D207)).
+    /// (D207)). A script sends its password and its code at once, so for its
+    /// sign-in this is [`CodeInstants::now`].
     pub password_checked: DateTime<Utc>,
 }
 
@@ -579,8 +589,11 @@ impl Model {
     /// Completes a sign-in at its TOTP step on `txn` when `code` is a current
     /// code of the stored secret that was not used yet (ADR 0006 §4, §6).
     ///
-    /// - `self`: the account as the `mfa` token's check saw it: its
-    ///   `token_version` is the token's.
+    /// - `self`: the account as the sign-in's password step left it: for the
+    ///   browser, as the `mfa` token's check saw it, whose `token_version` is
+    ///   the token's; for a script, as
+    ///   [`ActiveModel::record_sign_in_with_code`] stored its password step
+    ///   on `txn` a moment ago.
     /// - `txn`: the transaction of the step, on which the caller has reset
     ///   the sign-in throttle: a right code completes the sign-in. The caller
     ///   commits it after [`CodeSignInOutcome::SignedIn`] and rolls it back
@@ -819,10 +832,11 @@ impl Model {
     ///   temporary password's expiry is judged ([`CodeInstants`]).
     ///
     /// [`CodeSignInOutcome::SessionEnded`] when the account is no longer in
-    /// the state that the `mfa` token was checked against or two-factor is
-    /// off, and [`CodeSignInOutcome::PasswordExpired`] when the temporary
-    /// password had expired at `password_checked`: a sign-in that cannot
-    /// complete tests no code.
+    /// the state that the `mfa` token, or a script's password, was checked
+    /// against, or two-factor is off, and
+    /// [`CodeSignInOutcome::PasswordExpired`] when the temporary password had
+    /// expired at `password_checked`: a sign-in that cannot complete tests no
+    /// code.
     ///
     /// # Errors
     ///
@@ -955,4 +969,87 @@ async fn record_recovery_code_use(
     )
     .await?;
     Ok(())
+}
+
+impl ActiveModel {
+    /// Records on `txn` a script's sign-in that sends the TOTP code with the
+    /// password (ADR 0006 §3): the password step, as
+    /// [`ActiveModel::record_password_step`] records the browser's, then the
+    /// code, as [`Model::sign_in_with_code`] checks it at the browser's TOTP
+    /// step, on the same row and transaction.
+    ///
+    /// - `self`: the active model of the sign-in whose password was right
+    ///   (an [`super::AcceptedSignIn`]'s, which holds the rehash of a legacy
+    ///   password), so that every write matches only the account as the
+    ///   password check saw it.
+    /// - `txn`: the transaction of the sign-in, on which the caller has reset
+    ///   the sign-in throttle: a right code completes the sign-in. The caller
+    ///   commits it after [`CodeSignInOutcome::SignedIn`] and rolls it back
+    ///   otherwise, which drops the password step's writes too, the rehash
+    ///   included.
+    /// - `step`: what the password rules decided for the right password
+    ///   ([`password_step`]), with the password at hand. The password step
+    ///   stores it, and the code's check reads it back from the locked row,
+    ///   as at the browser's TOTP step.
+    /// - `key`: the derived key of `settings.admin_auth.totp_encryption_key`
+    ///   (ADR 0008 rule 2).
+    /// - `code`: the typed code, read by
+    ///   [`crate::domain::totp_enrolment::optional_typed_code`].
+    /// - `now`: the attempt's instant from the app clock. The password and
+    ///   the code came together, so both are judged at it.
+    /// - `request`: the request id and the client address, for the `login`
+    ///   entry.
+    ///
+    /// The code is checked against the locked row's `totp_last_step` and its
+    /// step stored there, so a code that has signed in at either sign-in, or
+    /// an earlier one, never signs in again (ADR 0006 §6, "Replay"). A right
+    /// code opens the session that the password rules of the locked row
+    /// name: the full one, with `last_login_at` and the `login` entry, or the
+    /// forced password change, with neither (the caller answers a script
+    /// `403` for that one). Either way the code's step is stored, as at the
+    /// browser's TOTP step. That session is `step` unless the rules changed
+    /// outside backend3 after the password check (the `UPDATE` compares the
+    /// session state, not a temporary password's expiry), so the `step` of
+    /// the returned [`CodeSignInOutcome::SignedIn`] is the one to trust: a
+    /// caller that built its answer from `step` refuses the sign-in when the
+    /// two differ.
+    ///
+    /// Returns [`CodeSignInOutcome::SessionEnded`], with nothing written,
+    /// when the account changed since its password was checked: its
+    /// sessions ended, it was deactivated or trashed, or two-factor sign-in
+    /// was turned off.
+    ///
+    /// It checks the app's code only. A recovery code is taken in its place
+    /// only at the browser's TOTP step
+    /// ([`Model::sign_in_with_recovery_code`]), never with a script's
+    /// password (ADR 0006 §3), so this never returns
+    /// [`CodeSignInOutcome::WrongRecoveryCode`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ActiveModel::record_password_step`] and of
+    /// [`Model::sign_in_with_code`]; the caller then drops `txn`, which rolls
+    /// everything back.
+    pub async fn record_sign_in_with_code(
+        self,
+        txn: &DatabaseTransaction,
+        step: PasswordStep,
+        key: &TotpEncryptionKey,
+        code: &str,
+        now: DateTime<Utc>,
+        request: RequestContext,
+    ) -> ModelResult<CodeSignInOutcome> {
+        // Its `UPDATE` matches only the account as the password check saw
+        // it, and locks the row for the code's check below.
+        let Some(checked) = self.record_password_step(txn, step).await? else {
+            return Ok(CodeSignInOutcome::SessionEnded);
+        };
+        let instants = CodeInstants {
+            now,
+            password_checked: now,
+        };
+        checked
+            .sign_in_with_code(txn, key, code, instants, request)
+            .await
+    }
 }

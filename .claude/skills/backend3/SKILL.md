@@ -1314,10 +1314,17 @@ outside the table; its documentation lists what a text check cannot see.
    (ADR 0069) and off and new recovery codes
    (`controllers/admin/two_factor.rs`), ADR 0066 the use
    of a one-time reset link (`controllers/admin/credentials.rs`; research:
-   DECISIONS R50 (D219)), and ADR 0067 the sign-in's TOTP step, which checks
+   DECISIONS R50 (D219)), ADR 0067 the sign-in's TOTP step, which checks
    a code of the app, or a recovery code in its place, not a password, and
    completes a password sign-in
-   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)). The
+   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)), and
+   ADR 0072 the check of the TOTP code that a script's sign-in
+   (`/auth/token`) sends with its password (ADR 0006 §3). That code is
+   checked inside the step that records the script's sign-in, which runs to
+   its end like every step of a password sign-in, so a right code still
+   signs in and a wrong code that was checked is still counted; the check
+   adds no step of its own (`Attempt::check_script_code` in
+   `controllers/admin/auth.rs`; research: DECISIONS R54 (D239)). The
    steps of any other check of a password or a code may run on only once an
    ADR names that check, with the maintainer's answer. `Busy` and
    `NoConnection` are answered with `server_busy_response` and count as no
