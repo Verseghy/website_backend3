@@ -24,6 +24,7 @@ mod admin_posts;
 mod admin_posts_gallery;
 mod admin_posts_image;
 mod admin_posts_links;
+mod admin_posts_trash;
 // Its request helpers also drive the next save of an imported post
 // (`tasks::import_post_dates`).
 pub(crate) mod admin_posts_write;

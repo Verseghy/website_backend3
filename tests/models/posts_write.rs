@@ -47,7 +47,7 @@ use crate::support::{
 
 /// The index image of every post here, as the column stores it. No file has
 /// the name: the model never opens one.
-const IMAGE: &str = "index/0f1e.jpg";
+pub(super) const IMAGE: &str = "index/0f1e.jpg";
 
 /// The address of [`IMAGE`], as an edit sends it to keep the image.
 const ADDRESS: &str = "/storage/posts_images/index/0f1e.jpg";
@@ -94,19 +94,19 @@ fn linked(
 }
 
 /// The input of a post of which only the author and the flags matter.
-fn flagged(author_id: Option<i64>, flags: PostFlags) -> PostInput {
+pub(super) fn flagged(author_id: Option<i64>, flags: PostFlags) -> PostInput {
     let day = "2026-10-24".parse().expect("a day");
     PostInput::check("Hír", None, Some(day), [], author_id, COLOR, flags).expect("valid")
 }
 
 /// The input of a post of which only the labels and the author matter.
-fn links(label_ids: &[i64], author_id: Option<i64>) -> PostInput {
+pub(super) fn links(label_ids: &[i64], author_id: Option<i64>) -> PostInput {
     linked("Hír", None, "2026-10-24", label_ids, author_id, COLOR)
 }
 
 /// Writes the live labels 2, 3 and 5 and the live authors 7 and 8, and the
 /// label 4 and the author 9 in the trash.
-async fn insert_links(db: &DatabaseConnection) {
+pub(super) async fn insert_links(db: &DatabaseConnection) {
     db.execute_unprepared(
         "INSERT INTO labels (id, name, color, deleted_at) VALUES (2, 'Hírek', '#123456', NULL), \
          (3, 'Sport', '#123456', NULL), (4, 'Törölt', '#123456', '2026-12-07 08:00+00'), \
@@ -119,14 +119,14 @@ async fn insert_links(db: &DatabaseConnection) {
 }
 
 /// The ids of the labels on post `id`.
-async fn label_ids(db: &DatabaseConnection, id: i64) -> Vec<i64> {
+pub(super) async fn label_ids(db: &DatabaseConnection, id: i64) -> Vec<i64> {
     post_labels::Model::label_ids(db, id)
         .await
         .expect("the labels")
 }
 
 /// Creates and commits a post as the system, and returns the stored row.
-async fn create(db: &DatabaseConnection, input: &PostInput) -> Model {
+pub(super) async fn create(db: &DatabaseConnection, input: &PostInput) -> Model {
     let txn = db.begin().await.expect("begin");
     let post = Model::create(&txn, Actor::System, input, IMAGE.to_owned(), None)
         .await
@@ -145,7 +145,7 @@ async fn edit(db: &DatabaseConnection, id: i64, next: &PostInput) -> Model {
 
 /// Saves `next` over the live post `id` as the system, with the gallery files
 /// `names`, as their addresses spell them, and commits what was written.
-async fn edit_gallery(
+pub(super) async fn edit_gallery(
     db: &DatabaseConnection,
     id: i64,
     next: &PostInput,
@@ -170,7 +170,7 @@ async fn edit_gallery(
 }
 
 /// The stored post `id`.
-async fn stored(db: &DatabaseConnection, id: i64) -> Model {
+pub(super) async fn stored(db: &DatabaseConnection, id: i64) -> Model {
     Entity::find_by_id(id)
         .one(db)
         .await
@@ -179,7 +179,7 @@ async fn stored(db: &DatabaseConnection, id: i64) -> Model {
 }
 
 /// The latest activity entry about post `id`.
-async fn latest_entry(db: &DatabaseConnection, id: i64) -> activity_log::Model {
+pub(super) async fn latest_entry(db: &DatabaseConnection, id: i64) -> activity_log::Model {
     activity_log::Entity::find()
         .filter(activity_log::Column::EntityType.eq("posts"))
         .filter(activity_log::Column::EntityId.eq(id))
@@ -191,7 +191,7 @@ async fn latest_entry(db: &DatabaseConnection, id: i64) -> activity_log::Model {
 }
 
 /// What the scalar query `sql` answers.
-async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
+pub(super) async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
     db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql))
         .await
         .unwrap_or_else(|error| panic!("{sql}: {error}"))
@@ -202,7 +202,7 @@ async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
 
 /// The posts under the safety-net helper: each update changes all six
 /// properties. The labels and the author are those of [`insert_links`].
-struct PostSaves;
+pub(super) struct PostSaves;
 
 impl SafetyNetEntity for PostSaves {
     type Snapshot = PostRevision;

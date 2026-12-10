@@ -77,7 +77,24 @@
 //! makes no open post form stale (ADR 0064 §4).
 //!
 //! **The history** reads a post through [`Trashable`], which names its
-//! snapshot type. The steps of the trash come with their own slice.
+//! snapshot type.
+//!
+//! **The trash** (parity POS-H01, POS-H10; ADR 0011 §3, §6) has the three
+//! steps of `super::trash`: [`ActiveModel::move_to_trash`],
+//! [`ActiveModel::restore`] and [`ActiveModel::purge`]. A post in the trash
+//! keeps its author, its labels and its files, so a restore brings it back
+//! whole. A restore is refused while the post's author is in the trash
+//! ([`AuthorInTrash`]): a published post must have a live author (ADR 0018
+//! §1.3), and ADR 0011 §3 refuses the restore of every post whose author is
+//! trashed. Whether an account may take a step at all is the caller's
+//! question, the writer lock (`crate::domain::authz::may_edit_post`), asked of
+//! the row that [`Model::lock_live_by_id`] or [`Model::lock_trashed_by_id`]
+//! holds. A purge deletes the row, its revisions and, through the foreign
+//! key's `ON DELETE CASCADE`, its rows of [`super::post_labels`], and returns
+//! the owned files that the row and its revisions named (the index image and
+//! the gallery), which the caller removes after the commit. The editor's
+//! uploads under `uploads/posts/<id>/` are no owned files: they stay, because
+//! other documents may link to them (ADR 0011 §6).
 //!
 //! [`Model::seed_posts`] is the one write outside the safety net: the
 //! invented posts of the development, test and E2E seed, without a revision
@@ -100,17 +117,18 @@ use super::{
     activity_log::{self, EntityRef, Entry},
     authors, labels,
     list_page::{self, Page},
-    owned_files::{kept_image, kept_images},
+    owned_files::{files_of_record, kept_image, kept_images},
     post_labels,
     revisions::{self, Save},
     stale_save::Versioned,
-    trash::Trashable,
+    trash::{self, Deletion, Trashable},
 };
 use crate::domain::{
     activity::{Action, Actor},
     budapest,
     input::{FieldError, FieldRule},
     list_query::ListQuery,
+    owned_files::{FileOwner, OwnedPath},
     post_links::{LinkedPost, PreviewTokenRefusal, check_preview_regeneration},
     posts::{
         AUTHOR_ID_FIELD, GALLERY_OWNER, INDEX_IMAGE_OWNER, LABEL_IDS_FIELD, PostInput,
@@ -213,6 +231,32 @@ pub fn refused_regeneration(error: &ModelError) -> Option<PreviewTokenRefusal> {
     }
 }
 
+/// The refusal of a restore of a post whose author is in the trash (ADR 0011
+/// §3). [`author_in_trash`] reads it from the error.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the post's author, {author_id}, is in the trash")]
+pub struct AuthorInTrash {
+    /// The author's id.
+    pub author_id: i64,
+    /// The author's name, which the Hungarian message names: the row that
+    /// blocks the restore.
+    pub name: String,
+}
+
+/// The author in the trash that kept a post from being restored, for the
+/// caller's `409` (`crate::dtos::admin::posts::restore_author_trashed_envelope`).
+///
+/// - `error`: the error of [`ActiveModel::restore`].
+///
+/// `None` for every other error.
+#[must_use]
+pub fn author_in_trash(error: &ModelError) -> Option<&AuthorInTrash> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref(),
+        _ => None,
+    }
+}
+
 /// What the address of a post outside the admin is made of (parity POS-H07):
 /// the columns that `crate::domain::post_links::post_link` reads, and no
 /// other, so the body is not read for it.
@@ -304,6 +348,20 @@ pub struct PostRow {
     /// `posts.updated_at`, the version that an update of the post states
     /// (ADR 0064).
     pub updated_at: DateTimeWithTimeZone,
+}
+
+/// A post in the trash as its list reads it: the [`PostRow`] and the audit
+/// columns of the delete, which `trash::with_deletions` turns into a
+/// [`Deletion`].
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+struct TrashedPostRow {
+    /// The post's columns, read under their own names.
+    #[sea_orm(nested)]
+    post: PostRow,
+    /// `posts.deleted_at`, set for every post in the trash.
+    deleted_at: DateTimeWithTimeZone,
+    /// `posts.deleted_by`; NULL for the system.
+    deleted_by: Option<i64>,
 }
 
 /// Every update of a post states the version that it is based on (ADR 0064).
@@ -401,11 +459,68 @@ impl Model {
             .ok_or(ModelError::EntityNotFound)
     }
 
-    /// The select of every live post as a [`PostRow`]: the columns of the row
-    /// alone, with the author left-joined, because a draft may have none. The
-    /// labels are a subselect, not a join, so a post stays one row.
+    /// The select of every post in the trash, drafts included.
+    #[must_use]
+    pub fn find_trashed() -> Select<Entity> {
+        Entity::find().filter(Column::DeletedAt.is_not_null())
+    }
+
+    /// The post with `id` in the trash.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the post's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no post has the id or it is live;
+    /// a database error otherwise.
+    pub async fn find_trashed_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_trashed()
+            .filter(Column::Id.eq(id))
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The post with `id` in the trash, its row locked until `txn` ends
+    /// (`FOR UPDATE`): the read of a restore and of a purge.
+    ///
+    /// - `txn`: the step's transaction.
+    /// - `id`: the post's id.
+    ///
+    /// The lock is the one that the step's own statement takes, so whether
+    /// the post is published, which decides who may restore it (ADR 0018
+    /// §1.2), and the author it has stay as read until the step is committed:
+    /// a second restore or a purge waits, and then finds no post in the trash.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Model::find_trashed_by_id`].
+    pub async fn lock_trashed_by_id(txn: &DatabaseTransaction, id: i64) -> ModelResult<Self> {
+        Self::find_trashed()
+            .filter(Column::Id.eq(id))
+            .lock_exclusive()
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The select of every live post as a [`PostRow`]. [`Model::rows_of`]
+    /// says what it reads.
     fn find_live_rows() -> Select<Entity> {
-        Self::find_live()
+        Self::rows_of(Self::find_live())
+    }
+
+    /// `posts` as [`PostRow`]s: the columns of the row alone, with the author
+    /// left-joined, because a draft may have none. The labels are a
+    /// subselect, not a join, so a post stays one row.
+    ///
+    /// - `posts`: the posts to read, live ones or those in the trash.
+    fn rows_of(posts: Select<Entity>) -> Select<Entity> {
+        posts
             .left_join(authors::Entity)
             .select_only()
             .columns([
@@ -444,6 +559,38 @@ impl Model {
         list_page::fetch_rows(db, Self::find_live_rows(), query).await
     }
 
+    /// One page of the posts in the trash, drafts included, and their total,
+    /// each with when and by whom it was deleted, as a checked list request
+    /// with the trash filter asks: the [`PostRow`] of the live list, so the
+    /// trash shows the same columns.
+    ///
+    /// - `db`: the pool; the page and the total are read in one snapshot
+    ///   ([`list_page::fetch_rows`]), the names of the accounts in a second
+    ///   read (`trash::with_deletions`).
+    /// - `query`: the checked request.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &ListQuery,
+    ) -> ModelResult<Page<(PostRow, Deletion)>> {
+        let select = Self::rows_of(Self::find_trashed())
+            .column(Column::DeletedAt)
+            .column(Column::DeletedBy);
+        let page = list_page::fetch_rows::<Entity, TrashedPostRow>(db, select, query).await?;
+        let rows = page
+            .rows
+            .into_iter()
+            .map(|row| (row.post, row.deleted_at, row.deleted_by))
+            .collect();
+        Ok(Page {
+            total: page.total,
+            rows: trash::with_deletions(db, rows).await?,
+        })
+    }
+
     /// The live post with `id`, as the list shows it.
     ///
     /// - `db`: the connection or transaction to read with.
@@ -457,6 +604,27 @@ impl Model {
         C: ConnectionTrait,
     {
         Self::find_live_rows()
+            .filter(Column::Id.eq(id))
+            .into_model::<PostRow>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The post with `id` in the trash, as the list shows it: what a delete
+    /// answers, read in its transaction.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the post's id.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Model::find_trashed_by_id`].
+    pub async fn find_trashed_row_by_id<C>(db: &C, id: i64) -> ModelResult<PostRow>
+    where
+        C: ConnectionTrait,
+    {
+        Self::rows_of(Self::find_trashed())
             .filter(Column::Id.eq(id))
             .into_model::<PostRow>()
             .one(db)
@@ -890,6 +1058,127 @@ impl ActiveModel {
         Ok(post)
     }
 
+    /// Moves this live post to the trash as `actor`, with a `delete` entry
+    /// ([`trash::move_to_trash`]), and returns the stored row. Its author,
+    /// its labels and its files stay, so a restore brings it back whole
+    /// (parity POS-H10).
+    ///
+    /// - `self`: the post, from a stored row; only its `id` is read.
+    /// - `txn`: the delete's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// A published post may be moved only by an account with `publish
+    /// posts` (ADR 0018 §1.2): the caller asks that of the row that
+    /// [`Model::lock_live_by_id`] holds, before it calls this.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no live post has the id, and every
+    /// other error of [`trash::move_to_trash`].
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::move_to_trash::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Brings this trashed post back as `actor`, with a `restore` entry
+    /// ([`trash::restore`]), and returns the stored row, a published post
+    /// published again.
+    ///
+    /// - `self`: the post, from a stored row; only its `id` is read.
+    /// - `txn`: the restore's transaction; the caller commits it, or rolls
+    ///   it back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// The post's row is locked first, then its author's `FOR SHARE`, the
+    /// order of a save. The author's lock conflicts with the one that an
+    /// author's delete takes, so of the two steps the second sees the first:
+    /// a delete that came first refuses nothing and this restore is refused,
+    /// and a delete that waited finds the restored post and is refused
+    /// itself. A label in the trash refuses nothing: the post keeps its link
+    /// (research: DECISIONS R48 (D208)). A published post may be restored only
+    /// by an account with `publish posts` (ADR 0018 §1.2), which the caller
+    /// asks before it calls this.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditPostError::NoId`] when `self` has no
+    ///   `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no trashed post has the id;
+    /// - [`ModelError::Any`] with [`AuthorInTrash`] while the post's author is
+    ///   in the trash; nothing was written then;
+    /// - every other error of [`trash::restore`].
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = self.stored_id()?;
+        let post = Model::lock_trashed_by_id(txn, id).await?;
+        if let Some(author_id) = post.author_id {
+            refuse_with_trashed_author(txn, author_id).await?;
+        }
+        trash::restore::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Deletes this trashed post for good as `actor`, with its revisions, its
+    /// links to labels and a `purge` entry that keeps its title
+    /// ([`trash::purge`]), and returns the row as it was and the files of the
+    /// images that the row and the revisions named (ADR 0011 §6).
+    ///
+    /// - `self`: the post, from a stored row; only its `id` is read.
+    /// - `txn`: the **outermost** transaction of the purge, which becomes a
+    ///   permanent-delete transaction. The caller ends it with
+    ///   `crate::workers::delete_owned_files::commit_then_enqueue` and the
+    ///   returned files, or rolls it back on any error.
+    /// - `actor`: who purges it.
+    /// - `owners`: the file-owner registry
+    ///   (`crate::workers::delete_owned_files::OwnedFiles`).
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// The rows of [`super::post_labels`] go with the row, through the
+    /// foreign key's `ON DELETE CASCADE`; the labels themselves stay. The
+    /// files are those of [`files_of_record`]: the index image and the
+    /// gallery of the row and of every revision. The editor's uploads under
+    /// `uploads/posts/<id>/` are not among them and stay.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditPostError::NoId`] when `self` has no
+    ///   `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no trashed post has the id;
+    /// - [`ModelError::Any`] with an `OwnedFilesError` of
+    ///   [`files_of_record`];
+    /// - every other error of [`trash::purge`].
+    pub async fn purge(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        owners: &[FileOwner],
+        request_id: Option<String>,
+    ) -> ModelResult<(Model, Vec<OwnedPath>)> {
+        let id = self.stored_id()?;
+        // The lock that the DELETE takes, from here on: a restore, after which
+        // the post could get other images, waits.
+        Model::lock_trashed_by_id(txn, id).await?;
+        // Nothing names the files any more once the purge has run.
+        let files = files_of_record::<PostRevision>(txn, owners, id)
+            .await
+            .map_err(ModelError::wrap)?;
+        let post = trash::purge::<Entity>(txn, actor, self, request_id).await?;
+        Ok((post, files))
+    }
+
     /// The id of the post that an edit saves.
     ///
     /// # Errors
@@ -939,6 +1228,34 @@ async fn check_references(
         true => Ok(()),
         false if published => Err(ModelError::wrap(PublishError::AuthorRequired)),
         false => Err(unavailable(AUTHOR_ID_FIELD)),
+    }
+}
+
+/// Refuses a restore while the post's author is in the trash (ADR 0011 §3),
+/// and otherwise keeps the author's row locked until the restore ends.
+///
+/// - `txn`: the restore's transaction, which has locked the post's row.
+/// - `author_id`: the post's author.
+///
+/// The author's row is locked `FOR SHARE` whether it is live or not, so a
+/// delete of the author cannot pass between this check and the commit
+/// ([`ActiveModel::restore`] says how the two meet). An author that no row
+/// has cannot be: the foreign key restricts its purge.
+///
+/// # Errors
+///
+/// [`ModelError::Any`] with [`AuthorInTrash`], and [`ModelError::DbErr`].
+async fn refuse_with_trashed_author(txn: &DatabaseTransaction, author_id: i64) -> ModelResult<()> {
+    let author = authors::Entity::find_by_id(author_id)
+        .lock_shared()
+        .one(txn)
+        .await?;
+    match author {
+        Some(author) if author.deleted_at.is_some() => Err(ModelError::wrap(AuthorInTrash {
+            author_id,
+            name: author.name,
+        })),
+        Some(_) | None => Ok(()),
     }
 }
 

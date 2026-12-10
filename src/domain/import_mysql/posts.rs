@@ -18,9 +18,11 @@
 //!   the legacy one after D1 and D5, the defect rules of
 //!   [`super::post_dates`], which the step runs first and whose decisions
 //!   ([`PostDates`]) [`LegacyPost::import`] takes: one day later for a post
-//!   dated one day early, none for a draft with the 1970 sentinel (§8.1). A
-//!   day without a midnight is a field rule of the target, which a dry run
-//!   collects and `apply` stops at (ADR 0047 §2).
+//!   dated one day early, none for a draft with the 1970 sentinel, and the
+//!   date that its signed entry gives for a published post with it (§8.1;
+//!   research: DECISIONS R53 (D233)). A day without a midnight is a field
+//!   rule of the target, which a dry run collects and `apply` stops at (ADR
+//!   0047 §2).
 //! - **The preview token** ([`PreviewToken`], parity POS-H05, ADR 0018 §1.5):
 //!   a legacy token is kept byte for byte, so that the preview links editors
 //!   already shared keep working; a draft without one gets a new token from
@@ -455,8 +457,9 @@ impl LegacyPost {
                 FieldRule::InvalidColor,
             )));
         }
-        // D1 moves the day, D5 clears it; every later rule sees the result,
-        // as an admin save of the imported row would.
+        // D1 moves the day; D5 clears a draft's and gives a published post
+        // its entry's date. Every later rule sees the result, as an admin
+        // save of the imported row would.
         let date = dates.day_of(self.id, self.date);
         let midnight = date
             .map(|day| input::stored_day(DATE_FIELD, day))
@@ -864,6 +867,66 @@ mod tests {
         };
         assert_eq!(save(None).err(), Some(PostInputError::DateRequired));
         assert!(save(Some(day(2026, 12, 10))).is_ok());
+    }
+
+    /// research: DECISIONS R53 (D233): a published post with the sentinel
+    /// is D5's too. It keeps a date, so it gets the one its signed entry
+    /// gives, in its row, its snapshot and its expected cell, and is not
+    /// exempted; without an entry nothing dates it, and the source date
+    /// stays in the rows that a dry run rolls back.
+    #[test]
+    fn a_published_d5_post_gets_its_entry_date_and_without_one_keeps_the_sentinel() {
+        let legacy = LegacyPost {
+            date: Some(SENTINEL_DATE),
+            created_at: instant("2023-05-01T08:00:00Z"),
+            published: true,
+            ..post()
+        };
+        let signed = crate::domain::import_mysql::resolutions::parse(
+            "version = 1\n[[post_sentinel_date]]\npost_id = 12\nexpect_date = 1970-01-01\n\
+             set_date = 2023-05-02\n",
+        )
+        .expect("a valid file");
+        let rows = [PostDay::from(&legacy)];
+        let decided = |file: &ResolutionFile| {
+            let detector = DefectDetector::new(Mode::DryRun, file);
+            let mut part = DefectsPart::default();
+            let early = detector
+                .run(&EarlyDates, &rows, &mut part)
+                .expect("a dry run goes on");
+            let sentinels = detector
+                .run(&SentinelDates, &rows, &mut part)
+                .expect("a dry run goes on");
+            PostDates::new(&early, &sentinels)
+        };
+
+        let gallery = legacy.gallery().expect("a gallery");
+        let (imported, exemptions) = legacy
+            .import(gallery.clone(), &decided(&signed), || {
+                panic!("no token is generated")
+            })
+            .expect("imported");
+        assert_eq!(imported.date, Some(day(2023, 5, 2)));
+        // The Budapest midnight of 2023-05-02, in CEST.
+        let midnight = instant("2023-05-01T22:00:00Z");
+        assert_eq!(imported.midnight, Some(midnight));
+        assert_eq!(
+            imported.revision_snapshot(Vec::new()).date,
+            Some(day(2023, 5, 2))
+        );
+        assert_eq!(
+            date_cell(&legacy, &imported),
+            ExpectedCell::Value(DigestValue::Instant(midnight))
+        );
+        assert_eq!(exemptions, Vec::new());
+
+        let (kept, exemptions) = legacy
+            .import(gallery, &decided(&ResolutionFile::default()), || {
+                panic!("no token is generated")
+            })
+            .expect("imported");
+        assert_eq!(kept.date, Some(SENTINEL_DATE));
+        assert_eq!(exemptions, Vec::new());
     }
 
     #[test]

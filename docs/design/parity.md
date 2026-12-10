@@ -72,7 +72,7 @@ Source: research: SYNTHESIS §2.4.5, §2.4.8.
 | POS-H11 | Author and label references on a post | port-with-fix | [0009] | Foreign keys and existence validation |
 | POS-H12 | A published post may have no author | port-with-fix | [0017], [0018], [api] | Posts 55, 61 and 66 get authors from the signed resolution list, and publishing requires an author. An author cannot be moved to the trash while a live post has it (ADR 0011). Only a draft preview can show `author: null`. |
 | POS-H13 | Index image required on create; it can be replaced, never cleared | port | [0018], [0015], [0017] | Post 70, the one published post without an index image, gets one that editors set in the current admin before the final dump. The importer refuses a published post without an index image, and the schema checks it (ADR 0009, ADR 0017, [data-migration.md](data-migration.md) D3). |
-| POS-H14 | Post date optional; some drafts have NULL or `1970-01-01` | port-with-fix | [0017], [0018] | The sentinel dates become NULL. A date is required on the next save. |
+| POS-H14 | Post date optional; some drafts have NULL or `1970-01-01` | port-with-fix | [0017], [0018] | The sentinel dates on drafts become NULL; a published post with one gets the date that its signed entry gives ([data-migration.md](data-migration.md) §8.1, D5). A date is required on the next save. |
 | POS-H15 | Posts written before 2022 show a date one day early | port-with-fix | [0017] | +1 day on the 181 posts in the signed resolution list |
 | POS-H16 | Editing only the labels leaves the post's timestamp unchanged | port-with-fix | [0011] | Every change, labels included, updates `updated_at` and `updated_by` and writes a revision |
 | POS-H17 | Labels on a post are ordered by label id, descending | port | [api] | |

@@ -385,7 +385,7 @@ async fn a_run_writes_its_report_with_the_start_and_end_from_the_app_clock() {
             assert!(
                 sheet.ends_with(&format!(
                     "\n\n{complete}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n{none}\n\n\
-                     ## D5: Piszkozatok helykitöltő dátummal (1970-01-01)\n\n{none}\n\n\
+                     ## D5: Bejegyzések helykitöltő dátummal (1970-01-01)\n\n{none}\n\n\
                      ## D8: Többször szereplő címkenevek\n\n{none}\n",
                     complete = signoff::COMPLETE,
                     none = signoff::NO_INSTANCE

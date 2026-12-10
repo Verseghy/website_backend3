@@ -375,6 +375,27 @@ pub fn table() -> Vec<AdminRoute> {
             post_links::regenerate_preview_token,
         )
         .serving("posts", &[AccessAction::Edit]),
+        // The trash (POS-H01, POS-H10; recipe 13): `edit posts`, and the
+        // writer lock of each record in the handlers (ADR 0018 §1.2); the
+        // purge for the `admin` role (ADR 0007 §2).
+        AdminRoute::delete("/posts/{id}", posts::WRITE, posts::delete)
+            .serving("posts", &[AccessAction::Delete]),
+        AdminRoute::post("/posts/{id}/restore", posts::WRITE, posts::restore)
+            .serving("posts", &[AccessAction::Restore]),
+        AdminRoute::post("/posts/{id}/purge", posts::PURGE, posts::purge)
+            .serving("posts", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/posts/delete",
+            posts::WRITE,
+            trash::delete_ids::<posts::PostTrash>,
+        )
+        .serving("posts", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/posts/restore",
+            posts::WRITE,
+            trash::restore_ids::<posts::PostTrash>,
+        )
+        .serving("posts", &[AccessAction::Restore]),
         AdminRoute::get(
             "/posts/{id}/revisions",
             posts::HISTORY,
@@ -1232,9 +1253,10 @@ mod tests {
     }
 
     #[test]
-    fn every_post_route_asks_for_edit_posts() {
-        // ADR 0007 §4. The publishing and the trash come with their own
-        // slices.
+    fn post_routes_ask_for_edit_posts_and_the_purge_for_admins() {
+        // ADR 0007 §4. Publishing asks for `publish posts` inside the save
+        // and the trash steps (ADR 0018 §1.2), not at the route; the
+        // permanent delete asks for the `admin` role (ADR 0007 §2).
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -1244,24 +1266,27 @@ mod tests {
                 (route.method().clone(), route.path(), route.requirement())
             })
             .collect();
+        let edit = Requirement::Permission(Permission::EditPosts);
         let expected = [
-            (Method::GET, ""),
-            (Method::GET, "/{id}"),
-            (Method::GET, "/defaults"),
-            (Method::POST, ""),
-            (Method::PUT, "/{id}"),
-            (Method::POST, "/{id}/index_image"),
-            (Method::POST, "/{id}/images"),
-            (Method::GET, "/{id}/link"),
-            (Method::POST, "/{id}/preview-token"),
-            (Method::GET, "/{id}/revisions"),
-            (Method::GET, "/{id}/revisions/{no}"),
-            (Method::GET, "/{id}/activity"),
+            (Method::GET, "", edit),
+            (Method::GET, "/{id}", edit),
+            (Method::GET, "/defaults", edit),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::POST, "/{id}/index_image", edit),
+            (Method::POST, "/{id}/images", edit),
+            (Method::GET, "/{id}/link", edit),
+            (Method::POST, "/{id}/preview-token", edit),
+            (Method::DELETE, "/{id}", edit),
+            (Method::POST, "/{id}/restore", edit),
+            (Method::POST, "/{id}/purge", Requirement::AdminRole),
+            (Method::POST, "/delete", edit),
+            (Method::POST, "/restore", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
         ]
-        .map(|(method, path)| {
-            let edit = Requirement::Permission(Permission::EditPosts);
-            (method, format!("/api/admin/posts{path}"), edit)
-        });
+        .map(|(method, path, asks)| (method, format!("/api/admin/posts{path}"), asks));
         assert_eq!(declared, expected);
     }
 

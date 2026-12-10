@@ -120,8 +120,9 @@ ADR 0005 (bindings) before changing anything here.
   the list passes `storeKey={false}`, which also makes it forget its page and
   search. Every other table passes `bulkActionButtons={false}`. A bulk request
   answers `200` with one result per record, so a record refused with a code
-  that its own route answers as a `403` (`forbidden`, or a guard of an
-  account such as `user.admin_account`: `FORBIDDING_CODES`) reaches
+  that its own route answers as a `403` (`forbidden`, a guard of an account
+  such as `user.admin_account`, or the writer lock on a published post,
+  `post.published_locked`: `FORBIDDING_CODES`) reaches
   `checkError`, which reads `/auth/me` again, only if the caller passes it on
   (`useBulkTrashStep`, which also deactivates the selected accounts).
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
@@ -154,8 +155,8 @@ ADR 0005 (bindings) before changing anything here.
   them (`forgetOwnSaves`, One sign-out, below). A request that the write
   handlers do not send states the version itself (`ownVersion`) and notes its
   answer, unless it moves no version, as „Zárolás feloldása”
-  (`resources/users/SignInLock.tsx`). „Fiókom” shows the same notice (`StaleSaveAlert`). Under the form
-  `ResourceEdit`
+  (`src/resources/users/SignInLock.tsx`). „Fiókom” shows the same notice
+  (`StaleSaveAlert`). Under the form `ResourceEdit`
   shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the
   project skill has the steps. Its „Visszaállítás erre a változatra” only

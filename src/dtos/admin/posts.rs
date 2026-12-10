@@ -13,17 +13,28 @@
 //! [`post_save_refusal_code`] to one that the account may not make, and
 //! [`publish_error_envelope`] to a published post that lacks something.
 //!
+//! The list of the trash (`trashed=true`) sends each post with `deleted`,
+//! when and by whom it was deleted (`super::trash`); no other answer has the
+//! member. The delete and the restore read no body and answer the post; a
+//! delete or a restore of a published post by an account without `publish
+//! posts` is refused with `post.published_locked`, the code of a refused save
+//! of a published post (ADR 0018 §1.2), and a restore while the post's author
+//! is in the trash with [`restore_author_trashed_envelope`] (ADR 0011 §3).
+//!
 //! `GET /api/admin/posts/{id}/link` answers the [`PostLinkResponse`], the
 //! address at which the post can be seen outside the admin, and so does
 //! `POST /api/admin/posts/{id}/preview-token`, which replaces a draft's
 //! preview token (parity POS-H06, POS-H07).
+
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
 use super::{
-    error::{ErrorCode, ErrorEnvelope},
+    error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    trash::DeletionResponse,
     write::{deserialize_object, field_error_envelope},
 };
 use crate::{
@@ -89,6 +100,10 @@ pub struct PostResponse {
     /// Compare it only for equality, as text.
     #[ts(type = "string")]
     pub version: DateTime<Utc>,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
 }
 
 /// What the post form fills in when it opens: the same for every account.
@@ -410,18 +425,98 @@ pub fn publish_error_envelope(error: PublishError) -> ErrorEnvelope {
     }
 }
 
+/// The admin error envelope for a restore of a post whose author is in the
+/// trash (ADR 0011 §3): `409 post.restore_author_trashed`.
+///
+/// - `author`: the name of the post's author, which the Hungarian message
+///   names, so the editor knows which author to restore first.
+///
+/// `field` is `null`: a restore sends no field, so the admin shows the
+/// message as a notification.
+#[must_use]
+pub fn restore_author_trashed_envelope(author: &str) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([("author".to_owned(), ErrorParam::Text(author.to_owned()))]),
+        ..ErrorEnvelope::new(ErrorCode::PostRestoreAuthorTrashed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::{
-        input::{FieldError, FieldRule},
-        posts::{
-            AUTHOR_ID_FIELD, COLOR_FIELD, DESCRIPTION_FIELD, FEATURED_FIELD, IMAGES_FIELD,
-            LABEL_IDS_FIELD, PUBLISHED_FIELD, TITLE_FIELD,
+    use crate::{
+        domain::{
+            input::{FieldError, FieldRule},
+            posts::{
+                AUTHOR_ID_FIELD, COLOR_FIELD, DESCRIPTION_FIELD, FEATURED_FIELD, IMAGES_FIELD,
+                LABEL_IDS_FIELD, PUBLISHED_FIELD, TITLE_FIELD,
+            },
         },
+        dtos::admin::history::ActorResponse,
     };
+
+    #[test]
+    fn a_post_serializes_without_deleted_and_a_trashed_one_with_its_deletion() {
+        let post = PostResponse {
+            id: 12,
+            title: "Őszi hír".to_owned(),
+            description: None,
+            color: "#1E88E5".to_owned(),
+            index_image: Some("/storage/posts_images/index/0f1e.jpg".to_owned()),
+            images: vec![],
+            label_ids: vec![2, 5],
+            author_id: Some(7),
+            author_name: Some("Alma szakkör".to_owned()),
+            featured: false,
+            date: Some("2026-10-24".parse().expect("a day")),
+            published: true,
+            version: "2026-12-09T08:15:30Z".parse().expect("RFC 3339"),
+            deleted: None,
+        };
+        let mut json = json!({
+            "id": 12,
+            "title": "Őszi hír",
+            "description": null,
+            "color": "#1E88E5",
+            "index_image": "/storage/posts_images/index/0f1e.jpg",
+            "images": [],
+            "label_ids": [2, 5],
+            "author_id": 7,
+            "author_name": "Alma szakkör",
+            "featured": false,
+            "date": "2026-10-24",
+            "published": true,
+            "version": "2026-12-09T08:15:30Z",
+        });
+        assert_eq!(serde_json::to_value(&post).expect("serializes"), json);
+        let trashed = PostResponse {
+            deleted: Some(DeletionResponse {
+                at: "2026-11-15T08:30:00Z".parse().expect("RFC 3339"),
+                by: ActorResponse::System,
+            }),
+            ..post
+        };
+        json["deleted"] = json!({"at": "2026-11-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(serde_json::to_value(trashed).expect("serializes"), json);
+    }
+
+    #[test]
+    fn a_restore_while_the_author_is_in_the_trash_is_a_409_that_names_the_author() {
+        let code = ErrorCode::PostRestoreAuthorTrashed;
+        assert_eq!(code.status(), 409);
+        assert_eq!(
+            serde_json::to_value(restore_author_trashed_envelope("Alma szakkör"))
+                .expect("serializes"),
+            json!({
+                "error": "post.restore_author_trashed",
+                "description": code.default_description(),
+                "field": null,
+                "params": {"author": "Alma szakkör"},
+            })
+        );
+    }
 
     #[test]
     fn a_request_has_exactly_the_eight_properties() {

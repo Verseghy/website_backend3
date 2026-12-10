@@ -207,7 +207,7 @@ pub(super) fn post(title: &str) -> Value {
 }
 
 /// A valid body with `title`, `label_ids` and `author_id`.
-fn linked(title: &str, label_ids: &Value, author_id: &Value) -> Value {
+pub(super) fn linked(title: &str, label_ids: &Value, author_id: &Value) -> Value {
     json!({
         "title": title,
         "description": null,
@@ -299,7 +299,7 @@ pub(super) fn request_id(response: &TestResponse) -> String {
 
 /// Asserts an admin error envelope of `code` on `field` with `params`,
 /// `no-store`.
-fn assert_envelope(
+pub(super) fn assert_envelope(
     response: &TestResponse,
     status: StatusCode,
     code: &str,

@@ -90,7 +90,11 @@
 //! authors' trash adds the first refusals for rows that depend on the record
 //! (ADR 0011 §3, §6), `author.has_live_posts` of a delete and
 //! `author.has_posts` of a purge: two codes, because only the second message
-//! speaks of the posts in the trash.
+//! speaks of the posts in the trash. The posts' trash adds
+//! `post.restore_author_trashed`, the `409` of a restore while the post's
+//! author is in the trash (ADR 0011 §3), whose message names the author; the
+//! writer lock refuses a delete or a restore of a published post with
+//! `post.published_locked`, as it does a save (ADR 0018 §1.2).
 //!
 //! The own password change adds the two refusals of the password rule
 //! (ADR 0006 §6), `password.too_short` and `password.too_long`
@@ -357,7 +361,8 @@ pub enum ErrorCode {
     #[serde(rename = "post.date_required")]
     PostDateRequired,
     /// `403`: publishing a post, or a save of a published one, also to
-    /// unpublish it, by an account without `publish posts`.
+    /// unpublish it, or a move of a published post to the trash or its
+    /// restore, by an account without `publish posts`.
     #[serde(rename = "post.published_locked")]
     PostPublishedLocked,
     /// `403`: a save that changes whether a post is featured, by an account
@@ -376,6 +381,10 @@ pub enum ErrorCode {
     /// has a preview link; a published post is seen at its public address.
     #[serde(rename = "post.not_draft")]
     PostNotDraft,
+    /// `409`: a post cannot be restored from the trash while its author is in
+    /// the trash. `params`: `author`, the author's name.
+    #[serde(rename = "post.restore_author_trashed")]
+    PostRestoreAuthorTrashed,
     /// `422`: a page's URL-név (slug) holds a character other than the
     /// lowercase letters `a` to `z`, the digits and `-`. `field`: `slug`.
     #[serde(rename = "page.slug_invalid")]
@@ -628,6 +637,7 @@ impl ErrorCode {
             | Self::AuthorHasLivePosts
             | Self::AuthorHasPosts
             | Self::PostNotDraft
+            | Self::PostRestoreAuthorTrashed
             | Self::PageSlugTaken
             | Self::UserEmailTaken
             | Self::MediaNameTaken
@@ -745,7 +755,8 @@ impl ErrorCode {
             }
             Self::PostDateRequired => "The post's date is required",
             Self::PostPublishedLocked => {
-                "Publishing a post and saving a published one need the permission `publish posts`"
+                "Publishing a post, and saving, deleting or restoring a published one, need the \
+                 permission `publish posts`"
             }
             Self::PostFeaturedRequiresPublish => {
                 "Changing whether a post is featured needs the permission `publish posts`"
@@ -756,6 +767,9 @@ impl ErrorCode {
             Self::PostIndexImageRequired => "A post needs an index image",
             Self::PostNotDraft => {
                 "Only a draft has a preview link to replace; the post is published"
+            }
+            Self::PostRestoreAuthorTrashed => {
+                "The post cannot be restored while its author is in the trash; restore the author first"
             }
             Self::PageSlugInvalid => {
                 "The slug may hold only the lowercase letters a to z, the digits and hyphens"
@@ -992,6 +1006,11 @@ mod tests {
                 "post.index_image_required",
             ),
             (ErrorCode::PostNotDraft, 409, "post.not_draft"),
+            (
+                ErrorCode::PostRestoreAuthorTrashed,
+                409,
+                "post.restore_author_trashed",
+            ),
             (ErrorCode::PageSlugInvalid, 422, "page.slug_invalid"),
             (ErrorCode::PageSlugTaken, 409, "page.slug_taken"),
             (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
@@ -1093,7 +1112,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "page.slug_invalid" | "page.slug_taken" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

@@ -5,8 +5,9 @@
  * labels and the author, the required index image, what each save sends, the
  * refusals at their inputs, the history with a revert, the switches of the
  * „Közzététel” tab, which a revert leaves as they are (ADR 0063), also when
- * the version lacks the author that a published post needs, and a published
- * post, which is read only without „publish posts” (ADR 0018 §1.2). The
+ * the version lacks the author that a published post needs, the edit page's
+ * „Törlés”, and a published post, which is read only and has no „Törlés”
+ * without „publish posts” (ADR 0018 §1.2). The
  * picker and the image input themselves are tested in `RecordPicker.test.tsx`
  * and `ImageInput.test.tsx`. What every resource
  * form shares is tested with the labels (`labels/LabelForm.test.tsx`,
@@ -89,14 +90,27 @@ const ME: MeResponse = {
   is_admin: false,
   totp_enabled: false,
   version: "2026-12-09T08:00:00.000001Z",
-  access: { posts: ["list", "show", "create", "edit", "history"] },
+  access: {
+    posts: ["list", "show", "create", "edit", "delete", "restore", "history"],
+  },
 }
 
 /** An invented editor who may publish. */
 const PUBLISHER: MeResponse = {
   ...ME,
   permissions: ["edit posts", "publish posts"],
-  access: { posts: ["list", "show", "create", "edit", "publish", "history"] },
+  access: {
+    posts: [
+      "list",
+      "show",
+      "create",
+      "edit",
+      "delete",
+      "publish",
+      "restore",
+      "history",
+    ],
+  },
 }
 
 /** The post's two revisions, newest first. */
@@ -137,12 +151,17 @@ const { choose, replace, remove } = hu.app.form.image
 let IMAGE: File
 
 /**
- * The body of a save.
+ * The body of a save or a delete.
  *
- * @param body - the request's body: JSON, or the parts of a create.
- * @returns the parsed JSON, or each part, with the file's name for a file.
+ * @param body - the request's body: JSON, the parts of a create, or none.
+ * @returns the parsed JSON, each part, with the file's name for a file, or
+ *   `null` for a request without a body.
  */
 function sentBody(body: unknown): unknown {
+  // A delete sends no body.
+  if (body === undefined || body === null) {
+    return null
+  }
   if (!(body instanceof FormData)) {
     return JSON.parse(String(body))
   }
@@ -831,6 +850,20 @@ describe("editing a draft", () => {
       ])
     })
   })
+
+  it("has „Törlés”, which asks first and leads back to the list", async () => {
+    const { router, saves } = mount("/admin/posts/7")
+    const button = { name: hu.ra.action.delete }
+    await userEvent.click(await screen.findByRole("button", button))
+    await userEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", button)
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/posts")
+    }, AFTER_NAVIGATION)
+    // The trash step states no version (ADR 0064 §4).
+    expect(saves).toEqual([["DELETE /posts/7", null]])
+  })
 })
 
 describe("the switches of the „Közzététel” tab", () => {
@@ -1039,6 +1072,9 @@ describe("a published post", () => {
     expect(await titleInput()).toBeEnabled()
     await accessChecksAnswered(queryClient)
     expect(screen.queryByText(hu.errors["post.published_locked"])).toBeNull()
+    expect(
+      screen.getByRole("button", { name: hu.ra.action.delete })
+    ).toBeInTheDocument()
     await userEvent.type(await titleInput(), "!")
     await click(save_and_back)
     await waitFor(() => {
@@ -1109,7 +1145,13 @@ describe("a published post", () => {
     }
     expect(switches().published).toBeChecked()
     await accessChecksAnswered(queryClient)
-    for (const name of [save_and_back, save_and_edit, save_and_new]) {
+    // The writer lock covers its move to the trash too (ADR 0018 §1.2).
+    for (const name of [
+      save_and_back,
+      save_and_edit,
+      save_and_new,
+      hu.ra.action.delete,
+    ]) {
       expect(screen.queryByRole("button", { name })).toBeNull()
     }
     await click(hu.history.title)

@@ -53,10 +53,11 @@ const BY_DATE = [
  * The title cells of the table's rows, top to bottom.
  *
  * @param page - the test's page.
- * @returns the locator of the first cell of every body row.
+ * @returns the locator of the second cell of every body row: the first one
+ *   selects the row (ADR 0056).
  */
 function titleCells(page: Page): Locator {
-  return page.locator("table tbody tr td:first-child")
+  return page.locator("table tbody tr td:nth-child(2)")
 }
 
 /**
@@ -120,6 +121,7 @@ test.describe("the „Bejegyzések” list", () => {
     await expect(
       page.getByRole("row", { name: "Őszi próbahír" }).getByRole("cell")
     ).toContainText([
+      "",
       "Őszi próbahír",
       "#1E88E5",
       "",
