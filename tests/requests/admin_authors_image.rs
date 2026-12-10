@@ -42,11 +42,14 @@ use super::{
         totals, write, writer,
     },
     admin_media_upload::{assert_refused, metric, part, post_parts, session_cookie, use_volume},
-    media_upload::{BOUNDARY, body_of, configured_body_limit},
+    media_upload::{BOUNDARY, body_after, configured_body_limit},
 };
 use crate::support::{
-    ADMIN_ORIGIN, TempMedia, admin_probe::account_with, image_fixture, time_limit, with_app,
-    with_server,
+    ADMIN_ORIGIN, TempMedia,
+    admin_probe::account_with,
+    image_fixture,
+    stale_save::{unversioned, version_of},
+    time_limit, with_app, with_server,
 };
 
 /// The folder of the authors' images on the volume and in their addresses.
@@ -148,7 +151,7 @@ async fn a_new_image_is_stored_without_its_gps_position_saved_recorded_and_count
         let name = name_in(&address);
         assert!(is_entity_image_name(name), "{name}");
         assert_eq!(
-            saved,
+            unversioned(saved),
             json!({
                 "id": id,
                 "name": "Alma szakkör",
@@ -302,6 +305,12 @@ async fn an_image_may_pass_the_json_limit_and_not_128_mib() {
         )
         .await;
         let cookie = session_cookie(&ctx, &writer(&ctx).await);
+        // The version first (ADR 0064), the stored one.
+        let version = json!({"version": version_of(&ctx.db, "authors", 1).await});
+        let fields = format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"fields\"\r\n\r\n{version}\r\n"
+        )
+        .into_bytes();
         // A PNG signature and no image: what is read whole is refused for
         // what it is.
         for (total, status, code) in [
@@ -315,7 +324,7 @@ async fn an_image_may_pass_the_json_limit_and_not_128_mib() {
                     CONTENT_TYPE,
                     format!("multipart/form-data; boundary={BOUNDARY}"),
                 )
-                .body(body_of("nagy.png", b"\x89PNG\r\n\x1a\n", total))
+                .body(body_after(&fields, "nagy.png", b"\x89PNG\r\n\x1a\n", total))
                 .expect("a request");
             let response = router.clone().oneshot(request).await.expect("infallible");
             assert_eq!(response.status().as_u16(), status);

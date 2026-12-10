@@ -20,6 +20,11 @@
 //! A save is a content update (ADR 0011 §4): it writes a `users` revision and
 //! an `update` entry, which names the changed fields and holds no name,
 //! address or client address. It ends no session (ADR 0006 §2).
+//!
+//! Like every update, a save states the version of the account that the page
+//! read and is refused as `409 record_changed` when another save came in
+//! between: an admin's edit of the account in „Felhasználók” or a save in
+//! another tab (ADR 0064).
 
 use axum::{Json, extract::rejection::JsonRejection};
 use loco_rs::prelude::*;
@@ -28,7 +33,8 @@ use sea_orm::DatabaseTransaction;
 use super::{
     auth::{Attempt, signed_in_email},
     client_context::ClientContext,
-    envelope_response, json_rejection_response, password_hashing, server_busy_response,
+    envelope_response, json_rejection_response, password_hashing, refusal_envelope,
+    server_busy_response,
     session::AdminSession,
 };
 use crate::{
@@ -39,11 +45,14 @@ use crate::{
     },
     dtos::admin::{
         account::{AccountRequest, email_taken_envelope},
-        auth::{MeResponse, wrong_current_password_envelope},
+        auth::{AccountState, MeResponse, wrong_current_password_envelope},
         error::{ErrorCode, ErrorEnvelope},
         write::field_error_envelope,
     },
-    models::users,
+    models::{
+        stale_save::{self, BasedOn},
+        users,
+    },
 };
 
 /// `PUT /api/admin/account`: saves the signed-in account's name and e-mail
@@ -59,6 +68,9 @@ use crate::{
 ///   revision and the activity entries.
 /// - `body`: the JSON body, or why it could not be read.
 ///
+/// The body states the version of the account that the page read, `auth/me`'s
+/// `version`, as an update of another record does (ADR 0064).
+///
 /// The refusals, in this order; none of them changes the account:
 ///
 /// - `422 invalid_body` or `413 body_too_large` for a body that is not an
@@ -66,6 +78,9 @@ use crate::{
 /// - `422` on the first field that breaks a rule ([`OwnAccountInput::check`]),
 ///   `field_required` on `current_password` for a new address without one
 ///   included;
+/// - `409 record_changed` when the account was saved again after the
+///   `version` that the body states, unless it says `overwrite` (ADR 0064);
+///   compared before the password, and again on the locked row of the save;
 /// - for a new address, what the own password change answers to a password:
 ///   `429 too_many_attempts`, `503 server_busy`, and
 ///   `401 invalid_credentials` on `current_password` for a wrong one, once it
@@ -93,6 +108,7 @@ pub async fn update(
     };
     let user = &session.user;
     let stored_email = signed_in_email(user)?;
+    let based_on = request.based_on();
     let password = request.current_password;
     let checked = OwnAccountInput::check(
         stored_email,
@@ -104,9 +120,18 @@ pub async fn update(
         Ok(input) => input,
         Err(error) => return Ok(envelope_response(field_error_envelope(&error))),
     };
+    // Compared with the account as the session check read it, so that a page
+    // that shows an older version spends no password attempt, and again on
+    // the locked row of the save (ADR 0064).
+    if let Err(error) = stale_save::check_stored(user.updated_at, based_on) {
+        return refusal_envelope(&error).map_or_else(
+            || Err(error.into()),
+            |envelope| Ok(envelope_response(envelope)),
+        );
+    }
     let request_id = client.request_id.clone();
     let saved = if input.new_email().is_none() {
-        save(ctx.db.begin().await?, user, &input, request_id).await?
+        save(ctx.db.begin().await?, user, &input, based_on, request_id).await?
     } else {
         let hashing = password_hashing(&ctx)?;
         let attempt = Attempt::new(&ctx, stored_email, client)?;
@@ -135,7 +160,7 @@ pub async fn update(
             let (attempt, user) = (attempt.clone(), user.clone());
             async move {
                 Ok(match attempt.begin_accepted().await? {
-                    Ok(txn) => Ok(save(txn, &user, &input, request_id).await?),
+                    Ok(txn) => Ok(save(txn, &user, &input, based_on, request_id).await?),
                     Err(locked) => Err(locked),
                 })
             }
@@ -150,7 +175,10 @@ pub async fn update(
         Ok(saved) => saved,
         Err(refusal) => return Ok(envelope_response(refusal)),
     };
-    let totp_enabled = user.totp_enabled_at.is_some();
+    let state = AccountState {
+        totp_enabled: user.totp_enabled_at.is_some(),
+        version: user.updated_at.to_utc(),
+    };
     let me = MeResponse::new(
         user.pid,
         user.name,
@@ -158,18 +186,20 @@ pub async fn update(
         session.scope,
         &grants,
         RESOURCE_ACCESS,
-        totp_enabled,
+        state,
     )
     .map_err(Error::wrap)?;
     Ok(format::json(me)?)
 }
 
 /// Saves the account on `txn` and ends it: commits the save, or rolls back
-/// and returns the refusal, `401 unauthorized` or `409 user.email_taken`.
+/// and returns the refusal, `401 unauthorized`, `409 record_changed` or `409
+/// user.email_taken`.
 ///
 /// - `txn`: the save's transaction.
 /// - `user`: the session's account, as the guard read it.
 /// - `input`: the checked fields.
+/// - `based_on`: the version of the account that the page read.
 /// - `request_id`: Loco's request id, for the revision and the entry.
 ///
 /// # Errors
@@ -179,9 +209,13 @@ async fn save(
     txn: DatabaseTransaction,
     user: &users::Model,
     input: &OwnAccountInput,
+    based_on: BasedOn,
     request_id: Option<String>,
 ) -> ModelResult<Result<(users::Model, AccountGrants), ErrorEnvelope>> {
-    let refusal = match user.edit_own_account(&txn, input, request_id).await {
+    let refusal = match user
+        .edit_own_account(&txn, input, based_on, request_id)
+        .await
+    {
         Ok(Some(saved)) => {
             txn.commit().await?;
             return Ok(Ok(saved));
@@ -190,7 +224,10 @@ async fn save(
         Err(ModelError::EntityAlreadyExists) => {
             email_taken_envelope(input.new_email().unwrap_or_default())
         }
-        Err(error) => return Err(error),
+        Err(error) => match refusal_envelope(&error) {
+            Some(envelope) => envelope,
+            None => return Err(error),
+        },
     };
     txn.rollback().await?;
     Ok(Err(refusal))

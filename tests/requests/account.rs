@@ -61,6 +61,7 @@ use crate::support::{
     ADMIN_ORIGIN,
     concurrent::{commit_once_one_waits, until_one_waits, with_second_pool},
     session_refresh::{cookie_header, set_cookies},
+    stale_save::version_of,
     test_server, time_limit, with_app_at, with_server_at,
 };
 
@@ -70,15 +71,38 @@ const NAME: &str = "Próba Szerkesztő";
 const NEW_NAME: &str = "Próba Főszerkesztő";
 const NEW_EMAIL: &str = "Foszerkeszto@example.test";
 
-/// Sends `body` with `token` in the session cookie, as the admin UI does.
+/// Sends `body` with `token` in the session cookie, as the admin UI does: a
+/// body without a `version` gets the one that `auth/me` shows the session
+/// ([`with_own_version`]).
 async fn save(server: &TestServer, token: &str, body: &Value) -> TestResponse {
+    let body = with_own_version(server, token, body).await;
     server
         .put(ACCOUNT)
         .add_header(COOKIE, cookie_header(token))
         .add_header(ORIGIN, ADMIN_ORIGIN)
         .add_header("x-forwarded-for", CLIENT)
-        .json(body)
+        .json(&body)
         .await
+}
+
+/// `body` with the version of the account that `auth/me` shows the session
+/// `token`, as the page reads it before a save (ADR 0064), when `body` is a
+/// JSON object without one and the session is open; anything else as it is,
+/// so that a refused shape or session stays refused for its own reason.
+pub(super) async fn with_own_version(server: &TestServer, token: &str, body: &Value) -> Value {
+    let mut body = body.clone();
+    if let Some(members) = body.as_object_mut()
+        && !members.contains_key("version")
+    {
+        let me = server
+            .get("/api/admin/auth/me")
+            .add_header(COOKIE, cookie_header(token))
+            .await;
+        if me.status_code() == StatusCode::OK {
+            members.insert("version".to_owned(), me.json::<Value>()["version"].clone());
+        }
+    }
+    body
 }
 
 /// The body of a save that changes the name and the e-mail address.
@@ -137,14 +161,29 @@ pub(super) async fn counters(ctx: &AppContext) -> u64 {
 }
 
 /// A save of `body` by `user`, for a router whose client the test can
-/// disconnect ([`disconnect_once`]).
-fn request(ctx: &AppContext, user: &Model, body: &Value) -> Request<Body> {
+/// disconnect ([`disconnect_once`]), based on the version that the account has
+/// now.
+async fn request(ctx: &AppContext, user: &Model, body: &Value) -> Request<Body> {
+    let body = versioned_account_body(ctx, user, body).await;
     Request::put(ACCOUNT)
         .header(CONTENT_TYPE, "application/json")
         .header(COOKIE, cookie_header(&token(ctx, user)))
         .header(ORIGIN, ADMIN_ORIGIN)
         .body(Body::from(body.to_string()))
         .expect("a request")
+}
+
+/// `body` with the version that `user`'s row has now, when it is a JSON object
+/// without one.
+async fn versioned_account_body(ctx: &AppContext, user: &Model, body: &Value) -> Value {
+    let mut body = body.clone();
+    if let Some(members) = body.as_object_mut()
+        && !members.contains_key("version")
+    {
+        let version = version_of(&ctx.db, "users", user.id).await;
+        members.insert("version".to_owned(), version.expect("the account exists"));
+    }
+    body
 }
 
 /// Sends `request` to `router` and drops it, as a disconnect does, once
@@ -606,7 +645,7 @@ async fn a_client_that_disconnects_stops_a_save_that_keeps_the_address() {
         let user = account(&ctx).await;
         let uri = ctx.config.database.uri.clone();
         let name_only = json!({ "name": NEW_NAME, "email": EMAIL });
-        let request = request(&ctx, &user, &name_only);
+        let request = request(&ctx, &user, &name_only).await;
         // Boxed, as above.
         Box::pin(with_second_pool(&uri, 1, |pool| async move {
             let holding = lock_account(&pool, &user).await;
@@ -630,7 +669,7 @@ async fn a_new_address_is_stored_when_the_client_disconnects_during_the_save() {
         let user = account(&ctx).await;
         earlier_failures(&ctx, 4).await;
         let uri = ctx.config.database.uri.clone();
-        let request = request(&ctx, &user, &new_address(PASSWORD));
+        let request = request(&ctx, &user, &new_address(PASSWORD)).await;
         // Boxed, as above.
         Box::pin(with_second_pool(&uri, 1, |pool| async move {
             let holding = lock_account(&pool, &user).await;
@@ -664,7 +703,7 @@ async fn a_wrong_password_is_counted_when_the_client_disconnects_during_the_coun
     with_app_at(instant(), |router, ctx, _clock| async move {
         let user = account(&ctx).await;
         let uri = ctx.config.database.uri.clone();
-        let request = request(&ctx, &user, &new_address(WRONG));
+        let request = request(&ctx, &user, &new_address(WRONG)).await;
         // Boxed, as above.
         Box::pin(with_second_pool(&uri, 1, |pool| async move {
             // Four failures of the same address that are being recorded.
@@ -709,7 +748,7 @@ async fn a_client_that_disconnects_during_the_password_check_changes_and_counts_
         let mut attended = Vec::new();
         for (case, password) in [("right", PASSWORD), ("wrong", WRONG)] {
             let uri = format!("{}?application_name={case}", ctx.config.database.uri);
-            let request = request(&ctx, &user, &new_address(password));
+            let request = request(&ctx, &user, &new_address(password)).await;
             let (ctx, user) = (&ctx, &user);
             let (hashing, connections) = (&hashing, &connections);
             // Boxed, as above.

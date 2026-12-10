@@ -62,4 +62,11 @@ date: CalendarDate | null,
 /**
  * Whether the post is published; a post that is not is a draft.
  */
-published: boolean, };
+published: boolean, 
+/**
+ * The version of the record that this answer shows, its `updated_at` as an
+ * RFC 3339 instant in UTC: an update and an upload of the index image or
+ * of a gallery image send it back unchanged as `version` (ADR 0064).
+ * Compare it only for equality, as text.
+ */
+version: string, };

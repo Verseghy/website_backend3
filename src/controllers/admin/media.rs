@@ -12,8 +12,11 @@
 //! This module has no route of its own.
 //!
 //! **An entity's image**, such as an author's
-//! (`super::authors::upload_image`): the handler checks that the record
-//! exists, has [`store_image_part`] store the file, and then stores
+//! (`super::authors::upload_image`), is two parts: first `fields`
+//! ([`version_part`]), the version of the record that the upload is based on
+//! (ADR 0064), then the file. The handler checks that the record exists and
+//! still has that version, has [`store_image_part`] store the file, and then
+//! compares the version again on the locked row and stores
 //! `stored.stored_value` on its entity in its own transaction: the value in
 //! the shape of the legacy rows (`<32 hex>.<ext>`, or `index/<32 hex>.<ext>`
 //! for a post's index image), not the path below the root. [`ImageFailure`]
@@ -59,8 +62,12 @@ use crate::{
     domain::{
         image_optimise::{ImageError, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS},
         media_rules::{EntityImageFolder, MediaRuleError},
+        stale_save::BasedOn,
     },
-    dtos::admin::error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    dtos::admin::{
+        error::{ErrorCode, ErrorEnvelope, ErrorParam},
+        write::VersionRequest,
+    },
     models::media::{
         self, BodyError, ReceivedImage, StoredImage, UploadError, UploadGate, UploadRefusal,
     },
@@ -165,24 +172,45 @@ async fn receive_next_image(
     Ok(Some(received))
 }
 
-/// Receives the one file part of an entity's image upload, optimises it and
-/// puts it into place under a new random name ([`store_next_image`]).
+/// Reads the first part of an image upload for an existing record, `fields`
+/// ([`FIELDS_PART`]): the version of the record that the upload is based on, a
+/// `VersionRequest` (ADR 0064).
 ///
-/// - `multipart`: the request's multipart extractor, or why axum refused it
-///   (not `multipart/form-data`, no boundary).
+/// - `multipart`: the request's reader, at its start.
+///
+/// The handler compares the version with the stored one before it reads the
+/// file, so that an upload over a record that changed meanwhile is refused
+/// without optimising the file, and again on the locked row of its save
+/// (`crate::models::stale_save`).
+///
+/// # Errors
+///
+/// Those of [`fields_part`].
+pub async fn version_part(multipart: &mut Multipart) -> Result<BasedOn, ImageFailure> {
+    fields_part::<VersionRequest>(multipart)
+        .await
+        .map(|request| request.based_on())
+}
+
+/// Receives the file part that follows the `fields` part of an existing
+/// record's image upload ([`version_part`]), the request's last part,
+/// optimises it and puts it into place under a new random name
+/// ([`store_next_image`]).
+///
+/// - `multipart`: the request's reader ([`opened`]), after [`version_part`].
 /// - `folder`: the entity's image folder.
 /// - `uploads`: the upload handles.
 ///
 /// # Errors
 ///
-/// Those of [`store_next_image`], and [`UploadError::InvalidBody`] when the
-/// request is not multipart or has no part.
+/// Those of [`store_next_image`], and [`UploadError::InvalidBody`] when no
+/// file part comes.
 pub async fn store_image_part(
-    multipart: Result<Multipart, MultipartRejection>,
+    multipart: Multipart,
     folder: EntityImageFolder,
     uploads: &MediaUploads,
 ) -> Result<StoredImage, UploadError> {
-    store_next_image(opened(multipart)?, folder, uploads)
+    store_next_image(multipart, folder, uploads)
         .await?
         .ok_or_else(no_part)
 }
@@ -336,9 +364,7 @@ impl ImageFailure {
 /// # Errors
 ///
 /// [`UploadError::InvalidBody`] when the request is not multipart.
-pub(super) fn opened(
-    multipart: Result<Multipart, MultipartRejection>,
-) -> Result<Multipart, UploadError> {
+pub fn opened(multipart: Result<Multipart, MultipartRejection>) -> Result<Multipart, UploadError> {
     multipart.map_err(|rejection| UploadError::InvalidBody(rejection.body_text()))
 }
 

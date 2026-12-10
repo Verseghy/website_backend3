@@ -111,9 +111,14 @@ use crate::{
             UserEditRequest, UserRequest, UserResponse, grant_refusal_envelope, own_email_envelope,
             state_refusal_envelope,
         },
-        write::{UpdateRequest, field_error_envelope},
+        write::{UpdateRequest, VersionRequest, field_error_envelope},
     },
-    models::{activity_log::RequestContext, global_trash::trashed_rows, users},
+    models::{
+        activity_log::RequestContext,
+        global_trash::trashed_rows,
+        stale_save::{self, BasedOn},
+        users,
+    },
 };
 
 /// What both reads ask of the account: `edit users` (ADR 0007 §4).
@@ -167,6 +172,7 @@ fn user_response(user: users::Model, grants: AccountGrants) -> Result<UserRespon
         active: user.active,
         last_login_at: user.last_login_at.map(|at| at.with_timezone(&Utc)),
         deleted_at: user.deleted_at.map(|at| at.with_timezone(&Utc)),
+        version: user.updated_at.with_timezone(&Utc),
         deleted: None,
     })
 }
@@ -315,6 +321,8 @@ pub async fn create(
 /// changed grants a `grants_changed` one. With `revert_of` in the body, the
 /// revision and the `update` entry are a `revert` (ADR 0011 §4), under the same
 /// guards; whether the account is active is no field of this route.
+/// The body states the version of the account that the form read (`version`,
+/// and `overwrite` to save over a newer one on purpose; ADR 0064).
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
@@ -328,8 +336,9 @@ pub async fn create(
 ///
 /// The refusals, in order: `404 not_found` for an id that cannot name an
 /// account, `422 invalid_body` (or `413 body_too_large`), `404 not_found` for
-/// an account that is missing, in the trash or anonymised, `403
-/// user.own_email`, the `403` of the first guard on the roles and the grants
+/// an account that is missing, in the trash or anonymised, `409
+/// record_changed` when the account was saved again after the version that the
+/// body states, `403 user.own_email`, the `403` of the first guard on the roles and the grants
 /// (`user.own_grants`, `user.admin_role`, `user.grant_not_held`,
 /// `user.last_admin`), a `422` on the first refused field, `409
 /// user.email_taken` and `422 invalid_revert_of`. A refused save writes
@@ -389,12 +398,15 @@ async fn save_edit(
     request: UpdateRequest<UserEditRequest>,
     client: RequestContext,
 ) -> Result<std::result::Result<UserResponse, ErrorEnvelope>> {
-    let UpdateRequest { fields, revert_of } = request;
+    let UpdateRequest {
+        fields,
+        revert_of,
+        based_on,
+    } = request;
     let actor_id = session.user.id;
-    let user = match users::Model::lock_live_by_id(txn, id).await {
+    let user = match locked_unchanged(txn, id, based_on).await? {
         Ok(user) => user,
-        Err(ModelError::EntityNotFound) => return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound))),
-        Err(error) => return Err(error.into()),
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let stored = stored_email(&user)?;
     // Before the field checks, so that the editor is sent to „Fiókom” instead
@@ -428,6 +440,36 @@ async fn save_edit(
             Some(envelope) => Ok(Err(envelope)),
             None => Err(error.into()),
         },
+    }
+}
+
+/// The live account `id`, its row locked until `txn` ends, once the version
+/// that a save is based on is still its own (ADR 0064).
+///
+/// - `txn`: the save's transaction.
+/// - `id`: the account.
+/// - `based_on`: the version that the save is based on, from the request.
+///
+/// Returns the account, or the envelope of `404 not_found` for one that is
+/// missing, in the trash or anonymised, or of `409 record_changed`.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+async fn locked_unchanged(
+    txn: &DatabaseTransaction,
+    id: i64,
+    based_on: BasedOn,
+) -> Result<std::result::Result<users::Model, ErrorEnvelope>> {
+    let checked = users::Model::lock_live_by_id(txn, id)
+        .await
+        .and_then(|user| stale_save::check_stored(user.updated_at, based_on).map(|()| user));
+    match checked {
+        Ok(user) => Ok(Ok(user)),
+        Err(ModelError::EntityNotFound) => Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound))),
+        Err(error) => {
+            refusal_envelope(&error).map_or_else(|| Err(error.into()), |envelope| Ok(Err(envelope)))
+        }
     }
 }
 
@@ -483,11 +525,18 @@ async fn refused_grant_change(
 /// - `client`: Loco's request id, which the revision and both entries record,
 ///   and the client address, which the `user_deactivated` entry records.
 /// - `id`: the path's id, as text, or why axum could not read it.
+/// - `body`: the JSON body, a [`VersionRequest`]: the version of the account
+///   that the editor saw (ADR 0064), or why axum could not read it.
 ///
 /// An account that is already deactivated answers the same, and nothing is
-/// written. The refusals, in order: `404 not_found` for an account that is
-/// missing, in the trash or anonymised, and the `403` of the first guard
-/// (`user.own_state`, `user.admin_account`, `user.last_admin`).
+/// written, when the version is its own: the version is compared on every
+/// step, one that would change nothing included, so that a screen which
+/// shows an older version reads the account again (ADR 0064 §4). The
+/// refusals, in order: `404 not_found` for an id that cannot name an account,
+/// `422 invalid_body` (or `413 body_too_large`), `404 not_found` for an
+/// account that is missing, in the trash or anonymised, `409 record_changed`
+/// when the account was saved again after the version, and the `403` of the
+/// first guard (`user.own_state`, `user.admin_account`, `user.last_admin`).
 ///
 /// # Errors
 ///
@@ -499,8 +548,9 @@ pub async fn deactivate(
     session: AdminSession,
     ClientContext(client): ClientContext,
     id: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<Json<VersionRequest>, JsonRejection>,
 ) -> HandlerResult {
-    answer_state_change(&ctx, &session, id, false, client).await
+    answer_state_change(&ctx, &session, id, body, false, client).await
 }
 
 /// `POST /api/admin/users/{id}/activate`: lets a deactivated account sign in
@@ -508,10 +558,11 @@ pub async fn deactivate(
 /// entry beside it, and answers `200` with the account. The sessions that the
 /// deactivation ended stay ended.
 ///
-/// - `ctx`, `session`, `client`, `id`: as for [`deactivate`].
+/// - `ctx`, `session`, `client`, `id`, `body`: as for [`deactivate`].
 ///
-/// An account that is already active answers the same, and nothing is written.
-/// The refusals are those of [`deactivate`], but for `user.last_admin`.
+/// An account that is already active answers the same, and nothing is written,
+/// when the version is its own. The refusals are those of [`deactivate`], but
+/// for `user.last_admin`.
 ///
 /// # Errors
 ///
@@ -522,8 +573,9 @@ pub async fn activate(
     session: AdminSession,
     ClientContext(client): ClientContext,
     id: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<Json<VersionRequest>, JsonRejection>,
 ) -> HandlerResult {
-    answer_state_change(&ctx, &session, id, true, client).await
+    answer_state_change(&ctx, &session, id, body, true, client).await
 }
 
 /// `POST /api/admin/users/bulk-deactivate`: deactivates several accounts, each
@@ -552,7 +604,13 @@ pub async fn bulk_deactivate(
     };
     let mut results = Vec::with_capacity(ids.len());
     for id in ids {
-        let outcome = change_state(&ctx.db, &session, id, false, client.clone()).await?;
+        // A bulk step states no version: the list shows no form (ADR 0064 §4).
+        let step = StateStep {
+            id,
+            active: false,
+            based_on: None,
+        };
+        let outcome = change_state(&ctx.db, &session, step, client.clone()).await?;
         results.push(TrashStepResult {
             resource: users::ENTITY_TYPE.to_owned(),
             id,
@@ -564,7 +622,7 @@ pub async fn bulk_deactivate(
 
 /// The answer of [`deactivate`] and [`activate`].
 ///
-/// - `ctx`, `session`, `id`, `client`: the handler's.
+/// - `ctx`, `session`, `id`, `body`, `client`: the handler's.
 /// - `active`: whether the account is to be active.
 ///
 /// # Errors
@@ -574,24 +632,46 @@ async fn answer_state_change(
     ctx: &AppContext,
     session: &AdminSession,
     id: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<Json<VersionRequest>, JsonRejection>,
     active: bool,
     client: RequestContext,
 ) -> HandlerResult {
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
-    match change_state(&ctx.db, session, id, active, client).await? {
+    let based_on = match body {
+        Ok(Json(request)) => request.based_on(),
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let step = StateStep {
+        id,
+        active,
+        based_on: Some(based_on),
+    };
+    match change_state(&ctx.db, session, step, client).await? {
         Ok(user) => Ok(format::json(user)?),
         Err(refusal) => Ok(envelope_response(refusal)),
     }
+}
+
+/// One deactivation or activation of an account.
+#[derive(Debug, Clone, Copy)]
+struct StateStep {
+    /// The account.
+    id: i64,
+    /// Whether it is to be active.
+    active: bool,
+    /// The version of the account that the step is based on, or `None` for a
+    /// bulk step, which compares none.
+    based_on: Option<BasedOn>,
 }
 
 /// Deactivates or activates one account in a transaction of its own.
 ///
 /// - `db`: the database.
 /// - `session`: the checked admin session of the actor.
-/// - `id`: the account.
-/// - `active`: whether it is to be active.
+/// - `step`: the account, whether it is to be active, and the version that
+///   the step is based on.
 /// - `client`: the request id and the client address.
 ///
 /// Returns the account as stored, or the envelope of the refusal, in
@@ -603,10 +683,14 @@ async fn answer_state_change(
 async fn change_state(
     db: &DatabaseConnection,
     session: &AdminSession,
-    id: i64,
-    active: bool,
+    step: StateStep,
     client: RequestContext,
 ) -> Result<StepOutcome<UserResponse>> {
+    let StateStep {
+        id,
+        active,
+        based_on,
+    } = step;
     // A refusal drops the transaction, which wrote nothing.
     let txn = db.begin().await?;
     let user = match users::Model::lock_live_by_id(&txn, id).await {
@@ -614,6 +698,15 @@ async fn change_state(
         Err(ModelError::EntityNotFound) => return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound))),
         Err(error) => return Err(error.into()),
     };
+    // Compared also when the step would change nothing: a screen that shows
+    // another version is stale, and its page notes the answer of every step
+    // that it took as its own save (ADR 0064 §4, §5).
+    if let Some(based_on) = based_on
+        && let Err(error) = stale_save::check_stored(user.updated_at, based_on)
+    {
+        return refusal_envelope(&error)
+            .map_or_else(|| Err(error.into()), |envelope| Ok(Err(envelope)));
+    }
     let grants = user.grants(&txn).await?;
     let actor_id = session.user.id;
     if let Err(guard) = check_state_change(&session.grants, actor_id == id, &grants) {

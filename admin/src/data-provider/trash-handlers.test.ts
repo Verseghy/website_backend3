@@ -7,7 +7,12 @@ import { parseLabel } from "@/resources/labels/label-handlers"
 import { DataProviderConfigError, createDataProvider } from "./data-provider"
 import { createTrashHandlers, parseDeletion } from "./trash-handlers"
 
-const LABEL = { id: 7, name: "Ünnepség", color: "#1E88E5" }
+const LABEL = {
+  id: 7,
+  name: "Ünnepség",
+  color: "#1E88E5",
+  version: "2026-11-30T08:00:00.000001Z",
+}
 
 /**
  * The real provider with the trash of `/labels` over one canned answer.

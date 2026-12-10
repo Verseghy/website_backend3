@@ -34,6 +34,7 @@ import { refusal } from "@/test/labels-admin"
 /** An invented draft with an author. */
 const DRAFT: PostResponse = {
   id: 7,
+  version: "2026-11-30T08:00:00.000001Z",
   title: "Őszi hír",
   description: null,
   color: "#1E88E5",
@@ -57,6 +58,7 @@ const WRITER: MeResponse = {
   permissions: ["edit posts"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: { posts: ["list", "show", "create", "edit", "history"] },
 }
 
@@ -90,7 +92,12 @@ const PUBLIC: PostLinkResponse = {
 const AUTHORS = [
   { id: 3, name: "Őz szakkör" },
   { id: 8, name: "Alma szakkör" },
-].map((author) => ({ ...author, description: null, image: null }))
+].map((author) => ({
+  ...author,
+  description: null,
+  image: null,
+  version: "2026-11-30T08:00:00.000003Z",
+}))
 
 const { link } = hu.resources.posts
 

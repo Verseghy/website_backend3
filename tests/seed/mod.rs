@@ -48,7 +48,9 @@ use loco_rs::{
 use sea_orm::{ConnectionTrait, EntityTrait, PaginatorTrait};
 use serde_json::{Map, Value, json};
 
-use crate::support::{authenticate, repository_root, with_app, with_server};
+use crate::support::{
+    authenticate, repository_root, stale_save::unversioned, with_app, with_server,
+};
 
 /// The `--from` directory Loco passes by default; backend3's seed ignores it.
 const DEFAULT_FROM: &str = "src/fixtures";
@@ -468,7 +470,7 @@ async fn the_seed_account_signs_in_through_the_admin_api() {
             .await;
         assert_eq!(me.status_code(), StatusCode::OK);
         assert_eq!(
-            me.json::<Value>(),
+            unversioned(me.json::<Value>()),
             json!({
                 "pid": user.pid.to_string(),
                 "name": SEED_ACCOUNT.name,

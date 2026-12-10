@@ -69,13 +69,12 @@
 //! reads what the post's address outside the admin is made of (POS-H07), and
 //! [`ActiveModel::regenerate_preview_token`] gives a draft a new token, which
 //! ends its old preview link, with a `preview_link_regenerated` entry (POS-H06).
-//! That writes no revision and leaves `updated_at` and `updated_by` alone: the
-//! token is a secret, no content field, and never in a revision (ADR 0011 §4,
-//! `PostRevision`), and ADR 0018 §1.5 has the activity log record who replaced
-//! it. ADR 0011 §2 and §4 set `updated_at` and write a revision on every update
-//! but the account events, which keep their secrets (`token_version`, the reset
-//! tokens) out the same way; this write is not among them by name, so treating
-//! it like them is a reading that awaits the maintainer's answer.
+//! That is no content update, an exception to ADR 0011 §2 and §4 that ADR 0068
+//! records (research: DECISIONS R51 (D224)): it writes no revision and leaves
+//! `updated_at` and `updated_by` alone, because the token is a secret, no
+//! content field, and never in a revision (`PostRevision`), and ADR 0018 §1.5
+//! has the activity log record who replaced it. So it states no version and
+//! makes no open post form stale (ADR 0064 §4).
 //!
 //! **The history** reads a post through [`Trashable`], which names its
 //! snapshot type. The steps of the trash come with their own slice.
@@ -104,6 +103,7 @@ use super::{
     owned_files::{kept_image, kept_images},
     post_labels,
     revisions::{self, Save},
+    stale_save::Versioned,
     trash::Trashable,
 };
 use crate::domain::{
@@ -301,6 +301,24 @@ pub struct PostRow {
     pub date: Option<DateTimeWithTimeZone>,
     /// `posts.published`.
     pub published: bool,
+    /// `posts.updated_at`, the version that an update of the post states
+    /// (ADR 0064).
+    pub updated_at: DateTimeWithTimeZone,
+}
+
+/// Every update of a post states the version that it is based on (ADR 0064).
+impl Versioned for Entity {
+    fn live_rows() -> sea_orm::Select<Self> {
+        Model::find_live()
+    }
+
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn updated_at_column() -> Column {
+        Column::UpdatedAt
+    }
 }
 
 #[async_trait::async_trait]
@@ -401,6 +419,7 @@ impl Model {
                 Column::Featured,
                 Column::Date,
                 Column::Published,
+                Column::UpdatedAt,
             ])
             .expr_as(Expr::cust(LABEL_IDS_SQL), "label_ids")
             .column_as(authors::Column::Name, "author_name")

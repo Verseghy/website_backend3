@@ -351,6 +351,17 @@ export const hu = {
         saved_without:
           "A mentés sikerült, de a kép feltöltése nem. A képet a szerkesztőoldalon újra kiválaszthatod. %{reason}",
       },
+      // The notice above an edit form whose save the server refused because
+      // the record was saved again since the form read it (ADR 0064). Both
+      // buttons are named in the message: „Újabb változat betöltése” shows
+      // the stored record and drops what was typed, „Mentés így is” saves
+      // the form over it.
+      stale_save: {
+        message:
+          "A beírt adatok megmaradtak. Az „Újabb változat betöltése” megmutatja az elmentett változatot, de elveti, amit beírtál. A „Mentés így is” a beírt adatokkal felülírja az újabb változatot.",
+        load: "Újabb változat betöltése",
+        overwrite: "Mentés így is",
+      },
       // The list of a record's images, such as a post's gallery.
       gallery: {
         add: "Képek hozzáadása",
@@ -996,6 +1007,16 @@ export const hu = {
       // A network failure, or an answer without a readable error envelope
       // (a server error without one, a proxy's page, an unknown step).
       failed: "A bejelentkezés most nem sikerült. Próbáld újra később!",
+      // The code step of an account with two-factor on (ADR 0006 §4): the
+      // password was right, and no session is open until the code is.
+      totp_title: "Kétlépcsős azonosítás",
+      totp_intro:
+        "Írd be a hitelesítő alkalmazásod által most mutatott hatjegyű kódot.",
+      totp_back: "Vissza",
+      // `401 unauthorized` at the code step: its five minutes are over, or
+      // the account changed since the password step.
+      totp_expired:
+        "Lejárt a kód megadására szánt idő, vagy közben megváltozott a fiók. Jelentkezz be újra a jelszavaddal!",
     },
     // The user menu's „Kijelentkezés” (`ra.auth.logout`), which ends every
     // session of the account on the server (ADR 0006 §2).
@@ -1032,8 +1053,8 @@ export const hu = {
         "Nem tudjuk, sikerült-e a mentés. Frissítsd az oldalt, és nézd meg, hogy az új adatok látszanak-e!",
     },
     // Two-factor sign-in on the same page (ADR 0006 §6): a set-up with a QR
-    // code or a typed key, one code to turn it on, and the password and a
-    // code to turn it off.
+    // code or a typed key, the password and one code to turn it on
+    // (ADR 0069), and the password and a code to turn it off.
     two_factor: {
       title: "Kétlépcsős azonosítás",
       on: "A kétlépcsős azonosítás be van kapcsolva: a jelszavad mellett a hitelesítő alkalmazásod hatjegyű kódjával jelentkezel be.",
@@ -1044,6 +1065,9 @@ export const hu = {
       secret: "Kulcs",
       code: "Hatjegyű kód",
       code_hint: "Az a kód, amelyet a hitelesítő alkalmazás most mutat.",
+      // The set-up asks for the password too (ADR 0069), as the turn-off.
+      confirm_intro:
+        "A bekapcsoláshoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot.",
       confirm: "Megerősítés",
       cancel: "Mégse",
       enabled:
@@ -1053,8 +1077,9 @@ export const hu = {
       disable: "Kikapcsolás",
       disabled:
         "Kikapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
-      // The `401 invalid_credentials` at `code` of a turn-off: a wrong code,
-      // or one whose 30 seconds were used already (ADR 0006 §6, "Replay").
+      // The `401 invalid_credentials` at `code` of a turn-off and of the
+      // sign-in's code step (`POST /auth/totp`): a wrong code, or one whose
+      // 30 seconds were used already (ADR 0006 §6, "Replay").
       code_wrong:
         "A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját!",
       // No answer, or one without a readable envelope: a turn-on or turn-off
@@ -1306,6 +1331,13 @@ export const hu = {
     // names is in the notice above the form (`history.revert.undo`).
     invalid_revert_of:
       "A betöltött változat nem található ennek az elemnek az előzményei között, ezért a mentés nem sikerült. Kattints a „Betöltés visszavonása” gombra, és próbáld újra!",
+    // A save, an image upload or a state step of a record that was saved
+    // again since the editor read it (ADR 0064): another person, another
+    // tab, or a step of the editor elsewhere. Nothing was saved. The form
+    // keeps what was typed and says more beside its buttons
+    // (`app.form.stale_save`); a state step's screen reads the record again.
+    record_changed:
+      "Ezt az elemet azóta, hogy megnyitottad, máshol is elmentették, ezért ez a mentés nem történt meg.",
     // A label name that a live label already has (ADR 0021 §4's 409 row).
     // The comparison ignores case, so the message says so; `name` is the
     // name as sent. A dotted code: polyglot reaches it as

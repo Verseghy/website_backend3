@@ -5,10 +5,11 @@
 //! task writes from what the detector recorded.
 //!
 //! The table steps bring the real rules with their own slices, D8 the first
-//! (`import_labels.rs`); these tests pin what every one of them inherits:
-//! `apply` stops at the first problem, a dry run lists every problem and
-//! fails at its end, and the sign-off sheet holds ids, public paths and
-//! proposed resolutions, never a row's content. Most of them need no
+//! (`import_labels.rs`), then D1 and D5 (`import_post_dates.rs`); these
+//! tests pin what every one of them inherits: `apply` stops at the first
+//! problem, a dry run lists every problem and fails at its end, and the
+//! sign-off sheet holds ids, public paths, proposed resolutions and, for D1
+//! and D5, the source date, never a row's content. Most of them need no
 //! database: they end the run with the same `DefectsPart::conclude` as the
 //! task's `run`, and write the report with the task's own writer. The last
 //! two go through the task's own `run` (`tasks::import_mysql::run`), against
@@ -21,8 +22,8 @@ use std::{fs, num::NonZeroU32, os::unix::fs::PermissionsExt, path::PathBuf};
 use backend3::{
     domain::import_mysql::{
         defects::{
-            Decision, DefectDetector, DefectId, DefectRule, DefectsPart, Instance, Proposal,
-            Subject, Value,
+            Decision, DefectDetector, DefectId, DefectOutcome, DefectRule, DefectsPart, Instance,
+            Proposal, Subject, Value,
         },
         options::{CanteenAuditLocalBefore, ImportOptions, Mode},
         report::ReportParts,
@@ -113,9 +114,10 @@ fn rows() -> Vec<LegacyPost> {
     ]
 }
 
-/// A D1 rule over the synthetic posts, in the shape the posts step will
-/// have: an early post with a real date moves one day later, by default or
-/// by its entry.
+/// A D1 rule over the synthetic posts, in the shape of the posts step's
+/// (`domain::import_mysql::post_dates::EarlyDates`), but over rows that also
+/// hold a title: an early post with a real date moves one day later, by
+/// default or by its entry.
 struct EarlyDates;
 
 impl DefectRule for EarlyDates {
@@ -276,12 +278,15 @@ fn a_dry_run_lists_every_defect_problem_in_its_report_and_fails_at_its_end() {
         .collect();
     assert_eq!(outcomes, ["covered", "changed", "stale", "uncovered"]);
 
+    // D1's table shows each post's date in the current database beside the
+    // proposed one.
     let sheet = fs::read_to_string(report_dir.join("signoff.md")).expect("signoff.md");
     assert!(
         sheet.contains(&format!(
             "\n\n{}\n\n## D1: Bejegyzések egy nappal korábbi dátummal\n\n| Azonosítók | \
-             Megnyitás az élő honlapon | Javasolt megoldás |\n|---|---|---|\n| 12 | /posts/12 | \
-             2019-05-03 |\n| 14 | /posts/14 | 2020-03-03 |\n| 30 | /posts/30 | 2021-06-02 |\n",
+             Megnyitás az élő honlapon | Dátum a jelenlegi adatbázisban | Javasolt megoldás \
+             |\n|---|---|---|---|\n| 12 | /posts/12 | 2019-05-02 | 2019-05-03 |\n| 14 | /posts/14 \
+             | 2020-03-02 | 2020-03-03 |\n| 30 | /posts/30 | 2021-06-01 | 2021-06-02 |\n",
             signoff::COMPLETE
         )),
         "{sheet}"
@@ -343,7 +348,7 @@ fn apply_stops_at_the_first_problem_and_its_report_shows_how_far_it_got() {
         "{sheet}"
     );
     assert!(
-        sheet.ends_with("| 14 | /posts/14 | 2020-03-03 |\n"),
+        sheet.ends_with("| 14 | /posts/14 | 2020-03-02 | 2020-03-03 |\n"),
         "{sheet}"
     );
 }
@@ -422,10 +427,17 @@ async fn the_tasks_run_fails_a_dry_run_that_collected_a_problem_at_its_end() {
 }
 
 /// An `apply` run whose every instance is signed passes the task's own `run`,
-/// and its Defects part is complete.
+/// and its Defects part is complete. The source holds post 12, created before
+/// D1's cut-off and dated one day early, which the posts step's own D1 rule
+/// finds and the entry covers; the synthetic rule is not needed.
 #[tokio::test]
 async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
-    with_importable_source("", |ctx, url| async move {
+    // A draft, so that no CHECK of a published post asks for an author or
+    // an index image.
+    let rows = "INSERT INTO posts_data (id, title, color, images, date, created_at, updated_at, \
+                featured, published) VALUES (12, 'Szintetikus', '#111111', '[]', '2019-05-02', \
+                '2019-05-02 08:00:00', '2019-05-02 08:00:00', 0, 0);";
+    with_importable_source(rows, |ctx, url| async move {
         let source = task_pool(&url);
         let scratch = ScratchDir::new("import-defects-task-apply");
         let loaded = loaded_from(
@@ -434,19 +446,17 @@ async fn the_tasks_run_passes_a_run_whose_defect_check_holds() {
         );
         let options = options(Mode::Apply, scratch.path().join("report"));
         let mut parts = ReportParts::default();
-        let decisions = DefectDetector::new(Mode::Apply, &loaded.file)
-            .run(&EarlyDates, &rows()[..1], &mut parts.defects)
-            .expect("post 12 is signed");
-        assert_eq!(
-            decisions.get(&Subject::Post(id(12))),
-            Some(&Decision::Entry(day("2019-05-03")))
-        );
 
         run(&source, &ctx.db, &options, &loaded, &mut parts)
             .await
             .expect("nothing to refuse");
         assert!(parts.defects.is_complete());
-        assert_eq!(parts.defects.records().len(), 1);
+        let records = parts.defects.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(
+            (records[0].defect, &records[0].subject, records[0].outcome),
+            (DefectId::D1, &Subject::Post(id(12)), DefectOutcome::Covered)
+        );
         assert!(parts.source.is_some());
         source.close().await;
     })

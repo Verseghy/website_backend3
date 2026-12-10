@@ -110,7 +110,10 @@ test("one's own account has no button, and the server refuses it", async ({
   await expect(page.getByRole("button", { name: "Deaktiválás" })).toHaveCount(0)
 
   const id = /\/(\d+)\/show$/.exec(new URL(page.url()).pathname)?.[1]
-  const single = await post(page, `/${id}/deactivate`, {})
+  // Based on the stored version, so that the guard, not ADR 0064, refuses.
+  const stored = await page.request.get(`/api/admin/users/${id}`)
+  const { version } = (await stored.json()) as { version: string }
+  const single = await post(page, `/${id}/deactivate`, { version })
   expect(single.status()).toBe(403)
   expect(await single.json()).toMatchObject({ error: "user.own_state" })
   const bulk = await post(page, "/bulk-deactivate", { ids: [Number(id)] })

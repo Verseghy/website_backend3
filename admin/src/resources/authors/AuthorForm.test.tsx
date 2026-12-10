@@ -11,7 +11,7 @@
  * against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
@@ -34,6 +34,7 @@ import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
 /** An invented author with every field. */
 const AUTHOR: AuthorResponse = {
   id: 7,
+  version: "2026-11-30T08:00:00.000001Z",
   name: "Alma szakkör",
   description: "Első sor\nMásodik sor",
   image: "/storage/authors_images/0f1e.png",
@@ -49,6 +50,7 @@ const ME: MeResponse = {
   permissions: ["edit authors"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {
     authors: ["list", "show", "create", "edit", "delete", "restore", "history"],
   },
@@ -85,8 +87,9 @@ const { save_and_back, save_and_edit, save_and_new } = hu.app.form
  * @param refuse - the answer to the first save that is no upload, if it is
  *   refused.
  * @param upload - the answer to the first upload, if it is not the author.
- * @returns the memory router and the saves received so far, each as its
- *   method and path and its body, parsed, or the uploaded file.
+ * @returns the memory router, the saves received so far, each as its
+ *   method and path and its body, parsed, or the uploaded file, and the
+ *   `fields` part of each upload, parsed (ADR 0064).
  */
 function mount(
   entry: string,
@@ -94,6 +97,7 @@ function mount(
   upload?: () => Response | Promise<Response>
 ) {
   const saves: [string, unknown][] = []
+  const uploads: unknown[] = []
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname } = new URL(String(input), "https://backend3.example")
     const path = pathname.replace(/^\/api\/admin/, "")
@@ -101,6 +105,7 @@ function mount(
     if (init?.body instanceof FormData) {
       const isFirst = saves.every(([, sent]) => !(sent instanceof File))
       saves.push([`${method} ${path}`, init.body.get("file")])
+      uploads.push(JSON.parse(String(init.body.get("fields"))))
       return isFirst && upload !== undefined
         ? await upload()
         : Response.json(AUTHOR)
@@ -157,7 +162,7 @@ function mount(
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, saves }
+  return { router, saves, uploads }
 }
 
 /** The name input, once the form is on screen. */
@@ -395,7 +400,12 @@ describe("editing an author", () => {
       expect(saves).toEqual([
         [
           "PUT /authors/7",
-          { name: AUTHOR.name, description: null, image: AUTHOR.image },
+          {
+            name: AUTHOR.name,
+            description: null,
+            image: AUTHOR.image,
+            version: AUTHOR.version,
+          },
         ],
       ])
     })
@@ -411,7 +421,12 @@ describe("editing an author", () => {
       expect(saves).toEqual([
         [
           "PUT /authors/7",
-          { name: AUTHOR.name, description: AUTHOR.description, image: null },
+          {
+            name: AUTHOR.name,
+            description: AUTHOR.description,
+            image: null,
+            version: AUTHOR.version,
+          },
         ],
       ])
     })
@@ -484,6 +499,7 @@ describe("editing an author", () => {
             description: null,
             image: OLD_IMAGE,
             revert_of: 1,
+            version: AUTHOR.version,
           },
         ],
       ])
@@ -532,14 +548,67 @@ describe("a refused author", () => {
       )
     })
     await click(save_and_edit)
-    const { description, image } = AUTHOR
-    const sent = { name: `${AUTHOR.name}!`, description, image }
+    const { description, image, version } = AUTHOR
+    // Both based on the version that the upload answered (ADR 0064).
+    const sent = { name: `${AUTHOR.name}!`, description, image, version }
     await waitFor(() => {
       expect(saves).toEqual([
         ["POST /authors/7/image", expect.any(File)],
         ["PUT /authors/7", sent],
         ["PUT /authors/7", sent],
       ])
+    })
+  })
+})
+
+describe("an author saved elsewhere meanwhile (ADR 0064)", () => {
+  it("refuses the upload, keeps what was typed and chosen, and uploads it on purpose", async () => {
+    const { saves, uploads } = mount(
+      "/admin/authors/7",
+      undefined,
+      refusal(409, "record_changed")
+    )
+    await userEvent.type(await nameInput(), "!")
+    const file = new File(["x"], "kep.png", { type: "image/png" })
+    await userEvent.upload(fileInput(), file)
+    vi.spyOn(console, "error").mockImplementation(() => undefined)
+    await click(save_and_edit)
+    const notice = await screen.findByTestId("stale-save")
+    expect(notice).toHaveTextContent(hu.errors.record_changed)
+    expect(await nameInput()).toHaveValue(`${AUTHOR.name}!`)
+    expect(
+      screen.getByRole("img", { name: hu.app.form.image.chosen })
+    ).toBeInTheDocument()
+    // Nothing is sent after the refused upload.
+    expect(saves).toEqual([["POST /authors/7/image", expect.any(File)]])
+
+    await userEvent.click(
+      within(notice).getByRole("button", {
+        name: hu.app.form.stale_save.overwrite,
+      })
+    )
+    await waitFor(() => {
+      expect(saves).toHaveLength(3)
+    })
+    // On purpose the upload only; the texts are based on what it stored.
+    expect(saves.slice(1)).toEqual([
+      ["POST /authors/7/image", expect.any(File)],
+      [
+        "PUT /authors/7",
+        {
+          name: `${AUTHOR.name}!`,
+          description: AUTHOR.description,
+          image: AUTHOR.image,
+          version: AUTHOR.version,
+        },
+      ],
+    ])
+    expect(uploads).toEqual([
+      { version: AUTHOR.version },
+      { version: AUTHOR.version, overwrite: true },
+    ])
+    await waitFor(() => {
+      expect(screen.queryByTestId("stale-save")).toBeNull()
     })
   })
 })

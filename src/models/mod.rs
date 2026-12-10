@@ -56,6 +56,9 @@
 //! - [`search`]: the one case- and accent-insensitive substring match, which
 //!   every search and type-ahead uses (ADR 0020 §3); a model module without
 //!   an entity.
+//! - [`stale_save`]: the check that a save of an admin record is based on the
+//!   version that is stored, on the locked row (ADR 0064); a model module
+//!   without an entity.
 //! - [`sign_in_connections`]: the few places under which the sign-ins use the
 //!   application's database pool; a model module without an entity.
 //! - [`task_lock`]: the advisory lock every task runs under (ADR 0016 §4); a
@@ -107,6 +110,7 @@ pub mod revisions;
 pub mod roles;
 pub mod search;
 pub mod sign_in_connections;
+pub mod stale_save;
 pub mod task_lock;
 pub mod trash;
 pub mod unique_index;

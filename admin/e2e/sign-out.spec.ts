@@ -11,9 +11,9 @@
  * other sessions, and so is the own
  * account's save (§7), because the other tests sign in with the address that
  * it changes, and turning two-factor sign-in on and off (§6), which ends the
- * other sessions too and, until the sign-in asks for a code, stops the
- * account's sign-ins. Every test also passes the CSP and console guard of
- * `fixtures.ts`.
+ * other sessions too and makes the account's sign-ins ask for a code (§4),
+ * which the test computes from the shown key. Every test also passes the CSP
+ * and console guard of `fixtures.ts`.
  *
  * Why its own Playwright project: logout ends every session of the account,
  * and the suite has one account, the seed account (ADR 0040), which every
@@ -26,6 +26,8 @@
  * password change also needs `psql` on the PATH.
  */
 import { createServer } from "node:http"
+
+import type { Page } from "@playwright/test"
 
 import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
@@ -387,9 +389,13 @@ test.describe("changing the own account", () => {
         return
       }
       const { token } = (await login.json()) as { token: string }
+      const headers = { Authorization: `Bearer ${token}` }
+      // The save states the version of the account that it replaces (ADR 0064).
+      const me = await api.get(ME, { headers })
+      const { version } = (await me.json()) as { version: string }
       const restored = await api.put(ACCOUNT, {
-        headers: { Authorization: `Bearer ${token}` },
-        data: { name, email, current_password: password },
+        headers,
+        data: { name, email, current_password: password, version },
       })
       expect(restored.status()).toBe(200)
     } finally {
@@ -444,14 +450,27 @@ test.describe("turning two-factor sign-in on and off", () => {
   const CONFIRM = "/api/admin/account/totp/confirm"
   /** The turn-off's endpoint. */
   const DISABLE = "/api/admin/account/totp/disable"
+  /** The sign-in's code step (ADR 0006 §4). */
+  const TOTP = "/api/admin/auth/totp"
 
-  // A wrong code of a turn-off answers 401, which Chromium logs.
-  test.use({ expectedHttpErrors: [{ status: 401, path: DISABLE }] })
+  // A wrong password of a set-up and a wrong code of a turn-off or of the
+  // sign-in answer 401, which Chromium logs. Several answers, so in
+  // Playwright's `[value, options]` form (session-expiry.spec.ts says why).
+  test.use({
+    expectedHttpErrors: [
+      [
+        { status: 401, path: CONFIRM },
+        { status: 401, path: DISABLE },
+        { status: 401, path: TOTP },
+      ],
+      { scope: "test" },
+    ],
+  })
 
   // Turns two-factor off for the seed account, also after a failed test.
-  // Until the sign-in asks for a code, an account that has it on cannot sign
-  // in (research: DECISIONS R15 (D74)), and every later test and run signs
-  // in with the seed account. No admin route turns it off without a code.
+  // Every later test and run signs in with the seed account through
+  // `signIn`, which types no code. No admin route turns it off without a
+  // code.
   test.afterEach(async () => {
     await updateOneRow(
       `UPDATE users SET totp_secret_encrypted = NULL, totp_enabled_at = NULL, totp_last_step = NULL WHERE email = '${SEED_ACCOUNT.email}'`
@@ -479,7 +498,86 @@ test.describe("turning two-factor sign-in on and off", () => {
     }
   })
 
-  test("turns it on with the code of the shown key, and off with the password and a later code", async ({
+  /**
+   * Turns two-factor on for the signed-in seed account on „Fiókom”, with its
+   * password and the first code (ADR 0069).
+   *
+   * @param page - the signed-in page.
+   * @returns the shown key, as base32 text.
+   */
+  async function turnOn(page: Page): Promise<string> {
+    await page.getByRole("button", { name: "Profil" }).click()
+    await page.getByRole("menuitem", { name: "Fiókom" }).click()
+    const section = page.getByTestId("two-factor")
+    await section.getByRole("button", { name: "Bekapcsolás" }).click()
+    const secret =
+      (await section.getByTestId("totp-secret").textContent()) ?? ""
+    expect(secret).toMatch(/^[A-Z2-7]{32}$/)
+    await section
+      .locator('input[name="current_password"]')
+      .fill(SEED_ACCOUNT.password)
+    await section
+      .locator('input[name="code"]')
+      .fill(totpCode(secret, Date.now()))
+    await section.getByRole("button", { name: "Megerősítés" }).click()
+    await expect(section).toContainText("be van kapcsolva")
+    return secret
+  }
+
+  test("signs in with the password and then the code, and a wrong code keeps the code step", async ({
+    page,
+  }) => {
+    await signIn(page)
+    const secret = await turnOn(page)
+    await page.getByRole("button", { name: "Profil" }).click()
+    await page.getByRole("menuitem", { name: "Kijelentkezés" }).click()
+    await expect(page.getByTestId("sign-in-page")).toBeVisible()
+
+    // The password opens no session: the code step follows, with the
+    // two-factor cookie for five minutes.
+    const passwordStep = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/admin/auth/login"
+    )
+    await page.getByLabel("E-mail-cím").fill(SEED_ACCOUNT.email)
+    await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    const answered = await passwordStep
+    expect(await answered.json()).toEqual({ step: "totp" })
+    expect(await answered.headerValue("set-cookie")).toMatch(
+      /^__Host-admin_mfa=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=300$/
+    )
+    await expect(
+      page.getByRole("heading", { name: "Kétlépcsős azonosítás" })
+    ).toBeVisible()
+    const cookies = await page.context().cookies()
+    expect(cookies.map((cookie) => cookie.name)).not.toContain(SESSION_COOKIE)
+
+    // A wrong code is refused, and the step stays for the next one.
+    const code = page.getByLabel("Hatjegyű kód")
+    await code.fill(wrongTotpCode(secret, Date.now()))
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByRole("alert")).toContainText(
+      "A kód hibás, vagy már felhasználtad."
+    )
+    await expect(code).toHaveValue("")
+
+    // The turn-on used this step's code, so the app's next one signs in
+    // (ADR 0006 §6, "Replay" and "Clock skew").
+    const codeStep = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === TOTP && response.status() === 200
+    )
+    await code.fill(totpCode(secret, Date.now() + STEP_MS))
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    const signedIn = await codeStep
+    expect(await signedIn.json()).toEqual({ step: "done" })
+    await expect(page.getByTestId("dashboard")).toBeVisible()
+    const names = (await page.context().cookies()).map((cookie) => cookie.name)
+    expect(names).toContain(SESSION_COOKIE)
+    expect(names).not.toContain("__Host-admin_mfa")
+  })
+
+  test("turns it on with the password and the code of the shown key, and off with the password and a later code", async ({
     page,
   }) => {
     await signIn(page)
@@ -496,14 +594,29 @@ test.describe("turning two-factor sign-in on and off", () => {
     const secret =
       (await section.getByTestId("totp-secret").textContent()) ?? ""
     expect(secret).toMatch(/^[A-Z2-7]{32}$/)
+    const password = section.locator('input[name="current_password"]')
+    const code = section.locator('input[name="code"]')
+    const confirm = section.getByRole("button", { name: "Megerősítés" })
+    // A wrong password is refused at its input (ADR 0069), and the key
+    // stays on the page: the app that has read it goes on.
+    await password.fill(`${SEED_ACCOUNT.password}-rossz`)
+    await code.fill(totpCode(secret, Date.now()))
+    await confirm.click()
+    await expect(
+      section.getByText("A jelenlegi jelszó hibás.", { exact: false })
+    ).toBeVisible()
+    await expect(password).toHaveAttribute("aria-invalid", "true")
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(section.getByTestId("totp-secret")).toHaveText(secret)
+
     const confirmed = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === CONFIRM &&
         response.status() === 204
     )
-    const code = section.locator('input[name="code"]')
+    await password.fill(SEED_ACCOUNT.password)
     await code.fill(totpCode(secret, Date.now()))
-    await section.getByRole("button", { name: "Megerősítés" }).click()
+    await confirm.click()
     // The account's other sessions ended, and this browser has a new cookie.
     expect(await (await confirmed).headerValue("set-cookie")).toMatch(
       /^__Host-admin_session=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=7200$/
@@ -515,7 +628,6 @@ test.describe("turning two-factor sign-in on and off", () => {
     await expect(section.getByTestId("totp-secret")).toHaveCount(0)
 
     // A wrong code is refused at its input, and two-factor stays on.
-    const password = section.locator('input[name="current_password"]')
     const turnOff = section.getByRole("button", { name: "Kikapcsolás" })
     await password.fill(SEED_ACCOUNT.password)
     await code.fill(wrongTotpCode(secret, Date.now()))

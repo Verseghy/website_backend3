@@ -1,5 +1,6 @@
 //! Wire types of the browser sign-in, `POST /api/admin/auth/login`
-//! (ADR 0006 §4), of the scripts' sign-in, `POST /api/admin/auth/token`
+//! (ADR 0006 §4), and of its TOTP step, `POST /api/admin/auth/totp`
+//! ([`LoginTotpRequest`]), of the scripts' sign-in, `POST /api/admin/auth/token`
 //! (ADR 0006 §3), of the signed-in account, `GET /api/admin/auth/me`
 //! (ADR 0007 §7), and of the own password change,
 //! `POST /api/admin/auth/change-password` (ADR 0006 §6).
@@ -200,6 +201,41 @@ impl<'de> Deserialize<'de> for ChangePasswordRequest {
     }
 }
 
+/// The body of the sign-in's TOTP step, `POST /api/admin/auth/totp`: the
+/// code that the authenticator app shows now (ADR 0006 §4).
+///
+/// Read only from a JSON object with this member and no other. White space in
+/// the code is dropped; what is left must be six digits. The sign-in it
+/// completes comes in the `__Host-admin_mfa` cookie, never in the body.
+// Exported doc comment above. ADR 0006 §4 also lets the step take a
+// recovery code; that member comes with the recovery codes.
+#[derive(Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct LoginTotpRequest {
+    /// The code the app shows now, as typed.
+    pub code: String,
+}
+
+/// The members of a [`LoginTotpRequest`], read by serde's derive, which
+/// refuses any other member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginTotpFields {
+    code: String,
+}
+
+impl<'de> Deserialize<'de> for LoginTotpRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let LoginTotpFields { code } =
+            deserialize_object(deserializer, "a JSON object with the member code")?;
+        Ok(Self { code })
+    }
+}
+
 /// How many characters a new password may have, counted as Unicode
 /// characters after NFC normalisation.
 ///
@@ -272,8 +308,11 @@ pub fn unchanged_password_envelope() -> ErrorEnvelope {
 /// The step the sign-in continues with after a correct password.
 ///
 /// `done`: the full session cookie is set. `change_password`: the cookie
-/// opens only the forced password change. ADR 0006 §4 also defines the `totp`
-/// step, which this version never sends.
+/// opens only the forced password change. `totp`: two-factor sign-in is on,
+/// and `POST /api/admin/auth/totp` with the authenticator app's code comes
+/// next; the `__Host-admin_mfa` cookie carries the sign-in there, and no
+/// session cookie is set yet (ADR 0006 §4). The TOTP step answers `done` or
+/// `change_password`, never `totp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "../admin/src/bindings/")]
@@ -283,6 +322,9 @@ pub enum LoginStep {
     /// The account must set a new password first: the session cookie is a
     /// `password_change` one.
     ChangePassword,
+    /// The password is right and two-factor sign-in is on: the code comes
+    /// next, with the `mfa` cookie, which lasts five minutes.
+    Totp,
 }
 
 impl From<PasswordStep> for LoginStep {
@@ -322,6 +364,17 @@ pub enum SessionScope {
     Admin,
     /// Only the password change, `auth/me` and logout.
     PasswordChange,
+}
+
+/// What [`MeResponse`] says of the account's own row, beside who it is and what
+/// it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountState {
+    /// Whether the account's `totp_enabled_at` is set.
+    pub totp_enabled: bool,
+    /// The account's `updated_at`, the version that a save of „Fiókom” is
+    /// based on (ADR 0064).
+    pub version: DateTime<Utc>,
 }
 
 /// The signed-in account and its session, the answer of
@@ -364,6 +417,11 @@ pub struct MeResponse {
     /// that „Fiókom” offers to turn it on or off. A set-up that no code has
     /// confirmed yet does not count.
     pub totp_enabled: bool,
+    /// The version of the account that this answer shows, its `updated_at` as
+    /// an RFC 3339 instant in UTC: a save of „Fiókom” sends it back unchanged
+    /// as `version` (ADR 0064). Compare it only for equality, as text.
+    #[ts(type = "string")]
+    pub version: DateTime<Utc>,
 }
 
 /// Why a [`MeResponse`] could not be built. Either one is a defect, never a
@@ -424,7 +482,8 @@ impl MeResponse {
     /// - `table`: the access table the map is computed from:
     ///   `domain::authz::RESOURCE_ACCESS` in the application (the `auth/me`
     ///   handler passes it), a probe table in the tests.
-    /// - `totp_enabled`: whether the account's `totp_enabled_at` is set.
+    /// - `state`: whether two-factor sign-in is on, and the version of the
+    ///   account's row.
     ///
     /// It takes these values, never the account's row, so nothing else can
     /// go out: not the password hash, the TOTP secret or the database id
@@ -451,7 +510,7 @@ impl MeResponse {
         scope: session::SessionScope,
         grants: &AccountGrants,
         table: &[ResourceAccess],
-        totp_enabled: bool,
+        state: AccountState,
     ) -> Result<Self, MeResponseError> {
         let access = wire_access_map(session_access_map(scope, table, grants));
         let scope = SessionScope::try_from(scope)?;
@@ -472,7 +531,8 @@ impl MeResponse {
                 .collect(),
             is_admin: grants.is_admin(),
             access,
-            totp_enabled,
+            totp_enabled: state.totp_enabled,
+            version: state.version,
         })
     }
 }
@@ -665,6 +725,30 @@ mod tests {
     }
 
     #[test]
+    fn a_totp_step_request_has_exactly_the_code() {
+        let request: LoginTotpRequest =
+            serde_json::from_value(json!({ "code": " 123 456 " })).expect("valid");
+        // Read as sent: dropping the white space is the domain's.
+        assert_eq!(request.code, " 123 456 ");
+        for invalid in [
+            r"{}",
+            r#"{"code":123456}"#,
+            r#"{"code":null}"#,
+            r#"{"code":"123456","code":"654321"}"#,
+            r#"{"code":"123456","recovery_code":"x"}"#,
+            r#"{"code":"123456","email":"a@example.test"}"#,
+            r#"["123456"]"#,
+            r#""123456""#,
+            "null",
+        ] {
+            assert!(
+                serde_json::from_str::<LoginTotpRequest>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn the_password_envelopes_name_the_field_and_the_limit() {
         for (error, code, params, description) in [
             (
@@ -735,10 +819,25 @@ mod tests {
             let json = serde_json::to_string(&response).expect("serializes");
             assert_eq!(json, body);
         }
+        // The password step of an account with two-factor on.
+        let totp = LoginResponse {
+            step: LoginStep::Totp,
+        };
+        assert_eq!(
+            serde_json::to_string(&totp).expect("serializes"),
+            r#"{"step":"totp"}"#
+        );
     }
 
     /// An invented account's public id.
     const PID: &str = "0b9c6a1e-3f2d-4c5b-8a79-6e5d4c3b2a19";
+
+    /// The version of the probe account.
+    const VERSION: &str = "2026-12-09T08:15:30.123456Z";
+
+    fn version() -> DateTime<Utc> {
+        VERSION.parse().expect("an RFC 3339 instant")
+    }
 
     /// [`MeResponse::new`] for the invented account with `email` and
     /// `scope`, holding no role and no grant.
@@ -786,7 +885,10 @@ mod tests {
             scope,
             grants,
             PROBE_ACCESS,
-            false,
+            AccountState {
+                totp_enabled: false,
+                version: version(),
+            },
         )
     }
 
@@ -836,10 +938,12 @@ mod tests {
                 "permissions": [],
                 "is_admin": false,
                 "access": {},
-                "totp_enabled": false
+                "totp_enabled": false,
+                "version": VERSION,
             })
         );
-        // The flag is the one that the caller read from the row.
+        // The flag and the version are the ones that the caller read from the
+        // row.
         let enrolled = MeResponse::new(
             Uuid::parse_str(PID).expect("a UUID"),
             "Próba Szerkesztő".to_owned(),
@@ -847,7 +951,10 @@ mod tests {
             session::SessionScope::Admin,
             &AccountGrants::default(),
             PROBE_ACCESS,
-            true,
+            AccountState {
+                totp_enabled: true,
+                version: version(),
+            },
         )
         .expect("an address and a full session");
         assert_eq!(
@@ -1074,8 +1181,10 @@ mod tests {
         }
         assert_eq!(
             LoginStep::decl(&config),
-            r#"type LoginStep = "done" | "change_password";"#
+            r#"type LoginStep = "done" | "change_password" | "totp";"#
         );
+        let totp = LoginTotpRequest::decl(&config);
+        assert!(totp.contains("code: string"), "{totp}");
         let response = LoginResponse::decl(&config);
         assert!(response.contains("step: LoginStep"), "{response}");
         let request = LoginRequest::decl(&config);

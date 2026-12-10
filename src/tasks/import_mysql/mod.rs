@@ -52,12 +52,13 @@
 //!    with their roles and grants ([`accounts`], with V10), the authors
 //!    ([`authors`]), the labels ([`labels`], with D8's merge of duplicate
 //!    names) and the posts without their bodies and labels ([`posts`], with
-//!    the gallery, date and preview-token rules of §6.1). A step builds the
-//!    target rows with pure functions and hands them to the shared
-//!    [`writer`], which writes them with their revisions and activity entry,
-//!    sets the sequence, runs the checks V1 to V3 (and V4 for the posts),
-//!    and looks for the files that the rows name below `storage_root` (V7,
-//!    [`files`]);
+//!    the gallery, date and preview-token rules of §6.1, after D1 and D5
+//!    resolve the dates that are one day early or the 1970 sentinel). A
+//!    step builds the target rows with pure functions and hands them to the
+//!    shared [`writer`], which writes them with their revisions and activity
+//!    entry, sets the sequence, runs the checks V1 to V3 (and V4 for the
+//!    posts), and looks for the files that the rows name below
+//!    `storage_root` (V7, [`files`]);
 //! 5. concludes the run, last: a run that collected a defect problem, a row
 //!    that a rule of the target refuses or a missing file fails here, naming
 //!    every one (`ReportParts::conclude`). Only a dry run can collect the
@@ -66,12 +67,12 @@
 //!    (§10).
 //!
 //! The other table steps follow. Each brings the defect rules of its tables,
-//! as the labels step brings D8, and runs them through the run's one
-//! `DefectDetector`, built from its mode and the validated resolution file
-//! (`domain::import_mysql::defects`). Until they arrive their tables stay
-//! empty. The rows of a legacy table are read with [`source::select_rows`] on
-//! the session's connection, the source query layer, which reads only the
-//! tables of the source allow-list
+//! as the labels step brings D8 and the posts step D1 and D5, and runs them
+//! through the run's one `DefectDetector`, built from its mode and the
+//! validated resolution file (`domain::import_mysql::defects`). Until they
+//! arrive their tables stay empty. The rows of a legacy table are read with
+//! [`source::select_rows`] on the session's connection, the source query
+//! layer, which reads only the tables of the source allow-list
 //! (`domain::import_mysql::source_tables`; the newsletter is never read,
 //! NWS-01). `tests/architecture.rs` fails when a file of this module other
 //! than `source.rs` and `session.rs` builds or sends a statement to the
@@ -256,7 +257,7 @@ pub async fn run(
         accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
         authors::import(&writer, &legacy_authors, parts).await?;
         labels::import(&writer, &detector, &legacy_labels, parts).await?;
-        posts::import(&writer, &legacy_posts, new_preview_token, parts).await?;
+        posts::import(&writer, &detector, &legacy_posts, new_preview_token, parts).await?;
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected (`apply` stopped at the first),
         // and V7 over every table before a missing file fails either mode.

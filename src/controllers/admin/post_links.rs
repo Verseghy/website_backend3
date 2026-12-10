@@ -20,7 +20,9 @@
 //!
 //! The new token replaces the old one, which ends the old link, and writes a
 //! `preview_link_regenerated` entry with the signed-in account as its actor
-//! (`models::posts`, ADR 0011 §5). It takes no body. The refusals, in order:
+//! (`models::posts`, ADR 0011 §5). It takes no body: it leaves the post's
+//! `updated_at` and `updated_by` as they are and writes no revision (ADR
+//! 0068), so it states no version (ADR 0064 §4). The refusals, in order:
 //! an id that is not a live post's is `404 not_found`, and a published post is
 //! `409 post.not_draft`, before anything is written: only a draft has a
 //! preview link (ADR 0018 §1.5, its state diagram). A token and an entry go

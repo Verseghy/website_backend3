@@ -23,11 +23,18 @@ export const ACCOUNT_STATE_METHODS = [
 export interface AccountStateParams {
   /** The account. */
   readonly id: Identifier
+  /**
+   * The version of the account that the screen shows (`UserResponse`'s
+   * `version`): a step over an account saved again since is refused as
+   * `409 record_changed` (ADR 0064), also when it would change nothing.
+   */
+  readonly version: string
 }
 
 /**
  * The methods; they reject as every call of the provider does. An account that
- * is already as asked is done, too.
+ * is already as asked is done, too, when the version is its own: the answer
+ * then carries the version that the step sent.
  */
 export interface AccountStateMethods {
   /** Lets a deactivated account sign in again, and returns it. */

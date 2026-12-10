@@ -4,8 +4,9 @@
 //! A correct password answers `{"step":"done"}` with the session cookie,
 //! whose token Loco's `JWTWithUser` extractor accepts from the cookie and
 //! from a Bearer header. Every credential failure answers byte for byte the
-//! same `401`, including, for now, the right password of an account with
-//! two-factor on or a forced password change. A body that is not
+//! same `401`, a wrong password of an account with two-factor on included;
+//! its right password answers the code step, which `auth_totp.rs` tests
+//! (ADR 0006 §4). A body that is not
 //! `{email, password}` answers byte for byte the same `422`, and one above
 //! the admin API's 4 MiB JSON body limit `413` (research: DECISIONS R15
 //! (D74); ADR 0023 §5). Every account and password here is invented.
@@ -183,9 +184,8 @@ async fn every_failed_sign_in_gets_the_same_401() {
             new.password_hash = ActiveValue::Set(None);
         })
         .await;
-        // Until the two-factor step exists, such an account gets no session
-        // from the password alone, but the same 401 as a wrong password
-        // (research: DECISIONS R15 (D74)), also when its password is due.
+        // A wrong password of an account with two-factor on gets the same
+        // 401: only the right one leads to the code step.
         account(&ctx, "ketlepcsos@example.test", |new| {
             new.totp_enabled_at = ActiveValue::Set(Some(instant().fixed_offset()));
             new.must_change_password = ActiveValue::Set(true);
@@ -227,8 +227,8 @@ async fn every_failed_sign_in_gets_the_same_401() {
                 login(&server, "fuggo@example.test", PASSWORD).await,
             ),
             (
-                "two-factor on",
-                login(&server, "ketlepcsos@example.test", PASSWORD).await,
+                "two-factor on, wrong password",
+                login(&server, "ketlepcsos@example.test", "rossz jelszó 2026").await,
             ),
             (
                 "expired temporary password",

@@ -15,9 +15,17 @@
  * - `checkError` signs the user out on `401` only, never on `403` (ADR 0006,
  *   "Follow-up work"): a `403` is a permission refusal that the screen shows
  *   in Hungarian (ADR 0007), and the session is still good.
+ * - An account with two-factor on signs in in two steps (ADR 0006 §4): the
+ *   password step answers `totp` and opens no session, so `login` rejects
+ *   with {@link TotpStepRequired} and the sign-in page asks for the code of
+ *   the authenticator app; `login` with that code posts `/auth/totp`, which
+ *   opens the session. The code step names its refusals
+ *   ({@link totpStepError}): a wrong or used code, and a step whose five
+ *   minutes are over, which starts again from the password.
  * - A failed sign-in shows the generic `errors.invalid_credentials` for every
- *   `401`, whatever the body says, so the screen tells nothing about which
- *   part was wrong (ADR 0006 §4, "Same answer for every failure"). Any other
+ *   `401` of the password step, whatever the body says, so the screen tells
+ *   nothing about which part was wrong (ADR 0006 §4, "Same answer for every
+ *   failure"). Any other
  *   answer that carries an error envelope shows the envelope's own code
  *   (ADR 0021 §4): a refused body (`422 invalid_body`, `413 body_too_large`),
  *   and a `5xx` whose body is an envelope too. A network failure, and any
@@ -82,7 +90,8 @@
  *   and nothing signs out on it. The dialog signs in again with
  *   `resumeSession`, for the account whose session ended, which
  *   `sessionAccount` names: the account of the last `/auth/me` answer that
- *   the provider kept. The waiting requests are sent again only when that
+ *   the provider kept, with the code too when its two-factor is on. The
+ *   waiting requests are sent again only when that
  *   same account holds a full `admin` session again (`resumed`); otherwise
  *   (`restart`) the dialog ends the new session with the confirmed
  *   sign-out. Both rules, with „Kilépés” as the same confirmed sign-out, are
@@ -149,8 +158,9 @@
  *   once, and the provider keeps none of it. Turning it on or off ends every
  *   other session and sets this one's new cookie, as a password change does,
  *   and then reads `/auth/me` again, whose `totp_enabled` the page shows. A
- *   wrong password or code of a turn-off answers `401 invalid_credentials`,
- *   which is no ended session either.
+ *   wrong password of either (ADR 0069 for turning it on), or a wrong code
+ *   of a turn-off, answers `401 invalid_credentials`, which is no ended
+ *   session either.
  * - `resetPassword` posts the use of a one-time reset link (ADR 0006 §5). It
  *   needs no session and opens none, so it changes nothing that the provider
  *   keeps. The token goes in the body, never in a URL.
@@ -173,11 +183,13 @@ import type { ChangePasswordRequest } from "@/bindings/ChangePasswordRequest"
 import type { LoginRequest } from "@/bindings/LoginRequest"
 import type { LoginResponse } from "@/bindings/LoginResponse"
 import type { LoginStep } from "@/bindings/LoginStep"
+import type { LoginTotpRequest } from "@/bindings/LoginTotpRequest"
 import type { MeResponse } from "@/bindings/MeResponse"
 import type { ResetPasswordRequest } from "@/bindings/ResetPasswordRequest"
 import type { TotpConfirmRequest } from "@/bindings/TotpConfirmRequest"
 import type { TotpDisableRequest } from "@/bindings/TotpDisableRequest"
 import type { TotpStartResponse } from "@/bindings/TotpStartResponse"
+import { RECORD_CHANGED, isVersion } from "@/data-provider/stale-save"
 import type { MessageKey } from "@/i18n/keys"
 
 import { decideAccess } from "./access"
@@ -193,6 +205,11 @@ import {
 
 /** The sign-in endpoint, relative to the API base path. */
 export const LOGIN_PATH = "/auth/login"
+/**
+ * The sign-in's two-factor step, relative to the API base path: the code of
+ * the authenticator app, after a `totp` answer of {@link LOGIN_PATH}.
+ */
+export const TOTP_PATH = "/auth/totp"
 /** The signed-in account's endpoint, relative to the API base path. */
 export const ME_PATH = "/auth/me"
 /** The sign-out endpoint, relative to the API base path. */
@@ -259,11 +276,23 @@ export const CURRENT_PASSWORD_WRONG_KEY =
 export const TWO_FACTOR_FAILED_KEY =
   "auth.two_factor.failed" satisfies MessageKey
 /**
- * The message of a turn-off's `401 invalid_credentials` at `code`: the code
- * is wrong, or its 30 seconds were used already.
+ * The message of a `401 invalid_credentials` at `code`, of a turn-off or of
+ * the sign-in's code step (`POST /auth/totp`, {@link totpStepError}): the
+ * code is wrong, or its 30 seconds were used already.
  */
 export const TOTP_CODE_WRONG_KEY =
   "auth.two_factor.code_wrong" satisfies MessageKey
+/**
+ * What the sign-in's code step says: the password was right, and the code of
+ * the authenticator app comes next.
+ */
+export const TOTP_STEP_KEY = "auth.sign_in.totp_intro" satisfies MessageKey
+/**
+ * The message of a code step that cannot go on: its five minutes are over,
+ * or the account changed since the password step (`401 unauthorized`).
+ */
+export const TOTP_STEP_EXPIRED_KEY =
+  "auth.sign_in.totp_expired" satisfies MessageKey
 
 /**
  * The `params` that ask `logout` to end the session on the server: what the
@@ -280,8 +309,18 @@ export const SIGN_OUT_PARAMS = Object.freeze({ endSession: true } as const)
 export interface SignInParams extends LoginRequest {
   /**
    * Called once the server accepted the sign-in, before `login` resolves and
-   * so before ra-core opens a page. Never sent to the server.
+   * so before ra-core opens a page. Never sent to the server. Not called
+   * when the sign-in goes on with the code ({@link TotpStepRequired}).
    */
+  readonly onSignedIn?: () => void
+}
+
+/**
+ * What the sign-in page's code step passes to `login`, after `login` with
+ * {@link SignInParams} rejected with {@link TotpStepRequired}.
+ */
+export interface CodeSignInParams extends LoginTotpRequest {
+  /** As {@link SignInParams.onSignedIn}: called once the code opened a session. */
   readonly onSignedIn?: () => void
 }
 
@@ -394,17 +433,43 @@ export class SignInError extends Error {
   readonly status: number | null
   /** What the sign-in screen shows. */
   readonly display: UiMessage
+  /**
+   * Whether the sign-in must start again from the password: a code step
+   * whose five minutes are over, or whose account changed since the password
+   * step. The code alone can no longer complete it.
+   */
+  readonly restart: boolean
 
   /**
    * @param status - the HTTP status of the answer, or `null` when the request
    *   failed before an answer arrived.
    * @param display - the message to show.
+   * @param restart - see {@link SignInError.restart}; `false` unless given.
    */
-  constructor(status: number | null, display: UiMessage) {
+  constructor(status: number | null, display: UiMessage, restart = false) {
     super(display.kind === "key" ? display.key : display.text)
     this.name = "SignInError"
     this.status = status
     this.display = display
+    this.restart = restart
+  }
+}
+
+/**
+ * The rejection of a right password whose account signs in with two-factor
+ * (ADR 0006 §4, the `totp` step): no session is open yet. The server has set
+ * the two-factor step's own cookie, for five minutes, and the sign-in goes
+ * on with the code of the authenticator app: `login` with
+ * {@link CodeSignInParams} on the sign-in page, or `resumeSession` again with
+ * the code in the in-place sign-in.
+ *
+ * A rejection, not a resolved `login`: ra-core's `useLogin` opens the next
+ * page whenever `login` resolves.
+ */
+export class TotpStepRequired extends Error {
+  constructor() {
+    super(TOTP_STEP_KEY)
+    this.name = "TotpStepRequired"
   }
 }
 
@@ -469,18 +534,39 @@ export class AccountError extends Error {
   readonly field: keyof AccountRequest | null
   /** What the account page shows, at the field's input if there is one. */
   readonly display: UiMessage
+  /**
+   * Whether the account was saved again since the page read it
+   * (`409 record_changed`, ADR 0064): the page then offers to load it or to
+   * save over it.
+   */
+  readonly recordChanged: boolean
 
   /**
    * @param field - the refused request member, or `null` for a failure of
    *   the whole request.
    * @param display - the message to show.
+   * @param recordChanged - see {@link recordChanged}; `false` by default.
    */
-  constructor(field: keyof AccountRequest | null, display: UiMessage) {
+  constructor(
+    field: keyof AccountRequest | null,
+    display: UiMessage,
+    recordChanged = false
+  ) {
     super(display.kind === "key" ? display.key : display.text)
     this.name = "AccountError"
     this.field = field
     this.display = display
+    this.recordChanged = recordChanged
   }
+}
+
+/**
+ * The own account as a save of „Fiókom” stored it: the session's account and
+ * its new version, which the next save of the page is based on (ADR 0064).
+ */
+export interface SavedAccount extends SessionAccount {
+  /** The account's version after the save. */
+  readonly version: string
 }
 
 /**
@@ -573,6 +659,11 @@ export interface SessionAccount {
   readonly name: string
   /** The sign-in address. */
   readonly email: string
+  /**
+   * Whether two-factor sign-in was on at that answer, so the in-place
+   * sign-in asks for the code at once.
+   */
+  readonly totpEnabled: boolean
 }
 
 /**
@@ -589,10 +680,9 @@ export interface SessionAccount {
  *   sign-out, and ra-core then shows the sign-in page.
  *
  * Only the account whose session ended may continue: the maintainer's
- * answer of 2026-11-15 (research: DECISIONS R37 (D158)).
- *
- * A `totp` step is a failed sign-in until the slice that adds it teaches
- * `login` and `resumeSession` about it (see `KNOWN_LOGIN_STEPS`).
+ * answer of 2026-11-15 (research: DECISIONS R37 (D158)). For an account
+ * with two-factor on, the session opens only with the code (the `totp`
+ * step), and the step that the code opened decides as above.
  */
 export type ResumeOutcome = "resumed" | "restart"
 
@@ -627,22 +717,30 @@ export interface BackendAuthProvider extends AuthProvider {
   hadSession(): boolean
   /**
    * Signs {@link BackendAuthProvider.sessionAccount} in again with
-   * `password` (`POST /auth/login`), then asks `/auth/me` who holds the new
-   * session. It never waits for the dialog: the dialog is what calls it.
-   * Both requests together are bounded by the `resumeTimeoutMs` option
-   * ({@link RESUME_TIMEOUT_MS}). The remembered account and the kept access
-   * answer change only on `resumed`, so after a `restart` they still belong
-   * to the account whose session ended.
+   * `password` (`POST /auth/login`), and, when the account signs in with
+   * two-factor, with `code` (`POST /auth/totp`), then asks `/auth/me` who
+   * holds the new session. It never waits for the dialog: the dialog is what
+   * calls it. All the requests together are bounded by the `resumeTimeoutMs`
+   * option ({@link RESUME_TIMEOUT_MS}). The remembered account and the kept
+   * access answer change only on `resumed`, so after a `restart` they still
+   * belong to the account whose session ended.
    *
    * @param password - the password as typed.
+   * @param code - the code of the authenticator app as typed, or
+   *   `undefined` when the dialog did not ask for one. Sent only when the
+   *   password step answers `totp`.
    * @returns `resumed` or `restart`; see {@link ResumeOutcome}.
+   * @throws {TotpStepRequired} when the account signs in with two-factor and
+   *   `code` is `undefined`: two-factor was turned on after the page read the
+   *   account.
    * @throws {SignInError} when the sign-in failed, with the message the
    *   sign-in screen would show, or with `auth.sign_in.failed` when no
    *   account is known, no answer came within the timeout, or `/auth/me`
    *   could not be read after it.
-   * @throws {TypeError} when `password` is not a string.
+   * @throws {TypeError} when `password` is not a string, or `code` is
+   *   neither a string nor `undefined`.
    */
-  resumeSession(password: string): Promise<ResumeOutcome>
+  resumeSession(password: string, code?: string): Promise<ResumeOutcome>
   /**
    * Posts `/auth/change-password`: gives the signed-in account a new
    * password. The account's other sessions end; this one goes on with the
@@ -687,13 +785,15 @@ export interface BackendAuthProvider extends AuthProvider {
    * Every session goes on. When this one has ended, the request waits for the
    * in-place sign-in and is sent again.
    *
-   * @param request - the name and the address as typed, and for a new address
-   *   the current password.
-   * @returns the account as the server stored it.
+   * @param request - the name and the address as typed, for a new address
+   *   the current password, and the version of the account that the page
+   *   read, with `overwrite: true` to save over a newer one (ADR 0064).
+   * @returns the account as the server stored it, with its new version.
    * @throws {AccountError} unless the server answered the saved account, with
-   *   the message to show and the input it belongs to.
+   *   the message to show and the input it belongs to, and whether the
+   *   account was saved again since the page read it.
    */
-  updateAccount(request: AccountRequest): Promise<SessionAccount>
+  updateAccount(request: AccountRequest): Promise<SavedAccount>
   /**
    * Posts `/account/totp/start`: a new two-factor secret for the signed-in
    * account, which replaces one that a set-up left unconfirmed. Two-factor
@@ -705,12 +805,13 @@ export interface BackendAuthProvider extends AuthProvider {
    */
   startTotp(): Promise<TotpStartResponse>
   /**
-   * Posts `/account/totp/confirm`: turns two-factor sign-in on with one code
-   * of the started secret. The account's other sessions end; this one goes
-   * on with the cookie that the answer sets. It then reads `/auth/me` again,
-   * as {@link BackendAuthProvider.disableTotp} does.
+   * Posts `/account/totp/confirm`: turns two-factor sign-in on with the
+   * current password and one code of the started secret (ADR 0069). The
+   * account's other sessions end; this one goes on with the cookie that the
+   * answer sets. It then reads `/auth/me` again, as
+   * {@link BackendAuthProvider.disableTotp} does.
    *
-   * @param request - the code as typed.
+   * @param request - the password and the code as typed.
    * @throws {TwoFactorError} unless the server answered `204`, with the
    *   message to show and the input it belongs to.
    */
@@ -753,6 +854,11 @@ export interface AdminIdentity extends UserIdentity {
   readonly scope: MeResponse["scope"]
   /** Whether two-factor sign-in is on for the account (ADR 0006 §6). */
   readonly totpEnabled: boolean
+  /**
+   * The version of the account, which a save of „Fiókom” sends back
+   * (ADR 0064).
+   */
+  readonly version: string
 }
 
 /**
@@ -768,7 +874,7 @@ function loginRequest(params: unknown): LoginRequest {
   const password = (params as { password?: unknown } | null)?.password
   if (typeof email !== "string" || typeof password !== "string") {
     throw new TypeError(
-      "authProvider.login expects { email: string, password: string }, the values of the sign-in form."
+      "authProvider.login expects { email: string, password: string }, the values of the sign-in form, or { code: string }, the value of its code step."
     )
   }
   return { email, password }
@@ -778,14 +884,37 @@ function loginRequest(params: unknown): LoginRequest {
  * Every step of the generated `LoginStep` union that this build handles.
  *
  * Why a `Record` over the union: the Rust `LoginStep` is the contract
- * (ADR 0005), and ADR 0006 §4 plans one more step, `totp`. When the Rust
- * enum gains it, the regenerated binding makes this object incomplete, so
- * `npm run typecheck` fails here until `login` handles the new step, instead
- * of the provider quietly treating it as a failed sign-in.
+ * (ADR 0005). When the Rust enum gains a step, the regenerated binding makes
+ * this object incomplete, so `npm run typecheck` fails here until `login`
+ * handles the new step, instead of the provider quietly treating it as a
+ * failed sign-in.
  */
 const KNOWN_LOGIN_STEPS: Readonly<Record<LoginStep, true>> = {
   done: true,
   change_password: true,
+  totp: true,
+}
+
+/**
+ * Reads what the sign-in page passed to `login`: the password step's
+ * values, or the code step's.
+ *
+ * @param params - what ra-core's `useLogin` passes on from the form.
+ * @returns the request body of `/auth/login` or of `/auth/totp`.
+ * @throws {TypeError} when `params` holds neither two strings `email` and
+ *   `password` nor one string `code`: the sign-in page always sends one of
+ *   them, so anything else is a programming error.
+ */
+function signInRequest(
+  params: unknown
+):
+  | { readonly step: "password"; readonly body: LoginRequest }
+  | { readonly step: "code"; readonly body: LoginTotpRequest } {
+  const code = (params as { code?: unknown } | null)?.code
+  if (typeof code === "string") {
+    return { step: "code", body: { code } }
+  }
+  return { step: "password", body: loginRequest(params) }
 }
 
 /**
@@ -825,7 +954,7 @@ export function parseMeResponse(body: unknown): MeResponse | undefined {
     return undefined
   }
   const member = body as Record<string, unknown>
-  const { pid, name, email, scope, is_admin, totp_enabled } = member
+  const { pid, name, email, scope, is_admin, totp_enabled, version } = member
   const roles = readRoles(member.roles)
   const permissions = readPermissions(member.permissions)
   const access = readAccess(member.access)
@@ -839,7 +968,8 @@ export function parseMeResponse(body: unknown): MeResponse | undefined {
     permissions === undefined ||
     typeof is_admin !== "boolean" ||
     access === undefined ||
-    typeof totp_enabled !== "boolean"
+    typeof totp_enabled !== "boolean" ||
+    !isVersion(version)
   ) {
     return undefined
   }
@@ -853,6 +983,7 @@ export function parseMeResponse(body: unknown): MeResponse | undefined {
     is_admin,
     access,
     totp_enabled,
+    version,
   }
 }
 
@@ -887,6 +1018,22 @@ export function parseTotpStartResponse(
 }
 
 /**
+ * The account that an `/auth/me` answer names, as the in-place sign-in and
+ * the own account's page see it.
+ *
+ * @param me - the answer.
+ * @returns its public id, name, address and two-factor flag.
+ */
+function sessionAccountOf(me: MeResponse): SessionAccount {
+  return {
+    pid: me.pid,
+    name: me.name,
+    email: me.email,
+    totpEnabled: me.totp_enabled,
+  }
+}
+
+/**
  * Whether two `/auth/me` answers let the account do the same things.
  *
  * @param before - the answer the provider held.
@@ -918,6 +1065,38 @@ export function signInFailureMessage(status: number, body: unknown): UiMessage {
   return envelope === undefined
     ? keyMessage(SIGN_IN_FAILED_KEY)
     : envelopeMessage(envelope)
+}
+
+/**
+ * The rejection for an answer of the sign-in's code step (`/auth/totp`)
+ * that was not `200`.
+ *
+ * Unlike the password step, the code step tells its refusals apart: the
+ * password was right, so naming the wrong code tells nothing about it.
+ *
+ * @param status - the HTTP status.
+ * @param body - the parsed JSON body, or `undefined` when it was not JSON.
+ * @returns `auth.two_factor.code_wrong` for an `invalid_credentials` (a
+ *   wrong code, or one whose 30 seconds were used already); for any other
+ *   `401`, `auth.sign_in.totp_expired` with {@link SignInError.restart}
+ *   set; the envelope's message for any other refusal that carries one (too
+ *   many attempts, a code that is not six digits); otherwise
+ *   `auth.sign_in.failed`.
+ */
+export function totpStepError(status: number, body: unknown): SignInError {
+  const envelope = parseErrorEnvelope(body)
+  if (envelope?.error === "invalid_credentials") {
+    return new SignInError(status, keyMessage(TOTP_CODE_WRONG_KEY))
+  }
+  if (status === 401) {
+    return new SignInError(status, keyMessage(TOTP_STEP_EXPIRED_KEY), true)
+  }
+  return new SignInError(
+    status,
+    envelope === undefined
+      ? keyMessage(SIGN_IN_FAILED_KEY)
+      : envelopeMessage(envelope)
+  )
 }
 
 /**
@@ -992,7 +1171,8 @@ export function accountError(body: unknown): AccountError {
     field === "name" || field === "email" || field === "current_password"
       ? field
       : null,
-    envelopeMessage(envelope)
+    envelopeMessage(envelope),
+    envelope.error === RECORD_CHANGED
   )
 }
 
@@ -1232,7 +1412,7 @@ export function createAuthProvider(
   const keep = (me: MeResponse): void => {
     const before = current
     current = me
-    account = { pid: me.pid, name: me.name, email: me.email }
+    account = sessionAccountOf(me)
     signedOutHere = false
     hadSession = true
     if (before !== undefined && !sameAccess(before, me)) {
@@ -1543,10 +1723,7 @@ export function createAuthProvider(
         signInFailureMessage(response.status, answer)
       )
     }
-    // The two-factor step (ADR 0006 §4) arrives with its own screen. Until
-    // then a `totp` answer is a failed sign-in here, on the sign-in screen
-    // and in the in-place sign-in alike. An answer this build cannot read is
-    // a failed sign-in, not a session.
+    // An answer this build cannot read is a failed sign-in, not a session.
     const step = parseLoginResponse(answer)?.step
     if (step === undefined) {
       throw new SignInError(response.status, keyMessage(SIGN_IN_FAILED_KEY))
@@ -1554,10 +1731,65 @@ export function createAuthProvider(
     return step
   }
 
+  /**
+   * Posts the code of the authenticator app to `/auth/totp`, the sign-in's
+   * two-factor step, which reads the cookie of the password step and sets
+   * the session cookie (ADR 0006 §4).
+   *
+   * @param body - the request body.
+   * @param signal - ends the request; the in-place sign-in's timeout. The
+   *   sign-in screen passes none.
+   * @returns the step that the session opened: `done` or `change_password`.
+   * @throws {SignInError} as {@link totpStepError} says, and with
+   *   `auth.sign_in.failed` when no answer arrived or a `200` carries no
+   *   step that opens a session.
+   */
+  const signInWithCode = async (
+    body: LoginTotpRequest,
+    signal?: AbortSignal
+  ): Promise<LoginStep> => {
+    let response: Response
+    try {
+      response = await fetch(`${apiBaseUrl}${TOTP_PATH}`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        ...(signal === undefined ? {} : { signal }),
+      })
+    } catch {
+      throw new SignInError(null, keyMessage(SIGN_IN_FAILED_KEY))
+    }
+    const answer = await readJson(response)
+    if (!response.ok) {
+      throw totpStepError(response.status, answer)
+    }
+    // The code completes the sign-in: a second `totp` would be a broken
+    // server, and no session to go on with.
+    const step = parseLoginResponse(answer)?.step
+    if (step === undefined || step === "totp") {
+      throw new SignInError(response.status, keyMessage(SIGN_IN_FAILED_KEY))
+    }
+    return step
+  }
+
   return {
     async login(params: unknown) {
-      // Either step opens a session, and `/auth/me` says which.
-      await signIn(loginRequest(params))
+      const request = signInRequest(params)
+      if (request.step === "password") {
+        // The password alone opens no session for an account with
+        // two-factor on: the page asks for the code, and the session that
+        // the page had (if any) stays until the code opens the next one.
+        if ((await signIn(request.body)) === "totp") {
+          throw new TotpStepRequired()
+        }
+      } else {
+        await signInWithCode(request.body)
+      }
+      // Either step that opens a session does, and `/auth/me` says which.
       // A new session, perhaps of another account: nothing kept from before
       // may answer for it. The next checkAuth reads its /auth/me.
       leaveSession(false)
@@ -1667,6 +1899,7 @@ export function createAuthProvider(
         email: me.email,
         scope: me.scope,
         totpEnabled: me.totp_enabled,
+        version: me.version,
       }
     },
 
@@ -1674,10 +1907,18 @@ export function createAuthProvider(
 
     hadSession: () => hadSession,
 
-    async resumeSession(password: string): Promise<ResumeOutcome> {
+    async resumeSession(
+      password: string,
+      code?: string
+    ): Promise<ResumeOutcome> {
       if (typeof password !== "string") {
         throw new TypeError(
           "authProvider.resumeSession expects the password as a string, the value of the dialog's password input."
+        )
+      }
+      if (code !== undefined && typeof code !== "string") {
+        throw new TypeError(
+          "authProvider.resumeSession expects the code as a string, the value of the dialog's code input, or undefined when the dialog shows none."
         )
       }
       const expected = account
@@ -1693,7 +1934,17 @@ export function createAuthProvider(
       // A sign-out while the sign-in is on its way ends this session's
       // claim on the kept answer.
       const sentIn = generation
-      const step = await signIn({ email: expected.email, password }, signal)
+      let step = await signIn({ email: expected.email, password }, signal)
+      if (step === "totp") {
+        if (code === undefined) {
+          // Two-factor was turned on since the page read the account: the
+          // dialog asks for the code and signs in again.
+          throw new TotpStepRequired()
+        }
+        // Within the same bound: the code step reads the cookie that the
+        // password step has just set.
+        step = await signInWithCode({ code }, signal)
+      }
       if (step !== "done") {
         // The new session can only change the password: the open page cannot
         // go on with it.
@@ -1770,7 +2021,7 @@ export function createAuthProvider(
       }
     },
 
-    async updateAccount(request: AccountRequest): Promise<SessionAccount> {
+    async updateAccount(request: AccountRequest): Promise<SavedAccount> {
       const began = sessionExpiry.round()
       const sentIn = generation
       const send = async () => {
@@ -1785,7 +2036,7 @@ export function createAuthProvider(
           dropReads()
           keep(me)
         }
-        return { pid: me.pid, name: me.name, email: me.email }
+        return { ...sessionAccountOf(me), version: me.version }
       }
       return answerUnlessLeft(send(), sessionExpiry, began)
     },

@@ -2,12 +2,15 @@
 //!
 //! `PUT /api/admin/account` reads an [`AccountRequest`] and answers the saved
 //! account as the `MeResponse` of `GET /api/admin/auth/me` (`super::auth`).
+//! The request states the version of the account that the page read, which
+//! `MeResponse` sends (ADR 0064).
 //! A wrong current password is answered with
 //! `super::auth::wrong_current_password_envelope`, and an address that another
 //! account has with [`email_taken_envelope`].
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer};
 use ts_rs::TS;
 
@@ -15,10 +18,11 @@ use super::{
     error::{ErrorCode, ErrorEnvelope, ErrorParam},
     write::deserialize_object,
 };
-use crate::domain::users::EMAIL_FIELD;
+use crate::domain::{stale_save::BasedOn, users::EMAIL_FIELD};
 
-/// The body of the own account's save: the name, the e-mail address, and for
-/// a new address the current password.
+/// The body of the own account's save: the name, the e-mail address, for a new
+/// address the current password, and the version of the account that the page
+/// read (ADR 0064).
 ///
 /// Read only from a JSON object with these members and no other. The server
 /// trims the name (1 to 191 characters) and the address (at most 254). A save
@@ -37,6 +41,21 @@ pub struct AccountRequest {
     /// The password the account has now, as typed.
     #[ts(optional)]
     pub current_password: Option<String>,
+    /// The account's `updated_at` as the page read it, from `auth/me`'s
+    /// `version`, an RFC 3339 instant.
+    #[ts(type = "string")]
+    pub version: DateTime<Utc>,
+    /// `true` to save even when the account was saved again after `version`.
+    #[ts(optional)]
+    pub overwrite: Option<bool>,
+}
+
+impl AccountRequest {
+    /// What the save is based on.
+    #[must_use]
+    pub fn based_on(&self) -> BasedOn {
+        BasedOn::new(self.version, self.overwrite.unwrap_or(false))
+    }
 }
 
 /// The members of an [`AccountRequest`], read by serde's derive, which
@@ -47,6 +66,8 @@ struct AccountFields {
     name: String,
     email: String,
     current_password: Option<String>,
+    version: DateTime<Utc>,
+    overwrite: Option<bool>,
 }
 
 impl<'de> Deserialize<'de> for AccountRequest {
@@ -59,15 +80,19 @@ impl<'de> Deserialize<'de> for AccountRequest {
             name,
             email,
             current_password,
+            version,
+            overwrite,
         } = deserialize_object(
             deserializer,
-            "a JSON object with the members name, email and, for a new address, \
+            "a JSON object with the members name, email, version and, for a new address, \
              current_password",
         )?;
         Ok(Self {
             name,
             email,
             current_password,
+            version,
+            overwrite,
         })
     }
 }
@@ -98,24 +123,40 @@ mod tests {
     use super::*;
     use crate::domain::users::{CURRENT_PASSWORD_FIELD, NAME_FIELD};
 
+    /// The version that the probe saves are based on.
+    const VERSION: &str = "2026-12-09T08:15:30.123456Z";
+
+    fn version() -> DateTime<Utc> {
+        VERSION.parse().expect("an RFC 3339 instant")
+    }
+
     #[test]
-    fn a_request_has_the_name_the_address_and_perhaps_the_password() {
+    fn a_request_has_the_name_the_address_the_version_and_perhaps_the_password() {
         let body = json!({
             NAME_FIELD: " Anna ",
             EMAIL_FIELD: "anna@example.test",
             CURRENT_PASSWORD_FIELD: " x ",
+            "version": VERSION,
         });
         let request: AccountRequest = serde_json::from_value(body).expect("valid");
         // Read as sent: trimming and checking are the domain's.
         assert_eq!(request.name, " Anna ");
         assert_eq!(request.email, "anna@example.test");
         assert_eq!(request.current_password.as_deref(), Some(" x "));
-        for body in [
-            r#"{"name":"a","email":"b"}"#,
-            r#"{"name":"a","email":"b","current_password":null}"#,
+        assert_eq!(request.based_on(), BasedOn::new(version(), false));
+        for (body, overwrite) in [
+            (
+                json!({"name": "a", "email": "b", "version": VERSION}),
+                false,
+            ),
+            (
+                json!({"name": "a", "email": "b", "current_password": null, "version": VERSION, "overwrite": true}),
+                true,
+            ),
         ] {
-            let request: AccountRequest = serde_json::from_str(body).expect(body);
-            assert!(request.current_password.is_none(), "{body}");
+            let request: AccountRequest = serde_json::from_value(body).expect("valid");
+            assert!(request.current_password.is_none());
+            assert_eq!(request.based_on(), BasedOn::new(version(), overwrite));
         }
     }
 
@@ -123,7 +164,7 @@ mod tests {
     fn a_request_refuses_every_other_member_and_shape() {
         // SHR-10: what only the user editor may change, and what nobody may.
         for extra in ["id", "active", "roles", "grants", "token_version", "Name"] {
-            let mut body = json!({"name": "a", "email": "b"});
+            let mut body = json!({"name": "a", "email": "b", "version": VERSION});
             body[extra] = json!(1);
             let error = serde_json::from_value::<AccountRequest>(body).err();
             let error = error.expect(extra).to_string();
@@ -139,6 +180,11 @@ mod tests {
             r#"{"name":"a","email":5}"#,
             r#"{"name":"a","email":"b","email":"c"}"#,
             r#"{"name":"a","email":"b","current_password":5}"#,
+            // No version, or one that is no instant.
+            r#"{"name":"a","email":"b"}"#,
+            r#"{"name":"a","email":"b","version":null}"#,
+            r#"{"name":"a","email":"b","version":"tegnap"}"#,
+            r#"{"name":"a","email":"b","version":"2026-12-09T08:15:30Z","overwrite":"igen"}"#,
             r#"["a","b",null]"#,
             "null",
         ] {
@@ -150,12 +196,15 @@ mod tests {
     }
 
     #[test]
-    fn the_password_is_optional_in_typescript() {
+    fn the_password_and_the_overwrite_are_optional_in_typescript() {
         let declaration = AccountRequest::decl(&ts_rs::Config::default());
-        assert!(
-            declaration.contains("current_password?: string"),
-            "{declaration}"
-        );
+        for member in [
+            "current_password?: string",
+            "version: string",
+            "overwrite?: boolean",
+        ] {
+            assert!(declaration.contains(member), "{declaration}");
+        }
     }
 
     #[test]

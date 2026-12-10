@@ -22,9 +22,12 @@ mod admin_posts;
 mod admin_posts_gallery;
 mod admin_posts_image;
 mod admin_posts_links;
-mod admin_posts_write;
+// Its request helpers also drive the next save of an imported post
+// (`tasks::import_post_dates`).
+pub(crate) mod admin_posts_write;
 mod admin_reset_link;
 mod admin_routes;
+mod admin_stale_save;
 mod admin_temporary_password;
 mod admin_trash;
 mod admin_ui;
@@ -46,6 +49,7 @@ mod auth_reset_password;
 mod auth_session;
 mod auth_throttle;
 mod auth_token;
+mod auth_totp;
 mod authz_matrix;
 mod error_log;
 mod media_upload;

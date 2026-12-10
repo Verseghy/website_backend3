@@ -19,6 +19,7 @@ const AUTHOR = {
   name: "Próba szakkör",
   description: "Kitalált diákok",
   image: "/storage/authors_images/0f1e.png",
+  version: "2026-11-30T08:00:00.000001Z",
 }
 
 describe("parseAuthor", () => {
@@ -29,7 +30,13 @@ describe("parseAuthor", () => {
       deleted: { at: "2026-12-01T08:00:00Z", by: { kind: "system" } },
     }
     expect(parseAuthor(trashed)).toEqual(trashed)
-    const bare = { id: 1, name: "", description: null, image: null }
+    const bare = {
+      id: 1,
+      name: "",
+      description: null,
+      image: null,
+      version: AUTHOR.version,
+    }
     expect(parseAuthor(bare)).toEqual(bare)
   })
 
@@ -43,6 +50,9 @@ describe("parseAuthor", () => {
     ["a description that is not text", { ...AUTHOR, description: 7 }],
     ["no description", { ...AUTHOR, description: undefined }],
     ["no image", { ...AUTHOR, image: undefined }],
+    // A save from it would be based on no version (ADR 0064).
+    ["no version", { ...AUTHOR, version: undefined }],
+    ["an empty version", { ...AUTHOR, version: "" }],
     ["a bare file name", { ...AUTHOR, image: "0f1e.png" }],
     [
       "an image on another host",
@@ -82,7 +92,9 @@ describe("authorRequest", () => {
 
 describe("authorEditRequest", () => {
   it("adds the image's address, or null for none", () => {
-    const { id, ...fields } = AUTHOR
+    // The version goes beside the request, from the save's basis.
+    const { id, version, ...fields } = AUTHOR
+    expect(version).toBeDefined()
     expect(authorEditRequest({ ...fields, id })).toEqual(fields)
     for (const image of [null, undefined, 5]) {
       expect(authorEditRequest({ ...AUTHOR, image })).toEqual({
@@ -143,7 +155,11 @@ describe("the authors' handlers", () => {
       ])
     ).toEqual([
       ["POST", `/api/admin${AUTHORS_PATH}`, body],
-      ["PUT", `/api/admin${AUTHORS_PATH}/7`, { ...body, image: AUTHOR.image }],
+      [
+        "PUT",
+        `/api/admin${AUTHORS_PATH}/7`,
+        { ...body, image: AUTHOR.image, version: AUTHOR.version },
+      ],
     ])
   })
 

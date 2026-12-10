@@ -79,7 +79,7 @@ use super::{
     envelope_response, error_response, json_rejection_response,
     media::{
         ImageFailure, MediaUploads, discard_rest, fields_part, media_uploads, opened,
-        store_image_part, store_next_image, upload_error_response,
+        store_image_part, store_next_image, upload_error_response, version_part,
     },
     refusal_envelope, request_id_of,
     session::AdminSession,
@@ -111,6 +111,7 @@ use crate::{
     models::{
         media::StoredImage,
         posts::{self, EditedImages, PostRow},
+        stale_save::{self, BasedOn},
     },
 };
 
@@ -184,6 +185,7 @@ fn post_response(post: PostRow) -> std::result::Result<PostResponse, WireTimeErr
         featured: post.featured,
         date,
         published: post.published,
+        version: post.updated_at.to_utc(),
     })
 }
 
@@ -507,12 +509,19 @@ async fn save_new(
 /// - `id`: the path's id, as text, or why axum could not read it.
 /// - `multipart`: the request's multipart reader, or why axum refused it.
 ///
-/// The refusals, in order: `404 not_found` for a post that is missing or in
-/// the trash, `403 post.published_locked` for a published one without `publish
-/// posts` (ADR 0018 §1.2), both before the file is read, and the upload's own
+/// The request's parts are `fields`, the version of the post that the editor
+/// saw (a `VersionRequest`, ADR 0064), and then `file`, the image
+/// (`super::media`).
+///
+/// The refusals, in order: `404 not_found` for an id that cannot name a post
+/// and for a post that is missing or in the trash, `403
+/// post.published_locked` for a published one without `publish posts` (ADR
+/// 0018 §1.2), all before the body is read, then `422 invalid_body` for a
+/// request whose first part is not the version and `409 record_changed` when
+/// the post was saved again after the version, both before the file is read, and the upload's own
 /// (`super::media::upload_error_envelope`). A refused upload changes nothing.
-/// A post that goes to the trash or is published while its image arrives is
-/// refused so too.
+/// A post that goes to the trash, is saved again or is published while its
+/// image arrives is refused so too.
 ///
 /// # Errors
 ///
@@ -590,15 +599,37 @@ async fn upload(
     let uploads = media_uploads(ctx)?;
     let db = &ctx.db;
     let record = uploads.metrics.start();
-    let saved = match unlocked_post(db, &session.grants, id).await {
-        Ok(id) => save_image(db, &uploads, session, request_id, id, multipart, target).await,
-        Err(failure) => {
-            if let Ok(multipart) = multipart {
-                discard_rest(multipart).await;
+    let saved = async {
+        // Before the body: a path that names no post, a post that is
+        // missing, and one that the account may not change are refused
+        // without reading it, and the rest of the body is read and dropped,
+        // so that the browser sees the answer (`discard_rest`).
+        let post = match unlocked_post(db, &session.grants, id).await {
+            Ok(post) => post,
+            Err(failure) => {
+                if let Ok(multipart) = multipart {
+                    discard_rest(multipart).await;
+                }
+                return Err(failure);
             }
-            Err(failure)
+        };
+        let mut multipart = opened(multipart)?;
+        match unchanged_post(&post, &mut multipart).await {
+            Ok(based_on) => {
+                let upload = Upload {
+                    id: post.id,
+                    based_on,
+                    target,
+                };
+                save_image(db, &uploads, session, request_id, upload, multipart).await
+            }
+            Err(failure) => {
+                discard_rest(multipart).await;
+                Err(failure)
+            }
         }
-    };
+    }
+    .await;
     match saved {
         Ok((post, stored)) => {
             record.stored(
@@ -615,8 +646,8 @@ async fn upload(
     }
 }
 
-/// The id of a live post whose images the account may change, asked before the
-/// file is read.
+/// A live post whose images the account may change, asked before the body is
+/// read.
 ///
 /// - `db`: the pool.
 /// - `grants`: the account's roles and extra grants.
@@ -630,11 +661,44 @@ async fn unlocked_post(
     db: &DatabaseConnection,
     grants: &AccountGrants,
     id: Option<i64>,
-) -> std::result::Result<i64, ImageFailure> {
+) -> std::result::Result<posts::Model, ImageFailure> {
     let id = id.ok_or(ModelError::EntityNotFound)?;
-    let flags = flags_of(&posts::Model::find_live_by_id(db, id).await?);
+    let post = posts::Model::find_live_by_id(db, id).await?;
+    let flags = flags_of(&post);
     check_post_save(grants, flags, flags).map_err(locked)?;
-    Ok(id)
+    Ok(post)
+}
+
+/// The version that an image upload of a live post is based on, read from the
+/// request's first part and compared with the post's before the file is read,
+/// so that a refused upload neither optimises the file nor leaves it behind.
+/// The post was read without a lock: only the comparison on the locked row,
+/// after the file, lets the upload save.
+///
+/// - `post`: the live post, as [`unlocked_post`] read it.
+/// - `multipart`: the request's reader, at its start.
+///
+/// # Errors
+///
+/// The `422` and the `409` of [`upload_index_image`].
+async fn unchanged_post(
+    post: &posts::Model,
+    multipart: &mut Multipart,
+) -> std::result::Result<BasedOn, ImageFailure> {
+    let based_on = version_part(multipart).await?;
+    stale_save::check_stored(post.updated_at, based_on).map_err(save_failure)?;
+    Ok(based_on)
+}
+
+/// What an image upload of a post saves, once its first part was read.
+#[derive(Debug, Clone, Copy)]
+struct Upload {
+    /// The post's id.
+    id: i64,
+    /// The version of the post that the upload is based on.
+    based_on: BasedOn,
+    /// Where the image goes.
+    target: ImageTarget,
 }
 
 /// Stores the file of a post's new image and saves it on the post: the saved
@@ -645,26 +709,30 @@ async fn unlocked_post(
 /// - `uploads`: the upload handles.
 /// - `session`: the session; its account uploads the image.
 /// - `request_id`: Loco's request id, if any.
-/// - `id`: the post's id.
-/// - `multipart`: as the handler got it.
-/// - `target`: where the image goes.
+/// - `upload`: the post, the version and where the image goes.
+/// - `multipart`: the request's reader, after its first part.
 async fn save_image(
     db: &DatabaseConnection,
     uploads: &MediaUploads,
     session: &AdminSession,
     request_id: Option<String>,
-    id: i64,
-    multipart: std::result::Result<Multipart, MultipartRejection>,
-    target: ImageTarget,
+    upload: Upload,
+    multipart: Multipart,
 ) -> std::result::Result<(PostRow, StoredImage), ImageFailure> {
+    let Upload {
+        id,
+        based_on,
+        target,
+    } = upload;
     let stored = store_image_part(multipart, target.folder(), uploads).await?;
     let value = stored.stored_value.clone();
     let actor = Actor::User(session.user.id);
     let post = async {
         let txn = db.begin().await?;
-        // Asked again of the locked row: the post may have been published
-        // while the file arrived.
+        // Asked again of the locked row: the post may have been saved or
+        // published while the file arrived.
         let post = posts::Model::lock_live_by_id(&txn, id).await?;
+        stale_save::check_stored(post.updated_at, based_on).map_err(save_failure)?;
         let flags = flags_of(&post);
         check_post_save(&session.grants, flags, flags).map_err(locked)?;
         let post = post.into_active_model();
@@ -703,6 +771,8 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 /// or unpublishes the post also writes a `publish` or `unpublish` entry. The
 /// index image and the gallery's are kept or brought back from the post's
 /// history, never new files ([`upload_index_image`], [`upload_gallery_image`]).
+/// The body states the version of the post that the form read (`version`, and
+/// `overwrite` to save over a newer one on purpose; ADR 0064).
 ///
 /// - `ctx`: the application context; the handler takes the database from
 ///   it.
@@ -716,8 +786,9 @@ async fn saved_response(txn: &DatabaseTransaction, id: i64) -> Result<PostRespon
 /// The refusals, in order: `404 not_found` for an id that cannot name a post,
 /// `422 invalid_body` (or `413 body_too_large`), a `422` on the first refused
 /// field, the missing index image included (`post.index_image_required`), `404
-/// not_found` for a post that is missing or in the trash, and for an account
-/// without `publish posts` the writer lock ([`check_post_save`]): `403
+/// not_found` for a post that is missing or in the trash, `409 record_changed`
+/// when the post was saved again after the version that the body states, and
+/// for an account without `publish posts` the writer lock ([`check_post_save`]): `403
 /// post.published_locked` for a post that is published or would be, and `403
 /// post.featured_requires_publish` for a changed `featured`. Then `422
 /// field_unavailable_record` on the labels or the author, `422
@@ -749,6 +820,7 @@ pub async fn update(
                 images: gallery,
             },
         revert_of,
+        based_on,
     } = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -761,9 +833,14 @@ pub async fn update(
     let actor = Actor::User(session.user.id);
     let request_id = request_id_of(request_id);
     let txn = ctx.db.begin().await?;
-    // The row is locked, so the flags that the rule compares stay as they are
-    // until this save is committed.
-    let saved = match posts::Model::lock_live_by_id(&txn, id).await {
+    // The row is locked, so its version and the flags that the rule compares
+    // stay as they are until this save is committed. The version comes first:
+    // a save based on an older one is refused for that, whatever the newer one
+    // holds (ADR 0064).
+    let locked = posts::Model::lock_live_by_id(&txn, id)
+        .await
+        .and_then(|post| stale_save::check_stored(post.updated_at, based_on).map(|()| post));
+    let saved = match locked {
         Ok(post) => {
             let allowed = check_post_save(&session.grants, flags_of(&post), input.flags());
             if let Err(refusal) = allowed {
@@ -819,6 +896,7 @@ mod tests {
             featured: false,
             date: Some(date.parse().expect("an instant")),
             published: false,
+            updated_at: "2026-12-09T08:15:30.5+01:00".parse().expect("an instant"),
         };
         let day = |date| post_response(post(date)).map(|post| post.date);
         assert_eq!(
@@ -826,5 +904,31 @@ mod tests {
             Ok(Some("2026-10-24".parse().expect("a day")))
         );
         assert!(day("2026-10-24T00:00:00Z").is_err());
+    }
+
+    #[test]
+    fn the_version_is_the_rows_updated_at_in_utc() {
+        let post = PostRow {
+            id: 1,
+            title: "Próba".to_owned(),
+            description: None,
+            color: "#123456".to_owned(),
+            index_image: None,
+            images: serde_json::json!([]),
+            label_ids: Vec::new(),
+            author_id: None,
+            author_name: None,
+            featured: false,
+            date: None,
+            published: false,
+            updated_at: "2026-12-09T09:15:30.123456+01:00"
+                .parse()
+                .expect("an instant"),
+        };
+        let response = post_response(post).expect("a wire post");
+        assert_eq!(
+            serde_json::to_value(response).expect("serializes")["version"],
+            "2026-12-09T08:15:30.123456Z"
+        );
     }
 }

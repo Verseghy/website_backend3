@@ -5,7 +5,7 @@
  * never opens the sign-in dialog, and no link fills the form.
  */
 import { QueryClient } from "@tanstack/react-query"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import {
   RouterProvider,
@@ -17,6 +17,7 @@ import { describe, expect, it, vi } from "vitest"
 import { AdminApp } from "@/App"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
+import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { adminRoutes } from "@/router"
 
@@ -32,6 +33,7 @@ const ME: MeResponse = {
   permissions: [],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {},
 }
 const NEW_EMAIL = "uj@example.test"
@@ -41,6 +43,8 @@ const NAME = "Név *"
 const EMAIL = "E-mail-cím *"
 const PASSWORD = "Jelenlegi jelszó *"
 const SAVED = "A fiókod adatait elmentettük."
+// The buttons of the notice of a save over a newer version (ADR 0064).
+const { load: LOAD, overwrite: OVERWRITE } = hu.app.form.stale_save
 
 /** A navigation renders as a transition, which a loaded machine holds back. */
 const AFTER_NAVIGATION = { timeout: 15_000 }
@@ -59,11 +63,26 @@ function refusal(
 }
 
 /**
+ * The version of the account after its `n`th save since {@link ME}.
+ *
+ * @param n - how many saves came after the one that {@link ME} shows.
+ * @returns the version, as backend3 sends one (ADR 0064).
+ */
+function versionAfter(n: number): string {
+  return `2026-12-09T08:00:00.${String(n + 1).padStart(6, "0")}Z`
+}
+
+/**
  * Mounts the admin, signed in as {@link ME}, at `entry`.
  *
+ * Like backend3, the fake refuses a save that is based on a version other
+ * than the stored one unless it says to overwrite (`409 record_changed`,
+ * ADR 0064), before it reads anything else of it, and every stored save,
+ * the page's own or another browser's (`store`), makes a new version.
+ *
  * @param entry - the initial path, or a location with a query or a state.
- * @param refusals - the answers to the first saves, in order; every later
- *   save is stored and answered.
+ * @param refusals - the answers to the first saves that the version lets
+ *   through, in order; every later one is stored and answered.
  * @returns the bodies of the saves, a setter of the stored account, a switch
  *   after which every read fails, and the router.
  */
@@ -73,16 +92,28 @@ function mountAdmin(
 ) {
   const saves: unknown[] = []
   let stored = ME
+  let versions = 0
   let readsFail = false
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     if (String(input) === "/api/admin/account" && init?.method === "PUT") {
-      const body = JSON.parse(String(init.body)) as Record<string, string>
+      const body = JSON.parse(String(init.body)) as Record<string, string> & {
+        overwrite?: boolean
+      }
       saves.push(body)
+      if (body.version !== stored.version && body.overwrite !== true) {
+        return refusal(409, "record_changed")
+      }
       const refused = refusals.shift()
       if (refused !== undefined) {
         return refused
       }
-      stored = { ...stored, name: body.name.trim(), email: body.email.trim() }
+      versions += 1
+      stored = {
+        ...stored,
+        name: body.name.trim(),
+        email: body.email.trim(),
+        version: versionAfter(versions),
+      }
     } else if (readsFail) {
       return new Response(null, { status: 500 })
     }
@@ -107,7 +138,8 @@ function mountAdmin(
   )
   render(<RouterProvider router={router} />)
   const store = (account: Partial<MeResponse>) => {
-    stored = { ...stored, ...account }
+    versions += 1
+    stored = { ...stored, ...account, version: versionAfter(versions) }
   }
   const failReads = () => {
     readsFail = true
@@ -144,7 +176,9 @@ describe("AccountPage", () => {
     await type(NAME, " Minta Olga ")
     await save()
     expect(await screen.findByText(SAVED)).toBeInTheDocument()
-    expect(saves).toEqual([{ name: " Minta Olga ", email: ME.email }])
+    expect(saves).toEqual([
+      { name: " Minta Olga ", email: ME.email, version: ME.version },
+    ])
     // As stored, in the form and in the user menu.
     await waitFor(() => expect(name).toHaveValue("Minta Olga"))
     await waitFor(() => expect(menu).toHaveTextContent(/^MO$/))
@@ -179,9 +213,86 @@ describe("AccountPage", () => {
     expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga")
     // Nobody typed the new address, so it needs no password.
     expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
+    // The typed name is based on the version that the form showed, which
+    // another browser has replaced since (ADR 0064).
+    await save()
+    const notice = await screen.findByTestId("stale-save")
+    expect(notice).toHaveTextContent(hu.errors.record_changed)
+    expect(notice).toHaveFocus()
+    expect(screen.getByLabelText(NAME)).toHaveValue("Minta Olga")
+    expect(screen.queryByText(SAVED)).not.toBeInTheDocument()
+
+    // Saved over it on purpose.
+    await userEvent
+      .setup()
+      .click(within(notice).getByRole("button", { name: OVERWRITE }))
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    expect(saves).toEqual([
+      { name: "Minta Olga", email: NEW_EMAIL, version: ME.version },
+      {
+        name: "Minta Olga",
+        email: NEW_EMAIL,
+        version: ME.version,
+        overwrite: true,
+      },
+    ])
+    expect(screen.queryByTestId("stale-save")).not.toBeInTheDocument()
+    // The next save is based on what that one stored.
+    await type(NAME, "Minta Olga Anna")
+    await save()
+    await waitFor(() => expect(saves).toHaveLength(3))
+    expect(saves.at(-1)).toEqual({
+      name: "Minta Olga Anna",
+      email: NEW_EMAIL,
+      version: versionAfter(2),
+    })
+    expect(screen.queryByTestId("stale-save")).not.toBeInTheDocument()
+  })
+
+  it("bases a save on a newer answer that came while nothing was typed", async () => {
+    const { saves, store } = mountAdmin("/admin/account")
+    await screen.findByLabelText(NAME, {}, AFTER_NAVIGATION)
+    store({ name: "Másik Név" })
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"))
+    })
+    await waitFor(() =>
+      expect(screen.getByLabelText(NAME)).toHaveValue("Másik Név")
+    )
+    await type(NAME, "Minta Olga")
     await save()
     expect(await screen.findByText(SAVED)).toBeInTheDocument()
-    expect(saves).toEqual([{ name: "Minta Olga", email: NEW_EMAIL }])
+    expect(saves).toEqual([
+      { name: "Minta Olga", email: ME.email, version: versionAfter(1) },
+    ])
+  })
+
+  it("loads the account as it is now in the place of what was typed", async () => {
+    const { saves, store } = mountAdmin("/admin/account")
+    await type(NAME, "Minta Olga")
+    await type(EMAIL, NEW_EMAIL)
+    await type(PASSWORD, "jó jelszó")
+    store({ name: "Másik Név" })
+    await save()
+    const notice = await screen.findByTestId("stale-save")
+    await userEvent
+      .setup()
+      .click(within(notice).getByRole("button", { name: LOAD }))
+    await waitFor(() =>
+      expect(screen.queryByTestId("stale-save")).not.toBeInTheDocument()
+    )
+    expect(screen.getByLabelText(NAME)).toHaveValue("Másik Név")
+    expect(screen.getByLabelText(EMAIL)).toHaveValue(ME.email)
+    expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
+
+    await type(NAME, "Minta Olga")
+    await save()
+    expect(await screen.findByText(SAVED)).toBeInTheDocument()
+    expect(saves.at(-1)).toEqual({
+      name: "Minta Olga",
+      email: ME.email,
+      version: versionAfter(1),
+    })
   })
 
   it("knows the saved address when the read after the save fails", async () => {
@@ -199,7 +310,12 @@ describe("AccountPage", () => {
     await type(NAME, "Minta Olga")
     await save()
     await waitFor(() => expect(saves).toHaveLength(2))
-    expect(saves.at(-1)).toEqual({ name: "Minta Olga", email: NEW_EMAIL })
+    // Based on the version that the first save answered.
+    expect(saves.at(-1)).toEqual({
+      name: "Minta Olga",
+      email: NEW_EMAIL,
+      version: versionAfter(1),
+    })
   })
 
   it("links to the password change", async () => {
@@ -251,6 +367,7 @@ describe("AccountPage", () => {
         name: ME.name,
         email: NEW_EMAIL,
         current_password,
+        version: ME.version,
       }))
     )
     // The new address is the stored one now, and the password is gone.
@@ -286,7 +403,11 @@ describe("AccountPage", () => {
     expect(screen.queryByLabelText(PASSWORD)).not.toBeInTheDocument()
     await save()
     expect(await screen.findByText(SAVED)).toBeInTheDocument()
-    expect(saves.at(-1)).toEqual({ name: ME.name, email: ME.email })
+    expect(saves.at(-1)).toEqual({
+      name: ME.name,
+      email: ME.email,
+      version: ME.version,
+    })
   })
 
   it("asks for the password when only the server knows that the address is new", async () => {
@@ -295,21 +416,33 @@ describe("AccountPage", () => {
       refusal(422, "field_required", "current_password")
     )
     await type(NAME, "Minta Olga")
-    // Another browser has changed the address since the page opened.
+    // Another browser has changed the address since the page opened, so the
+    // save is refused first for its version (ADR 0064), and the server
+    // learns that the address is new only when it is saved over on purpose.
     store({ email: NEW_EMAIL })
     await save()
+    const overwrite = async () => {
+      await userEvent.setup().click(
+        within(await screen.findByTestId("stale-save")).getByRole("button", {
+          name: OVERWRITE,
+        })
+      )
+    }
+    await overwrite()
     await waitFor(() =>
       expect(screen.getByLabelText(PASSWORD)).toHaveAccessibleDescription(
         /Ezt a mezőt ki kell tölteni\./
       )
     )
     await type(PASSWORD, "jó jelszó")
-    await save()
+    await overwrite()
     expect(await screen.findByText(SAVED)).toBeInTheDocument()
     expect(saves.at(-1)).toEqual({
       name: "Minta Olga",
       email: ME.email,
       current_password: "jó jelszó",
+      version: ME.version,
+      overwrite: true,
     })
   })
 
@@ -333,7 +466,9 @@ describe("AccountPage", () => {
     await screen.findByLabelText(NAME, {}, AFTER_NAVIGATION)
     await save()
     expect(await screen.findByText(SAVED)).toBeInTheDocument()
-    expect(saves).toEqual([{ name: ME.name, email: ME.email }])
+    expect(saves).toEqual([
+      { name: ME.name, email: ME.email, version: ME.version },
+    ])
     expect(screen.getByLabelText(EMAIL)).toHaveValue(ME.email)
   })
 })

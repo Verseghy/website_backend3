@@ -51,12 +51,14 @@ const ME: MeResponse = {
   ],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: { users: ["list", "show", "create", "edit", "history"] },
 }
 
 /** Another person's account. */
 const ANNA: UserResponse = {
   id: 7,
+  version: "2026-11-30T08:00:00.000001Z",
   name: "Próba Anna",
   email: "anna@example.test",
   roles: ["writer"],

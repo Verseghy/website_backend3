@@ -57,7 +57,9 @@
 //! Every resource's fields are refused by the same rules, so they are
 //! `snake_case`. So is `invalid_revert_of`, the `422` of an update that names,
 //! as the one it was loaded from, a revision that the record does not have
-//! (ADR 0011 §4). The label
+//! (ADR 0011 §4), and `record_changed`, the `409` of an update, an image upload
+//! or a state step whose record was saved again after the version that it
+//! is based on (ADR 0064). The label
 //! writes add the first resource rule, `label.name_taken`, the `409` of a
 //! name that a live label already has (ADR 0021 §4's 409 row).
 //!
@@ -95,10 +97,12 @@
 //! Two-factor sign-in on the own account page (ADR 0006 §6) adds the `409`s
 //! of a state that another tab may have changed, `totp.already_enabled`,
 //! `totp.not_enabled` and `totp.not_started`, and the `422`s of a typed code,
-//! `totp.code_malformed` and the set-up's `totp.code_wrong`. A wrong code
-//! that should turn two-factor off is `invalid_credentials` with the `field`
-//! `code`, a failed attempt on the sign-in throttle like a wrong current
-//! password (`dtos::admin::two_factor`).
+//! `totp.code_malformed` and the set-up's `totp.code_wrong`. A wrong current
+//! password of either change is `invalid_credentials` with the `field`
+//! `current_password` (for the set-up, ADR 0069). A wrong code that should
+//! turn two-factor off is `invalid_credentials` with the `field` `code`, a
+//! failed attempt on the sign-in throttle like a wrong current password
+//! (`dtos::admin::two_factor`).
 //!
 //! The user editor adds `user.own_email`, the `403` of a save that changes the
 //! e-mail address of the account that makes it: that takes the current
@@ -160,9 +164,11 @@ pub enum ErrorCode {
     /// `401`: the sign-in failed. One code for every reason (a wrong
     /// password, an unknown e-mail address, a deactivated or trashed
     /// account), so the answer does not reveal which accounts exist.
-    /// The own password change and the own e-mail address change answer it
-    /// for a wrong current password, with the `field` `current_password`; the
-    /// session holds.
+    /// The own password change, the own e-mail address change and turning
+    /// two-factor sign-in on (ADR 0069) or off answer it for a wrong current
+    /// password, with the `field` `current_password`, and turning two-factor
+    /// off for a wrong or used code, with the `field` `code`; the session
+    /// holds.
     InvalidCredentials,
     /// `422`: the request body is not what the endpoint takes. For a JSON
     /// endpoint: not JSON, not sent as `application/json`, or with a field
@@ -308,6 +314,12 @@ pub enum ErrorCode {
     /// `422`: an update says that its values were loaded from a revision that
     /// the record does not have. `field`: `revert_of`.
     InvalidRevertOf,
+    /// `409`: the record was saved again after the version that the update,
+    /// the upload or the state step is based on, so it would replace what
+    /// someone else saved meanwhile (ADR 0064). Nothing was written; the
+    /// editor loads the new version or saves over it on purpose with
+    /// `overwrite`. `field`: none.
+    RecordChanged,
     /// `409`: a live label already has the name, compared without regard to
     /// case; a label in the trash does not count. `field`: `name`;
     /// `params`: `name`, the name as sent, trimmed.
@@ -580,6 +592,9 @@ impl ErrorCode {
             | Self::MediaFileExists
             // The stored state of the account's two-factor sign-in, which
             // another tab or browser may have changed meanwhile.
+            // A record saved again since the version that a save is based on
+            // (ADR 0064): the stored row decides, as for a uniqueness rule.
+            | Self::RecordChanged
             | Self::TotpAlreadyEnabled
             | Self::TotpNotEnabled
             | Self::TotpNotStarted => 409,
@@ -669,6 +684,9 @@ impl ErrorCode {
                 "The field names a record that does not exist or is in the trash"
             }
             Self::InvalidRevertOf => "The record has no such revision to revert to",
+            Self::RecordChanged => {
+                "The record was saved again after the version that this save is based on"
+            }
             Self::LabelNameTaken => {
                 "A label that is not in the trash already has this name, compared without regard \
                  to case"
@@ -897,6 +915,7 @@ mod tests {
                 "field_unavailable_record",
             ),
             (ErrorCode::InvalidRevertOf, 422, "invalid_revert_of"),
+            (ErrorCode::RecordChanged, 409, "record_changed"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
             (
                 ErrorCode::LabelRestoreNameTaken,
@@ -1011,7 +1030,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

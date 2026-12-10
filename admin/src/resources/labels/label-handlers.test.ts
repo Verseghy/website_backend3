@@ -12,31 +12,46 @@ import {
   parseLabel,
 } from "./label-handlers"
 
+/** A version of a label, as backend3 sends it (ADR 0064). */
+const V = "2026-11-30T08:00:00.000001Z"
+
 describe("parseLabel", () => {
-  it("reads a label with exactly the binding's three fields", () => {
+  it("reads a label with exactly the binding's fields", () => {
     expect(
       parseLabel({
         id: 7,
         name: "Ünnepség",
         color: "#1E88E5",
+        version: V,
         created_at: "2026-11-15T08:00:00Z",
       })
-    ).toEqual({ id: 7, name: "Ünnepség", color: "#1E88E5" })
-    expect(parseLabel({ id: 1, name: "", color: "#abcdef" })).toEqual({
-      id: 1,
-      name: "",
-      color: "#abcdef",
-    })
+    ).toEqual({ id: 7, name: "Ünnepség", color: "#1E88E5", version: V })
+    expect(
+      parseLabel({ id: 1, name: "", color: "#abcdef", version: V })
+    ).toEqual({ id: 1, name: "", color: "#abcdef", version: V })
   })
 
   it("reads when and by whom a label of the trash was deleted", () => {
     const deleted = { at: "2026-11-15T08:30:00Z", by: { kind: "system" } }
-    const trashed = { id: 7, name: "Ünnepség", color: "#1E88E5", deleted }
+    const trashed = {
+      id: 7,
+      name: "Ünnepség",
+      color: "#1E88E5",
+      version: V,
+      deleted,
+    }
     expect(parseLabel(trashed)).toEqual(trashed)
   })
 
   it.each([
     ["no object", "címke"],
+    // A save from it would be based on no version (ADR 0064).
+    ["no version", { id: 7, name: "a", color: "#1E88E5" }],
+    ["an empty version", { id: 7, name: "a", color: "#1E88E5", version: "" }],
+    [
+      "a version that is no text",
+      { id: 7, name: "a", color: "#1E88E5", version: 1 },
+    ],
     ["null", null],
     ["an array", [7, "Ünnepség", "#1E88E5"]],
     ["an id as text", { id: "7", name: "a", color: "#1E88E5" }],
@@ -80,7 +95,7 @@ describe("the labels' handlers", () => {
       async () =>
         new Response(
           JSON.stringify({
-            data: [{ id: 2, name: "ábra", color: "#43A047" }],
+            data: [{ id: 2, name: "ábra", color: "#43A047", version: V }],
             total: 1,
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
@@ -99,7 +114,7 @@ describe("the labels' handlers", () => {
         filter: {},
       })
     ).resolves.toEqual({
-      data: [{ id: 2, name: "ábra", color: "#43A047" }],
+      data: [{ id: 2, name: "ábra", color: "#43A047", version: V }],
       total: 1,
     })
     expect(String(fetch.mock.calls[0]?.[0])).toBe(

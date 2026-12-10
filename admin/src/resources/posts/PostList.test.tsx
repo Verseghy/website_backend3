@@ -29,6 +29,7 @@ import { accessChecksAnswered } from "@/test/access-checks"
 const POSTS: readonly PostResponse[] = [
   {
     id: 2,
+    version: "2026-11-30T08:00:00.000001Z",
     title: "<b>Őszi</b> hír",
     description: "Alma, körte",
     color: "#1E88E5",
@@ -43,6 +44,7 @@ const POSTS: readonly PostResponse[] = [
   },
   {
     id: 1,
+    version: "2026-11-30T08:00:00.000001Z",
     title: "Terv",
     description: null,
     color: "#FDD835",
@@ -67,6 +69,7 @@ const ME: MeResponse = {
   permissions: ["edit posts"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: { posts: ["list", "show", "create", "edit", "history"] },
 }
 

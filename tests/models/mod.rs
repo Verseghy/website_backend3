@@ -28,6 +28,7 @@ mod roles;
 mod safety_net;
 mod search;
 mod sign_in_entries;
+mod stale_save;
 mod task_lock;
 mod temporary_passwords;
 mod trash;

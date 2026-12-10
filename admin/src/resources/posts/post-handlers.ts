@@ -33,6 +33,7 @@ import {
   recordPath,
   requestJson,
 } from "@/data-provider/list-handlers"
+import { isVersion } from "@/data-provider/stale-save"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { parseDay } from "@/i18n/dates"
 
@@ -90,8 +91,8 @@ function isPostFile(value: unknown): value is string {
  * @param value - one row of the list's `data`, or the record route's body.
  * @returns the post, with exactly the binding's fields, when each has its
  *   type, `index_image` is an address below `/storage/posts_images/` or
- *   `null`, and every item of `images` is such an address; otherwise
- *   `undefined`.
+ *   `null`, every item of `images` is such an address, and `version` is a
+ *   version (`isVersion`); otherwise `undefined`.
  */
 export function parsePost(value: unknown): PostResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -110,6 +111,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
     featured,
     date,
     published,
+    version,
   } = value as Record<string, unknown>
   if (
     !isRecordId(id) ||
@@ -124,7 +126,8 @@ export function parsePost(value: unknown): PostResponse | undefined {
     !isTextOrNull(author_name) ||
     typeof featured !== "boolean" ||
     !isTextOrNull(date) ||
-    typeof published !== "boolean"
+    typeof published !== "boolean" ||
+    !isVersion(version)
   ) {
     return undefined
   }
@@ -141,6 +144,7 @@ export function parsePost(value: unknown): PostResponse | undefined {
     featured,
     date,
     published,
+    version,
   }
 }
 

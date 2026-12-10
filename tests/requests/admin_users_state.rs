@@ -6,15 +6,16 @@
 //! request, and an activation does not bring it back. Each real change writes
 //! one revision, its `update` entry and a `user_deactivated` or
 //! `user_activated` entry beside it, both about that revision and with the
-//! request's id (research: DECISIONS R49 (D210)), and a repeated one nothing,
-//! also when the two come at once: the account's row lock orders them. Each
-//! guard of ADR 0007 §6 is a `403` with its own code and
-//! writes nothing: nobody deactivates themselves; only an admin deactivates or
-//! activates an admin, which the guard reads under that lock, so a save that
-//! gives the account the admin role meanwhile counts; and of two admins who
-//! deactivate each other at the same moment, one stays. The bulk route answers
-//! one result per account, with the refusal that the single route answers, and
-//! its entries share the request id.
+//! request's id (research: DECISIONS R49 (D210)), and a repeated one nothing;
+//! when the two come at once, based on one version, the account's row lock
+//! orders them and the second is refused as `409 record_changed` (ADR 0064).
+//! Each guard of ADR 0007 §6 is a `403` with its own code and writes nothing:
+//! nobody deactivates themselves; only an admin deactivates or activates an
+//! admin, which the guard reads under that lock, so a save that gives the
+//! account the admin role meanwhile counts; and of two admins who deactivate
+//! each other at the same moment, one stays. The bulk route answers one result
+//! per account, with the refusal that the single route answers, and its
+//! entries share the request id.
 //!
 //! That `edit users` is needed is `super::admin_routes`' check of every route.
 //! Every account is invented.
@@ -50,6 +51,7 @@ use crate::support::{
     ADMIN_ORIGIN,
     admin_probe::account_with,
     concurrent::{until_waiting, with_second_pool},
+    stale_save::version_request,
     with_server,
 };
 
@@ -61,7 +63,8 @@ const BULK: &str = "/api/admin/users/bulk-deactivate";
 const CLIENT: &str = "203.0.113.9";
 
 /// Takes `step`, `deactivate` or `activate`, with the account `id` as `actor`,
-/// without a body, as the admin does, from [`CLIENT`].
+/// based on the version that the account has when it is sent, as the admin
+/// does with a record that nobody else saved meanwhile, from [`CLIENT`].
 async fn take(
     server: &TestServer,
     ctx: &AppContext,
@@ -69,13 +72,13 @@ async fn take(
     id: i64,
     step: &str,
 ) -> TestResponse {
+    let body = version_request(&ctx.db, "users", id).await;
     server
         .post(&format!("/api/admin/users/{id}/{step}"))
         .add_header(COOKIE, session_cookie(ctx, actor))
         .add_header(ORIGIN, ADMIN_ORIGIN)
         .add_header("x-forwarded-for", CLIENT)
-        .bytes(String::new().into())
-        .content_type("application/json")
+        .json(&body)
         .await
 }
 
@@ -333,9 +336,11 @@ async fn of_two_admins_who_deactivate_each_other_one_stays() {
 
 #[tokio::test]
 async fn two_deactivations_of_one_account_at_once_record_one_change() {
-    // Both requests wait for the account's lock, which a third transaction
-    // holds until they do. The one that gets it second finds the account
-    // deactivated already, so it writes nothing and leaves the token version.
+    // Both requests are based on the same version and wait for the account's
+    // lock, which a third transaction holds until they do. The one that gets
+    // it second finds the account saved by the first one: it is refused as
+    // `409 record_changed` (ADR 0064 §3), writes nothing and leaves the token
+    // version.
     with_server(|server, ctx| async move {
         let editor = granted(&ctx, "szerk@example.test", &[Permission::EditUsers]).await;
         let user = granted(&ctx, "anna@example.test", &[]).await;
@@ -357,10 +362,21 @@ async fn two_deactivations_of_one_account_at_once_record_one_change() {
                     take(server, ctx, editor, user.id, "deactivate"),
                     release
                 );
-                for response in [&first, &second] {
-                    assert_eq!(response.status_code(), StatusCode::OK);
-                    assert_eq!(response.json::<Value>()["active"], json!(false));
-                }
+                let (saved, refused) = if first.status_code() == StatusCode::OK {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                assert_eq!(saved.status_code(), StatusCode::OK);
+                assert_eq!(saved.json::<Value>()["active"], json!(false));
+                assert_envelope(
+                    &refused,
+                    StatusCode::CONFLICT,
+                    "record_changed",
+                    &Value::Null,
+                    &json!({}),
+                    "the second",
+                );
             }
         })
         .await;

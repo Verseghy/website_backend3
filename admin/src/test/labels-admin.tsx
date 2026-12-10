@@ -9,8 +9,11 @@
  * order, whatever the sort and the search term: ordering, searching,
  * trimming and the field rules are the server's
  * (`tests/requests/admin_labels.rs`, `admin_labels_write.rs`, and the
- * Playwright suite against backend3). It stores every save but the one
- * that a test refuses with `refuseNext`, and moves labels in and out of its
+ * Playwright suite against backend3). It gives every label a version, a
+ * new one at each save and restore as the server does (ADR 0064), and
+ * refuses an update based on another with `409 record_changed` unless it
+ * overwrites on purpose. It stores every other save but the one that a test
+ * refuses with `refuseNext`, and moves labels in and out of its
  * trash, which the global trash lists too, in front of the records of other
  * types that a test adds to `otherTrash`. The activity log of all records
  * lists what a test adds to `log`. Every Hungarian key a screen looks
@@ -57,6 +60,7 @@ export const LABEL_EDITOR: MeResponse = {
   permissions: ["edit labels"],
   is_admin: false,
   totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: { labels: ["list", "show", "create", "edit"] },
 }
 
@@ -81,6 +85,14 @@ function json(status: number, body: unknown): Response {
     status,
     headers: { "Content-Type": "application/json" },
   })
+}
+
+/**
+ * A label as a test stores it in {@link FakeLabelsApi}: a label without a
+ * version gets one of its own, as every stored row has.
+ */
+export type LabelFixture = Omit<LabelResponse, "version"> & {
+  readonly version?: string
 }
 
 /** A label save that the fake API received. */
@@ -175,6 +187,9 @@ export class FakeLabelsApi {
   /** What the next save or step waits for, if a test holds it. */
   private hold: Promise<void> | undefined
 
+  /** How many versions the fake has given so far. */
+  private versions = 0
+
   /** The stored live labels. */
   private readonly labels: LabelResponse[]
 
@@ -252,7 +267,11 @@ export class FakeLabelsApi {
       return this.stepAnswer(Number(step?.[1]), step?.[2])
     }
     if (path === "/labels" && method === "POST") {
-      const label = { id: this.labels.length + 1, ...this.lastRequest() }
+      const label = {
+        id: this.labels.length + 1,
+        ...this.lastRequest(),
+        version: this.nextVersion(),
+      }
       this.labels.push(label)
       return json(201, label)
     }
@@ -265,10 +284,17 @@ export class FakeLabelsApi {
     const index = this.labels.findIndex(({ id }) => path === `/labels/${id}`)
     if (index !== -1) {
       if (method === "PUT") {
-        const { id } = this.labels[index]
-        this.labels[index] = { id, ...this.lastRequest() }
-        const { revert_of } = this.saves.at(-1)
+        const { id, version: stored } = this.labels[index]
+        const { revert_of, version, overwrite } = this.saves.at(-1)
           ?.body as UpdateRequest<LabelRequest>
+        if (version !== stored && overwrite !== true) {
+          return refusal(409, "record_changed")()
+        }
+        this.labels[index] = {
+          id,
+          ...this.lastRequest(),
+          version: this.nextVersion(),
+        }
         this.revisions.unshift({
           revision_no: this.revisions.length + 1,
           created_at: "2026-11-30T08:00:00Z",
@@ -287,9 +313,10 @@ export class FakeLabelsApi {
    *   those with a `deleted` are in the trash.
    * @param me - the account `/auth/me` answers.
    */
-  constructor(labels: readonly LabelResponse[], me: MeResponse) {
-    this.labels = labels.filter(({ deleted }) => deleted === undefined)
-    this.trash = labels.filter(({ deleted }) => deleted !== undefined)
+  constructor(labels: readonly LabelFixture[], me: MeResponse) {
+    const stored = labels.map((label) => this.versioned(label))
+    this.labels = stored.filter(({ deleted }) => deleted === undefined)
+    this.trash = stored.filter(({ deleted }) => deleted !== undefined)
     this.me = me
   }
 
@@ -317,12 +344,26 @@ export class FakeLabelsApi {
   }
 
   /**
-   * Changes a stored label, as another editor's save would.
+   * Changes a stored label, as another editor's save would, with a new
+   * version.
    *
-   * @param label - the label as it is from now on.
+   * @param label - the label's fields from now on.
+   * @returns the label as stored, with its new version.
    */
-  changeElsewhere(label: LabelResponse): void {
-    this.labels[this.labels.findIndex(({ id }) => id === label.id)] = label
+  changeElsewhere(label: LabelFixture): LabelResponse {
+    const saved = { ...label, version: this.nextVersion() }
+    this.labels[this.labels.findIndex(({ id }) => id === label.id)] = saved
+    return saved
+  }
+
+  /**
+   * The stored live label.
+   *
+   * @param id - its id.
+   * @returns the label, with its version, or `undefined`.
+   */
+  stored(id: number): LabelResponse | undefined {
+    return this.labels.find((label) => label.id === id)
   }
 
   /**
@@ -353,16 +394,18 @@ export class FakeLabelsApi {
     if (index === -1) {
       return refusal(404, "not_found")()
     }
-    const [{ name, color }] = from.splice(index, 1)
+    const [{ name, color, version: kept }] = from.splice(index, 1)
     if (step === "purge") {
       return new Response(null, { status: 204 })
     }
+    // A restore saves the label anew; a delete leaves its version.
+    const version = step === "restore" ? this.nextVersion() : kept
     if (step === "restore") {
-      this.labels.push({ id, name, color })
+      this.labels.push({ id, name, color, version })
     } else {
-      this.trash.push({ id, name, color, deleted: DELETION })
+      this.trash.push({ id, name, color, version, deleted: DELETION })
     }
-    return json(200, { id, name, color })
+    return json(200, { id, name, color, version })
   }
 
   /**
@@ -437,6 +480,26 @@ export class FakeLabelsApi {
   }
 
   /**
+   * A version that no label had before, later than every earlier one.
+   *
+   * @returns an instant as the server writes a version.
+   */
+  private nextVersion(): string {
+    this.versions += 1
+    return `2026-11-30T08:00:00.${String(this.versions).padStart(6, "0")}Z`
+  }
+
+  /**
+   * A label as stored: with its own version, or a new one.
+   *
+   * @param label - the label as a test gives it.
+   * @returns the label with a version.
+   */
+  private versioned(label: LabelFixture): LabelResponse {
+    return { ...label, version: label.version ?? this.nextVersion() }
+  }
+
+  /**
    * The last save's fields, trimmed as the server stores them.
    *
    * @returns the stored name and colour.
@@ -477,7 +540,7 @@ export function refusal(
  */
 export function mountLabelsAdmin(
   entry: string,
-  labels: readonly LabelResponse[],
+  labels: readonly LabelFixture[],
   me: MeResponse = LABEL_EDITOR
 ) {
   const api = new FakeLabelsApi(labels, me)

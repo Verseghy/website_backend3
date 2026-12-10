@@ -70,6 +70,7 @@ pub mod session;
 pub mod session_cookie;
 pub mod session_jwt;
 pub mod slug;
+pub mod stale_save;
 pub mod storage_rules;
 pub mod task_arguments;
 pub mod task_lock_key;

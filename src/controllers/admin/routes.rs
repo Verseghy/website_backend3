@@ -128,7 +128,7 @@ use super::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
-    trash, two_factor, users,
+    totp_step, trash, two_factor, users,
 };
 use crate::{
     controllers::error::loco_error_response,
@@ -155,6 +155,11 @@ pub fn table() -> Vec<AdminRoute> {
         // The sign-in issues the session, so it cannot ask for one
         // (ADR 0006 §4).
         AdminRoute::post("/auth/login", Requirement::Public, auth::login),
+        // Its TOTP step opens the session, so it cannot ask for one either:
+        // it reads the password step's `mfa` cookie itself, which the
+        // guard's `Origin` check covers like the session cookie (ADR 0006
+        // §4, ADR 0044).
+        AdminRoute::post("/auth/totp", Requirement::Public, totp_step::totp),
         // A script's sign-in: it issues the Bearer token, so it cannot ask
         // for one either (ADR 0006 §3).
         AdminRoute::post("/auth/token", Requirement::Public, auth::token),
