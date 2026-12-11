@@ -191,7 +191,8 @@ fn a_versioned_route_names_its_table_and_perhaps_its_id() {
 /// part, `fields`: the stored version of the record that the path names, or
 /// [`NO_RECORD_VERSION`] for one that does not exist; `None` for a path that
 /// is no image upload of an existing record (`/api/admin/authors/<id>/image`,
-/// `/api/admin/posts/<id>/index_image`, `/api/admin/posts/<id>/images`).
+/// `/api/admin/colleagues/<id>/image`, `/api/admin/posts/<id>/index_image`,
+/// `/api/admin/posts/<id>/images`).
 ///
 /// - `db`: the test's database.
 /// - `path`: the request's path.
@@ -213,6 +214,7 @@ fn image_route(path: &str) -> Option<(&'static str, Option<i64>)> {
     let (id, target) = rest.split_once('/')?;
     let table = match (table, target) {
         ("authors", "image") => "authors",
+        ("colleagues", "image") => "colleagues",
         ("posts", "index_image" | "images") => "posts",
         _ => return None,
     };
@@ -223,6 +225,10 @@ fn image_route(path: &str) -> Option<(&'static str, Option<i64>)> {
 fn an_image_route_names_its_table_and_perhaps_its_id() {
     for (path, expected) in [
         ("/api/admin/authors/7/image", Some(("authors", Some(7)))),
+        (
+            "/api/admin/colleagues/7/image",
+            Some(("colleagues", Some(7))),
+        ),
         ("/api/admin/posts/7/index_image", Some(("posts", Some(7)))),
         ("/api/admin/posts/abc/images", Some(("posts", None))),
         ("/api/admin/posts/7/image", None),

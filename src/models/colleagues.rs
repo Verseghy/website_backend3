@@ -14,17 +14,24 @@
 //! (`crate::domain::colleagues::LIST`, ADR 0020 §4); `super::list_page`
 //! writes it into the SQL, so this module only passes the checked query on.
 //!
-//! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
-//! transaction, the actor and a checked
-//! [`crate::domain::colleagues::ColleagueInput`], the only values they write
-//! (parity SHR-10), as the authors' do (`super::authors`). Each writes the
-//! row, then the colleague's next revision ([`ColleagueRevision`], built
-//! from the stored row) and its activity entry through
-//! `revisions::record_save`. A colleague is a person, so the entry has no
-//! label and keeps only the id (ADR 0011 §5). Two colleagues may share a
-//! name (ADR 0009 sets no rule), so no index refuses a save. No write here
-//! changes the image: the upload comes with its own slice, and the
-//! revisions hold the image as stored.
+//! **The writes** ([`Model::create`], [`ActiveModel::edit`],
+//! [`ActiveModel::set_image`]) take the transaction, the actor and the
+//! checked values, the only ones they write (parity SHR-10), as the authors'
+//! do (`super::authors`). Each writes the row, then the colleague's next
+//! revision ([`ColleagueRevision`], built from the stored row) and its
+//! activity entry through `revisions::record_save`. A colleague is a person,
+//! so the entry has no label and keeps only the id (ADR 0011 §5). Two
+//! colleagues may share a name (ADR 0009 sets no rule), so no index refuses a
+//! save.
+//!
+//! **The image** is an owned file (`super::owned_files`,
+//! `crate::domain::colleagues::IMAGE_OWNER`), as an author's is. An upload
+//! stores a new file first, and [`ActiveModel::set_image`] then names it on
+//! the colleague; an edit keeps the image, clears it or brings an earlier one
+//! back. Neither removes the file of the image it replaces: the colleague's
+//! revisions still show it, and a revert needs it (ADR 0011 §6; parity
+//! SHR-15). The colleagues' permanent delete, which comes with their trash,
+//! will remove those files; until then they stay.
 //!
 //! **The history** reads a colleague through [`Trashable`], which names its
 //! snapshot type, before the colleagues have a trash (recipe 14 of the
@@ -48,20 +55,22 @@
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, PaginatorTrait, Select, TransactionSession,
-    sea_query::Expr,
+    DatabaseConnection, DatabaseTransaction, PaginatorTrait, QuerySelect, Select,
+    TransactionSession,
+    sea_query::{Expr, LockType},
 };
 
 pub use super::_entities::colleagues::{ActiveModel, Column, Entity, Model};
 use super::{
     list_page::{self, Page},
+    owned_files::kept_image,
     revisions::{self, Save},
     stale_save::Versioned,
     trash::Trashable,
 };
 use crate::domain::{
     activity::Actor,
-    colleagues::{ColleagueCategory, ColleagueInput, ColleagueRevision},
+    colleagues::{ColleagueCategory, ColleagueInput, ColleagueRevision, IMAGE_OWNER},
     list_query::ListQuery,
     revision::Reason,
     seed::SeedColleague,
@@ -108,13 +117,14 @@ impl Versioned for Entity {
     }
 }
 
-/// Why [`ActiveModel::edit`] refused a colleague before it read or wrote
+/// Why a write of an [`ActiveModel`] ([`ActiveModel::edit`],
+/// [`ActiveModel::set_image`]) refused a colleague before it read or wrote
 /// anything. A programming error of the caller, never of the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EditColleagueError {
     /// The active model has no `id`, so no row can be addressed.
     #[error(
-        "edit needs the colleague's id: build the active model from a stored row \
+        "the write needs the colleague's id: build the active model from a stored row \
          (`into_active_model`)"
     )]
     NoId,
@@ -136,7 +146,8 @@ pub struct UnknownCategory {
 }
 
 /// The columns that a create and an edit both write from the checked
-/// fields; the others stay unset, the image among them.
+/// fields; the others stay unset, the image among them: a create has none,
+/// and an edit sets it beside these.
 ///
 /// - `actor`: who saves the colleague; its user id becomes `updated_by`.
 /// - `input`: the checked fields; a free text without a value is NULL
@@ -376,37 +387,43 @@ impl Model {
 }
 
 impl ActiveModel {
-    /// Saves `input` over this live colleague as `actor`: the row, then its
-    /// next revision and the `update` entry (`revert` for a save that was
-    /// loaded from an earlier revision) with the names of the fields that
-    /// changed since the latest revision, in `txn` (ADR 0011 §7), and returns
-    /// the stored row.
+    /// Saves `input` and the image over this live colleague as `actor`: the
+    /// row, then its next revision and the `update` entry (`revert` for a save
+    /// that was loaded from an earlier revision) with the names of the fields
+    /// that changed since the latest revision, in `txn` (ADR 0011 §7), and
+    /// returns the stored row.
     ///
     /// - `self`: the colleague, from a stored row (`into_active_model`). Only
-    ///   its `id` is read: the columns the edit writes come from `input`, so a
-    ///   column set on `self` is never written (parity SHR-10).
+    ///   its `id` is read: the columns the edit writes come from `input` and
+    ///   `image`, so a column set on `self` is never written (parity SHR-10).
     /// - `txn`: the save's transaction; the caller commits it, or rolls it
     ///   back on any error.
     /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
-    ///   [`Actor::System`]. `created_at` and `created_by` stay as they are,
-    ///   and so does the image.
+    ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
     /// - `input`: the checked fields.
+    /// - `image`: the address of the image to keep or to bring back, as the
+    ///   request sent it; `None` clears it ([`kept_image`]).
     /// - `revert_of`: the number of the revision that the editor loaded into
     ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
     ///   request gave it.
     /// - `request_id`: Loco's request id, written on the revision and the
     ///   entry; `None` outside a request.
     ///
-    /// A colleague that was moved to the trash after the caller read it
-    /// matches nothing. A save that changes nothing still writes a revision
-    /// and an entry that lists no field: ADR 0011 §4 writes one revision per
-    /// update.
+    /// Only a live row is read and written, so a colleague that was moved to
+    /// the trash after the caller read it is not found. The row is locked from
+    /// the read on, so the image that the address is compared with is the one
+    /// that this save replaces. No file is removed: a replaced or cleared
+    /// image stays in the revisions (ADR 0011 §6). A save that changes nothing
+    /// still writes a revision and an entry that lists no field: ADR 0011 §4
+    /// writes one revision per update.
     ///
     /// # Errors
     ///
     /// - [`ModelError::Any`] with [`EditColleagueError::NoId`] when `self`
     ///   has no `id`, before any query;
     /// - [`ModelError::EntityNotFound`] when no live colleague has the id;
+    /// - the errors of [`kept_image`], among them an address that is no image
+    ///   of the colleague (`super::revisions::refused_field`);
     /// - every error of `revisions::record_save`, among them a `revert_of`
     ///   that names no revision of the colleague
     ///   (`revisions::unknown_revert_of`) and a refused activity entry;
@@ -416,24 +433,20 @@ impl ActiveModel {
         txn: &DatabaseTransaction,
         actor: Actor,
         input: &ColleagueInput,
+        image: Option<&str>,
         revert_of: Option<i32>,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
-        let id = match self.id {
-            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
-            ActiveValue::NotSet => return Err(ModelError::wrap(EditColleagueError::NoId)),
+        let id = self.stored_id()?;
+        let current = lock_live(txn, id).await?;
+        let stored =
+            kept_image::<ColleagueRevision>(txn, IMAGE_OWNER, id, current.image.as_deref(), image)
+                .await?;
+        let columns = ActiveModel {
+            image: ActiveValue::Set(stored),
+            ..saved_columns(actor, input)
         };
-        // The id addresses the row and is never part of the `SET` list.
-        let colleague = Entity::update_many()
-            .set(saved_columns(actor, input))
-            .col_expr(Column::UpdatedAt, Expr::current_timestamp())
-            .filter(Column::Id.eq(id))
-            .filter(Column::DeletedAt.is_null())
-            .exec_with_returning(txn)
-            .await?
-            .into_iter()
-            .next()
-            .ok_or(ModelError::EntityNotFound)?;
+        let colleague = update_live(txn, id, columns).await?;
         record_save(
             txn,
             actor,
@@ -445,4 +458,97 @@ impl ActiveModel {
         .await?;
         Ok(colleague)
     }
+
+    /// Gives this live colleague a new image as `actor`: the row, then its
+    /// next revision and an `update` entry, in `txn`, as [`Self::edit`] writes
+    /// them, and returns the stored row. The other fields stay as they are,
+    /// and so does the file of the image that it replaces (ADR 0011 §6).
+    ///
+    /// - `self`, `txn`, `actor`, `request_id`: as for [`Self::edit`].
+    /// - `stored_value`: the value of the new file
+    ///   (`super::media::StoredImage::stored_value`), which must be in place
+    ///   already: never a value from a request.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::edit`], without the refusals of its `image` and
+    /// `revert_of`.
+    pub async fn set_image(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        stored_value: String,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let columns = ActiveModel {
+            image: ActiveValue::Set(Some(stored_value)),
+            updated_by: ActiveValue::Set(actor.user_id()),
+            ..Default::default()
+        };
+        let colleague = update_live(txn, self.stored_id()?, columns).await?;
+        record_save(txn, actor, &colleague, Reason::Update, None, request_id).await?;
+        Ok(colleague)
+    }
+
+    /// The id of the stored row that this active model was built from.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] with [`EditColleagueError::NoId`] when it has none.
+    fn stored_id(&self) -> ModelResult<i64> {
+        match self.id {
+            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => Ok(id),
+            ActiveValue::NotSet => Err(ModelError::wrap(EditColleagueError::NoId)),
+        }
+    }
+}
+
+/// Reads the live colleague `id` and locks its row until `txn` ends.
+///
+/// - `txn`: the transaction of the edit.
+/// - `id`: the colleague's id.
+///
+/// The lock is the one that an `UPDATE` takes, as for an author
+/// (`super::authors`): it holds off another save of the row, and no more.
+///
+/// # Errors
+///
+/// [`ModelError::EntityNotFound`] when no live colleague has the id, and
+/// [`ModelError::DbErr`].
+async fn lock_live(txn: &DatabaseTransaction, id: i64) -> ModelResult<Model> {
+    Model::find_live()
+        .filter(Column::Id.eq(id))
+        .lock(LockType::NoKeyUpdate)
+        .one(txn)
+        .await?
+        .ok_or(ModelError::EntityNotFound)
+}
+
+/// Writes `columns` and the save's instant on the live colleague `id`, and
+/// returns the stored row.
+///
+/// - `txn`: the save's transaction.
+/// - `id`: the colleague's id; it addresses the row and is never part of the
+///   `SET` list.
+/// - `columns`: the columns to write; an unset one stays as it is.
+///
+/// # Errors
+///
+/// [`ModelError::EntityNotFound`] when no live colleague has the id, and
+/// [`ModelError::DbErr`].
+async fn update_live(
+    txn: &DatabaseTransaction,
+    id: i64,
+    columns: ActiveModel,
+) -> ModelResult<Model> {
+    Entity::update_many()
+        .set(columns)
+        .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+        .filter(Column::Id.eq(id))
+        .filter(Column::DeletedAt.is_null())
+        .exec_with_returning(txn)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(ModelError::EntityNotFound)
 }

@@ -1,17 +1,22 @@
 /**
- * The colleague forms in a real browser against backend3 (parity COL-02,
- * COL-04; SHR-07, SHR-09, NEW-06): a colleague created with its awards on two
- * lines, which reach the server and come back as typed, edited into another
- * category with a third award, and brought back from the history; an empty
- * form refused in the browser, and a name that is too long refused by the
- * server at its input, in Hungarian.
+ * The colleague forms in a real browser against backend3 (parity COL-02 to
+ * COL-04; SHR-07, SHR-09, SHR-15, NEW-06): a colleague created with its
+ * awards on two lines, which reach the server and come back as typed, edited
+ * into another category with a third award, and brought back from the
+ * history; a colleague created with an image, which is replaced, brought
+ * back from the history and cleared; an empty form refused in the browser,
+ * and a name that is too long refused by the server at its input, in
+ * Hungarian. The console guard fails on an image that does not load.
  *
  * It needs the seed account. The colleagues have no trash yet, so each
  * test's colleagues are moved out of the live ones with `psql` when the test
- * ends (`database.ts`): no list shows them. Every name ends in random
- * characters, and no name or jobs written here holds what the list's tests
- * search for (`colleagues.spec.ts`: „próba”, „igazgató”), so the tests that
- * run beside each other find only their own colleagues.
+ * ends (`database.ts`): no list shows them. Their image files stay in the
+ * E2E media root, as every image of a colleague stays until its permanent
+ * delete, which comes with the colleagues' trash; each has a new random
+ * name. Every name ends in random characters, and no name or jobs written
+ * here holds what the list's tests search for (`colleagues.spec.ts`:
+ * „próba”, „igazgató”), so the tests that run beside each other find only
+ * their own colleagues.
  */
 import { randomUUID } from "node:crypto"
 
@@ -19,6 +24,7 @@ import type { Page } from "@playwright/test"
 
 import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
+import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
 
 /** The colleagues' endpoint. */
 const COLLEAGUES_PATH = "/api/admin/colleagues"
@@ -85,7 +91,7 @@ function inputs(page: Page) {
  *
  * @param page - the test's page.
  * @param button - the button's label.
- * @param method - `POST` for a create, `PUT` for an edit.
+ * @param method - `POST` for a create and an image, `PUT` for an edit.
  * @returns the answer's status and body.
  */
 async function save(page: Page, button: string, method: "POST" | "PUT") {
@@ -102,6 +108,8 @@ async function save(page: Page, button: string, method: "POST" | "PUT") {
   }
   return { status: response.status(), body }
 }
+
+test.beforeAll(createMediaRoot)
 
 test.describe("the colleague forms", () => {
   test("create a colleague with two awards, edit it, and bring the first version back from the history", async ({
@@ -208,6 +216,69 @@ test.describe("the colleague forms", () => {
     await page.reload()
     await expect(category("Tanárok")).toBeChecked()
     await expect(subjects).toHaveValue("Kémia")
+  })
+
+  test("create a colleague with an image, replace it, bring the first one back and clear it", async ({
+    page,
+  }) => {
+    const unique = writtenColleagueName()
+    const { name, category } = inputs(page)
+    const { field, choose, shown, chooseFile } = imageField(page, "Kép")
+
+    await signIn(page)
+    await page.goto("/admin/colleagues/create")
+    await name.fill(unique)
+    await category("Vezetőség").check()
+    await chooseFile(imageFixture("jpeg/camera.jpg"))
+    // One save creates the colleague and then uploads the image (COL-03).
+    const created = await save(page, GO_ON, "POST")
+    expect(created).toMatchObject({ status: 201, body: { image: null } })
+    const { id } = created.body as { id: number }
+    // Not `expect`, whose five seconds the upload may need for itself.
+    await page.waitForURL(`/admin/colleagues/${String(id)}`)
+    await expect(shown).toHaveAttribute(
+      "src",
+      /^\/storage\/colleagues_images\/[0-9a-f]{32}\.jpg$/
+    )
+    await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
+    const first = (await shown.getAttribute("src")) ?? ""
+
+    // A GIF, because the debug build needs seconds to optimise a PNG.
+    await chooseFile(imageFixture("gif/still.gif"))
+    expect(await save(page, GO_ON, "POST")).toMatchObject({
+      status: 200,
+      body: { name: unique, image: expect.stringMatching(/\.gif$/) },
+    })
+    await expect(shown).toHaveAttribute("src", /\.gif$/)
+    await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
+
+    // The replaced image stays until the colleague's permanent delete, so
+    // the history brings it back.
+    await page.getByRole("button", { name: "Előzmények", exact: true }).click()
+    await page
+      .getByRole("button", {
+        name: "Visszaállítás erre a változatra: 2. változat",
+      })
+      .click()
+    await expect(shown).toHaveAttribute("src", first)
+    expect(await save(page, GO_ON, "PUT")).toMatchObject({
+      status: 200,
+      body: { name: unique, category: "management", image: first },
+    })
+    await page.reload()
+    await expect(shown).toHaveAttribute("src", first)
+    await expect(shown).not.toHaveJSProperty("naturalWidth", 0)
+
+    await field.getByRole("button", { name: "Kép eltávolítása" }).click()
+    expect(await save(page, GO_ON, "PUT")).toMatchObject({
+      status: 200,
+      body: { name: unique, image: null },
+    })
+    await expect(choose).toHaveText("Kép kiválasztása")
+    await expect(field.getByRole("img")).toHaveCount(0)
+    await page.reload()
+    await expect(name).toHaveValue(unique)
+    await expect(field.getByRole("img")).toHaveCount(0)
   })
 
   test("refuse an empty form in the browser, and a name that is too long at its input", async ({

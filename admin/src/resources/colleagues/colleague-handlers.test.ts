@@ -10,6 +10,7 @@ import {
   COLLEAGUES_PATH,
   COLLEAGUES_RESOURCE,
   COLLEAGUE_CATEGORIES,
+  colleagueEditRequest,
   colleagueRequest,
   createColleagueHandlers,
   isColleagueCategory,
@@ -184,6 +185,22 @@ describe("colleagueRequest", () => {
   })
 })
 
+describe("colleagueEditRequest", () => {
+  it("adds the image's address, or null for none, to the six fields", () => {
+    // The version goes beside the request, from the save's basis; the id is
+    // not sent (SHR-10).
+    const { id, version, image, ...fields } = COLLEAGUE
+    expect([id, version]).toEqual([7, V])
+    expect(colleagueEditRequest(COLLEAGUE)).toEqual({ ...fields, image })
+    for (const none of [null, undefined, 5, new File(["x"], "kep.png")]) {
+      expect(colleagueEditRequest({ ...COLLEAGUE, image: none })).toEqual({
+        ...fields,
+        image: null,
+      })
+    }
+  })
+})
+
 describe("the colleagues' handlers", () => {
   /**
    * A data provider with the colleagues' handlers over a `fetch` that
@@ -251,7 +268,7 @@ describe("the colleagues' handlers", () => {
 })
 
 describe("the colleagues' writes", () => {
-  it("create a colleague and save one with the version, sending the request and no image", async () => {
+  it("create a colleague without an image, and save one with its image and the version", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) =>
       Response.json(COLLEAGUE, { status: init?.method === "POST" ? 201 : 200 })
     )
@@ -292,7 +309,7 @@ describe("the colleagues' writes", () => {
       `/api/admin${COLLEAGUES_PATH}/7`,
       "PUT",
     ])
-    // The image is the upload's, never the save's.
+    // The address of the image to keep: a new file is the upload's.
     expect(JSON.parse(String(updateInit?.body))).toEqual({
       name: "Dr. Próba Csiga",
       jobs: "Igazgató",
@@ -300,8 +317,40 @@ describe("the colleagues' writes", () => {
       roles: "Osztályfőnök",
       category: "lecturers",
       awards: "Első díj\nMásodik díj",
+      image: COLLEAGUE.image,
       version: V,
     })
+  })
+
+  it("upload a newly chosen image for the colleague, with the version first, and send nothing else", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(COLLEAGUE)
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [COLLEAGUES_RESOURCE]: createColleagueHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    const file = new File(["x"], "kep.png", { type: "image/png" })
+    await expect(
+      provider.update(COLLEAGUES_RESOURCE, {
+        id: 7,
+        data: { ...COLLEAGUE, image: file },
+        previousData: COLLEAGUE,
+      })
+    ).resolves.toEqual({ data: COLLEAGUE })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0] ?? []
+    expect([String(url), init?.method]).toEqual([
+      `/api/admin${COLLEAGUES_PATH}/7/image`,
+      "POST",
+    ])
+    const body = init?.body
+    expect(body).toBeInstanceOf(FormData)
+    const parts = body as FormData
+    expect(JSON.parse(String(parts.get("fields")))).toEqual({ version: V })
+    expect(parts.get("file")).toBeInstanceOf(File)
   })
 })
 

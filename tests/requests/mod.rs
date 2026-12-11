@@ -12,6 +12,7 @@ mod admin_authors_write;
 mod admin_authz;
 mod admin_canteen_days;
 mod admin_colleagues;
+mod admin_colleagues_image;
 mod admin_colleagues_write;
 mod admin_dishes;
 mod admin_dishes_write;

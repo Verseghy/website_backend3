@@ -1,17 +1,19 @@
 /**
  * The data-provider handlers of the colleagues, „munkatársak” (parity
- * COL-01, COL-02, COL-04): the generic list reads of
+ * COL-01 to COL-04): the generic list reads of
  * `src/data-provider/list-handlers.ts` and saves of
  * `src/data-provider/write-handlers.ts` over `/api/admin/colleagues`, with
- * the reader of one colleague and the writer of its request, and the history
- * of `src/data-provider/history-handlers.ts`.
+ * the reader of one colleague and the writers of its requests, and the
+ * history of `src/data-provider/history-handlers.ts`.
  *
- * The server answers a colleague as the `ColleagueResponse` binding; a create
- * and an update send the `ColleagueRequest` binding. Every route lets in
- * `edit colleagues` (ADR 0007 §4). The image upload and the trash come with
- * their own slices.
+ * The server answers a colleague as the `ColleagueResponse` binding. A create
+ * sends the `ColleagueRequest` binding, and then uploads a chosen image to
+ * `/api/admin/colleagues/{id}/image`, as an author's (`imageField`); an
+ * update sends the `ColleagueEditRequest` after the upload. Every route lets
+ * in `edit colleagues` (ADR 0007 §4). The trash comes with its own slice.
  */
 import type { ColleagueCategory } from "@/bindings/ColleagueCategory"
+import type { ColleagueEditRequest } from "@/bindings/ColleagueEditRequest"
 import type { ColleagueRequest } from "@/bindings/ColleagueRequest"
 import type { ColleagueResponse } from "@/bindings/ColleagueResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
@@ -136,7 +138,8 @@ function optionalText(value: unknown): string | null {
 }
 
 /**
- * The request that creates or saves a colleague, from the form's values.
+ * The request that creates a colleague, from the form's values, and the
+ * fields of an update.
  *
  * @param data - ra-core's form values: the six fields and, on an edit, the
  *   rest of the record, its image and version among them.
@@ -144,8 +147,8 @@ function optionalText(value: unknown): string | null {
  *   emptied name is sent as `""` and a category that is not chosen as
  *   `null`, which the server refuses at their inputs, and an emptied free
  *   text as `null`. The server trims the texts and keeps their inner line
- *   breaks, so the awards stay one per line. The image is not sent: a save
- *   leaves it as it is.
+ *   breaks, so the awards stay one per line. A create has no image: it is
+ *   uploaded once the colleague exists.
  */
 export function colleagueRequest(
   data: Readonly<Record<string, unknown>>
@@ -162,17 +165,44 @@ export function colleagueRequest(
 }
 
 /**
+ * The request that updates a colleague, from the form's values.
+ *
+ * @param data - ra-core's form values: the fields and the rest of the record,
+ *   whose `id` the server would refuse (SHR-10). A newly chosen image is
+ *   uploaded first, so `image` is its address by now.
+ * @returns the members of {@link colleagueRequest}, and the address of the
+ *   image to keep or to bring back, or `null` to clear it. The server
+ *   refuses any other address, and always wants the member, so that an older
+ *   tab cannot clear the image by leaving it out.
+ */
+export function colleagueEditRequest(
+  data: Readonly<Record<string, unknown>>
+): ColleagueEditRequest {
+  const { image } = data
+  return {
+    ...colleagueRequest(data),
+    image: typeof image === "string" ? image : null,
+  }
+}
+
+/**
  * Builds the colleagues' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the
- *   history methods for `colleagues`.
+ *   history methods for `colleagues`. A save with a newly chosen image
+ *   uploads it first (`imageField`).
  */
 export function createColleagueHandlers(): ResourceHandlers {
   const resource = { path: COLLEAGUES_PATH, parseRow: parseColleague }
   return {
     ...createListHandlers(resource),
-    ...createWriteHandlers({ ...resource, toRequest: colleagueRequest }),
+    ...createWriteHandlers({
+      ...resource,
+      toRequest: colleagueRequest,
+      toUpdateRequest: colleagueEditRequest,
+      imageField: "image",
+    }),
     ...createHistoryHandlers(COLLEAGUES_PATH),
   }
 }

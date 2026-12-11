@@ -499,10 +499,9 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::menu_items::Entity>,
         )
         .serving("menu_items", &[AccessAction::History]),
-        // The colleagues (COL-01, COL-02, COL-04, COL-06): the list, the
-        // record, the create, the edit and the history, `edit colleagues`
-        // (ADR 0007 §4). The image upload and the trash add their routes with
-        // their slices.
+        // The colleagues (COL-01 to COL-04, COL-06): the list, the record,
+        // the create, the edit, the image upload and the history, `edit
+        // colleagues` (ADR 0007 §4). The trash adds its routes with its slice.
         AdminRoute::get("/colleagues", colleagues::READ, colleagues::list)
             .serving("colleagues", &[AccessAction::List]),
         AdminRoute::post("/colleagues", colleagues::WRITE, colleagues::create)
@@ -511,6 +510,14 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("colleagues", &[AccessAction::Show]),
         AdminRoute::put("/colleagues/{id}", colleagues::WRITE, colleagues::update)
             .serving("colleagues", &[AccessAction::Edit]),
+        // A new image for a colleague (COL-03), as an author's.
+        AdminRoute::post(
+            "/colleagues/{id}/image",
+            colleagues::WRITE,
+            colleagues::upload_image,
+        )
+        .upload()
+        .serving("colleagues", &[AccessAction::Edit]),
         AdminRoute::get(
             "/colleagues/{id}/revisions",
             colleagues::HISTORY,
@@ -1553,6 +1560,11 @@ mod tests {
                 (
                     Method::PUT,
                     "/api/admin/colleagues/{id}".to_owned(),
+                    &[AccessAction::Edit][..],
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/colleagues/{id}/image".to_owned(),
                     &[AccessAction::Edit][..],
                 ),
                 (

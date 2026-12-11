@@ -14,7 +14,9 @@
 //! with its `params`, `field_required` on `category` for a `null` one among
 //! them; `404` for an edit of a colleague that is missing or in the trash;
 //! and `422 invalid_revert_of` for a revision that the colleague does not
-//! have. An edit leaves the image as it is. A refused write writes nothing.
+//! have. A refused write writes nothing. An edit also sends the image, which
+//! a create does not: what an edit does with it is in
+//! `admin_colleagues_image.rs`, with the upload.
 //!
 //! Every request carries the admin origin in `Origin`, as the admin UI's does
 //! (ADR 0044). Every account and colleague is invented.
@@ -50,14 +52,14 @@ use crate::support::{
 };
 
 /// The list route, where a create posts.
-const LIST: &str = "/api/admin/colleagues";
+pub(super) const LIST: &str = "/api/admin/colleagues";
 
 /// The free texts of a save, in the form's order.
 const TEXT_FIELDS: [&str; 4] = ["jobs", "subjects", "roles", "awards"];
 
 /// `method path` with `body` as it is, sent as `application/json` from the
 /// admin origin, with a full session of `user` or without a session.
-async fn send_raw(
+pub(super) async fn send_raw(
     server: &TestServer,
     ctx: &AppContext,
     method: &Method,
@@ -81,7 +83,7 @@ async fn send_raw(
 /// `method path` with the JSON `body` and a full session of `user`. An update
 /// states the record's stored version unless `body` names one
 /// (`support::stale_save::versioned_body`).
-async fn send(
+pub(super) async fn send(
     server: &TestServer,
     ctx: &AppContext,
     method: &Method,
@@ -94,29 +96,34 @@ async fn send(
 }
 
 /// A secretary, who holds `edit colleagues` through the role (ADR 0007 §2).
-async fn secretary(ctx: &AppContext) -> User {
+pub(super) async fn secretary(ctx: &AppContext) -> User {
     account_with(ctx, "titkar@example.test", &[Role::Secretary], &[], |_| {}).await
 }
 
 /// An account whose only grants are `extra`.
-async fn granted(ctx: &AppContext, email: &str, extra: &[Permission]) -> User {
+pub(super) async fn granted(ctx: &AppContext, email: &str, extra: &[Permission]) -> User {
     account_with(ctx, email, &[], extra, |_| {}).await
 }
 
 /// The body of a save of `name` as a teacher, with no free text.
-fn teacher(name: &str) -> Value {
+pub(super) fn teacher(name: &str) -> Value {
     json!({"name": name, "category": "teachers"})
 }
 
 /// Creates a colleague through the API as `user` and returns its id.
-async fn create(server: &TestServer, ctx: &AppContext, user: &User, body: &Value) -> i64 {
+pub(super) async fn create(
+    server: &TestServer,
+    ctx: &AppContext,
+    user: &User,
+    body: &Value,
+) -> i64 {
     let response = send(server, ctx, &Method::POST, LIST, user, body).await;
     assert_eq!(response.status_code(), StatusCode::CREATED, "{body}");
     response.json::<Value>()["id"].as_i64().expect("an id")
 }
 
 /// Runs `sql`, for the rows that no route writes yet.
-async fn write(ctx: &AppContext, sql: &str) {
+pub(super) async fn write(ctx: &AppContext, sql: &str) {
     ctx.db
         .execute_unprepared(sql)
         .await
@@ -135,7 +142,7 @@ async fn count(ctx: &AppContext, sql: &str) -> i64 {
 }
 
 /// The number of colleagues, revisions and activity entries.
-async fn totals(ctx: &AppContext) -> [i64; 3] {
+pub(super) async fn totals(ctx: &AppContext) -> [i64; 3] {
     let mut counts = [0; 3];
     for (total, table) in counts
         .iter_mut()
@@ -147,7 +154,7 @@ async fn totals(ctx: &AppContext) -> [i64; 3] {
 }
 
 /// The stored colleague `id`.
-async fn stored(ctx: &AppContext, id: i64) -> colleagues::Model {
+pub(super) async fn stored(ctx: &AppContext, id: i64) -> colleagues::Model {
     colleagues::Entity::find_by_id(id)
         .one(&ctx.db)
         .await
@@ -157,7 +164,10 @@ async fn stored(ctx: &AppContext, id: i64) -> colleagues::Model {
 
 /// The revisions of colleague `id`, oldest first, and its activity entries,
 /// oldest first.
-async fn history(ctx: &AppContext, id: i64) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
+pub(super) async fn history(
+    ctx: &AppContext,
+    id: i64,
+) -> (Vec<revisions::Model>, Vec<activity_log::Model>) {
     let entries = activity_log::Entity::find()
         .filter(activity_log::Column::EntityType.eq("colleagues"))
         .filter(activity_log::Column::EntityId.eq(id))
@@ -171,15 +181,27 @@ async fn history(ctx: &AppContext, id: i64) -> (Vec<revisions::Model>, Vec<activ
     (revisions, entries)
 }
 
+/// `body` as `method` sends it: an edit also has an image, here none.
+///
+/// - `method`: `PUT` for an edit; any other method sends `body` as it is.
+/// - `body`: the colleague's fields.
+pub(super) fn for_method(method: &Method, body: &Value) -> Value {
+    let mut body = body.clone();
+    if method == Method::PUT {
+        body["image"] = Value::Null;
+    }
+    body
+}
+
 /// The response's request id, which Loco made.
-fn request_id(response: &TestResponse) -> String {
+pub(super) fn request_id(response: &TestResponse) -> String {
     let id = response.header("x-request-id");
     id.to_str().expect("ASCII").to_owned()
 }
 
 /// Asserts an admin error envelope of `code` on `field` with `params`,
 /// `no-store`.
-fn assert_envelope(
+pub(super) fn assert_envelope(
     response: &TestResponse,
     status: StatusCode,
     code: &str,
@@ -213,7 +235,12 @@ async fn every_account_with_edit_colleagues_may_create_and_edit_colleagues() {
             // Two colleagues may share a name: ADR 0009 sets no rule.
             let id = create(&server, &ctx, user, &teacher("Alma Próba")).await;
             let path = format!("{LIST}/{id}");
-            let body = json!({"name": "Körte Próba", "category": "management", "jobs": "Igazgató"});
+            let body = json!({
+                "name": "Körte Próba",
+                "category": "management",
+                "jobs": "Igazgató",
+                "image": null,
+            });
             let edited = send(&server, &ctx, &Method::PUT, &path, user, &body).await;
             assert_eq!(edited.status_code(), StatusCode::OK, "{:?}", user.email);
         }
@@ -350,7 +377,7 @@ async fn an_edit_answers_200_keeps_the_image_and_writes_the_next_revision() {
         let editor = account_with(&ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
         let first = json!({"name": "Alma Próba", "category": "teachers", "subjects": "Kémia"});
         let id = create(&server, &ctx, &author, &first).await;
-        // No route writes an image yet, so the test sets one in SQL.
+        // Set in SQL, as the seed writes its image: no revision knows it.
         write(&ctx, "UPDATE colleagues SET image = '0f1e.png'").await;
         let created = stored(&ctx, id).await;
         let path = format!("{LIST}/{id}");
@@ -361,6 +388,7 @@ async fn an_edit_answers_200_keeps_the_image_and_writes_the_next_revision() {
             "roles": "Diákönkormányzat",
             "category": "administration",
             "awards": "Első díj\nMásodik díj",
+            "image": "/storage/colleagues_images/0f1e.png",
         });
         let response = send(&server, &ctx, &Method::PUT, &path, &editor, &body).await;
         assert_eq!(response.status_code(), StatusCode::OK);
@@ -454,6 +482,7 @@ async fn an_empty_free_text_is_stored_as_null_by_both_writes() {
                 (Method::POST, LIST.to_owned(), StatusCode::CREATED),
                 (Method::PUT, format!("{LIST}/{edited}"), StatusCode::OK),
             ] {
+                let body = for_method(&method, &body);
                 let response = send(&server, &ctx, &method, &path, &user, &body).await;
                 assert_eq!(response.status_code(), status, "{method} {body}");
                 let saved = response.json::<Value>();
@@ -490,6 +519,7 @@ async fn every_field_is_accepted_up_to_its_limit_counted_in_characters() {
             (Method::POST, LIST.to_owned(), StatusCode::CREATED),
             (Method::PUT, format!("{LIST}/{id}"), StatusCode::OK),
         ] {
+            let body = for_method(&method, &body);
             let response = send(&server, &ctx, &method, &path, &user, &body).await;
             assert_eq!(response.status_code(), status, "{method}");
             let saved = response.json::<Value>();
@@ -561,6 +591,7 @@ async fn every_field_rule_is_a_422_on_its_field_and_writes_nothing() {
                 // Checked before the colleague is looked up.
                 (Method::PUT, format!("{LIST}/999999")),
             ] {
+                let body = for_method(&method, &body);
                 assert_envelope(
                     &send(&server, &ctx, &method, &path, &user, &body).await,
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -579,8 +610,8 @@ async fn every_field_rule_is_a_422_on_its_field_and_writes_nothing() {
 
 #[tokio::test]
 async fn a_body_that_is_not_the_colleague_request_is_refused_whole() {
-    // SHR-10: the image is not writable here, and neither are the id and the
-    // audit and trash columns; ADR 0005: a category is one of five names.
+    // SHR-10: the id and the audit and trash columns are not writable, and
+    // neither is a create's image; ADR 0005: a category is one of five names.
     with_server(|server, ctx| async move {
         let user = secretary(&ctx).await;
         let id = create(&server, &ctx, &user, &teacher("Alma Próba")).await;
@@ -595,7 +626,6 @@ async fn a_body_that_is_not_the_colleague_request_is_refused_whole() {
         let too_large = (StatusCode::PAYLOAD_TOO_LARGE, "body_too_large");
         let refused = [
             r#"{"id":1,"name":"Alma","category":"teachers"}"#,
-            r#"{"name":"Alma","category":"teachers","image":null}"#,
             r#"{"name":"Alma","category":"teachers","deleted_at":null}"#,
             r#"{"name":"Alma","category":"teachers","award":"Díj"}"#,
             // Without a name or a category: the member is required, so a
@@ -629,10 +659,10 @@ async fn a_body_that_is_not_the_colleague_request_is_refused_whole() {
                 (Method::POST, LIST.to_owned()),
                 (Method::PUT, format!("{LIST}/{id}")),
             ] {
-                // With its version, an edit is refused for what the case
-                // says, not for the missing version.
+                // With its version and its image, an edit is refused for
+                // what the case says, not for a missing member.
                 let body = if method == Method::PUT && body.starts_with('{') {
-                    body.replacen('{', &format!(r#"{{"version":{version},"#), 1)
+                    body.replacen('{', &format!(r#"{{"version":{version},"image":null,"#), 1)
                 } else {
                     body.clone()
                 };
@@ -647,6 +677,26 @@ async fn a_body_that_is_not_the_colleague_request_is_refused_whole() {
                 );
             }
         }
+        // A create has no image yet. An edit must send it: a client that does
+        // not know the member must not clear the image by leaving it out.
+        let fields = teacher("Alma");
+        for (method, path, body) in [
+            (
+                Method::POST,
+                LIST.to_owned(),
+                for_method(&Method::PUT, &fields),
+            ),
+            (Method::PUT, format!("{LIST}/{id}"), fields),
+        ] {
+            assert_envelope(
+                &send(&server, &ctx, &method, &path, &user, &body).await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_body",
+                &Value::Null,
+                &json!({}),
+                &format!("{method} {body}"),
+            );
+        }
         assert_eq!(totals(&ctx).await, before, "a refused body writes nothing");
     })
     .await;
@@ -660,7 +710,7 @@ async fn an_edit_of_a_colleague_that_is_missing_trashed_or_unnamable_is_404() {
         write(&ctx, "UPDATE colleagues SET deleted_at = CURRENT_TIMESTAMP").await;
         let before = totals(&ctx).await;
         let trashed = trashed.to_string();
-        let valid = teacher("Új Próba");
+        let valid = for_method(&Method::PUT, &teacher("Új Próba"));
         for id in [
             trashed.as_str(),
             "999999",
@@ -706,17 +756,18 @@ async fn an_edit_with_revert_of_is_a_revert_to_a_revision_the_colleague_has() {
         // Another colleague's revisions do not count.
         let other = create(&server, &ctx, &user, &teacher("Körte Próba")).await;
         let path = format!("{LIST}/{id}");
-        let edit = json!({"name": "Szilva Próba", "category": "lecturers"});
+        let edit = json!({"name": "Szilva Próba", "category": "lecturers", "image": null});
         for path in [format!("{LIST}/{other}"), path.clone()] {
             let response = send(&server, &ctx, &Method::PUT, &path, &user, &edit).await;
             assert_eq!(response.status_code(), StatusCode::OK, "{path}");
         }
-        let body = |revert_of: Value| {
-            let mut body = first.clone();
+        let body = |method: &Method, revert_of: Value| {
+            let mut body = for_method(method, &first);
             body["revert_of"] = revert_of;
             body
         };
-        let response = send(&server, &ctx, &Method::PUT, &path, &user, &body(json!(1))).await;
+        let revert = body(&Method::PUT, json!(1));
+        let response = send(&server, &ctx, &Method::PUT, &path, &user, &revert).await;
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.json::<Value>()["category"], json!("teachers"));
         let (revisions, entries) = history(&ctx, id).await;
@@ -742,7 +793,7 @@ async fn an_edit_with_revert_of_is_a_revert_to_a_revision_the_colleague_has() {
             // A new colleague has nothing to go back to.
             (Method::POST, LIST, json!(1), &invalid),
         ] {
-            let body = body(revert_of);
+            let body = body(&method, revert_of);
             assert_envelope(
                 &send(&server, &ctx, &method, path, &user, &body).await,
                 StatusCode::UNPROCESSABLE_ENTITY,

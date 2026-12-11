@@ -23,7 +23,7 @@ use sea_orm::ConnectionTrait as _;
 use serde_json::{Value, json};
 
 use super::{
-    admin_media_upload::{FILES, part, post_parts, session_cookie, use_volume},
+    admin_media_upload::{part, post_parts, session_cookie, use_volume},
     admin_posts_write::{LIST as POSTS, fields, post},
 };
 use crate::support::{
@@ -75,9 +75,36 @@ const RECORDS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek',
      INSERT INTO canteen_day_dishes (canteen_day_id, dish_id, position) VALUES (1, 1, 0); \
      SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)";
 
+/// The upload routes of existing records, and the path that the test posts
+/// an image to: each route template with its record 1, or its folder. An
+/// upload writes the record's revision 1 when the record has none. A slice
+/// that adds an upload route adds it here.
+const UPLOADS: [(&str, &str); 5] = [
+    (
+        "POST /api/admin/authors/{id}/image",
+        "/api/admin/authors/1/image",
+    ),
+    (
+        "POST /api/admin/posts/{id}/index_image",
+        "/api/admin/posts/1/index_image",
+    ),
+    (
+        "POST /api/admin/posts/{id}/images",
+        "/api/admin/posts/1/images",
+    ),
+    (
+        "POST /api/admin/colleagues/{id}/image",
+        "/api/admin/colleagues/1/image",
+    ),
+    (
+        "POST /api/admin/media/files",
+        "/api/admin/media/files?path=uploads",
+    ),
+];
+
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 8] {
+fn first_revisions() -> [(&'static str, Value); 7] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -132,22 +159,6 @@ fn first_revisions() -> [(&'static str, Value); 8] {
             }),
         ),
         ("dishes", json!({"name": "Gulyásleves", "course": "soup"})),
-        // The colleague's image stays its bare file name in the history
-        // until the colleague image joins the file-owner registry
-        // (`domain::owned_files::FILE_OWNERS`) with its upload, so its
-        // revision route sends no address yet.
-        (
-            "colleagues",
-            json!({
-                "name": "Dr. Alma Próba",
-                "jobs": null,
-                "subjects": null,
-                "roles": null,
-                "category": "teachers",
-                "awards": null,
-                "image": "c.jpg",
-            }),
-        ),
     ]
 }
 
@@ -167,8 +178,9 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
             .execute_unprepared(RECORDS)
             .await
             .expect("the records");
-        // Revision 1 of the author is its upload's. Post 1 has one already. The
-        // account, whose id is 1 too, comes after its revision.
+        // Revision 1 of the author and of the colleague is its upload's. Post
+        // 1 has one already. The account, whose id is 1 too, comes after its
+        // revision.
         for (entity, snapshot) in first_revisions() {
             insert_raw_revision(&ctx.db, entity, 1, 1, snapshot).await;
         }
@@ -181,25 +193,8 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
         let response = post_parts((&server, &ctx), Some(&admin), POSTS, &create).await;
         assert_eq!(response.status_code(), 201, "{}", response.text());
         answers.push((format!("POST {POSTS}"), response.json::<Value>()));
-        for (route, path) in [
-            (
-                "POST /api/admin/authors/{id}/image",
-                "/api/admin/authors/1/image".to_owned(),
-            ),
-            (
-                "POST /api/admin/posts/{id}/index_image",
-                format!("{POSTS}/1/index_image"),
-            ),
-            (
-                "POST /api/admin/posts/{id}/images",
-                format!("{POSTS}/1/images"),
-            ),
-            (
-                "POST /api/admin/media/files",
-                format!("{FILES}?path=uploads"),
-            ),
-        ] {
-            let response = post_parts((&server, &ctx), Some(&admin), &path, &png).await;
+        for (route, path) in UPLOADS {
+            let response = post_parts((&server, &ctx), Some(&admin), path, &png).await;
             assert!(response.status_code().is_success(), "{route}");
             answers.push((route.to_owned(), response.json::<Value>()));
         }
@@ -241,11 +236,13 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
                 "GET /api/admin/authors/{id}/revisions/{no}",
                 "GET /api/admin/colleagues",
                 "GET /api/admin/colleagues/{id}",
+                "GET /api/admin/colleagues/{id}/revisions/{no}",
                 "GET /api/admin/media",
                 "GET /api/admin/posts",
                 "GET /api/admin/posts/{id}",
                 "GET /api/admin/posts/{id}/revisions/{no}",
                 "POST /api/admin/authors/{id}/image",
+                "POST /api/admin/colleagues/{id}/image",
                 "POST /api/admin/media/files",
                 "POST /api/admin/posts",
                 "POST /api/admin/posts/{id}/images",
