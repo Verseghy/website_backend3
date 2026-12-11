@@ -10,6 +10,10 @@
 //!   with its current password ([`changes_own_email`]).
 //! - The revision snapshot of an account ([`UserRevision`], version 2), which
 //!   every content change of an account writes (ADR 0011 §4).
+//! - What the permanent delete of an account, its anonymisation, writes and
+//!   clears that is no column of a request (ADR 0011 §6): the name it gives
+//!   the account ([`anonymised_name`]), and the entries written by the system
+//!   whose client address it clears ([`ADDRESS_CLEARED_SYSTEM_ACTIONS`]).
 //!
 //! Who may change an account's roles and extra grants is
 //! `super::authz::check_grant_change`.
@@ -19,6 +23,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    activity::Action,
     authz::AccountGrants,
     input::{self, FieldError, FieldRule},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
@@ -54,6 +59,40 @@ pub const NAME_MAX_CHARS: usize = 191;
 /// ASCII ([`input::is_email`]). It is within
 /// `super::email_address::MAX_CHARS`, so the sign-in finds every one.
 pub const EMAIL_MAX_CHARS: usize = 254;
+
+/// The text that the name of an anonymised account starts with, before its
+/// id: „Törölt felhasználó #” (ADR 0011 §6).
+pub const ANONYMISED_NAME_PREFIX: &str = "Törölt felhasználó #";
+
+/// The name that the permanent delete gives account `id`, „Törölt felhasználó
+/// #<id>” (ADR 0011 §6), in place of the person's name, which the account's
+/// revisions held too and lose with them.
+///
+/// - `id`: the account's id, which the row keeps, so every reference to it
+///   stays valid and the log names the account by it.
+///
+/// The name is stored data, not a message of the admin UI: every screen that
+/// shows the account, the history's and the activity log's actor among them,
+/// reads it from the row as it reads every other name, so ADR 0021's message
+/// file has no part in it. It fits [`NAME_MAX_CHARS`] for every id.
+#[must_use]
+pub fn anonymised_name(id: i64) -> String {
+    format!("{ANONYMISED_NAME_PREFIX}{id}")
+}
+
+/// The actions of the entries that are about an account (their record is
+/// `users/<id>`) but whose actor is the system, and whose client address the
+/// account's anonymisation clears: `login_failed` (ADR 0011 §6) and
+/// `account_locked`, which ADR 0050 §4 adds to that rule.
+///
+/// The anonymisation also clears the address of every entry whose actor is
+/// the account itself (its sign-ins, its own password change, its two-factor
+/// steps). An entry about the account that another account wrote, such as
+/// the `reset_link_issued` of the admin who issued a link, keeps its address:
+/// it is the address of that other person, which ADR 0011 §6 keeps "unchanged"
+/// with the rest of their entries.
+pub const ADDRESS_CLEARED_SYSTEM_ACTIONS: [Action; 2] =
+    [Action::LoginFailed, Action::AccountLocked];
 
 /// Whether `email` is another address than the stored one: it differs from it
 /// at all once trimmed, in case only too.
@@ -364,6 +403,35 @@ mod tests {
     #[test]
     fn the_account_list_meets_the_list_contract() {
         assert_eq!(LIST.problems(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_anonymised_account_is_named_by_its_id_as_adr_0011_writes_it() {
+        assert_eq!(anonymised_name(7), "Törölt felhasználó #7");
+        assert_eq!(anonymised_name(1), "Törölt felhasználó #1");
+        // The longest id still fits the column's limit.
+        let longest = anonymised_name(i64::MAX);
+        assert_eq!(longest, "Törölt felhasználó #9223372036854775807");
+        assert!(char_count(&longest) <= NAME_MAX_CHARS);
+        // An account name, as the editor would keep it.
+        assert_eq!(trim(&longest), longest);
+    }
+
+    #[test]
+    fn the_cleared_system_entries_are_the_failed_sign_ins_and_the_locks() {
+        assert_eq!(
+            ADDRESS_CLEARED_SYSTEM_ACTIONS,
+            [Action::LoginFailed, Action::AccountLocked]
+        );
+        // Only an account action holds an address (ADR 0011 §5), so each one
+        // that is cleared is one.
+        for action in ADDRESS_CLEARED_SYSTEM_ACTIONS {
+            assert_eq!(
+                action.group(),
+                crate::domain::activity::ActionGroup::Account,
+                "{action}"
+            );
+        }
     }
 
     #[test]
@@ -684,6 +752,22 @@ mod tests {
     }
 
     proptest! {
+        /// Every id gives a name that starts with the prefix, ends with the
+        /// id, which reads back from it, fits the column, and is no other
+        /// id's.
+        #[test]
+        fn every_id_gives_a_name_of_its_own_that_fits_the_column(
+            id in any::<i64>(),
+            other in any::<i64>(),
+        ) {
+            let name = anonymised_name(id);
+            let rest = name.strip_prefix(ANONYMISED_NAME_PREFIX);
+            prop_assert_eq!(rest.map(str::parse::<i64>), Some(Ok(id)));
+            prop_assert!(char_count(&name) <= NAME_MAX_CHARS);
+            prop_assert_eq!(trim(&name), name.as_str());
+            prop_assert_eq!(anonymised_name(other) == name, other == id);
+        }
+
         /// A snapshot keeps the account's fields as they are, and the names
         /// of exactly its roles and extra grants, which read back as them.
         #[test]

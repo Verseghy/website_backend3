@@ -6,10 +6,10 @@
  * without a session, and the account signs in with it; and one's own account
  * gets no link, also when the server is asked directly.
  *
- * It needs the seed account, which it never changes. Accounts have no
- * permanent delete (their anonymisation comes with its own slice), so the one
- * that a run creates stays in the local E2E database, under a name like those
- * of `user-forms.spec.ts`.
+ * It needs the seed account, which it never changes. It anonymises no
+ * account (`user-anonymise.spec.ts` does), so the one that a run creates
+ * stays in the local E2E database, under a name like those of
+ * `user-forms.spec.ts`.
  */
 import { randomUUID } from "node:crypto"
 

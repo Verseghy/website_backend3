@@ -102,6 +102,26 @@ impl Model {
             .await?;
         Ok(())
     }
+
+    /// Removes every role of the account `user_id`, and returns how many
+    /// there were: the anonymisation's (ADR 0011 §6,
+    /// `users::ActiveModel::anonymise`), which records no role change,
+    /// because the account's revisions go with it.
+    ///
+    /// - `txn`: the anonymisation's transaction, which holds the account's
+    ///   row locked, so no save gives it a role meanwhile.
+    /// - `user_id`: the account's id.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn delete_all(txn: &DatabaseTransaction, user_id: i64) -> ModelResult<u64> {
+        let deleted = Entity::delete_many()
+            .filter(Column::UserId.eq(user_id))
+            .exec(txn)
+            .await?;
+        Ok(deleted.rows_affected)
+    }
 }
 
 #[async_trait::async_trait]

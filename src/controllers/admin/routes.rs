@@ -618,13 +618,16 @@ pub fn table() -> Vec<AdminRoute> {
             users::bulk_deactivate,
         )
         .serving("users", &[AccessAction::Edit]),
-        // The account trash (RBAC-02, NEW-05), as the labels' is, without a
-        // purge: an account is anonymised instead (ADR 0011 §6). Whose may go
-        // is the handlers' check (ADR 0007 §6).
+        // The account trash (RBAC-02, NEW-05), as the labels' is, whose
+        // permanent delete, for the `admin` role (ADR 0007 §2), anonymises
+        // the account instead of deleting it (ADR 0011 §6). Whose may go is
+        // the handlers' check (ADR 0007 §6).
         AdminRoute::delete("/users/{id}", users::WRITE, users::delete)
             .serving("users", &[AccessAction::Delete]),
         AdminRoute::post("/users/{id}/restore", users::WRITE, users::restore)
             .serving("users", &[AccessAction::Restore]),
+        AdminRoute::post("/users/{id}/purge", users::PURGE, users::purge)
+            .serving("users", &[AccessAction::Purge]),
         AdminRoute::post(
             "/users/delete",
             users::WRITE,
@@ -1351,41 +1354,42 @@ mod tests {
     }
 
     #[test]
-    fn every_user_route_asks_for_edit_users() {
-        // ADR 0007 §4, §5. The anonymisation comes with its own slice.
+    fn every_user_route_asks_for_edit_users_and_the_purge_for_admins() {
+        // ADR 0007 §4, §5; the permanent delete, the anonymisation, asks for
+        // the `admin` role (ADR 0007 §2, ADR 0011 §6).
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
             .filter(|route| route.path().starts_with("/api/admin/users"))
             .map(|route| {
                 assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
-                let edit = Requirement::Permission(Permission::EditUsers);
-                assert_eq!(route.requirement(), edit, "{}", route.path());
-                (route.method().clone(), route.path())
+                (route.method().clone(), route.path(), route.requirement())
             })
             .collect();
+        let edit = Requirement::Permission(Permission::EditUsers);
         let expected = [
-            (Method::GET, ""),
-            (Method::GET, "/{id}"),
-            (Method::POST, ""),
-            (Method::PUT, "/{id}"),
-            (Method::POST, "/{id}/reset-link"),
-            (Method::POST, "/{id}/temporary-password"),
-            (Method::POST, "/{id}/totp-reset"),
-            (Method::POST, "/{id}/deactivate"),
-            (Method::POST, "/{id}/activate"),
-            (Method::GET, "/{id}/sign-in-lock"),
-            (Method::POST, "/{id}/unlock"),
-            (Method::POST, "/bulk-deactivate"),
-            (Method::DELETE, "/{id}"),
-            (Method::POST, "/{id}/restore"),
-            (Method::POST, "/delete"),
-            (Method::POST, "/restore"),
-            (Method::GET, "/{id}/revisions"),
-            (Method::GET, "/{id}/revisions/{no}"),
-            (Method::GET, "/{id}/activity"),
+            (Method::GET, "", edit),
+            (Method::GET, "/{id}", edit),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::POST, "/{id}/reset-link", edit),
+            (Method::POST, "/{id}/temporary-password", edit),
+            (Method::POST, "/{id}/totp-reset", edit),
+            (Method::POST, "/{id}/deactivate", edit),
+            (Method::POST, "/{id}/activate", edit),
+            (Method::GET, "/{id}/sign-in-lock", edit),
+            (Method::POST, "/{id}/unlock", edit),
+            (Method::POST, "/bulk-deactivate", edit),
+            (Method::DELETE, "/{id}", edit),
+            (Method::POST, "/{id}/restore", edit),
+            (Method::POST, "/{id}/purge", Requirement::AdminRole),
+            (Method::POST, "/delete", edit),
+            (Method::POST, "/restore", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
         ]
-        .map(|(method, path)| (method, format!("/api/admin/users{path}")));
+        .map(|(method, path, asks)| (method, format!("/api/admin/users{path}"), asks));
         assert_eq!(declared, expected);
     }
 

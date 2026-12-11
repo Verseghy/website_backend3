@@ -10,10 +10,10 @@
  * no client address (`config/e2e.yaml`), so they count on the account's
  * address only and fill no window that the suite's other sign-ins share.
  *
- * It needs the seed account, which it never changes. Accounts have no
- * permanent delete (their anonymisation comes with its own slice), so the one
- * that a run creates stays in the local E2E database, under a name like those
- * of `user-forms.spec.ts`.
+ * It needs the seed account, which it never changes. It anonymises no
+ * account (`user-anonymise.spec.ts` does), so the one that a run creates
+ * stays in the local E2E database, under a name like those of
+ * `user-forms.spec.ts`.
  */
 import { randomUUID } from "node:crypto"
 

@@ -2081,8 +2081,9 @@ törlés”, deletes a trashed record for good. The list's selected rows go with
 `POST /api/admin/<resource>/delete`, and their „Visszavonás” is
 `POST /api/admin/<resource>/restore` (ADR 0056). The ADR 0011 §6 table says what
 each entity's purge removes besides the row and its revisions: a post's, for
-example, its `post_labels` rows and then its owned files. Only accounts are
-anonymised instead of purged.
+example, its `post_labels` rows and then its owned files. Only accounts keep
+their row: their purge anonymises them (`users::ActiveModel::anonymise`), and
+an anonymised account is in no trash (`Trashable::trash_condition`).
 
 1. **Join the convention**: `impl Trashable for Entity` in
    `src/models/<name>.rs`, with the entity's revision snapshot type (recipe 2
@@ -2156,9 +2157,10 @@ anonymised instead of purged.
    with the deactivation's codes. The posts' (`delete_post`, `restore_post`)
    lock the row and then ask the writer lock (`domain::authz::may_edit_post`,
    ADR 0018 §1.2): a published post, or one that was published when it was
-   deleted, needs `publish posts`, or `403 post.published_locked`. Users have
-   no purge route, so their `TrashedType::purge` refuses every record as
-   `not_found`.
+   deleted, needs `publish posts`, or `403 post.published_locked`. The
+   accounts' purge (`purge_user`) locks the account in the trash and asks the
+   restore's guards, then anonymises it in its own transaction, the outermost
+   one, as the permanent-delete flag needs (ADR 0011 §5, §6).
 
    A restore whose unique value a live row has taken is a `409` with a code of
    its own, `<resource>.restore_<value>_taken`, whose `params` name the live
@@ -2212,12 +2214,15 @@ anonymised instead of purged.
    has not joined `REGISTRY`. It also calls the two bulk routes: who may, one
    result per id, and one entry per record that moved. Then test each `409`
    and that it writes nothing.
-   Users, who have no purge, implement only `TrashEntity` and call
+   Users, whose purge keeps the row, implement only `TrashEntity` and call
    `assert_delete_and_restore` and `assert_delete_and_restore_routes`, the
-   first part of each helper. The latter takes the status that the record
-   route answers for a trashed record: `200` for the users, whose record
-   route still answers a trashed account (recipe 11 step 4), and `404` for
-   every other resource, which `assert_trash_routes` passes itself.
+   first part of each helper. `assert_delete_and_restore_routes` takes the
+   status that the record route answers for a trashed record: `200` for the
+   users, whose record route still answers a trashed account (recipe 11
+   step 4), and `404` for every other resource, which `assert_trash_routes`
+   passes itself. The accounts' anonymisation has tests of its own
+   (`tests/models/users_anonymise.rs`,
+   `tests/requests/admin_users_anonymise.rs`).
 6. **The trash filter of the list** (ADR 0011 §8; `trashed=true`, the trash
    instead of the live rows, with the list's own paging, sorts and search):
    `FilterKey::trash()` in the resource's `ListSpec`;
@@ -2237,8 +2242,7 @@ anonymised instead of purged.
 7. **The admin** (`admin/src/resources/trash/`): read `deleted` in the
    resource's `parseRow` with `parseDeletion`, and spread
    `createTrashHandlers({ path, parseRow })` of
-   `data-provider/trash-handlers.ts` beside its other handlers, without its
-   `purge` for a resource that has no purge route (the accounts'). The list
+   `data-provider/trash-handlers.ts` beside its other handlers. The list
    gets `<TrashFilter source={TRASH_PARAM} alwaysOn />` in its `filters`, and
    a `TrashDataTable` instead of the kit's `DataTable`, with the live row's
    other buttons as `rowButtons` (`LabelList`). The table brings the tick
@@ -2251,10 +2255,15 @@ anonymised instead of purged.
    „Végleges törlés” has its own question. A resource whose delete does more
    says so in its question: its `DeleteConsequence`, passed to the table as
    `deleteConsequence` and to `MoveToTrashButton` as `consequence` (the
-   accounts' `ACCOUNT_DELETE`: their sessions end). A question about one
-   record that needs a number of the moment, such as how many live posts use
-   a label (`LABEL_DELETE` of `resources/labels/LabelUsage.tsx`, parity
-   LBL-04), gives its `DeleteConsequence` a `Details` component: the dialog
+   accounts' `ACCOUNT_DELETE`: their sessions end). A resource whose purge
+   keeps the record says what it does instead, as `purgeConsequence` of the
+   table, a message with the record's `name` and `id` (the accounts'
+   `ACCOUNT_PURGE`: the account stays as „Törölt felhasználó #<id>”); the
+   global trash picks the same message for such rows (`purgeConsequence` of
+   `GlobalTrashButtons.tsx`). A question about one record that needs a
+   number of the moment, such as how many live posts use a label
+   (`LABEL_DELETE` of `resources/labels/LabelUsage.tsx`, parity LBL-04),
+   gives its `DeleteConsequence` a `Details` component: the dialog
    renders it only while it is open, so it reads the server then, through a
    provider method of its own (`getLabelUsage`, `GET
    /api/admin/labels/{id}/usage`, which asks what the delete asks), and a

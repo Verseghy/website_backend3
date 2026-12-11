@@ -45,6 +45,7 @@ mod task_lock;
 mod temporary_passwords;
 mod trash;
 mod users;
+mod users_anonymise;
 mod users_list;
 mod users_recovery_codes;
 mod users_sign_in_lock;

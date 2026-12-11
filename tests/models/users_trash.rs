@@ -7,8 +7,9 @@
 //! the `active` of its latest revision, so a deactivated account comes back
 //! deactivated, and one without a revision too. An anonymised account keeps
 //! its `deleted_at` but is in no trash: neither list shows it, and neither
-//! the finder nor the restore reaches it. An account has no purge: its
-//! anonymisation has checks of its own. Every account is invented.
+//! the finder nor the restore reaches it. An account's purge is its
+//! anonymisation, which has checks of its own (`users_anonymise.rs`). Every
+//! account is invented.
 
 use backend3::{
     domain::{

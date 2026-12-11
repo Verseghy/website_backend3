@@ -4,10 +4,11 @@
 //! `POST /api/admin/users` (create) and `PUT /api/admin/users/{id}` (edit),
 //! the account's state: `POST /api/admin/users/{id}/deactivate` and
 //! `.../activate`, and `POST /api/admin/users/bulk-deactivate` for the list's
-//! selected rows; and its trash: `DELETE /api/admin/users/{id}` and
-//! `POST /api/admin/users/{id}/restore`, which the bulk delete and restore of
-//! the list (`super::trash`, ADR 0056) and the global trash take through
-//! [`UserTrash`].
+//! selected rows; and its trash: `DELETE /api/admin/users/{id}`,
+//! `POST /api/admin/users/{id}/restore` and the permanent delete, which
+//! anonymises the account, `POST /api/admin/users/{id}/purge`, which the bulk
+//! delete and restore of the list (`super::trash`, ADR 0056) and the global
+//! trash take through [`UserTrash`].
 //!
 //! The list follows the shared admin list contract (recipe 11 of the project
 //! skill) with the accounts' allow-list, [`crate::domain::users::LIST`],
@@ -56,12 +57,16 @@
 //! and ends its sessions, and a restore makes it as active as it was before
 //! (`users::ActiveModel::move_to_trash`, `restore`). The delete meets the
 //! same guards as the deactivation, with the same codes, and the restore
-//! those of the activation: only an admin brings an admin back. An account
-//! has no purge route: its permanent delete is the anonymisation (ADR 0011
-//! §6), which comes with its own slice, so [`UserTrash`] refuses every purge.
+//! those of the activation: only an admin brings an admin back. An account's
+//! permanent delete is its anonymisation (ADR 0011 §6,
+//! `users::ActiveModel::anonymise`): the row stays as „Törölt felhasználó
+//! #<id>”, without the person's data, and is in no trash and no list after it,
+//! so no restore reaches it; it answers `204`, as every purge does.
 //!
 //! Who may call them: an account with `edit users` ([`READ`], [`WRITE`],
-//! [`HISTORY`]; ADR 0007 §4), and no other permission stands in for it (§5).
+//! [`HISTORY`]; ADR 0007 §4), and no other permission stands in for it (§5);
+//! the permanent delete asks for the `admin` role instead ([`PURGE`],
+//! ADR 0007 §2).
 //! An account's history (`super::history`) is the edit page's, so it answers
 //! `404` for an account in the trash, as every history does.
 //!
@@ -132,6 +137,11 @@ pub const WRITE: Requirement = Requirement::Permission(Permission::EditUsers);
 /// does (ADR 0007 §4, „Előzmények”). Its routes are the generic ones of
 /// `super::history`.
 pub const HISTORY: Requirement = Requirement::Permission(Permission::EditUsers);
+
+/// What the permanent delete of an account, its anonymisation, asks of the
+/// account: the `admin` role, which no permission stands in for, `edit users`
+/// included (ADR 0007 §2, ADR 0011 §6).
+pub const PURGE: Requirement = Requirement::AdminRole;
 
 /// The e-mail address of an account that is not anonymised.
 ///
@@ -795,6 +805,47 @@ pub async fn restore(
     }
 }
 
+/// `POST /api/admin/users/{id}/purge`, „Végleges törlés”: anonymises an
+/// account in the trash for good, its permanent delete, with a `purge` entry
+/// that names it by its id only, and answers `204 No Content` (ADR 0011 §6,
+/// ADR 0006 §7). The row stays, as „Törölt felhasználó #<id>”, so every record
+/// and entry that names the account still does; its address, credentials,
+/// roles, extra grants and own revisions go, and its own sign-in and account
+/// entries lose their client address (`users::ActiveModel::anonymise`).
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `session`: the checked admin session, of an account with the `admin`
+///   role ([`PURGE`]); its account is the actor.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// The refusals, in order: `404 not_found` for an account that is missing,
+/// live or already anonymised, or an id that cannot name one (an account is
+/// always moved to the trash first), and `403 user.own_state` for one's own
+/// account, which only a race reaches (`purge_user` says which). A refused
+/// purge writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the anonymisation back.
+#[debug_handler]
+pub async fn purge(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    match purge_user(&ctx.db, &session, request_id_of(request_id), id).await? {
+        Ok(()) => Ok(format::render().status(StatusCode::NO_CONTENT).empty()?),
+        Err(refusal) => Ok(envelope_response(refusal)),
+    }
+}
+
 /// Moves one account to the trash in a transaction of its own, for [`delete`]
 /// and for the bulk delete ([`UserTrash`]): the account as stored, or the
 /// refusal, in [`delete`]'s order.
@@ -878,6 +929,65 @@ async fn restore_user(
     Ok(Ok(user_response(user, grants)?))
 }
 
+/// Anonymises one account in the trash in a transaction of its own, for
+/// [`purge`] and the global trash's permanent delete ([`UserTrash`]):
+/// nothing, or the refusal, in [`purge`]'s order.
+///
+/// - `db`, `session`, `request_id`, `id`: as for [`delete_user`].
+///
+/// The transaction is the outermost one, as the permanent-delete flag needs
+/// (`users::ActiveModel::anonymise`). It locks the account first, so a
+/// restore that runs at the same moment either comes before, and the
+/// account is live and `404` here, or after, and finds it anonymised.
+///
+/// The guards are the restore's, `check_state_change` under the row lock,
+/// so that every step of an account's trash asks the one rule that the
+/// admin's `RECORD_RULES` and the case table mirror. Here they are a defence:
+///
+/// - no account of one's own (ADR 0007 §6, "No self-changes"). The session
+///   check refuses an account in the trash, so this refuses only when
+///   another admin moves the actor's own account to the trash after the
+///   actor's request was let in: a request of the global trash that names
+///   it, while it still purges the records before it
+///   (`tests/requests/admin_users_anonymise.rs` takes that race), or this
+///   route in the moment between the session check and the lock;
+/// - an admin's account only with the `admin` role. Both callers' routes
+///   ask for that role, which the same `session.grants` decided, so this
+///   never refuses; `tests/domain/authz_cases.rs` holds the rule itself.
+///
+/// The last-admin rule needs no check: an account in the trash is no active
+/// admin.
+///
+/// # Errors
+///
+/// As [`purge`].
+async fn purge_user(
+    db: &DatabaseConnection,
+    session: &AdminSession,
+    request_id: Option<String>,
+    id: i64,
+) -> Result<StepOutcome<()>> {
+    // A refusal drops the transaction, which wrote nothing.
+    let txn = db.begin().await?;
+    let user = match users::Model::lock_trashed_by_id(&txn, id).await {
+        Ok(user) => user,
+        Err(ModelError::EntityNotFound) => return Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound))),
+        Err(error) => return Err(error.into()),
+    };
+    let grants = user.grants(&txn).await?;
+    let actor_id = session.user.id;
+    // A defence only, as the documentation says: the own account in a race,
+    // and never the admin account under the route's `admin` role.
+    if let Err(guard) = check_state_change(&session.grants, actor_id == id, &grants) {
+        return Ok(Err(state_refusal_envelope(guard)));
+    }
+    user.into_active_model()
+        .anonymise(&txn, Actor::User(actor_id), request_id)
+        .await?;
+    txn.commit().await?;
+    Ok(Ok(()))
+}
+
 /// The accounts as a type with a trash (`super::trash::REGISTRY`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UserTrash;
@@ -908,12 +1018,11 @@ impl TrashedType for UserTrash {
         Ok(restored.map(|_| ()))
     }
 
-    /// An account is anonymised, never purged (ADR 0011 §6), and has no
-    /// purge route: every one is `not_found`, as an id that names no record.
-    ///
-    /// - `_caller`, `_id`: unused.
-    async fn purge(&self, _caller: &StepCaller<'_>, _id: i64) -> Result<StepOutcome<()>> {
-        Ok(Err(ErrorEnvelope::new(ErrorCode::NotFound)))
+    /// An account's permanent delete is its anonymisation (ADR 0011 §6), as
+    /// its own route takes it.
+    async fn purge(&self, caller: &StepCaller<'_>, id: i64) -> Result<StepOutcome<()>> {
+        let request_id = caller.request_id.clone();
+        purge_user(&caller.ctx.db, caller.session, request_id, id).await
     }
 }
 
@@ -937,5 +1046,14 @@ mod tests {
             "an anonymised account is never in the trash: {sql}"
         );
         assert!(sql.contains("CAST(NULL AS text)"), "no label: {sql}");
+    }
+
+    #[test]
+    fn the_permanent_delete_of_an_account_asks_for_the_admin_role_as_every_purge() {
+        // ADR 0007 §2: no permission stands in for the role, not even
+        // `edit users`, which every other step of the accounts asks.
+        assert_eq!(PURGE, Requirement::AdminRole);
+        assert_eq!(PURGE, super::super::trash::PURGE);
+        assert_ne!(PURGE, WRITE);
     }
 }

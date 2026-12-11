@@ -70,6 +70,13 @@
 //! trash ([`Trashable::trash_condition`]), so it is neither listed there nor
 //! restored.
 //!
+//! An account's permanent delete is its anonymisation
+//! ([`ActiveModel::anonymise`] in `users/anonymise.rs`, ADR 0011 §6): the row
+//! stays, with its id and the name „Törölt felhasználó #<id>”, and loses its
+//! address, its credentials, its roles and grants and its own revisions, and
+//! its own sign-in and account entries lose their client address. It never
+//! goes through `super::trash::purge`, which deletes the row.
+//!
 //! An action's entry never takes the place of the save's own: ADR 0011 §5
 //! names the actions without saying so, and the maintainer's answer keeps
 //! both, about the same revision and with the same request id, so that the
@@ -199,6 +206,7 @@ use crate::domain::{
 };
 use crate::settings::LoginThrottleSettings;
 
+mod anonymise;
 mod sign_in_lock;
 mod two_factor;
 
@@ -2670,8 +2678,8 @@ impl Trashable for Entity {
 }
 
 /// The trash of the accounts, „Lomtár” (parity RBAC-02, NEW-05; ADR 0006 §2,
-/// §7; ADR 0011 §3, §8). An account is never purged: its permanent delete is
-/// the anonymisation (ADR 0011 §6).
+/// §7; ADR 0011 §3, §8). An account's row is never deleted: its permanent
+/// delete is the anonymisation ([`ActiveModel::anonymise`], ADR 0011 §6).
 impl Model {
     /// One page of the accounts in the trash and their total, each with when
     /// and by whom it was deleted, as a checked list request asks
@@ -2691,10 +2699,10 @@ impl Model {
     }
 
     /// The account with `id` in the trash, locked until `txn` ends: what a
-    /// restore brings back, whose roles its guards read
-    /// (`crate::domain::authz::check_state_change`).
+    /// restore brings back or a permanent delete anonymises, whose roles
+    /// their guards read (`crate::domain::authz::check_state_change`).
     ///
-    /// - `txn`: the restore's transaction.
+    /// - `txn`: the restore's or the permanent delete's transaction.
     /// - `id`: the account's id.
     ///
     /// # Errors

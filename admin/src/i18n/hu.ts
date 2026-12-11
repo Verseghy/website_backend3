@@ -1066,6 +1066,18 @@ export const hu = {
         "Az elemek a korábbi változataikkal együtt törlődnek. Ezt nem lehet visszavonni.",
       done_many: "%{count} elem véglegesen törölve.",
       refused: "Nem sikerült véglegesen törölni:",
+      // An account's permanent delete is its anonymisation (ADR 0011 §6): the
+      // row stays, named by its id, so that what the account did keeps its
+      // author; the person's data, the account's own earlier versions and
+      // the address of its sign-ins go. `id` is the account's.
+      account_consequence:
+        "A fiók „Törölt felhasználó #%{id}” néven marad meg: törlődik az e-mail-címe, a jelszava, a kétlépcsős azonosítása, a szerepkörei, az egyéni jogosultságai és a korábbi változatai, a bejelentkezéseinél pedig az IP-cím. Amit a fiókkal végeztek, az előzményekben megmarad. Ezt nem lehet visszavonni.",
+      account_consequence_many:
+        "A fiókok „Törölt felhasználó” néven, a sorszámukkal maradnak meg: törlődik az e-mail-címük, a jelszavuk, a kétlépcsős azonosításuk, a szerepköreik, az egyéni jogosultságaik és a korábbi változataik, a bejelentkezéseiknél pedig az IP-cím. Amit a fiókokkal végeztek, az előzményekben megmarad. Ezt nem lehet visszavonni.",
+      // Beside `consequence_many`, when the selected records of the global
+      // trash hold accounts and records of other types.
+      accounts_among:
+        "A kijelölt fiókok nem törlődnek, hanem „Törölt felhasználó” néven, a sorszámukkal, személyes adatok nélkül maradnak meg.",
     },
     // The accounts' deactivation and activation (ADR 0006 §7): no trash steps,
     // but asked and reported as they are.

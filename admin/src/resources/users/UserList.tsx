@@ -19,10 +19,11 @@
  * Each live row has „Deaktiválás” or „Aktiválás” (`AccountStateButtons.tsx`)
  * and „Törlés”, and the selected rows can be deactivated or deleted together;
  * a row of the trash has „Visszaállítás”, which brings the account back as
- * active or deactivated as it was. An account has no „Végleges törlés”: it is
- * anonymised instead (ADR 0011 §6). The table is the trash's
- * (`TrashDataTable`), whose selection is of the page on screen and of this
- * tab.
+ * active or deactivated as it was, and, for the `admin` role, „Végleges
+ * törlés”, which anonymises it (ADR 0011 §6): its question says what stays
+ * and what goes (`ACCOUNT_PURGE`), and the account leaves both lists for
+ * good. The table is the trash's (`TrashDataTable`), whose selection is of
+ * the page on screen and of this tab.
  */
 import { LinkBase, useCreatePath, type SortPayload } from "ra-core"
 import type { MouseEvent } from "react"
@@ -46,7 +47,12 @@ import {
   AccountStateButton,
   DeactivateSelectedButton,
 } from "./AccountStateButtons"
-import { ACCOUNT_DELETE, LastLogin, UserStatusBadge } from "./user-fields"
+import {
+  ACCOUNT_DELETE,
+  ACCOUNT_PURGE,
+  LastLogin,
+  UserStatusBadge,
+} from "./user-fields"
 import { USERS_RESOURCE, USER_FILTERS } from "./user-handlers"
 
 /**
@@ -171,6 +177,7 @@ export function UserList() {
         rowButtons={<AccountStateButton />}
         bulkButtons={deactivateSelected}
         deleteConsequence={ACCOUNT_DELETE}
+        purgeConsequence={ACCOUNT_PURGE}
       >
         <DataTable.Col<UserResponse>
           source="name"

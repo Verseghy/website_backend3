@@ -109,6 +109,29 @@ impl Model {
         Ok(deleted.rows_affected)
     }
 
+    /// Deletes every link of an account, used or not, and returns how many
+    /// there were: the anonymisation's (ADR 0006 §7, "Anonymisation deletes
+    /// the account's rows in both tables"; `users::ActiveModel::anonymise`).
+    /// The links that the account issued for others keep their `issued_by`,
+    /// as every other reference to an anonymised account does (ADR 0011 §6);
+    /// their use asks whether the issuer is live (ADR 0062 §2), so none of
+    /// them works any more.
+    ///
+    /// - `txn`: the anonymisation's transaction, which holds the account's
+    ///   row lock, so that no link is issued or used in between.
+    /// - `user_id`: the account.
+    ///
+    /// # Errors
+    ///
+    /// [`loco_rs::model::ModelError::DbErr`] when the statement fails.
+    pub async fn delete_all(txn: &DatabaseTransaction, user_id: i64) -> ModelResult<u64> {
+        let deleted = Entity::delete_many()
+            .filter(Column::UserId.eq(user_id))
+            .exec(txn)
+            .await?;
+        Ok(deleted.rows_affected)
+    }
+
     /// Stores a new link and returns its row. It voids nothing.
     ///
     /// - `txn`: the transaction of the account event that issues it.

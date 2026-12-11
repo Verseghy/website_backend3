@@ -418,8 +418,9 @@ pub async fn restore_with<E: Trashable>(
 ///   request.
 ///
 /// A record with owned files has them collected before this call and
-/// removed after the commit (recipe 2 step 7 of the project skill). Users
-/// are anonymised, never purged (ADR 0011 §6).
+/// removed after the commit (recipe 2 step 7 of the project skill). An
+/// account never comes here: its permanent delete keeps the row and
+/// anonymises it (`super::users::ActiveModel::anonymise`, ADR 0011 §6).
 ///
 /// # Errors
 ///

@@ -45,6 +45,7 @@ mod admin_totp_reset;
 mod admin_trash;
 mod admin_ui;
 mod admin_users;
+mod admin_users_anonymise;
 mod admin_users_grants;
 mod admin_users_state;
 mod admin_users_trash;
