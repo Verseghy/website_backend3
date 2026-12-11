@@ -55,6 +55,21 @@ fn addresses(member: &str, value: &Value, found: &mut Vec<(String, String)>) {
     }
 }
 
+/// Record 1 of every resource whose admin routes the test reads, so that each
+/// record route answers `200`. A slice whose routes read another table adds
+/// its record here.
+const RECORDS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek', '#123456'); \
+     INSERT INTO authors (id, name) VALUES (1, 'Alma szakkör'); \
+     INSERT INTO posts (id, title, color, content_text, preview_token, published, \
+     featured, index_image) VALUES \
+     (1, 'Terv', '#FDD835', '', 'a', false, false, 'index/a.jpg'); \
+     INSERT INTO pages (id, title, slug) VALUES (1, 'Rólunk', 'rolunk'); \
+     INSERT INTO menu_items (id, name, kind, page_id, position) \
+     VALUES (1, 'Rólunk', 'page_link', 1, 0); \
+     INSERT INTO colleagues (id, name, image, category) \
+     VALUES (1, 'Dr. Alma Próba', 'c.jpg', 1); \
+     SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)";
+
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
 fn first_revisions() -> [(&'static str, Value); 5] {
@@ -116,17 +131,7 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
         });
         ctx.shared_store.insert(uploads);
         ctx.db
-            .execute_unprepared(
-                "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek', '#123456'); \
-                 INSERT INTO authors (id, name) VALUES (1, 'Alma szakkör'); \
-                 INSERT INTO posts (id, title, color, content_text, preview_token, published, \
-                 featured, index_image) VALUES \
-                 (1, 'Terv', '#FDD835', '', 'a', false, false, 'index/a.jpg'); \
-                 INSERT INTO pages (id, title, slug) VALUES (1, 'Rólunk', 'rolunk'); \
-                 INSERT INTO menu_items (id, name, kind, page_id, position) \
-                 VALUES (1, 'Rólunk', 'page_link', 1, 0); \
-                 SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)",
-            )
+            .execute_unprepared(RECORDS)
             .await
             .expect("the records");
         // Revision 1 of the author is its upload's. Post 1 has one already. The
@@ -201,6 +206,8 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
                 "GET /api/admin/authors",
                 "GET /api/admin/authors/{id}",
                 "GET /api/admin/authors/{id}/revisions/{no}",
+                "GET /api/admin/colleagues",
+                "GET /api/admin/colleagues/{id}",
                 "GET /api/admin/media",
                 "GET /api/admin/posts",
                 "GET /api/admin/posts/{id}",

@@ -10,6 +10,7 @@ mod admin_authors_image;
 mod admin_authors_trash;
 mod admin_authors_write;
 mod admin_authz;
+mod admin_colleagues;
 mod admin_history;
 mod admin_labels;
 mod admin_labels_trash;
