@@ -54,14 +54,16 @@
  * (`./defaults-methods.ts`), and so are the issue of a credential for another
  * account, `CREDENTIAL_METHODS` (`./credential-methods.ts`), the steps that
  * deactivate an account and activate it, `ACCOUNT_STATE_METHODS`
- * (`./account-state-methods.ts`), and a post's address outside the admin
- * and a draft's new preview link, `POST_LINK_METHODS`
- * (`./post-link-methods.ts`), the copy of a record, `CLONE_METHODS`
- * (`./clone-methods.ts`), how many live posts use a label, or at least one
- * of several, which the question of a delete shows, `LABEL_USAGE_METHODS`
- * (`./label-usage-methods.ts`), an account's sign-in lock and its end,
- * `SIGN_IN_LOCK_METHODS` (`./sign-in-lock-methods.ts`), and a resource's
- * whole tree, `TREE_METHODS` (`./tree-methods.ts`, `./tree-handlers.ts`).
+ * (`./account-state-methods.ts`), the reset of another account's two-factor
+ * sign-in, `TWO_FACTOR_RESET_METHODS` (`./two-factor-reset-methods.ts`), a
+ * post's address outside the admin and a draft's new preview link,
+ * `POST_LINK_METHODS` (`./post-link-methods.ts`), the copy of a record,
+ * `CLONE_METHODS` (`./clone-methods.ts`), how many live posts use a label,
+ * or at least one of several, which the question of a delete shows,
+ * `LABEL_USAGE_METHODS` (`./label-usage-methods.ts`), an account's sign-in
+ * lock and its end, `SIGN_IN_LOCK_METHODS` (`./sign-in-lock-methods.ts`),
+ * and a resource's whole tree, `TREE_METHODS` (`./tree-methods.ts`,
+ * `./tree-handlers.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -108,6 +110,10 @@ import {
   type TrashMethods,
 } from "./trash-methods"
 import { TREE_METHODS, type TreeMethods } from "./tree-methods"
+import {
+  TWO_FACTOR_RESET_METHODS,
+  type TwoFactorResetMethods,
+} from "./two-factor-reset-methods"
 
 /** The ra-core data provider methods backend3 implements, in ra-core's order. */
 export const DATA_PROVIDER_METHODS = [
@@ -132,6 +138,7 @@ export const ALL_METHODS = [
   ...BULK_TRASH_METHODS,
   ...CREDENTIAL_METHODS,
   ...ACCOUNT_STATE_METHODS,
+  ...TWO_FACTOR_RESET_METHODS,
   ...POST_LINK_METHODS,
   ...CLONE_METHODS,
   ...LABEL_USAGE_METHODS,
@@ -151,6 +158,7 @@ export type AdminDataProvider = DataProvider &
   BulkTrashMethods &
   CredentialMethods &
   AccountStateMethods &
+  TwoFactorResetMethods &
   PostLinkMethods &
   CloneMethods &
   LabelUsageMethods &

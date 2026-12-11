@@ -155,6 +155,13 @@
 //! that sets no password. It is no `401`, which tells the admin that a session
 //! ended.
 //!
+//! Resetting another account's two-factor sign-in (ADR 0006 §6) adds the
+//! `403` `user.own_totp_reset`, and refuses with `user.admin_account` and
+//! `user.more_rights` as an issue does, for which
+//! `crate::domain::authz::check_two_factor_reset` gives the reason
+//! (`dtos::admin::users::two_factor_reset_refusal_envelope`). Two-factor that
+//! is off already is the `409` `totp.not_enabled` of the own account page.
+//!
 //! The media library adds the refusals of its paths and new names (parity
 //! FILE-01, ADR 0015 §6): `media.invalid_path`, `media.invalid_name`,
 //! `media.name_too_long` and the `409` `media.name_taken`
@@ -471,8 +478,8 @@ pub enum ErrorCode {
     #[serde(rename = "user.last_admin")]
     UserLastAdmin,
     /// `403`: an account without the `admin` role issued a credential for an
-    /// account that has it, or deactivated, activated, deleted or restored
-    /// such an account.
+    /// account that has it, deactivated, activated, deleted or restored such
+    /// an account, or reset its two-factor sign-in.
     #[serde(rename = "user.admin_account")]
     UserAdminAccount,
     /// `403`: an account issued a credential for itself. It changes its own
@@ -481,7 +488,8 @@ pub enum ErrorCode {
     UserOwnCredential,
     /// `403`: an account issued a credential for an account that holds a
     /// permission, through a role or an extra grant, that the issuer does not
-    /// hold. An admin, or an account manager who holds all of them, issues it.
+    /// hold, or reset such an account's two-factor sign-in. An admin, or an
+    /// account manager who holds all of them, does it.
     #[serde(rename = "user.more_rights")]
     UserMoreRights,
     /// `403`: an account deactivated, activated or deleted itself.
@@ -501,6 +509,11 @@ pub enum ErrorCode {
     /// holds all of them, clears it.
     #[serde(rename = "user.more_rights_unlock")]
     UserMoreRightsUnlock,
+    /// `403`: an account reset its own two-factor sign-in. It turns it off on
+    /// its own account page, with the password and a code, at
+    /// `POST /api/admin/account/totp/disable`.
+    #[serde(rename = "user.own_totp_reset")]
+    UserOwnTotpReset,
     /// `422`: a path that is not one of the media library: outside
     /// `uploads/`, or not a plain relative path. `field`: `path` or `parent`.
     #[serde(rename = "media.invalid_path")]
@@ -550,7 +563,7 @@ pub enum ErrorCode {
     #[serde(rename = "totp.already_enabled")]
     TotpAlreadyEnabled,
     /// `409`: two-factor sign-in is off already, so there is nothing to turn
-    /// off.
+    /// off or to reset.
     #[serde(rename = "totp.not_enabled")]
     TotpNotEnabled,
     /// `409`: no set-up was started, so there is no secret to confirm.
@@ -610,7 +623,8 @@ impl ErrorCode {
             | Self::UserOwnState
             | Self::UserOwnUnlock
             | Self::UserAdminUnlock
-            | Self::UserMoreRightsUnlock => 403,
+            | Self::UserMoreRightsUnlock
+            | Self::UserOwnTotpReset => 403,
             // ADR 0021 §4's 429 row.
             Self::TooManyAttempts => 429,
             // ADR 0021 §4 has no row for it. 503 Service Unavailable with
@@ -879,8 +893,8 @@ impl ErrorCode {
                 "No account issues a credential for itself; it changes its own password"
             }
             Self::UserMoreRights => {
-                "A credential can be issued only for an account whose every permission the issuer \
-                 holds"
+                "A credential, or a two-factor sign-in reset, is only for an account whose every \
+                 permission the account that does it holds"
             }
             Self::UserOwnState => "An account cannot deactivate, activate or delete itself",
             Self::UserOwnUnlock => "An account cannot clear its own sign-in lock",
@@ -891,6 +905,10 @@ impl ErrorCode {
             Self::UserMoreRightsUnlock => {
                 "A sign-in lock can be cleared only for an account whose every permission the \
                  account that clears it holds"
+            }
+            Self::UserOwnTotpReset => {
+                "An account cannot reset its own two-factor sign-in; it turns it off on its own \
+                 account page"
             }
             Self::MediaInvalidPath => "The path is not one of the media library",
             Self::MediaInvalidName => {
@@ -1127,6 +1145,7 @@ mod tests {
                 403,
                 "user.more_rights_unlock",
             ),
+            (ErrorCode::UserOwnTotpReset, 403, "user.own_totp_reset"),
             (ErrorCode::MediaInvalidPath, 422, "media.invalid_path"),
             (ErrorCode::MediaInvalidName, 422, "media.invalid_name"),
             (ErrorCode::MediaNameTooLong, 422, "media.name_too_long"),
@@ -1214,7 +1233,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

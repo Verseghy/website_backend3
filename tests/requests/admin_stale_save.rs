@@ -4,15 +4,15 @@
 //! unless it says `overwrite: true`.
 //!
 //! What every resource shares is checked for each of them in turn (labels,
-//! authors, posts, pages, menu items, accounts): the record's answers carry
-//! its stored version, a save based on it goes through and answers the next
-//! one, a save based on an older one is refused, a save that changes no
-//! field included, and an overwrite on purpose replaces the newer version
-//! with its own revision. An update without a version is no update. The
-//! image uploads of an author and of a post state their version in their
-//! first part and are refused before their file is read, or after it, when
-//! the record is saved while the file arrives. An account's single state
-//! steps state theirs, and are compared also when they would change
+//! authors, posts, pages, menu items, dishes, accounts): the record's
+//! answers carry its stored version, a save based on it goes through and
+//! answers the next one, a save based on an older one is refused, a save
+//! that changes no field included, and an overwrite on purpose replaces the
+//! newer version with its own revision. An update without a version is no
+//! update. The image uploads of an author and of a post state their version
+//! in their first part and are refused before their file is read, or after
+//! it, when the record is saved while the file arrives. An account's single
+//! state steps state theirs, and are compared also when they would change
 //! nothing. „Fiókom” states the version of
 //! `auth/me` and is refused before its password is checked. Bulk steps and the
 //! trash state none, and so does a draft's new preview token, which moves no
@@ -61,16 +61,18 @@ enum Resource {
     Posts,
     Pages,
     MenuItems,
+    Dishes,
     Users,
 }
 
 impl Resource {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
         Self::Pages,
         Self::MenuItems,
+        Self::Dishes,
         Self::Users,
     ];
 
@@ -82,6 +84,7 @@ impl Resource {
             Self::Posts => "posts",
             Self::Pages => "pages",
             Self::MenuItems => "menu_items",
+            Self::Dishes => "dishes",
             Self::Users => "users",
         }
     }
@@ -132,6 +135,7 @@ impl Resource {
                 "published",
             ],
             Self::MenuItems => &["name", "kind", "page_id", "link"],
+            Self::Dishes => &["name", "course"],
             Self::Users => &["name", "email", "roles", "extra_permissions"],
         };
         let mut body = serde_json::Map::new();
@@ -161,6 +165,10 @@ impl Resource {
             Self::MenuItems => (
                 "/api/admin/menu-items",
                 json!({"name": "Hírek", "kind": "internal_link", "page_id": null, "link": "/hirek", "parent_id": null}),
+            ),
+            Self::Dishes => (
+                "/api/admin/dishes",
+                json!({"name": "Gulyásleves", "course": "soup"}),
             ),
             Self::Users => (
                 "/api/admin/users",

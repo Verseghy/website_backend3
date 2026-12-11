@@ -22,19 +22,24 @@
 //! and the two sign-ins share the last used step. A stored secret that
 //! cannot be used is an error there too; the session follows the locked
 //! row, which the caller compares with its answer; and two sign-ins with one
-//! code at once sign in once. Every account is invented.
+//! code at once sign in once. An account manager's reset,
+//! `reset_two_factor`, reads only the locked row: it clears two-factor that
+//! is on, whatever its stored secret holds, and writes nothing for two-factor
+//! that is off or only started. Every account is invented.
 
 use backend3::{
     domain::{
+        activity::Actor,
         password_step::PasswordStep,
         totp::{CodeRejection, TotpSecret, code_for_step, step_at},
         totp_secret::{DecryptError, NONCE_LEN, PUBLISHED_LOCAL_KEY, TotpEncryptionKey, encrypt},
     },
     models::{
         activity_log::{self, RequestContext},
+        user_recovery_codes,
         users::{
             AcceptedSignIn, ActiveModel, CodeInstants, CodeSignInOutcome, Column, DisableOutcome,
-            EnableOutcome, Entity, Model, StartOutcome, StoredSecretError,
+            EnableOutcome, Entity, Model, ResetOutcome, StartOutcome, StoredSecretError,
         },
     },
 };
@@ -1041,6 +1046,93 @@ async fn two_script_sign_ins_with_one_code_at_once_sign_in_once() {
         let after = stored(&ctx.db, user.id).await;
         assert_eq!(after.totp_last_step, Some(step_at(now().timestamp())));
         assert_eq!(actions(&ctx.db).await, ["login"]);
+    })
+    .await;
+}
+
+/// Resets the two-factor sign-in of `user` on the row that
+/// `users::Model::lock_live_by_id` locks, as `actor`, and commits it.
+async fn reset_as(ctx: &AppContext, user: &Model, actor: &Model) -> ResetOutcome {
+    let txn = ctx.db.begin().await.expect("begin");
+    let locked = Model::lock_live_by_id(&txn, user.id).await;
+    let locked = locked.expect("the live account");
+    let outcome = locked
+        .reset_two_factor(&txn, Actor::User(actor.id), RequestContext::default())
+        .await
+        .expect("the reset");
+    txn.commit().await.expect("commit");
+    outcome
+}
+
+#[tokio::test]
+async fn a_reset_clears_two_factor_on_the_locked_row_without_reading_the_secret() {
+    // An account manager resets it for the person who lost the device and
+    // the codes (ADR 0006 §6), so no code is checked and no secret decrypted:
+    // one that no longer decrypts, or is missing, is cleared too.
+    with_app(|_router, ctx| async move {
+        let manager = account_with(&ctx, "kezelo@example.test", &[], &[], |_| {}).await;
+        let user = account_with(&ctx, "anna@example.test", &[], &[], |_| {}).await;
+        let copied = encrypt(&published_key(), user.id + 1, NONCE, &invented_secret()).to_vec();
+        // Text that the CHECK takes, no hash of anything.
+        let code = "$argon2id$invented-not-a-hash".to_owned();
+        for (on, codes) in [(turned_on(Some(copied)), 2), (turned_on(None), 0)] {
+            let on = change(&ctx, &user, on).await;
+            let txn = ctx.db.begin().await.expect("begin");
+            let hashes = vec![code.clone(); codes];
+            user_recovery_codes::Model::replace_set(&txn, user.id, &hashes)
+                .await
+                .expect("store the codes");
+            txn.commit().await.expect("commit");
+            let ResetOutcome::Reset(reset) = reset_as(&ctx, &user, &manager).await else {
+                panic!("reset");
+            };
+            let expected = Model {
+                totp_secret_encrypted: None,
+                totp_enabled_at: None,
+                totp_last_step: None,
+                token_version: on.token_version + 1,
+                ..on
+            };
+            assert_eq!(*reset, expected);
+            assert_eq!(stored(&ctx.db, user.id).await, expected);
+            let open = user_recovery_codes::Model::open_of(&ctx.db, user.id).await;
+            assert_eq!(open.expect("read the codes").len(), 0);
+        }
+        let entries = activity_log::Entity::find()
+            .order_by_asc(activity_log::Column::Id)
+            .all(&ctx.db)
+            .await
+            .expect("read the entries");
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.action.as_str(), entry.actor_id, entry.entity_id))
+            .collect();
+        let entry = ("totp_reset", Some(manager.id), Some(user.id));
+        assert_eq!(entries, [entry, entry]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reset_of_two_factor_that_is_off_writes_nothing() {
+    // Off on the locked row, or only started: a set-up that no code has
+    // confirmed signs nobody in, and the person's next start replaces it.
+    with_app(|_router, ctx| async move {
+        let manager = account_with(&ctx, "kezelo@example.test", &[], &[], |_| {}).await;
+        let user = account_with(&ctx, "anna@example.test", &[], &[], |_| {}).await;
+        let started = ActiveModel {
+            totp_secret_encrypted: ActiveValue::Set(Some(vec![1, 2, 3])),
+            ..Default::default()
+        };
+        for columns in [turned_off(), started] {
+            let before = change(&ctx, &user, columns).await;
+            assert!(matches!(
+                reset_as(&ctx, &user, &manager).await,
+                ResetOutcome::NotOn
+            ));
+            assert_eq!(stored(&ctx.db, user.id).await, before);
+        }
+        assert_eq!(entries(&ctx.db).await, 0);
     })
     .await;
 }

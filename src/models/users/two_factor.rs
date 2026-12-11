@@ -1,6 +1,6 @@
 //! Two-factor sign-in turned on and off by the account itself, on its own
 //! account page, „Kétlépcsős azonosítás” (ADR 0006 §6; parity AUTH-07,
-//! NEW-09).
+//! NEW-09), and reset by an account manager.
 //!
 //! Three writes, each on the caller's transaction and each on the row locked
 //! as the request's session saw it ([`Model::lock_unless_session_ended`]), so
@@ -65,6 +65,15 @@
 //! on the transaction that holds the account's row lock, as every write of
 //! the codes does ([`user_recovery_codes::Model::mark_used`]): of two
 //! requests with one code, the second finds it used and changes nothing.
+//!
+//! An account manager resets another account's two-factor sign-in when its
+//! person lost both the device and the recovery codes (ADR 0006 §6, "Lost
+//! device and lost codes"), with [`Model::reset_two_factor`] on the row that
+//! the caller locked for its guard ([`Model::lock_live_by_id`]): it clears
+//! what the turn-off clears and ends every session, as the turn-off does,
+//! with no password and no code, and writes `totp_reset` with the manager as
+//! its actor. An account event too: no revision, and `updated_at` and
+//! `updated_by` stay.
 //!
 //! A script sends the code with its password, to `/auth/token` (ADR 0006 §3),
 //! so its sign-in takes both steps on one transaction
@@ -161,6 +170,17 @@ pub enum RegenerateOutcome {
     WrongCode(CodeRejection),
     /// As [`StartOutcome::SessionEnded`]. Nothing was written.
     SessionEnded,
+}
+
+/// What [`Model::reset_two_factor`] did.
+#[derive(Debug)]
+pub enum ResetOutcome {
+    /// Two-factor is off: the account as stored afterwards, with its new
+    /// `token_version`, boxed as in [`EnableOutcome::Enabled`].
+    Reset(Box<Model>),
+    /// Two-factor is off already, so there is nothing to reset. Nothing was
+    /// written.
+    NotOn,
 }
 
 /// What [`Model::confirm_password_for_set_up`] found.
@@ -893,6 +913,59 @@ impl Model {
             })
         })
     }
+
+    /// Resets this account's two-factor sign-in on `txn` for an account
+    /// manager, when its person lost both the device and the recovery codes
+    /// (ADR 0006 §6, "Lost device and lost codes"): clears the secret,
+    /// `totp_enabled_at` and `totp_last_step`, deletes every recovery code,
+    /// ends every session ([`ActiveModel::revoke_sessions`], ADR 0006 §2) and
+    /// writes `totp_reset` (ADR 0011 §5). The person signs in with the
+    /// password alone afterwards, and can turn two-factor on again on the own
+    /// account page.
+    ///
+    /// - `self`: the account, from [`Model::lock_live_by_id`] on `txn`, so
+    ///   that the check of two-factor here and the guard that the caller
+    ///   asked judged the row that is written.
+    /// - `txn`: the transaction of the reset, which the caller commits after
+    ///   [`ResetOutcome::Reset`] and rolls back otherwise.
+    /// - `actor`: the account manager who resets it, the entry's actor. The
+    ///   caller has asked `crate::domain::authz::check_two_factor_reset`
+    ///   whether they may.
+    /// - `request`: the request id and the manager's client address, for the
+    ///   entry.
+    ///
+    /// Two-factor that is off is not reset, [`ResetOutcome::NotOn`]: a set-up
+    /// that no code has confirmed yet signs nobody in, and the person's next
+    /// set-up replaces its secret. No code is asked and no secret is
+    /// decrypted, so the reset also clears a stored secret that does not
+    /// decrypt any more (a changed key), which would otherwise lock the
+    /// person out. An account event: no revision, and `updated_at` and
+    /// `updated_by` stay (ADR 0011 §4).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ActiveModel::revoke_sessions`], [`ModelError::DbErr`]
+    /// when the codes cannot be deleted, and the error of
+    /// [`activity_log::record`] when the entry is refused; the caller then
+    /// drops `txn`, which rolls everything back.
+    pub async fn reset_two_factor(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request: RequestContext,
+    ) -> ModelResult<ResetOutcome> {
+        if self.totp_enabled_at.is_none() {
+            return Ok(ResetOutcome::NotOn);
+        }
+        let user = clear_two_factor(txn, self).await?;
+        activity_log::record(
+            txn,
+            actor,
+            account_entry(Action::TotpReset, user.id, request),
+        )
+        .await?;
+        Ok(ResetOutcome::Reset(Box::new(user)))
+    }
 }
 
 /// The step of `code` when it confirms a set-up of `secret` at
@@ -924,26 +997,16 @@ fn setup_code_step(
 /// - `stored`: the account's row, locked on `txn`, with two-factor on.
 /// - `request`: the request id and the client address, for the entry.
 ///
-/// The codes go with the secret: a code of a set-up that is over would
-/// otherwise still be open if two-factor were turned on again, and the
-/// set-up shows a new set (ADR 0006 §6).
-///
 /// # Errors
 ///
-/// The errors of [`ActiveModel::revoke_sessions`], [`ModelError::DbErr`]
-/// when the codes cannot be deleted, and the error of
+/// The errors of [`clear_two_factor`], and the error of
 /// [`activity_log::record`] when the entry is refused.
 async fn turn_off(
     txn: &DatabaseTransaction,
     stored: Model,
     request: RequestContext,
 ) -> ModelResult<DisableOutcome> {
-    user_recovery_codes::Model::delete_all(txn, stored.id).await?;
-    let mut account = stored.into_active_model();
-    account.totp_secret_encrypted = ActiveValue::Set(None);
-    account.totp_enabled_at = ActiveValue::Set(None);
-    account.totp_last_step = ActiveValue::Set(None);
-    let user = account.revoke_sessions(txn).await?;
+    let user = clear_two_factor(txn, stored).await?;
     activity_log::record(
         txn,
         Actor::User(user.id),
@@ -951,6 +1014,34 @@ async fn turn_off(
     )
     .await?;
     Ok(DisableOutcome::Disabled(Box::new(user)))
+}
+
+/// Clears the two-factor sign-in of the locked account `stored` on `txn`:
+/// deletes every recovery code, clears the secret, `totp_enabled_at` and
+/// `totp_last_step`, and ends every session in the same `UPDATE`
+/// ([`ActiveModel::revoke_sessions`], ADR 0006 §2), then returns the account
+/// as stored afterwards. What the own turn-off ([`turn_off`]) and the account
+/// manager's reset ([`Model::reset_two_factor`]) share; each writes its own
+/// entry.
+///
+/// - `txn`: the transaction of the change.
+/// - `stored`: the account's row, locked on `txn`, with two-factor on.
+///
+/// The codes go with the secret: a code of a set-up that is over would
+/// otherwise still be open if two-factor were turned on again, and the
+/// set-up shows a new set (ADR 0006 §6).
+///
+/// # Errors
+///
+/// The errors of [`ActiveModel::revoke_sessions`], and
+/// [`ModelError::DbErr`] when the codes cannot be deleted.
+async fn clear_two_factor(txn: &DatabaseTransaction, stored: Model) -> ModelResult<Model> {
+    user_recovery_codes::Model::delete_all(txn, stored.id).await?;
+    let mut account = stored.into_active_model();
+    account.totp_secret_encrypted = ActiveValue::Set(None);
+    account.totp_enabled_at = ActiveValue::Set(None);
+    account.totp_last_step = ActiveValue::Set(None);
+    account.revoke_sessions(txn).await
 }
 
 /// Writes the `recovery_code_used` entry of the account `account_id` on

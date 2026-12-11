@@ -174,8 +174,8 @@ use crate::{
     },
     log_writer::{DroppedLines, LogWriter},
     models::{
-        authors, colleagues, events, labels, login_throttle_accounts, login_throttle_addresses,
-        menu_items, pages,
+        authors, colleagues, dishes, events, labels, login_throttle_accounts,
+        login_throttle_addresses, menu_items, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
         sign_in_connections::SignInConnections,
@@ -828,12 +828,12 @@ impl Hooks for App {
     /// back (ADR 0007 §3).
     ///
     /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`,
-    /// `menu_items`, `pages`, `colleagues` and `events`, each before the
-    /// tables it references: a menu item references its page, and its parent
-    /// in its own table, which one `DELETE` empties together (the `RESTRICT`
-    /// key is checked at the end of the statement). All but the first also
-    /// reference `users` (the audit columns), which this leaves alone. The
-    /// sign-in throttle's `login_throttle_accounts` and
+    /// `menu_items`, `pages`, `colleagues`, `events` and `dishes`, each before
+    /// the tables it references: a menu item references its page, and its
+    /// parent in its own table, which one `DELETE` empties together (the
+    /// `RESTRICT` key is checked at the end of the statement). All but the
+    /// first also reference `users` (the audit columns), which this leaves
+    /// alone. The sign-in throttle's `login_throttle_accounts` and
     /// `login_throttle_addresses` go too: they reference nothing, and without
     /// their rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
@@ -845,6 +845,7 @@ impl Hooks for App {
         truncate_table(&ctx.db, pages::Entity).await?;
         truncate_table(&ctx.db, colleagues::Entity).await?;
         truncate_table(&ctx.db, events::Entity).await?;
+        truncate_table(&ctx.db, dishes::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
         Ok(())

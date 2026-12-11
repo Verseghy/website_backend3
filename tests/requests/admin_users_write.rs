@@ -187,6 +187,7 @@ async fn a_create_answers_201_with_a_pending_account_and_writes_its_safety_net()
                 "roles": [],
                 "extra_permissions": [],
                 "active": true,
+                "totp_enabled": false,
                 "last_login_at": null,
                 "deleted_at": null,
             })
@@ -277,6 +278,8 @@ async fn an_edit_answers_200_and_its_revision_holds_no_secret() {
                 "roles": ["writer"],
                 "extra_permissions": ["view logs"],
                 "active": true,
+                // Two-factor sign-in is on; the record says only that.
+                "totp_enabled": true,
                 "last_login_at": null,
                 "deleted_at": null,
             })

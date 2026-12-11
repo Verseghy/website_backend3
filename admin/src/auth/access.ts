@@ -151,10 +151,11 @@ function mayChangeState(
  * its extra permissions together (ADR 0062 §2,
  * `AccountGrants::holds_every_permission_of`): the one comparison of two
  * accounts' rights, which {@link mayIssueCredential} and {@link mayUnlock}
- * share (ADR 0071 §2), as the server's two rules do.
+ * share (ADR 0071 §2), and {@link mayResetTwoFactor} through
+ * {@link mayIssueCredential}, as the server's three rules do.
  *
  * The `admin` role is no permission (ADR 0007 §2), so this never asks about
- * it; both rules ask about the role first, with {@link mayChangeState}.
+ * it; the rules ask about the role first, with {@link mayChangeState}.
  *
  * @param record - the account as stored, with its `roles` and its
  *   `extra_permissions`.
@@ -229,6 +230,35 @@ function mayUnlock(
 }
 
 /**
+ * The guards on resetting an account's two-factor sign-in
+ * (`check_two_factor_reset`; ADR 0006 §6): an account with the `admin` role
+ * only with that role (ADR 0006 §5, ADR 0007 §6), and, as readings that wait
+ * for the maintainer's answer, not one's own, which is turned off on the own
+ * account page with the password and a code, and only for an account none of
+ * whose permissions `subject` lacks: a reset removes the second factor, so
+ * that the account's password alone signs in, and is compared as a
+ * credential is (ADR 0062 §2), with {@link holdsEveryPermissionOf} through
+ * {@link mayIssueCredential}.
+ *
+ * @param record - the account as stored, with a `totp_reset` member, its
+ *   `roles` and its `extra_permissions`. A question without `totp_reset` is
+ *   about the account's fields, which these guards do not hold.
+ * @param subject - the signed-in account.
+ * @returns whether the guards allow it.
+ */
+function mayResetTwoFactor(
+  record: Readonly<Record<string, unknown>>,
+  subject: AccessSubject
+): boolean {
+  if (record.totp_reset === undefined) {
+    return true
+  }
+  // The guards of a credential, in their order, which the Rust rule shares
+  // but for the code of one's own account (`check_two_factor_reset`).
+  return mayIssueCredential({ ...record, credential: true }, subject)
+}
+
+/**
  * The actions on a post that the writer lock covers (ADR 0018 §1.2,
  * "Removing published posts"): every change of a published post, its move to
  * the trash and its restore included. Reading it and its history are not.
@@ -253,11 +283,12 @@ const POST_LOCKED_ACTIONS: ReadonlySet<string> = new Set([
  *   „Deaktiválás” and „Aktiválás” about the state
  *   (`resources/users/AccountStateButtons.tsx`), and
  *   {@link mayIssueCredential}, which `resources/users/CredentialButtons.tsx`
- *   asks for a reset link and a temporary password alike, and
+ *   asks for a reset link and a temporary password alike,
  *   {@link mayUnlock}, which „Zárolás feloldása”
- *   (`resources/users/SignInLock.tsx`) asks. Each lets a question through
- *   that is not its own. „Törlés” and „Visszaállítás” (`resources/trash/`)
- *   ask {@link mayChangeState}.
+ *   (`resources/users/SignInLock.tsx`) asks, and {@link mayResetTwoFactor},
+ *   which `resources/users/TwoFactorReset.tsx` asks. Each lets a question
+ *   through that is not its own. „Törlés” and „Visszaállítás”
+ *   (`resources/trash/`) ask {@link mayChangeState}.
  *
  * A rule comes with the same rule in Rust and the cases with a record in
  * `tests/fixtures/authz_cases.json`; `./authz-cases.test.ts` fails for a rule
@@ -282,6 +313,7 @@ export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
       case "edit":
         return (
           mayIssueCredential(record, subject) &&
+          mayResetTwoFactor(record, subject) &&
           mayToggle(record, subject) &&
           mayUnlock(record, subject)
         )

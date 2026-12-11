@@ -3,6 +3,7 @@
 pub use super::activity_log::Entity as ActivityLog;
 pub use super::authors::Entity as Authors;
 pub use super::colleagues::Entity as Colleagues;
+pub use super::dishes::Entity as Dishes;
 pub use super::events::Entity as Events;
 pub use super::labels::Entity as Labels;
 pub use super::login_throttle_accounts::Entity as LoginThrottleAccounts;

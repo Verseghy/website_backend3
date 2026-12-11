@@ -61,9 +61,10 @@
 //! reaches no account with more rights than its issuer), which
 //! [`credential_still_stands`] asks again when the credential is used (when
 //! a reset link is redeemed, and when a temporary password signs in: ADR 0062
-//! §2, ADR 0070 §2), and on clearing its sign-in lock ([`check_unlock`], with
+//! §2, ADR 0070 §2), on clearing its sign-in lock ([`check_unlock`], with
 //! the same rule for one's own account and for an account with more rights,
-//! ADR 0071). Both compare two accounts' rights with
+//! ADR 0071), and on resetting its two-factor sign-in
+//! ([`check_two_factor_reset`]). All three compare two accounts' rights with
 //! [`AccountGrants::holds_every_permission_of`]. The guards on its delete
 //! join them with the slice that needs them.
 
@@ -458,7 +459,8 @@ impl AccountGrants {
     /// permission (ADR 0007 §2), so this never asks about it; the rules that
     /// call it ask about the role first. It is the one comparison of rights
     /// between two accounts, which [`check_credential_issue`] and
-    /// [`check_unlock`] share (ADR 0071 §2), so the two cannot drift apart.
+    /// [`check_unlock`] share (ADR 0071 §2), and [`check_two_factor_reset`]
+    /// with them, so the three cannot drift apart.
     #[must_use]
     pub fn holds_every_permission_of(&self, other: &Self) -> bool {
         other.effective().is_subset(&self.effective())
@@ -754,8 +756,9 @@ pub struct ResourceAccess {
 /// - `users`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   users`. Deactivating an account and activating it come with `edit`: whose
 ///   account is a record rule, [`check_state_change`]. So does clearing its
-///   sign-in lock, whose record rule is [`check_unlock`]. The trash adds its
-///   actions with its routes.
+///   sign-in lock, whose record rule is [`check_unlock`], and so does
+///   resetting its two-factor sign-in, whose record rule is
+///   [`check_two_factor_reset`]. The trash adds its actions with its routes.
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
 ///   the trash add their actions with their routes.
@@ -782,6 +785,10 @@ pub struct ResourceAccess {
 /// - `events`: `list` and `show`, for `edit events`, the secretary's
 ///   permission (ADR 0007 §4), the „Események” screen. The forms and the
 ///   trash add their actions with their routes.
+/// - `dishes`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   canteens` („Menza szerkesztése”), which covers the dishes and the
+///   canteen days (ADR 0007 §4), the „Ételek” screen. The trash adds its
+///   actions with its routes.
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
@@ -1055,6 +1062,31 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditEvents)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "dishes",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditCanteens)],
             ),
         ],
     },
@@ -1449,6 +1481,87 @@ pub fn check_unlock(
         Err(UnlockGuard::AdminAccount)
     } else if !actor.holds_every_permission_of(target) {
         Err(UnlockGuard::MoreRights)
+    } else {
+        Ok(())
+    }
+}
+
+/// Why an account may not reset another account's two-factor sign-in
+/// ([`check_two_factor_reset`]). Each has its own error code (ADR 0007 §6:
+/// "Each guard has its own error message").
+///
+/// The variants are declared in the order in which the rule asks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TwoFactorResetGuard {
+    /// The two-factor sign-in is the actor's own. It is turned off on the own
+    /// account page, with the password and a code (ADR 0006 §6). No ADR
+    /// names this guard: it is a reading that waits for the maintainer's
+    /// answer ([`check_two_factor_reset`]).
+    OwnAccount,
+    /// The account has the `admin` role, and the actor does not (ADR 0006 §5,
+    /// ADR 0007 §6).
+    AdminAccount,
+    /// The account holds a permission, through a role or an extra grant, that
+    /// the actor does not hold: ADR 0062 §2's comparison. No ADR names it for
+    /// a reset: it is a reading that waits for the maintainer's answer too
+    /// ([`check_two_factor_reset`]).
+    MoreRights,
+}
+
+/// The record-level rule of „Kétlépcsős azonosítás alaphelyzetbe állítása”:
+/// whether an account with `edit users` may reset another account's
+/// two-factor sign-in, which clears its secret and its recovery codes (ADR
+/// 0006 §6, "Lost device and lost codes").
+///
+/// - `actor`: the roles and grants of the account that resets it.
+/// - `own_account`: whether the two-factor sign-in is the actor's own.
+/// - `target`: the roles and grants of the account whose two-factor sign-in
+///   is reset, as stored.
+///
+/// Its three guards, asked in this order:
+///
+/// 1. Not one's own. One's own two-factor sign-in is turned off on the own
+///    account page, with the current password and a current code or a
+///    recovery code (ADR 0006 §6, "Turning it off"), and a reset of one's own
+///    would get around both checks, for example at an unlocked computer. No
+///    ADR names this case. The refusal is the stricter reading, for the
+///    reason why nobody issues a credential for their own account (ADR 0062
+///    §1), and it waits for the maintainer's answer.
+/// 2. An admin's only with the `admin` role (ADR 0006 §5, ADR 0007 §6): every
+///    permission as an extra grant is still not the role (ADR 0007 §2).
+/// 3. Only for an account none of whose effective permissions, from its roles
+///    and its extra grants, the actor lacks: the comparison of ADR 0062 §2,
+///    [`AccountGrants::holds_every_permission_of`], as in
+///    [`check_credential_issue`] and [`check_unlock`]. No ADR names it for a
+///    reset either. A reset shows the actor nothing with which to sign in,
+///    but it removes the account's second factor, so that its password,
+///    guessed or stolen, signs in alone afterwards: it helps a password guess
+///    at least as much as clearing a sign-in lock does, which the maintainer
+///    put under the same comparison ("Yes, the same rule as for reset links",
+///    research: DECISIONS R53 (D235); ADR 0071 §2). The refusal is the
+///    stricter reading, and it waits for the maintainer's answer too.
+///
+/// Whether the account is live, and whether its two-factor sign-in is on,
+/// are the caller's checks.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
+/// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The [`TwoFactorResetGuard`] that refuses it, the first in declaration
+/// order: the own account, then the `admin` role, then the permissions.
+pub fn check_two_factor_reset(
+    actor: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> Result<(), TwoFactorResetGuard> {
+    if own_account {
+        Err(TwoFactorResetGuard::OwnAccount)
+    } else if target.is_admin() && !actor.is_admin() {
+        Err(TwoFactorResetGuard::AdminAccount)
+    } else if !actor.holds_every_permission_of(target) {
+        Err(TwoFactorResetGuard::MoreRights)
     } else {
         Ok(())
     }
@@ -3225,6 +3338,154 @@ mod tests {
                 check_credential_issue(&issuer, false, &target).is_ok(),
                 could_give.is_ok()
             );
+        }
+    }
+
+    // The guards of a two-factor reset (ADR 0006 §6): the admin guard of
+    // ADR 0006 §5 and ADR 0007 §6, and, as readings, the own account and
+    // ADR 0062 §2's comparison.
+
+    #[test]
+    fn a_reset_reaches_admins_by_admins_and_others_by_whoever_holds_their_permissions() {
+        let admin = account(&[Role::Admin], &[]);
+        let manager = account(&[], &[Permission::EditUsers]);
+        // Every permission as an extra grant is still not the role.
+        let everything = account(&[], &Permission::ALL);
+        let supervisor = account(&[Role::Supervisor], &[Permission::ViewLogs]);
+        let writer_manager = account(&[Role::Writer], &[Permission::EditUsers]);
+        let nothing = account(&[], &[]);
+        for (actor, target, expected) in [
+            (&admin, &admin, Ok(())),
+            (&admin, &manager, Ok(())),
+            (&admin, &everything, Ok(())),
+            (&admin, &supervisor, Ok(())),
+            (&manager, &manager, Ok(())),
+            (&manager, &nothing, Ok(())),
+            (&everything, &supervisor, Ok(())),
+            (&writer_manager, &account(&[Role::Writer], &[]), Ok(())),
+            // A permission that the actor lacks refuses it, from a role or
+            // an extra grant (ADR 0062 §2).
+            (&manager, &supervisor, Err(TwoFactorResetGuard::MoreRights)),
+            (&manager, &everything, Err(TwoFactorResetGuard::MoreRights)),
+            (
+                &manager,
+                &account(&[], &[Permission::ViewLogs]),
+                Err(TwoFactorResetGuard::MoreRights),
+            ),
+            (
+                &writer_manager,
+                &supervisor,
+                Err(TwoFactorResetGuard::MoreRights),
+            ),
+            // The role's guard answers first, also for an actor who lacks the
+            // admin's permissions too.
+            (&manager, &admin, Err(TwoFactorResetGuard::AdminAccount)),
+            (&everything, &admin, Err(TwoFactorResetGuard::AdminAccount)),
+            (&supervisor, &admin, Err(TwoFactorResetGuard::AdminAccount)),
+        ] {
+            assert_eq!(
+                check_two_factor_reset(actor, false, target),
+                expected,
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nobody_resets_their_own_two_factor_sign_in_an_admin_included() {
+        let admin = account(&[Role::Admin], &[]);
+        let manager = account(&[], &[Permission::EditUsers]);
+        let supervisor = account(&[Role::Supervisor], &[]);
+        // One's own first, also before the role's guard and the comparison:
+        // its message says what to do instead.
+        for (actor, target) in [
+            (&admin, &admin),
+            (&manager, &manager),
+            (&manager, &admin),
+            (&manager, &supervisor),
+        ] {
+            assert_eq!(
+                check_two_factor_reset(actor, true, target),
+                Err(TwoFactorResetGuard::OwnAccount),
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    proptest! {
+        /// A reset is refused exactly where a credential is, and for the same
+        /// reason, but for the code of one's own account: the comparison of
+        /// ADR 0062 §2 guards it as the maintainer had it guard clearing a
+        /// sign-in lock (research: DECISIONS R53 (D235)).
+        #[test]
+        fn a_reset_is_refused_where_a_credential_is_and_for_the_same_reason(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let expected = check_credential_issue(&actor, own_account, &target).map_err(|guard| {
+                match guard {
+                    CredentialGuard::OwnAccount => TwoFactorResetGuard::OwnAccount,
+                    CredentialGuard::AdminAccount => TwoFactorResetGuard::AdminAccount,
+                    CredentialGuard::MoreRights => TwoFactorResetGuard::MoreRights,
+                }
+            });
+            prop_assert_eq!(check_two_factor_reset(&actor, own_account, &target), expected);
+        }
+
+        /// One's own is refused whatever either account holds, and another
+        /// account's two-factor sign-in is reset exactly when its roles and
+        /// extra grants are what the actor could have given to an account
+        /// with nothing (ADR 0007 §6): a reset helps nobody into more rights
+        /// than its actor could give.
+        #[test]
+        fn a_reset_reaches_exactly_what_its_actor_could_give(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            prop_assert_eq!(
+                check_two_factor_reset(&actor, true, &target),
+                Err(TwoFactorResetGuard::OwnAccount)
+            );
+            let could_give = check_grant_change(GrantChange {
+                actor: &actor,
+                own_account: false,
+                stored: &AccountGrants::default(),
+                new: &target,
+            });
+            prop_assert_eq!(
+                check_two_factor_reset(&actor, false, &target).is_ok(),
+                could_give.is_ok()
+            );
+        }
+
+        /// A role or a grant more for the actor never refuses a reset that
+        /// was allowed; one more for the account never allows one that was
+        /// refused.
+        #[test]
+        fn more_for_the_actor_never_refuses_a_reset_and_more_for_the_account_never_allows_one(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            added_role in role(),
+            added_permission in permission(),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let allowed = check_two_factor_reset(&actor, false, &target).is_ok();
+            for (role, permission) in [(Some(added_role), None), (None, Some(added_permission))] {
+                let more = with(&actor, role, permission);
+                if allowed {
+                    prop_assert!(check_two_factor_reset(&more, false, &target).is_ok(), "{more:?}");
+                }
+                let more = with(&target, role, permission);
+                if !allowed {
+                    prop_assert!(check_two_factor_reset(&actor, false, &more).is_err(), "{more:?}");
+                }
+            }
         }
     }
 

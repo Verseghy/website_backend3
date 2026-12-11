@@ -1,8 +1,9 @@
 /**
  * The readers of one account, of an issued reset link or temporary password
  * and of a sign-in lock, the request of a save, the address of a role's
- * accounts, the steps of an account's state, the read and the unlock of its
- * sign-in lock, and its trash, which has no purge.
+ * accounts, the steps of an account's state, the reset of its two-factor
+ * sign-in, the read and the unlock of its sign-in lock, and its trash, which
+ * has no purge.
  */
 import { describe, expect, it, vi } from "vitest"
 
@@ -39,6 +40,7 @@ const USER: UserResponse = {
   roles: ["writer", "supervisor"],
   extra_permissions: ["view logs"],
   active: true,
+  totp_enabled: true,
   last_login_at: "2026-10-24T12:05:00.123456Z",
   deleted_at: null,
 }
@@ -75,6 +77,8 @@ describe("parseUser", () => {
     ["an unknown permission", { ...USER, extra_permissions: ["edit all"] }],
     ["no permissions", { ...USER, extra_permissions: undefined }],
     ["a state that is no boolean", { ...USER, active: 1 }],
+    ["a two-factor state that is no boolean", { ...USER, totp_enabled: "on" }],
+    ["no two-factor member", { ...USER, totp_enabled: undefined }],
     ["a sign-in that is no instant", { ...USER, last_login_at: "soha" }],
     ["no sign-in member", { ...USER, last_login_at: undefined }],
     ["no trash member", { ...USER, deleted_at: undefined }],
@@ -402,6 +406,77 @@ describe("an account's sign-in lock", () => {
       )
     }
   )
+})
+
+describe("the reset of an account's two-factor sign-in", () => {
+  /**
+   * The accounts' provider over one canned answer.
+   *
+   * @param body - the answer's body.
+   * @returns the provider and the `fetch` stub.
+   */
+  const answering = (body: unknown) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(body)
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { users: createUserHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    return { fetch, provider }
+  }
+
+  it("posts to its route without a version and returns the account", async () => {
+    const reset = { ...USER, totp_enabled: false }
+    const { fetch, provider } = answering({ ...reset, extra: 1 })
+    await expect(
+      provider.resetTwoFactor("users", { id: "7" })
+    ).resolves.toEqual({ data: reset })
+    const [url, init] = fetch.mock.calls[0]
+    // An account event states no version (ADR 0064).
+    expect([init?.method, url, init?.body]).toEqual([
+      "POST",
+      "/api/admin/users/7/totp-reset",
+      "{}",
+    ])
+    // It is no save of the form, so it notes no version of its own.
+    expect(ownVersion("/users", 7, SHOWN)).toBe(SHOWN)
+  })
+
+  it("refuses an answer that is no account", async () => {
+    const { provider } = answering({ link: "x" })
+    await expect(provider.resetTwoFactor("users", { id: 7 })).rejects.toThrow(
+      UnreadableAnswerError
+    )
+  })
+
+  it("rejects the server's refusal with its code", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json(
+        {
+          error: "user.own_totp_reset",
+          description: "",
+          field: null,
+          params: {},
+        },
+        { status: 403 }
+      )
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { users: createUserHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      provider.resetTwoFactor("users", { id: 7 })
+    ).rejects.toMatchObject({
+      status: 403,
+      body: { error: "user.own_totp_reset" },
+    })
+  })
 })
 
 describe("the trash of the accounts", () => {

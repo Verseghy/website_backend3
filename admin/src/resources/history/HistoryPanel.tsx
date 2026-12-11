@@ -71,14 +71,15 @@ const DAY_FIELD = "date"
 /**
  * The snapshot fields that hold English identifiers, a list of them or one,
  * with the enum that `hu.ts` names them in (ADR 0021 §6): an account's roles
- * and extra permissions, and a menu item's kind. The map goes by the field's
- * name alone, which no other resource's snapshot uses yet; an identifier that
- * the enum does not name is shown as stored.
+ * and extra permissions, a menu item's kind and a dish's course. The map goes
+ * by the field's name alone, which no other resource's snapshot uses yet; an
+ * identifier that the enum does not name is shown as stored.
  */
 const IDENTIFIER_FIELDS: ReadonlyMap<string, string> = new Map([
   ["roles", "role"],
   ["extra_permissions", "permission"],
   ["kind", "menu_item_kind"],
+  ["course", "dish_course"],
 ])
 
 /** A cell whose text may be long. */
@@ -515,9 +516,9 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
  *
  * @param props - `name`: the field's name; `value`: the value.
  * @returns the cell; an empty value is named as such, a day has the Hungarian
- *   form (ADR 0021 §5), and a role, a permission or a menu item's kind its
- *   Hungarian name. One that this build does not know any more stays as
- *   stored.
+ *   form (ADR 0021 §5), and a role, a permission, a menu item's kind or a
+ *   dish's course its Hungarian name. One that this build does not know any
+ *   more stays as stored.
  */
 function ValueCell({
   name,

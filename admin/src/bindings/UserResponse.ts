@@ -36,6 +36,13 @@ extra_permissions: Array<Permission>,
  */
 active: boolean, 
 /**
+ * Whether two-factor sign-in is on, so that a sign-in asks for a code
+ * after the password (ADR 0006 §6). A set-up that no code has confirmed
+ * yet does not count. The account page offers its reset only while it is
+ * on.
+ */
+totp_enabled: boolean, 
+/**
  * The last sign-in, as an RFC 3339 instant in UTC; `null` when the
  * account has never signed in to backend3.
  */
