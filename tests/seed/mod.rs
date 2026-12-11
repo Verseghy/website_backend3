@@ -10,15 +10,15 @@
 //!
 //! The seed also creates the invented labels of `SEED_LABELS` once, which the
 //! E2E suite lists, and leaves a live label with one of their names alone.
-//! The invented authors of `SEED_AUTHORS`, posts of `SEED_POSTS` and pages of
-//! `SEED_PAGES` come the same way.
+//! The invented authors of `SEED_AUTHORS`, posts of `SEED_POSTS`, pages of
+//! `SEED_PAGES` and colleagues of `SEED_COLLEAGUES` come the same way.
 //!
 //! The E2E suite types the account into the sign-in screen and checks the
-//! label, author, post and page lists against the seed's rows, so its files
-//! `admin/e2e/seed-account.ts`, `admin/e2e/seed-labels.ts`,
-//! `admin/e2e/seed-authors.ts`, `admin/e2e/seed-posts.ts` and
-//! `admin/e2e/seed-pages.ts` must hold the same values; the
-//! `the_e2e_suite_holds_*` tests check that.
+//! label, author, post, page and colleague lists against the seed's rows, so
+//! its files `admin/e2e/seed-account.ts`, `admin/e2e/seed-labels.ts`,
+//! `admin/e2e/seed-authors.ts`, `admin/e2e/seed-posts.ts`,
+//! `admin/e2e/seed-pages.ts` and `admin/e2e/seed-colleagues.ts` must hold the
+//! same values; the `the_e2e_suite_holds_*` tests check that.
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -30,14 +30,15 @@ use backend3::{
         budapest, date_text,
         password_hash::{self, PasswordHashKind},
         seed::{
-            SEED_ACCOUNT, SEED_AUTHORS, SEED_LABELS, SEED_PAGES, SEED_POST_COLOR, SEED_POST_IMAGE,
-            SEED_POSTS,
+            SEED_ACCOUNT, SEED_AUTHORS, SEED_COLLEAGUE_IMAGE, SEED_COLLEAGUES, SEED_LABELS,
+            SEED_PAGES, SEED_POST_COLOR, SEED_POST_IMAGE, SEED_POSTS,
         },
         session_cookie::SESSION_COOKIE_NAME,
         slug,
     },
+    dtos::admin::colleagues::ColleagueCategory,
     models::{
-        authors, labels, pages, posts,
+        authors, colleagues, labels, pages, posts,
         users::{Entity, Model},
     },
 };
@@ -116,6 +117,20 @@ async fn page_count(ctx: &AppContext) -> u64 {
         .count(&ctx.db)
         .await
         .expect("count pages")
+}
+
+/// How many colleagues the database holds, live or trashed.
+async fn colleague_count(ctx: &AppContext) -> u64 {
+    colleagues::Entity::find()
+        .count(&ctx.db)
+        .await
+        .expect("count colleagues")
+}
+
+/// The name of a seed colleague's category on the wire, as the E2E suite
+/// writes it.
+fn category_name(category: backend3::domain::colleagues::ColleagueCategory) -> Value {
+    serde_json::to_value(ColleagueCategory::from(category)).expect("a name")
 }
 
 /// `SEED_PAGES` as rows, `(title, slug, internal note, published)`: each with
@@ -384,6 +399,46 @@ async fn the_seed_creates_the_invented_pages_in_order_and_only_once() {
 }
 
 #[tokio::test]
+async fn the_seed_creates_the_invented_colleagues_in_order_and_only_once() {
+    with_app(|_router, ctx| async move {
+        for run in ["first seed", "second seed"] {
+            seed(&ctx).await.expect(run);
+            let mut rows = colleagues::Entity::find().all(&ctx.db).await.expect(run);
+            rows.sort_by_key(|colleague| colleague.id);
+            assert_eq!(
+                rows.iter()
+                    .map(|colleague| (
+                        colleague.name.as_str(),
+                        colleague.jobs.as_deref(),
+                        colleague.image.as_deref(),
+                        colleague.category,
+                    ))
+                    .collect::<Vec<_>>(),
+                SEED_COLLEAGUES
+                    .iter()
+                    .map(|colleague| (
+                        colleague.name,
+                        colleague.jobs,
+                        colleague.image,
+                        colleague.category.code(),
+                    ))
+                    .collect::<Vec<_>>(),
+                "{run}"
+            );
+            assert!(
+                rows.iter().all(|colleague| colleague.created_by.is_none()
+                    && colleague.deleted_at.is_none()
+                    && colleague.subjects.is_none()
+                    && colleague.roles.is_none()
+                    && colleague.awards.is_none()),
+                "{run}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_seed_runs_in_development_test_and_e2e() {
     with_app(|_router, ctx| async move {
         for environment in [
@@ -401,6 +456,7 @@ async fn the_seed_runs_in_development_test_and_e2e() {
         assert_eq!(author_count(&ctx).await, SEED_AUTHORS.len() as u64);
         assert_eq!(post_count(&ctx).await, SEED_POSTS.len() as u64);
         assert_eq!(page_count(&ctx).await, SEED_PAGES.len() as u64);
+        assert_eq!(colleague_count(&ctx).await, SEED_COLLEAGUES.len() as u64);
     })
     .await;
 }
@@ -436,6 +492,7 @@ async fn the_seed_refuses_every_other_environment_before_writing() {
             assert_eq!(author_count(&ctx).await, 0, "{name} wrote an author");
             assert_eq!(post_count(&ctx).await, 0, "{name} wrote a post");
             assert_eq!(page_count(&ctx).await, 0, "{name} wrote a page");
+            assert_eq!(colleague_count(&ctx).await, 0, "{name} wrote a colleague");
         }
     })
     .await;
@@ -646,6 +703,48 @@ fn the_e2e_suite_holds_the_seed_pages() {
         expected,
         "{} must hold the pages of SEED_PAGES in src/domain/seed.rs with their slugs, one line \
          each, in the same order",
+        path.display()
+    );
+}
+
+/// `admin/e2e/seed-colleagues.ts` holds the colleagues and their image as the
+/// E2E suite expects the colleague list to show them, each category by its
+/// name on the wire.
+#[test]
+fn the_e2e_suite_holds_the_seed_colleagues() {
+    let path = repository_root().join("admin/e2e/seed-colleagues.ts");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let lines: Vec<&str> = source
+        .lines()
+        .filter(|line| {
+            line.starts_with("  [") || line.starts_with("export const SEED_COLLEAGUE_IMAGE")
+        })
+        .collect();
+    let mut expected = vec![format!(
+        "export const SEED_COLLEAGUE_IMAGE = {SEED_COLLEAGUE_IMAGE:?}"
+    )];
+    expected.extend(SEED_COLLEAGUES.iter().map(|colleague| {
+        // Whether the colleague has the one image, which a line too long
+        // for Prettier would otherwise repeat.
+        assert!(
+            colleague
+                .image
+                .is_none_or(|image| image == SEED_COLLEAGUE_IMAGE)
+        );
+        format!(
+            "  [{:?}, {}, {}, {}],",
+            colleague.name,
+            json!(colleague.jobs),
+            colleague.image.is_some(),
+            category_name(colleague.category)
+        )
+    }));
+    assert_eq!(
+        lines,
+        expected,
+        "{} must hold SEED_COLLEAGUE_IMAGE and the colleagues of SEED_COLLEAGUES in \
+         src/domain/seed.rs, one line each, in the same order",
         path.display()
     );
 }

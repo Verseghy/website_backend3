@@ -10,6 +10,8 @@
 //! - [`activity_log`]: the append-only activity log (ADR 0011 §5).
 //! - [`authors`]: the post authors (parity AUT-01), with the live-row finders
 //!   every read of them goes through (ADR 0011 §3).
+//! - [`colleagues`]: the staff directory (parity COL-01, COL-06), with the
+//!   live-row finders every read of them goes through (ADR 0011 §3).
 //! - [`database_failure`]: what a failed database statement was, read from
 //!   its error without the values of its rows, for the log line of a failed
 //!   request (ADR 0023 §9); a model module without an entity.
@@ -91,6 +93,7 @@
 pub mod _entities;
 pub mod activity_log;
 pub mod authors;
+pub mod colleagues;
 pub mod database_failure;
 pub mod global_trash;
 pub mod history;

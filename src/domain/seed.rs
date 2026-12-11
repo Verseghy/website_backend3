@@ -1,6 +1,7 @@
 //! The development, test and E2E seed: the one invented account and the
-//! invented labels, authors, posts and pages that `cargo loco db seed`
-//! creates, and the environments in which seeding may run at all.
+//! invented labels, authors, posts, pages and colleagues that
+//! `cargo loco db seed` creates, and the environments in which seeding may
+//! run at all.
 //!
 //! Why it exists: the E2E suite signs in through the admin's sign-in screen,
 //! and a developer who runs `cargo loco start` beside the Vite dev server
@@ -17,8 +18,8 @@
 //! ([`super::labels::LabelInput::check`]), so the admin can edit a seeded
 //! label like any other. The invented authors of [`SEED_AUTHORS`] come the
 //! same way, for the author list's tests (parity AUT-01), and so do the
-//! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03) and pages of
-//! [`SEED_PAGES`] (PAGE-01).
+//! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03), pages of
+//! [`SEED_PAGES`] (PAGE-01) and colleagues of [`SEED_COLLEAGUES`] (COL-01).
 //!
 //! The account is invented. Its name and address belong to no person
 //! (`example.org` is reserved for examples, RFC 2606), and its password,
@@ -45,7 +46,7 @@
 
 use chrono::NaiveDate;
 
-use super::{authz::Role, database_target::LOCAL_ONLY_ENVIRONMENTS};
+use super::{authz::Role, colleagues::ColleagueCategory, database_target::LOCAL_ONLY_ENVIRONMENTS};
 
 /// The environments in which `Hooks::seed` runs: exactly those whose
 /// database must be local ([`LOCAL_ONLY_ENVIRONMENTS`]). Seeding is tied to
@@ -353,6 +354,102 @@ pub const SEED_PAGES: &[SeedPage] = &[
     page("Cukros próbaoldal", None, true),
 ];
 
+/// A colleague that the seed creates (`colleagues`, parity COL-01). Its
+/// subjects, roles and awards stay empty: the list does not show them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedColleague {
+    /// The name, `colleagues.name`, a `Dr. ` prefix included.
+    pub name: &'static str,
+    /// The jobs, `colleagues.jobs`; `None` for none.
+    pub jobs: Option<&'static str>,
+    /// The stored image value, `colleagues.image`: a file name in
+    /// `colleagues_images/`; `None` for none. The seed writes no file.
+    pub image: Option<&'static str>,
+    /// The heading of the public page, `colleagues.category`.
+    pub category: ColleagueCategory,
+}
+
+/// One entry of [`SEED_COLLEAGUES`].
+///
+/// - `name`: the name.
+/// - `jobs`: the jobs, if any.
+/// - `image`: the stored image value, if any.
+/// - `category`: the heading.
+const fn colleague(
+    name: &'static str,
+    jobs: Option<&'static str>,
+    image: Option<&'static str>,
+    category: ColleagueCategory,
+) -> SeedColleague {
+    SeedColleague {
+        name,
+        jobs,
+        image,
+        category,
+    }
+}
+
+/// The invented colleagues of the development, test and E2E seed, in the
+/// order the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite sorts and searches the colleague list over them
+/// (`admin/e2e/colleagues.spec.ts`; `admin/e2e/seed-colleagues.ts` holds the
+/// same values, and `tests/seed/mod.rs` checks that the two agree). Their
+/// names are in neither the Hungarian nor the byte order. Two start with the
+/// exact `Dr. ` that the name order leaves out (ADR 0020 §4), one of them
+/// under the last letter, so that it comes last only once the prefix is left
+/// out, and one with `dr. `, which the order keeps. Two jobs share a word
+/// with an accent for the search, one colleague has no jobs, each category
+/// has a colleague, and one has an image. The E2E test writes that image's
+/// file itself; anywhere else the list shows it as a missing image.
+///
+/// Every name is invented: a word of ADR 0020's ten and `Próba`, which
+/// belongs to no person.
+pub const SEED_COLLEAGUES: &[SeedColleague] = &[
+    colleague(
+        "Zúgó Próba",
+        Some("Portás"),
+        None,
+        ColleagueCategory::Maintenance,
+    ),
+    colleague(
+        "Dr. Csiga Próba",
+        Some("Igazgató"),
+        Some(SEED_COLLEAGUE_IMAGE),
+        ColleagueCategory::Management,
+    ),
+    colleague(
+        "Őz Próba",
+        Some("Óraadó tanár"),
+        None,
+        ColleagueCategory::Lecturers,
+    ),
+    colleague(
+        "dr. Olló Próba",
+        Some("Igazgatóhelyettes"),
+        None,
+        ColleagueCategory::Management,
+    ),
+    colleague("Ábra Próba", None, None, ColleagueCategory::Administration),
+    colleague(
+        "Dr. Zsák Próba",
+        Some("Matematikatanár"),
+        None,
+        ColleagueCategory::Teachers,
+    ),
+    colleague(
+        "Cukor Próba",
+        Some("Fizikatanár"),
+        None,
+        ColleagueCategory::Teachers,
+    ),
+];
+
+/// The stored image value of the one seed colleague with an image, in the
+/// shape an upload stores (`media_rules::is_entity_image_name`), which the
+/// E2E test writes into `colleagues_images/`.
+pub const SEED_COLLEAGUE_IMAGE: &str = "00112233445566778899aabbccddeeff.png";
+
 /// Why `Hooks::seed` refused to run. The `Display` text is the message the
 /// operator or developer sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -628,6 +725,61 @@ mod tests {
         assert_eq!(slugs.len(), titles.len() - 1);
         assert!(SEED_PAGES.iter().any(|page| page.published));
         assert!(SEED_PAGES.iter().any(|page| !page.published));
+    }
+
+    #[test]
+    fn the_seed_colleagues_fit_the_colleague_lists_tests() {
+        use crate::domain::colleagues::NAME_ORDER_PREFIX;
+        let mut names = std::collections::BTreeSet::new();
+        for colleague in SEED_COLLEAGUES {
+            assert_eq!(colleague.name.trim(), colleague.name, "{colleague:?}");
+            assert!(names.insert(colleague.name), "{colleague:?}");
+        }
+        // Two with the prefix that the order leaves out, one of them under
+        // the last letter, and one with the lower-case `dr. ` that it keeps.
+        let prefixed: Vec<&str> = SEED_COLLEAGUES
+            .iter()
+            .filter_map(|colleague| colleague.name.strip_prefix(NAME_ORDER_PREFIX))
+            .collect();
+        assert_eq!(prefixed.len(), 2, "{prefixed:?}");
+        assert!(prefixed.iter().any(|name| name.starts_with("Zs")));
+        assert_eq!(
+            SEED_COLLEAGUES
+                .iter()
+                .filter(|colleague| colleague.name.starts_with("dr. "))
+                .count(),
+            1
+        );
+        // Every heading, a colleague without jobs, and two jobs that share
+        // the accented word the search finds without its accent.
+        for category in ColleagueCategory::ALL {
+            assert!(
+                SEED_COLLEAGUES
+                    .iter()
+                    .any(|colleague| colleague.category == category),
+                "{category:?}"
+            );
+        }
+        assert!(
+            SEED_COLLEAGUES
+                .iter()
+                .any(|colleague| colleague.jobs.is_none())
+        );
+        assert_eq!(
+            SEED_COLLEAGUES
+                .iter()
+                .filter(|colleague| colleague.jobs.is_some_and(|jobs| jobs.contains("Igazgató")))
+                .count(),
+            2
+        );
+        let images: Vec<&str> = SEED_COLLEAGUES
+            .iter()
+            .filter_map(|colleague| colleague.image)
+            .collect();
+        assert_eq!(images, [SEED_COLLEAGUE_IMAGE]);
+        assert!(crate::domain::media_rules::is_entity_image_name(
+            SEED_COLLEAGUE_IMAGE
+        ));
     }
 
     proptest! {

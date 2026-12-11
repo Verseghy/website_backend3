@@ -9,6 +9,7 @@ pub mod account;
 pub mod auth;
 pub mod authors;
 pub mod authz;
+pub mod colleagues;
 pub mod content;
 pub mod credentials;
 pub mod error;
