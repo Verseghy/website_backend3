@@ -9,7 +9,9 @@
  *   asks for it on its own, and only for an account that is not in the trash.
  * - A lock ends by itself. While one runs, the page asks again every minute,
  *   so that it does not show an ended lock for long: the browser's clock is
- *   never compared with the end, because a PC may have a wrong one.
+ *   never compared with the end, because a PC may have a wrong one. A
+ *   temporary password issued on the page ends it too (ADR 0070 §3), and the
+ *   page then asks at once (`CredentialButtons.tsx`, {@link signInLockKey}).
  * - Under a running lock the field says what the unlock does not end: the
  *   lock of a client address, or of its IPv6 network, whose failures fill its
  *   window for every account tried from there.

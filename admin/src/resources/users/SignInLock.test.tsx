@@ -4,13 +4,15 @@
  * over one `fetch` stub: the lock's end in Budapest time and what the unlock
  * leaves, whom the button is offered to (never for one's own account, an
  * admin's only to an admin, and only for an account with no more rights,
- * ADR 0071), the unlock, the refusals, and the read again while a lock runs.
+ * ADR 0071), the unlock, the refusals, and the read again while a lock runs
+ * and after a temporary password issued on the page, which ends it (ADR 0070
+ * §3).
  * What the unlock does is the server's
  * (`tests/requests/admin_users_unlock.rs`, and `e2e/sign-in-lock.spec.ts`
  * against backend3).
  */
 import { QueryClient } from "@tanstack/react-query"
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RouterProvider, createMemoryRouter } from "react-router-dom"
 import { toast } from "sonner"
@@ -422,5 +424,73 @@ describe("the button", () => {
       expect(queryClient.isFetching()).toBe(0)
     })
     expect(requests.account).toBe(reads)
+  })
+})
+
+describe("a credential issued on the page", () => {
+  /** The server's answer to the issue of a temporary password. */
+  const temporaryPassword = () =>
+    Response.json({
+      password: "ABCDEFGHJKLMNPQR",
+      expires_at: "2026-12-13T10:00:00Z",
+    })
+
+  /** The server's answer to the issue of a reset link. */
+  const resetLink = () =>
+    Response.json({
+      link: "https://admin.example.test/admin/jelszo-visszaallitas#token=proba",
+      expires_at: "2026-12-10T10:00:00Z",
+    })
+
+  /**
+   * Issues a credential with its button and dialog, waits until it is shown,
+   * and closes the dialog, which hides the rest of the page while it is open.
+   *
+   * @param texts - the credential's texts in `hu.ts`.
+   */
+  async function issue(texts: typeof hu.resources.users.reset_link) {
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: texts.title }))
+    const dialog = within(
+      await screen.findByRole("dialog", { name: texts.title })
+    )
+    await user.click(dialog.getByRole("button", { name: texts.issue }))
+    expect(await dialog.findByRole("textbox")).toBeVisible()
+    const [close] = dialog.getAllByRole("button", {
+      name: hu.ra.action.close,
+    })
+    await user.click(close)
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull()
+    })
+  }
+
+  it("reads the lock again after a temporary password, which ended it", async () => {
+    // ADR 0070 §3: the issue ends the lock on the account's address.
+    const { requests } = mount("/admin/users/7/show", {
+      locks: [() => Response.json(LOCKED), () => Response.json(UNLOCKED)],
+      answer: temporaryPassword,
+    })
+    expect(await screen.findByText(LOCKED_TEXT)).toBeVisible()
+    await issue(hu.resources.users.temporary_password)
+    expect(requests.writes).toEqual(["POST /users/7/temporary-password"])
+    expect(await screen.findByText(sign_in_lock.none)).toBeVisible()
+    expect(requests.lock).toBe(2)
+    expect(
+      screen.queryByRole("button", { name: sign_in_lock.unlock })
+    ).toBeNull()
+  })
+
+  it("keeps the lock after a reset link, which ends it only when it is used", async () => {
+    const { requests } = mount("/admin/users/7/show", {
+      locks: [() => Response.json(LOCKED), () => Response.json(UNLOCKED)],
+      answer: resetLink,
+    })
+    expect(await screen.findByText(LOCKED_TEXT)).toBeVisible()
+    await issue(hu.resources.users.reset_link)
+    expect(requests.writes).toEqual(["POST /users/7/reset-link"])
+    expect(requests.lock).toBe(1)
+    expect(screen.getByText(LOCKED_TEXT)).toBeVisible()
+    expect(await button()).toBeVisible()
   })
 })
