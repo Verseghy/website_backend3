@@ -174,8 +174,8 @@ use crate::{
     },
     log_writer::{DroppedLines, LogWriter},
     models::{
-        authors, colleagues, dishes, events, labels, login_throttle_accounts,
-        login_throttle_addresses, menu_items, pages,
+        authors, canteen_day_dishes, canteen_days, colleagues, dishes, events, labels,
+        login_throttle_accounts, login_throttle_addresses, menu_items, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
         sign_in_connections::SignInConnections,
@@ -829,14 +829,15 @@ impl Hooks for App {
     /// back (ADR 0007 §3).
     ///
     /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`,
-    /// `menu_items`, `pages`, `colleagues`, `events` and `dishes`, each before
-    /// the tables it references: a menu item references its page, and its
-    /// parent in its own table, which one `DELETE` empties together (the
-    /// `RESTRICT` key is checked at the end of the statement). All but the
-    /// first also reference `users` (the audit columns), which this leaves
-    /// alone. The sign-in throttle's `login_throttle_accounts` and
-    /// `login_throttle_addresses` go too: they reference nothing, and without
-    /// their rows every lock is simply over.
+    /// `menu_items`, `pages`, `colleagues`, `events`, `canteen_day_dishes`,
+    /// `canteen_days` and `dishes`, each before the tables it references: a
+    /// menu item references its page, and its parent in its own table, which
+    /// one `DELETE` empties together (the `RESTRICT` key is checked at the
+    /// end of the statement), and a canteen day's dish link references its
+    /// day and its dish. All but the two join tables also reference `users`
+    /// (the audit columns), which this leaves alone. The sign-in throttle's
+    /// `login_throttle_accounts` and `login_throttle_addresses` go too: they
+    /// reference nothing, and without their rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
         truncate_table(&ctx.db, post_labels::Entity).await?;
         truncate_table(&ctx.db, posts::Entity).await?;
@@ -846,6 +847,8 @@ impl Hooks for App {
         truncate_table(&ctx.db, pages::Entity).await?;
         truncate_table(&ctx.db, colleagues::Entity).await?;
         truncate_table(&ctx.db, events::Entity).await?;
+        truncate_table(&ctx.db, canteen_day_dishes::Entity).await?;
+        truncate_table(&ctx.db, canteen_days::Entity).await?;
         truncate_table(&ctx.db, dishes::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
@@ -862,9 +865,12 @@ impl Hooks for App {
     /// and then the posts of [`seed::SEED_POSTS`], which name those authors
     /// ([`posts::Model::seed_posts`]), the pages of [`seed::SEED_PAGES`]
     /// ([`pages::Model::seed_pages`]), the colleagues of
-    /// [`seed::SEED_COLLEAGUES`] ([`colleagues::Model::seed_colleagues`]) and
-    /// the events of [`seed::SEED_EVENTS`] ([`events::Model::seed_events`]);
-    /// the E2E suite lists them all.
+    /// [`seed::SEED_COLLEAGUES`] ([`colleagues::Model::seed_colleagues`]), the
+    /// events of [`seed::SEED_EVENTS`] ([`events::Model::seed_events`]) and
+    /// the canteen days of [`seed::SEED_CANTEEN_DAYS`] whose date no live day
+    /// has yet, with the dishes they name
+    /// ([`canteen_days::Model::seed_canteen_days`]); the E2E suite lists them
+    /// all.
     ///
     /// - `ctx`: the application context; the hook takes the environment and
     ///   the database from it.
@@ -927,6 +933,13 @@ impl Hooks for App {
             created,
             listed = seed::SEED_EVENTS.len(),
             "created the seed events that no live event named yet"
+        );
+        let created =
+            canteen_days::Model::seed_canteen_days(&ctx.db, seed::SEED_CANTEEN_DAYS).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_CANTEEN_DAYS.len(),
+            "created the seed canteen days whose date no live day had yet"
         );
         Ok(())
     }

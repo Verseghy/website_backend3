@@ -20,6 +20,8 @@ pub struct Model {
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
+    #[sea_orm(has_many = "super::canteen_day_dishes::Entity")]
+    CanteenDayDishes,
     #[sea_orm(
         belongs_to = "super::users::Entity",
         from = "Column::CreatedBy",
@@ -44,4 +46,19 @@ pub enum Relation {
         on_delete = "Restrict"
     )]
     Users1,
+}
+
+impl Related<super::canteen_day_dishes::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::CanteenDayDishes.def()
+    }
+}
+
+impl Related<super::canteen_days::Entity> for Entity {
+    fn to() -> RelationDef {
+        super::canteen_day_dishes::Relation::CanteenDays.def()
+    }
+    fn via() -> Option<RelationDef> {
+        Some(super::canteen_day_dishes::Relation::Dishes.def().rev())
+    }
 }

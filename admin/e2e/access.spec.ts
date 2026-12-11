@@ -12,12 +12,12 @@
  * admin API requests of a page load. The server's access table
  * (`RESOURCE_ACCESS` in `src/domain/authz.rs`) has the rows of the posts, the
  * labels, the authors, the pages, the menu items, the colleagues, the
- * events, the dishes, the roles, the permissions, the users and the media
- * library, so the check of the map's lists runs on them. The sidebar links
- * every resource the admin registers whose row offers `list`: so far
- * „Bejegyzések”, „Címkék”, „Szerzők”, „Oldalak”, „Információk menü”,
- * „Munkatársak”, „Események”, „Ételek”, „Szerepkörök”, „Jogosultságok”,
- * „Felhasználók” and „Médiatár”. The
+ * events, the dishes, the canteen days, the roles, the permissions, the users
+ * and the media library, so the check of the map's lists runs on them. The
+ * sidebar links every resource the admin registers whose row offers `list`:
+ * so far „Bejegyzések”, „Címkék”, „Szerzők”, „Oldalak”, „Információk menü”,
+ * „Munkatársak”, „Események”, „Ételek”, „Menzanapok”, „Szerepkörök”,
+ * „Jogosultságok”, „Felhasználók” and „Médiatár”. The
  * redirect to the access-denied page needs a resource and an account that
  * may not list it, which the seed does not create, so the test opens the
  * pages directly; `src/auth/AccessPages.test.tsx` drives the redirects
@@ -106,6 +106,7 @@ test.describe("the access map", () => {
       ["colleagues", "Munkatársak"],
       ["events", "Események"],
       ["dishes", "Ételek"],
+      ["canteen_days", "Menzanapok"],
       ["roles", "Szerepkörök"],
       ["permissions", "Jogosultságok"],
       ["users", "Felhasználók"],

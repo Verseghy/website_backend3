@@ -3830,6 +3830,72 @@
       "record": { "id": 4 },
       "access": ["list", "show", "create", "edit", "history"],
       "expected": false
+    },
+    {
+      "name": "edit canteens alone lists the canteen days",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "a secretary shows a canteen day",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "show",
+      "record": { "id": 3 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit events lists no canteen days",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a supervisor shows no canteen day",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "show",
+      "record": { "id": 3 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the canteen day forms are not offered before their routes exist",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "canteen_days",
+      "action": "create",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": false
+    },
+    {
+      "name": "the hyphenated route name is no resource",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "canteen-days",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
     }
   ]
 }

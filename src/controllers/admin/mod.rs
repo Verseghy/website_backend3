@@ -65,6 +65,7 @@ pub mod activity;
 pub mod auth;
 pub mod authors;
 pub mod authz;
+pub mod canteen_days;
 pub mod client_context;
 pub mod colleagues;
 pub mod credentials;

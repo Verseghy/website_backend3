@@ -61,6 +61,7 @@ import type { MenuItemKind } from "../bindings/MenuItemKind"
 import type { Permission } from "../bindings/Permission"
 import type { RevisionReason } from "../bindings/RevisionReason"
 import type { Role } from "../bindings/Role"
+import type { Weekday } from "../bindings/Weekday"
 
 export const hu = {
   ra: {
@@ -708,6 +709,21 @@ export const hu = {
         course: "Fogás",
       },
     },
+    // The canteen's days, „menzanapok” (ADR 0018 §4, ADR 0021 §6).
+    canteen_days: {
+      name: "Menzanap |||| Menzanapok",
+      fields: {
+        // The calendar day, shown as ADR 0021 §5's date.
+        date: "Dátum",
+        // The day of the week, shown as `enums.weekday`.
+        weekday: "Nap",
+        // The day's dishes by course, each as `dish`.
+        dishes: "Ételek",
+      },
+      // One dish of the list's cell: its course (`enums.dish_course`) and
+      // its name.
+      dish: "%{course}: %{name}",
+    },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
       fields: {
@@ -914,6 +930,17 @@ export const hu = {
       main_dish: "Főétel",
       dessert: "Desszert",
     } satisfies Record<DishCourse, string>,
+    // The days of the week, Monday first (ADR 0021 §5), as the canteen day
+    // list shows a day's.
+    weekday: {
+      monday: "Hétfő",
+      tuesday: "Kedd",
+      wednesday: "Szerda",
+      thursday: "Csütörtök",
+      friday: "Péntek",
+      saturday: "Szombat",
+      sunday: "Vasárnap",
+    } satisfies Record<Weekday, string>,
     // ADR 0007 §1's labels.
     permission: {
       "edit posts": "Bejegyzések szerkesztése",
