@@ -19,6 +19,10 @@
 //!   admin flags ([`check_linked_page`]), and the parent must be live, must
 //!   not be the item itself, and must leave the item within
 //!   [`MENU_MAX_DEPTH`] levels ([`check_parent`], [`fits_depth`]).
+//! - The parent that a move names ([`check_move_parent`], ADR 0018 §3.3): so
+//!   far the item's own, because a move only reorders an item among its
+//!   siblings; the members of a move's body are [`MOVE_PARENT_FIELD`] and
+//!   [`MOVE_INDEX_FIELD`].
 //! - The revision snapshot of a menu item ([`MenuItemRevision`], version 1),
 //!   which every create and update writes (ADR 0011 §4).
 //!
@@ -26,10 +30,11 @@
 //! entry a „menüpont”, and a top-level item with children a „menücsoport”.
 //! The tree screen reads the whole menu at once
 //! (`GET /api/admin/menu-items/tree`, `models::menu_items::Model::live_tree`,
-//! ADR 0018 §3.4); the moves and the trash of menu items come with their own
-//! slices. The generic tree functions of ADR 0018 §3.2 (descendants, cycles
-//! through descendants, renumbering) come with the moves, which are the only
-//! writes that change a parent.
+//! ADR 0018 §3.4). The generic tree functions of ADR 0018 §3.2 live in
+//! `super::tree`: so far the clamped insertion and the dense renumbering of a
+//! move among siblings. The descendants and the cycles through them come with
+//! the move to another parent, which is the only write that changes a
+//! parent, and the trash of menu items with a slice of its own.
 
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -487,6 +492,49 @@ pub fn check_parent(item: Option<i64>, parent: Option<ParentItem>) -> Result<(),
     Ok(())
 }
 
+/// The parent member of a move's body, `POST /api/admin/menu-items/{id}/move`,
+/// spelt as ADR 0018 §3.3 spells it (`dtos::admin::menu_items::MenuItemMoveRequest`):
+/// the `field` of a refused parent.
+pub const MOVE_PARENT_FIELD: &str = "parentId";
+
+/// The index member of a move's body: where the item goes among its
+/// siblings, from 0, clamped to the list (ADR 0018 §3.3,
+/// `crate::domain::tree::insertion_index`).
+pub const MOVE_INDEX_FIELD: &str = "index";
+
+/// Why a move of a menu item was refused, by [`check_move_parent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum MenuMoveError {
+    /// The move names another parent than the item's own
+    /// (`menu.parent_change_unsupported`). So far a move only reorders an
+    /// item among its siblings; the move to another parent, with the cycle
+    /// and depth checks of ADR 0018 §3.2, comes with its own slice.
+    #[error(
+        "{MOVE_PARENT_FIELD} must be the item's own parent: a move reorders an item among its siblings"
+    )]
+    ParentChange,
+}
+
+/// Checks the parent that a move names (ADR 0018 §3.3): so far it must be
+/// the item's own, because a move only reorders the item among its siblings.
+///
+/// - `current`: the item's stored parent, `None` on the top level.
+/// - `requested`: the parent that the move names, `None` for the top level.
+///
+/// # Errors
+///
+/// [`MenuMoveError::ParentChange`] when the two differ.
+pub fn check_move_parent(
+    current: Option<i64>,
+    requested: Option<i64>,
+) -> Result<(), MenuMoveError> {
+    if current == requested {
+        Ok(())
+    } else {
+        Err(MenuMoveError::ParentChange)
+    }
+}
+
 /// The revision snapshot of a menu item (ADR 0011 §4), version 1: what a
 /// save writes, as stored after it, in the order of the menu form.
 ///
@@ -915,6 +963,27 @@ mod tests {
     }
 
     #[test]
+    fn a_move_keeps_the_items_own_parent() {
+        assert_eq!(check_move_parent(None, None), Ok(()));
+        assert_eq!(check_move_parent(Some(7), Some(7)), Ok(()));
+        for (current, requested) in [(None, Some(7)), (Some(7), None), (Some(7), Some(15))] {
+            assert_eq!(
+                check_move_parent(current, requested),
+                Err(MenuMoveError::ParentChange),
+                "{current:?} to {requested:?}"
+            );
+        }
+        // The refusal names the member that the body spells (ADR 0018 §3.3).
+        assert_eq!(MOVE_PARENT_FIELD, "parentId");
+        assert_eq!(MOVE_INDEX_FIELD, "index");
+        assert!(
+            MenuMoveError::ParentChange
+                .to_string()
+                .starts_with(MOVE_PARENT_FIELD)
+        );
+    }
+
+    #[test]
     fn the_depth_rule_is_adr_0018s_sum() {
         assert_eq!(MENU_MAX_DEPTH, 2);
         // No parent (0) and a top-level parent (1) take a single item.
@@ -1151,6 +1220,14 @@ mod tests {
                 parent.live && item != Some(parent.id) && parent.depth < MENU_MAX_DEPTH
             });
             prop_assert_eq!(check_parent(item, parent).is_ok(), taken);
+        }
+
+        #[test]
+        fn a_move_is_taken_exactly_when_it_names_the_items_own_parent(
+            current in proptest::option::of(1..20_i64),
+            requested in proptest::option::of(1..20_i64),
+        ) {
+            prop_assert_eq!(check_move_parent(current, requested).is_ok(), current == requested);
         }
 
         #[test]

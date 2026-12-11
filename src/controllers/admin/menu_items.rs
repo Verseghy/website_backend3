@@ -4,7 +4,8 @@
 //! `GET /api/admin/menu-items/tree`, one item,
 //! `GET /api/admin/menu-items/{id}`, and the two writes of an item,
 //! `POST /api/admin/menu-items` (create) and
-//! `PUT /api/admin/menu-items/{id}` (edit). An item's history, its
+//! `PUT /api/admin/menu-items/{id}` (edit), and its move among its
+//! siblings, `POST /api/admin/menu-items/{id}/move`. An item's history, its
 //! revisions and activity entries, is served by the generic handlers of
 //! `super::history` under `/api/admin/menu-items/{id}/revisions` and
 //! `.../activity` ([`HISTORY`], recipe 14 of the project skill), for the
@@ -51,6 +52,17 @@
 //! 4. the answer is the saved item, as the record route sends it: `201` for
 //!    a create, `200` for an edit.
 //!
+//! The move ([`move_item`], ADR 0018 §3.3) reads a [`MenuItemMoveRequest`],
+//! `{parentId, index}`, or `422 invalid_body`; an item that is missing or in
+//! the trash is `404 not_found`, and a `parentId` other than the item's own
+//! parent `422 menu.parent_change_unsupported`, because so far a move only
+//! reorders an item among its siblings. The model renumbers the siblings
+//! under the locks of ADR 0080 §1 and writes the `reorder` entry in one
+//! transaction, without a revision (ADR 0080 §2), and the answer is the
+//! whole tree as the tree route sends it, read in that transaction: the
+//! tree screen replaces what it showed with it (ADR 0018 §3.4, "Server is
+//! authoritative").
+//!
 //! Who may call them: an account with `edit menu`, every route ([`READ`],
 //! [`WRITE`], [`HISTORY`]; ADR 0018 §3.3: "Every menu operation requires
 //! `edit menu`"). The admin route table checks that before any handler
@@ -91,13 +103,13 @@ use crate::{
         error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
         menu_items::{
-            MenuItemCreateRequest, MenuItemEditRequest, MenuItemKind, MenuItemResponse,
-            menu_item_input_envelope, menu_parent_envelope,
+            MenuItemCreateRequest, MenuItemEditRequest, MenuItemKind, MenuItemMoveRequest,
+            MenuItemResponse, menu_item_input_envelope, menu_move_envelope, menu_parent_envelope,
         },
         write::UpdateRequest,
     },
     models::{
-        menu_items::{self, MenuItemRow, refused_parent},
+        menu_items::{self, MenuItemRow, refused_move, refused_parent},
         stale_save,
     },
 };
@@ -441,6 +453,89 @@ pub async fn update(
         Some(ErrorEnvelope::new(ErrorCode::NotFound))
     } else {
         save_refusal_envelope(&error)
+    };
+    match refusal {
+        Some(refusal) => {
+            txn.rollback().await?;
+            Ok(envelope_response(refusal))
+        }
+        None => Err(error.into()),
+    }
+}
+
+/// `POST /api/admin/menu-items/{id}/move`: moves a live menu item among its
+/// siblings (ADR 0018 §3.3, parity MENU-03), to the index of the body,
+/// clamped to the list, renumbers the list `0..n-1`, writes the `reorder`
+/// entry, and answers `200` with the whole tree as the tree route sends it,
+/// read in the move's transaction, so the answer shows the move.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `session`: the checked admin session; its account is the actor.
+/// - `request_id`: Loco's request id, which the entry records.
+/// - `id`: the path's id, as text, or why axum could not read it.
+/// - `body`: the JSON body, or why axum could not read it.
+///
+/// The refusals, in order: `404 not_found` for an id that cannot name an
+/// item, `422 invalid_body` (or `413 body_too_large`), `404 not_found` for an
+/// item that is missing or in the trash, and `422
+/// menu.parent_change_unsupported` on `parentId` for a parent that is not
+/// the item's own. A refused move writes nothing. The body states no
+/// version: a move changes no property of an item, moves no version and is
+/// none of the writes that state one (ADR 0080 §2, ADR 0064 §2).
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// activity entry, which rolls the whole move back.
+#[debug_handler]
+pub async fn move_item(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<Json<MenuItemMoveRequest>, JsonRejection>,
+) -> HandlerResult {
+    let Some(id) = menu_item_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return Ok(json_rejection_response(&rejection)),
+    };
+    let actor = Actor::User(session.user.id);
+    // A failed move drops `txn`, which rolls the positions and the entry
+    // back together.
+    let txn = menu_items::begin_move(&ctx.db).await?;
+    let moved = async {
+        menu_items::ActiveModel {
+            id: ActiveValue::Set(id),
+            ..Default::default()
+        }
+        .move_among_siblings(
+            &txn,
+            actor,
+            request.parent_id,
+            request.index,
+            request_id_of(request_id),
+        )
+        .await?;
+        menu_items::Model::live_tree(&txn).await
+    }
+    .await;
+    let error = match moved {
+        Ok(rows) => {
+            // The answer is built before the commit: a row that cannot be
+            // sent rolls the move back instead of answering `500` after it.
+            let tree = rows.into_iter().map(response).collect::<Result<Vec<_>>>()?;
+            txn.commit().await?;
+            return Ok(format::json(ListResponse::whole(tree))?);
+        }
+        Err(error) => error,
+    };
+    let refusal = if matches!(error, ModelError::EntityNotFound) {
+        Some(ErrorEnvelope::new(ErrorCode::NotFound))
+    } else {
+        refused_move(&error).map(menu_move_envelope)
     };
     match refusal {
         Some(refusal) => {

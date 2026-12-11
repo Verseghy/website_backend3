@@ -950,6 +950,15 @@ export const hu = {
     // The disclosure button of a node with children; `name` is the node's.
     // Its state is in aria-expanded, so the label stays the same.
     toggle: "„%{name}” alatti elemek megjelenítése vagy elrejtése",
+    // The moves of the selected node among its siblings (ADR 0018 §3.4,
+    // "Keyboard and buttons"), with what each does in its tooltip.
+    move_up: "Fel",
+    move_up_help: "„%{name}” mozgatása egy hellyel feljebb, a saját szintjén",
+    move_down: "Le",
+    move_down_help: "„%{name}” mozgatása egy hellyel lejjebb, a saját szintjén",
+    // The status line after a move, which a screen reader reads: where the
+    // node went among how many.
+    moved: "„%{name}” új helye: %{place}. a(z) %{count} közül.",
   },
   // The media library screen (ADR 0015 §5).
   media: {
@@ -1685,6 +1694,11 @@ export const hu = {
     "menu.cycle":
       "Egy menüpont nem kerülhet a saját maga vagy egy alárendelt menüpontja alá.",
     "menu.max_depth": "Az Információk menü legfeljebb két szintű lehet.",
+    // A move that names another parent than the item's own (ADR 0018 §3.3):
+    // so far a move only reorders an item among its siblings. The tree's
+    // „Fel” and „Le” keep the parent, so only another client meets it.
+    "menu.parent_change_unsupported":
+      "A menüpont csak a saját szintjén belül helyezhető át, a menücsoportja nem változhat.",
     // An event's end before its start, compared as instants (parity
     // EVT-02).
     "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",

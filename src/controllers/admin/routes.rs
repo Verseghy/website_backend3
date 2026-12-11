@@ -473,6 +473,14 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("menu_items", &[AccessAction::Create]),
         AdminRoute::put("/menu-items/{id}", menu_items::WRITE, menu_items::update)
             .serving("menu_items", &[AccessAction::Edit]),
+        // The move among the siblings (MENU-03, ADR 0018 §3.3), which the tree
+        // screen offers to an account that may edit an item.
+        AdminRoute::post(
+            "/menu-items/{id}/move",
+            menu_items::WRITE,
+            menu_items::move_item,
+        )
+        .serving("menu_items", &[AccessAction::Edit]),
         AdminRoute::get(
             "/menu-items/{id}/revisions",
             menu_items::HISTORY,
@@ -1652,6 +1660,13 @@ mod tests {
         // routes keep the hyphen, the access map the table's name.
         use crate::domain::authz::Permission;
         let menu = Requirement::Permission(Permission::EditMenu);
+        // The row each route serves: `menu_items` with the one action.
+        let serves = |actions: &'static [AccessAction]| {
+            vec![ServedAccess {
+                resource: "menu_items",
+                actions,
+            }]
+        };
         let declared: Vec<_> = table()
             .iter()
             .filter(|route| route.path().starts_with("/api/admin/menu-items"))
@@ -1665,84 +1680,40 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(
-            declared,
-            [
-                (
-                    Method::GET,
-                    "/api/admin/menu-items".to_owned(),
-                    menu,
-                    vec![ServedAccess {
-                        resource: "menu_items",
-                        actions: &[AccessAction::List],
-                    }],
-                ),
-                // The tree is the list read whole (ADR 0018 §3.4).
-                (
-                    Method::GET,
-                    "/api/admin/menu-items/tree".to_owned(),
-                    menu,
-                    vec![ServedAccess {
-                        resource: "menu_items",
-                        actions: &[AccessAction::List],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/menu-items/{id}".to_owned(),
-                    menu,
-                    vec![ServedAccess {
-                        resource: "menu_items",
-                        actions: &[AccessAction::Show],
-                    }],
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/menu-items".to_owned(),
-                    menu,
-                    vec![ServedAccess {
-                        resource: "menu_items",
-                        actions: &[AccessAction::Create],
-                    }],
-                ),
-                (
-                    Method::PUT,
-                    "/api/admin/menu-items/{id}".to_owned(),
-                    menu,
-                    vec![ServedAccess {
-                        resource: "menu_items",
-                        actions: &[AccessAction::Edit],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/menu-items/{id}/revisions".to_owned(),
-                    menu,
-                    vec![ServedAccess {
-                        resource: "menu_items",
-                        actions: &[AccessAction::History],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/menu-items/{id}/revisions/{no}".to_owned(),
-                    menu,
-                    vec![ServedAccess {
-                        resource: "menu_items",
-                        actions: &[AccessAction::History],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/menu-items/{id}/activity".to_owned(),
-                    menu,
-                    vec![ServedAccess {
-                        resource: "menu_items",
-                        actions: &[AccessAction::History],
-                    }],
-                ),
-            ]
-        );
+        let expected = [
+            (Method::GET, "", serves(&[AccessAction::List])),
+            // The tree is the list read whole (ADR 0018 §3.4).
+            (Method::GET, "/tree", serves(&[AccessAction::List])),
+            (Method::GET, "/{id}", serves(&[AccessAction::Show])),
+            (Method::POST, "", serves(&[AccessAction::Create])),
+            (Method::PUT, "/{id}", serves(&[AccessAction::Edit])),
+            // A move is an edit of the tree (ADR 0018 §3.3, §3.4).
+            (Method::POST, "/{id}/move", serves(&[AccessAction::Edit])),
+            (
+                Method::GET,
+                "/{id}/revisions",
+                serves(&[AccessAction::History]),
+            ),
+            (
+                Method::GET,
+                "/{id}/revisions/{no}",
+                serves(&[AccessAction::History]),
+            ),
+            (
+                Method::GET,
+                "/{id}/activity",
+                serves(&[AccessAction::History]),
+            ),
+        ]
+        .map(|(method, below, served)| {
+            (
+                method,
+                format!("/api/admin/menu-items{below}"),
+                menu,
+                served,
+            )
+        });
+        assert_eq!(declared, expected);
     }
 
     #[test]

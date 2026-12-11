@@ -25,6 +25,7 @@ mod admin_media;
 mod admin_media_upload;
 mod admin_media_urls;
 mod admin_menu_items;
+mod admin_menu_items_move;
 mod admin_menu_items_write;
 mod admin_origin;
 mod admin_pages;

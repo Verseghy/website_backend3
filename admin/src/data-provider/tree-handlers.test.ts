@@ -1,8 +1,9 @@
 // @vitest-environment node
 /**
- * The handler of a resource's whole tree (`./tree-handlers.ts`), driven
- * through backend3's data provider against a `fetch` stub that answers as
- * `GET /api/admin/<resource>/tree` does: every row as `{ data, total }`.
+ * The handlers of a resource's tree (`./tree-handlers.ts`), driven through
+ * backend3's data provider against a `fetch` stub that answers as
+ * `GET /api/admin/<resource>/tree` and `POST /api/admin/<resource>/<id>/move`
+ * do: every row as `{ data, total }`.
  */
 import { HttpError } from "ra-core"
 import { describe, expect, it, vi } from "vitest"
@@ -119,4 +120,87 @@ describe("createTreeHandlers", () => {
       )
     }
   )
+})
+
+describe("moveInTree", () => {
+  it("posts { parentId, index } to <path>/<id>/move and answers the rows of the tree it gets back", async () => {
+    const { fetch, provider: data } = provider(200, {
+      data: ROWS.map((row) => ({ ...row, secret: "x" })),
+      total: 2,
+    })
+    await expect(
+      data.moveInTree("probes", { id: 2, parentId: 1, index: 0 })
+    ).resolves.toEqual({ data: ROWS })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/admin/probes/2/move",
+      expect.objectContaining({ method: "POST" })
+    )
+    const init = fetch.mock.calls[0][1]
+    expect(JSON.parse(String(init?.body))).toEqual({ parentId: 1, index: 0 })
+  })
+
+  it("sends a top-level record's parent as null, and ids as numbers", async () => {
+    const { fetch, provider: data } = provider(200, { data: ROWS, total: 2 })
+    await data.moveInTree("probes", { id: "1", parentId: null, index: 1 })
+    await data.moveInTree("probes", { id: 2, parentId: "1", index: 0 })
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/admin/probes/1/move",
+      "/api/admin/probes/2/move",
+    ])
+    expect(
+      fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    ).toEqual([
+      { parentId: null, index: 1 },
+      { parentId: 1, index: 0 },
+    ])
+  })
+
+  it.each([
+    ["the record's", { id: "abc", parentId: null, index: 0 }],
+    ["the parent's", { id: 2, parentId: "abc", index: 0 }],
+  ])(
+    "rejects an id that cannot name a record, %s, as not found without a request",
+    async (_whose, params) => {
+      const { fetch, provider: data } = provider(200, { data: ROWS, total: 2 })
+      const error = await data
+        .moveInTree("probes", params)
+        .catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(HttpError)
+      expect(error).toMatchObject({ status: 404, message: "errors.not_found" })
+      expect(fetch).not.toHaveBeenCalled()
+    }
+  )
+
+  it("rejects a refusal with the envelope's Hungarian message and its field", async () => {
+    const { provider: data } = provider(422, {
+      error: "menu.parent_change_unsupported",
+      description: "English text",
+      field: "parentId",
+      params: {},
+    })
+    const error = await data
+      .moveInTree("probes", { id: 2, parentId: null, index: 0 })
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(HttpError)
+    expect(error).toMatchObject({
+      status: 422,
+      message: "errors.menu.parent_change_unsupported",
+    })
+  })
+
+  it.each([
+    ["a list without its total", { data: ROWS }],
+    ["a row of another shape", { data: [{ id: "1" }], total: 1 }],
+    ["the moved record alone", ROWS[1]],
+  ])("rejects %s as an unreadable answer", async (_what, body) => {
+    const { provider: data } = provider(200, body)
+    const error = await data
+      .moveInTree("probes", { id: 2, parentId: 1, index: 0 })
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(UnreadableAnswerError)
+    expect(error).toMatchObject({
+      message: "ra.notification.http_error",
+      url: "/api/admin/probes/2/move",
+    })
+  })
 })

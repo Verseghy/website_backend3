@@ -1,0 +1,196 @@
+{
+  "description": "The move cases of ADR 0018 §3.3 and §3.4: a record moved among its siblings. Each case is a parent's live children with their stored positions (`siblings`, in any order), and one move, the id of the record to move and the index that the request names (`move`). `order` is the ids in their new order, which are also their new positions, from 0, or null when the record is not among the siblings and the move is refused. `changed` is the ids whose stored position the move changes, in the new order ([] when it changes none), or null with `order`. The index is clamped to the list once the record is taken out of it: 0 or less puts it first, the number of its siblings or more last. The Rust test (tests/domain/menu_move_cases.rs) runs every case through the server's plan of the move (src/domain/tree.rs, plan_move), and the admin's Vitest test (admin/src/components/tree/tree-moves.test.ts) through the tree's optimistic move (admin/src/components/tree/tree-moves.ts), so the two cannot drift. Stored positions are unique and not negative, as the sibling index and the writes keep them, but may have gaps, which a move closes.",
+  "cases": [
+    {
+      "name": "„Fel” moves the middle record up by one",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 },
+        { "id": 30, "position": 2 }
+      ],
+      "move": { "id": 20, "index": 0 },
+      "order": [20, 10, 30],
+      "changed": [20, 10]
+    },
+    {
+      "name": "„Le” moves the middle record down by one",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 },
+        { "id": 30, "position": 2 }
+      ],
+      "move": { "id": 20, "index": 2 },
+      "order": [10, 30, 20],
+      "changed": [30, 20]
+    },
+    {
+      "name": "„Le” moves the first record below the second",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 },
+        { "id": 30, "position": 2 }
+      ],
+      "move": { "id": 10, "index": 1 },
+      "order": [20, 10, 30],
+      "changed": [20, 10]
+    },
+    {
+      "name": "the first record goes last over every sibling",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 },
+        { "id": 30, "position": 2 },
+        { "id": 40, "position": 3 }
+      ],
+      "move": { "id": 10, "index": 3 },
+      "order": [20, 30, 40, 10],
+      "changed": [20, 30, 40, 10]
+    },
+    {
+      "name": "the last record goes first over every sibling",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 },
+        { "id": 30, "position": 2 },
+        { "id": 40, "position": 3 }
+      ],
+      "move": { "id": 40, "index": 0 },
+      "order": [40, 10, 20, 30],
+      "changed": [40, 10, 20, 30]
+    },
+    {
+      "name": "a move between two others shifts only the ones it passes",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 },
+        { "id": 30, "position": 2 },
+        { "id": 40, "position": 3 },
+        { "id": 50, "position": 4 }
+      ],
+      "move": { "id": 20, "index": 3 },
+      "order": [10, 30, 40, 20, 50],
+      "changed": [30, 40, 20]
+    },
+    {
+      "name": "the siblings are read in their positions' order, whatever order they come in",
+      "siblings": [
+        { "id": 30, "position": 2 },
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 }
+      ],
+      "move": { "id": 30, "index": 1 },
+      "order": [10, 30, 20],
+      "changed": [30, 20]
+    },
+    {
+      "name": "the ids decide nothing: the positions give the order",
+      "siblings": [
+        { "id": 3, "position": 2 },
+        { "id": 9, "position": 0 },
+        { "id": 5, "position": 1 }
+      ],
+      "move": { "id": 9, "index": 1 },
+      "order": [5, 9, 3],
+      "changed": [5, 9]
+    },
+    {
+      "name": "a move to the record's own place changes nothing",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 },
+        { "id": 30, "position": 2 }
+      ],
+      "move": { "id": 20, "index": 1 },
+      "order": [10, 20, 30],
+      "changed": []
+    },
+    {
+      "name": "„Fel” on the first record is clamped to its place",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 }
+      ],
+      "move": { "id": 10, "index": -1 },
+      "order": [10, 20],
+      "changed": []
+    },
+    {
+      "name": "„Le” on the last record is clamped to its place",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 }
+      ],
+      "move": { "id": 20, "index": 2 },
+      "order": [10, 20],
+      "changed": []
+    },
+    {
+      "name": "an index far beyond the list puts the record last",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 },
+        { "id": 30, "position": 2 }
+      ],
+      "move": { "id": 10, "index": 1000000 },
+      "order": [20, 30, 10],
+      "changed": [20, 30, 10]
+    },
+    {
+      "name": "an index far below 0 puts the record first",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 },
+        { "id": 30, "position": 2 }
+      ],
+      "move": { "id": 30, "index": -1000000 },
+      "order": [30, 10, 20],
+      "changed": [30, 10, 20]
+    },
+    {
+      "name": "a record alone stays where it is",
+      "siblings": [{ "id": 10, "position": 0 }],
+      "move": { "id": 10, "index": 5 },
+      "order": [10],
+      "changed": []
+    },
+    {
+      "name": "a move closes the gaps of the stored positions",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 4 },
+        { "id": 30, "position": 9 }
+      ],
+      "move": { "id": 10, "index": 0 },
+      "order": [10, 20, 30],
+      "changed": [20, 30]
+    },
+    {
+      "name": "a move among gaps gives every sibling its new place",
+      "siblings": [
+        { "id": 10, "position": 2 },
+        { "id": 20, "position": 5 },
+        { "id": 30, "position": 7 }
+      ],
+      "move": { "id": 20, "index": 2 },
+      "order": [10, 30, 20],
+      "changed": [10, 30, 20]
+    },
+    {
+      "name": "a record that is not among the siblings is refused",
+      "siblings": [
+        { "id": 10, "position": 0 },
+        { "id": 20, "position": 1 }
+      ],
+      "move": { "id": 30, "index": 0 },
+      "order": null,
+      "changed": null
+    },
+    {
+      "name": "a record without siblings to move among is refused",
+      "siblings": [],
+      "move": { "id": 10, "index": 0 },
+      "order": null,
+      "changed": null
+    }
+  ]
+}

@@ -328,9 +328,9 @@ async fn the_tree_takes_no_query_and_is_empty_without_live_items() {
 }
 
 #[tokio::test]
-async fn menu_items_have_no_delete_or_move_route_yet_and_the_tree_is_read_only() {
-    // The trash and the moves come with their own slices (ADR 0018 §3.3);
-    // the tree is only read (§3.4).
+async fn menu_items_have_no_delete_route_yet_the_tree_is_read_only_and_a_move_is_posted() {
+    // The trash comes with its own slice (ADR 0018 §3.3); the tree is only
+    // read (§3.4), and a move is a `POST` alone (`admin_menu_items_move.rs`).
     with_server(|server, ctx| async move {
         insert_menu(&ctx.db).await;
         let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
@@ -340,6 +340,9 @@ async fn menu_items_have_no_delete_or_move_route_yet_and_the_tree_is_read_only()
             (Method::POST, format!("{LIST}/tree")),
             (Method::PUT, format!("{LIST}/tree")),
             (Method::DELETE, format!("{LIST}/tree")),
+            (Method::GET, format!("{LIST}/1/move")),
+            (Method::PUT, format!("{LIST}/1/move")),
+            (Method::DELETE, format!("{LIST}/1/move")),
         ] {
             let response = server
                 .method(method.clone(), &path)
@@ -352,7 +355,7 @@ async fn menu_items_have_no_delete_or_move_route_yet_and_the_tree_is_read_only()
                 "{method} {path}"
             );
         }
-        for path in [format!("{LIST}/1/move"), format!("{LIST}/1/restore")] {
+        for path in [format!("{LIST}/1/restore"), format!("{LIST}/1/purge")] {
             let response = server
                 .post(&path)
                 .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))

@@ -99,6 +99,7 @@ const WRITE_REFUSAL_PARAMS = {
   "menu.external_link_invalid": [],
   "menu.cycle": [],
   "menu.max_depth": [],
+  "menu.parent_change_unsupported": [],
   "event.ends_before_start": [],
   "media.invalid_path": [],
   "media.invalid_name": [],

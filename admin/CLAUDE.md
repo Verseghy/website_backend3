@@ -68,8 +68,9 @@ ADR 0005 (bindings) before changing anything here.
   `getSignInLock` and `unlock`, an account's sign-in lock, which no answer of
   its record holds, and „Zárolás feloldása”
   (`src/data-provider/sign-in-lock-methods.ts`), and `getTree`, a
-  resource's whole tree (`src/data-provider/tree-methods.ts`), registered
-  with `createTreeHandlers`. They are called through
+  resource's whole tree, and `moveInTree`, the move of a record among its
+  siblings, which answers the whole tree (`src/data-provider/tree-methods.ts`),
+  registered with `createTreeHandlers`. They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
@@ -96,10 +97,15 @@ ADR 0005 (bindings) before changing anything here.
   A hierarchy is shown as a tree instead (ADR 0018 §3.4): the generic,
   clean-room screen `TreeWithDetails` of `src/components/tree/`, which reads
   the rows with `getTree`, nests them in its `Tree`, shows the create and
-  edit forms in a details pane beside it, and offers the new top-level and
-  new child buttons behind the `create` access gate. The resource's screen
-  passes only its texts, the depth cap, its forms and what a node shows
-  beside its name: so far the menu items'
+  edit forms in a details pane beside it, offers the new top-level and
+  new child buttons behind the `create` access gate, and „Fel” and „Le” on
+  the selected node behind the `edit` gate (`MoveButtons.tsx`): the move
+  shows at once, the server's tree replaces it, and a refused one is put
+  back with its message. Its pure moves (`tree-moves.ts`) are the server's
+  `domain::tree::plan_move`, held together by
+  `../tests/fixtures/menu_move_cases.json`, which both test suites run.
+  The resource's screen passes only its texts, the depth cap, its forms and
+  what a node shows beside its name: so far the menu items'
   `src/resources/menu-items/MenuTree.tsx`. Its `<Resource>` has only `list`,
   with `hasCreate` and `hasEdit`: the screen routes `create/*` and `:id/*`
   to its pane itself, and ra-core's own routes for them would hide the tree.

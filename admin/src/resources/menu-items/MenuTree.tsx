@@ -21,8 +21,11 @@
  *   that opens nothing;
  * - the texts, in `resources.menu_items.tree` of `hu.ts`.
  *
- * Moving an item, by drag and drop or by buttons, comes with the moves' own
- * slice.
+ * „Fel” and „Le” on the selected item move it among the items of its
+ * menücsoport, or a menücsoport among the others, which is its place in the
+ * public menu (parity MENU-03, `POST /api/admin/menu-items/{id}/move`); the
+ * generic screen holds them too. A move to another menücsoport and drag and
+ * drop come with their own slices.
  */
 import type { MenuItemResponse } from "@/bindings/MenuItemResponse"
 import type { TreeNodeState } from "@/components/tree/Tree"
