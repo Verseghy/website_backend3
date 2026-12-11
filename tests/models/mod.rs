@@ -5,6 +5,7 @@ mod authors;
 mod authors_trash;
 mod authors_write;
 mod colleagues;
+mod colleagues_write;
 mod credentials;
 mod database_failure;
 mod dishes;

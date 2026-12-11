@@ -26,6 +26,7 @@ const TABLES: &[&str] = &[
     "pages",
     "menu_items",
     "dishes",
+    "colleagues",
     "users",
 ];
 
@@ -166,6 +167,12 @@ fn a_versioned_route_names_its_table_and_perhaps_its_id() {
             "/api/admin/menu-items/7",
             Some(("menu_items", Some(7))),
         ),
+        (
+            Method::PUT,
+            "/api/admin/colleagues/7",
+            Some(("colleagues", Some(7))),
+        ),
+        (Method::POST, "/api/admin/colleagues", None),
         (Method::PUT, "/api/admin/menu_items/7", None),
         (
             Method::PUT,

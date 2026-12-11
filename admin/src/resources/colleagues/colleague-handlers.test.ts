@@ -2,18 +2,25 @@
 import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
+import type { ColleagueResponse } from "@/bindings/ColleagueResponse"
 import { createDataProvider } from "@/data-provider/data-provider"
+import { hu } from "@/i18n/hu"
 
 import {
   COLLEAGUES_PATH,
   COLLEAGUES_RESOURCE,
+  COLLEAGUE_CATEGORIES,
+  colleagueRequest,
   createColleagueHandlers,
   isColleagueCategory,
   parseColleague,
 } from "./colleague-handlers"
 
+/** A version of a colleague, as backend3 sends it (ADR 0064). */
+const V = "2026-12-10T08:00:00.000001Z"
+
 /** An invented colleague with every field. */
-const COLLEAGUE = {
+const COLLEAGUE: ColleagueResponse = {
   id: 7,
   name: "Dr. Próba Csiga",
   jobs: "Igazgató",
@@ -22,6 +29,7 @@ const COLLEAGUE = {
   awards: "Első díj\nMásodik díj",
   image: "/storage/colleagues_images/0f1e.png",
   category: "management",
+  version: V,
 }
 
 describe("isColleagueCategory", () => {
@@ -58,6 +66,7 @@ describe("parseColleague", () => {
       awards: null,
       image: null,
       category: "maintenance",
+      version: V,
     }
     expect(parseColleague(bare)).toEqual(bare)
   })
@@ -90,8 +99,88 @@ describe("parseColleague", () => {
     ["the stored code of a category", { ...COLLEAGUE, category: 0 }],
     ["an unknown category", { ...COLLEAGUE, category: "brass" }],
     ["no category", { ...COLLEAGUE, category: undefined }],
+    ["no version", { ...COLLEAGUE, version: undefined }],
+    ["an empty version", { ...COLLEAGUE, version: "" }],
+    ["a version that is not text", { ...COLLEAGUE, version: 1 }],
   ])("refuses %s", (_what, value) => {
     expect(parseColleague(value)).toBeUndefined()
+  })
+})
+
+describe("COLLEAGUE_CATEGORIES", () => {
+  it("offers every category of the binding once, in the order of the public page's headings", () => {
+    expect(COLLEAGUE_CATEGORIES).toEqual([
+      "management",
+      "teachers",
+      "lecturers",
+      "administration",
+      "maintenance",
+    ])
+    expect(COLLEAGUE_CATEGORIES.every(isColleagueCategory)).toBe(true)
+    // Each has the public page's heading in hu.ts (parity COL-02).
+    expect(
+      COLLEAGUE_CATEGORIES.map(
+        (category) => hu.enums.colleague_category[category]
+      )
+    ).toEqual([
+      "Vezetőség",
+      "Tanárok",
+      "Óraadók",
+      "Nevelő, oktató munkát közvetlenül segítők",
+      "Karbantartók, portások, takarítók",
+    ])
+  })
+})
+
+describe("colleagueRequest", () => {
+  it("sends the six fields as typed, line breaks included, and nothing else of the record", () => {
+    // The server trims; the admin sends what the editor typed.
+    expect(
+      colleagueRequest({ ...COLLEAGUE, name: " Dr. Próba Csiga " })
+    ).toEqual({
+      name: " Dr. Próba Csiga ",
+      jobs: "Igazgató",
+      subjects: "Matematika",
+      roles: "Osztályfőnök",
+      category: "management",
+      awards: "Első díj\nMásodik díj",
+    })
+  })
+
+  it("sends what is missing so that the server refuses it at its input or stores none", () => {
+    // ra-core's `null` for an emptied input: an emptied name is refused at
+    // its input as `""`, an unchosen category as `null`, and an emptied free
+    // text is none.
+    expect(
+      colleagueRequest({
+        name: null,
+        jobs: null,
+        subjects: "",
+        category: null,
+      })
+    ).toEqual({
+      name: "",
+      jobs: null,
+      subjects: "",
+      roles: null,
+      category: null,
+      awards: null,
+    })
+    expect(
+      colleagueRequest({
+        name: 5,
+        jobs: ["Igazgató"],
+        category: "Vezetőség",
+        awards: 1,
+      })
+    ).toEqual({
+      name: "",
+      jobs: null,
+      subjects: null,
+      roles: null,
+      category: null,
+      awards: null,
+    })
   })
 })
 
@@ -158,5 +247,95 @@ describe("the colleagues' handlers", () => {
         filter: {},
       })
     ).rejects.toThrow()
+  })
+})
+
+describe("the colleagues' writes", () => {
+  it("create a colleague and save one with the version, sending the request and no image", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) =>
+      Response.json(COLLEAGUE, { status: init?.method === "POST" ? 201 : 200 })
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [COLLEAGUES_RESOURCE]: createColleagueHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      provider.create(COLLEAGUES_RESOURCE, {
+        data: { name: "Próba Alma", category: "teachers", awards: "A\nB" },
+      })
+    ).resolves.toEqual({ data: COLLEAGUE })
+    const [created, createInit] = fetch.mock.calls[0] ?? []
+    expect([String(created), createInit?.method]).toEqual([
+      `/api/admin${COLLEAGUES_PATH}`,
+      "POST",
+    ])
+    expect(JSON.parse(String(createInit?.body))).toEqual({
+      name: "Próba Alma",
+      jobs: null,
+      subjects: null,
+      roles: null,
+      category: "teachers",
+      awards: "A\nB",
+    })
+
+    await expect(
+      provider.update(COLLEAGUES_RESOURCE, {
+        id: 7,
+        data: { ...COLLEAGUE, category: "lecturers" },
+        previousData: COLLEAGUE,
+      })
+    ).resolves.toEqual({ data: COLLEAGUE })
+    const [updated, updateInit] = fetch.mock.calls[1] ?? []
+    expect([String(updated), updateInit?.method]).toEqual([
+      `/api/admin${COLLEAGUES_PATH}/7`,
+      "PUT",
+    ])
+    // The image is the upload's, never the save's.
+    expect(JSON.parse(String(updateInit?.body))).toEqual({
+      name: "Dr. Próba Csiga",
+      jobs: "Igazgató",
+      subjects: "Matematika",
+      roles: "Osztályfőnök",
+      category: "lecturers",
+      awards: "Első díj\nMásodik díj",
+      version: V,
+    })
+  })
+})
+
+describe("the colleagues' history", () => {
+  it("reads the revisions, one revision and the entries under /api/admin/colleagues", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input) =>
+      Response.json(
+        String(input).includes("/revisions/")
+          ? { revision_no: 1, fields: [] }
+          : { data: [], total: 0 }
+      )
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [COLLEAGUES_RESOURCE]: createColleagueHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      provider.getRevisions(COLLEAGUES_RESOURCE, { id: 7, page: 1 })
+    ).resolves.toEqual({ data: [], total: 0 })
+    await expect(
+      provider.getRevisionFields(COLLEAGUES_RESOURCE, {
+        id: 7,
+        revisionNo: 1,
+      })
+    ).resolves.toEqual({ data: { revision_no: 1, fields: [] } })
+    await expect(
+      provider.getActivity(COLLEAGUES_RESOURCE, { id: 7, page: 1 })
+    ).resolves.toEqual({ data: [], total: 0 })
+    expect(fetch.mock.calls.map(([input]) => String(input))).toEqual([
+      `/api/admin${COLLEAGUES_PATH}/7/revisions?page=1`,
+      `/api/admin${COLLEAGUES_PATH}/7/revisions/1`,
+      `/api/admin${COLLEAGUES_PATH}/7/activity?page=1`,
+    ])
   })
 })

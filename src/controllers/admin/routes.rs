@@ -491,13 +491,36 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::menu_items::Entity>,
         )
         .serving("menu_items", &[AccessAction::History]),
-        // The colleagues (COL-01, COL-06): the list and the record, `edit
-        // colleagues` (ADR 0007 §4). The forms, the image upload and the
-        // trash add their routes with their slices.
+        // The colleagues (COL-01, COL-02, COL-04, COL-06): the list, the
+        // record, the create, the edit and the history, `edit colleagues`
+        // (ADR 0007 §4). The image upload and the trash add their routes with
+        // their slices.
         AdminRoute::get("/colleagues", colleagues::READ, colleagues::list)
             .serving("colleagues", &[AccessAction::List]),
+        AdminRoute::post("/colleagues", colleagues::WRITE, colleagues::create)
+            .serving("colleagues", &[AccessAction::Create]),
         AdminRoute::get("/colleagues/{id}", colleagues::READ, colleagues::show)
             .serving("colleagues", &[AccessAction::Show]),
+        AdminRoute::put("/colleagues/{id}", colleagues::WRITE, colleagues::update)
+            .serving("colleagues", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/colleagues/{id}/revisions",
+            colleagues::HISTORY,
+            history::revisions::<models::colleagues::Entity>,
+        )
+        .serving("colleagues", &[AccessAction::History]),
+        AdminRoute::get(
+            "/colleagues/{id}/revisions/{no}",
+            colleagues::HISTORY,
+            history::revision::<models::colleagues::Entity>,
+        )
+        .serving("colleagues", &[AccessAction::History]),
+        AdminRoute::get(
+            "/colleagues/{id}/activity",
+            colleagues::HISTORY,
+            history::activity::<models::colleagues::Entity>,
+        )
+        .serving("colleagues", &[AccessAction::History]),
         // The events (EVT-01): the list and the record, `edit events` (ADR
         // 0007 §4). The forms and the trash add their routes with their
         // slices.
@@ -1448,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn colleagues_are_read_with_edit_colleagues_only() {
+    fn colleagues_are_read_and_written_with_edit_colleagues_only() {
         // ADR 0007 §4: the colleagues row asks `edit colleagues` for every
         // operation, the secretary's permission; no picker reads them.
         use crate::domain::authz::Permission;
@@ -1458,12 +1481,12 @@ mod tests {
             .filter(|route| route.path().starts_with("/api/admin/colleagues"))
             .map(|route| {
                 assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
-                (
-                    route.method().clone(),
-                    route.path(),
-                    route.requirement(),
-                    route.serves().to_vec(),
-                )
+                assert_eq!(route.requirement(), edit, "{}", route.path());
+                let [served] = route.serves() else {
+                    panic!("{} serves one row", route.path());
+                };
+                assert_eq!(served.resource, "colleagues", "{}", route.path());
+                (route.method().clone(), route.path(), served.actions)
             })
             .collect();
         assert_eq!(
@@ -1472,20 +1495,37 @@ mod tests {
                 (
                     Method::GET,
                     "/api/admin/colleagues".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "colleagues",
-                        actions: &[AccessAction::List],
-                    }],
+                    &[AccessAction::List][..],
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/colleagues".to_owned(),
+                    &[AccessAction::Create][..],
                 ),
                 (
                     Method::GET,
                     "/api/admin/colleagues/{id}".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "colleagues",
-                        actions: &[AccessAction::Show],
-                    }],
+                    &[AccessAction::Show][..],
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/colleagues/{id}".to_owned(),
+                    &[AccessAction::Edit][..],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/colleagues/{id}/revisions".to_owned(),
+                    &[AccessAction::History][..],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/colleagues/{id}/revisions/{no}".to_owned(),
+                    &[AccessAction::History][..],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/colleagues/{id}/activity".to_owned(),
+                    &[AccessAction::History][..],
                 ),
             ]
         );

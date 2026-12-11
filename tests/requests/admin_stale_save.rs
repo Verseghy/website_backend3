@@ -4,9 +4,9 @@
 //! unless it says `overwrite: true`.
 //!
 //! What every resource shares is checked for each of them in turn (labels,
-//! authors, posts, pages, menu items, dishes, accounts): the record's
-//! answers carry its stored version, a save based on it goes through and
-//! answers the next one, a save based on an older one is refused, a save
+//! authors, posts, pages, menu items, dishes, colleagues, accounts): the
+//! record's answers carry its stored version, a save based on it goes through
+//! and answers the next one, a save based on an older one is refused, a save
 //! that changes no field included, and an overwrite on purpose replaces the
 //! newer version with its own revision. An update without a version is no
 //! update. The image uploads of an author and of a post state their version
@@ -62,17 +62,19 @@ enum Resource {
     Pages,
     MenuItems,
     Dishes,
+    Colleagues,
     Users,
 }
 
 impl Resource {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
         Self::Pages,
         Self::MenuItems,
         Self::Dishes,
+        Self::Colleagues,
         Self::Users,
     ];
 
@@ -85,6 +87,7 @@ impl Resource {
             Self::Pages => "pages",
             Self::MenuItems => "menu_items",
             Self::Dishes => "dishes",
+            Self::Colleagues => "colleagues",
             Self::Users => "users",
         }
     }
@@ -136,6 +139,7 @@ impl Resource {
             ],
             Self::MenuItems => &["name", "kind", "page_id", "link"],
             Self::Dishes => &["name", "course"],
+            Self::Colleagues => &["name", "jobs", "subjects", "roles", "category", "awards"],
             Self::Users => &["name", "email", "roles", "extra_permissions"],
         };
         let mut body = serde_json::Map::new();
@@ -169,6 +173,10 @@ impl Resource {
             Self::Dishes => (
                 "/api/admin/dishes",
                 json!({"name": "Gulyásleves", "course": "soup"}),
+            ),
+            Self::Colleagues => (
+                "/api/admin/colleagues",
+                json!({"name": "Alma Próba", "category": "teachers"}),
             ),
             Self::Users => (
                 "/api/admin/users",
