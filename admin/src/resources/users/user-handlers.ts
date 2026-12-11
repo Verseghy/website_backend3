@@ -7,8 +7,10 @@
  * it; the reset of its two-factor sign-in (ADR 0006 §6); the account's
  * sign-in lock and „Zárolás feloldása” (ADR 0006 §5, ADR 0023 §3); and the
  * trash (ADR 0011 §3, §8): the delete and the restore of one account and of
- * the list's selected rows. An account has no purge: it is anonymised
- * instead (ADR 0011 §6), so the accounts have no `purge` handler.
+ * the list's selected rows, and the permanent delete, `purge`, which
+ * anonymises the account on the server: its row stays, as „Törölt
+ * felhasználó #<id>”, without the person's data (ADR 0011 §6). Its answer is
+ * the empty `204` of every purge.
  */
 import { HttpError, type Identifier } from "ra-core"
 
@@ -346,9 +348,10 @@ async function takeStateStep(
  * Builds the accounts' handlers.
  *
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash's
- *   `delete`, `restore`, `trashMany` and `restoreMany`, the history methods,
- *   `issueResetLink`, `issueTemporaryPassword` and the steps of the accounts'
- *   state, `resetTwoFactor`, and `getSignInLock` and `unlock`, for `users`.
+ *   `delete`, `restore`, `purge`, `trashMany` and `restoreMany`, the history
+ *   methods, `issueResetLink`, `issueTemporaryPassword` and the steps of the
+ *   accounts' state, `resetTwoFactor`, and `getSignInLock` and `unlock`, for
+ *   `users`.
  */
 export function createUserHandlers(): ResourceHandlers {
   const resource = { path: USERS_PATH, parseRow: parseUser }
@@ -360,9 +363,10 @@ export function createUserHandlers(): ResourceHandlers {
       toRequest: userRequest,
       toUpdateRequest: userEditRequest,
     }),
-    // Not `purge`: the server has no such route for an account.
     delete: trash.delete,
     restore: trash.restore,
+    // The anonymisation, at `POST /users/{id}/purge`.
+    purge: trash.purge,
     trashMany: trash.trashMany,
     restoreMany: trash.restoreMany,
     ...createHistoryHandlers(USERS_PATH),

@@ -32,6 +32,7 @@ import type { MouseEvent, ReactNode } from "react"
 import type { DeletionResponse } from "@/bindings/DeletionResponse"
 import { DataTable } from "@/components/admin"
 import { formatInstant } from "@/i18n/dates"
+import type { MessageKey } from "@/i18n/keys"
 import { ActorName } from "@/resources/ActorName"
 import { LocalSelection } from "@/resources/LocalSelection"
 import { usePageSelection } from "@/resources/use-page-selection"
@@ -55,14 +56,18 @@ export interface TrashableRecord extends RaRecord {
  *
  * @param props.children - the resource's own buttons of a live record.
  * @param props.consequence - what the question of „Törlés” says will happen.
+ * @param props.purgeConsequence - what the question of „Végleges törlés”
+ *   says will happen.
  * @returns the buttons of a live or of a trashed record.
  */
 function RowButtons({
   children,
   consequence,
+  purgeConsequence,
 }: {
   readonly children: ReactNode
   readonly consequence?: DeleteConsequence
+  readonly purgeConsequence?: MessageKey
 }) {
   const record = useRecordContext<TrashableRecord>()
   return (
@@ -82,7 +87,7 @@ function RowButtons({
       ) : (
         <>
           <RestoreButton />
-          <PurgeButton />
+          <PurgeButton consequence={purgeConsequence} />
         </>
       )}
     </div>
@@ -110,6 +115,14 @@ export interface TrashDataTableProps<
    * will happen; by default that the records go to the trash.
    */
   readonly deleteConsequence?: DeleteConsequence
+  /**
+   * What the question of „Végleges törlés” of a row says will happen, with
+   * the record's `name` and `id`; by default that the record and its
+   * earlier versions are deleted. A resource whose permanent delete keeps
+   * the record says what it does instead, as the accounts' anonymisation
+   * (ADR 0011 §6).
+   */
+  readonly purgeConsequence?: MessageKey
 }
 
 /**
@@ -140,6 +153,7 @@ function TrashTable<RecordType extends TrashableRecord>({
   rowButtons,
   bulkButtons,
   deleteConsequence,
+  purgeConsequence,
 }: TrashDataTableProps<RecordType>) {
   const resource = useResourceContext()
   if (resource === undefined) {
@@ -192,7 +206,12 @@ function TrashTable<RecordType extends TrashableRecord>({
         </>
       ) : null}
       <DataTable.Col cellClassName="text-right">
-        <RowButtons consequence={deleteConsequence}>{rowButtons}</RowButtons>
+        <RowButtons
+          consequence={deleteConsequence}
+          purgeConsequence={purgeConsequence}
+        >
+          {rowButtons}
+        </RowButtons>
       </DataTable.Col>
     </DataTable>
   )

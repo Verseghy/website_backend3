@@ -753,12 +753,14 @@ pub struct ResourceAccess {
 ///   `history`, for `edit authors`, and `purge`, for the `admin` role. The
 ///   list and record routes also let in `edit posts` for the post form's
 ///   author picker, which is no screen, as for the labels (D153).
-/// - `users`: `list`, `show`, `create`, `edit` and `history`, for `edit
-///   users`. Deactivating an account and activating it come with `edit`: whose
-///   account is a record rule, [`check_state_change`]. So does clearing its
-///   sign-in lock, whose record rule is [`check_unlock`], and so does
-///   resetting its two-factor sign-in, whose record rule is
-///   [`check_two_factor_reset`]. The trash adds its actions with its routes.
+/// - `users`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit users`, and `purge`, the permanent delete that
+///   anonymises an account (ADR 0011 §6), for the `admin` role. Deactivating
+///   an account and activating it come with `edit`: whose account is a record
+///   rule, [`check_state_change`], which the steps of the trash ask too. So
+///   does clearing its sign-in lock, whose record rule is [`check_unlock`],
+///   and so does resetting its two-factor sign-in, whose record rule is
+///   [`check_two_factor_reset`].
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
 ///   the trash add their actions with their routes.
@@ -916,8 +918,6 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Edit,
                 &[Requirement::Permission(Permission::EditUsers)],
             ),
-            // No `purge`: an account's permanent delete is its anonymisation
-            // (ADR 0011 §6), which comes with its own slice.
             ActionRule::new(
                 AccessAction::Delete,
                 &[Requirement::Permission(Permission::EditUsers)],
@@ -926,6 +926,9 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Restore,
                 &[Requirement::Permission(Permission::EditUsers)],
             ),
+            // An account's permanent delete is its anonymisation (ADR 0011
+            // §6), for the `admin` role as every other purge.
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditUsers)],
@@ -1405,6 +1408,14 @@ pub enum StateGuard {
 /// too ("No, only an admin", research: DECISIONS R49 (D213)). A restore brings
 /// an admin back as the activation does, so it asks for the same. An own
 /// account that could be activated or restored has no session to ask with.
+///
+/// The permanent delete of an account, its anonymisation (ADR 0011 §6), asks
+/// the same, as the restore does, under the account's row lock. There the
+/// guards are a defence only: its route needs the `admin` role, so
+/// [`StateGuard::AdminAccount`] never refuses it, and the session check
+/// refuses an account in the trash, so [`StateGuard::OwnAccount`] refuses it
+/// only when another admin moves the actor's own account to the trash after
+/// the actor's request was let in (ADR 0007 §6, "No self-changes").
 ///
 /// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
 /// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
@@ -2863,6 +2874,35 @@ mod tests {
         ] {
             let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
                 .get("authors")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_users_row_offers_purge_to_the_admin_role_and_the_rest_to_edit_users_only() {
+        // ADR 0007 §2, §4, §5; the purge is the anonymisation (ADR 0011 §6).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
+        let everything_else: Vec<Permission> = Permission::ALL
+            .into_iter()
+            .filter(|permission| *permission != Permission::EditUsers)
+            .collect();
+        for (grants, expected) in [
+            (account(&[], &[Permission::EditUsers]), editor),
+            (account(&[], &Permission::ALL), editor),
+            (account(&[Role::Admin], &[]), admin),
+            (account(&[], &everything_else), &[]),
+            (account(&[Role::Supervisor, Role::Secretary], &[]), &[]),
+            (AccountGrants::default(), &[]),
+        ] {
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("users")
                 .map(|actions| actions.iter().map(|action| action.name()).collect())
                 .unwrap_or_default();
             assert_eq!(offered, expected, "{grants:?}");

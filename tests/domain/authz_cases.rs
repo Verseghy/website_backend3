@@ -178,8 +178,9 @@ fn record_rule_allows(
                 && (!record.contains_key("unlock") || may_unlock(record, grants))
                 && (!record.contains_key("totp_reset") || may_reset_two_factor(record, grants))
         }
-        // Into the trash and back: the guards of the account's state.
-        ("users", AccessAction::Delete | AccessAction::Restore) => {
+        // Into the trash, back, and the permanent delete that anonymises it:
+        // the guards of the account's state.
+        ("users", AccessAction::Delete | AccessAction::Restore | AccessAction::Purge) => {
             let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
             check_state_change(grants, own_account, &stored_grants(record)).is_ok()
         }

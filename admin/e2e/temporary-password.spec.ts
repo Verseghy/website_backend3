@@ -6,12 +6,11 @@
  * browser of their own and must change it at once, to another password; and
  * one's own account gets none, also when the server is asked directly.
  *
- * It needs the seed account, which it never changes. Accounts have no
- * permanent delete (their anonymisation comes with its own slice), so those
- * that a run creates stay in the local E2E database, under names like those of
- * `user-forms.spec.ts`. The expiry of a temporary password is the server's
- * clock, which the request tests move
- * (`tests/requests/admin_temporary_password.rs`).
+ * It needs the seed account, which it never changes. It anonymises no
+ * account (`user-anonymise.spec.ts` does), so those that a run creates stay
+ * in the local E2E database, under names like those of `user-forms.spec.ts`.
+ * The expiry of a temporary password is the server's clock, which the
+ * request tests move (`tests/requests/admin_temporary_password.rs`).
  */
 import { randomUUID } from "node:crypto"
 

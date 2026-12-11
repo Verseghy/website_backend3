@@ -8,15 +8,17 @@
  * global trash lacks the fields that a record-level rule reads, so such a
  * rule is left to the server, which refuses each record on its own.
  *
- * The permanent delete asks first and names the records. A restore asks
- * nothing, as in the resources' own lists (`TrashButtons.tsx`).
+ * The permanent delete asks first and names the records. For accounts it
+ * says that they stay, anonymised (ADR 0011 §6; `purgeConsequence`). A
+ * restore asks nothing, as in the resources' own lists (`TrashButtons.tsx`).
  */
 import { ArchiveRestore } from "lucide-react"
 import type { ReactNode } from "react"
 
 import { ResourceAccessGate } from "@/auth/access-buttons"
 import { Button } from "@/components/ui/button"
-import { useT } from "@/i18n/keys"
+import { useT, type MessageKey } from "@/i18n/keys"
+import { USERS_RESOURCE } from "@/resources/users/user-handlers"
 
 import { TRASH_RESOURCE, type TrashRow } from "./global-trash-handlers"
 import { AskFirstButton } from "./TrashButtons"
@@ -104,6 +106,7 @@ function Restore({ rows }: GlobalTrashButtonsProps) {
  *   several.
  */
 function Purge({ rows }: GlobalTrashButtonsProps) {
+  const t = useT()
   const step = useBulkTrashStep({
     step: "purge",
     rows,
@@ -111,16 +114,24 @@ function Purge({ rows }: GlobalTrashButtonsProps) {
   })
   const nameOf = useTrashRowName()
   const isOne = rows.length === 1
+  const { consequence, accountsAmong } = purgeConsequence(rows)
   return (
     <AskFirstButton
       label="trash.purge.action"
       question={isOne ? "trash.purge.question" : "trash.purge.question_many"}
-      values={isOne ? { name: trashRowLabel(rows[0]) } : { count: rows.length }}
-      consequence={
-        isOne ? "trash.purge.consequence" : "trash.purge.consequence_many"
+      values={
+        isOne
+          ? { name: trashRowLabel(rows[0]), id: rows[0].recordId }
+          : { count: rows.length }
       }
+      consequence={consequence}
       step={step}
     >
+      {accountsAmong ? (
+        // A paragraph, not a second `DialogDescription`: the dialog is
+        // described by its consequence, as the label usage of a delete is.
+        <p className="text-sm">{t("trash.purge.accounts_among")}</p>
+      ) : null}
       {isOne ? null : (
         <ul className="max-h-[40vh] list-disc overflow-y-auto pl-4 text-sm">
           {rows.map((row) => (
@@ -130,6 +141,37 @@ function Purge({ rows }: GlobalTrashButtonsProps) {
       )}
     </AskFirstButton>
   )
+}
+
+/**
+ * What the question of a permanent delete says will happen to `rows`: that
+ * they are deleted with their earlier versions, or, for accounts, that they
+ * stay anonymised (ADR 0011 §6), whose question gives the account's `id`.
+ *
+ * @param rows - the records, one or more.
+ * @returns the consequence, and whether the accounts among several records
+ *   of other types need a sentence of their own beside it.
+ */
+export function purgeConsequence(rows: readonly TrashRow[]): {
+  readonly consequence: MessageKey
+  readonly accountsAmong: boolean
+} {
+  const accounts = rows.filter(({ resource }) => resource === USERS_RESOURCE)
+  const isOne = rows.length === 1
+  if (accounts.length > 0 && accounts.length === rows.length) {
+    return {
+      consequence: isOne
+        ? "trash.purge.account_consequence"
+        : "trash.purge.account_consequence_many",
+      accountsAmong: false,
+    }
+  }
+  return {
+    consequence: isOne
+      ? "trash.purge.consequence"
+      : "trash.purge.consequence_many",
+    accountsAmong: accounts.length > 0,
+  }
 }
 
 /**

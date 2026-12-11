@@ -12,10 +12,9 @@
  * sign-in stays off, because every other admin test signs in with it without a
  * code. That is also why the own account's page cannot show here that it
  * offers no reset; `TwoFactorReset.test.tsx` shows it. The person is a new
- * account in a browser context of its own. Accounts have no permanent delete
- * (their anonymisation comes with its own slice), so the one that a run
- * creates stays in the local E2E database, under a name like those of
- * `user-forms.spec.ts`.
+ * account in a browser context of its own. This spec anonymises no account
+ * (`user-anonymise.spec.ts` does), so the one that a run creates stays in the
+ * local E2E database, under a name like those of `user-forms.spec.ts`.
  */
 import { randomUUID } from "node:crypto"
 

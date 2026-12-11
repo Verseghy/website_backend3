@@ -127,6 +127,10 @@ function mayToggle(
  * an unlock ask these two first, in the same order as the server
  * ({@link mayIssueCredential}, {@link mayUnlock}).
  *
+ * „Végleges törlés” of an account, its anonymisation (ADR 0011 §6), asks the
+ * same as the restore. Only the `admin` role is offered it, so here the rule
+ * only keeps one's own account out, as the server's defence does.
+ *
  * That the last active admin stays active and out of the trash is the
  * server's check alone: only the stored accounts can tell.
  *
@@ -287,8 +291,9 @@ const POST_LOCKED_ACTIONS: ReadonlySet<string> = new Set([
  *   {@link mayUnlock}, which „Zárolás feloldása”
  *   (`resources/users/SignInLock.tsx`) asks, and {@link mayResetTwoFactor},
  *   which `resources/users/TwoFactorReset.tsx` asks. Each lets a question
- *   through that is not its own. „Törlés” and „Visszaállítás”
- *   (`resources/trash/`) ask {@link mayChangeState}.
+ *   through that is not its own. „Törlés”, „Visszaállítás” and „Végleges
+ *   törlés”, which anonymises an account (`resources/trash/`), ask
+ *   {@link mayChangeState}.
  *
  * A rule comes with the same rule in Rust and the cases with a record in
  * `tests/fixtures/authz_cases.json`; `./authz-cases.test.ts` fails for a rule
@@ -319,6 +324,7 @@ export const RECORD_RULES: Readonly<Record<string, RecordRule>> = {
         )
       case "delete":
       case "restore":
+      case "purge":
         return mayChangeState(record, subject)
       default:
         return true

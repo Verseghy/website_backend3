@@ -40,11 +40,12 @@
 //! the bulk routes of the resource's list (ADR 0056), which ask for the same
 //! permission.
 //!
-//! **Without a purge**: users are anonymised instead, and their row stays
-//! (ADR 0011 §6). They implement only [`TrashEntity`] and run the first part
-//! of each helper, [`assert_delete_and_restore`] and
-//! [`assert_delete_and_restore_routes`]; their anonymisation has checks of
-//! its own.
+//! **A purge that keeps the row**: the users' permanent delete anonymises
+//! them, and their row stays (ADR 0011 §6). They implement only
+//! [`TrashEntity`] and run the first part of each helper,
+//! [`assert_delete_and_restore`] and [`assert_delete_and_restore_routes`];
+//! their anonymisation has checks of its own (`tests/models/users_anonymise.rs`,
+//! `tests/requests/admin_users_anonymise.rs`).
 
 use std::future::Future;
 

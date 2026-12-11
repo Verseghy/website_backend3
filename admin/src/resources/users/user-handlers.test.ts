@@ -2,18 +2,15 @@
  * The readers of one account, of an issued reset link or temporary password
  * and of a sign-in lock, the request of a save, the address of a role's
  * accounts, the steps of an account's state, the reset of its two-factor
- * sign-in, the read and the unlock of its sign-in lock, and its trash, which
- * has no purge.
+ * sign-in, the read and the unlock of its sign-in lock, and its trash, whose
+ * permanent delete anonymises the account.
  */
 import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
 import type { UserResponse } from "@/bindings/UserResponse"
 import type { VersionRequest } from "@/bindings/VersionRequest"
-import {
-  DataProviderNotImplementedError,
-  createDataProvider,
-} from "@/data-provider/data-provider"
+import { createDataProvider } from "@/data-provider/data-provider"
 import { UnreadableAnswerError } from "@/data-provider/list-handlers"
 import { forgetOwnSaves, ownVersion } from "@/data-provider/stale-save"
 
@@ -534,12 +531,23 @@ describe("the trash of the accounts", () => {
     }
   )
 
-  it("has no purge, since an account is anonymised instead, and sends nothing", async () => {
-    const { fetch, provider } = answering({ ...USER })
-    await expect(provider.purge("users", { id: 7 })).rejects.toThrow(
-      DataProviderNotImplementedError
+  it("anonymises one account at its purge route, and returns its id", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(
+      async () => new Response(null, { status: 204 })
     )
-    expect(fetch).not.toHaveBeenCalled()
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { users: createUserHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    // The empty 204 of every purge (ADR 0011 §6): the id is the request's.
+    await expect(provider.purge("users", { id: 7 })).resolves.toEqual({
+      data: { id: 7 },
+    })
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["POST", "/api/admin/users/7/purge"],
+    ])
   })
 })
 

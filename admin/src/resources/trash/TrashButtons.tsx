@@ -8,9 +8,11 @@
  * else a resource's delete does (`DeleteConsequence`, such as the end of an
  * account's sessions, or, for one label, how many live posts use it); its
  * notice then offers „Visszavonás”
- * (`UndoNotice.tsx`). The permanent delete has a
- * question of its own, which names the record and says that nothing brings
- * it back. A restore asks nothing: it can be undone with a delete.
+ * (`UndoNotice.tsx`). The permanent delete has a question of its own, which
+ * names the record and says that nothing brings it back; a resource whose
+ * permanent delete is not the end of the record says what it is instead, as
+ * an account, which stays anonymised (ADR 0011 §6). A restore asks nothing:
+ * it can be undone with a delete.
  *
  * The kit's `DeleteButton` is not used: it deletes without asking. The global
  * trash has its own buttons (`GlobalTrashButtons.tsx`).
@@ -126,9 +128,12 @@ export interface AskFirstButtonProps {
   readonly icon?: LucideIcon
   /** The dialog's question. */
   readonly question: MessageKey
-  /** The question's values: a record's `name`, or the `count` of several. */
+  /**
+   * The values of the question and of the consequence: a record's `name`
+   * (and `id`), or the `count` of several.
+   */
   readonly values: MessageValues
-  /** What the dialog says will happen. */
+  /** What the dialog says will happen, with the same values. */
   readonly consequence: MessageKey
   /** What the dialog shows below that, such as the names of several records. */
   readonly children?: ReactNode
@@ -181,7 +186,7 @@ export function AskFirstButton({
         titleTranslateOptions={values}
         content={
           <>
-            <DialogDescription>{t(consequence)}</DialogDescription>
+            <DialogDescription>{t(consequence, values)}</DialogDescription>
             {children}
           </>
         }
@@ -323,12 +328,22 @@ export function RestoreButton() {
   )
 }
 
+/** Props of {@link PurgeButton}. */
+export interface PurgeButtonProps {
+  /**
+   * What the question says will happen, with the record's `name` and `id`;
+   * by default that the record and its earlier versions are deleted.
+   */
+  readonly consequence?: MessageKey
+}
+
 /**
  * {@link PurgeButton} for an account that may purge the record.
  *
+ * @param props.consequence - see {@link PurgeButtonProps}.
  * @returns the button and its dialog.
  */
-function Purge() {
+function Purge({ consequence }: Required<PurgeButtonProps>) {
   const notify = useNotify()
   const { resource, record } = useSurroundingRecord()
   const name = useRecordName(resource, record)
@@ -344,8 +359,8 @@ function Purge() {
     <AskFirstButton
       label="trash.purge.action"
       question="trash.purge.question"
-      values={{ name }}
-      consequence="trash.purge.consequence"
+      values={{ name, id: record.id }}
+      consequence={consequence}
       step={step}
     />
   )
@@ -355,13 +370,16 @@ function Purge() {
  * „Végleges törlés”: deletes the surrounding trashed record for good, once
  * the admin has confirmed it.
  *
+ * @param props - see {@link PurgeButtonProps}.
  * @returns the button, or nothing for an account without the `admin` role
  *   (ADR 0007 §2).
  */
-export function PurgeButton() {
+export function PurgeButton({
+  consequence = "trash.purge.consequence",
+}: PurgeButtonProps) {
   return (
     <CanAccessPurgeButton>
-      <Purge />
+      <Purge consequence={consequence} />
     </CanAccessPurgeButton>
   )
 }

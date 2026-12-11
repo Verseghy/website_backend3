@@ -171,13 +171,14 @@ describe("decideAccess", () => {
     expect(toggle("edit", "view logs")).toBe(false)
   })
 
-  it("asks the state's guards on a delete and a restore, and refuses roles it cannot read", () => {
+  it("asks the state's guards on a delete, a restore and a purge, and refuses roles it cannot read", () => {
     const step = (
       action: AccessAction,
       record: Readonly<Record<string, unknown>>,
       is_admin = false
     ) => RECORD_RULES.users(action, record, { ...WRITER, is_admin })
-    for (const action of ["delete", "restore"] as const) {
+    // The purge, the anonymisation, asks them too, as the server does.
+    for (const action of ["delete", "restore", "purge"] as const) {
       const anna = { id: 7, email: "anna@example.test" }
       expect(step(action, { ...anna, roles: ["writer"] })).toBe(true)
       expect(step(action, { ...anna, roles: ["writer", "admin"] })).toBe(false)
@@ -192,10 +193,9 @@ describe("decideAccess", () => {
       const own = { id: 8, email: WRITER.email, roles: [] }
       expect(step(action, own, true)).toBe(false)
     }
-    // Neither guard holds a read, nor does the purge's rule, which the access
-    // map leaves to the admin role.
+    // Neither guard holds a read.
     const own = { id: 8, email: WRITER.email, roles: ["admin"] }
-    for (const action of ["show", "list", "purge", "history"] as const) {
+    for (const action of ["show", "list", "history"] as const) {
       expect(step(action, own)).toBe(true)
     }
   })

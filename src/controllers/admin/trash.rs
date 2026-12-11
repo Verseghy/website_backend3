@@ -155,9 +155,9 @@ pub trait TrashedType: Sync {
     /// Deletes one record for good in a transaction of its own, as the
     /// resource's own route does. The account has the `admin` role.
     ///
-    /// A type without a purge route (the users, who are anonymised instead)
-    /// refuses every record as `not_found`. That is not a default body, so
-    /// that a resource with a purge cannot forget to join it.
+    /// Every type has one, as its own route does: the accounts' is their
+    /// anonymisation, which keeps the row (ADR 0011 §6). It is not a default
+    /// body, so that a resource cannot forget to join it.
     ///
     /// - `caller`: who deletes it.
     /// - `id`: the record's id, unchecked.
@@ -543,6 +543,21 @@ mod tests {
                     (format!("{path}/{{id}}/restore"), kind.restore_requires()),
                     (format!("{path}/restore"), kind.restore_requires()),
                 ]
+            );
+        }
+    }
+
+    #[test]
+    fn every_type_has_a_purge_route_of_its_own_for_the_admin_role() {
+        // ADR 0007 §2, ADR 0011 §6: the global trash's purge takes each
+        // record as its type's own route does, the accounts' anonymisation
+        // included, so every type has that route.
+        for kind in REGISTRY {
+            let path = format!("/api/admin/{}", kind.resource());
+            assert_eq!(
+                routes_of(*kind, AccessAction::Purge),
+                [(format!("{path}/{{id}}/purge"), PURGE)],
+                "{path}"
             );
         }
     }

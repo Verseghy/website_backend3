@@ -13,9 +13,10 @@
 //! each other at the same moment, one stays; the list of the trash shows
 //! when and by whom, under the list's other filters and its paging, and
 //! neither it nor the global trash shows an anonymised account, which no
-//! restore reaches; an account has no purge; and the account that holds
-//! every permission but `edit users` may take none of these steps
-//! (ADR 0007 §5). Every account is invented.
+//! restore and no second permanent delete reaches (the permanent delete, the
+//! anonymisation, has its own tests in `admin_users_anonymise.rs`); and the
+//! account that holds every permission but `edit users` may take none of
+//! these steps (ADR 0007 §5). Every account is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -387,8 +388,8 @@ async fn the_trash_lists_who_deleted_each_account_and_never_an_anonymised_one() 
             assert_ne!(record["id"], json!(anonymised.id));
         }
 
-        // No restore reaches the anonymised account, and nothing purges one:
-        // it has no purge route, and the global trash finds no such record.
+        // No restore reaches the anonymised account, and no second permanent
+        // delete: neither its own route nor the global trash finds it.
         let before = totals(&ctx).await;
         let refused = step(&server, &ctx, "restore", &admin, anonymised.id).await;
         assert_envelope(
@@ -405,16 +406,15 @@ async fn the_trash_lists_who_deleted_each_account_and_never_an_anonymised_one() 
             refusals(&bulk),
             [(anonymised.id, Some("not_found".to_owned()))]
         );
-        let purge = format!("{LIST}/{}/purge", anna.id);
-        let no_route = call(&server, &ctx, Method::POST, &purge, Some(&admin)).await;
-        assert_eq!(no_route.status_code(), StatusCode::NOT_FOUND);
+        let purge = format!("{LIST}/{}/purge", anonymised.id);
+        let again = call(&server, &ctx, Method::POST, &purge, Some(&admin)).await;
+        assert_eq!(again.status_code(), StatusCode::NOT_FOUND);
         let not_found = Some("not_found".to_owned());
         for (id, name, refusal) in [
             (anonymised.id, "restore", not_found.clone()),
             (anonymised.id, "purge", not_found.clone()),
-            (anna.id, "purge", not_found.clone()),
             (anna.id, "restore", None),
-            // A live account is no more purged than a trashed one.
+            // Only an account in the trash is anonymised, never a live one.
             (anna.id, "purge", not_found.clone()),
         ] {
             let body = json!({"records": [{"resource": "users", "id": id}]});

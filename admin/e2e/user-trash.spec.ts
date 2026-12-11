@@ -3,22 +3,22 @@
  * NEW-05; ADR 0006 §7, ADR 0011 §3, §8, ADR 0056): a deactivated account
  * deleted from its page and from the list, brought back with „Visszavonás”,
  * from the list's „Lomtár” and from the global trash, each time as deactivated
- * as it was, with no „Végleges törlés” anywhere; the selected rows deleted
- * together and brought back; the same steps as an account that may edit
- * users but holds no admin role, which is offered no „Törlés” of an admin's
- * account (ADR 0007 §6); and one's own account, which has no „Törlés” and
- * which the server refuses to delete. What every resource's trash shares is
- * tested with the labels (`label-trash.spec.ts`); that a delete ends the
- * account's sessions, with the server's other guards, in
+ * as it was, both of which offer the admin „Végleges törlés”, the
+ * anonymisation, which `user-anonymise.spec.ts` takes; the selected rows
+ * deleted together and brought back; the same steps as an account that may
+ * edit users but holds no admin role, which is offered no „Törlés” of an
+ * admin's account (ADR 0007 §6); and one's own account, which has no
+ * „Törlés” and which the server refuses to delete. What every resource's
+ * trash shares is tested with the labels (`label-trash.spec.ts`); that a
+ * delete ends the account's sessions, with the server's other guards, in
  * `tests/requests/admin_users_trash.rs`.
  *
  * It needs the seed account, which it never changes. The E2E database has no
  * second account (ADR 0040), so the test of the account without the admin
  * role takes the role out of the seed account's `/auth/me`, from which the
  * admin UI decides what to offer; what the server refuses such an account is
- * in the request tests. Accounts have no permanent delete (their
- * anonymisation comes with its own slice), so the four that a run creates
- * stay in the local E2E database, live; their names are like those of
+ * in the request tests. The four accounts that a run creates stay in the
+ * local E2E database, live; their names are like those of
  * `user-forms.spec.ts`, for the same reasons.
  */
 import { randomUUID } from "node:crypto"
@@ -169,7 +169,8 @@ test("a deactivated account is deleted and brought back three ways, deactivated 
   await expect(row).toContainText("Inaktív")
 
   // From the list, and back from its „Lomtár”, which names who deleted it and
-  // offers no permanent delete: an account is anonymised instead.
+  // offers the admin the permanent delete, the anonymisation, beside the
+  // restore.
   await row.getByRole("button", { name: "Törlés", exact: true }).click()
   await confirmDelete(page)
   await expect(row).toHaveCount(0)
@@ -178,7 +179,7 @@ test("a deactivated account is deleted and brought back three ways, deactivated 
   await expect(row).toContainText(SEED_ACCOUNT.name)
   await expect(
     row.getByRole("button", { name: "Végleges törlés" })
-  ).toHaveCount(0)
+  ).toBeVisible()
   await row.getByRole("button", { name: "Visszaállítás", exact: true }).click()
   await expectRestoredNotice(page, name)
   await expect(row).toHaveCount(0)
@@ -196,7 +197,7 @@ test("a deactivated account is deleted and brought back three ways, deactivated 
   await expect(trashed).toContainText("Felhasználó")
   await expect(
     trashed.getByRole("button", { name: "Végleges törlés" })
-  ).toHaveCount(0)
+  ).toBeVisible()
   await trashed.getByRole("button", { name: "Visszaállítás" }).click()
   await expectRestoredNotice(page, `#${id}`)
   await expect(trashed).toHaveCount(0)

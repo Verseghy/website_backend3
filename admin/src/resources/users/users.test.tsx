@@ -49,6 +49,28 @@ const ME: MeResponse = {
   },
 }
 
+/**
+ * {@link ME} with the `admin` role, which is offered the permanent delete of
+ * the accounts, their anonymisation (ADR 0007 §2, ADR 0011 §6).
+ */
+const ME_ADMIN: MeResponse = {
+  ...ME,
+  roles: ["admin"],
+  is_admin: true,
+  access: {
+    users: [
+      "list",
+      "show",
+      "create",
+      "edit",
+      "delete",
+      "restore",
+      "purge",
+      "history",
+    ],
+  },
+}
+
 /** The invented accounts: two live ones, and one in the trash. */
 const ANNA: UserResponse = {
   id: 1,
@@ -120,16 +142,17 @@ function json(status: number, body: unknown): Response {
 }
 
 /**
- * Mounts the admin at `entry`, signed in as {@link ME}.
+ * Mounts the admin at `entry`, signed in as `me`.
  *
  * @param entry - the initial path.
  * @param users - the accounts that the list answers.
+ * @param me - the signed-in account, by default {@link ME}.
  * @returns the memory router, the query client, functions that give the
  *   sorts and the filters of the list requests sent so far, the filters as
  *   query strings without paging and sort, and one that gives the writes sent
  *   so far, each as its method, its path and its body.
  */
-function mountAdmin(entry: string, users = [ANNA, BELA]) {
+function mountAdmin(entry: string, users = [ANNA, BELA], me = ME) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     const { pathname, searchParams } = new URL(
       String(input),
@@ -138,7 +161,7 @@ function mountAdmin(entry: string, users = [ANNA, BELA]) {
     const method = init?.method ?? "GET"
     switch (`${method} ${pathname}`) {
       case "GET /api/admin/auth/me":
-        return json(200, ME)
+        return json(200, me)
       case "GET /api/admin/users": {
         const rows =
           searchParams.get("trashed") === "true" ? [TRASHED_ROW] : users
@@ -159,6 +182,9 @@ function mountAdmin(entry: string, users = [ANNA, BELA]) {
         return json(200, TRASHED)
       case "POST /api/admin/users/3/restore":
         return json(200, { ...TRASHED, deleted_at: null })
+      // The anonymisation answers nothing, as every purge.
+      case "POST /api/admin/users/3/purge":
+        return new Response(null, { status: 204 })
       case "POST /api/admin/users/delete": {
         const { ids } = JSON.parse(String(init?.body)) as { ids: number[] }
         return json(200, {
@@ -640,8 +666,8 @@ describe("the accounts' trash", () => {
     expect(
       await row.findByRole("button", { name: hu.trash.restore.action })
     ).toBeInTheDocument()
-    // An account is anonymised instead of a permanent delete (ADR 0011 §6),
-    // and the rows of the trash are not selected.
+    // „Végleges törlés”, the anonymisation, is the `admin` role's alone
+    // (ADR 0007 §2), and the rows of the trash are not selected.
     for (const name of [
       hu.trash.purge.action,
       hu.trash.deactivate.action,
@@ -651,6 +677,39 @@ describe("the accounts' trash", () => {
       expect(row.queryByRole("button", { name })).toBeNull()
     }
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0)
+  })
+
+  it("offers the admin role „Végleges törlés”, which says that the account stays anonymised", async () => {
+    const { writes, queryClient } = mountAdmin(
+      "/admin/users",
+      [ANNA, BELA],
+      ME_ADMIN
+    )
+    await rowOf("Próba Anna")
+    await userEvent.click(screen.getByRole("button", { name: hu.trash.name }))
+    const row = await rowOf("Próba Csaba")
+    await accessChecksAnswered(queryClient)
+    await userEvent.click(
+      await row.findByRole("button", { name: hu.trash.purge.action })
+    )
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByText("Végleg törlöd ezt: „Próba Csaba”?")
+    ).toBeInTheDocument()
+    // The account's own consequence, with its id, never the generic one,
+    // which would say that the record is deleted (ADR 0011 §6).
+    expect(
+      dialog.getByText(hu.trash.purge.account_consequence.replace("%{id}", "3"))
+    ).toBeInTheDocument()
+    expect(dialog.queryByText(hu.trash.purge.consequence)).toBeNull()
+    expect(writes()).toEqual([])
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.trash.purge.action })
+    )
+    expect(
+      await screen.findByText("Véglegesen törölve: „Próba Csaba”.")
+    ).toBeInTheDocument()
+    expect(writes()).toEqual([["POST", "/api/admin/users/3/purge", undefined]])
   })
 
   it("restores an account of the trash", async () => {

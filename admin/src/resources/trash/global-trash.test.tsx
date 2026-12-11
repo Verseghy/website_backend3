@@ -13,6 +13,8 @@ import type { AccessAction } from "@/bindings/AccessAction"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { hu } from "@/i18n/hu"
 import { filterSearch } from "@/resources/list-link"
+import type { TrashRow } from "@/resources/trash/global-trash-handlers"
+import { purgeConsequence } from "@/resources/trash/GlobalTrashButtons"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
   AFTER_NAVIGATION,
@@ -212,6 +214,27 @@ describe("the „Lomtár” screen", () => {
     expect(screen.queryByRole("dialog")).toBeNull()
     expect(api.steps).toEqual(["POST /trash/purge labels/3"])
   })
+
+  it("anonymises one account, after a question that says what stays of it", async () => {
+    const { api } = mount()
+    const row = await rowOf("#5")
+    await userEvent.click(await row.findByRole("button", { name: PURGE }))
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByRole("heading", { name: "Végleg törlöd ezt: „#5”?" })
+    ).toBeInTheDocument()
+    expect(
+      dialog.getByText(hu.trash.purge.account_consequence.replace("%{id}", "5"))
+    ).toBeInTheDocument()
+    expect(dialog.queryByText(hu.trash.purge.consequence)).toBeNull()
+    expect(dialog.queryByText(hu.trash.purge.accounts_among)).toBeNull()
+    await userEvent.click(dialog.getByRole("button", { name: PURGE }))
+    expect(
+      await screen.findByText("Véglegesen törölve: „#5”.")
+    ).toBeInTheDocument()
+    await notListed("#5")
+    expect(api.steps).toEqual(["POST /trash/purge users/5"])
+  })
 })
 
 describe("the selected rows", () => {
@@ -252,6 +275,8 @@ describe("the selected rows", () => {
     expect(
       dialog.getByText(hu.trash.purge.consequence_many)
     ).toBeInTheDocument()
+    // The account among them stays, anonymised (ADR 0011 §6).
+    expect(dialog.getByText(hu.trash.purge.accounts_among)).toBeInTheDocument()
     expect(
       dialog.getAllByRole("listitem").map(({ textContent }) => textContent)
     ).toEqual(["Címke: Régi ünnep", "Címke: Régi tábor", "Felhasználó: #5"])
@@ -440,4 +465,42 @@ describe("the buttons of the „Lomtár” screen", () => {
     await accessChecksAnswered(queryClient)
     expect(both.queryByRole("button", { name: PURGE })).toBeNull()
   })
+})
+
+describe("purgeConsequence", () => {
+  /**
+   * A row of the global trash.
+   *
+   * @param resource - the record's type.
+   * @param recordId - the record's id.
+   * @returns the row.
+   */
+  const row = (resource: string, recordId: number): TrashRow => ({
+    id: `${resource}/${recordId}`,
+    recordId,
+    resource,
+    label: null,
+    deleted: DELETION,
+  })
+
+  it.each([
+    [[row("labels", 3)], "trash.purge.consequence", false],
+    [
+      [row("labels", 3), row("authors", 4)],
+      "trash.purge.consequence_many",
+      false,
+    ],
+    [[row("users", 5)], "trash.purge.account_consequence", false],
+    [
+      [row("users", 5), row("users", 6)],
+      "trash.purge.account_consequence_many",
+      false,
+    ],
+    [[row("labels", 3), row("users", 5)], "trash.purge.consequence_many", true],
+  ] as const)(
+    "says what the permanent delete of %j does",
+    (rows, consequence, accountsAmong) => {
+      expect(purgeConsequence(rows)).toEqual({ consequence, accountsAmong })
+    }
+  )
 })
