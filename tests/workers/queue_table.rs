@@ -1,27 +1,62 @@
 //! `workers::queue_table::set_up_queue_table`: the set-up of Loco's job
-//! queue table that `backend3-cli` runs after `db migrate` (ADR 0075).
-//! `tests/cli/queue_table.rs` runs that command through the built binary.
+//! queue table that `backend3-cli` runs after `db migrate` (ADR 0075), and
+//! its bounded wait for a lock (ADR 0076), with the bound that its own
+//! configuration sets (`set_up_as_configured`). `tests/cli/queue_table.rs`
+//! runs that command through the built binary.
 //!
 //! `config/test.yaml` runs jobs inline and has no queue, so the test's
 //! database has no `pg_loco_queue` until a test sets it up. Each test gives
 //! the set-up a copy of the test's configuration with production's way to
 //! run jobs where it needs one ([`with_queue`]); the queue's connections are
 //! tagged, so that the test can wait for them to end before `with_app` drops
-//! the database.
+//! the database. The tests of the bound hold a lock on the table in a
+//! session of their own, as an open transaction that read the table or a
+//! `pg_dump` holds it, and watch `pg_locks` to act while the set-up waits.
+//! Each watch races the set-up or the read that it waits for, so that one
+//! that ends before it is seen waiting fails with its own message.
 
-use backend3::workers::queue_table::{QueueTable, set_up_queue_table};
+use std::time::{Duration, Instant};
+
+use backend3::{
+    domain::queue_setup::SetupLockTimeout,
+    settings::Settings,
+    workers::queue_table::{QueueTable, set_up_as_configured, set_up_queue_table},
+};
 use loco_rs::{
     app::AppContext,
     bgworker::pg::initialize_database,
     config::{Config, QueueConfig, WorkerMode},
     environment::Environment,
 };
-use sea_orm::ConnectionTrait;
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use serde_json::{Value, json};
+use tokio::time::timeout;
 
 use crate::support::{
-    child_database_url, enqueue_job, load_committed_config, queue_jobs, queue_table_shape,
-    wait_for_children_to_disconnect, with_app,
+    LockRequest, child_database_url, enqueue_job, load_committed_config, queue_jobs,
+    queue_table_shape, time_limit, wait_for_children_to_disconnect, wait_for_lock_request,
+    with_app,
 };
+
+/// What a set-up may take beyond its bound on a loaded machine: a connection
+/// of its own, Loco's catalogue reads and the rollback.
+const SLACK: Duration = Duration::from_secs(10);
+
+/// How long an answer may take on CI's runners once the set-up has given up
+/// on its lock: the end of its statement, the lock passed on to the next
+/// session in the queue, and the reply. A wait that began before a test saw
+/// it ends within the bound and this.
+const ANSWER: Duration = Duration::from_secs(1);
+
+/// A bound that no committed configuration has, in milliseconds: longer than
+/// theirs, so that a set-up that waited the committed bound instead gives up
+/// too early.
+const OWN_BOUND_MS: u64 = 5000;
+
+/// The start of the error of a set-up that gave up on a lock, at the
+/// committed bound of config/test.yaml.
+const GAVE_UP: &str =
+    "the set-up waited 2000 ms (settings.job_queue.setup_lock_timeout_ms) for a lock in vain";
 
 /// The test's configuration with production's way to run jobs: the
 /// Postgres queue of config/development.yaml, which `config_files.rs` keeps
@@ -39,12 +74,62 @@ fn with_queue(ctx: &AppContext) -> Config {
     config
 }
 
+/// The bound of config/test.yaml, which `db migrate` would give the set-up:
+/// 2000 ms, as in every committed configuration.
+///
+/// - `ctx`: the test's context.
+fn committed_bound(ctx: &AppContext) -> SetupLockTimeout {
+    Settings::from_section(ctx.config.settings.as_ref())
+        .expect("the test's settings")
+        .job_queue
+        .setup_lock_timeout_ms
+}
+
+/// Writes `value` into `settings.job_queue.setup_lock_timeout_ms` of
+/// `config`, as a configuration file would set it.
+///
+/// - `config`: the configuration to change.
+/// - `value`: the value of the key, checked only when the set-up reads it.
+fn set_bound(config: &mut Config, value: Value) {
+    config.settings.as_mut().expect("a settings section")["job_queue"]["setup_lock_timeout_ms"] =
+        value;
+}
+
+/// A connection of its own to the test's database, tagged like the
+/// set-up's, so that [`wait_for_children_to_disconnect`] waits for it too.
+///
+/// - `ctx`: the test's context.
+async fn connect(ctx: &AppContext) -> DatabaseConnection {
+    sea_orm::Database::connect(child_database_url(ctx))
+        .await
+        .expect("connect to the test's database")
+}
+
+/// The first line of `error`, which must be the refusal of a set-up that
+/// gave up on a lock, checked for what it says.
+///
+/// - `error`: what [`set_up_queue_table`] returned.
+fn assert_gave_up(error: &loco_rs::Error) {
+    let message = error.to_string();
+    assert!(message.starts_with(GAVE_UP), "{message}");
+    for part in [
+        "canceling statement due to lock timeout",
+        "It takes an ACCESS EXCLUSIVE lock on pg_loco_queue, after the advisory lock",
+        "a pg_dump of the database",
+        "pg_locks and pg_stat_activity show the session",
+        "(ADR 0076)",
+        "its transaction rolled back, and the table is as it was",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+}
+
 #[tokio::test]
 async fn sets_up_the_table_that_a_start_finds_complete() {
     with_app(|_router, ctx| async move {
         assert_eq!(queue_table_shape(&ctx.db).await, Vec::<String>::new());
 
-        let outcome = set_up_queue_table(&with_queue(&ctx))
+        let outcome = set_up_queue_table(&with_queue(&ctx), committed_bound(&ctx))
             .await
             .expect("the set-up");
         assert_eq!(outcome, QueueTable::SetUp);
@@ -84,7 +169,9 @@ async fn sets_up_the_table_that_a_start_finds_complete() {
 async fn a_second_set_up_changes_nothing_and_never_empties_the_queue() {
     with_app(|_router, ctx| async move {
         let mut config = with_queue(&ctx);
-        set_up_queue_table(&config).await.expect("the first set-up");
+        set_up_queue_table(&config, committed_bound(&ctx))
+            .await
+            .expect("the first set-up");
         let shape = queue_table_shape(&ctx.db).await;
         enqueue_job(&ctx, -60).await;
         enqueue_job(&ctx, 60).await;
@@ -96,7 +183,7 @@ async fn a_second_set_up_changes_nothing_and_never_empties_the_queue() {
             unreachable!("with_queue gives a Postgres queue");
         };
         queue.dangerously_flush = true;
-        let outcome = set_up_queue_table(&config)
+        let outcome = set_up_queue_table(&config, committed_bound(&ctx))
             .await
             .expect("the second set-up");
         assert_eq!(outcome, QueueTable::SetUp);
@@ -112,7 +199,9 @@ async fn a_configuration_that_runs_no_queue_sets_up_nothing() {
     with_app(|_router, ctx| async move {
         // config/test.yaml: jobs inline, no queue section.
         assert_eq!(
-            set_up_queue_table(&ctx.config).await.expect("no set-up"),
+            set_up_queue_table(&ctx.config, committed_bound(&ctx))
+                .await
+                .expect("no set-up"),
             QueueTable::NoQueue
         );
         // A queue section without `BackgroundQueue` is no queue either: a
@@ -120,7 +209,9 @@ async fn a_configuration_that_runs_no_queue_sets_up_nothing() {
         let mut config = with_queue(&ctx);
         config.workers.mode = WorkerMode::ForegroundBlocking;
         assert_eq!(
-            set_up_queue_table(&config).await.expect("no set-up"),
+            set_up_queue_table(&config, committed_bound(&ctx))
+                .await
+                .expect("no set-up"),
             QueueTable::NoQueue
         );
         assert_eq!(queue_table_shape(&ctx.db).await, Vec::<String>::new());
@@ -133,7 +224,7 @@ async fn background_queue_without_a_queue_section_is_loco_s_error() {
     with_app(|_router, ctx| async move {
         let mut config = ctx.config.clone();
         config.workers.mode = WorkerMode::BackgroundQueue;
-        let error = set_up_queue_table(&config)
+        let error = set_up_queue_table(&config, committed_bound(&ctx))
             .await
             .expect_err("no queue to set up");
         assert!(
@@ -158,7 +249,7 @@ async fn a_read_only_database_refuses_the_set_up() {
             )
             .await
             .expect("make the database read-only");
-        let error = set_up_queue_table(&with_queue(&ctx))
+        let error = set_up_queue_table(&with_queue(&ctx), committed_bound(&ctx))
             .await
             .expect_err("a read-only database takes no table");
         assert!(
@@ -167,6 +258,277 @@ async fn a_read_only_database_refuses_the_set_up() {
         );
         assert_eq!(queue_table_shape(&ctx.db).await, Vec::<String>::new());
         wait_for_children_to_disconnect(&ctx).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_held_table_makes_the_set_up_give_up_and_lets_its_readers_through_at_its_bound() {
+    with_app(|_router, ctx| async move {
+        let config = with_queue(&ctx);
+        let bound = committed_bound(&ctx);
+        set_up_queue_table(&config, bound)
+            .await
+            .expect("the first set-up");
+        enqueue_job(&ctx, 60).await;
+        let shape = queue_table_shape(&ctx.db).await;
+        let jobs = queue_jobs(&ctx.db).await;
+
+        // A session that read the table and keeps its transaction open, as a
+        // long read or a pg_dump does: its ACCESS SHARE lock lasts until it
+        // ends, which is after the set-up and the reader below are done.
+        let holder = connect(&ctx).await;
+        let held = holder.begin().await.expect("begin");
+        held.execute_unprepared("SELECT count(*) FROM pg_loco_queue")
+            .await
+            .expect("read the table");
+
+        // Each future notes when it ended, so that the reader's end can be
+        // compared with the set-up's.
+        let started = Instant::now();
+        let mut set_up = Box::pin(async {
+            let outcome = set_up_queue_table(&config, bound).await;
+            (outcome, Instant::now())
+        });
+        // The set-up asks for the table and waits behind the holder. Each
+        // watch of `pg_locks` races what it watches, so that a set-up or a
+        // read that ends before it is seen fails with its own message, not
+        // with the bound's timeout below.
+        tokio::select! {
+            () = wait_for_lock_request(&ctx.db, LockRequest::QueueTable("AccessExclusiveLock")) => {}
+            (outcome, _) = &mut set_up => panic!(
+                "the set-up ended before it was seen waiting for the table: {outcome:?}"
+            ),
+        }
+        let asked = Instant::now();
+        // Then a reader asks for the table too, as Loco's readiness ping
+        // does (`SELECT id from pg_loco_queue LIMIT 1`), and PostgreSQL
+        // queues it behind the set-up's request.
+        let mut read = Box::pin(async {
+            let read = ctx
+                .db
+                .execute_unprepared("SELECT id FROM pg_loco_queue LIMIT 1")
+                .await;
+            (read, Instant::now())
+        });
+        tokio::select! {
+            () = wait_for_lock_request(&ctx.db, LockRequest::QueueTable("AccessShareLock")) => {}
+            (read, _) = &mut read => panic!(
+                "the reader read before it was seen waiting behind the set-up: {read:?}"
+            ),
+            (outcome, _) = &mut set_up => panic!(
+                "the set-up ended before the reader was seen waiting behind it: {outcome:?}"
+            ),
+        }
+        // Without its bound, the set-up would wait as long as the holder,
+        // and the reader with it: the limit turns that into a failure.
+        let ((outcome, set_up_ended), (read, read_ended)) =
+            timeout(time_limit(bound.duration() + SLACK), async {
+                tokio::join!(set_up, read)
+            })
+            .await
+            .expect("the set-up gives up within its bound, and the reader reads");
+
+        let error = outcome.expect_err("the held table makes the set-up give up");
+        assert_gave_up(&error);
+        read.expect("the read");
+        let set_up_took = set_up_ended.duration_since(started);
+        assert!(set_up_took >= bound.duration(), "{set_up_took:?}");
+        // Both waits began before `asked`, so each ends within the bound
+        // after it, give or take the moment that the answer takes.
+        let set_up_waited = set_up_ended.duration_since(asked);
+        assert!(
+            set_up_waited <= bound.duration() + time_limit(ANSWER),
+            "{set_up_waited:?}"
+        );
+        let read_waited = read_ended.duration_since(asked);
+        assert!(
+            read_waited <= bound.duration() + time_limit(ANSWER),
+            "{read_waited:?}"
+        );
+        // The reader got the table while the holder still held it, as soon
+        // as the set-up gave up: it waited for the set-up's request, never
+        // for the holder.
+        assert!(
+            read_ended <= set_up_ended + time_limit(ANSWER),
+            "the read ended {:?} after the set-up",
+            read_ended.duration_since(set_up_ended)
+        );
+        assert_eq!(queue_table_shape(&ctx.db).await, shape);
+        assert_eq!(queue_jobs(&ctx.db).await, jobs);
+
+        // Once the holder has ended, the next set-up goes through and finds
+        // nothing to change.
+        held.rollback().await.expect("end the holder's transaction");
+        holder.close().await.expect("close the holder");
+        assert_eq!(
+            set_up_queue_table(&config, bound).await.expect("the retry"),
+            QueueTable::SetUp
+        );
+        assert_eq!(queue_table_shape(&ctx.db).await, shape);
+        assert_eq!(queue_jobs(&ctx.db).await, jobs);
+        wait_for_children_to_disconnect(&ctx).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_set_up_behind_another_process_s_set_up_gives_up_on_the_advisory_lock() {
+    with_app(|_router, ctx| async move {
+        let config = with_queue(&ctx);
+        let bound = committed_bound(&ctx);
+        set_up_queue_table(&config, bound)
+            .await
+            .expect("the first set-up");
+        let shape = queue_table_shape(&ctx.db).await;
+
+        let holder = connect(&ctx).await;
+        let held = holder.begin().await.expect("begin");
+        held.execute_unprepared("SELECT count(*) FROM pg_loco_queue")
+            .await
+            .expect("read the table");
+
+        // A starting process's set-up: Loco's own, without a bound, on a
+        // pool of its own. It takes the advisory lock and then waits for the
+        // table, which the holder keeps.
+        let starting = connect(&ctx).await;
+        let mut start = Box::pin(initialize_database(
+            starting.get_postgres_connection_pool(),
+        ));
+        tokio::select! {
+            () = wait_for_lock_request(&ctx.db, LockRequest::QueueTable("AccessExclusiveLock")) => {}
+            result = &mut start => panic!(
+                "the start's set-up ended before it was seen waiting for the table: {result:?}"
+            ),
+        }
+
+        // Ours then waits for the advisory lock that the start's set-up
+        // holds, and gives up on it.
+        let started = Instant::now();
+        let mut ours = Box::pin(async {
+            let outcome = set_up_queue_table(&config, bound).await;
+            (outcome, Instant::now())
+        });
+        tokio::select! {
+            () = wait_for_lock_request(&ctx.db, LockRequest::Advisory) => {}
+            (outcome, _) = &mut ours => panic!(
+                "our set-up ended before it was seen waiting for the advisory lock: {outcome:?}"
+            ),
+            result = &mut start => panic!(
+                "the start's set-up ended while the holder still held the table: {result:?}"
+            ),
+        }
+        let seen = Instant::now();
+        let (outcome, ended) = timeout(time_limit(bound.duration() + SLACK), ours)
+            .await
+            .expect("the set-up gives up on the advisory lock within its bound");
+
+        let error = outcome.expect_err("the other set-up makes ours give up");
+        assert_gave_up(&error);
+        let took = ended.duration_since(started);
+        assert!(took >= bound.duration(), "{took:?}");
+        // Its wait for the advisory lock began before `seen`.
+        let waited = ended.duration_since(seen);
+        assert!(
+            waited <= bound.duration() + time_limit(ANSWER),
+            "{waited:?}"
+        );
+
+        // Then the holder ends, and the start's set-up goes on.
+        held.rollback().await.expect("end the holder's transaction");
+        timeout(time_limit(SLACK), start)
+            .await
+            .expect("the start's set-up ends once the holder has")
+            .expect("the start's set-up");
+        assert_eq!(queue_table_shape(&ctx.db).await, shape);
+
+        starting.close().await.expect("close the start's pool");
+        holder.close().await.expect("close the holder");
+        wait_for_children_to_disconnect(&ctx).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_set_up_after_db_migrate_waits_the_bound_of_its_own_configuration() {
+    with_app(|_router, ctx| async move {
+        let mut config = with_queue(&ctx);
+        assert_eq!(
+            set_up_as_configured(&config)
+                .await
+                .expect("the first set-up"),
+            QueueTable::SetUp
+        );
+        let shape = queue_table_shape(&ctx.db).await;
+
+        let holder = connect(&ctx).await;
+        let held = holder.begin().await.expect("begin");
+        held.execute_unprepared("SELECT count(*) FROM pg_loco_queue")
+            .await
+            .expect("read the table");
+
+        // A bound that no committed configuration has, and longer than
+        // theirs: a set-up that took its bound from anywhere else would give
+        // up too early, or name another bound.
+        let own_bound = Duration::from_millis(OWN_BOUND_MS);
+        set_bound(&mut config, json!(OWN_BOUND_MS));
+        let started = Instant::now();
+        let error = timeout(time_limit(own_bound + SLACK), set_up_as_configured(&config))
+            .await
+            .expect("the set-up gives up within its bound")
+            .expect_err("the held table makes the set-up give up");
+        let took = started.elapsed();
+        let message = error.to_string();
+        assert!(
+            message.starts_with(
+                "the set-up waited 5000 ms (settings.job_queue.setup_lock_timeout_ms) for a \
+                 lock in vain"
+            ),
+            "{message}"
+        );
+        assert!(took >= own_bound, "{took:?}");
+
+        // A bound that PostgreSQL would read as none is refused, naming
+        // the key.
+        set_bound(&mut config, json!(0));
+        let message = set_up_as_configured(&config)
+            .await
+            .expect_err("no bound, no set-up")
+            .to_string();
+        assert!(
+            message.contains(
+                "invalid configuration at `settings.job_queue.setup_lock_timeout_ms`: is 0; set \
+                 a whole number of milliseconds from 100 to 10000"
+            ),
+            "{message}"
+        );
+        assert_eq!(queue_table_shape(&ctx.db).await, shape);
+
+        held.rollback().await.expect("end the holder's transaction");
+        holder.close().await.expect("close the holder");
+        wait_for_children_to_disconnect(&ctx).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_queue_uri_that_is_no_url_is_refused_without_its_text() {
+    with_app(|_router, ctx| async move {
+        let mut config = with_queue(&ctx);
+        let Some(QueueConfig::Postgres(queue)) = &mut config.queue else {
+            unreachable!("with_queue gives a Postgres queue");
+        };
+        "postgres://loco:invented-secret@[::1/backend3_test".clone_into(&mut queue.uri);
+        let error = set_up_queue_table(&config, committed_bound(&ctx))
+            .await
+            .expect_err("no URL, no queue");
+        let message = error.to_string();
+        assert!(
+            message.contains("the job queue's URI (queue.uri) is not a URL"),
+            "{message}"
+        );
+        assert!(!message.contains("invented-secret"), "{message}");
+        assert_eq!(queue_table_shape(&ctx.db).await, Vec::<String>::new());
     })
     .await;
 }

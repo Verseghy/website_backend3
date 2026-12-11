@@ -136,9 +136,12 @@ workers:
 # Every server start, and every `db migrate` after the migrations (ADR 0075),
 # briefly takes an ACCESS EXCLUSIVE lock on pg_loco_queue: the queue's set-up
 # runs ALTER TABLE ... ADD COLUMN IF NOT EXISTS each time (loco-rs 1.4.0
-# src/bgworker/pg.rs). During a pg_dump the start or the migration waits for
-# the dump to end, and every other statement on the table waits behind it. On
-# a read-only start the set-up is left out (src/workers/read_only_queue.rs).
+# src/bgworker/pg.rs), and every other statement on the table waits behind it
+# while it waits for that lock. A start's set-up is Loco's and waits until it
+# gets the lock, for example until a pg_dump ends. The set-up of `db migrate`
+# gives up after settings.job_queue.setup_lock_timeout_ms (below), exits 1
+# and leaves the table and the migrations as they are (ADR 0076). On a
+# read-only start the set-up is left out (src/workers/read_only_queue.rs).
 queue:
   kind: Postgres
   uri: <%= get_env(name="DATABASE_URL") %>
@@ -287,6 +290,18 @@ settings:
   password_hashing:
     permits: <%= get_env(name="PASSWORD_HASHING_PERMITS", default="auto") %>
     wait_secs: 5
+  # The set-up of the job queue's table that `db migrate` runs after the
+  # migrations (src/workers/queue_table.rs, ADR 0075) takes an ACCESS
+  # EXCLUSIVE lock on pg_loco_queue, and every reader of the table, the
+  # readiness probe's queue ping among them, waits behind it while it waits.
+  # `setup_lock_timeout_ms`: how long it waits for that lock, and for the
+  # advisory lock that keeps two set-ups apart, before it gives up, exits 1
+  # and leaves the table and the migrations as they are, for the next
+  # `db migrate` or start to retry. From 100 to 10000; 2000 stays below the
+  # readiness probe's timeout (ADR 0076). Boot refuses any other value,
+  # naming the key.
+  job_queue:
+    setup_lock_timeout_ms: 2000
   # How uploaded images are optimised (ADR 0015 §7, ADR 0033). `png`: oxipng's
   # preset 2 up to `threshold_pixels` pixels and the cheaper `large_preset`
   # (0 or 1) above, so a PNG at the pixel budget finishes inside the 120 s

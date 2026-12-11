@@ -53,6 +53,13 @@
 //! here through [`HashPermits`] and [`HashWait`]. How many permits `auto`
 //! gives is only known in the process, which counts its CPUs.
 //!
+//! The bound on the lock wait of the job queue's set-up after `db migrate`
+//! (`settings.job_queue.setup_lock_timeout_ms`, ADR 0076) is checked here
+//! through [`SetupLockTimeout`], so that `db migrate` refuses a bound that
+//! PostgreSQL would read as none (0) before it applies any migration, and
+//! the server, which never runs that set-up, refuses it all the same: every
+//! command reads one configuration.
+//!
 //! The legacy import's source (`settings.import.source_database_url`,
 //! data-migration.md §4.1) is the opposite case: only the `import_mysql`
 //! task uses it, so the boot checks only that it is a string and keeps it
@@ -98,6 +105,7 @@ use crate::domain::{
     import_mysql::source::{SOURCE_DATABASE_URL_ENV, SOURCE_DATABASE_URL_KEY, SourceDatabaseUrl},
     media_rules::{MediaDirsError, check_media_dirs},
     origin::AdminOrigin,
+    queue_setup::SetupLockTimeout,
     session::AbsoluteLimit,
     session_jwt::{
         ExpirationError, JwtSecret, LocationsError, TokenLocation, check_expiration,
@@ -126,6 +134,9 @@ pub struct Settings {
     /// How many passwords are hashed at once
     /// (`crate::models::password_hashing`).
     pub password_hashing: PasswordHashingSettings,
+    /// The set-up of the job queue's table that `db migrate` runs
+    /// (`crate::workers::queue_table`, ADR 0075, ADR 0076).
+    pub job_queue: JobQueueSettings,
     /// How uploaded images are optimised (ADR 0015 §7, ADR 0033).
     pub image_optimisation: ImageOptimisationSettings,
     /// The legacy import (data-migration.md §3.3, §4.1).
@@ -430,6 +441,37 @@ fn hash_permits<'de, D: Deserializer<'de>>(deserializer: D) -> Result<HashPermit
 /// - `deserializer`: the deserializer at that key.
 fn hash_wait<'de, D: Deserializer<'de>>(deserializer: D) -> Result<HashWait, D::Error> {
     HashWait::new(u64::deserialize(deserializer)?).map_err(D::Error::custom)
+}
+
+/// The set-up of the job queue's table that `backend3-cli` runs after
+/// `db migrate` (`crate::workers::queue_table`, ADR 0075, ADR 0076).
+///
+/// No value has a default in the code, as for the password hashing limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobQueueSettings {
+    /// How many milliseconds the set-up waits for a lock before it gives
+    /// up: 2000 in every committed configuration, from 100 to 10000
+    /// ([`SetupLockTimeout::new`]). Every reader of `pg_loco_queue`,
+    /// `/_readiness` among them, waits behind the set-up for at most this
+    /// long (ADR 0076).
+    #[serde(deserialize_with = "setup_lock_timeout")]
+    pub setup_lock_timeout_ms: SetupLockTimeout,
+}
+
+/// The full key of [`JobQueueSettings::setup_lock_timeout_ms`], for error
+/// messages.
+pub const SETUP_LOCK_TIMEOUT_MS_KEY: &str = "settings.job_queue.setup_lock_timeout_ms";
+
+/// Reads [`JobQueueSettings::setup_lock_timeout_ms`] and checks it with
+/// [`SetupLockTimeout::new`]. The error goes back through serde, so
+/// [`Settings::from_section`] reports it at the key's full path.
+///
+/// - `deserializer`: the deserializer at that key.
+fn setup_lock_timeout<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SetupLockTimeout, D::Error> {
+    SetupLockTimeout::new(u64::deserialize(deserializer)?).map_err(D::Error::custom)
 }
 
 /// The full key of [`AdminAuthSettings::session_absolute_max_secs`], for
@@ -746,7 +788,7 @@ pub enum SettingsError {
          {TOTP_ENCRYPTION_KEY_KEY}, {SESSION_ABSOLUTE_MAX_SECS_KEY}, {RESET_LINK_TTL_SECS_KEY}, \
          {TEMP_PASSWORD_TTL_SECS_KEY}, {FORCE_CHANGE_SHORT_LEGACY_PASSWORD_KEY}, \
          {LOGIN_THROTTLE_ACCOUNT_KEY}, {LOGIN_THROTTLE_ADDRESS_KEY}, \
-         {PASSWORD_HASHING_KEY} (permits, wait_secs), \
+         {PASSWORD_HASHING_KEY} (permits, wait_secs), {SETUP_LOCK_TIMEOUT_MS_KEY}, \
          {IMAGE_OPTIMISATION_PIXEL_BUDGET_KEY}, \
          {IMAGE_OPTIMISATION_PNG_KEY}, {IMPORT_SOURCE_DATABASE_URL_KEY}, {MEDIA_KEY} \
          (root, tmp_dir, trash_dir, min_free_bytes, public_base_url, serve_storage) and \
@@ -847,7 +889,9 @@ impl Settings {
     /// encryption key that is not base64 of at least 64 bytes, an absolute
     /// session limit below 7,200 s, a credential lifetime of 0 s, a sign-in
     /// throttle that [`AccountThrottle::new`] refuses, hashing limits that
-    /// [`HashPermits::fixed`] or [`HashWait::new`] refuses, a PNG effort that
+    /// [`HashPermits::fixed`] or [`HashWait::new`] refuses, a bound of the
+    /// queue set-up's lock wait that [`SetupLockTimeout::new`] refuses, a PNG
+    /// effort that
     /// [`PngEffort::new`] refuses, a pixel budget of 0, a public media base
     /// URL or a public site address that [`BaseUrl::parse`] refuses, or media
     /// directories that [`check_media_dirs`] refuses.
@@ -1020,6 +1064,74 @@ mod tests {
     /// The `password_hashing` value of the committed configurations.
     fn password_hashing() -> Value {
         json!({ "permits": "auto", "wait_secs": 5 })
+    }
+
+    /// The `job_queue` value of the committed configurations.
+    fn job_queue() -> Value {
+        json!({ "setup_lock_timeout_ms": 2000 })
+    }
+
+    /// A complete section whose `job_queue` is `job_queue`.
+    fn with_job_queue(job_queue: Value) -> Value {
+        let mut section = section("x", &metrics());
+        section["job_queue"] = job_queue;
+        section
+    }
+
+    #[test]
+    fn the_queue_set_up_s_lock_wait_is_bounded_in_milliseconds() {
+        for millis in [100, 2000, 10_000] {
+            let section = with_job_queue(json!({ "setup_lock_timeout_ms": millis }));
+            let settings = Settings::from_section(Some(&section)).expect("valid");
+            assert_eq!(settings.job_queue.setup_lock_timeout_ms.millis(), millis);
+        }
+        for (value, problem) in [
+            (
+                json!(0),
+                "is 0; set a whole number of milliseconds from 100 to 10000",
+            ),
+            (json!(99), "is 99; set a whole number of milliseconds"),
+            (
+                json!(10_001),
+                "is 10001; set a whole number of milliseconds",
+            ),
+            (json!(-1), "invalid value: integer `-1`"),
+            (json!("2s"), "invalid type: string"),
+            (json!(null), "invalid type: null"),
+        ] {
+            let found = invalid(&with_job_queue(json!({ "setup_lock_timeout_ms": value })));
+            assert_eq!(found.0, SETUP_LOCK_TIMEOUT_MS_KEY, "{value}: {}", found.1);
+            assert!(found.1.starts_with(problem), "{value}: {}", found.1);
+        }
+        // No default, and no other key.
+        for (job_queue, path, problem) in [
+            (
+                json!({}),
+                "settings.job_queue".to_owned(),
+                "missing field `setup_lock_timeout_ms`",
+            ),
+            (
+                json!({ "setup_lock_timeout_ms": 2000, "statement_timeout_ms": 1 }),
+                "settings.job_queue.statement_timeout_ms".to_owned(),
+                "unknown field `statement_timeout_ms`",
+            ),
+        ] {
+            let found = invalid(&with_job_queue(job_queue));
+            assert_eq!(found.0, path, "{}", found.1);
+            assert!(found.1.starts_with(problem), "{}", found.1);
+        }
+        let mut section = section("x", &metrics());
+        section
+            .as_object_mut()
+            .expect("an object")
+            .remove("job_queue");
+        let found = invalid(&section);
+        assert_eq!(found.0, SETTINGS_KEY, "{}", found.1);
+        assert!(
+            found.1.starts_with("missing field `job_queue`"),
+            "{}",
+            found.1
+        );
     }
 
     /// A complete section whose `login_throttle.<part>.<key>` is `value`, or
@@ -1259,6 +1371,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "job_queue": job_queue(),
             "image_optimisation": image_optimisation(),
             "media": media,
             "public_site_url": SITE_URL,
@@ -1291,6 +1404,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "job_queue": job_queue(),
             "image_optimisation": image_optimisation(),
             "import": { "source_database_url": source },
             "media": media(),
@@ -1314,6 +1428,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "job_queue": job_queue(),
             "image_optimisation": { "pixel_budget": 50_000_000, "png": png },
             "import": import(),
             "media": media(),
@@ -1329,6 +1444,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "job_queue": job_queue(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
@@ -1344,6 +1460,7 @@ mod tests {
             "admin_auth": admin_auth_with_key(key),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "job_queue": job_queue(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
@@ -1431,6 +1548,9 @@ mod tests {
                     permits: HashPermits::AUTO,
                     wait_secs: HashWait::new(5).expect("in range"),
                 },
+                job_queue: JobQueueSettings {
+                    setup_lock_timeout_ms: SetupLockTimeout::new(2000).expect("in range"),
+                },
                 login_throttle: LoginThrottleSettings {
                     account: AccountThrottle::new(
                         NonZeroU16::new(5).expect("positive"),
@@ -1479,6 +1599,7 @@ mod tests {
             "admin_auth": admin_auth,
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "job_queue": job_queue(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),
@@ -1657,6 +1778,7 @@ mod tests {
                 "admin_auth": admin_auth(),
                 "login_throttle": login_throttle(),
                 "password_hashing": password_hashing(),
+                "job_queue": job_queue(),
                 "image_optimisation": image_optimisation(),
                 "import": {},
                 "media": media(),
@@ -1672,6 +1794,7 @@ mod tests {
                 "admin_auth": admin_auth(),
                 "login_throttle": login_throttle(),
                 "password_hashing": password_hashing(),
+                "job_queue": job_queue(),
                 "image_optimisation": image_optimisation(),
                 "import": { "source_database_url": "", "source_url": "" },
                 "media": media(),
@@ -1726,6 +1849,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "job_queue": job_queue(),
             "image_optimisation": image_optimisation(),
             "import": import(),
         });
@@ -1883,6 +2007,7 @@ mod tests {
                 "admin_auth": admin_auth(),
                 "login_throttle": login_throttle(),
                 "password_hashing": password_hashing(),
+                "job_queue": job_queue(),
                 "image_optimisation": { "pixel_budget": value, "png": png() },
                 "media": media(),
                 "public_site_url": SITE_URL,
@@ -1900,6 +2025,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "job_queue": job_queue(),
             "image_optimisation": { "png": png() },
             "media": media(),
             "public_site_url": SITE_URL,
@@ -1933,6 +2059,7 @@ mod tests {
                     "admin_auth": admin_auth(),
                     "login_throttle": login_throttle(),
                     "password_hashing": password_hashing(),
+                    "job_queue": job_queue(),
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
@@ -1948,6 +2075,7 @@ mod tests {
                     "admin_auth": admin_auth(),
                     "login_throttle": login_throttle(),
                     "password_hashing": password_hashing(),
+                    "job_queue": job_queue(),
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
@@ -1992,6 +2120,7 @@ mod tests {
                     "admin_auth": {},
                     "login_throttle": login_throttle(),
                     "password_hashing": password_hashing(),
+                    "job_queue": job_queue(),
                     "image_optimisation": image_optimisation(),
                     "import": import(),
                     "media": media(),
@@ -2085,6 +2214,7 @@ mod tests {
                     "admin_auth": admin_auth(),
                     "login_throttle": login_throttle(),
                     "password_hashing": password_hashing(),
+                    "job_queue": job_queue(),
                     "import": import(),
                     "media": media(),
                     "public_site_url": SITE_URL,
@@ -2451,6 +2581,7 @@ mod tests {
             "admin_auth": admin_auth(),
             "login_throttle": login_throttle(),
             "password_hashing": password_hashing(),
+            "job_queue": job_queue(),
             "image_optimisation": image_optimisation(),
             "import": import(),
             "media": media(),

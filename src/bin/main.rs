@@ -15,7 +15,10 @@
 //! Loco's job queue table with Loco's own set-up, as a start does, so that a
 //! recreated and migrated database has it before any start (ADR 0075,
 //! `workers::queue_table`). Loco's CLI has no hook after a command, so this
-//! runs here, once `cli::main` has returned.
+//! runs here, once `cli::main` has returned. The set-up waits at most
+//! `settings.job_queue.setup_lock_timeout_ms` for its locks, so that the
+//! readers of the table never wait behind it for longer, and the command
+//! exits with 1 when it gave up (ADR 0076).
 
 use std::process::ExitCode;
 
