@@ -44,8 +44,9 @@
  * („Felhasználók”), the list and the create and edit forms of the labels
  * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”) and of the menu
  * items („Információk menü”, a flat list until the tree lands), the
- * lists of the colleagues („Munkatársak”), the roles („Szerepkörök”) and
- * the permissions („Jogosultságok”), the media library („Médiatár”), the global trash
+ * lists of the colleagues („Munkatársak”), the events („Események”), the
+ * roles („Szerepkörök”) and the permissions („Jogosultságok”), the media
+ * library („Médiatár”), the global trash
  * („Lomtár”), and the activity log („Tevékenységnapló”).
  */
 import type { QueryClient } from "@tanstack/react-query"
@@ -86,6 +87,8 @@ import { AuthorCreate, AuthorEdit } from "@/resources/authors/AuthorForm"
 import { AuthorList } from "@/resources/authors/AuthorList"
 import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
 import { ColleagueList } from "@/resources/colleagues/ColleagueList"
+import { EVENTS_RESOURCE } from "@/resources/events/event-handlers"
+import { EventList } from "@/resources/events/EventList"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
 import { LabelCreate, LabelEdit } from "@/resources/labels/LabelForm"
 import { LabelList } from "@/resources/labels/LabelList"
@@ -287,6 +290,11 @@ export function AdminApp({
         name={COLLEAGUES_RESOURCE}
         list={ColleagueList}
         recordRepresentation="name"
+      />
+      <Resource
+        name={EVENTS_RESOURCE}
+        list={EventList}
+        recordRepresentation="title"
       />
       <Resource name={ROLES_RESOURCE} list={RoleList} />
       <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />

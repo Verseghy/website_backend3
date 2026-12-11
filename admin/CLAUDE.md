@@ -233,7 +233,11 @@ ADR 0005 (bindings) before changing anything here.
   back the other filters. Its calendar popup is still the browser's: the
   popup's language and its first weekday follow the browser, not §5's Monday.
   A day or an instant that a screen shows goes through
-  `formatDay` or `formatInstant` of `src/i18n/dates.ts`.
+  `formatDay` or `formatInstant` of `src/i18n/dates.ts`, and an event's
+  start or end, which the server sends as a Budapest wall time
+  (`EventWallTime`, ADR 0010), through `formatWallTime`, which converts
+  nothing: never read a wall time as a `Date`, which would put it in the
+  browser's time zone.
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice
   to set it to `false` does not apply (the copied files use `import type`, and
   `npm run typecheck` passes with it on).

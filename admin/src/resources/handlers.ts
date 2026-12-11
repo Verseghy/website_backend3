@@ -32,6 +32,7 @@ import {
   MENU_ITEMS_RESOURCE,
   createMenuItemHandlers,
 } from "./menu-items/menu-item-handlers"
+import { EVENTS_RESOURCE, createEventHandlers } from "./events/event-handlers"
 import { PAGES_RESOURCE, createPageHandlers } from "./pages/page-handlers"
 import {
   PERMISSIONS_RESOURCE,
@@ -60,6 +61,7 @@ export function createResourceHandlers(): Readonly<
     [PAGES_RESOURCE]: createPageHandlers(),
     [MENU_ITEMS_RESOURCE]: createMenuItemHandlers(),
     [COLLEAGUES_RESOURCE]: createColleagueHandlers(),
+    [EVENTS_RESOURCE]: createEventHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
     [USERS_RESOURCE]: createUserHandlers(),

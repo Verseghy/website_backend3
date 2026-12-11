@@ -2,7 +2,14 @@
 import fc from "fast-check"
 import { describe, expect, it } from "vitest"
 
-import { formatDay, formatInstant, isInstant, parseDay } from "./dates"
+import {
+  formatDay,
+  formatInstant,
+  formatWallTime,
+  isInstant,
+  isWallTime,
+  parseDay,
+} from "./dates"
 
 /** Any day the server takes, 0001-01-01 to 9999-12-31, as `YYYY-MM-DD`. */
 const isoDay = fc
@@ -96,6 +103,137 @@ describe("isInstant", () => {
     expect(isInstant("2026-10-24T12:05:00.123456Z")).toBe(true)
     for (const value of ["", "soha", null, undefined, 0, {}]) {
       expect(isInstant(value)).toBe(false)
+    }
+  })
+})
+
+/**
+ * Any wall time in the form the server sends, years 0001 to 9999, whole
+ * seconds: the UTC reading of a `Date`, with a space for the `T`.
+ */
+const wallTime = fc
+  .date({
+    min: new Date("0001-01-01T00:00:00Z"),
+    max: new Date("9999-12-31T23:59:59Z"),
+    noInvalidDate: true,
+  })
+  .map((date) => date.toISOString().slice(0, 19).replace("T", " "))
+
+describe("isWallTime", () => {
+  it.each([
+    "2026-10-24 14:05:00",
+    "2026-12-01 00:00:00",
+    "2026-12-01 23:59:59",
+    "2028-02-29 08:00:00",
+    "0001-01-01 00:00:00",
+    // The form only: the server never sends a time that the spring change
+    // skips, but the text has the form.
+    "2026-03-29 02:30:00",
+  ])("takes %j", (text) => {
+    expect(isWallTime(text)).toBe(true)
+  })
+
+  it.each([
+    "",
+    "2026-10-24",
+    "2026-10-24 14:05",
+    "2026-10-24T14:05:00",
+    "2026-10-24 14:05:00Z",
+    "2026-10-24 14:05:00+02:00",
+    "2026-10-24 14:05:00.5",
+    " 2026-10-24 14:05:00",
+    "2026-10-24 14:05:00\n",
+    "2026-02-29 08:00:00",
+    "2026-13-01 08:00:00",
+    "2026-10-00 08:00:00",
+    "0000-01-01 00:00:00",
+    "2026-10-24 24:00:00",
+    "2026-10-24 14:60:00",
+    // No leap second, as the server's `EventWallTime` reads none.
+    "2026-12-31 23:59:60",
+    "2026. 10. 24. 14:05",
+  ])("refuses %j", (text) => {
+    expect(isWallTime(text)).toBe(false)
+  })
+
+  it("refuses what is no text", () => {
+    for (const value of [null, undefined, 0, {}, ["2026-10-24 14:05:00"]]) {
+      expect(isWallTime(value)).toBe(false)
+    }
+  })
+
+  it("takes every wall time the server can send", () => {
+    fc.assert(
+      fc.property(wallTime, (text) => {
+        expect(isWallTime(text)).toBe(true)
+      })
+    )
+  })
+
+  it("takes only texts in the form", () => {
+    fc.assert(
+      fc.property(fc.string({ unit: "binary" }), (text) => {
+        if (isWallTime(text)) {
+          expect(text).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+        }
+      })
+    )
+  })
+})
+
+describe("formatWallTime", () => {
+  it.each([
+    ["2026-10-24 14:05:00", "2026. 10. 24. 14:05"],
+    // The seconds are left out, as `formatInstant` leaves them out.
+    ["2026-01-04 09:05:59", "2026. 01. 04. 09:05"],
+    // A whole-day event (EVT-03).
+    ["2026-12-01 00:00:00", "2026. 12. 01. 00:00"],
+    ["2026-12-01 23:59:00", "2026. 12. 01. 23:59"],
+    // The repeated autumn hour reads as the server sends it.
+    ["2026-10-25 02:15:00", "2026. 10. 25. 02:15"],
+  ])("writes %s as it is, without converting it", (wall, text) => {
+    expect(formatWallTime(wall)).toBe(text)
+  })
+
+  it("writes the form that formatInstant gives for the same Budapest time", () => {
+    // 12:05 UTC is 14:05 in Budapest on 2026-10-24.
+    expect(formatWallTime("2026-10-24 14:05:00")).toBe(
+      formatInstant("2026-10-24T12:05:00Z")
+    )
+  })
+
+  it("writes the form that Intl gives for hu-HU, whatever the time", () => {
+    // Read in UTC, Intl writes the wall time itself; years from 1000 on,
+    // which Intl writes with four digits.
+    const intl = new Intl.DateTimeFormat("hu-HU", {
+      timeZone: "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+    fc.assert(
+      fc.property(
+        wallTime.filter((text) => text >= "1000"),
+        (text) => {
+          expect(formatWallTime(text)).toBe(
+            intl.format(new Date(`${text.replace(" ", "T")}Z`))
+          )
+        }
+      )
+    )
+  })
+
+  it("leaves a text that is no wall time as it is", () => {
+    for (const text of [
+      "",
+      "holnap",
+      "2026-10-24T14:05:00Z",
+      "2026-02-29 08:00:00",
+    ]) {
+      expect(formatWallTime(text)).toBe(text)
     }
   })
 })

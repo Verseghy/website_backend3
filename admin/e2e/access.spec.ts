@@ -11,11 +11,12 @@
  * server, so the sidebar's questions add no request: the test counts the
  * admin API requests of a page load. The server's access table
  * (`RESOURCE_ACCESS` in `src/domain/authz.rs`) has the rows of the posts, the
- * labels, the authors, the pages, the menu items, the colleagues, the roles,
- * the permissions, the users and the media library, so the check of the
- * map's lists runs on them. The sidebar links every resource the admin
- * registers whose row offers `list`: so far „Bejegyzések”, „Címkék”,
- * „Szerzők”, „Oldalak”, „Információk menü”, „Munkatársak”, „Szerepkörök”,
+ * labels, the authors, the pages, the menu items, the colleagues, the
+ * events, the roles, the permissions, the users and the media library, so
+ * the check of the map's lists runs on them. The sidebar links every
+ * resource the admin registers whose row offers `list`: so far
+ * „Bejegyzések”, „Címkék”, „Szerzők”, „Oldalak”, „Információk menü”,
+ * „Munkatársak”, „Események”, „Szerepkörök”,
  * „Jogosultságok”, „Felhasználók” and „Médiatár”. The
  * redirect to the access-denied page needs a resource and an account that
  * may not list it, which the seed does not create, so the test opens the
@@ -103,6 +104,7 @@ test.describe("the access map", () => {
       ["pages", "Oldalak"],
       ["menu_items", "Információk menü"],
       ["colleagues", "Munkatársak"],
+      ["events", "Események"],
       ["roles", "Szerepkörök"],
       ["permissions", "Jogosultságok"],
       ["users", "Felhasználók"],

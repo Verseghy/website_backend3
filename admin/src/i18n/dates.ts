@@ -1,7 +1,8 @@
 /**
  * Days and instants in the Hungarian forms of ADR 0021 §5: a day is
  * `2026. 10. 24.`, a date and time `2026. 10. 24. 14:05` in Europe/Budapest
- * (ADR 0010). The API only ever sees ISO 8601.
+ * (ADR 0010). The API only ever sees ISO 8601, and an event's start and end
+ * as the Budapest wall time `YYYY-MM-DD HH:MM:SS`, which the server converts.
  */
 
 /** A day as the API writes it: `YYYY-MM-DD`. */
@@ -92,4 +93,51 @@ export function formatInstant(instant: string): string {
  */
 export function isInstant(value: unknown): value is string {
   return typeof value === "string" && !Number.isNaN(Date.parse(value))
+}
+
+/**
+ * An event's start or end as the API writes it: the Europe/Budapest wall time
+ * `YYYY-MM-DD HH:MM:SS` (ADR 0010, `EventWallTime` of the bindings).
+ */
+const WALL_TIME = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/
+
+/**
+ * Whether a value is a wall time in the API's form, which
+ * {@link formatWallTime} writes in the Hungarian form.
+ *
+ * It checks the form only, as the server's `EventWallTime` reads it: a day of
+ * the calendar from year 1, hours 00 to 23, minutes and seconds 00 to 59 (no
+ * leap second). Whether Budapest's clocks show that time is the server's
+ * question: it never sends a time that the spring change skips.
+ *
+ * @param value - any value, such as a member of a JSON answer.
+ * @returns `true` for a text such as `2026-10-24 14:05:00`.
+ */
+export function isWallTime(value: unknown): value is string {
+  if (typeof value !== "string") {
+    return false
+  }
+  const [, year, month, day, hour, minute, second] = WALL_TIME.exec(value) ?? []
+  return (
+    year !== undefined &&
+    isCalendarDay(Number(year), Number(month), Number(day)) &&
+    Number(hour) <= 23 &&
+    Number(minute) <= 59 &&
+    Number(second) <= 59
+  )
+}
+
+/**
+ * Writes an event's wall time as ADR 0021 §5's date and time.
+ *
+ * The text already is Budapest's time, so nothing converts it: the browser's
+ * own time zone never moves it. The seconds, which the date and time form
+ * does not show, are left out, as {@link formatInstant} leaves them out.
+ *
+ * @param wall - the wall time as the API sends it, `YYYY-MM-DD HH:MM:SS`.
+ * @returns the time such as `2026. 10. 24. 14:05`; any other text unchanged,
+ *   so that a cell never hides what the answer held.
+ */
+export function formatWallTime(wall: string): string {
+  return isWallTime(wall) ? wall.replace(WALL_TIME, "$1. $2. $3. $4:$5") : wall
 }

@@ -2984,6 +2984,99 @@
       "record": null,
       "access": ["list", "show"],
       "expected": false
+    },
+    {
+      "name": "a secretary lists the events",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "a secretary shows an event",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "show",
+      "record": { "id": 4 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit events alone lists the events",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "the admin role lists the events",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "events",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "a supervisor lists no events",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "events",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit canteens and edit colleagues show no event",
+      "permissions": ["edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "show",
+      "record": { "id": 4 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the event forms are not offered before their routes exist",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "create",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": false
     }
   ]
 }
