@@ -38,6 +38,7 @@ const COLLEAGUES: readonly ColleagueResponse[] = [
     awards: null,
     image: "/storage/colleagues_images/0f1e.png",
     category: "management",
+    version: "2026-12-10T08:00:00.000001Z",
   },
   {
     id: 1,
@@ -48,10 +49,11 @@ const COLLEAGUES: readonly ColleagueResponse[] = [
     awards: null,
     image: null,
     category: "maintenance",
+    version: "2026-12-10T09:00:00.000001Z",
   },
 ]
 
-/** An invented account that may list and read colleagues. */
+/** An invented account that may list, read, create and edit colleagues. */
 const ME: MeResponse = {
   pid: "5d2f8b61-90c3-4e7a-b1d4-6c8e0f2a3b4c",
   name: "Próba Szerkesztő",
@@ -62,7 +64,7 @@ const ME: MeResponse = {
   is_admin: false,
   totp_enabled: false,
   version: "2026-12-09T08:00:00.000001Z",
-  access: { colleagues: ["list", "show"] },
+  access: { colleagues: ["list", "show", "create", "edit"] },
 }
 
 /** The default first request: page 1 of 25, by name, A to Zs. */
@@ -89,6 +91,9 @@ function mountAdmin(
         return Response.json(me)
       case "/api/admin/colleagues":
         return Response.json({ data: colleagues, total: colleagues.length })
+      // The edit form that a row opens.
+      case "/api/admin/colleagues/2":
+        return Response.json(colleagues[0])
       default:
         throw new Error(`unexpected request: ${pathname}`)
     }
@@ -181,6 +186,7 @@ describe("the „Munkatársak” list", () => {
       fields.jobs,
       fields.image,
       fields.category,
+      "",
     ])
     // Markup in the jobs is shown as text.
     expect(full.map((cell) => cell.textContent)).toEqual([
@@ -188,6 +194,7 @@ describe("the „Munkatársak” list", () => {
       "<b>Igazgató</b>",
       "",
       "Vezetőség",
+      hu.ra.action.edit,
     ])
     expect(
       within(full[2]).getByRole("img", { name: "Dr. Csiga Próba képe" })
@@ -198,6 +205,7 @@ describe("the „Munkatársak” list", () => {
       "",
       "",
       "Karbantartók, portások, takarítók",
+      hu.ra.action.edit,
     ])
     expect(within(bare[2]).queryByRole("img")).toBeNull()
   })
@@ -264,17 +272,37 @@ describe("the „Munkatársak” list", () => {
     })
   })
 
-  it("offers no export, no „Új”, no row selection and no record page", async () => {
-    const { router, queryClient } = mountAdmin("/admin/colleagues")
+  it("offers „Új” and opens a row's edit page, by a click or its link, and no export or row selection", async () => {
+    const { router } = mountAdmin("/admin/colleagues")
     const cell = await screen.findByText("Dr. Csiga Próba")
-    await accessChecksAnswered(queryClient)
+    expect(
+      await screen.findByRole("link", { name: hu.ra.action.create })
+    ).toHaveAttribute("href", "/admin/colleagues/create")
+    expect(
+      (await screen.findAllByRole("link", { name: hu.ra.action.edit })).map(
+        (link) => link.getAttribute("href")
+      )
+    ).toEqual(["/admin/colleagues/2", "/admin/colleagues/1"])
     expect(
       screen.queryByRole("button", { name: hu.ra.action.export })
     ).toBeNull()
+    expect(screen.queryAllByRole("checkbox")).toEqual([])
+    await userEvent.click(cell)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/colleagues/2")
+    })
+  })
+
+  it("offers neither form to an account that may only read", async () => {
+    const { router, queryClient } = mountAdmin("/admin/colleagues", {
+      ...ME,
+      access: { colleagues: ["list", "show"] },
+    })
+    const cell = await screen.findByText("Dr. Csiga Próba")
+    await accessChecksAnswered(queryClient)
     for (const name of [hu.ra.action.create, hu.ra.action.edit]) {
       expect(screen.queryByRole("link", { name })).toBeNull()
     }
-    expect(screen.queryAllByRole("checkbox")).toEqual([])
     await userEvent.click(cell)
     expect(router.state.location.pathname).toBe("/admin/colleagues")
   })

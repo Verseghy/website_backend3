@@ -657,9 +657,21 @@ export const hu = {
       fields: {
         name: "Név",
         jobs: "Beosztás",
+        subjects: "Tantárgyak",
+        // Free text, the colleague's other tasks at the school; never
+        // „Szerepkör”, which is an account's role (ADR 0021 §6).
+        roles: "Feladatok",
+        awards: "Kitüntetések",
         image: "Kép",
         // Shown as `enums.colleague_category`.
         category: "Kategória",
+      },
+      // The help texts under the inputs (SHR-08).
+      help: {
+        // Parity COL-04: the public page splits the awards on the line
+        // breaks.
+        awards:
+          "Soronként egy kitüntetést írj: a honlap minden sort külön kitüntetésként mutat.",
       },
       // The thumbnail's alternative text; `name` is the colleague's name.
       image_alt: "%{name} képe",

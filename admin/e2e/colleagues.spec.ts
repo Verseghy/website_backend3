@@ -112,19 +112,22 @@ test.describe("the „Munkatársak” list", () => {
     expect(BY_NAME.length).toBe(SEED_COLLEAGUES.length)
 
     // A colleague without jobs or an image, and one with jobs: each
-    // category by its heading on the public page.
+    // category by its heading on the public page, and the link to the edit
+    // form, which the seed account is offered.
     const rows = page.locator("table tbody tr")
     await expect(rows.nth(0).locator("td")).toHaveText([
       "Ábra Próba",
       "",
       "",
       "Nevelő, oktató munkát közvetlenül segítők",
+      "Szerkesztés",
     ])
     await expect(rows.nth(5).locator("td")).toHaveText([
       "Zúgó Próba",
       "Portás",
       "",
       "Karbantartók, portások, takarítók",
+      "Szerkesztés",
     ])
 
     const thumbnail = page.getByRole("img", { name: "Dr. Csiga Próba képe" })

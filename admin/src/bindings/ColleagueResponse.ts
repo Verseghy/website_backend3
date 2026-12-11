@@ -2,7 +2,8 @@
 import type { ColleagueCategory } from "./ColleagueCategory";
 
 /**
- * A colleague as the admin reads it, in the „Munkatársak” list.
+ * A colleague as the admin reads it, in the „Munkatársak” list and on the
+ * colleague's own form.
  *
  * The list sorts on the fields of the same name: `name`, `jobs`, `image`,
  * `category` and `id`; it refuses a sort on any other field.
@@ -42,4 +43,10 @@ image: string | null,
 /**
  * The heading of the public page that the colleague is listed under.
  */
-category: ColleagueCategory, };
+category: ColleagueCategory, 
+/**
+ * The version of the record that this answer shows, its `updated_at` as
+ * an RFC 3339 instant in UTC: an update sends it back unchanged as
+ * `version` (ADR 0064). Compare it only for equality, as text.
+ */
+version: string, };

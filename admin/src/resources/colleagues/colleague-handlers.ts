@@ -1,23 +1,43 @@
 /**
  * The data-provider handlers of the colleagues, „munkatársak” (parity
- * COL-01): the generic list reads of `src/data-provider/list-handlers.ts`
- * over `/api/admin/colleagues`, with the reader of one colleague.
+ * COL-01, COL-02, COL-04): the generic list reads of
+ * `src/data-provider/list-handlers.ts` and saves of
+ * `src/data-provider/write-handlers.ts` over `/api/admin/colleagues`, with
+ * the reader of one colleague and the writer of its request, and the history
+ * of `src/data-provider/history-handlers.ts`.
  *
- * The server answers a colleague as the `ColleagueResponse` binding; the list
- * and the record routes let in `edit colleagues` (ADR 0007 §4). The forms,
- * the image upload and the trash come with their own slices.
+ * The server answers a colleague as the `ColleagueResponse` binding; a create
+ * and an update send the `ColleagueRequest` binding. Every route lets in
+ * `edit colleagues` (ADR 0007 §4). The image upload and the trash come with
+ * their own slices.
  */
 import type { ColleagueCategory } from "@/bindings/ColleagueCategory"
+import type { ColleagueRequest } from "@/bindings/ColleagueRequest"
 import type { ColleagueResponse } from "@/bindings/ColleagueResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
+import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
+import { isVersion } from "@/data-provider/stale-save"
+import { createWriteHandlers } from "@/data-provider/write-handlers"
 
 /** The ra-core resource name of the colleagues, as the access map names it. */
 export const COLLEAGUES_RESOURCE = "colleagues"
 
 /** The colleagues' path below the admin API. */
 export const COLLEAGUES_PATH = "/colleagues"
+
+/**
+ * The categories in the order of the public page's headings, the order that
+ * the form offers them in.
+ */
+export const COLLEAGUE_CATEGORIES: readonly ColleagueCategory[] = [
+  "management",
+  "teachers",
+  "lecturers",
+  "administration",
+  "maintenance",
+]
 
 /**
  * What every colleague image's address starts with: the server sends it
@@ -68,14 +88,14 @@ function isOptionalText(value: unknown): value is string | null {
  * @returns the colleague, with exactly the binding's fields, when `id` is a
  *   record id, `name` a string, `jobs`, `subjects`, `roles` and `awards` each
  *   a string or `null`, `image` an address below
- *   `/storage/colleagues_images/` or `null`, and `category` one of the five
- *   categories; otherwise `undefined`.
+ *   `/storage/colleagues_images/` or `null`, `category` one of the five
+ *   categories, and `version` a version (`isVersion`); otherwise `undefined`.
  */
 export function parseColleague(value: unknown): ColleagueResponse | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined
   }
-  const { id, name, jobs, subjects, roles, awards, image, category } =
+  const { id, name, jobs, subjects, roles, awards, image, category, version } =
     value as Record<string, unknown>
   if (
     !isRecordId(id) ||
@@ -86,22 +106,73 @@ export function parseColleague(value: unknown): ColleagueResponse | undefined {
     !isOptionalText(awards) ||
     (image !== null &&
       (typeof image !== "string" || !image.startsWith(COLLEAGUE_IMAGES))) ||
-    !isColleagueCategory(category)
+    !isColleagueCategory(category) ||
+    !isVersion(version)
   ) {
     return undefined
   }
-  return { id, name, jobs, subjects, roles, awards, image, category }
+  return {
+    id,
+    name,
+    jobs,
+    subjects,
+    roles,
+    awards,
+    image,
+    category,
+    version,
+  }
+}
+
+/**
+ * The text of an optional input, as the request sends it.
+ *
+ * @param value - the input's value in ra-core's form values.
+ * @returns the text, or `null` for an emptied input (ra-core's `null`) or
+ *   anything that is no text; the server stores an empty text as none too.
+ */
+function optionalText(value: unknown): string | null {
+  return typeof value === "string" ? value : null
+}
+
+/**
+ * The request that creates or saves a colleague, from the form's values.
+ *
+ * @param data - ra-core's form values: the six fields and, on an edit, the
+ *   rest of the record, its image and version among them.
+ * @returns the `ColleagueRequest` binding's six members and nothing else: an
+ *   emptied name is sent as `""` and a category that is not chosen as
+ *   `null`, which the server refuses at their inputs, and an emptied free
+ *   text as `null`. The server trims the texts and keeps their inner line
+ *   breaks, so the awards stay one per line. The image is not sent: a save
+ *   leaves it as it is.
+ */
+export function colleagueRequest(
+  data: Readonly<Record<string, unknown>>
+): ColleagueRequest {
+  const { name, jobs, subjects, roles, category, awards } = data
+  return {
+    name: typeof name === "string" ? name : "",
+    jobs: optionalText(jobs),
+    subjects: optionalText(subjects),
+    roles: optionalText(roles),
+    category: isColleagueCategory(category) ? category : null,
+    awards: optionalText(awards),
+  }
 }
 
 /**
  * Builds the colleagues' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne` and `getMany` for `colleagues`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the
+ *   history methods for `colleagues`.
  */
 export function createColleagueHandlers(): ResourceHandlers {
-  return createListHandlers({
-    path: COLLEAGUES_PATH,
-    parseRow: parseColleague,
-  })
+  const resource = { path: COLLEAGUES_PATH, parseRow: parseColleague }
+  return {
+    ...createListHandlers(resource),
+    ...createWriteHandlers({ ...resource, toRequest: colleagueRequest }),
+    ...createHistoryHandlers(COLLEAGUES_PATH),
+  }
 }

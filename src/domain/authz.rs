@@ -778,10 +778,10 @@ pub struct ResourceAccess {
 ///   menu` (ADR 0018 §3.3: "Every menu operation requires `edit menu`"), the
 ///   „Információk menü” screen. The tree, the moves and the trash add their
 ///   actions with their routes.
-/// - `colleagues`: `list` and `show`, for `edit colleagues`, the
-///   secretary's permission (ADR 0007 §4), the „Munkatársak” screen. The
-///   forms, the image upload and the trash add their actions with their
-///   routes.
+/// - `colleagues`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   colleagues`, the secretary's permission (ADR 0007 §4), the
+///   „Munkatársak” screen. The image upload and the trash come with their
+///   own slices.
 /// - `events`: `list` and `show`, for `edit events`, the secretary's
 ///   permission (ADR 0007 §4), the „Események” screen. The forms and the
 ///   trash add their actions with their routes.
@@ -1048,6 +1048,18 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ),
             ActionRule::new(
                 AccessAction::Show,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
                 &[Requirement::Permission(Permission::EditColleagues)],
             ),
         ],
@@ -2775,15 +2787,15 @@ mod tests {
     }
 
     #[test]
-    fn the_colleagues_row_offers_the_list_and_the_record_to_edit_colleagues_only() {
+    fn the_colleagues_row_offers_the_list_the_forms_and_the_history_to_edit_colleagues_only() {
         // ADR 0007 §2, §4: the secretary and the admin hold `edit
         // colleagues`; the writer and the supervisor do not.
-        let reader: &[&str] = &["list", "show"];
+        let editor: &[&str] = &["list", "show", "create", "edit", "history"];
         for (grants, expected) in [
-            (account(&[Role::Secretary], &[]), reader),
-            (account(&[Role::Admin], &[]), reader),
-            (account(&[], &[Permission::EditColleagues]), reader),
-            (account(&[], &Permission::ALL), reader),
+            (account(&[Role::Secretary], &[]), editor),
+            (account(&[Role::Admin], &[]), editor),
+            (account(&[], &[Permission::EditColleagues]), editor),
+            (account(&[], &Permission::ALL), editor),
             (account(&[Role::Writer], &[]), &[]),
             (account(&[Role::Supervisor], &[]), &[]),
             (

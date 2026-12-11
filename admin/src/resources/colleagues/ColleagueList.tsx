@@ -19,11 +19,15 @@
  * title and the sidebar entry `resources.colleagues.name`, and a category
  * is shown by the public page's heading for it (`enums.colleague_category`,
  * parity COL-02, ADR 0021 §6). A name or jobs longer than 40 characters is
- * cut (SHR-05). A row opens nothing yet and the list selects no rows: the
- * forms and the trash come with their own slices.
+ * cut (SHR-05). For an account that the access map offers the forms, „Új”
+ * opens the create form, and a row, or its „Szerkesztés” link, the
+ * colleague's edit form (`./ColleagueForm.tsx`); for any other account a row
+ * opens nothing. The list selects no rows: the trash comes with its own
+ * slice.
  */
 import type { SortPayload } from "ra-core"
 
+import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { ColleagueResponse } from "@/bindings/ColleagueResponse"
 import { DataTable, SearchInput } from "@/components/admin"
 import { SEARCH_PARAM } from "@/data-provider/list-contract"
@@ -67,7 +71,9 @@ export function ColleagueList() {
       sort={COLLEAGUE_LIST_SORT}
       filters={COLLEAGUE_LIST_FILTERS}
     >
-      <DataTable<ColleagueResponse> rowClick={false} bulkActionButtons={false}>
+      {/* No rowClick: ra-core then opens the edit form only for an account
+          that the access map offers it. */}
+      <DataTable<ColleagueResponse> bulkActionButtons={false}>
         <DataTable.Col source="name" field={TruncatedTextField} />
         <DataTable.Col source="jobs" field={TruncatedTextField} />
         <DataTable.Col source="image">
@@ -77,6 +83,9 @@ export function ColleagueList() {
           source="category"
           render={(colleague) => <Category colleague={colleague} />}
         />
+        <DataTable.Col cellClassName="text-right">
+          <CanAccessEditButton />
+        </DataTable.Col>
       </DataTable>
     </ResourceList>
   )

@@ -48,6 +48,10 @@ import {
 import { formatDay, formatInstant } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { ActorName } from "@/resources/ActorName"
+import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
+import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
+import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
+import { USERS_RESOURCE } from "@/resources/users/user-handlers"
 
 import {
   compareFields,
@@ -70,16 +74,27 @@ const DAY_FIELD = "date"
 
 /**
  * The snapshot fields that hold English identifiers, a list of them or one,
- * with the enum that `hu.ts` names them in (ADR 0021 §6): an account's roles
- * and extra permissions, a menu item's kind and a dish's course. The map goes
- * by the field's name alone, which no other resource's snapshot uses yet; an
- * identifier that the enum does not name is shown as stored.
+ * with the enum that `hu.ts` names them in (ADR 0021 §6), by resource: an
+ * account's roles and extra permissions, a menu item's kind, a dish's course
+ * and a colleague's category. The map goes by the resource and the field's
+ * name, because two resources may give one name to different fields: a
+ * colleague's `roles` is free text, which no enum names. An identifier that
+ * the enum does not name is shown as stored.
  */
-const IDENTIFIER_FIELDS: ReadonlyMap<string, string> = new Map([
-  ["roles", "role"],
-  ["extra_permissions", "permission"],
-  ["kind", "menu_item_kind"],
-  ["course", "dish_course"],
+const IDENTIFIER_FIELDS: ReadonlyMap<
+  string,
+  ReadonlyMap<string, string>
+> = new Map([
+  [
+    USERS_RESOURCE,
+    new Map([
+      ["roles", "role"],
+      ["extra_permissions", "permission"],
+    ]),
+  ],
+  [MENU_ITEMS_RESOURCE, new Map([["kind", "menu_item_kind"]])],
+  [DISHES_RESOURCE, new Map([["course", "dish_course"]])],
+  [COLLEAGUES_RESOURCE, new Map([["category", "colleague_category"]])],
 ])
 
 /** A cell whose text may be long. */
@@ -501,8 +516,16 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
                   <Badge className="ml-2">{t("history.compare.changed")}</Badge>
                 ) : null}
               </TableHead>
-              <ValueCell name={row.name} value={row.before} />
-              <ValueCell name={row.name} value={row.after} />
+              <ValueCell
+                resource={record.resource}
+                name={row.name}
+                value={row.before}
+              />
+              <ValueCell
+                resource={record.resource}
+                name={row.name}
+                value={row.after}
+              />
             </TableRow>
           ))}
         </TableBody>
@@ -514,22 +537,25 @@ function Comparison({ record, pair, inView }: ComparisonProps) {
 /**
  * A field's value in the before/after table, as text.
  *
- * @param props - `name`: the field's name; `value`: the value.
+ * @param props - `resource`: the record's resource; `name`: the field's
+ *   name; `value`: the value.
  * @returns the cell; an empty value is named as such, a day has the Hungarian
- *   form (ADR 0021 §5), and a role, a permission, a menu item's kind or a
- *   dish's course its Hungarian name. One that this build does not know any
- *   more stays as stored.
+ *   form (ADR 0021 §5), and a role, a permission, a menu item's kind, a
+ *   dish's course or a colleague's category its Hungarian name. One that this
+ *   build does not know any more stays as stored.
  */
 function ValueCell({
+  resource,
   name,
   value,
 }: {
+  readonly resource: string
   readonly name: string
   readonly value: unknown
 }) {
   const t = useT()
   const translate = useTranslate()
-  const names = IDENTIFIER_FIELDS.get(name)
+  const names = IDENTIFIER_FIELDS.get(resource)?.get(name)
   let shown = value
   // By the field's name: a title may be the text of a day, and is shown as
   // it was written.

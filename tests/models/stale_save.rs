@@ -1,6 +1,7 @@
 //! The stale-save guard on the locked row (`models::stale_save`, ADR 0064),
 //! for each entity that an admin form edits: the labels, the authors, the
-//! posts, the pages, the menu items, the dishes and the accounts.
+//! posts, the pages, the menu items, the dishes, the colleagues and the
+//! accounts.
 //!
 //! `lock_and_check` lets a save based on the stored version through and
 //! refuses one based on any other version, older or not, with the
@@ -16,7 +17,7 @@
 use backend3::{
     domain::authz::Role,
     models::{
-        authors, dishes, labels, menu_items, pages, posts,
+        authors, colleagues, dishes, labels, menu_items, pages, posts,
         stale_save::{self, BasedOn, RecordChanged, Versioned, lock_and_check},
         users,
     },
@@ -43,17 +44,19 @@ enum Table {
     Pages,
     MenuItems,
     Dishes,
+    Colleagues,
     Users,
 }
 
 impl Table {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
         Self::Pages,
         Self::MenuItems,
         Self::Dishes,
+        Self::Colleagues,
         Self::Users,
     ];
 
@@ -66,6 +69,7 @@ impl Table {
             Self::Pages => "pages",
             Self::MenuItems => "menu_items",
             Self::Dishes => "dishes",
+            Self::Colleagues => "colleagues",
             Self::Users => "users",
         }
     }
@@ -96,6 +100,9 @@ impl Table {
             ),
             Self::Dishes => format!(
                 "INSERT INTO dishes (name, course) VALUES ('Étel {number}', 1) RETURNING id"
+            ),
+            Self::Colleagues => format!(
+                "INSERT INTO colleagues (name, category) VALUES ('Próba {number}', 1) RETURNING id"
             ),
             Self::Users => {
                 let email = format!("proba{number}@example.test");
@@ -164,6 +171,7 @@ impl Table {
             Self::Pages => lock_and_check::<pages::Entity>(txn, id, based_on).await,
             Self::MenuItems => lock_and_check::<menu_items::Entity>(txn, id, based_on).await,
             Self::Dishes => lock_and_check::<dishes::Entity>(txn, id, based_on).await,
+            Self::Colleagues => lock_and_check::<colleagues::Entity>(txn, id, based_on).await,
             Self::Users => lock_and_check::<users::Entity>(txn, id, based_on).await,
         }
     }
