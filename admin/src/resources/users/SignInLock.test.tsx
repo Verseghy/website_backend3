@@ -446,9 +446,13 @@ describe("a credential issued on the page", () => {
    * Issues a credential with its button and dialog, waits until it is shown,
    * and closes the dialog, which hides the rest of the page while it is open.
    *
-   * @param texts - the credential's texts in `hu.ts`.
+   * @param texts - the credential's texts in `hu.ts`: its button's and dialog's
+   *   title, and its issue button.
    */
-  async function issue(texts: typeof hu.resources.users.reset_link) {
+  async function issue(texts: {
+    readonly title: string
+    readonly issue: string
+  }) {
     const user = userEvent.setup()
     await user.click(await screen.findByRole("button", { name: texts.title }))
     const dialog = within(
