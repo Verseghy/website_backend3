@@ -1529,17 +1529,15 @@ pub fn check_unlock(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TwoFactorResetGuard {
     /// The two-factor sign-in is the actor's own. It is turned off on the own
-    /// account page, with the password and a code (ADR 0006 §6). No ADR
-    /// names this guard: it is a reading that waits for the maintainer's
-    /// answer ([`check_two_factor_reset`]).
+    /// account page, with the password and a code (ADR 0006 §6, ADR 0078
+    /// §1).
     OwnAccount,
     /// The account has the `admin` role, and the actor does not (ADR 0006 §5,
     /// ADR 0007 §6).
     AdminAccount,
     /// The account holds a permission, through a role or an extra grant, that
-    /// the actor does not hold: ADR 0062 §2's comparison. No ADR names it for
-    /// a reset: it is a reading that waits for the maintainer's answer too
-    /// ([`check_two_factor_reset`]).
+    /// the actor does not hold: ADR 0062 §2's comparison, which ADR 0078 §1
+    /// applies to a reset.
     MoreRights,
 }
 
@@ -1553,28 +1551,26 @@ pub enum TwoFactorResetGuard {
 /// - `target`: the roles and grants of the account whose two-factor sign-in
 ///   is reset, as stored.
 ///
-/// Its three guards, asked in this order:
+/// Its three guards, asked in this order (ADR 0078 §1):
 ///
 /// 1. Not one's own. One's own two-factor sign-in is turned off on the own
 ///    account page, with the current password and a current code or a
 ///    recovery code (ADR 0006 §6, "Turning it off"), and a reset of one's own
-///    would get around both checks, for example at an unlocked computer. No
-///    ADR names this case. The refusal is the stricter reading, for the
-///    reason why nobody issues a credential for their own account (ADR 0062
-///    §1), and it waits for the maintainer's answer.
+///    would get around both checks, for example at an unlocked computer.
+///    Nobody issues a credential for their own account (ADR 0062 §1), for
+///    the same reason.
 /// 2. An admin's only with the `admin` role (ADR 0006 §5, ADR 0007 §6): every
 ///    permission as an extra grant is still not the role (ADR 0007 §2).
 /// 3. Only for an account none of whose effective permissions, from its roles
 ///    and its extra grants, the actor lacks: the comparison of ADR 0062 §2,
 ///    [`AccountGrants::holds_every_permission_of`], as in
-///    [`check_credential_issue`] and [`check_unlock`]. No ADR names it for a
-///    reset either. A reset shows the actor nothing with which to sign in,
-///    but it removes the account's second factor, so that its password,
-///    guessed or stolen, signs in alone afterwards: it helps a password guess
-///    at least as much as clearing a sign-in lock does, which the maintainer
-///    put under the same comparison ("Yes, the same rule as for reset links",
-///    research: DECISIONS R53 (D235); ADR 0071 §2). The refusal is the
-///    stricter reading, and it waits for the maintainer's answer too.
+///    [`check_credential_issue`] and [`check_unlock`]. A reset shows the
+///    actor nothing with which to sign in, but it removes the account's
+///    second factor, so that its password, guessed or stolen, signs in alone
+///    afterwards: it helps a password guess at least as much as clearing a
+///    sign-in lock does, which the maintainer put under the same comparison
+///    ("Yes, the same rule as for reset links", research: DECISIONS R53
+///    (D235); ADR 0071 §2).
 ///
 /// Whether the account is live, and whether its two-factor sign-in is on,
 /// are the caller's checks.
@@ -3406,9 +3402,9 @@ mod tests {
         }
     }
 
-    // The guards of a two-factor reset (ADR 0006 §6): the admin guard of
-    // ADR 0006 §5 and ADR 0007 §6, and, as readings, the own account and
-    // ADR 0062 §2's comparison.
+    // The guards of a two-factor reset (ADR 0006 §6, ADR 0078 §1): the own
+    // account, the admin guard of ADR 0006 §5 and ADR 0007 §6, and ADR 0062
+    // §2's comparison.
 
     #[test]
     fn a_reset_reaches_admins_by_admins_and_others_by_whoever_holds_their_permissions() {

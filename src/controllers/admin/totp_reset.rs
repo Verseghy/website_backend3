@@ -12,13 +12,13 @@
 //! password alone and can turn two-factor on again.
 //!
 //! Whose two-factor sign-in a manager may reset is
-//! [`check_two_factor_reset`](crate::domain::authz::check_two_factor_reset):
-//! an admin's only with the `admin` role (ADR 0006 §5, ADR 0007 §6), and, as
-//! readings that wait for the maintainer's answer, never one's own and only
-//! for an account none of whose permissions the manager lacks (ADR 0062 §2's
-//! comparison). The reset is an action of the account's page that comes with
-//! `edit` in the access table, as the reset link and the state are, so its
-//! route asks for `edit users` (`super::users::WRITE`).
+//! [`check_two_factor_reset`](crate::domain::authz::check_two_factor_reset)
+//! (ADR 0078 §1): never one's own, an admin's only with the `admin` role
+//! (ADR 0006 §5, ADR 0007 §6), and only for an account none of whose
+//! permissions the manager lacks (ADR 0062 §2's comparison). The reset is an
+//! action of the account's page that comes with `edit` in the access table,
+//! as the reset link and the state are, so its route asks for `edit users`
+//! (`super::users::WRITE`).
 
 use axum::extract::rejection::PathRejection;
 use loco_rs::prelude::*;
@@ -47,7 +47,7 @@ use crate::{
 ///
 /// Every session of the account ends; its password, its roles and whether it
 /// is active stay. A deactivated account's two-factor sign-in can be reset
-/// too, which does not activate it.
+/// too, which does not activate it (ADR 0078 §4).
 ///
 /// The refusals, in this order, which write nothing: `404 not_found` for an
 /// id that names no live account, `403 user.own_totp_reset` for the manager's

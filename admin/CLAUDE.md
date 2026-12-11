@@ -608,8 +608,8 @@ ADR 0005 (bindings) before changing anything here.
   credential, an unlock or a two-factor reset carries the account's `roles`
   and `extra_permissions`: the three rules ask whether the signed-in account
   holds every permission of the account (`holdsEveryPermissionOf` of
-  `src/auth/access.ts`, ADR 0062, ADR 0071), with one comparison that they
-  share, as the server's rules do.
+  `src/auth/access.ts`, ADR 0062, ADR 0071, ADR 0078), with one comparison
+  that they share, as the server's rules do.
   No kit button asks `canAccess`, so the create, edit and bulk-delete
   buttons are the wrappers of `src/auth/access-buttons.tsx`
   (`CanAccessCreateButton`, `CanAccessEditButton`,

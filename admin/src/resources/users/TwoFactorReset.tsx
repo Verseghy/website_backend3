@@ -10,13 +10,13 @@
  * - The button shows only while two-factor is on: there is nothing to reset
  *   otherwise, and the server would refuse it (`409 totp.not_enabled`).
  * - Who may reset it is asked of `authProvider.canAccess`, as everything else
- *   (ADR 0007 §7): an admin's only as an admin, and, as readings that wait
- *   for the maintainer's answer, not one's own, which the own account page
- *   turns off with a code, and only for an account none of whose permissions
- *   the signed-in account lacks (`check_two_factor_reset`). The server
- *   decides, and its refusal is a notification. A refusal that says the
- *   account changed since the page read it makes the page read it again, so
- *   that the field and the button follow the account as it is.
+ *   (ADR 0007 §7): not one's own, which the own account page turns off with
+ *   a code, an admin's only as an admin, and only for an account none of
+ *   whose permissions the signed-in account lacks (`check_two_factor_reset`,
+ *   ADR 0078 §1). The server decides, and its refusal is a notification. A
+ *   refusal that says the account changed since the page read it makes the
+ *   page read it again, so that the field and the button follow the account
+ *   as it is.
  * - The reset states no version: it is an account event, which changes no
  *   field of the account's form (ADR 0064).
  */

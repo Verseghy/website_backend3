@@ -1,6 +1,6 @@
 # 0007. Authorization: four roles, enforced on every operation
 
-- Status: Amended by [0044](0044-cookie-authenticated-admin-writes-need-the-admin-origin.md) (2026-11-15), by [0062](0062-credentials-only-for-accounts-with-no-more-rights-than-the-issuer.md) (2026-12-09) and by [0071](0071-sign-in-locks-cleared-only-for-others-with-no-more-rights.md) (2026-12-10)
+- Status: Amended by [0044](0044-cookie-authenticated-admin-writes-need-the-admin-origin.md) (2026-11-15), by [0062](0062-credentials-only-for-accounts-with-no-more-rights-than-the-issuer.md) (2026-12-09), by [0071](0071-sign-in-locks-cleared-only-for-others-with-no-more-rights.md) (2026-12-10) and by [0078](0078-two-factor-sign-in-reset-only-for-others-with-no-more-rights.md) (2026-12-11)
 - Decision questions: Q6. Related answers that change the permission list: Q11 and 11b ([ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md)), Q26 ([ADR 0015](0015-media-separate-static-server-media-library-image-optimisatio.md)), Q28, Q29 and Q30 ([ADR 0019](0019-scope-parity-tracking-retired-features-release-1-additions.md))
 
 ## Context

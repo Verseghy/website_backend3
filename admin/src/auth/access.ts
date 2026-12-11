@@ -235,14 +235,13 @@ function mayUnlock(
 
 /**
  * The guards on resetting an account's two-factor sign-in
- * (`check_two_factor_reset`; ADR 0006 §6): an account with the `admin` role
- * only with that role (ADR 0006 §5, ADR 0007 §6), and, as readings that wait
- * for the maintainer's answer, not one's own, which is turned off on the own
- * account page with the password and a code, and only for an account none of
- * whose permissions `subject` lacks: a reset removes the second factor, so
- * that the account's password alone signs in, and is compared as a
- * credential is (ADR 0062 §2), with {@link holdsEveryPermissionOf} through
- * {@link mayIssueCredential}.
+ * (`check_two_factor_reset`; ADR 0006 §6, ADR 0078 §1): not one's own, which
+ * is turned off on the own account page with the password and a code, an
+ * account with the `admin` role only with that role (ADR 0006 §5, ADR 0007
+ * §6), and only for an account none of whose permissions `subject` lacks: a
+ * reset removes the second factor, so that the account's password alone
+ * signs in, and is compared as a credential is (ADR 0062 §2), with
+ * {@link holdsEveryPermissionOf} through {@link mayIssueCredential}.
  *
  * @param record - the account as stored, with a `totp_reset` member, its
  *   `roles` and its `extra_permissions`. A question without `totp_reset` is
