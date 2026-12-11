@@ -59,8 +59,9 @@
  * (`./post-link-methods.ts`), the copy of a record, `CLONE_METHODS`
  * (`./clone-methods.ts`), how many live posts use a label, or at least one
  * of several, which the question of a delete shows, `LABEL_USAGE_METHODS`
- * (`./label-usage-methods.ts`), and an account's sign-in lock and its end,
- * `SIGN_IN_LOCK_METHODS` (`./sign-in-lock-methods.ts`).
+ * (`./label-usage-methods.ts`), an account's sign-in lock and its end,
+ * `SIGN_IN_LOCK_METHODS` (`./sign-in-lock-methods.ts`), and a resource's
+ * whole tree, `TREE_METHODS` (`./tree-methods.ts`, `./tree-handlers.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -106,6 +107,7 @@ import {
   type BulkTrashMethods,
   type TrashMethods,
 } from "./trash-methods"
+import { TREE_METHODS, type TreeMethods } from "./tree-methods"
 
 /** The ra-core data provider methods backend3 implements, in ra-core's order. */
 export const DATA_PROVIDER_METHODS = [
@@ -134,6 +136,7 @@ export const ALL_METHODS = [
   ...CLONE_METHODS,
   ...LABEL_USAGE_METHODS,
   ...SIGN_IN_LOCK_METHODS,
+  ...TREE_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
@@ -151,7 +154,8 @@ export type AdminDataProvider = DataProvider &
   PostLinkMethods &
   CloneMethods &
   LabelUsageMethods &
-  SignInLockMethods
+  SignInLockMethods &
+  TreeMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

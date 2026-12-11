@@ -9,7 +9,9 @@
 //! The admin reads [`MenuItemRow`], which adds what the list shows of the
 //! item's target and parent: the linked page's title and whether the public
 //! menu leaves the item out because that page is hidden (ADR 0018 §3.5), and
-//! the menücsoport's name. The history routes read an item's revisions and
+//! the menücsoport's name, one page of the list at a time or, for the tree
+//! screen, every live item in the menu's order ([`Model::live_tree`], ADR
+//! 0018 §3.4). The history routes read an item's revisions and
 //! entries through its [`Trashable`] impl (recipe 14 of the project skill),
 //! before the menu has a trash.
 //!
@@ -50,7 +52,7 @@
 //! its item's row lock and waits for the table lock never waits in a cycle.
 //!
 //! **An edit never moves an item** (ADR 0018 §3.3): `parent_id` and
-//! `position` stay as stored; the moves come with the tree.
+//! `position` stay as stored; the moves come with a slice of their own.
 //!
 //! **The audit columns** (ADR 0011 §2): `created_by` and `updated_by` are the
 //! actor's user id, NULL for the system; the instants are PostgreSQL's: an
@@ -61,8 +63,9 @@
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, JoinType,
-    QuerySelect, RelationTrait, Select, sea_query::Alias,
+    DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, JoinType, Order,
+    QueryOrder, QuerySelect, RelationTrait, Select,
+    sea_query::{Alias, NullOrdering},
 };
 
 pub use super::_entities::menu_items::{ActiveModel, Column, Entity, Model, Relation};
@@ -428,6 +431,35 @@ impl Model {
         query: &ListQuery,
     ) -> ModelResult<Page<MenuItemRow>> {
         list_page::fetch_rows(db, Self::find_live_rows(), query).await
+    }
+
+    /// Every live menu item, as the tree of the „Információk menü” screen
+    /// reads it (ADR 0018 §3.4): one query, the top level first, then each
+    /// parent's items, each list in its `position` order, with the id as the
+    /// tie-break (the sibling index keeps the positions of live items unique,
+    /// so the id only makes the order total).
+    ///
+    /// The tree needs every item at once: a node shows whether it has
+    /// children, and the screen expands the way to the selected one. The menu
+    /// holds a few dozen items (§3.3), so the whole tree is one small answer,
+    /// and the admin builds the nesting from `parent_id` itself, as it must
+    /// for an item whose parent is not live.
+    ///
+    /// - `db`: the pool; one statement, so one snapshot.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn live_tree(db: &DatabaseConnection) -> ModelResult<Vec<MenuItemRow>> {
+        Ok(Self::find_live_rows()
+            // `NULLS FIRST` puts the top level, which has no parent, before
+            // every parent's items; PostgreSQL sorts NULL last by default.
+            .order_by_with_nulls(Column::ParentId, Order::Asc, NullOrdering::First)
+            .order_by_asc(Column::Position)
+            .order_by_asc(Column::Id)
+            .into_model::<MenuItemRow>()
+            .all(db)
+            .await?)
     }
 
     /// The live menu item with `id`.

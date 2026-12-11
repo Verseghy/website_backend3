@@ -1,0 +1,663 @@
+/**
+ * The „Információk menü” screen (parity MENU-01, MENU-03; ADR 0018 §3.4)
+ * mounted as `main.tsx` mounts the admin, over one `fetch` stub that plays
+ * `/api/admin/auth/me` and the menu items' routes, and keeps the items that
+ * a save sends, so the tree read after it shows them. The order of the tree
+ * is the server's (`tests/requests/admin_menu_items.rs`; `e2e/menu-items.spec.ts`
+ * against backend3); the forms in the pane are tested in
+ * `MenuItemForm.test.tsx`, the generic tree in
+ * `src/components/tree/Tree.test.tsx` and the generic screen around it in
+ * `src/components/tree/TreeWithDetails.test.tsx`. These tests check what
+ * the menu's screen shows, what it asks for, and where its links and
+ * buttons lead, with the real forms in its pane; the test setup fails a test
+ * on a missing Hungarian key.
+ */
+import { QueryClient } from "@tanstack/react-query"
+import { render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { RouterProvider, createMemoryRouter } from "react-router-dom"
+import { toast } from "sonner"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { AdminApp } from "@/App"
+import { createAuthProvider } from "@/auth/auth-provider"
+import { newChildSearch } from "@/components/tree/TreeWithDetails"
+import { createSessionExpiry } from "@/auth/session-expiry"
+import type { MeResponse } from "@/bindings/MeResponse"
+import type { MenuItemResponse } from "@/bindings/MenuItemResponse"
+import { createDataProvider } from "@/data-provider/data-provider"
+import { hu } from "@/i18n/hu"
+import { createI18nProvider } from "@/i18n/provider"
+import { createResourceHandlers } from "@/resources/handlers"
+import { adminRoutes } from "@/router"
+import { AFTER_NAVIGATION } from "@/test/labels-admin"
+
+/** What every invented item shares. */
+const BASE = {
+  page_id: null,
+  page_title: null,
+  page_hidden: false,
+  link: null,
+  parent_id: null,
+  parent_name: null,
+  version: "2026-12-02T08:00:00.000001Z",
+  updated_at: "2026-12-02T08:00:00.000001Z",
+} as const
+
+/**
+ * The invented menu, in the server's order: two menücsoportok, the first
+ * with an external link and a page link to a hidden page, the second empty.
+ */
+const ITEMS: readonly MenuItemResponse[] = [
+  {
+    ...BASE,
+    id: 1,
+    name: "Rólunk",
+    kind: "internal_link",
+    link: "/rolunk",
+    position: 0,
+  },
+  {
+    ...BASE,
+    id: 4,
+    name: "Tanulóknak",
+    kind: "internal_link",
+    link: "/tanuloknak",
+    position: 1,
+  },
+  {
+    ...BASE,
+    id: 2,
+    name: "Partner",
+    kind: "external_link",
+    link: "https://example.org/<b>partner</b>",
+    parent_id: 1,
+    parent_name: "Rólunk",
+    position: 0,
+  },
+  {
+    ...BASE,
+    id: 3,
+    name: "Beiskolázás",
+    kind: "page_link",
+    page_id: 5,
+    page_title: "Felvételi tájékoztató",
+    page_hidden: true,
+    parent_id: 1,
+    parent_name: "Rólunk",
+    position: 1,
+  },
+]
+
+/** All that an account with `edit menu` may do with the menu items. */
+const ALL_ACTIONS = ["list", "show", "create", "edit", "history"] as const
+
+/**
+ * An invented account with `edit menu`.
+ *
+ * @param actions - what the access map offers on the menu items.
+ * @returns its `/auth/me` answer.
+ */
+const me = (
+  actions: readonly (typeof ALL_ACTIONS)[number][] = ALL_ACTIONS
+): MeResponse => ({
+  pid: "3e7a9c51-2b4d-4f86-a0c1-9d5e7f1b3a26",
+  name: "Próba Szerkesztő",
+  email: "proba@example.test",
+  scope: "admin",
+  roles: [],
+  permissions: ["edit menu"],
+  is_admin: false,
+  totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
+  access: { menu_items: [...actions], pages: ["list", "show"] },
+})
+
+/** The tree route. */
+const TREE = "/api/admin/menu-items/tree"
+
+/** Options of {@link mountMenu}. */
+interface MountOptions {
+  /** The initial path. */
+  readonly entry?: string
+  /** The stored items. */
+  readonly items?: readonly MenuItemResponse[]
+  /** What the access map offers on the menu items. */
+  readonly actions?: readonly (typeof ALL_ACTIONS)[number][]
+  /** How many reads of the tree fail with a `500` before one is answered. */
+  readonly failures?: number
+}
+
+/**
+ * Mounts the admin, signed in, over a stub that keeps the menu items: a
+ * create appends one to its menücsoport, an edit renames one.
+ *
+ * @param options - see {@link MountOptions}.
+ * @returns the memory router, the tree reads and the saves so far.
+ */
+function mountMenu({
+  entry = "/admin/menu_items",
+  items = ITEMS,
+  actions,
+  failures = 0,
+}: MountOptions = {}) {
+  const stored = [...items]
+  const saves: [string, unknown][] = []
+  let treeReads = 0
+  const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const url = new URL(String(input), "https://backend3.example")
+    const method = init?.method ?? "GET"
+    if (method !== "GET") {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      saves.push([`${method} ${url.pathname}`, body])
+      if (method === "POST") {
+        const parent = stored.find(({ id }) => id === body.parent_id)
+        const created: MenuItemResponse = {
+          ...BASE,
+          id: 9,
+          name: String(body.name),
+          kind: "internal_link",
+          link: String(body.link),
+          parent_id: parent?.id ?? null,
+          parent_name: parent?.name ?? null,
+          position: stored.filter((item) => item.parent_id === body.parent_id)
+            .length,
+        }
+        stored.push(created)
+        return Response.json(created, { status: 201 })
+      }
+      const index = stored.findIndex(
+        ({ id }) => url.pathname === `/api/admin/menu-items/${String(id)}`
+      )
+      stored[index] = { ...stored[index], name: String(body.name) }
+      return Response.json(stored[index])
+    }
+    if (url.pathname === TREE) {
+      treeReads += 1
+      if (treeReads <= failures) {
+        return Response.json(
+          { error: "internal", description: "x", field: null, params: {} },
+          { status: 500 }
+        )
+      }
+      return Response.json({ data: stored, total: stored.length })
+    }
+    const item = stored.find(
+      ({ id }) => url.pathname === `/api/admin/menu-items/${String(id)}`
+    )
+    if (item !== undefined) {
+      return Response.json(item)
+    }
+    switch (url.pathname) {
+      case "/api/admin/auth/me":
+        return Response.json(me(actions))
+      // The parent picker's reads: the chosen menücsoport, and the offered
+      // top level.
+      case "/api/admin/menu-items": {
+        const ids = url.searchParams.getAll("id").map(Number)
+        const rows = stored.filter(({ id, parent_id }) =>
+          ids.length > 0 ? ids.includes(id) : parent_id === null
+        )
+        return Response.json({ data: rows, total: rows.length })
+      }
+      // The empty history panel of the edit form.
+      case "/api/admin/menu-items/2/revisions":
+      case "/api/admin/menu-items/2/activity":
+        return Response.json({ data: [], total: 0 })
+      default:
+        throw new Error(`unexpected request: ${method} ${url.pathname}`)
+    }
+  })
+  // One retry queue for both providers and the app, as main.tsx has it.
+  const sessionExpiry = createSessionExpiry()
+  const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const router = createMemoryRouter(
+    adminRoutes(
+      <AdminApp
+        dataProvider={createDataProvider({
+          ...providers,
+          resources: createResourceHandlers(),
+        })}
+        authProvider={createAuthProvider(providers)}
+        i18nProvider={createI18nProvider({ reportMissingKeys: true })}
+        queryClient={new QueryClient()}
+        sourceCommit={undefined}
+        activityTarget={new EventTarget()}
+        now={() => 0}
+        sessionExpiry={sessionExpiry}
+      />
+    ),
+    { initialEntries: [entry] }
+  )
+  render(<RouterProvider router={router} />)
+  return { router, saves, treeReads: () => treeReads }
+}
+
+const { page_hidden, page_hidden_help, tree } = hu.resources.menu_items
+
+/**
+ * The tree's landmark, once it is on screen.
+ *
+ * @returns the landmark.
+ */
+const findTree = () => screen.findByRole("navigation", { name: tree.label })
+
+/**
+ * The links of the tree's items, without the new-item buttons beside them.
+ *
+ * @param nav - the tree's landmark.
+ * @returns the links, in document order.
+ */
+const itemLinks = (nav: HTMLElement) =>
+  within(nav)
+    .getAllByRole("link")
+    .filter((link) =>
+      /\/menu_items\/\d+$/.test(link.getAttribute("href") ?? "")
+    )
+
+/**
+ * The label of a menücsoport's new-item button.
+ *
+ * @param name - the menücsoport's name.
+ * @returns the label.
+ */
+const newChild = (name: string) => tree.new_child.replace("%{name}", name)
+
+/**
+ * The parent picker's button that takes a chosen menücsoport off.
+ *
+ * @param name - the menücsoport's name.
+ * @returns its label.
+ */
+const takeOff = (name: string) =>
+  hu.app.form.picker.remove.replace("%{name}", name)
+
+/** The parent picker's button while no menücsoport is chosen. */
+const CHOOSE_PARENT = `${hu.resources.menu_items.fields.parent_id} ${hu.app.form.picker.choose}`
+
+/**
+ * The label of a node's expand button.
+ *
+ * @param name - the node's name.
+ * @returns the label.
+ */
+const toggle = (name: string) => hu.tree.toggle.replace("%{name}", name)
+
+beforeEach(() => {
+  // Both outlive a test: ra-core's stored parameters in localStorage, and
+  // sonner's toasts in its module.
+  localStorage.clear()
+  toast.dismiss()
+})
+
+describe("the „Információk menü” tree", () => {
+  it("shows the menücsoportok with their items in the public menu's order, where each leads, and the badges", async () => {
+    const { treeReads } = mountMenu()
+    const nav = await findTree()
+    expect(
+      screen.getByRole("heading", { name: "Információk menü" })
+    ).toBeInTheDocument()
+    const links = itemLinks(nav)
+    expect(links.map((link) => link.textContent)).toEqual([
+      "Rólunk",
+      "Partner",
+      "Beiskolázás",
+      "Tanulóknak",
+    ])
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/admin/menu_items/1",
+      "/admin/menu_items/2",
+      "/admin/menu_items/3",
+      "/admin/menu_items/4",
+    ])
+    // The items sit in the list of their menücsoport.
+    const group = within(nav).getByRole("button", { name: toggle("Rólunk") })
+    expect(group).toHaveAttribute("aria-expanded", "true")
+    const children = document.getElementById(
+      group.getAttribute("aria-controls") ?? ""
+    )
+    expect(
+      within(children as HTMLElement)
+        .getAllByRole("link")
+        .map((link) => link.textContent)
+    ).toEqual(["Partner", "Beiskolázás"])
+    // Where each leads: the link as text, markup included, or the page.
+    expect(within(nav).getByText("/rolunk")).toBeInTheDocument()
+    expect(
+      within(nav).getByText("https://example.org/<b>partner</b>")
+    ).toBeInTheDocument()
+    expect(within(nav).getByText("Felvételi tájékoztató")).toBeInTheDocument()
+    // „Rejtett oldal” on the hidden page's item, „Üres menücsoport” on the
+    // top-level item without items, each with its reason.
+    expect(within(nav).getByText(page_hidden)).toHaveAttribute(
+      "title",
+      page_hidden_help
+    )
+    const empty = within(nav).getAllByText(tree.no_children)
+    expect(empty).toHaveLength(1)
+    expect(empty[0]).toHaveAttribute("title", tree.no_children_help)
+    expect(empty[0].closest("li")).toHaveTextContent("Tanulóknak")
+    // Nothing chosen yet.
+    expect(screen.getByText(tree.pick)).toBeInTheDocument()
+    expect(treeReads()).toBe(1)
+  })
+
+  it("offers a new item on the top level and in each menücsoport, but none under an item: the menu has two levels", async () => {
+    mountMenu()
+    const nav = await findTree()
+    expect(
+      await screen.findByRole("link", { name: tree.new_top_level })
+    ).toHaveAttribute("href", "/admin/menu_items/create")
+    expect(
+      await within(nav).findByRole("link", { name: newChild("Rólunk") })
+    ).toHaveAttribute("href", `/admin/menu_items/create${newChildSearch(1)}`)
+    expect(
+      within(nav).getByRole("link", { name: newChild("Tanulóknak") })
+    ).toBeInTheDocument()
+    expect(
+      within(nav).queryByRole("link", { name: newChild("Partner") })
+    ).toBeNull()
+  })
+
+  it("offers no new item to an account that may not create one", async () => {
+    mountMenu({ actions: ["list", "show", "edit", "history"] })
+    const nav = await findTree()
+    await within(nav).findByRole("link", { name: "Partner" })
+    expect(screen.queryByRole("link", { name: tree.new_top_level })).toBeNull()
+    expect(
+      within(nav).queryByRole("link", { name: newChild("Rólunk") })
+    ).toBeNull()
+  })
+
+  it("opens an item's edit form beside the tree and marks the item, and reads the tree again after a save", async () => {
+    const { router, saves, treeReads } = mountMenu()
+    const nav = await findTree()
+    await userEvent.click(within(nav).getByRole("link", { name: "Partner" }))
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/menu_items/2")
+    })
+    expect(
+      await screen.findByRole("heading", {
+        name: "Menüpont szerkesztése: Partner",
+      })
+    ).toBeInTheDocument()
+    expect(within(nav).getByRole("link", { name: "Partner" })).toHaveAttribute(
+      "aria-current",
+      "page"
+    )
+    expect(
+      within(nav).getByRole("link", { name: "Rólunk" })
+    ).not.toHaveAttribute("aria-current")
+    // One breadcrumb, the screen's: the form's own would replace it.
+    const crumbs = screen.getByRole("navigation", {
+      name: hu.kit.breadcrumb.label,
+    })
+    expect(crumbs).toHaveTextContent("Információk menü")
+    expect(crumbs).not.toHaveTextContent("Partner")
+    const name = await screen.findByRole("textbox", { name: /^Név/ })
+    await userEvent.clear(name)
+    await userEvent.type(name, "Partnerek")
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.app.form.save_and_edit })
+    )
+    await waitFor(() => {
+      expect(saves).toEqual([
+        [
+          "PUT /api/admin/menu-items/2",
+          expect.objectContaining({ name: "Partnerek" }),
+        ],
+      ])
+    })
+    await within(nav).findByRole("link", { name: "Partnerek" })
+    expect(treeReads()).toBe(2)
+  })
+
+  it("opens the create form with the menücsoport chosen, and shows the saved item in it", async () => {
+    const { router, saves } = mountMenu()
+    const nav = await findTree()
+    await userEvent.click(
+      await within(nav).findByRole("link", { name: newChild("Rólunk") })
+    )
+    expect(
+      await screen.findByRole("heading", { name: "Menüpont létrehozása" })
+    ).toBeInTheDocument()
+    // The parent picker holds the menücsoport, so its button replaces it.
+    expect(
+      await screen.findByRole("button", {
+        name: `${hu.resources.menu_items.fields.parent_id} ${hu.app.form.picker.replace}`,
+      })
+    ).toBeInTheDocument()
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: /^Név/ }),
+      "Hírek"
+    )
+    await userEvent.click(
+      screen.getByRole("radio", {
+        name: hu.enums.menu_item_kind.internal_link,
+      })
+    )
+    await userEvent.type(
+      screen.getByRole("textbox", { name: /^Link/ }),
+      "/hirek"
+    )
+    // The save makes ra-core read the menu items' queries again, the
+    // picker's among them, and react-query cancels such a read that is
+    // still open; under jsdom ra-core logs that abort, as a browser never
+    // does (`MenuItemForm.test.tsx` says why). This test accepts exactly
+    // that.
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined)
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.app.form.save_and_back })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/menu_items")
+    }, AFTER_NAVIGATION)
+    for (const call of consoleError.mock.calls) {
+      expect(call).toEqual([expect.objectContaining({ name: "AbortError" })])
+    }
+    expect(saves).toEqual([
+      [
+        "POST /api/admin/menu-items",
+        {
+          name: "Hírek",
+          kind: "internal_link",
+          page_id: null,
+          link: "/hirek",
+          parent_id: 1,
+        },
+      ],
+    ])
+    const group = within(nav).getByRole("button", { name: toggle("Rólunk") })
+    const children = document.getElementById(
+      group.getAttribute("aria-controls") ?? ""
+    )
+    await waitFor(() => {
+      expect(
+        within(children as HTMLElement)
+          .getAllByRole("link", { name: /^(Partner|Beiskolázás|Hírek)$/ })
+          .map((link) => link.textContent)
+      ).toEqual(["Partner", "Beiskolázás", "Hírek"])
+    })
+  })
+
+  it("opens the create form for the top level from the header", async () => {
+    const { router } = mountMenu({ entry: "/admin/menu_items/2" })
+    await screen.findByRole("heading", {
+      name: "Menüpont szerkesztése: Partner",
+    })
+    await userEvent.click(
+      await screen.findByRole("link", { name: tree.new_top_level })
+    )
+    expect(
+      await screen.findByRole("heading", { name: "Menüpont létrehozása" })
+    ).toBeInTheDocument()
+    expect(router.state.location.search).toBe("")
+    expect(
+      screen.getByRole("button", {
+        name: `${hu.resources.menu_items.fields.parent_id} ${hu.app.form.picker.choose}`,
+      })
+    ).toBeInTheDocument()
+    // No item is marked while a new one is being made.
+    expect(
+      within(await findTree())
+        .getAllByRole("link")
+        .filter((link) => link.hasAttribute("aria-current"))
+    ).toEqual([])
+  })
+
+  it("opens a new create form for each menücsoport's button, so the item goes into the last one chosen", async () => {
+    const { router, saves } = mountMenu()
+    const nav = await findTree()
+    await userEvent.click(
+      await within(nav).findByRole("link", { name: newChild("Rólunk") })
+    )
+    expect(
+      await screen.findByRole("button", { name: takeOff("Rólunk") })
+    ).toBeInTheDocument()
+    // ra-core's form reads the parent of the address only when it mounts:
+    // the same form would keep Rólunk here.
+    await userEvent.click(
+      within(nav).getByRole("link", { name: newChild("Tanulóknak") })
+    )
+    expect(
+      await screen.findByRole("button", { name: takeOff("Tanulóknak") })
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: takeOff("Rólunk") })).toBeNull()
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: /^Név/ }),
+      "Órarend"
+    )
+    await userEvent.click(
+      screen.getByRole("radio", {
+        name: hu.enums.menu_item_kind.internal_link,
+      })
+    )
+    await userEvent.type(
+      screen.getByRole("textbox", { name: /^Link/ }),
+      "/orarend"
+    )
+    // The aborted reads of the save, as in the test above.
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined)
+    await userEvent.click(
+      screen.getByRole("button", { name: hu.app.form.save_and_back })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/menu_items")
+    }, AFTER_NAVIGATION)
+    for (const call of consoleError.mock.calls) {
+      expect(call).toEqual([expect.objectContaining({ name: "AbortError" })])
+    }
+    expect(saves).toEqual([
+      [
+        "POST /api/admin/menu-items",
+        expect.objectContaining({ name: "Órarend", parent_id: 4 }),
+      ],
+    ])
+  })
+
+  it("leaves the parent empty when the header's button follows a menücsoport's", async () => {
+    const { router } = mountMenu()
+    const nav = await findTree()
+    await userEvent.click(
+      await within(nav).findByRole("link", { name: newChild("Rólunk") })
+    )
+    expect(
+      await screen.findByRole("button", { name: takeOff("Rólunk") })
+    ).toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole("link", { name: tree.new_top_level })
+    )
+    expect(
+      await screen.findByRole("button", { name: CHOOSE_PARENT })
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: takeOff("Rólunk") })).toBeNull()
+    expect(router.state.location.search).toBe("")
+  })
+
+  it("offers no new item, and no „Üres menücsoport”, on a live item whose menücsoport is in the trash", async () => {
+    mountMenu({
+      items: [
+        ...ITEMS,
+        {
+          ...BASE,
+          id: 6,
+          name: "Árva",
+          kind: "internal_link",
+          link: "/arva",
+          parent_id: 99,
+          parent_name: "Törölt",
+          position: 0,
+        },
+      ],
+    })
+    const nav = await findTree()
+    // On the top level, by its position among its own siblings.
+    expect(itemLinks(nav).map((link) => link.textContent)).toEqual([
+      "Rólunk",
+      "Partner",
+      "Beiskolázás",
+      "Árva",
+      "Tanulóknak",
+    ])
+    await within(nav).findByRole("link", { name: newChild("Tanulóknak") })
+    expect(
+      within(nav).queryByRole("link", { name: newChild("Árva") })
+    ).toBeNull()
+    expect(within(nav).getAllByText(tree.no_children)).toHaveLength(1)
+  })
+
+  it("collapses and expands a menücsoport", async () => {
+    mountMenu()
+    const nav = await findTree()
+    const group = within(nav).getByRole("button", { name: toggle("Rólunk") })
+    await userEvent.click(group)
+    expect(group).toHaveAttribute("aria-expanded", "false")
+    expect(within(nav).getByText("Partner")).not.toBeVisible()
+    await userEvent.click(group)
+    expect(within(nav).getByText("Partner")).toBeVisible()
+  })
+
+  it("cuts a name and a link longer than 40 characters (SHR-05), and names a page by its id without a title", async () => {
+    const [name, link] = ["ő".repeat(41), `/${"a".repeat(40)}`]
+    mountMenu({
+      items: [
+        { ...ITEMS[0], name, link },
+        { ...ITEMS[3], parent_id: null, page_title: null, page_hidden: false },
+      ],
+    })
+    const nav = await findTree()
+    expect(within(nav).getByTitle(name).textContent).toBe(`${"ő".repeat(40)}…`)
+    expect(within(nav).getByTitle(link).textContent).toBe(`/${"a".repeat(39)}…`)
+    expect(within(nav).getByText("#5")).toBeInTheDocument()
+    expect(within(nav).queryByText(page_hidden)).toBeNull()
+  })
+
+  it("says when the menu is empty", async () => {
+    mountMenu({ items: [] })
+    expect(await screen.findByText(tree.empty)).toBeInTheDocument()
+    expect(screen.queryByRole("navigation", { name: tree.label })).toBeNull()
+  })
+
+  it("says when the tree could not be read, and reads it again on request", async () => {
+    // ra-core's useDataProvider logs a rejected call outside production;
+    // this test owns the console spy and accepts exactly the refusal.
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined)
+    const { treeReads } = mountMenu({ failures: 1 })
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(tree.failed)
+    expect(consoleError.mock.calls).toEqual([
+      [expect.objectContaining({ status: 500 })],
+    ])
+    await userEvent.click(
+      within(alert).getByRole("button", { name: hu.ra.action.refresh })
+    )
+    await findTree()
+    expect(treeReads()).toBe(2)
+  })
+})

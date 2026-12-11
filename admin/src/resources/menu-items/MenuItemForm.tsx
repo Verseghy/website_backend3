@@ -1,7 +1,8 @@
 /**
- * The create and edit pages of the Információk menü's items, „menüpontok”
- * (parity MENU-01, MENU-02; ADR 0018 §3), until the tree of ADR 0018 §3.4
- * holds them: the name, the kind, and the one target that the kind uses.
+ * The create and edit forms of the Információk menü's items, „menüpontok”
+ * (parity MENU-01, MENU-02; ADR 0018 §3), which the details pane of the
+ * tree screen shows (`./MenuTree.tsx`, ADR 0018 §3.4): the name, the kind,
+ * and the one target that the kind uses.
  *
  * - The kind is one of three radio buttons: „Oldal”, a page of the site,
  *   chosen with the page picker by its title; „Belső link”, a path of the
@@ -25,7 +26,12 @@ import { required, useRecordContext } from "ra-core"
 import { useWatch } from "react-hook-form"
 
 import type { MenuItemResponse } from "@/bindings/MenuItemResponse"
-import { RadioButtonGroupInput, TextInput } from "@/components/admin"
+import {
+  RadioButtonGroupInput,
+  TextInput,
+  type CreateProps,
+  type EditProps,
+} from "@/components/admin"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
 import { RecordPicker } from "@/resources/RecordPicker"
@@ -164,13 +170,32 @@ function MenuItemForm({ edit }: { readonly edit: boolean }) {
 }
 
 /**
+ * Props of {@link MenuItemCreate}: what the tree's pane sets.
+ */
+export type MenuItemCreateProps = Pick<
+  CreateProps,
+  "disableBreadcrumb" | "mutationOptions"
+>
+
+/**
+ * Props of {@link MenuItemEdit}: what the tree's pane sets.
+ */
+export type MenuItemEditProps = Pick<
+  EditProps,
+  "disableBreadcrumb" | "mutationOptions"
+>
+
+/**
  * The create page of the `menu_items` resource.
  *
+ * @param props - `disableBreadcrumb` inside the tree's pane, which has the
+ *   screen's; `mutationOptions`, such as an `onSettled` that reads the tree
+ *   again, beside the page's own save handlers.
  * @returns the page.
  */
-export function MenuItemCreate() {
+export function MenuItemCreate(props: MenuItemCreateProps) {
   return (
-    <ResourceCreate>
+    <ResourceCreate {...props}>
       <MenuItemForm edit={false} />
     </ResourceCreate>
   )
@@ -179,11 +204,12 @@ export function MenuItemCreate() {
 /**
  * The edit page of the `menu_items` resource.
  *
+ * @param props - as for {@link MenuItemCreate}.
  * @returns the page.
  */
-export function MenuItemEdit() {
+export function MenuItemEdit(props: MenuItemEditProps) {
   return (
-    <ResourceEdit>
+    <ResourceEdit {...props}>
       <MenuItemForm edit />
     </ResourceEdit>
   )

@@ -1,20 +1,24 @@
 /**
  * The „Információk menü” in a real browser against backend3 (parity
- * MENU-01, MENU-02; ADR 0018 §3): a menücsoport created at the top level, a
- * page link to a hidden seed page created last in it and flagged in the
- * list, an external link after it, an edit that turns an item into another
- * kind without moving it, and a link of the wrong form refused at its input.
+ * MENU-01 to MENU-03; ADR 0018 §3): the tree with its details pane. A
+ * menücsoport created from the header's button shows „Üres menücsoport”
+ * until its own button adds a page link to a hidden seed page, flagged
+ * „Rejtett oldal”, and an external link after it, each last in it; the
+ * menücsoport collapses and expands. A node opens its edit form beside the
+ * tree, which a reload keeps; an edit turns the item into another kind
+ * without moving it, the tree shows its new name, and a link of the wrong
+ * form is refused at its input.
  *
  * It needs the seed account and the seed's pages (`seed-pages.ts`), one of
  * which, a hidden one, it links. The menu has no trash yet, so each test's
  * items are moved out of the live ones with `psql` when the test ends
- * (`database.ts`): no list shows them, and they take no place in the menu.
+ * (`database.ts`): no tree shows them, and they take no place in the menu.
  * Every name ends in random characters, so the tests that run beside each
- * other find only their own items.
+ * other find only their own items in the one tree they share.
  */
 import { randomUUID } from "node:crypto"
 
-import type { Page } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 
 import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
@@ -23,13 +27,13 @@ import { SEED_PAGES } from "./seed-pages.ts"
 /** The menu items' endpoint. */
 const MENU_ITEMS_PATH = "/api/admin/menu-items"
 
-/** The admin's path of the menu item list. */
-const LIST = "/admin/menu_items"
+/** The admin's path of the menu's tree. */
+const TREE = "/admin/menu_items"
 
-/** The label of the save button that stays on the edit page. */
+/** The label of the save button that stays on the edit form. */
 const GO_ON = "Mentés és szerkesztés"
 
-/** The label of the save button that goes back to the list. */
+/** The label of the save button that goes back to the tree alone. */
 const BACK = "Mentés és vissza"
 
 /** The seed's hidden page, which a menu item may link (ADR 0018 §3.2). */
@@ -127,15 +131,76 @@ async function pick(page: Page, label: string, name: string) {
 }
 
 /**
- * Opens the create form from the list.
+ * The tree's landmark.
+ *
+ * @param page - the test's page.
+ * @returns its locator.
+ */
+function treeOf(page: Page): Locator {
+  return page.getByRole("navigation", { name: "Menüpontok", exact: true })
+}
+
+/**
+ * The list item of a node, with its children's list when it has any.
+ *
+ * @param page - the test's page.
+ * @param name - the node's name.
+ * @returns its locator.
+ */
+function node(page: Page, name: string): Locator {
+  return treeOf(page)
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("link", { name, exact: true }) })
+    .last()
+}
+
+/**
+ * The list of a node's children, which its disclosure button controls.
+ *
+ * @param page - the test's page.
+ * @param name - the node's name.
+ * @returns the button and the list.
+ */
+async function childrenOf(page: Page, name: string) {
+  const toggle = treeOf(page).getByRole("button", {
+    name: `„${name}” alatti elemek megjelenítése vagy elrejtése`,
+    exact: true,
+  })
+  const id = await toggle.getAttribute("aria-controls")
+  return { toggle, list: page.locator(`[id="${String(id)}"]`) }
+}
+
+/**
+ * Opens the create form for the top level with the header's button.
  *
  * @param page - the test's page, signed in.
  */
-async function openCreate(page: Page) {
-  await page.goto(LIST)
-  await page.getByRole("link", { name: "Új", exact: true }).click()
+async function openTopLevelCreate(page: Page) {
+  await page.goto(TREE)
+  await page
+    .getByRole("link", { name: "Új felső szintű menüpont", exact: true })
+    .click()
   await expect(
     page.getByRole("heading", { name: "Menüpont létrehozása" })
+  ).toBeVisible()
+}
+
+/**
+ * Opens the create form for a menücsoport with its button in the tree.
+ *
+ * @param page - the test's page, on the tree.
+ * @param group - the menücsoport's name.
+ */
+async function openChildCreate(page: Page, group: string) {
+  await treeOf(page)
+    .getByRole("link", { name: `Új menüpont ide: ${group}`, exact: true })
+    .click()
+  await expect(
+    page.getByRole("heading", { name: "Menüpont létrehozása" })
+  ).toBeVisible()
+  // The menücsoport is already chosen, so its picker offers to replace it.
+  await expect(
+    page.getByRole("button", { name: "Menücsoport Csere", exact: true })
   ).toBeVisible()
 }
 
@@ -150,7 +215,7 @@ function writtenName(what: string): string {
 }
 
 test.describe("the „Információk menü”", () => {
-  test("create a menücsoport, a page link last in it, and an external link after it", async ({
+  test("create a menücsoport from the header, a page link and an external link in it from its button, and see them nested", async ({
     page,
   }) => {
     const group = writtenName("E2E menücsoport")
@@ -159,8 +224,8 @@ test.describe("the „Információk menü”", () => {
     const { name, link, internalLink, externalLink } = inputs(page)
     await signIn(page)
 
-    // A top-level internal link.
-    await openCreate(page)
+    // A top-level internal link, which is an empty menücsoport so far.
+    await openTopLevelCreate(page)
     await name.fill(group)
     await internalLink.click()
     await link.fill(" /rolunk ")
@@ -177,14 +242,15 @@ test.describe("the „Információk menü”", () => {
       },
     })
     const groupId = (created.body as { id: number }).id
-    await expect(page).toHaveURL(new RegExp(`${LIST}$`))
+    await expect(page).toHaveURL(new RegExp(`${TREE}$`))
+    await expect(node(page, group)).toContainText("/rolunk")
+    await expect(node(page, group)).toContainText("Üres menücsoport")
 
-    // A page link to a hidden page, into the new menücsoport: the first
-    // item there.
-    await openCreate(page)
+    // A page link to a hidden page, from the menücsoport's button: the
+    // first item there.
+    await openChildCreate(page, group)
     await name.fill(pageItem)
     await pick(page, "Oldal", HIDDEN_PAGE)
-    await pick(page, "Menücsoport", group)
     expect(await save(page, BACK, "POST")).toMatchObject({
       status: 201,
       body: {
@@ -200,41 +266,52 @@ test.describe("the „Információk menü”", () => {
     })
 
     // An external link goes last into the same menücsoport.
-    await openCreate(page)
+    await openChildCreate(page, group)
     await name.fill(external)
     await externalLink.click()
     await link.fill("https://example.org/partner")
-    await pick(page, "Menücsoport", group)
     expect(await save(page, BACK, "POST")).toMatchObject({
       status: 201,
       body: { kind: "external_link", parent_id: groupId, position: 1 },
     })
 
-    // The list finds the three by the menücsoport's name, and flags the
-    // hidden page.
-    await page.goto(LIST)
-    await page.getByRole("textbox", { name: "Keresés" }).fill(group)
-    const rows = page.getByRole("row").filter({ hasText: group })
-    await expect(rows).toHaveCount(3)
-    await expect(rows.filter({ hasText: pageItem })).toContainText(
-      `${HIDDEN_PAGE}Rejtett oldal`
-    )
-    await expect(rows.filter({ hasText: external })).toContainText(
-      "https://example.org/partner"
-    )
-    // „Felső szint” leaves the two inside the menücsoport out.
-    await page.getByRole("button", { name: "Felső szint", exact: true }).click()
-    await expect(rows).toHaveCount(1)
+    // The tree holds the two in the menücsoport, in the menu's order; the
+    // hidden page is flagged, and the menücsoport is no longer empty.
+    await expect(page).toHaveURL(new RegExp(`${TREE}$`))
+    const { toggle, list } = await childrenOf(page, group)
+    await expect(toggle).toHaveAttribute("aria-expanded", "true")
+    await expect(list.getByRole("link")).toHaveText([pageItem, external])
+    await expect(
+      list.getByRole("listitem").filter({ hasText: pageItem })
+    ).toContainText(`${HIDDEN_PAGE}`)
+    await expect(
+      list.getByRole("listitem").filter({ hasText: pageItem })
+    ).toContainText("Rejtett oldal")
+    await expect(
+      list.getByRole("listitem").filter({ hasText: external })
+    ).toContainText("https://example.org/partner")
+    await expect(node(page, group)).not.toContainText("Üres menücsoport")
+    // Two levels: an item in a menücsoport offers no new item.
+    await expect(
+      treeOf(page).getByRole("link", { name: `Új menüpont ide: ${pageItem}` })
+    ).toHaveCount(0)
+
+    // The menücsoport collapses and expands.
+    await toggle.click()
+    await expect(toggle).toHaveAttribute("aria-expanded", "false")
+    await expect(list).toBeHidden()
+    await toggle.click()
+    await expect(list.getByRole("link")).toHaveText([pageItem, external])
   })
 
-  test("turn an item into another kind without moving it, and refuse a link of another form", async ({
+  test("select an item to edit it beside the tree, turn it into another kind without moving it, and refuse a link of another form", async ({
     page,
   }) => {
     const item = writtenName("E2E menüpont")
     const { name, link, pageLink, internalLink } = inputs(page)
     await signIn(page)
 
-    await openCreate(page)
+    await openTopLevelCreate(page)
     await name.fill(item)
     await internalLink.click()
     // No slash: not a path of the site (ADR 0018 §3.2).
@@ -244,13 +321,29 @@ test.describe("the „Információk menü”", () => {
       /A belső link perjellel \(\/\) kezdődik/
     )
     await link.fill("/hirek")
-    const created = await save(page, GO_ON, "POST")
+    const created = await save(page, BACK, "POST")
     expect(created).toMatchObject({ status: 201 })
     const { id, position } = created.body as { id: number; position: number }
-    await expect(page).toHaveURL(new RegExp(`${LIST}/${String(id)}$`))
+
+    // Back on the tree alone; the item's node opens its form beside it.
+    await expect(page).toHaveURL(new RegExp(`${TREE}$`))
     await expect(
-      page.getByRole("heading", { name: `Menüpont szerkesztése: ${item}` })
+      page.getByText(
+        "Válassz egy menüpontot a szerkesztéshez, vagy hozz létre újat!"
+      )
     ).toBeVisible()
+    const itemLink = treeOf(page).getByRole("link", { name: item, exact: true })
+    await itemLink.click()
+    await expect(page).toHaveURL(new RegExp(`${TREE}/${String(id)}$`))
+    const heading = page.getByRole("heading", {
+      name: `Menüpont szerkesztése: ${item}`,
+    })
+    await expect(heading).toBeVisible()
+    await expect(itemLink).toHaveAttribute("aria-current", "page")
+    // The address holds the selection.
+    await page.reload()
+    await expect(heading).toBeVisible()
+    await expect(itemLink).toHaveAttribute("aria-current", "page")
     // The menücsoport is shown, not chosen: an edit never moves an item.
     await expect(page.getByText("Felső szint", { exact: true })).toBeVisible()
     await expect(
@@ -284,5 +377,12 @@ test.describe("the „Információk menü”", () => {
         position,
       },
     })
+    // The tree shows the new name and where it leads, still selected.
+    const renamed = treeOf(page).getByRole("link", {
+      name: `${item} oldal`,
+      exact: true,
+    })
+    await expect(renamed).toHaveAttribute("aria-current", "page")
+    await expect(node(page, `${item} oldal`)).toContainText(String(published))
   })
 })

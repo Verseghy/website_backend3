@@ -13,8 +13,10 @@
  * and the name of its menücsoport. A create sends the `MenuItemCreateRequest`
  * binding, which states the parent, and an edit the `MenuItemEditRequest`
  * binding, which has none: an edit never moves an item (ADR 0018 §3.3).
- * Every route needs `edit menu`, the history's too. The tree, the moves and
- * the trash come with their own slices.
+ * The tree screen reads every live item at once with `getTree`
+ * (`src/data-provider/tree-handlers.ts`, `GET /api/admin/menu-items/tree`).
+ * Every route needs `edit menu`, the history's and the tree's too. The moves
+ * and the trash come with their own slices.
  */
 import type { MenuItemCreateRequest } from "@/bindings/MenuItemCreateRequest"
 import type { MenuItemEditRequest } from "@/bindings/MenuItemEditRequest"
@@ -25,6 +27,7 @@ import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
 import { createListHandlers } from "@/data-provider/list-handlers"
 import { isVersion } from "@/data-provider/stale-save"
+import { createTreeHandlers } from "@/data-provider/tree-handlers"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { isInstant } from "@/i18n/dates"
 
@@ -33,6 +36,13 @@ export const MENU_ITEMS_RESOURCE = "menu_items"
 
 /** The menu items' path below the admin API. */
 export const MENU_ITEMS_PATH = "/menu-items"
+
+/**
+ * How deep the Információk menü goes: a top-level item and the items in it
+ * (ADR 0018 §3.2). The server's `domain::menu::MENU_MAX_DEPTH` is the rule;
+ * this copy only decides which nodes of the tree offer a new item.
+ */
+export const MENU_MAX_DEPTH = 2
 
 /**
  * The list filter of the top-level items, the menücsoportok that a new item
@@ -196,8 +206,8 @@ export function menuItemCreateRequest(
  * Builds the menu items' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the
- *   history methods for `menu_items`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the
+ *   history methods and `getTree` for `menu_items`.
  */
 export function createMenuItemHandlers(): ResourceHandlers {
   const resource = { path: MENU_ITEMS_PATH, parseRow: parseMenuItem }
@@ -209,5 +219,6 @@ export function createMenuItemHandlers(): ResourceHandlers {
       toUpdateRequest: menuItemEditRequest,
     }),
     ...createHistoryHandlers(MENU_ITEMS_PATH),
+    ...createTreeHandlers(resource),
   }
 }

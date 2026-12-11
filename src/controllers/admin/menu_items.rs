@@ -1,7 +1,9 @@
 //! The menu items of the „Információk menü”, „menüpontok”, in the admin API
-//! (parity MENU-01, MENU-02; ADR 0018 §3): the list,
-//! `GET /api/admin/menu-items`, one item, `GET /api/admin/menu-items/{id}`,
-//! and the two writes of an item, `POST /api/admin/menu-items` (create) and
+//! (parity MENU-01, MENU-02, MENU-03; ADR 0018 §3): the list,
+//! `GET /api/admin/menu-items`, the whole tree,
+//! `GET /api/admin/menu-items/tree`, one item,
+//! `GET /api/admin/menu-items/{id}`, and the two writes of an item,
+//! `POST /api/admin/menu-items` (create) and
 //! `PUT /api/admin/menu-items/{id}` (edit). An item's history, its
 //! revisions and activity entries, is served by the generic handlers of
 //! `super::history` under `/api/admin/menu-items/{id}/revisions` and
@@ -14,8 +16,14 @@
 //! newest item comes first; `q` searches the names, the links, the linked
 //! pages' titles and the menücsoportok's names, `parent_id` lists the items
 //! of one menücsoport and `top_level` the items without a parent. An item in
-//! the trash is neither listed nor read. The whole tree in one answer comes
-//! with the tree screen.
+//! the trash is neither listed nor read.
+//!
+//! The tree route answers every live item at once, for the tree of the
+//! „Információk menü” screen (ADR 0018 §3.4): one query, the top level first,
+//! then each parent's items in their `position` order, as `{data, total}`
+//! with the list's item. It is a whole list (recipe 11, "Fixed lists"): it
+//! takes no query parameter, and one that is sent is a `422 unknown_filter`
+//! that names it.
 //!
 //! The writes follow the shared write contract (recipe 12), in this order:
 //!
@@ -177,6 +185,35 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Han
             .collect::<Result<Vec<_>>>()?,
         total: page.total,
     })?)
+}
+
+/// `GET /api/admin/menu-items/tree`: every live menu item, for the tree of
+/// the „Információk menü” screen (ADR 0018 §3.4), the top level first, then
+/// each parent's items, each in its `position` order
+/// ([`menu_items::Model::live_tree`]), as `{data, total}`.
+///
+/// - `ctx`: the application context; the handler takes the database from it.
+/// - `raw`: the query string, which must be empty: the tree is answered
+///   whole, so it has nothing to page, sort, filter or search.
+///
+/// Any query parameter answers `422 unknown_filter` on it before the
+/// database is asked anything, as a fixed list's does (recipe 11, "Fixed
+/// lists"), so a client that expects a filtered tree learns that it got
+/// none. The path's static segment takes precedence over `{id}`, so `tree`
+/// never reads as an item's id.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+#[debug_handler]
+pub async fn tree(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
+    if let Err(error) = list_query::refuse_parameters(raw.as_deref()) {
+        return Ok(envelope_response(list_query_error_envelope(&error)));
+    }
+    let rows = menu_items::Model::live_tree(&ctx.db).await?;
+    Ok(format::json(ListResponse::whole(
+        rows.into_iter().map(response).collect::<Result<Vec<_>>>()?,
+    ))?)
 }
 
 /// `GET /api/admin/menu-items/{id}`: one live menu item.

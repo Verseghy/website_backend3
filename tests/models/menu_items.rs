@@ -1,9 +1,10 @@
 //! The `menu_items` model (parity MENU-01, MENU-02; ADR 0011 §3, ADR 0018
 //! §3): the live finders leave trashed items out, a row carries its page's
 //! title and whether the public menu hides it for its page, and its parent's
-//! name, the admin list orders, searches and filters the live items, and
-//! `App::truncate` empties the table. Rows are written in SQL with explicit
-//! ids, as the importer will write them. Every name is invented.
+//! name, the admin list orders, searches and filters the live items, the
+//! tree reads them all in the menu's order, and `App::truncate` empties the
+//! table. Rows are written in SQL with explicit ids, as the importer will
+//! write them. Every name is invented.
 
 use backend3::{
     app::App,
@@ -198,6 +199,60 @@ async fn the_admin_list_orders_searches_and_filters_the_live_items() {
             );
         }
         assert_eq!(page(db, "page=2&perPage=10").await, (vec![], 6));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_tree_reads_every_live_item_the_top_level_first_then_each_parents_in_order() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        assert_eq!(
+            Model::live_tree(db).await.expect("tree"),
+            Vec::<MenuItemRow>::new()
+        );
+        insert_menu(db).await;
+        // A live item under the trashed 7, which the rules never leave (a
+        // menücsoport with live items is not trashed, ADR 0018 §3.3), but
+        // the tree still answers: the admin shows it on the top level.
+        db.execute_unprepared(
+            "INSERT INTO menu_items (id, name, kind, link, parent_id, position) VALUES \
+             (8, 'Árva menüpont', 'internal_link', '/arva', 7, 0)",
+        )
+        .await
+        .expect("the orphan");
+        let tree = Model::live_tree(db).await.expect("tree");
+        // The top level (no parent) first, then by parent id, each list in
+        // `position` order: 4 before 3 and 5 before 6 by position, not id.
+        assert_eq!(
+            tree.iter()
+                .map(|row| (row.id, row.parent_id, row.position))
+                .collect::<Vec<_>>(),
+            [
+                (1, None, 0),
+                (2, None, 1),
+                (4, Some(1), 0),
+                (3, Some(1), 1),
+                (5, Some(2), 0),
+                (6, Some(2), 1),
+                (8, Some(7), 0),
+            ]
+        );
+        // Each row as the list reads it: its page and its parent.
+        let admissions = &tree[4];
+        assert_eq!(
+            (
+                admissions.page_title.as_deref(),
+                admissions.page_hidden,
+                admissions.parent_name.as_deref()
+            ),
+            (
+                Some("Felvételi tájékoztató"),
+                true,
+                Some("További információk")
+            )
+        );
+        assert_eq!(tree[6].parent_name.as_deref(), Some("Régi menüpont"));
     })
     .await;
 }

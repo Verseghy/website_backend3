@@ -164,6 +164,10 @@ function mount(
         return Response.json(ME)
       case "/menu-items/7":
         return Response.json(item)
+      // The tree beside the form, empty here so that every name the tests
+      // look for is the form's (`MenuTree.test.tsx` tests the tree).
+      case "/menu-items/tree":
+        return Response.json({ data: [], total: 0 })
       case "/menu-items":
       case "/pages": {
         lists.push(`${path}${url.search}`)

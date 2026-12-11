@@ -1750,6 +1750,21 @@ names. It reads the database, and like a fixed list it is answered whole with
 screen's resource, as a data-provider method (`getActors`), and has no access
 row of its own.
 
+**Whole trees.** A hierarchy that a tree screen shows (ADR 0018 §3.4), so far
+the menu items (`GET /menu-items/tree`, `src/controllers/admin/menu_items.rs`,
+parity MENU-03), is answered whole too: every live row with its list's item,
+read by a model finder in one query in the tree's order (top level first,
+then by parent and `position`; `menu_items::Model::live_tree`), as
+`ListResponse::whole` after `list_query::refuse_parameters`. The route sits
+beside the list's, serves the list's `list` action and needs no access row of
+its own. In the admin it is the data-provider method `getTree`
+(`createTreeHandlers` of `src/data-provider/tree-handlers.ts`, beside the
+resource's list handlers), and the screen is the generic `TreeWithDetails`
+of `src/components/tree/`, which nests the rows by `parent_id` itself and
+holds the details pane and the new-record buttons; the resource's screen
+passes its texts, depth cap, forms and node line (`admin/CLAUDE.md`, "List
+screens").
+
 **Links to the public website.** An absolute link that an editor copies or
 sends is built by a function of `src/domain/public_urls.rs` on
 `settings.public_site_url`, never on `media.public_base_url` (the public API's
