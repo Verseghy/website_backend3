@@ -141,3 +141,89 @@ export function isWallTime(value: unknown): value is string {
 export function formatWallTime(wall: string): string {
   return isWallTime(wall) ? wall.replace(WALL_TIME, "$1. $2. $3. $4:$5") : wall
 }
+
+/**
+ * A wall time as an editor types it: a day in one of {@link parseDay}'s
+ * forms, then the time on the 24-hour clock, hours and minutes with or
+ * without the seconds. The day and the time are parted by white space, the
+ * day's last dot or a `T`.
+ */
+const TYPED_WALL_TIME =
+  /^\s*(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})(?:\s*\.\s*|\s+|\s*T\s*)(\d{1,2})\s*:\s*(\d{2})(?:\s*:\s*(\d{2}))?\s*$/
+
+/**
+ * Reads an event's start or end that an editor typed, in the Hungarian or the
+ * API's form.
+ *
+ * Nothing converts it: the text is Budapest's time, and so is the result.
+ * Whether Budapest's clocks show that time is the server's question
+ * (`field_invalid_time` for one that the spring change skips).
+ *
+ * @param text - the text, such as `2026. 10. 24. 14:05`,
+ *   `2026. 10. 24. 14:05:52`, `2026.10.24. 9:05` or `2026-10-24 14:05:00`.
+ * @returns the wall time as `YYYY-MM-DD HH:MM:SS`, the seconds `00` when the
+ *   text has none, or `undefined` when the text names no time of a calendar
+ *   day: hours 0 to 23, minutes and seconds 0 to 59.
+ */
+export function parseWallTime(text: string): string | undefined {
+  const [, year, month, day, hour, minute, second = "00"] =
+    TYPED_WALL_TIME.exec(text) ?? []
+  if (
+    year === undefined ||
+    !isCalendarDay(Number(year), Number(month), Number(day)) ||
+    Number(hour) > 23 ||
+    Number(minute) > 59 ||
+    Number(second) > 59
+  ) {
+    return undefined
+  }
+  const pad = (part: string) => part.padStart(2, "0")
+  return `${year}-${pad(month)}-${pad(day)} ${pad(hour)}:${minute}:${second}`
+}
+
+/**
+ * Writes an event's wall time as the date and time input shows it: ADR 0021
+ * §5's form, with the seconds when they are not zero.
+ *
+ * The 136 legacy events whose picker left seconds (ADR 0010, "Context") show
+ * them here, so that a save that leaves the field as it is keeps the stored
+ * time to the second; {@link formatWallTime}, which lists show, leaves them
+ * out.
+ *
+ * @param wall - the wall time as the API sends it, `YYYY-MM-DD HH:MM:SS`.
+ * @returns the time such as `2026. 10. 24. 14:05` or
+ *   `2026. 10. 24. 00:00:52`; any other text unchanged, so that an input
+ *   never hides what its form holds.
+ */
+export function formatWallTimeInput(wall: string): string {
+  if (!isWallTime(wall)) {
+    return wall
+  }
+  const seconds = wall.slice(17)
+  return seconds === "00"
+    ? formatWallTime(wall)
+    : `${formatWallTime(wall)}:${seconds}`
+}
+
+/**
+ * The wall time of another day at the time that `current` has.
+ *
+ * @param day - the day as `YYYY-MM-DD`, such as a calendar's pick.
+ * @param current - the wall time that the input holds, if it holds one.
+ * @param time - the time of day, `HH:MM:SS`, for a `current` that is no wall
+ *   time: the start of a whole-day event is `00:00:00`, its end `23:59:00`
+ *   (parity EVT-03).
+ * @returns `day` at that time as `YYYY-MM-DD HH:MM:SS`, or `undefined` when
+ *   `day` names no day of the calendar.
+ */
+export function wallTimeOnDay(
+  day: string,
+  current: string | undefined,
+  time: string
+): string | undefined {
+  if (parseDay(day) !== day) {
+    return undefined
+  }
+  const wall = `${day} ${current !== undefined && isWallTime(current) ? current.slice(11) : time}`
+  return isWallTime(wall) ? wall : undefined
+}

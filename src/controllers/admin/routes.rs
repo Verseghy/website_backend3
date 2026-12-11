@@ -521,13 +521,35 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::colleagues::Entity>,
         )
         .serving("colleagues", &[AccessAction::History]),
-        // The events (EVT-01): the list and the record, `edit events` (ADR
-        // 0007 §4). The forms and the trash add their routes with their
-        // slices.
+        // The events (EVT-01 to EVT-03): the list, the record, the create and
+        // the edit and the history, `edit events` (ADR 0007 §4). The trash
+        // adds its routes with its slice.
         AdminRoute::get("/events", events::READ, events::list)
             .serving("events", &[AccessAction::List]),
         AdminRoute::get("/events/{id}", events::READ, events::show)
             .serving("events", &[AccessAction::Show]),
+        AdminRoute::post("/events", events::WRITE, events::create)
+            .serving("events", &[AccessAction::Create]),
+        AdminRoute::put("/events/{id}", events::WRITE, events::update)
+            .serving("events", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/events/{id}/revisions",
+            events::HISTORY,
+            history::revisions::<models::events::Entity>,
+        )
+        .serving("events", &[AccessAction::History]),
+        AdminRoute::get(
+            "/events/{id}/revisions/{no}",
+            events::HISTORY,
+            history::revision::<models::events::Entity>,
+        )
+        .serving("events", &[AccessAction::History]),
+        AdminRoute::get(
+            "/events/{id}/activity",
+            events::HISTORY,
+            history::activity::<models::events::Entity>,
+        )
+        .serving("events", &[AccessAction::History]),
         // The canteen's dishes (DSH-01, DSH-02): every route `edit canteens`
         // (ADR 0007 §4), the history included (ADR 0011 §8).
         AdminRoute::get("/dishes", dishes::READ, dishes::list)
@@ -1536,7 +1558,7 @@ mod tests {
     }
 
     #[test]
-    fn events_are_read_with_edit_events_only() {
+    fn events_are_read_and_written_with_edit_events_only() {
         // ADR 0007 §4: the events row asks `edit events` for every
         // operation, the secretary's permission; no picker reads them.
         use crate::domain::authz::Permission;
@@ -1573,6 +1595,51 @@ mod tests {
                     vec![ServedAccess {
                         resource: "events",
                         actions: &[AccessAction::Show],
+                    }],
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/events".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::Create],
+                    }],
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/events/{id}".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::Edit],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/events/{id}/revisions".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::History],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/events/{id}/revisions/{no}".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::History],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/events/{id}/activity".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::History],
                     }],
                 ),
             ]

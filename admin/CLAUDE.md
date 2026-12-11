@@ -250,7 +250,17 @@ ADR 0005 (bindings) before changing anything here.
   start or end, which the server sends as a Budapest wall time
   (`EventWallTime`, ADR 0010), through `formatWallTime`, which converts
   nothing: never read a wall time as a `Date`, which would put it in the
-  browser's time zone.
+  browser's time zone. A form edits one with `WallTimeInput` of
+  `src/resources/WallTimeInput.tsx`, never the kit's `DateTimeInput`, whose
+  browser input shows the browser's language and clock (`10/24/2026, 2:05 PM`)
+  and turns the value into an instant in the browser's zone: it shows and
+  reads `2026. 10. 24. 14:05` on the 24-hour clock, with the seconds only
+  when they are not zero (`formatWallTimeInput`, so a legacy second survives
+  a save), holds `YYYY-MM-DD HH:MM:SS` or nothing, and gives a day picked in
+  the calendar the time that the field holds, or its `pickedTime` (00:00 for
+  a start, 23:59 for an end: a whole-day event, parity EVT-03). Whether
+  Budapest's clocks show a time is the server's question
+  (`field_invalid_time`).
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice
   to set it to `false` does not apply (the copied files use `import type`, and
   `npm run typecheck` passes with it on).

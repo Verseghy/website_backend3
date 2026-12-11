@@ -399,7 +399,9 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    `skip_serializing_if`), `SCHEMA_VERSION` from 1; never secrets
    (`SECRET_FIELDS`), never the entity model (ADR 0011 section 4). A field
    that holds rich text is also named in `RICH_TEXT_FIELDS`, so that the
-   history never sends it as stored (recipe 14 step 2). A field that holds
+   history never sends it as stored (recipe 14 step 2). An instant that
+   the API sends as a Budapest wall time is also named in
+   `WALL_TIME_FIELDS` (recipe 14 step 4). A field that holds
    ids of other rows, one or a list, is also named in `REFERENCES` with their
    table, so that a revert drops the ids of purged rows;
    `check_snapshot_type` refuses an `..._id` or `..._ids` field that is not.
@@ -1807,7 +1809,9 @@ updates, and both answer the saved record as the record route sends it.
    `field_too_long` with `max`, `field_too_short` with `min`, from
    `required_text_between` (a page's title), `field_invalid_character`,
    `field_invalid_color`, `field_invalid_day` with `max_year`, for a day whose
-   midnight `input::stored_day` cannot store, `field_invalid_email`,
+   midnight `input::stored_day` cannot store, `field_invalid_time`, for a
+   Europe/Budapest wall time that `input::stored_wall_time` cannot store (one
+   that the spring change skips), `field_invalid_email`,
    `field_unknown_image`, step 9, and `field_unavailable_record`, step 3, which
    the model answers). A rule of one resource only (`post.date_required`) is a
    dotted code of its own. Unit tests and proptests, as recipe 1 step 4; the
@@ -2351,9 +2355,14 @@ one revision. The handlers are generic over the entity
    goes, as the snapshot holds it, to the input whose `source` is the
    snapshot field's name, so the two have one name and the same shape. A
    field that is stored in another shape than the record route sends is
-   converted on the server, in `models::history::snapshot_fields`. It already
-   turns the columns of `FILE_OWNERS` into addresses; the first instant that
-   goes out as a Budapest wall time joins it. A field that the
+   converted on the server, in `models::history::snapshot_fields`. It turns
+   the columns of `FILE_OWNERS` into addresses, and the instants that the
+   type names in `WALL_TIME_FIELDS` into the Budapest wall times that the
+   record route sends (`EventWallTime`, ADR 0010; an event's `starts_at`
+   and `ends_at`), which the admin's `HistoryPanel.tsx` shows in ADR 0021
+   §5's form by the field's name (a new name joins its `WALL_TIME_FIELDS`
+   too); `check_snapshot_type` refuses a name in that list that
+   `FIELDS` lacks. A field that the
    answer leaves out, which is rich text (step 2), keeps what its input
    holds. An id that names no row any more is dropped, and the notice above
    the form names its field; that needs the type's `REFERENCES` (recipe 2

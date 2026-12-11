@@ -4,11 +4,11 @@
 //! unless it says `overwrite: true`.
 //!
 //! What every resource shares is checked for each of them in turn (labels,
-//! authors, posts, pages, menu items, dishes, colleagues, accounts): the
-//! record's answers carry its stored version, a save based on it goes through
-//! and answers the next one, a save based on an older one is refused, a save
-//! that changes no field included, and an overwrite on purpose replaces the
-//! newer version with its own revision. An update without a version is no
+//! authors, posts, pages, menu items, dishes, colleagues, accounts, events):
+//! the record's answers carry its stored version, a save based on it goes
+//! through and answers the next one, a save based on an older one is refused,
+//! a save that changes no field included, and an overwrite on purpose replaces
+//! the newer version with its own revision. An update without a version is no
 //! update. The image uploads of an author and of a post state their version
 //! in their first part and are refused before their file is read, or after
 //! it, when the record is saved while the file arrives. An account's single
@@ -64,10 +64,11 @@ enum Resource {
     Dishes,
     Colleagues,
     Users,
+    Events,
 }
 
 impl Resource {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -76,6 +77,7 @@ impl Resource {
         Self::Dishes,
         Self::Colleagues,
         Self::Users,
+        Self::Events,
     ];
 
     /// The resource's table.
@@ -89,6 +91,7 @@ impl Resource {
             Self::Dishes => "dishes",
             Self::Colleagues => "colleagues",
             Self::Users => "users",
+            Self::Events => "events",
         }
     }
 
@@ -101,7 +104,7 @@ impl Resource {
     /// The member that [`Self::edited`] changes.
     const fn text_field(self) -> &'static str {
         match self {
-            Self::Posts | Self::Pages => "title",
+            Self::Posts | Self::Pages | Self::Events => "title",
             _ => "name",
         }
     }
@@ -141,6 +144,7 @@ impl Resource {
             Self::Dishes => &["name", "course"],
             Self::Colleagues => &["name", "jobs", "subjects", "roles", "category", "awards"],
             Self::Users => &["name", "email", "roles", "extra_permissions"],
+            Self::Events => &["title", "description", "color", "starts_at", "ends_at"],
         };
         let mut body = serde_json::Map::new();
         for member in members {
@@ -181,6 +185,11 @@ impl Resource {
             Self::Users => (
                 "/api/admin/users",
                 json!({"name": "Próba Anna", "email": "anna@example.test"}),
+            ),
+            Self::Events => (
+                "/api/admin/events",
+                json!({"title": "Tanévnyitó", "description": null, "color": "#1E88E5",
+                       "starts_at": "2026-09-01 08:00:00", "ends_at": "2026-09-01 09:00:00"}),
             ),
         };
         let response = send_raw(

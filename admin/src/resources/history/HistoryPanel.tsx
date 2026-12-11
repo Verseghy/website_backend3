@@ -45,7 +45,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { formatDay, formatInstant } from "@/i18n/dates"
+import { formatDay, formatInstant, formatWallTimeInput } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { ActorName } from "@/resources/ActorName"
 import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
@@ -71,6 +71,15 @@ import { linkedPair } from "./linked-revision"
 
 /** The snapshot field that holds a day, `YYYY-MM-DD`. */
 const DAY_FIELD = "date"
+
+/**
+ * The snapshot fields that hold an event's Europe/Budapest wall time,
+ * `YYYY-MM-DD HH:MM:SS`, which the server converts from the stored instant
+ * (ADR 0010, `RevisionSnapshot::WALL_TIME_FIELDS`). They are shown as the
+ * event form shows them, with the seconds when they are not zero, so that two
+ * revisions that differ only in a legacy second do not read the same.
+ */
+const WALL_TIME_FIELDS: ReadonlySet<string> = new Set(["starts_at", "ends_at"])
 
 /**
  * The snapshot fields that hold English identifiers, a list of them or one,
@@ -561,6 +570,8 @@ function ValueCell({
   // it was written.
   if (name === DAY_FIELD && typeof value === "string") {
     shown = formatDay(value)
+  } else if (WALL_TIME_FIELDS.has(name) && typeof value === "string") {
+    shown = formatWallTimeInput(value)
   } else if (names !== undefined && Array.isArray(value)) {
     shown = value.map((id) =>
       translate(`enums.${names}.${id}`, { _: String(id) })

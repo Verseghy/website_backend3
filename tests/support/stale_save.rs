@@ -28,6 +28,7 @@ const TABLES: &[&str] = &[
     "dishes",
     "colleagues",
     "users",
+    "events",
 ];
 
 /// The table of the records whose routes start with `segment`, of

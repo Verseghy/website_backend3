@@ -3689,7 +3689,7 @@
       "resource": "events",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -3699,7 +3699,7 @@
       "resource": "events",
       "action": "show",
       "record": { "id": 4 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -3709,7 +3709,7 @@
       "resource": "events",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -3736,7 +3736,7 @@
       "resource": "events",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -3766,13 +3766,69 @@
       "expected": false
     },
     {
-      "name": "the event forms are not offered before their routes exist",
-      "permissions": ["edit events"],
+      "name": "a secretary creates an event",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
       "is_admin": false,
       "resource": "events",
       "action": "create",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit events alone edits an event",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "edit",
+      "record": { "id": 4 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit events alone reads an event's history",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "history",
+      "record": { "id": 4 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "a supervisor edits no event",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "events",
+      "action": "edit",
+      "record": { "id": 4 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit canteens and edit colleagues create no event",
+      "permissions": ["edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "create",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the event trash is not offered before its routes exist",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "delete",
+      "record": { "id": 4 },
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": false
     }
   ]

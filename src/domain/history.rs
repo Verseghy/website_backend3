@@ -2,17 +2,20 @@
 //! of all records, „Tevékenységnapló” (parity NEW-06, NEW-07; ADR 0011 §4, §5,
 //! §8): what their lists accept, the number in a revision's path, who to show
 //! as a revision's author, a snapshot's fields in the order an editor knows
-//! them, and where the record of an entry is now.
+//! them, a stored instant as the Budapest wall time that the editor typed
+//! ([`wall_time_value`]), and where the record of an entry is now.
 //!
 //! The revisions themselves are `super::revision`'s and the activity entries
 //! `super::activity`'s; this module only prepares them for the screens. The
 //! reads are in `models::history`, the routes in `controllers::admin::history`
 //! and `controllers::admin::activity`.
 
+use chrono::DateTime;
 use serde_json::Value;
 
 use super::{
     activity::{Action, Actor, CHANGED_FIELDS_KEY},
+    budapest, date_text,
     list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::{Reason, RevisionSnapshot, SnapshotObject},
     v1_params,
@@ -180,6 +183,56 @@ pub fn ordered_fields<S: RevisionSnapshot>(
         .filter(|field| !S::RICH_TEXT_FIELDS.contains(field))
         .filter_map(|field| snapshot.remove(*field).map(|value| (*field, value)))
         .collect()
+}
+
+/// Why a snapshot field that [`RevisionSnapshot::WALL_TIME_FIELDS`] names
+/// cannot go out as a wall time. A defect in the stored revision, never in a
+/// request, so the history answers it as a server error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the revision's {field} is neither null nor an RFC 3339 instant with a Europe/Budapest wall \
+     time of whole seconds in the years 0001 to 9999"
+)]
+pub struct WallTimeValueError {
+    /// The field, as the snapshot type names it.
+    pub field: &'static str,
+}
+
+/// A snapshot field that holds an instant ([`RevisionSnapshot::WALL_TIME_FIELDS`]),
+/// as the record's own route sends it: the Europe/Budapest wall time
+/// `YYYY-MM-DD HH:MM:SS` (ADR 0010, "Wire formats"; `dtos::shared::EventWallTime`).
+///
+/// - `field`: the field's name, for the error.
+/// - `value`: the field's value as the snapshot stores it, the RFC 3339 text
+///   that serde writes for an instant, such as `2026-09-28T06:00:00Z`.
+///
+/// The panel compares the record with its revisions, and a revert loads a
+/// revision into the form, whose input holds the wall time: so the history
+/// sends what the record route sends. Both instants of the repeated autumn
+/// hour show the same wall time, as they do there. `null` stays `null`.
+///
+/// # Errors
+///
+/// [`WallTimeValueError`] for a value that is neither `null` nor such a
+/// text, and for an instant whose wall time the form cannot write (a
+/// fraction of a second, which no write path stores, or a year outside 0001
+/// to 9999): reported, never rounded, as `EventWallTime::from_instant`
+/// reports it.
+pub fn wall_time_value(field: &'static str, value: &Value) -> Result<Value, WallTimeValueError> {
+    let refused = WallTimeValueError { field };
+    let text = match value {
+        Value::Null => return Ok(Value::Null),
+        Value::String(text) => text,
+        _ => return Err(refused),
+    };
+    let instant = DateTime::parse_from_rfc3339(text)
+        .map_err(|_| refused)?
+        .to_utc();
+    budapest::instant_to_wall(instant)
+        .ok()
+        .and_then(|wall| date_text::check_wall_time(wall).ok())
+        .map(|wall| Value::String(date_text::format_wall_time(wall)))
+        .ok_or(refused)
 }
 
 /// The ids that a snapshot field holds ([`super::revision::Reference`]): one
@@ -399,7 +452,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_stored_instant_goes_out_as_its_budapest_wall_time() {
+        for (stored, wall) in [
+            ("2026-07-01T06:00:00Z", "2026-07-01 08:00:00"),
+            ("2026-12-01T07:00:00Z", "2026-12-01 08:00:00"),
+            // A whole-day event's end, and a legacy picker second.
+            ("2026-12-31T22:59:00Z", "2026-12-31 23:59:00"),
+            ("2026-09-01T06:00:52Z", "2026-09-01 08:00:52"),
+            // Both instants of the repeated autumn hour.
+            ("2026-10-25T00:30:00Z", "2026-10-25 02:30:00"),
+            ("2026-10-25T01:30:00Z", "2026-10-25 02:30:00"),
+            // An offset other than UTC's names the same instant.
+            ("2026-07-01T08:00:00+02:00", "2026-07-01 08:00:00"),
+        ] {
+            assert_eq!(
+                wall_time_value("starts_at", &json!(stored)),
+                Ok(json!(wall)),
+                "{stored}"
+            );
+        }
+        assert_eq!(wall_time_value("ends_at", &Value::Null), Ok(Value::Null));
+    }
+
+    #[test]
+    fn a_stored_value_that_is_no_whole_second_instant_is_refused() {
+        let refused = Err(WallTimeValueError { field: "starts_at" });
+        for stored in [
+            json!("2026-07-01 08:00:00"),
+            json!("2026-07-01T06:00:00.5Z"),
+            json!("10000-01-01T00:00:00Z"),
+            json!(""),
+            json!(1_782_885_600),
+            json!(true),
+            json!(["2026-07-01T06:00:00Z"]),
+            json!({"at": "2026-07-01T06:00:00Z"}),
+        ] {
+            assert_eq!(wall_time_value("starts_at", &stored), refused, "{stored}");
+        }
+        assert_eq!(
+            WallTimeValueError { field: "ends_at" }.to_string(),
+            "the revision's ends_at is neither null nor an RFC 3339 instant with a \
+             Europe/Budapest wall time of whole seconds in the years 0001 to 9999"
+        );
+    }
+
     proptest! {
+        #[test]
+        fn a_stored_instant_goes_out_as_the_wall_time_that_converts_back_to_it(
+            seconds in -62_135_000_000i64..253_402_200_000,
+        ) {
+            let instant = DateTime::from_timestamp(seconds, 0).expect("an instant");
+            let wall = budapest::instant_to_wall(instant).expect("a wall time");
+            let sent = wall_time_value("starts_at", &json!(instant)).expect("sent");
+            prop_assert_eq!(&sent, &json!(date_text::format_wall_time(wall)));
+            // The text is the wire's form, and it names the instant again,
+            // or, where the clocks went back (the autumn hour, the end of
+            // local mean time), the earlier instant of the same wall time.
+            let read = date_text::parse_wall_time(sent.as_str().expect("a text"))
+                .expect("the wire's form");
+            let back = budapest::wall_to_instant(read).expect("an instant");
+            prop_assert!(back <= instant);
+            prop_assert_eq!(budapest::instant_to_wall(back), Ok(read));
+        }
+
         #[test]
         fn every_id_of_a_list_is_read_in_its_order(
             ids in proptest::collection::vec(any::<i64>(), 0..8)

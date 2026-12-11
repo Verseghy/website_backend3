@@ -373,6 +373,7 @@ pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
                 ErrorParam::Number(i64::from(max_year)),
             )]),
         ),
+        FieldRule::InvalidTime => (ErrorCode::FieldInvalidTime, BTreeMap::new()),
         FieldRule::InvalidEmail => (ErrorCode::FieldInvalidEmail, BTreeMap::new()),
         FieldRule::UnknownImage => (ErrorCode::FieldUnknownImage, BTreeMap::new()),
         FieldRule::UnavailableRecord => (ErrorCode::FieldUnavailableRecord, BTreeMap::new()),
@@ -727,6 +728,7 @@ mod tests {
                 "field_invalid_day",
                 json!({"max_year": 2099}),
             ),
+            (FieldRule::InvalidTime, "field_invalid_time", json!({})),
             (FieldRule::InvalidEmail, "field_invalid_email", json!({})),
             (FieldRule::UnknownImage, "field_unknown_image", json!({})),
             (

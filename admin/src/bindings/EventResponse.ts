@@ -2,7 +2,8 @@
 import type { EventWallTime } from "./EventWallTime";
 
 /**
- * An event as the admin reads it, in the „Események” list.
+ * An event as the admin reads it: in the „Események” list and on the
+ * event's own form.
  *
  * The start and the end are the Europe/Budapest wall times that the
  * school's clocks show (`EventWallTime`): show them as they are, never
@@ -41,4 +42,10 @@ starts_at: EventWallTime,
  * a start in summer time. A whole-day event ends at 23:59 of its last
  * day (parity EVT-03).
  */
-ends_at: EventWallTime, };
+ends_at: EventWallTime, 
+/**
+ * The version of the record that this answer shows, its `updated_at` as
+ * an RFC 3339 instant in UTC: an update sends it back unchanged as
+ * `version` (ADR 0064). Compare it only for equality, as text.
+ */
+version: string, };

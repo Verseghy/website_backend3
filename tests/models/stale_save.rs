@@ -1,7 +1,7 @@
 //! The stale-save guard on the locked row (`models::stale_save`, ADR 0064),
 //! for each entity that an admin form edits: the labels, the authors, the
-//! posts, the pages, the menu items, the dishes, the colleagues and the
-//! accounts.
+//! posts, the pages, the menu items, the dishes, the colleagues, the accounts
+//! and the events.
 //!
 //! `lock_and_check` lets a save based on the stored version through and
 //! refuses one based on any other version, older or not, with the
@@ -17,7 +17,7 @@
 use backend3::{
     domain::authz::Role,
     models::{
-        authors, colleagues, dishes, labels, menu_items, pages, posts,
+        authors, colleagues, dishes, events, labels, menu_items, pages, posts,
         stale_save::{self, BasedOn, RecordChanged, Versioned, lock_and_check},
         users,
     },
@@ -46,10 +46,11 @@ enum Table {
     Dishes,
     Colleagues,
     Users,
+    Events,
 }
 
 impl Table {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -58,6 +59,7 @@ impl Table {
         Self::Dishes,
         Self::Colleagues,
         Self::Users,
+        Self::Events,
     ];
 
     /// The table's name.
@@ -71,6 +73,7 @@ impl Table {
             Self::Dishes => "dishes",
             Self::Colleagues => "colleagues",
             Self::Users => "users",
+            Self::Events => "events",
         }
     }
 
@@ -103,6 +106,14 @@ impl Table {
             ),
             Self::Colleagues => format!(
                 "INSERT INTO colleagues (name, category) VALUES ('Próba {number}', 1) RETURNING id"
+            ),
+            // One hour on a September morning, each on its own day.
+            Self::Events => format!(
+                "INSERT INTO events (title, color, starts_at, ends_at) \
+                 VALUES ('Esemény {number}', '#1E88E5', \
+                 TIMESTAMPTZ '2026-09-01 06:00:00+00' + interval '{number} days', \
+                 TIMESTAMPTZ '2026-09-01 07:00:00+00' + interval '{number} days') \
+                 RETURNING id"
             ),
             Self::Users => {
                 let email = format!("proba{number}@example.test");
@@ -173,6 +184,7 @@ impl Table {
             Self::Dishes => lock_and_check::<dishes::Entity>(txn, id, based_on).await,
             Self::Colleagues => lock_and_check::<colleagues::Entity>(txn, id, based_on).await,
             Self::Users => lock_and_check::<users::Entity>(txn, id, based_on).await,
+            Self::Events => lock_and_check::<events::Entity>(txn, id, based_on).await,
         }
     }
 }

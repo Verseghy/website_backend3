@@ -37,6 +37,7 @@ const EVENTS: readonly EventResponse[] = [
     color: "#43A047",
     starts_at: "2026-12-01 00:00:00",
     ends_at: "2026-12-01 23:59:00",
+    version: "2026-12-11T08:00:00.000001Z",
   },
   {
     id: 9,
@@ -45,6 +46,7 @@ const EVENTS: readonly EventResponse[] = [
     color: "#1E88E5",
     starts_at: "2026-10-25 02:45:00",
     ends_at: "2026-10-25 02:15:00",
+    version: "2026-12-11T08:00:00.000002Z",
   },
   {
     id: 5,
@@ -53,6 +55,7 @@ const EVENTS: readonly EventResponse[] = [
     color: "#8E24AA",
     starts_at: "2026-07-01 08:00:59",
     ends_at: "2026-07-01 12:00:00",
+    version: "2026-12-11T08:00:00.000003Z",
   },
 ]
 
@@ -67,7 +70,7 @@ const ME: MeResponse = {
   is_admin: false,
   totp_enabled: false,
   version: "2026-12-09T08:00:00.000001Z",
-  access: { events: ["list", "show"] },
+  access: { events: ["list", "show", "create", "edit", "history"] },
 }
 
 /** The default first request: page 1 of 25, the latest start first. */
@@ -91,8 +94,21 @@ async function mountEvents(events = EVENTS) {
         return Response.json(ME)
       case "/api/admin/events":
         return Response.json({ data: events, total: events.length })
-      default:
+      default: {
+        // The edit page of a row's event, and its history.
+        const event = events.find(
+          ({ id }) => pathname === `/api/admin/events/${String(id)}`
+        )
+        if (event !== undefined) {
+          return Response.json(event)
+        }
+        if (
+          /^\/api\/admin\/events\/\d+\/(revisions|activity)$/.test(pathname)
+        ) {
+          return Response.json({ data: [], total: 0 })
+        }
         throw new Error(`unexpected request: ${pathname}`)
+      }
     }
   })
   // One retry queue for both providers and the app, as main.tsx has it.
@@ -221,18 +237,19 @@ describe("the „Események” list", () => {
     })
   })
 
-  it("opens nothing from a row and offers no „Új” until the forms land", async () => {
+  it("opens an event's edit form from its row, and offers „Új” (EVT-01)", async () => {
     const { router } = await mountEvents()
-    // `rowClick={false}`: no row looks clickable either. Without it the kit
-    // marks every row with `cursor-pointer`, although no edit or show page
-    // exists for a click to open yet.
+    expect(
+      screen.getByRole("link", { name: hu.ra.action.create })
+    ).toHaveAttribute("href", "/admin/events/create")
     for (const row of screen.getAllByRole("row").slice(1)) {
-      expect(row).not.toHaveClass("cursor-pointer")
+      expect(row).toHaveClass("cursor-pointer")
     }
     await userEvent.click(screen.getByText("Ábra-próbaverseny"))
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(router.state.location.pathname).toBe("/admin/events")
-    expect(screen.queryByRole("link", { name: hu.ra.action.create })).toBeNull()
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/events/5")
+    })
+    // The trash comes with its own slice: no row is selected.
     expect(screen.queryByRole("checkbox")).toBeNull()
   })
 
