@@ -1767,6 +1767,29 @@ holds the details pane and the new-record buttons; the resource's screen
 passes its texts, depth cap, forms and node line (`admin/CLAUDE.md`, "List
 screens").
 
+A move of a record among its siblings (ADR 0018 §3.3) is
+`POST /<resource>/{id}/move` with `{parentId, index}`, so far the menu
+items' (`menu_items::move_item`, parity MENU-03), served as the resource's
+`edit`. The pure plan is generic, `domain::tree::plan_move`: the index
+clamped to the list, and each changed position with its two steps,
+`-(position + 1)` and then the final value, because a non-deferrable unique
+index of the positions would refuse a swap in one `UPDATE`. The model
+locks only the live siblings, `FOR NO KEY UPDATE`, in id order, under
+`READ COMMITTED` (ADR 0080 §1, which amends the `SELECT … FOR UPDATE` of
+ADR 0018 §3.3): `FOR UPDATE` would deadlock with a create whose foreign key
+takes the parent row `FOR KEY SHARE`. It writes the two steps and one
+`reorder` entry for the moved item, and no revision; `updated_at`,
+`updated_by` and so the version stay as they were, and a move that changes
+no position writes nothing (ADR 0080 §2, an exception to ADR 0011 §2 and
+§4). The answer is the whole tree as the tree route sends it, read in the
+same transaction. The admin's copy of the plan is
+`src/components/tree/tree-moves.ts`, and one shared case table,
+`tests/fixtures/menu_move_cases.json`, runs in both test suites. The
+data-provider method is `moveInTree` (`createTreeHandlers`), and
+`TreeWithDetails` offers „Fel” and „Le” on the selected node, which apply
+the move at once and then show the server's tree, or roll it back with the
+Hungarian message (`src/components/tree/MoveButtons.tsx`).
+
 **Links to the public website.** An absolute link that an editor copies or
 sends is built by a function of `src/domain/public_urls.rs` on
 `settings.public_site_url`, never on `media.public_base_url` (the public API's
@@ -2051,10 +2074,11 @@ updates, and both answer the saved record as the record route sends it.
     nothing, so that its answer is either the page's own save or the version
     that it sent. A create, a trash step and a bulk step state no version,
     and neither does a draft's new preview token, which is no content update
-    and moves no version (ADR 0068), or the issue of an account's reset link
-    or temporary password, an account event that leaves `updated_at` alone
-    (ADR 0011 §4), or an account's „Zárolás feloldása”, an account event that
-    writes no column of the account (ADR 0011 §4,
+    and moves no version (ADR 0068), or a menu item's move among its
+    siblings, which moves none either (ADR 0080 §2), or the issue of an
+    account's reset link or temporary password, an account event that leaves
+    `updated_at` alone (ADR 0011 §4), or an account's „Zárolás feloldása”, an
+    account event that writes no column of the account (ADR 0011 §4,
     `controllers/admin/sign_in_lock.rs`).
     Tests: `tests/support/stale_save.rs` adds the stored version to a test's
     update (`versioned_body`, `image_upload_version`) and takes it out of an

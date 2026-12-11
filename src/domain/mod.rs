@@ -86,5 +86,6 @@ pub mod totp;
 pub mod totp_enrolment;
 pub mod totp_secret;
 pub mod trash;
+pub mod tree;
 pub mod users;
 pub mod v1_params;

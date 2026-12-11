@@ -9,8 +9,10 @@
  * `src/components/tree/Tree.test.tsx` and the generic screen around it in
  * `src/components/tree/TreeWithDetails.test.tsx`. These tests check what
  * the menu's screen shows, what it asks for, and where its links and
- * buttons lead, with the real forms in its pane; the test setup fails a test
- * on a missing Hungarian key.
+ * buttons lead, with the real forms in its pane, and a move with „Le”; the
+ * test setup fails a test on a missing Hungarian key. The move buttons'
+ * access gate and their focus are tested in
+ * `src/components/tree/MoveButtons.test.tsx`.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render, screen, waitFor, within } from "@testing-library/react"
@@ -150,6 +152,24 @@ function mountMenu({
     if (method !== "GET") {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>
       saves.push([`${method} ${url.pathname}`, body])
+      const moved = /^\/api\/admin\/menu-items\/(\d+)\/move$/.exec(url.pathname)
+      if (method === "POST" && moved !== null) {
+        // The server's move among siblings: the list renumbered with the
+        // item at the clamped index, and the whole tree in the answer.
+        const item = stored.find(({ id }) => id === Number(moved[1]))
+        const list = stored
+          .filter((each) => each.parent_id === item?.parent_id)
+          .sort((a, b) => a.position - b.position)
+          .filter((each) => each !== item)
+        const index = Math.max(0, Math.min(Number(body.index), list.length))
+        if (item !== undefined) {
+          list.splice(index, 0, item)
+        }
+        list.forEach((each, position) => {
+          stored[stored.indexOf(each)] = { ...each, position }
+        })
+        return Response.json({ data: stored, total: stored.length })
+      }
       if (method === "POST") {
         const parent = stored.find(({ id }) => id === body.parent_id)
         const created: MenuItemResponse = {
@@ -659,5 +679,32 @@ describe("the „Információk menü” tree", () => {
     )
     await findTree()
     expect(treeReads()).toBe(2)
+  })
+  it("moves the selected item with „Le” among the items of its menücsoport, and shows the server's tree", async () => {
+    const { saves } = mountMenu({ entry: "/admin/menu_items/2" })
+    const nav = await findTree()
+    const down = await within(nav).findByRole("button", {
+      name: hu.tree.move_down,
+    })
+    expect(
+      within(nav).getByRole("button", { name: hu.tree.move_up })
+    ).toBeDisabled()
+    await userEvent.click(down)
+    await waitFor(() => {
+      expect(saves).toEqual([
+        ["POST /api/admin/menu-items/2/move", { parentId: 1, index: 1 }],
+      ])
+    })
+    await waitFor(() => {
+      expect(itemLinks(nav).map((link) => link.textContent)).toEqual([
+        "Rólunk",
+        "Beiskolázás",
+        "Partner",
+        "Tanulóknak",
+      ])
+    })
+    expect(
+      within(nav).getByRole("button", { name: hu.tree.move_down })
+    ).toBeDisabled()
   })
 })

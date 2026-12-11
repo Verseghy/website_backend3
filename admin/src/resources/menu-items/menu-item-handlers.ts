@@ -13,10 +13,13 @@
  * and the name of its menücsoport. A create sends the `MenuItemCreateRequest`
  * binding, which states the parent, and an edit the `MenuItemEditRequest`
  * binding, which has none: an edit never moves an item (ADR 0018 §3.3).
- * The tree screen reads every live item at once with `getTree`
- * (`src/data-provider/tree-handlers.ts`, `GET /api/admin/menu-items/tree`).
- * Every route needs `edit menu`, the history's and the tree's too. The moves
- * and the trash come with their own slices.
+ * The tree screen reads every live item at once with `getTree` and moves an
+ * item among its siblings with `moveInTree`, which sends the
+ * `MenuItemMoveRequest` binding and answers the whole tree
+ * (`src/data-provider/tree-handlers.ts`, `GET /api/admin/menu-items/tree`
+ * and `POST /api/admin/menu-items/{id}/move`). Every route needs `edit menu`,
+ * the history's, the tree's and the move's too. A move to another parent and
+ * the trash come with their own slices.
  */
 import type { MenuItemCreateRequest } from "@/bindings/MenuItemCreateRequest"
 import type { MenuItemEditRequest } from "@/bindings/MenuItemEditRequest"

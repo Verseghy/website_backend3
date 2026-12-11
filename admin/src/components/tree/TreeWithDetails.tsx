@@ -29,6 +29,13 @@
  *   reads). Only a node that the depth cap lets take a child offers one
  *   (`canHaveChildren` of `./tree-model.ts`). Both appear only for an
  *   account that may create records of the resource (ADR 0007 §7).
+ * - **Moves**: „Fel” and „Le” on the selected node move it one place among
+ *   its siblings (`./MoveButtons.tsx`, ADR 0018 §3.3, §3.4), for an account
+ *   that may edit records of the resource. The tree shows the move at once
+ *   and then the whole tree that the server answers; a refused move is put
+ *   back, with its Hungarian message. A status line, which only a screen
+ *   reader reads, says where the node is once the server has moved it, and
+ *   is cleared by a refusal, whose notification says why.
  *
  * The forms are the resource's own, without their breadcrumb (the screen
  * has one); a save, and a refused save too, reads the tree again, so a new
@@ -37,8 +44,8 @@
  * the access-denied page on a no (`src/auth/AccessPages.tsx`). The
  * resource's `<Resource>` has only this screen as its `list`, with
  * `hasCreate` and `hasEdit`: ra-core's own routes for the forms would hide
- * the tree. Moving a record, by drag and drop or by buttons, comes with the
- * moves' own slice.
+ * the tree. A move to another parent („Beljebb”, „Kijjebb”) and drag and
+ * drop come with their own slices.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus, RefreshCw } from "lucide-react"
@@ -55,7 +62,13 @@ import {
   useRequireAccess,
   type Identifier,
 } from "ra-core"
-import { useCallback, type ComponentType, type ReactNode } from "react"
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react"
 import { Outlet, Route, Routes, useLocation, useParams } from "react-router-dom"
 
 import {
@@ -73,8 +86,11 @@ import { useT, type MessageKey } from "@/i18n/keys"
 import { cn } from "@/lib/utils"
 import { truncateText } from "@/resources/truncate-text"
 
+import { MoveButtons, useTreeMove, type TreeMove } from "./MoveButtons"
 import { Tree, type TreeNodeState } from "./Tree"
-import type { TreeRecord } from "./tree-model"
+import { treeKey, type TreeRecord } from "./tree-model"
+import { siblingPlaces, type SiblingPlace } from "./tree-moves"
+import { treeQueryKey } from "./tree-queries"
 
 /** The texts of one tree screen, as keys of `hu.ts` in its own namespace. */
 export interface TreeWithDetailsMessages {
@@ -149,15 +165,8 @@ export interface TreeWithDetailsProps<R extends TreeRecord> {
   readonly edit: ComponentType<TreeFormProps>
 }
 
-/**
- * The react-query key of a resource's tree.
- *
- * @param resource - the ra-core resource.
- * @returns the key, which a test or a screen may read or refresh.
- */
-export function treeQueryKey(resource: string) {
-  return [resource, "getTree"] as const
-}
+// The key stays importable from the screen, where it was first.
+export { treeQueryKey } from "./tree-queries"
 
 /**
  * The address of the create form with `parent` chosen: ra-core's create
@@ -305,6 +314,46 @@ function NewChildButton<R extends TreeRecord>({
 }
 
 /**
+ * The buttons beside a node: „Fel” and „Le” on the selected node, for an
+ * account that may edit records of the resource (ADR 0018 §3.4, "on the
+ * selected node"), and the new child's.
+ *
+ * @param props.state - the node and what the tree knows of it.
+ * @param props.screen - the screen's props.
+ * @param props.place - the node's place among its siblings, if known.
+ * @param props.move - the screen's move.
+ * @returns the buttons.
+ */
+function NodeActions<R extends TreeRecord>({
+  state,
+  screen,
+  place,
+  move,
+}: {
+  readonly state: TreeNodeState<R>
+  readonly screen: TreeWithDetailsProps<R>
+  readonly place: SiblingPlace | undefined
+  readonly move: TreeMove<R>["move"]
+}) {
+  const { record } = state.node
+  return (
+    <>
+      {state.selected && place !== undefined ? (
+        <ResourceAccessGate action="edit" resource={screen.resource}>
+          <MoveButtons
+            record={record}
+            place={place}
+            name={screen.nodeName(record)}
+            move={move}
+          />
+        </ResourceAccessGate>
+      ) : null}
+      <NewChildButton state={state} screen={screen} />
+    </>
+  )
+}
+
+/**
  * The tree's column: the tree, or what stands in its place while it is
  * read, when it is empty and when its first read failed; a failed later
  * read shows its alert above the tree read before.
@@ -324,6 +373,34 @@ function TreeColumn<R extends TreeRecord>({
   const { data, isError, isFetching, refetch } = useTreeRecords<R>(
     screen.resource
   )
+  // Where the last moved node is, for a screen reader: said only once the
+  // server has moved it, from the tree that it answered, and cleared by a
+  // refusal, since that move did not happen (its notification says why).
+  const [moved, setMoved] = useState("")
+  const { nodeName } = screen
+  const onMoved = useCallback(
+    (record: R, tree: readonly R[]) => {
+      const key = treeKey(record.id)
+      const place = siblingPlaces(tree).get(key)
+      // The server's record, whose name may have changed since the press.
+      const current = tree.find((each) => treeKey(each.id) === key) ?? record
+      setMoved(
+        place === undefined
+          ? ""
+          : t("tree.moved", {
+              name: nodeName(current),
+              place: place.index + 1,
+              count: place.count,
+            })
+      )
+    },
+    [nodeName, t]
+  )
+  const onRefused = useCallback(() => {
+    setMoved("")
+  }, [])
+  const { move } = useTreeMove<R>(screen.resource, { onMoved, onRefused })
+  const places = useMemo(() => siblingPlaces(data ?? []), [data])
   const failure = isError ? (
     <div role="alert" className="flex flex-col items-start gap-2 p-2">
       <p className="text-sm">{t(screen.messages.failed)}</p>
@@ -367,10 +444,18 @@ function TreeColumn<R extends TreeRecord>({
           nodeName={screen.nodeName}
           renderNode={(state) => <NodeContent state={state} screen={screen} />}
           renderActions={(state) => (
-            <NewChildButton state={state} screen={screen} />
+            <NodeActions
+              state={state}
+              screen={screen}
+              place={places.get(state.node.key)}
+              move={move}
+            />
           )}
         />
       )}
+      <p role="status" className="sr-only">
+        {moved}
+      </p>
     </>
   )
 }

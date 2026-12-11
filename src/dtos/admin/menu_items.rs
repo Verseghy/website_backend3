@@ -11,11 +11,16 @@
 //! (only its declared members, from a JSON object only, parity SHR-10), and
 //! both answer the saved item as a [`MenuItemResponse`]. Only a create names
 //! the parent: an edit never moves an item (ADR 0018 §3.3), so its body has
-//! no `parent_id`, and one that sends it is refused whole.
+//! no `parent_id`, and one that sends it is refused whole. A move,
+//! `POST /api/admin/menu-items/{id}/move`, reads a [`MenuItemMoveRequest`]
+//! the same way and answers the whole tree, as the tree route does (ADR 0018
+//! §3.3).
 //!
 //! A refused property is answered with [`menu_item_input_envelope`], and a
 //! refused parent with [`menu_parent_envelope`]; a page that is missing or in
-//! the trash is the shared `field_unavailable_record`.
+//! the trash is the shared `field_unavailable_record`, and a move that names
+//! another parent, which a move cannot do yet, is answered with
+//! [`menu_move_envelope`].
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -27,7 +32,10 @@ use super::{
 };
 use crate::domain::{
     input::{FieldError, FieldRule},
-    menu::{self, MenuItemInputError, MenuParentError, PARENT_ID_FIELD},
+    menu::{
+        self, MOVE_PARENT_FIELD, MenuItemInputError, MenuMoveError, MenuParentError,
+        PARENT_ID_FIELD,
+    },
 };
 
 /// What a menu item links: a page of the site (`page_link`), a path of the
@@ -257,6 +265,74 @@ impl<'de> Deserialize<'de> for MenuItemEditRequest {
     }
 }
 
+/// The body of `POST /api/admin/menu-items/{id}/move`: where the menu item
+/// goes among the items of its menücsoport, or of the top level (ADR 0018
+/// §3.3). The answer is the whole tree, as `GET /api/admin/menu-items/tree`
+/// sends it.
+///
+/// Read only from a JSON object with exactly these members; `parentId` may
+/// be `null` but not left out. So far `parentId` is the item's own parent:
+/// a move reorders the item among its siblings. `index` is its place among
+/// them once it is taken out of the list, from 0; a smaller one puts it
+/// first and a larger one last.
+// The doc comment above is exported into the TypeScript binding. The members
+// are spelt as ADR 0018 §3.3 spells them, the `MOVE_*_FIELD` constants of
+// `domain::menu`, the `field` of a refusal; the tests below hold the two
+// together.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MenuItemMoveRequest {
+    /// The menücsoport that the item stays in; `null` for the top level.
+    #[ts(rename = "parentId", type = "number | null")]
+    pub parent_id: Option<i64>,
+    /// The item's place among its siblings, from 0, clamped to the list.
+    #[ts(type = "number")]
+    pub index: i64,
+}
+
+/// The members of a [`MenuItemMoveRequest`], read by serde's derive, which
+/// refuses a repeated, missing or wrongly typed member, an index that is no
+/// integer, and, through `deny_unknown_fields`, an unknown member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MenuItemMoveFields {
+    // Required, though it may be `null`: a script that leaves it out must
+    // not move an item that it took for a top-level one.
+    #[serde(rename = "parentId", deserialize_with = "Option::deserialize")]
+    parent_id: Option<i64>,
+    index: i64,
+}
+
+impl<'de> Deserialize<'de> for MenuItemMoveRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let MenuItemMoveFields { parent_id, index } = deserialize_object(
+            deserializer,
+            "a JSON object with the members parentId and index",
+        )?;
+        Ok(Self { parent_id, index })
+    }
+}
+
+/// The admin error envelope for a move that names a parent that the item
+/// cannot be moved to (ADR 0018 §3.3): a `422` on `parentId`.
+///
+/// - `error`: the refusal of `domain::menu::check_move_parent`.
+#[must_use]
+pub fn menu_move_envelope(error: MenuMoveError) -> ErrorEnvelope {
+    let code = match error {
+        MenuMoveError::ParentChange => ErrorCode::MenuParentChangeUnsupported,
+    };
+    ErrorEnvelope {
+        description: error.to_string(),
+        field: Some(MOVE_PARENT_FIELD.to_owned()),
+        ..ErrorEnvelope::new(code)
+    }
+}
+
 /// The admin error envelope for a menu item save that was refused before
 /// the database was asked (ADR 0021 §4): a `422` on the refused field.
 ///
@@ -314,7 +390,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::menu::{KIND_FIELD, LINK_FIELD, NAME_FIELD, PAGE_ID_FIELD};
+    use crate::domain::menu::{
+        KIND_FIELD, LINK_FIELD, MOVE_INDEX_FIELD, NAME_FIELD, PAGE_ID_FIELD,
+    };
 
     #[test]
     fn a_menu_item_serializes_with_its_target_place_and_version() {
@@ -591,6 +669,92 @@ mod tests {
         assert_eq!(
             menu_parent_envelope(MenuParentError::MaxDepth).description,
             MenuParentError::MaxDepth.to_string()
+        );
+    }
+
+    #[test]
+    fn a_move_has_exactly_the_two_members_spelt_as_adr_0018_spells_them() {
+        let body = json!({MOVE_PARENT_FIELD: 7, MOVE_INDEX_FIELD: 2});
+        assert_eq!(
+            serde_json::from_value::<MenuItemMoveRequest>(body).expect("valid"),
+            MenuItemMoveRequest {
+                parent_id: Some(7),
+                index: 2,
+            }
+        );
+        // The top level, and any integer as the index: the model clamps it.
+        for index in [i64::MIN, -1, 0, 1_000_000, i64::MAX] {
+            assert_eq!(
+                serde_json::from_value::<MenuItemMoveRequest>(
+                    json!({"parentId": null, "index": index})
+                )
+                .expect("valid"),
+                MenuItemMoveRequest {
+                    parent_id: None,
+                    index,
+                }
+            );
+        }
+        let declaration = MenuItemMoveRequest::decl(&ts_rs::Config::default());
+        for member in ["parentId: number | null", "index: number"] {
+            assert!(declaration.contains(member), "{member}: {declaration}");
+        }
+        assert!(!declaration.contains("parent_id"), "{declaration}");
+        assert!(!declaration.contains("bigint"), "{declaration}");
+    }
+
+    #[test]
+    fn a_move_refuses_a_missing_repeated_mistyped_or_unknown_member_and_non_objects() {
+        const VALID: &str = r#"{"parentId":7,"index":2}"#;
+        serde_json::from_str::<MenuItemMoveRequest>(VALID).expect("valid");
+        for (member, replacement) in [
+            // Left out, the item could be taken for a top-level one.
+            (r#""parentId":7,"#, ""),
+            (r#""parentId":7"#, r#""parentId":"7""#),
+            (r#""parentId":7"#, r#""parentId":7.5"#),
+            (r#""parentId":7"#, r#""parent_id":7"#),
+            (r#""parentId":7"#, r#""parentId":7,"parentId":8"#),
+            (r#","index":2"#, ""),
+            (r#""index":2"#, r#""index":null"#),
+            (r#""index":2"#, r#""index":"2""#),
+            (r#""index":2"#, r#""index":1.5"#),
+            (r#""index":2"#, r#""index":1e30"#),
+            (r#""index":2"#, r#""index":2,"index":3"#),
+            // What ra-core's record or a script might add.
+            (r#""index":2"#, r#""index":2,"id":4"#),
+            (r#""index":2"#, r#""index":2,"position":2"#),
+            (
+                r#""index":2"#,
+                r#""index":2,"version":"2026-12-10T08:15:30Z""#,
+            ),
+        ] {
+            assert!(VALID.contains(member), "{member}");
+            let body = VALID.replacen(member, replacement, 1);
+            assert!(
+                serde_json::from_str::<MenuItemMoveRequest>(&body).is_err(),
+                "{body}"
+            );
+        }
+        for body in ["[7, 2]", r#""up""#, "null", "{}", "2"] {
+            assert!(
+                serde_json::from_str::<MenuItemMoveRequest>(body).is_err(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_move_to_another_parent_is_a_422_on_parent_id() {
+        let envelope = menu_move_envelope(MenuMoveError::ParentChange);
+        assert_eq!(envelope.error.status(), 422);
+        assert_eq!(
+            serde_json::to_value(&envelope).expect("serializes"),
+            json!({
+                "error": "menu.parent_change_unsupported",
+                "description": MenuMoveError::ParentChange.to_string(),
+                "field": "parentId",
+                "params": {},
+            })
         );
     }
 }
