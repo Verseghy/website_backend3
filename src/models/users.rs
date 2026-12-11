@@ -969,10 +969,15 @@ impl ActiveModel {
         Ok(Some(user))
     }
 
-    /// The one `UPDATE` of [`ActiveModel::record_sign_in`],
+    /// The one `UPDATE` of every write of a sign-in, which matches only the
+    /// account as the sign-in checked it: that of
+    /// [`ActiveModel::record_sign_in`], that of
     /// [`ActiveModel::require_password_change`] and
-    /// [`ActiveModel::record_password_step`], which matches only the account
-    /// as the sign-in checked it.
+    /// [`ActiveModel::record_password_step`] (through
+    /// [`ActiveModel::store_password_step`]), and the code step's write of
+    /// the forced password change in [`Model::sign_in_with_code`] and
+    /// [`Model::sign_in_with_recovery_code`], which asks a temporary
+    /// password's issuer no more: the password step asked it (ADR 0070 §2).
     ///
     /// - `txn`: the transaction of the sign-in's writes.
     /// - `last_login_at`: the column's new value, for a completed sign-in.
