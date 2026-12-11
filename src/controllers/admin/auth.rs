@@ -15,7 +15,10 @@
 //! failure answers the same
 //! `401 invalid_credentials` envelope, sets no cookie and costs the same
 //! password verifications ([`users::Model::authenticate`]): a wrong password,
-//! an unknown address, an account that may not sign in.
+//! an unknown address, an account that may not sign in, an expired temporary
+//! password, and a temporary password whose issuer could no longer issue it,
+//! which the password step's record asks with the grants and the states
+//! that both accounts have then (ADR 0062 §2, ADR 0070 §2).
 //!
 //! The right password of an account with two-factor sign-in on opens no
 //! session: it answers `{"step": "totp"}` and sets the `__Host-admin_mfa`
@@ -88,7 +91,11 @@
 //! the `403`, after which that code is used. A missing, wrong or used code
 //! is a failed sign-in, counted with its `login_failed` entry, and answers
 //! the one `401` of a wrong password, so the answer does not tell that
-//! two-factor sign-in is on.
+//! two-factor sign-in is on. When the password is the account's temporary
+//! one, the record first asks whether its issuer could still issue it, as
+//! the browser's password step does (ADR 0070 §2): the password comes
+//! before the code (ADR 0072 §1), so a refusal there checks no code, leaves
+//! it unused and answers the same counted `401`.
 //!
 //! The maintainer's answer of 2026-12-10 keeps five readings of a script's
 //! code as built (research: DECISIONS R54 (D240)):
@@ -183,13 +190,19 @@
 //!   sign-in fails like any other;
 //! - a sign-in that goes on to the forced password change removes the throttle
 //!   counter too, since its password was right, but it is not complete: no
-//!   `last_login_at` and no entry. The password change completes it (below);
+//!   `last_login_at` and no entry. The password change completes it (below).
+//!   A temporary password whose issuer could not issue it now
+//!   ([`users::ActiveModel::require_password_change`], ADR 0070 §2) fails it
+//!   instead, like a wrong password: the counter's removal is rolled back
+//!   and the failure counted, with its entries;
 //! - a password step that goes on to the TOTP step is not complete either,
 //!   and keeps the throttle counter: a reset there would give every password
 //!   step five more guesses of the code (`login_throttle::reset`). It stores
 //!   only the rehash of a legacy password and what the password rules decided
 //!   ([`users::ActiveModel::record_password_step`]), and an account that
-//!   changed meanwhile fails it like any other sign-in. The code completes it
+//!   changed meanwhile fails it like any other sign-in, and so does a temporary
+//!   password whose issuer could not issue it now (ADR 0070 §2), with no
+//!   `mfa` cookie. The code completes it
 //!   ([`super::totp_step`]);
 //! - a script's sign-in that brings a right code with the password records
 //!   both steps on one transaction, the code's step against replay
@@ -930,7 +943,8 @@ impl Attempt {
     /// - `account_id`: the account that the sign-in found, if it found one.
     ///
     /// Returns whether the sign-in holds. An accepted one whose account
-    /// changed meanwhile, or whose script sent a wrong or used code
+    /// changed meanwhile, whose temporary password's issuer could not issue
+    /// it now (ADR 0070 §2), or whose script sent a wrong or used code
     /// ([`Attempt::complete`]), counts as a failure, in the same step:
     /// waiting for a second place could take long enough to tell that the
     /// password was right, and a wrong code must be counted even when its
@@ -990,10 +1004,18 @@ impl Attempt {
     /// password was being verified, and `false` when the account was
     /// deactivated, trashed or had its sessions ended (a new password
     /// included) in that time, so that the session token is already void, or
-    /// when a script's code is wrong or used, or the session that its code
-    /// would open is not the one its answer was built for
+    /// when its password is a temporary one whose issuer could not issue it
+    /// now, which the records of the forced change
+    /// ([`users::ActiveModel::require_password_change`]) and of the password
+    /// step that goes on to the TOTP step
+    /// ([`users::ActiveModel::record_password_step`]) ask on the account's
+    /// locked row, a script's code step included, which takes the password
+    /// step first and so checks no code after such a refusal; the browser's
+    /// code step does not ask again (ADR 0070 §2). It is also `false` when a
+    /// script's code is wrong or used, or the session that its code would
+    /// open is not the one its answer was built for
     /// ([`Attempt::check_script_code`]). Nothing is written then, the rehash
-    /// included.
+    /// included, and the caller counts the sign-in as a failure.
     ///
     /// # Errors
     ///
@@ -1059,9 +1081,12 @@ impl Attempt {
     ///   stored secret.
     ///
     /// Returns the account as stored afterwards, or `None` when the code is
-    /// wrong or was used already, or the account changed since its password
-    /// was checked; the caller then counts a failed sign-in. Each is logged
-    /// at `DEBUG` with the account's id, never the code.
+    /// wrong or was used already, the account changed since its password
+    /// was checked, or its password is a temporary one whose issuer could
+    /// not issue it now, which the password step asks before the code is
+    /// checked (ADR 0070 §2, ADR 0072 §1: the password before the code); the
+    /// caller then counts a failed sign-in. Each is logged at `DEBUG` with
+    /// the account's id, never the code.
     ///
     /// The answer was built from `step` before this runs (the token, or the
     /// `403`), while the code's check decides the session again from the
@@ -1125,13 +1150,16 @@ impl Attempt {
                 None
             }
             // The password step's `UPDATE` found the account changed, or,
-            // once it matched and locked the row, the code's check found
-            // two-factor off or the temporary password expired: changes
-            // outside backend3 between the password check and the lock.
+            // once it matched and locked the row, its temporary password's
+            // issuer could not issue it now (ADR 0070 §2), or the code's check
+            // found two-factor off or the temporary password expired: changes
+            // between the password check and the lock, the last two outside
+            // backend3.
             CodeSignInOutcome::SessionEnded | CodeSignInOutcome::PasswordExpired => {
                 tracing::debug!(
                     user_id = account_id,
-                    "scripts' sign-in: the account changed since its password was checked"
+                    "scripts' sign-in: the account changed since its password was checked, \
+                     or its temporary password's issuer could not issue it now"
                 );
                 None
             }

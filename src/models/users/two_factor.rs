@@ -731,12 +731,19 @@ impl Model {
             return Ok(CodeSignInOutcome::WrongRecoveryCode);
         }
         record_recovery_code_use(txn, stored.id, request.clone()).await?;
-        let account = stored.into_active_model();
+        let mut account = stored.into_active_model();
         let stored = match step {
             PasswordStep::Done => account.record_sign_in(txn, request).await?,
             // `must_change_password` is set already (the password step
             // stored it); setting it again gives the `UPDATE` its column.
-            PasswordStep::ChangePassword => account.require_password_change(txn).await?,
+            // The plain write, as for the app's code, and not
+            // `require_password_change`, which asks a temporary password's
+            // issuer again: the password step asked that, and the code step
+            // asks it no more (ADR 0070 §2).
+            PasswordStep::ChangePassword => {
+                account.must_change_password = ActiveValue::Set(true);
+                account.store_sign_in(txn, None).await?
+            }
         };
         // The row is locked and its state was checked: the update matches.
         let signed_in = stored.ok_or(ModelError::EntityNotFound)?;
@@ -1017,7 +1024,11 @@ impl ActiveModel {
     /// Returns [`CodeSignInOutcome::SessionEnded`], with nothing written,
     /// when the account changed since its password was checked: its
     /// sessions ended, it was deactivated or trashed, or two-factor sign-in
-    /// was turned off.
+    /// was turned off. So it does, with no code checked, when the password
+    /// is the account's temporary one and its issuer could not issue it now:
+    /// the password step asks that on the locked row
+    /// ([`ActiveModel::record_password_step`], ADR 0070 §2), and the password
+    /// comes before the code (ADR 0072 §1), so a right code stays unused.
     ///
     /// It checks the app's code only. A recovery code is taken in its place
     /// only at the browser's TOTP step
@@ -1040,7 +1051,9 @@ impl ActiveModel {
         request: RequestContext,
     ) -> ModelResult<CodeSignInOutcome> {
         // Its `UPDATE` matches only the account as the password check saw
-        // it, and locks the row for the code's check below.
+        // it, and locks the row for the code's check below. On that row it
+        // also asks a temporary password's issuer again (ADR 0070 §2),
+        // before any code is checked.
         let Some(checked) = self.record_password_step(txn, step).await? else {
             return Ok(CodeSignInOutcome::SessionEnded);
         };

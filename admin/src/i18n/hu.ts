@@ -698,12 +698,27 @@ export const hu = {
         ask: "Egyszer használható linket adsz ki, amellyel %{name} új jelszót állíthat be. A korábban kiadott, még fel nem használt link érvényét veszti, és a fiókot minden eszközön kijelentkeztetjük. Ha a fióknak már van jelszava, az a link felhasználásáig érvényes marad.",
         issue: "Link kiadása",
         once: "Másold ki most, mert többször nem jelenik meg! Személyesen vagy iskolai csatornán add át neki: %{name}.",
-        link: "Link",
+        value: "Link",
         copy: "Másolás",
         copied: "A link a vágólapon van.",
         copy_failed:
           "Nem sikerült a másolás. Jelöld ki a linket, és másold ki kézzel!",
         expires: "Eddig használható: %{until}",
+      },
+      // The temporary password for another account (ADR 0006 §5): the
+      // question, then the password itself, shown once. It opens only the
+      // forced password change.
+      temporary_password: {
+        title: "Ideiglenes jelszó",
+        ask: "Ideiglenes jelszót adsz ki, amellyel %{name} bejelentkezhet, de utána rögtön új jelszót kell választania. A fiók eddigi jelszava és a még fel nem használt jelszó-visszaállító linkje érvényét veszti, és a fiókot minden eszközön kijelentkeztetjük.",
+        issue: "Jelszó kiadása",
+        once: "Másold ki most, mert többször nem jelenik meg! Személyesen vagy iskolai csatornán add át neki: %{name}.",
+        value: "Jelszó",
+        copy: "Másolás",
+        copied: "A jelszó a vágólapon van.",
+        copy_failed:
+          "Nem sikerült a másolás. Jelöld ki a jelszót, és másold ki kézzel!",
+        expires: "Eddig lehet vele bejelentkezni: %{until}",
       },
     },
     media: {
@@ -1367,9 +1382,10 @@ export const hu = {
     // the lock ends, so the message asks the user to wait, not to type it
     // again.
     too_many_attempts: "Túl sok sikertelen próbálkozás. Próbáld újra később!",
-    // The server is checking as many passwords as it can, or its database is
-    // too slow for another sign-in. It says nothing about what was typed, and
-    // a few seconds later it works again.
+    // The server is checking or hashing as many passwords as it can (the
+    // sign-ins, the password changes, the issue of a temporary password), or
+    // its database is too slow for another sign-in. It says nothing about what
+    // was typed, and a few seconds later it works again.
     server_busy:
       "A szerver most túl van terhelve. Próbáld újra néhány másodperc múlva!",
     // Upload refusals (ADR 0015 §6 and §7, ADR 0033 §4): each says what
@@ -1549,18 +1565,18 @@ export const hu = {
     "user.last_admin":
       "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle, és a fiókja nem deaktiválható és nem törölhető. Előbb adj másnak is ilyen szerepkört!",
     // An action on an account with the admin role by someone without it, such
-    // as the issue of a reset link, a change of the account's state, its delete
-    // or its restore (ADR 0007 §6).
+    // as the issue of a reset link or a temporary password, a change of the
+    // account's state, its delete or its restore (ADR 0007 §6).
     "user.admin_account":
       "Egy adminisztrátor fiókjával ezt csak adminisztrátor teheti meg.",
-    // A reset link for one's own account: one's own password changes with the
-    // current one (ADR 0006 §6).
+    // A reset link or a temporary password for one's own account: one's own
+    // password changes with the current one (ADR 0006 §6, ADR 0062 §1).
     "user.own_credential":
-      "A saját fiókodhoz nem adhatsz ki linket. A jelszavadat a Jelszó módosítása oldalon cserélheted le, a jelenlegi jelszavaddal.",
-    // A reset link for an account with a permission that one lacks, from a
-    // role or an extra permission (ADR 0062 §2).
+      "A saját fiókodhoz nem adhatsz ki jelszó-visszaállító linket vagy ideiglenes jelszót. A jelszavadat a Jelszó módosítása oldalon cserélheted le, a jelenlegi jelszavaddal.",
+    // A reset link or a temporary password for an account with a permission
+    // that one lacks, from a role or an extra permission (ADR 0062 §2).
     "user.more_rights":
-      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért nem adhatsz ki hozzá linket. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
+      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért nem adhatsz ki hozzá jelszó-visszaállító linket vagy ideiglenes jelszót. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
     // Deactivating, activating or deleting one's own account (ADR 0007 §6).
     "user.own_state":
       "A saját fiókod állapotát nem módosíthatod, és a fiókodat nem törölheted. Kérj meg rá egy másik felhasználókezelőt!",

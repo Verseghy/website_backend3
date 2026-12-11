@@ -237,6 +237,7 @@ fn users_table(
                 password_hash: Set(Some(user.password.clone())),
                 must_change_password: Set(false),
                 temp_password_expires_at: Set(None),
+                temp_password_issued_by: Set(None),
                 token_version: Set(0),
                 active: Set(true),
                 last_login_at: Set(None),

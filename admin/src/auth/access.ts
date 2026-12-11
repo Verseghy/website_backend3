@@ -208,9 +208,10 @@ const POST_LOCKED_ACTIONS: ReadonlySet<string> = new Set([
  *   permission of its checklists (`resources/users/GrantInputs.tsx`) and
  *   „Deaktiválás” and „Aktiválás” about the state
  *   (`resources/users/AccountStateButtons.tsx`), and
- *   {@link mayIssueCredential}, which `resources/users/ResetLinkButton.tsx`
- *   asks. Each lets a question through that is not its own. „Törlés” and
- *   „Visszaállítás” (`resources/trash/`) ask {@link mayChangeState}.
+ *   {@link mayIssueCredential}, which `resources/users/CredentialButtons.tsx`
+ *   asks for a reset link and a temporary password alike. Each lets a
+ *   question through that is not its own. „Törlés” and „Visszaállítás”
+ *   (`resources/trash/`) ask {@link mayChangeState}.
  *
  * A rule comes with the same rule in Rust and the cases with a record in
  * `tests/fixtures/authz_cases.json`; `./authz-cases.test.ts` fails for a rule

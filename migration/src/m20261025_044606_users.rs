@@ -1,11 +1,13 @@
 //! The `users` table: backend3's admin accounts (ADR 0006 §7, ADR 0009).
 //!
-//! This migration creates the complete column set of ADR 0006 §7, so no later
-//! slice alters the table: the sign-in columns, the two-factor columns, the
-//! anonymisation marker and the audit columns of ADR 0011 §2. Loco's starter
-//! columns for API keys, e-mail verification, mailed reset tokens and magic
-//! links are deliberately absent: backend3 mounts none of the starter's auth
-//! routes and sends no mail (ADR 0006 §4, parity AUTH-06).
+//! This migration creates the complete column set of ADR 0006 §7 as first
+//! accepted: the sign-in columns, the two-factor columns, the anonymisation
+//! marker and the audit columns of ADR 0011 §2. Loco's starter columns for
+//! API keys, e-mail verification, mailed reset tokens and magic links are
+//! deliberately absent: backend3 mounts none of the starter's auth routes and
+//! sends no mail (ADR 0006 §4, parity AUTH-06). ADR 0070 §1 later adds the
+//! issuer of a temporary password, in a migration of its own
+//! (`m20261210_120000_users_temp_password_issuer`).
 //!
 //! Loco's `create_table` writes the columns, including the `timestamptz`
 //! `created_at` and `updated_at` pair with a `CURRENT_TIMESTAMP` default

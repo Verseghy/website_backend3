@@ -165,6 +165,7 @@ async fn assert_accounts(ctx: &AppContext, hash: &str) {
             password_hash: Some(hash.to_owned()),
             must_change_password: false,
             temp_password_expires_at: None,
+            temp_password_issued_by: None,
             token_version: 0,
             active: true,
             last_login_at: None,
