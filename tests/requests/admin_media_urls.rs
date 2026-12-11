@@ -166,7 +166,12 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
             answers.push((route.to_owned(), response.json::<Value>()));
         }
         for route in table().iter().filter(|route| route.method() == Method::GET) {
-            let path = route.path().replace("{id}", "1").replace("{no}", "1");
+            let mut path = route.path().replace("{id}", "1").replace("{no}", "1");
+            // The labels' usage of several takes its ids as a query; without
+            // one it is refused, as it should be.
+            if route.path() == "/api/admin/labels/usage" {
+                path.push_str("?id=1");
+            }
             let response = server
                 .get(&path)
                 .add_header(ORIGIN, ADMIN_ORIGIN)
