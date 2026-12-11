@@ -182,7 +182,7 @@ use crate::domain::{
     },
     password_rule::is_same_password,
     password_step::{PasswordState, PasswordStep, password_step},
-    recovery_codes::{RECOVERY_CODE_COUNT, RecoveryCode},
+    recovery_codes::{self, RecoveryCode},
     revision::Reason,
     seed::SeedAccount,
     session::{AUTH_TIME_CLAIM, AccountState, SCOPE_CLAIM, SessionScope, TOKEN_VERSION_CLAIM},
@@ -1449,7 +1449,8 @@ fn check_own_password(
 /// What [`Model::confirm_password_and_recovery_code`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryCodeCheck {
-    /// The current password is wrong; the recovery code was not compared.
+    /// The current password is wrong. The recovery code was compared all the
+    /// same, at the same cost, and the result dropped.
     WrongPassword,
     /// The password is right, and the recovery code is none of the open
     /// codes that were read.
@@ -1459,60 +1460,93 @@ pub enum RecoveryCodeCheck {
     Matched(i64),
 }
 
-/// The Argon2id hashes of a new set of recovery codes, in their order, made
-/// with [`hash_password`] (ADR 0006 §6: "Stored as Argon2id hashes"). It
-/// blocks.
+/// The Argon2id hash of one code of a new set of recovery codes, made with
+/// [`hash_password`] (ADR 0006 §6: "Stored as Argon2id hashes"). It blocks.
 ///
-/// - `codes`: the new codes, from
+/// - `code`: a new code, from
 ///   [`crate::domain::recovery_codes::recovery_code_set`].
+///
+/// It is the hashing that [`Model::confirm_password_for_new_codes`] gives
+/// [`check_password_for_new_codes`], with nothing around it. It is public so
+/// that a test gives that helper this same hashing while it counts the codes
+/// that it hashes (`tests/models/users_recovery_codes.rs`; the count does
+/// not reach the method, so that test also holds it to a floor of half of
+/// the set's hashes by its time).
+///
+/// Async code calls it inside [`PasswordHashing::run`].
 ///
 /// # Errors
 ///
 /// The error of [`hash_password`].
-fn hash_recovery_codes(codes: &[RecoveryCode]) -> ModelResult<Vec<String>> {
-    codes
-        .iter()
-        .map(|code| hash_password(code.as_str()))
-        .collect()
+pub fn hash_recovery_code(code: &RecoveryCode) -> ModelResult<String> {
+    hash_password(code.as_str())
 }
 
-/// The row of the open recovery code that `typed` is, of `open`, or `None`.
-/// It blocks.
+/// One Argon2id verification of the typed recovery code `typed` against
+/// `hash`: whether `typed` is the code that `hash` was made of. It blocks.
+///
+/// - `typed`: the code as typed, in its canonical form.
+/// - `hash`: an open code's Argon2id PHC string, or
+///   [`DUMMY_PASSWORD_HASH`].
+///
+/// It is the verification that [`Model::find_recovery_code`] and
+/// [`Model::confirm_password_and_recovery_code`] give the comparison
+/// ([`find_open_recovery_code`]), each with nothing around it. It is public
+/// so that a test gives the comparison this same verification while it
+/// counts what the comparison spends (`tests/models/users_recovery_codes.rs`;
+/// the count does not reach the two methods, so that test also holds each
+/// of them to a floor of half of it by its time).
+///
+/// Async code calls it inside [`PasswordHashing::run`].
+#[must_use]
+pub fn verify_recovery_code(typed: &RecoveryCode, hash: &str) -> bool {
+    hash::verify_password(typed.as_str(), hash)
+}
+
+/// The row of the open recovery code that the verification `verify` finds
+/// in `open`, or `None`: [`recovery_codes::find_open_code`] over the codes'
+/// hashes. It blocks while `verify` does.
 ///
 /// - `open`: the account's open codes, as
 ///   [`user_recovery_codes::Model::open_of`] read them.
-/// - `typed`: the code as typed, in its canonical form.
+/// - `verify`: one verification of the typed code against the hash it is
+///   given. [`Model::find_recovery_code`] and
+///   [`Model::confirm_password_and_recovery_code`] pass
+///   [`verify_recovery_code`] with the typed code; a test passes one that
+///   also counts.
 ///
-/// The hashes are salted, so the code cannot be looked up: it is verified
-/// against each of them. Every call costs [`RECOVERY_CODE_COUNT`] Argon2id
-/// verifications, whatever it finds: it never stops at a match, and it
-/// verifies the dummy hash for each code that the set no longer has open,
-/// so that the time of a refusal tells neither which code matched nor how
-/// many are left (ADR 0006 §4, "Same answer for every failure").
-fn find_open_recovery_code(
+/// Every call costs
+/// [`RECOVERY_CODE_COUNT`](recovery_codes::RECOVERY_CODE_COUNT) verifications,
+/// whatever it finds: the comparison never stops at a match, and it verifies
+/// the dummy hash for each code that the set no longer has open, so that the
+/// time of a refusal tells neither which code matched nor how many are left
+/// (ADR 0006 §4, "Same answer for every failure"). The verification is an
+/// argument so that a test proves that number by counting, which a check of
+/// the time cannot do on a busy machine (`tests/support/hashing_cost.rs`);
+/// a closure costs nothing at run time.
+pub fn find_open_recovery_code(
     open: &[user_recovery_codes::OpenCode],
-    typed: &RecoveryCode,
+    verify: impl FnMut(&str) -> bool,
 ) -> Option<i64> {
-    let mut found = None;
-    for code in open {
-        // Every hash is verified, after a match too.
-        let matches = hash::verify_password(typed.as_str(), &code.code_hash);
-        if matches && found.is_none() {
-            found = Some(code.id);
-        }
-    }
-    for _ in open.len()..RECOVERY_CODE_COUNT {
-        verify_dummy_password(typed.as_str());
-    }
-    found
+    let hashes = open.iter().map(|code| code.code_hash.as_str());
+    let found = recovery_codes::find_open_code(hashes, verify);
+    found.and_then(|index| open.get(index)).map(|code| code.id)
 }
 
 /// The part of [`Model::confirm_password_for_new_codes`] that hashes: checks
-/// the current password and hashes the new codes. It blocks.
+/// the current password and hashes the new codes. It blocks while
+/// `hash_code` does.
 ///
 /// - `stored`: the account's `users.password_hash`.
 /// - `current`: the current password as typed.
 /// - `codes`: the new codes.
+/// - `hash_code`: the hashing of one code, given each of `codes` once, in
+///   order. [`Model::confirm_password_for_new_codes`] passes
+///   [`hash_recovery_code`]. A test passes one that also counts, to prove
+///   that a wrong password hashes the whole set too, and one that hashes
+///   nothing, to measure the password's check on its own: a check of the
+///   time of a whole set could not tell a skipped hash on a busy machine
+///   (`tests/support/hashing_cost.rs`). A closure costs nothing at run time.
 ///
 /// The codes are hashed whatever the password, and dropped for a wrong one,
 /// so both cost what [`check_current_password`] and the codes' hashes cost.
@@ -1525,14 +1559,18 @@ fn find_open_recovery_code(
 ///
 /// # Errors
 ///
-/// The error of [`hash_password`].
-fn check_password_for_new_codes(
+/// The first error of `hash_code`; no code after it is hashed.
+pub fn check_password_for_new_codes(
     stored: Option<&str>,
     current: &str,
     codes: &[RecoveryCode],
+    hash_code: impl FnMut(&RecoveryCode) -> ModelResult<String>,
 ) -> ModelResult<Option<Vec<String>>> {
     let right = check_current_password(stored, current);
-    let hashes = hash_recovery_codes(codes)?;
+    let hashes = codes
+        .iter()
+        .map(hash_code)
+        .collect::<ModelResult<Vec<_>>>()?;
     Ok(right.then_some(hashes))
 }
 
@@ -1543,20 +1581,26 @@ fn check_password_for_new_codes(
 /// - `stored`: the account's `users.password_hash`.
 /// - `current`: the current password as typed.
 /// - `open`: the account's open recovery codes.
-/// - `typed`: the recovery code as typed, in its canonical form.
+/// - `verify`: one verification of the typed recovery code against the hash
+///   it is given, which [`find_open_recovery_code`] takes.
+///   [`Model::confirm_password_and_recovery_code`] passes
+///   [`verify_recovery_code`] with the typed code. A test passes one that
+///   counts, to prove that a wrong password is compared too, and one that
+///   hashes nothing, to measure the password's check on its own.
 ///
 /// The recovery code is compared whatever the password, and the result
 /// dropped for a wrong one, for the reason that
 /// [`check_password_for_new_codes`] gives: every path costs one password
-/// check and [`RECOVERY_CODE_COUNT`] verifications.
-fn check_password_and_recovery_code(
+/// check and [`RECOVERY_CODE_COUNT`](recovery_codes::RECOVERY_CODE_COUNT)
+/// verifications.
+pub fn check_password_and_recovery_code(
     stored: Option<&str>,
     current: &str,
     open: &[user_recovery_codes::OpenCode],
-    typed: &RecoveryCode,
+    verify: impl FnMut(&str) -> bool,
 ) -> RecoveryCodeCheck {
     let right = check_current_password(stored, current);
-    let found = find_open_recovery_code(open, typed);
+    let found = find_open_recovery_code(open, verify);
     match (right, found) {
         (false, _) => RecoveryCodeCheck::WrongPassword,
         (true, None) => RecoveryCodeCheck::WrongCode,
@@ -2127,7 +2171,16 @@ impl Model {
     ) -> ModelResult<Result<Option<Vec<String>>, Busy>> {
         let stored = self.password_hash.clone();
         let checked = hashing
-            .run(move || check_password_for_new_codes(stored.as_deref(), &current, &codes))
+            .run(move || {
+                // The hashing as it is, so that a test that counts with it
+                // counts what this spends.
+                check_password_for_new_codes(
+                    stored.as_deref(),
+                    &current,
+                    &codes,
+                    hash_recovery_code,
+                )
+            })
             .await?;
         checked.map_or_else(|busy| Ok(Err(busy)), |check| check.map(Ok))
     }
@@ -2165,7 +2218,10 @@ impl Model {
         let stored = self.password_hash.clone();
         hashing
             .run(move || {
-                check_password_and_recovery_code(stored.as_deref(), &current, &open, &typed)
+                // The verification as it is, so that a test that counts with
+                // it counts what this spends.
+                let verify = |hash: &str| verify_recovery_code(&typed, hash);
+                check_password_and_recovery_code(stored.as_deref(), &current, &open, verify)
             })
             .await
     }
@@ -2179,9 +2235,10 @@ impl Model {
     ///   read.
     ///
     /// Returns [`Busy`] when no permit became free in time. Every call costs
-    /// the same ([`RECOVERY_CODE_COUNT`] Argon2id verifications), and a match
-    /// is spent only when the sign-in marks it, as for
-    /// [`Model::confirm_password_and_recovery_code`].
+    /// the same
+    /// ([`RECOVERY_CODE_COUNT`](recovery_codes::RECOVERY_CODE_COUNT) Argon2id
+    /// verifications), and a match is spent only when the sign-in marks it,
+    /// as for [`Model::confirm_password_and_recovery_code`].
     ///
     /// # Errors
     ///
@@ -2192,7 +2249,7 @@ impl Model {
         open: Vec<user_recovery_codes::OpenCode>,
     ) -> ModelResult<Result<Option<i64>, Busy>> {
         hashing
-            .run(move || find_open_recovery_code(&open, &typed))
+            .run(move || find_open_recovery_code(&open, |hash| verify_recovery_code(&typed, hash)))
             .await
     }
 

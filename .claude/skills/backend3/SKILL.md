@@ -1301,9 +1301,16 @@ outside the table; its documentation lists what a text check cannot see.
    the address meanwhile or `503`, is the same for both, so its time must
    not tell that the password was right (ADR 0023 §3; research: DECISIONS
    R39 (D171)). A model test holds each such path to it with
-   `tests/support/hashing_cost.rs`. Its two steps in the database, the throttle
-   check with the lookup before the hashing and the record of the outcome
-   after it, each run inside `SignInConnections::step`
+   `tests/support/hashing_cost.rs`, which times paths of a few hashes only:
+   a cost of many, such as the ten verifications of a recovery code's
+   comparison or a new set's ten hashes, is proven by counting them, through
+   the hashing that the blocking helper takes as an argument
+   (`users::find_open_recovery_code`, `users::check_password_for_new_codes`),
+   and the model method that runs the helper is held to a floor of half of
+   them by `assert_hashing_cost_floor` (the module documentation of
+   `hashing_cost` says why). The handler's two steps in the database, the
+   throttle check with the lookup before the hashing and the record of the
+   outcome after it, each run inside `SignInConnections::step`
    (`src/models/sign_in_connections.rs`; `Attempt::step` in
    `controllers/admin/auth.rs` does it and answers the refusals): one `step`
    for everything the answer records, and no hashing in it. Such a step runs

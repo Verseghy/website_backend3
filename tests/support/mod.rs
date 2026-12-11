@@ -28,8 +28,9 @@
 //!   (ADR 0007 §5).
 //! - [`concurrent`]: a second pool and a wait for a lock, for the model
 //!   tests that run two saves at the same time.
-//! - [`hashing_cost`]: the check that several paths spend the same password
-//!   hashing, in CPU time.
+//! - [`hashing_cost`]: the checks of the password hashing that a path spends,
+//!   in CPU time: that several paths of a few hashes spend the same, and that
+//!   a path of many hashes, counted elsewhere, spends at least half of them.
 //! - [`slow_database`](slow_database::slow_database): a proxy that makes the
 //!   test's database slow to answer.
 //! - [`time_limit()`]: the wall-clock limits of the tests, which a slow
