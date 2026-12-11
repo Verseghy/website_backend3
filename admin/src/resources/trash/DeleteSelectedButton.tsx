@@ -1,7 +1,11 @@
 /**
  * „Törlés” for the selected rows of a resource's list (ADR 0056): one
  * question with the number of records, one request, and one notice whose
- * „Visszavonás” restores exactly the records that moved.
+ * „Visszavonás” restores exactly the records that moved. The question about
+ * one selected record is that of its row's „Törlés”, with the details of the
+ * resource's `DeleteConsequence`, such as how many live posts use a label;
+ * the question about several shows its `DetailsMany`, such as how many live
+ * posts use at least one of the labels.
  *
  * The server takes each record on its own. When it refuses some, the notice
  * says how many moved and names each refused record with the reason. It then
@@ -166,6 +170,7 @@ function DeleteSelected({
     },
   })
   const isOne = rows.length === 1
+  const { Details, DetailsMany } = consequence
   return (
     <AskFirstButton
       label="ra.action.delete"
@@ -173,7 +178,21 @@ function DeleteSelected({
       values={isOne ? { name: trashRowLabel(rows[0]) } : { count: rows.length }}
       consequence={isOne ? consequence.one : consequence.many}
       step={step}
-    />
+    >
+      {/* The question about one record is the row's own, details included;
+          about several, it gives their number (ADR 0056 §3) and the details
+          of all of them, which ADR 0011 §3 asks of a label's delete. */}
+      {isOne ? (
+        Details === undefined ? null : (
+          <Details resource={resource} id={records[0].id} />
+        )
+      ) : DetailsMany === undefined ? null : (
+        <DetailsMany
+          resource={resource}
+          ids={records.map((record) => record.id)}
+        />
+      )}
+    </AskFirstButton>
   )
 }
 

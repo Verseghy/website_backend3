@@ -24,7 +24,9 @@
  * „Törlés” moves the row's label to the trash, or the selected labels at once
  * (ADR 0056), and the „Lomtár” filter lists the trash (`trashed=true`,
  * ADR 0011 §8), where a row has „Visszaállítás” and, for an admin, „Végleges
- * törlés” (`src/resources/trash/`).
+ * törlés” (`src/resources/trash/`). The question of a label's „Törlés” says
+ * how many live posts use it, and that of the selected labels how many use at
+ * least one of them (`LABEL_DELETE`, parity LBL-04).
  */
 import type { SortPayload } from "ra-core"
 
@@ -38,6 +40,7 @@ import { TrashFilter } from "@/resources/trash/TrashFilter"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { LabelColorField } from "./LabelColorField"
+import { LABEL_DELETE } from "./LabelUsage"
 
 /**
  * The labels' default order: by name, A to Zs, as the server orders them
@@ -62,7 +65,10 @@ export function LabelList() {
       sort={LABEL_LIST_SORT}
       filters={LABEL_LIST_FILTERS}
     >
-      <TrashDataTable rowButtons={<CanAccessEditButton />}>
+      <TrashDataTable
+        rowButtons={<CanAccessEditButton />}
+        deleteConsequence={LABEL_DELETE}
+      >
         <DataTable.Col source="name" field={TruncatedTextField} />
         <DataTable.Col source="color">
           <LabelColorField />

@@ -11,6 +11,7 @@ mod grants;
 mod history;
 mod job_queue;
 mod labels;
+mod labels_post_links;
 mod labels_trash;
 mod labels_write;
 mod legacy_passwords;

@@ -59,10 +59,12 @@ ADR 0005 (bindings) before changing anything here.
   draft's new preview link, which the post form keeps only while it is open,
   because whoever has a draft's link reads the draft
   (`src/data-provider/post-link-methods.ts`), and `clone`, the copy of a
-  page, which answers the new record (`src/data-provider/clone-methods.ts`).
-  They are called through `useDataProvider<AdminDataProvider>()`, the
-  trash's only by `useTrashStep` and `useBulkTrashStep` of
-  `src/resources/trash/`.
+  page, which answers the new record (`src/data-provider/clone-methods.ts`),
+  and `getLabelUsage` and `getLabelUsageOfMany`, how many live posts use a
+  label, or at least one of several, which the question of a delete reads
+  when it opens (`src/data-provider/label-usage-methods.ts`). They are called
+  through `useDataProvider<AdminDataProvider>()`, the trash's only by
+  `useTrashStep` and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -92,8 +94,11 @@ ADR 0005 (bindings) before changing anything here.
   resource's own buttons for them (`bulkButtons`); and `MoveToTrashButton`,
   „Törlés”, which `ResourceEdit` shows by default. „Törlés” and „Végleges
   törlés” ask first, each with its own question, which a resource whose delete
-  does more extends (`DeleteConsequence`: an account's sessions end), and the
-  notice of a delete offers „Visszavonás”. A step refused with a `409` says
+  does more extends (`DeleteConsequence`: an account's sessions end; for
+  labels, how many live posts use the label, or at least one of the selected
+  ones, which its `Details` and `DetailsMany` read when the question opens,
+  parity LBL-04), and the notice of a delete offers
+  „Visszavonás”. A step refused with a `409` says
   what is in the way, in a notice at the top that stays until it is closed
   (`refusal-notice.tsx`). Never delete with the kit's button: it asks
   nothing. `TrashFilter` shows only to an account that may restore, as

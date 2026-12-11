@@ -3,13 +3,16 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createSessionExpiry } from "@/auth/session-expiry"
 import { createDataProvider } from "@/data-provider/data-provider"
+import { MAX_FILTER_IDS } from "@/data-provider/list-contract"
 
 import {
   LABELS_PATH,
   LABELS_RESOURCE,
   createLabelHandlers,
   labelRequest,
+  labelUsageQuery,
   parseLabel,
+  parseLabelUsage,
 } from "./label-handlers"
 
 /** A version of a label, as backend3 sends it (ADR 0064). */
@@ -120,5 +123,170 @@ describe("the labels' handlers", () => {
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
       `/api/admin${LABELS_PATH}?page=1&perPage=25&sort=name&order=ASC`
     )
+  })
+})
+
+describe("parseLabelUsage", () => {
+  it("reads the number of live posts, none included", () => {
+    expect(parseLabelUsage({ live_posts: 12 })).toEqual({ live_posts: 12 })
+    expect(parseLabelUsage({ live_posts: 0, more: 1 })).toEqual({
+      live_posts: 0,
+    })
+  })
+
+  it.each([
+    ["no object", 12],
+    ["null", null],
+    ["no number", {}],
+    ["a number as text", { live_posts: "12" }],
+    ["a fraction", { live_posts: 1.5 }],
+    ["a negative number", { live_posts: -1 }],
+    ["a number above 2^53 − 1", { live_posts: 2 ** 53 }],
+    ["not a number", { live_posts: Number.NaN }],
+  ])("refuses %s", (_what, value) => {
+    expect(parseLabelUsage(value)).toBeUndefined()
+  })
+})
+
+/**
+ * The real provider with the labels' handlers, answering every request with
+ * `body` and `status`.
+ *
+ * @param body - the answer's body.
+ * @param status - the answer's status; 200 by default.
+ * @returns the provider and the `fetch` stub.
+ */
+function provider(body: unknown, status = 200) {
+  const fetch = vi.fn<typeof globalThis.fetch>(() =>
+    Promise.resolve(
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      })
+    )
+  )
+  return {
+    fetch,
+    provider: createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [LABELS_RESOURCE]: createLabelHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    }),
+  }
+}
+
+/** The answer of a label in the trash, as the server sends it. */
+const NOT_FOUND = {
+  error: "not_found",
+  description: "Not found.",
+  field: null,
+  params: {},
+}
+
+describe("getLabelUsage", () => {
+  it("reads the label's usage with the caller's signal", async () => {
+    const { signal } = new AbortController()
+    const { provider: data, fetch } = provider({ live_posts: 12 })
+    await expect(
+      data.getLabelUsage(LABELS_RESOURCE, { id: "7", signal })
+    ).resolves.toEqual({ data: { live_posts: 12 } })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      `/api/admin${LABELS_PATH}/7/usage`,
+      expect.objectContaining({ method: "GET", signal })
+    )
+  })
+
+  it("refuses an answer that is no usage", async () => {
+    const { provider: data } = provider({ live_posts: "12" })
+    await expect(
+      data.getLabelUsage(LABELS_RESOURCE, { id: 7 })
+    ).rejects.toThrow()
+  })
+
+  it("passes the server's refusal on, such as a label in the trash", async () => {
+    const { provider: data } = provider(NOT_FOUND, 404)
+    await expect(
+      data.getLabelUsage(LABELS_RESOURCE, { id: 7 })
+    ).rejects.toMatchObject({ status: 404 })
+  })
+
+  it("sends nothing for an id that names no label", async () => {
+    const { provider: data, fetch } = provider({ live_posts: 1 })
+    await expect(
+      data.getLabelUsage(LABELS_RESOURCE, { id: "abc" })
+    ).rejects.toMatchObject({ status: 404 })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe("labelUsageQuery", () => {
+  it("names each label once, in ascending order, as getMany does", () => {
+    expect(labelUsageQuery([7])).toBe("id=7")
+    expect(labelUsageQuery([7, "3", 7, "0012"])).toBe("id=3&id=7&id=12")
+  })
+
+  it("leaves out an id that names no label, and gives nothing for none", () => {
+    expect(labelUsageQuery(["abc", 0, -1, 1.5, 2])).toBe("id=2")
+    expect(labelUsageQuery([])).toBeUndefined()
+    expect(labelUsageQuery(["../x", " 7"])).toBeUndefined()
+  })
+
+  it("takes as many labels as one page selects, and refuses more", () => {
+    const page = Array.from({ length: MAX_FILTER_IDS }, (_, index) => index + 1)
+    expect(labelUsageQuery(page)?.split("&")).toHaveLength(MAX_FILTER_IDS)
+    // A repeated id counts once.
+    expect(labelUsageQuery([...page, 1])?.split("&")).toHaveLength(
+      MAX_FILTER_IDS
+    )
+    expect(() => labelUsageQuery([...page, MAX_FILTER_IDS + 1])).toThrow(
+      RangeError
+    )
+  })
+})
+
+describe("getLabelUsageOfMany", () => {
+  it("reads the usage of the labels with the caller's signal", async () => {
+    const { signal } = new AbortController()
+    const { provider: data, fetch } = provider({ live_posts: 14 })
+    await expect(
+      data.getLabelUsageOfMany(LABELS_RESOURCE, { ids: [7, "3"], signal })
+    ).resolves.toEqual({ data: { live_posts: 14 } })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      `/api/admin${LABELS_PATH}/usage?id=3&id=7`,
+      expect.objectContaining({ method: "GET", signal })
+    )
+  })
+
+  it("refuses an answer that is no usage", async () => {
+    const { provider: data } = provider({ live_posts: -1 })
+    await expect(
+      data.getLabelUsageOfMany(LABELS_RESOURCE, { ids: [1, 2] })
+    ).rejects.toThrow()
+  })
+
+  it("passes the server's refusal on", async () => {
+    const envelope = { ...NOT_FOUND, error: "invalid_filter", field: "id" }
+    const { provider: data } = provider(envelope, 422)
+    await expect(
+      data.getLabelUsageOfMany(LABELS_RESOURCE, { ids: [1, 2] })
+    ).rejects.toMatchObject({ status: 422 })
+  })
+
+  it("answers 0 without a request when no id names a label", async () => {
+    const { provider: data, fetch } = provider({ live_posts: 1 })
+    await expect(
+      data.getLabelUsageOfMany(LABELS_RESOURCE, { ids: ["abc"] })
+    ).resolves.toEqual({ data: { live_posts: 0 } })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it("sends nothing for more labels than one page selects", async () => {
+    const { provider: data, fetch } = provider({ live_posts: 1 })
+    const ids = Array.from({ length: MAX_FILTER_IDS + 1 }, (_, i) => i + 1)
+    await expect(
+      data.getLabelUsageOfMany(LABELS_RESOURCE, { ids })
+    ).rejects.toThrow(RangeError)
+    expect(fetch).not.toHaveBeenCalled()
   })
 })
