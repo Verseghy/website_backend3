@@ -70,11 +70,12 @@ const RECORDS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek',
      VALUES (1, 'Dr. Alma Próba', 'c.jpg', 1); \
      INSERT INTO events (id, title, color, starts_at, ends_at) \
      VALUES (1, 'Évnyitó', '#1E88E5', '2026-09-01 06:00:00+00', '2026-09-01 08:00:00+00'); \
+     INSERT INTO dishes (id, name, course) VALUES (1, 'Gulyásleves', 0); \
      SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)";
 
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 5] {
+fn first_revisions() -> [(&'static str, Value); 6] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -117,6 +118,7 @@ fn first_revisions() -> [(&'static str, Value); 5] {
             "menu_items",
             json!({"name": "Rólunk", "kind": "page_link", "page_id": 1, "link": null}),
         ),
+        ("dishes", json!({"name": "Gulyásleves", "course": "soup"})),
     ]
 }
 

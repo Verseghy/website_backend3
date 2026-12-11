@@ -11,6 +11,8 @@ mod admin_authors_trash;
 mod admin_authors_write;
 mod admin_authz;
 mod admin_colleagues;
+mod admin_dishes;
+mod admin_dishes_write;
 mod admin_events;
 mod admin_history;
 mod admin_labels;

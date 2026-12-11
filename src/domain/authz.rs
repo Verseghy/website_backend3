@@ -782,6 +782,10 @@ pub struct ResourceAccess {
 /// - `events`: `list` and `show`, for `edit events`, the secretary's
 ///   permission (ADR 0007 §4), the „Események” screen. The forms and the
 ///   trash add their actions with their routes.
+/// - `dishes`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   canteens` („Menza szerkesztése”), which covers the dishes and the
+///   canteen days (ADR 0007 §4), the „Ételek” screen. The trash adds its
+///   actions with its routes.
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
@@ -1055,6 +1059,31 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditEvents)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "dishes",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditCanteens)],
             ),
         ],
     },

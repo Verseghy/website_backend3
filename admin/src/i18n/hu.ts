@@ -54,6 +54,7 @@
  */
 import type { ActivityAction } from "../bindings/ActivityAction"
 import type { ColleagueCategory } from "../bindings/ColleagueCategory"
+import type { DishCourse } from "../bindings/DishCourse"
 import type { ErrorCode } from "../bindings/ErrorCode"
 import type { MediaKind } from "../bindings/MediaKind"
 import type { MenuItemKind } from "../bindings/MenuItemKind"
@@ -674,6 +675,16 @@ export const hu = {
         ends_at: "Vége",
       },
     },
+    // The canteen's dishes (ADR 0018 §4): an „étel”, never a „menü”, and
+    // its course a „fogás” (ADR 0021 §6).
+    dishes: {
+      name: "Étel |||| Ételek",
+      fields: {
+        name: "Név",
+        // The course, shown as `enums.dish_course`.
+        course: "Fogás",
+      },
+    },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
       fields: {
@@ -858,6 +869,13 @@ export const hu = {
       administration: "Nevelő, oktató munkát közvetlenül segítők",
       maintenance: "Karbantartók, portások, takarítók",
     } satisfies Record<ColleagueCategory, string>,
+    // A dish's course, „fogás” (ADR 0018 §4.1, ADR 0021 §6), in the order of
+    // a meal, which the form offers them in.
+    dish_course: {
+      soup: "Leves",
+      main_dish: "Főétel",
+      dessert: "Desszert",
+    } satisfies Record<DishCourse, string>,
     // ADR 0007 §1's labels.
     permission: {
       "edit posts": "Bejegyzések szerkesztése",

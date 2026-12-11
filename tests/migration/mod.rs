@@ -4,6 +4,7 @@ mod activity_log;
 mod authors;
 mod authz;
 mod colleagues;
+mod dishes;
 mod events;
 mod labels;
 mod menu_items;

@@ -12,6 +12,7 @@ pub mod authz;
 pub mod colleagues;
 pub mod content;
 pub mod credentials;
+pub mod dishes;
 pub mod error;
 pub mod events;
 pub mod history;
