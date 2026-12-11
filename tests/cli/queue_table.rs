@@ -177,21 +177,31 @@ impl BackgroundWorker<ProbeArgs> for Probe {
     }
 }
 
-/// Enqueues one probe job on the database of `db` and runs Loco's worker
+/// Enqueues one probe job on the database of `url` and runs Loco's worker
 /// loop until the job is `completed`, with Loco's Postgres queue on a pool of
-/// the test's own and without its set-up, as no start has run. Returns the
-/// job's id.
+/// its own and without its set-up, as no start has run. Returns the job's id.
 ///
-/// - `db`: a connection to the database, whose pool the queue uses and the
-///   caller closes.
-async fn run_one_job(db: &DatabaseConnection) -> String {
+/// The queue's pool is closed before this returns, and that is what keeps a
+/// later `db migrate` of the same database from waiting on it. Loco's
+/// `dequeue` drops its transaction without a commit when no job is due, and
+/// sqlx sends that rollback only from a task that runs after the connection
+/// went back to the pool. The test's runtime has one thread, and the CLI runs
+/// that follow block it, so that task may not run in time: the connection
+/// would stay in its transaction, holding its lock on `pg_loco_queue`, and the
+/// set-up's bounded wait (ADR 0076) would give up. Closing the pool ends every
+/// connection of the queue, and with it any transaction still open.
+///
+/// - `url`: the database's URL, for the queue's own pool.
+/// - `db`: the test's connection, which only watches the jobs table.
+async fn run_one_job(url: &str, db: &DatabaseConnection) -> String {
+    let own = connect(url).await;
     #[allow(
         clippy::default_trait_access,
         reason = "the token is tokio-util's CancellationToken, a crate backend3 does not \
                   depend on, so its type is not named here"
     )]
     let queue = Queue::from_provider(Arc::new(PgQueue {
-        pool: db.get_postgres_connection_pool().clone(),
+        pool: own.get_postgres_connection_pool().clone(),
         registry: Arc::new(tokio::sync::Mutex::new(JobRegistry::new())),
         run_opts: RunOpts {
             num_workers: 1,
@@ -221,6 +231,7 @@ async fn run_one_job(db: &DatabaseConnection) -> String {
         }
     }
     queue.shutdown().expect("stop the worker");
+    own.close().await.expect("close the queue's own pool");
     let seen = probe
         .seen
         .lock()
@@ -266,7 +277,7 @@ async fn db_migrate_sets_up_the_queue_on_a_fresh_database_and_a_second_changes_n
         );
 
         // A job goes through the queue with no start in between.
-        let id = run_one_job(&db).await;
+        let id = run_one_job(&url, &db).await;
         let jobs = queue_jobs(&db).await;
 
         // The second run applies no migration and finds the table complete.
