@@ -13,6 +13,7 @@
 
 use backend3::{
     domain::{
+        password_hash::DUMMY_PASSWORD_HASH,
         password_step::PasswordStep,
         recovery_codes::{
             RECOVERY_CODE_COUNT, RECOVERY_CODE_LEN, RecoveryCode, typed_recovery_code,
@@ -37,7 +38,10 @@ use sea_orm::{
 };
 
 use crate::support::{
-    admin_probe::account_with, hashing, hashing_cost::assert_same_hashing_cost, with_app,
+    admin_probe::account_with,
+    hashing,
+    hashing_cost::{assert_hashing_cost_floor, assert_same_hashing_cost},
+    with_app,
 };
 
 /// The row id of a typed recovery code that matched none of the open ones.
@@ -796,6 +800,14 @@ async fn a_recovery_code_costs_ten_verifications_whatever_it_matches() {
     // matched nor how many are left: the comparison never stops at a match,
     // and verifies the dummy hash for every code that is not open
     // (`users::Model::find_recovery_code`).
+    //
+    // The proof counts: every path gives the verification ten hashes. Their
+    // time could not show it on a busy machine, where the noise of ten
+    // verifications' CPU time is as large as one verification. What time
+    // does show is the cost of one verification, which is the same for every
+    // hash that the comparison gives it, and that `find_recovery_code`, which
+    // the count does not reach, spends at least half of the ten on every
+    // path (`support::hashing_cost`).
     with_app(|_router, ctx| async move {
         let user = two_factor_account(&ctx, "anna@example.test", |_| {}).await;
         let codes: Vec<RecoveryCode> = (1..=10).map(code_of).collect();
@@ -812,10 +824,53 @@ async fn a_recovery_code_costs_ten_verifications_whatever_it_matches() {
             (&codes[0], &full[..0], None),
         ];
         let hashing = hashing();
-        assert_same_hashing_cost(&paths, async |(typed, open, expected)| {
-            let found =
-                users::Model::find_recovery_code(&hashing, typed.clone(), open.to_vec()).await;
-            assert_eq!(found.expect("no error").expect("a permit"), expected);
+        for (typed, open, expected) in paths {
+            // The comparison that `find_recovery_code` runs in its permit,
+            // with its verification, which also writes down every hash that
+            // it is given.
+            let mut given = Vec::new();
+            let found = users::find_open_recovery_code(open, |hash| {
+                given.push(hash.to_owned());
+                users::verify_recovery_code(typed, hash)
+            });
+            assert_eq!(found, expected, "{} open", open.len());
+            // Each open code's hash once, after a match too, then the dummy
+            // hash for each code that is not open: ten on every path.
+            let mut expected_hashes: Vec<&str> =
+                open.iter().map(|code| code.code_hash.as_str()).collect();
+            expected_hashes.resize(RECOVERY_CODE_COUNT, DUMMY_PASSWORD_HASH);
+            assert_eq!(given, expected_hashes, "{} open", open.len());
+        }
+
+        // `find_recovery_code` makes that comparison in a hashing permit: it
+        // finds what the comparison finds, and its time shows that it spends
+        // at least half of the ten verifications on every path, which a
+        // method that stopped at a match or skipped the dummy does not. It
+        // hashes nothing else.
+        assert_hashing_cost_floor(
+            &paths,
+            RECOVERY_CODE_COUNT,
+            async |_| {},
+            async |(typed, open, expected)| {
+                let found =
+                    users::Model::find_recovery_code(&hashing, typed.clone(), open.to_vec()).await;
+                assert_eq!(found.expect("no error").expect("a permit"), expected);
+            },
+        )
+        .await;
+
+        // One verification costs the same whichever hash it is given: an open
+        // code's that matches, one that does not, or the dummy, which has the
+        // same Argon2id parameters. A path of a single hash is what
+        // `assert_same_hashing_cost` tells apart under load.
+        let hashes = [
+            full[0].code_hash.as_str(),
+            full[1].code_hash.as_str(),
+            DUMMY_PASSWORD_HASH,
+        ];
+        assert_same_hashing_cost(&hashes, async |hash| {
+            let matches = users::verify_recovery_code(&codes[0], hash);
+            assert_eq!(matches, hash == full[0].code_hash);
         })
         .await;
     })
@@ -830,18 +885,69 @@ async fn new_codes_cost_the_same_after_a_right_and_a_wrong_password() {
     // for a wrong password too (`users::Model::confirm_password_for_new_codes`,
     // as `a_right_current_password_costs_what_a_wrong_one_costs` in
     // `super::users` for the password change).
+    //
+    // Every path costs one password check and a whole set's hashes, too many
+    // for a check of their time (`support::hashing_cost`), so the two are
+    // proven apart: the codes that are hashed are counted for each password,
+    // with the set's ten, and the time is that of the password's check alone,
+    // with a hashing that hashes nothing. The model method, which the count
+    // does not reach, is held to a floor above that check.
     with_app(|_router, ctx| async move {
         let user = two_factor_account(&ctx, "anna@example.test", |_| {}).await;
-        let codes = [code_of(1), code_of(2), code_of(3)];
+        let codes: Vec<RecoveryCode> = (1..=10).map(code_of).collect();
+        assert_eq!(codes.len(), RECOVERY_CODE_COUNT);
+        let stored = user.password_hash.as_deref();
         let hashing = hashing();
         let paths = [PASSWORD, WRONG_PASSWORD];
-        assert_same_hashing_cost(&paths, async |password| {
-            let checked = user
-                .confirm_password_for_new_codes(&hashing, password.to_owned(), codes.to_vec())
-                .await;
-            let hashes = checked.expect("hashed").expect("a permit");
-            assert_eq!(hashes.is_some(), password == PASSWORD, "{password}");
-        })
+        for password in paths {
+            // What `confirm_password_for_new_codes` runs in its permit, with
+            // its hashing, which also writes down every code that it is given
+            // and every hash that it makes.
+            let mut given = Vec::new();
+            let mut made = Vec::new();
+            let checked = users::check_password_for_new_codes(stored, password, &codes, |code| {
+                given.push(code.clone());
+                let hash = users::hash_recovery_code(code)?;
+                made.push(hash.clone());
+                Ok(hash)
+            });
+            let hashes = checked.expect("hashed");
+            // Every code of the set, once and in order, for either password;
+            // the hashes only for the right one.
+            assert_eq!(given, codes, "{password}");
+            assert_eq!(hashes, (password == PASSWORD).then_some(made), "{password}");
+        }
+
+        // The password's check alone, with a hashing that hashes nothing: one
+        // bcrypt and one Argon2id hash for either password.
+        let password_alone =
+            async |password: &str| {
+                let checked = users::check_password_for_new_codes(stored, password, &codes, |_| {
+                    Ok(String::new())
+                });
+                let right = checked.expect("nothing to hash").is_some();
+                assert_eq!(right, password == PASSWORD, "{password}");
+            };
+        assert_same_hashing_cost(&paths, &password_alone).await;
+
+        // `confirm_password_for_new_codes` makes that hashing in a hashing
+        // permit, and its time shows that it spends at least half of the
+        // set's hashes beside the password's check for either password,
+        // which a method that skipped the codes for a wrong password does
+        // not.
+        assert_hashing_cost_floor(
+            &paths,
+            RECOVERY_CODE_COUNT,
+            &password_alone,
+            async |password| {
+                let checked = user
+                    .confirm_password_for_new_codes(&hashing, password.to_owned(), codes.clone())
+                    .await;
+                let hashes = checked.expect("hashed").expect("a permit");
+                let expected = (password == PASSWORD).then_some(codes.len());
+                assert_eq!(hashes.map(|hashes| hashes.len()), expected, "{password}");
+            },
+        )
         .await;
     })
     .await;
@@ -850,28 +956,68 @@ async fn new_codes_cost_the_same_after_a_right_and_a_wrong_password() {
 #[tokio::test]
 async fn a_turn_off_with_a_recovery_code_costs_the_same_after_a_right_and_a_wrong_password() {
     // As for new codes: the recovery code is compared for a wrong password
-    // too (`users::Model::confirm_password_and_recovery_code`).
+    // too (`users::Model::confirm_password_and_recovery_code`). Every path
+    // costs one password check and the comparison's ten verifications, too
+    // many hashes for a check of their time (`support::hashing_cost`), so the
+    // two are proven apart: the verifications are counted for each password,
+    // and the time is that of the password's check alone, with a
+    // verification that hashes nothing. The model method, which the count
+    // does not reach, is held to a floor above that check.
     with_app(|_router, ctx| async move {
         let user = two_factor_account(&ctx, "anna@example.test", |_| {}).await;
         let codes = [code_of(1), code_of(2)];
         store_set(&ctx.db, &user, &hashes_of(&codes)).await;
         let set = open(&ctx.db, &user).await;
+        let stored = user.password_hash.as_deref();
         let hashing = hashing();
         let paths = [
             (PASSWORD, RecoveryCodeCheck::Matched(set[0].id)),
             (WRONG_PASSWORD, RecoveryCodeCheck::WrongPassword),
         ];
-        assert_same_hashing_cost(&paths, async |(password, expected)| {
-            let checked = user
-                .confirm_password_and_recovery_code(
-                    &hashing,
-                    password.to_owned(),
-                    codes[0].clone(),
-                    set.clone(),
-                )
-                .await;
-            assert_eq!(checked.expect("no error").expect("a permit"), expected);
-        })
+        for (password, expected) in paths {
+            // What `confirm_password_and_recovery_code` runs in its permit,
+            // with its verification, counted.
+            let mut verified = 0;
+            let checked = users::check_password_and_recovery_code(stored, password, &set, |hash| {
+                verified += 1;
+                users::verify_recovery_code(&codes[0], hash)
+            });
+            assert_eq!(checked, expected, "{password}");
+            assert_eq!(verified, RECOVERY_CODE_COUNT, "{password}");
+        }
+
+        // The password's check alone, with a verification that hashes
+        // nothing: one bcrypt and one Argon2id hash for either password.
+        let password_alone = async |(password, _): (&str, RecoveryCodeCheck)| {
+            let checked =
+                users::check_password_and_recovery_code(stored, password, &set, |_| false);
+            let right = checked != RecoveryCodeCheck::WrongPassword;
+            assert_eq!(right, password == PASSWORD, "{password}");
+        };
+        assert_same_hashing_cost(&paths, &password_alone).await;
+
+        // `confirm_password_and_recovery_code` makes that check in a hashing
+        // permit, and its time shows that it spends at least half of the
+        // comparison's verifications beside the password's check for either
+        // password, which a method that skipped the comparison for a wrong
+        // password does not.
+        assert_hashing_cost_floor(
+            &paths,
+            RECOVERY_CODE_COUNT,
+            &password_alone,
+            async |(password, expected)| {
+                let checked = user
+                    .confirm_password_and_recovery_code(
+                        &hashing,
+                        password.to_owned(),
+                        codes[0].clone(),
+                        set.clone(),
+                    )
+                    .await;
+                let checked = checked.expect("no error").expect("a permit");
+                assert_eq!(checked, expected, "{password}");
+            },
+        )
         .await;
     })
     .await;
@@ -883,6 +1029,14 @@ async fn a_set_up_hashes_its_set_for_a_confirming_code_only_whatever_the_passwor
     // counted (research: DECISIONS R51 (D227)), so it costs the password's
     // check alone, as a bare check does; a confirming one costs the set's
     // hashes too. Neither tells by its time whether the password was right.
+    //
+    // The set is hashed by `users::check_password_for_new_codes`, whose
+    // hashes `new_codes_cost_the_same_after_a_right_and_a_wrong_password`
+    // counts for either password. Here, a wrong code's paths are timed
+    // against each other, a password check each, and a confirming code's
+    // paths, of a whole set's hashes, are held to their floor
+    // (`support::hashing_cost`): a set-up that skipped the set for a wrong
+    // password does not reach it.
     with_app(|_router, ctx| async move {
         let key = published_key();
         let at = now().timestamp();
@@ -891,7 +1045,8 @@ async fn a_set_up_hashes_its_set_for_a_confirming_code_only_whatever_the_passwor
             row.totp_enabled_at = ActiveValue::Set(None);
         })
         .await;
-        let codes = [code_of(1), code_of(2), code_of(3)];
+        let codes: Vec<RecoveryCode> = (1..=10).map(code_of).collect();
+        assert_eq!(codes.len(), RECOVERY_CODE_COUNT);
         let hashing = hashing();
         let set_up = async |password: &str, code: &str| {
             let checked = pending
@@ -901,7 +1056,7 @@ async fn a_set_up_hashes_its_set_for_a_confirming_code_only_whatever_the_passwor
                     password.to_owned(),
                     code,
                     at,
-                    codes.to_vec(),
+                    codes.clone(),
                 )
                 .await;
             checked.expect("no error").expect("a permit")
@@ -926,9 +1081,18 @@ async fn a_set_up_hashes_its_set_for_a_confirming_code_only_whatever_the_passwor
         })
         .await;
 
-        // A confirming code, with either password.
+        // A confirming code, with either password: at least half of the
+        // set's hashes beside a bare check of the same password, for both.
         let code = current_code();
-        assert_same_hashing_cost(&[PASSWORD, WRONG_PASSWORD], async |password| {
+        let paths = [PASSWORD, WRONG_PASSWORD];
+        let bare = async |password: &str| {
+            let checked = pending
+                .confirm_password(&hashing, password.to_owned())
+                .await;
+            let right = checked.expect("no error").expect("a permit");
+            assert_eq!(right, password == PASSWORD, "{password}");
+        };
+        assert_hashing_cost_floor(&paths, RECOVERY_CODE_COUNT, bare, async |password| {
             let checked = set_up(password, &code).await;
             match checked {
                 SetUpCheck::Right(Ok(hashes)) if password == PASSWORD => {
@@ -942,6 +1106,7 @@ async fn a_set_up_hashes_its_set_for_a_confirming_code_only_whatever_the_passwor
         let SetUpCheck::Right(Ok(hashes)) = set_up(PASSWORD, &code).await else {
             panic!("the set is hashed");
         };
+        assert_eq!(hashes.len(), codes.len());
         for (code, hash) in codes.iter().zip(&hashes) {
             assert!(hash.starts_with("$argon2id$"), "{hash}");
             assert!(users::verify_stored_password(Some(hash), code.as_str()));
