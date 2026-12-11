@@ -36,6 +36,7 @@ pub mod credentials;
 pub mod database_failure;
 pub mod database_target;
 pub mod date_text;
+pub mod dishes;
 pub mod email_address;
 pub mod etag;
 pub mod events;

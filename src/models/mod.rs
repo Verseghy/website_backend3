@@ -15,6 +15,9 @@
 //! - [`database_failure`]: what a failed database statement was, read from
 //!   its error without the values of its rows, for the log line of a failed
 //!   request (ADR 0023 §9); a model module without an entity.
+//! - [`dishes`]: the canteen's dishes (ADR 0018 §4), with the live-row
+//!   finders every read of them goes through (ADR 0011 §3), and the create
+//!   and edit that write a dish under the safety net (ADR 0011 §7).
 //! - [`events`]: the school calendar's events (parity EVT-01), with the
 //!   live-row finders every read of them goes through (ADR 0011 §3).
 //! - [`global_trash`]: the records in the trash of every type, on one list
@@ -97,6 +100,7 @@ pub mod activity_log;
 pub mod authors;
 pub mod colleagues;
 pub mod database_failure;
+pub mod dishes;
 pub mod events;
 pub mod global_trash;
 pub mod history;

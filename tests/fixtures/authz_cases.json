@@ -1478,6 +1478,127 @@
       "expected": false
     },
     {
+      "name": "edit canteens alone lists the dishes",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit canteens alone shows a dish",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit canteens alone creates a dish",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "create",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit canteens alone edits a dish",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit canteens alone reads a dish's history",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "a secretary edits a dish",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "view logs alone reads no dish's history",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit events lists no dishes",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a writer creates no dish",
+      "permissions": [
+        "edit posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "create",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a supervisor edits no dish",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the dish trash is not offered before its routes exist",
+      "permissions": ["edit canteens"],
+      "is_admin": false,
+      "resource": "dishes",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": false
+    },
+    {
       "name": "view logs alone lists the global trash",
       "permissions": ["view logs"],
       "is_admin": false,

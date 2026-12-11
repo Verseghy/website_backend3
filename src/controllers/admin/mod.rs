@@ -68,6 +68,7 @@ pub mod authz;
 pub mod client_context;
 pub mod colleagues;
 pub mod credentials;
+pub mod dishes;
 pub mod events;
 pub mod history;
 pub mod labels;

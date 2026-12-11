@@ -122,7 +122,7 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, account, activity, auth, authors, authz, colleagues, credentials,
+    JSON_BODY_LIMIT, account, activity, auth, authors, authz, colleagues, credentials, dishes,
     error_response, events, history, labels, media_library, menu_items, origin, pages, post_links,
     posts,
     session::{
@@ -505,6 +505,34 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("events", &[AccessAction::List]),
         AdminRoute::get("/events/{id}", events::READ, events::show)
             .serving("events", &[AccessAction::Show]),
+        // The canteen's dishes (DSH-01, DSH-02): every route `edit canteens`
+        // (ADR 0007 §4), the history included (ADR 0011 §8).
+        AdminRoute::get("/dishes", dishes::READ, dishes::list)
+            .serving("dishes", &[AccessAction::List]),
+        AdminRoute::get("/dishes/{id}", dishes::READ, dishes::show)
+            .serving("dishes", &[AccessAction::Show]),
+        AdminRoute::post("/dishes", dishes::WRITE, dishes::create)
+            .serving("dishes", &[AccessAction::Create]),
+        AdminRoute::put("/dishes/{id}", dishes::WRITE, dishes::update)
+            .serving("dishes", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/dishes/{id}/revisions",
+            dishes::HISTORY,
+            history::revisions::<models::dishes::Entity>,
+        )
+        .serving("dishes", &[AccessAction::History]),
+        AdminRoute::get(
+            "/dishes/{id}/revisions/{no}",
+            dishes::HISTORY,
+            history::revision::<models::dishes::Entity>,
+        )
+        .serving("dishes", &[AccessAction::History]),
+        AdminRoute::get(
+            "/dishes/{id}/activity",
+            dishes::HISTORY,
+            history::activity::<models::dishes::Entity>,
+        )
+        .serving("dishes", &[AccessAction::History]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -1595,6 +1623,80 @@ mod tests {
                         resource: "menu_items",
                         actions: &[AccessAction::History],
                     }],
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn dishes_are_read_and_written_with_edit_canteens() {
+        // ADR 0007 §4: `edit canteens` covers the dishes and the canteen
+        // days, every route of them.
+        use crate::domain::authz::Permission;
+        let canteens = Requirement::Permission(Permission::EditCanteens);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/dishes"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        let served = |actions: &'static [AccessAction]| {
+            vec![ServedAccess {
+                resource: "dishes",
+                actions,
+            }]
+        };
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/dishes".to_owned(),
+                    canteens,
+                    served(&[AccessAction::List]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/dishes/{id}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Show]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/dishes".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Create]),
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/dishes/{id}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Edit]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/dishes/{id}/revisions".to_owned(),
+                    canteens,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/dishes/{id}/revisions/{no}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/dishes/{id}/activity".to_owned(),
+                    canteens,
+                    served(&[AccessAction::History]),
                 ),
             ]
         );

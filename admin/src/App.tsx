@@ -42,12 +42,12 @@
  * `src/resources/handlers.ts`. So far the list, the page and the create and
  * edit forms of the posts („Bejegyzések”) and of the accounts
  * („Felhasználók”), the list and the create and edit forms of the labels
- * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”) and of the menu
- * items („Információk menü”, a tree with the forms beside it), the
- * lists of the colleagues („Munkatársak”), the events („Események”), the
- * roles („Szerepkörök”) and the permissions („Jogosultságok”), the media
- * library („Médiatár”), the global trash
- * („Lomtár”), and the activity log („Tevékenységnapló”).
+ * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”), of the
+ * menu items („Információk menü”, a tree with the forms beside it) and of
+ * the canteen's dishes („Ételek”), the lists of the colleagues
+ * („Munkatársak”), the events („Események”), the roles („Szerepkörök”) and
+ * the permissions („Jogosultságok”), the media library („Médiatár”), the
+ * global trash („Lomtár”), and the activity log („Tevékenységnapló”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -87,6 +87,9 @@ import { AuthorCreate, AuthorEdit } from "@/resources/authors/AuthorForm"
 import { AuthorList } from "@/resources/authors/AuthorList"
 import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
 import { ColleagueList } from "@/resources/colleagues/ColleagueList"
+import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
+import { DishCreate, DishEdit } from "@/resources/dishes/DishForm"
+import { DishList } from "@/resources/dishes/DishList"
 import { EVENTS_RESOURCE } from "@/resources/events/event-handlers"
 import { EventList } from "@/resources/events/EventList"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
@@ -295,6 +298,13 @@ export function AdminApp({
         name={EVENTS_RESOURCE}
         list={EventList}
         recordRepresentation="title"
+      />
+      <Resource
+        name={DISHES_RESOURCE}
+        list={DishList}
+        create={DishCreate}
+        edit={DishEdit}
+        recordRepresentation="name"
       />
       <Resource name={ROLES_RESOURCE} list={RoleList} />
       <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />

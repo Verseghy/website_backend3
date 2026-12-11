@@ -19,7 +19,15 @@ use serde_json::{Value, json};
 pub const NO_RECORD_VERSION: &str = "2000-01-01T00:00:00Z";
 
 /// The tables of the admin records whose updates state a version.
-const TABLES: &[&str] = &["labels", "authors", "posts", "pages", "menu_items", "users"];
+const TABLES: &[&str] = &[
+    "labels",
+    "authors",
+    "posts",
+    "pages",
+    "menu_items",
+    "dishes",
+    "users",
+];
 
 /// The table of the records whose routes start with `segment`, of
 /// [`TABLES`]: the segment is the table's name, with a hyphen for an
@@ -159,6 +167,12 @@ fn a_versioned_route_names_its_table_and_perhaps_its_id() {
             Some(("menu_items", Some(7))),
         ),
         (Method::PUT, "/api/admin/menu_items/7", None),
+        (
+            Method::PUT,
+            "/api/admin/dishes/7",
+            Some(("dishes", Some(7))),
+        ),
+        (Method::POST, "/api/admin/dishes", None),
         (Method::PUT, "/api/v1/labels/7", None),
     ] {
         assert_eq!(versioned_route(&method, path), expected, "{method} {path}");

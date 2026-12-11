@@ -12,7 +12,7 @@
 //! what the screens build on them.
 
 use backend3::domain::{
-    authors, colleagues, events, labels,
+    authors, colleagues, dishes, events, labels,
     list_query::{
         DEFAULT_PER_PAGE, FilterKey, ListSpec, MAX_FILTER_IDS, ORDER_PARAM, PAGE_PARAM, PAGE_SIZES,
         PER_PAGE_PARAM, SEARCH_PARAM, SORT_PARAM, TRASH_PARAM,
@@ -49,6 +49,7 @@ const LIST_SPECS: &[(&str, &ListSpec, &[&str])] = &[
     ),
     ("colleagues", &colleagues::LIST, &["name", "jobs"]),
     ("events", &events::LIST, &["title", "description"]),
+    ("dishes", &dishes::LIST, &["name"]),
 ];
 
 #[test]

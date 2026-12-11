@@ -1,6 +1,6 @@
 //! The stale-save guard on the locked row (`models::stale_save`, ADR 0064),
 //! for each entity that an admin form edits: the labels, the authors, the
-//! posts, the pages, the menu items and the accounts.
+//! posts, the pages, the menu items, the dishes and the accounts.
 //!
 //! `lock_and_check` lets a save based on the stored version through and
 //! refuses one based on any other version, older or not, with the
@@ -16,7 +16,7 @@
 use backend3::{
     domain::authz::Role,
     models::{
-        authors, labels, menu_items, pages, posts,
+        authors, dishes, labels, menu_items, pages, posts,
         stale_save::{self, BasedOn, RecordChanged, Versioned, lock_and_check},
         users,
     },
@@ -42,16 +42,18 @@ enum Table {
     Posts,
     Pages,
     MenuItems,
+    Dishes,
     Users,
 }
 
 impl Table {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
         Self::Pages,
         Self::MenuItems,
+        Self::Dishes,
         Self::Users,
     ];
 
@@ -63,6 +65,7 @@ impl Table {
             Self::Posts => "posts",
             Self::Pages => "pages",
             Self::MenuItems => "menu_items",
+            Self::Dishes => "dishes",
             Self::Users => "users",
         }
     }
@@ -90,6 +93,9 @@ impl Table {
                 "INSERT INTO menu_items (name, kind, link, position) \
                  VALUES ('Menüpont {number}', 'internal_link', '/hirek', {number}) \
                  RETURNING id"
+            ),
+            Self::Dishes => format!(
+                "INSERT INTO dishes (name, course) VALUES ('Étel {number}', 1) RETURNING id"
             ),
             Self::Users => {
                 let email = format!("proba{number}@example.test");
@@ -157,6 +163,7 @@ impl Table {
             Self::Posts => lock_and_check::<posts::Entity>(txn, id, based_on).await,
             Self::Pages => lock_and_check::<pages::Entity>(txn, id, based_on).await,
             Self::MenuItems => lock_and_check::<menu_items::Entity>(txn, id, based_on).await,
+            Self::Dishes => lock_and_check::<dishes::Entity>(txn, id, based_on).await,
             Self::Users => lock_and_check::<users::Entity>(txn, id, based_on).await,
         }
     }
