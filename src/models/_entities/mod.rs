@@ -4,6 +4,7 @@ pub mod prelude;
 
 pub mod activity_log;
 pub mod authors;
+pub mod colleagues;
 pub mod labels;
 pub mod login_throttle_accounts;
 pub mod login_throttle_addresses;

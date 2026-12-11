@@ -775,6 +775,10 @@ pub struct ResourceAccess {
 ///   menu` (ADR 0018 §3.3: "Every menu operation requires `edit menu`"), the
 ///   „Információk menü” screen. The tree, the moves and the trash add their
 ///   actions with their routes.
+/// - `colleagues`: `list` and `show`, for `edit colleagues`, the
+///   secretary's permission (ADR 0007 §4), the „Munkatársak” screen. The
+///   forms, the image upload and the trash add their actions with their
+///   routes.
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
@@ -1022,6 +1026,19 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditMenu)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "colleagues",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditColleagues)],
             ),
         ],
     },
@@ -2625,6 +2642,32 @@ mod tests {
                     .as_ref(),
                 "{grants:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_colleagues_row_offers_the_list_and_the_record_to_edit_colleagues_only() {
+        // ADR 0007 §2, §4: the secretary and the admin hold `edit
+        // colleagues`; the writer and the supervisor do not.
+        let reader: &[&str] = &["list", "show"];
+        for (grants, expected) in [
+            (account(&[Role::Secretary], &[]), reader),
+            (account(&[Role::Admin], &[]), reader),
+            (account(&[], &[Permission::EditColleagues]), reader),
+            (account(&[], &Permission::ALL), reader),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (
+                account(&[], &[Permission::EditEvents, Permission::EditCanteens]),
+                &[],
+            ),
+            (AccountGrants::default(), &[]),
+        ] {
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("colleagues")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
         }
     }
 

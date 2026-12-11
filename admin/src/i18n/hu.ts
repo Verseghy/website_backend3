@@ -53,6 +53,7 @@
  * way.
  */
 import type { ActivityAction } from "../bindings/ActivityAction"
+import type { ColleagueCategory } from "../bindings/ColleagueCategory"
 import type { ErrorCode } from "../bindings/ErrorCode"
 import type { MediaKind } from "../bindings/MediaKind"
 import type { MenuItemKind } from "../bindings/MenuItemKind"
@@ -634,6 +635,19 @@ export const hu = {
       page_hidden_help:
         "Az oldal rejtett vagy a lomtárban van, ezért ez a menüpont nem látszik a honlapon.",
     },
+    // The school's staff (ADR 0021 §6: a colleague is a „munkatárs”).
+    colleagues: {
+      name: "Munkatárs |||| Munkatársak",
+      fields: {
+        name: "Név",
+        jobs: "Beosztás",
+        image: "Kép",
+        // Shown as `enums.colleague_category`.
+        category: "Kategória",
+      },
+      // The thumbnail's alternative text; `name` is the colleague's name.
+      image_alt: "%{name} képe",
+    },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
       fields: {
@@ -809,6 +823,15 @@ export const hu = {
       internal_link: "Belső link",
       external_link: "Külső link",
     } satisfies Record<MenuItemKind, string>,
+    // A colleague's category, by the public page's heading for it (parity
+    // COL-02, ADR 0021 §6), in the order of the headings.
+    colleague_category: {
+      management: "Vezetőség",
+      teachers: "Tanárok",
+      lecturers: "Óraadók",
+      administration: "Nevelő, oktató munkát közvetlenül segítők",
+      maintenance: "Karbantartók, portások, takarítók",
+    } satisfies Record<ColleagueCategory, string>,
     // ADR 0007 §1's labels.
     permission: {
       "edit posts": "Bejegyzések szerkesztése",

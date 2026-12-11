@@ -1558,6 +1558,12 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    serialises the field (ra-core sorts on record fields), with
    `SortKey::text` for a text column (sorted `COLLATE hu_icu`, ADR 0020 §4)
    and `SortKey::plain` for an id, a number or an instant.
+   `SortKey::text_without_prefix` is a text column whose order leaves out
+   one exact, case-sensitive leading prefix, which `list_page` replaces
+   with `regexp_replace` before the collation: the colleagues' names
+   without „Dr. ” (`domain::colleagues::LIST`, parity COL-06, ADR 0020 §4).
+   Keep the prefix a constant of the domain module, so that a model test
+   can hold PostgreSQL's order to `Collation::sort_text`.
    `SortKey::null_smallest` is for a date or an instant that some rows lack
    (an account's last sign-in, the date of a draft post): NULL sorts before
    every value, not after it as in PostgreSQL's own order, so that „latest

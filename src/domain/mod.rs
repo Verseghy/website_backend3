@@ -29,6 +29,7 @@ pub mod base_url;
 pub mod budapest;
 pub mod cli_guard;
 pub mod clock;
+pub mod colleagues;
 pub mod configured_key;
 pub mod connection_share;
 pub mod credentials;

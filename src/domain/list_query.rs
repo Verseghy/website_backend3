@@ -41,7 +41,10 @@
 //! The order of the rows ([`ListQuery::order`]): the chosen field, text
 //! fields in the Hungarian alphabet (`COLLATE hu_icu`, ADR 0020 §4), then
 //! `id` as the tie-break, so the order is total and a row never appears on
-//! two pages. A sort on `id` itself needs no tie-break.
+//! two pages. A sort on `id` itself needs no tie-break. A text field may
+//! leave one leading prefix out of its values before it compares them
+//! ([`Collation::HungarianWithoutPrefix`]), as the colleagues' names leave
+//! out `Dr. ` (ADR 0020 §4).
 //!
 //! The tie-break is `id` descending, whichever way the field is sorted, as
 //! parity SHR-03 says ("default sort per entity, then id descending") and as
@@ -206,6 +209,19 @@ pub enum Collation {
     /// so a list of the latest first would open on the rows that have no
     /// value at all.
     NullSmallest,
+    /// The Hungarian alphabet, `COLLATE hu_icu`, after one leading prefix is
+    /// left out of every value: `regexp_replace(<column>, '^<prefix>', '')
+    /// COLLATE hu_icu`. The colleagues' names sort this way, so that
+    /// `Dr. Kovács Anna` comes among the K names (ADR 0020 §4). Only the
+    /// exact prefix, in its case and with its spaces, is left out, and only
+    /// once: `dr. ` stays, and so does the second `Dr. ` of
+    /// `Dr. Dr. Kovács`. [`Collation::sort_text`] is the same rule in Rust.
+    ///
+    /// It holds the prefix as text, never a pattern: the SQL matches it
+    /// through [`prefix_pattern`], which escapes every character that a
+    /// regular expression would read as an operator, so the prefix is
+    /// matched letter for letter.
+    HungarianWithoutPrefix(&'static str),
 }
 
 impl Collation {
@@ -216,10 +232,64 @@ impl Collation {
     pub const fn sql_name(self) -> Option<&'static str> {
         match self {
             Self::Default | Self::NullSmallest => None,
-            Self::Hungarian => Some("hu_icu"),
+            Self::Hungarian | Self::HungarianWithoutPrefix(_) => Some("hu_icu"),
         }
     }
+
+    /// The prefix that the order leaves out of every value, or `None` for an
+    /// order that compares the values whole.
+    #[must_use]
+    pub const fn ignored_prefix(self) -> Option<&'static str> {
+        match self {
+            Self::HungarianWithoutPrefix(prefix) => Some(prefix),
+            Self::Default | Self::Hungarian | Self::NullSmallest => None,
+        }
+    }
+
+    /// The part of `value` that the order compares: `value` without
+    /// [`Collation::ignored_prefix`] when it starts with it, once, and
+    /// otherwise `value` itself. It is the Rust form of the SQL that
+    /// `models::list_page` writes, which the model tests hold to it, and it
+    /// does not apply the collation: the database compares the parts in the
+    /// Hungarian alphabet.
+    ///
+    /// - `value`: a stored value of the sorted column.
+    #[must_use]
+    pub fn sort_text(self, value: &str) -> &str {
+        self.ignored_prefix()
+            .and_then(|prefix| value.strip_prefix(prefix))
+            .unwrap_or(value)
+    }
 }
+
+/// The PostgreSQL regular expression that matches `prefix` at the start of a
+/// text and nothing else, for `regexp_replace` ([`Collation::HungarianWithoutPrefix`]).
+///
+/// - `prefix`: the text to match, letter for letter.
+///
+/// The pattern is `^` and then `prefix` with a backslash before each of the
+/// characters that PostgreSQL's advanced regular expressions read as an
+/// operator: `\ ^ $ . [ ] | ( ) * + ? { }`. A backslash before any other
+/// character that is not a letter or a digit would match that character too,
+/// but before a letter or a digit it starts an escape such as `\d`, so only
+/// the operators get one. `Dr. ` becomes `^Dr\. `, the pattern of ADR 0020
+/// §4. The pattern goes to the database as a bound value, never as SQL
+/// text, so it needs no SQL quoting.
+#[must_use]
+pub fn prefix_pattern(prefix: &str) -> String {
+    let mut pattern = String::with_capacity(prefix.len() * 2 + 1);
+    pattern.push('^');
+    for letter in prefix.chars() {
+        if REGEX_OPERATORS.contains(letter) {
+            pattern.push('\\');
+        }
+        pattern.push(letter);
+    }
+    pattern
+}
+
+/// The characters that [`prefix_pattern`] escapes.
+const REGEX_OPERATORS: &str = "\\^$.[]|()*+?{}";
 
 /// A field that a list may be sorted on: one entry of a [`ListSpec`]'s
 /// allow-list.
@@ -275,6 +345,28 @@ impl SortKey {
             field,
             column,
             collation: Collation::NullSmallest,
+        }
+    }
+
+    /// A text field sorted in the Hungarian alphabet with one leading
+    /// `prefix` left out of every value
+    /// ([`Collation::HungarianWithoutPrefix`]), such as a colleague's name
+    /// without its `Dr. ` (ADR 0020 §4).
+    ///
+    /// - `field`: its name in `sort`.
+    /// - `column`: its column, a text one.
+    /// - `prefix`: the prefix to leave out, matched exactly; never empty
+    ///   ([`ListSpec::problems`]).
+    #[must_use]
+    pub const fn text_without_prefix(
+        field: &'static str,
+        column: &'static str,
+        prefix: &'static str,
+    ) -> Self {
+        Self {
+            field,
+            column,
+            collation: Collation::HungarianWithoutPrefix(prefix),
         }
     }
 }
@@ -638,6 +730,15 @@ impl ListSpec {
                 problems.push(format!(
                     "sort field {:?}: column {:?} is not a lower-case snake_case identifier",
                     key.field, key.column
+                ));
+            }
+            // An empty prefix would make the order a plain Hungarian one
+            // through a regular expression that every row pays for.
+            if key.collation.ignored_prefix() == Some("") {
+                problems.push(format!(
+                    "sort field {:?}: the prefix that its order leaves out is empty; \
+                     use SortKey::text",
+                    key.field
                 ));
             }
         }
@@ -2078,6 +2179,114 @@ mod tests {
             SortKey::null_smallest("seenAt", "seen_at").collation,
             Collation::NullSmallest
         );
+        assert_eq!(
+            Collation::HungarianWithoutPrefix("Dr. ").sql_name(),
+            Some("hu_icu")
+        );
+        assert_eq!(
+            SortKey::text_without_prefix("name", "name", "Dr. ").collation,
+            Collation::HungarianWithoutPrefix("Dr. ")
+        );
+    }
+
+    #[test]
+    fn only_the_prefix_collation_leaves_a_prefix_out() {
+        let without_dr = Collation::HungarianWithoutPrefix("Dr. ");
+        assert_eq!(without_dr.ignored_prefix(), Some("Dr. "));
+        for whole in [
+            Collation::Default,
+            Collation::Hungarian,
+            Collation::NullSmallest,
+        ] {
+            assert_eq!(whole.ignored_prefix(), None, "{whole:?}");
+            assert_eq!(whole.sort_text("Dr. Kovács"), "Dr. Kovács", "{whole:?}");
+        }
+        // ADR 0020 §4: the exact prefix, case-sensitive, once.
+        for (name, compared) in [
+            ("Dr. Kovács Anna", "Kovács Anna"),
+            ("dr. Kovács Anna", "dr. Kovács Anna"),
+            ("DR. Kovács Anna", "DR. Kovács Anna"),
+            ("Dr.Kovács Anna", "Dr.Kovács Anna"),
+            ("Dr.  Kovács Anna", " Kovács Anna"),
+            (" Dr. Kovács Anna", " Dr. Kovács Anna"),
+            ("Dr. Dr. Kovács Anna", "Dr. Kovács Anna"),
+            ("Kovács Dr. Anna", "Kovács Dr. Anna"),
+            ("Dr. ", ""),
+            ("Dr.", "Dr."),
+            ("", ""),
+        ] {
+            assert_eq!(without_dr.sort_text(name), compared, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_prefix_pattern_escapes_every_operator_and_nothing_else() {
+        assert_eq!(prefix_pattern("Dr. "), r"^Dr\. ");
+        assert_eq!(prefix_pattern(""), "^");
+        assert_eq!(
+            prefix_pattern(r"\^$.[]|()*+?{}"),
+            r"^\\\^\$\.\[\]\|\(\)\*\+\?\{\}"
+        );
+        // Letters and digits never get a backslash, which would make an
+        // escape of them (`\d`), and neither do other marks.
+        assert_eq!(
+            prefix_pattern("Prof. dr2 -:/#,'\""),
+            r#"^Prof\. dr2 -:/#,'""#
+        );
+        assert_eq!(prefix_pattern("Ő. "), r"^Ő\. ");
+    }
+
+    /// The text that a pattern of [`prefix_pattern`] matches, read back: the
+    /// pattern without its `^`, each escaped character taken as itself.
+    fn unescaped(pattern: &str) -> String {
+        let mut letters = pattern.strip_prefix('^').expect("anchored").chars();
+        let mut text = String::new();
+        while let Some(letter) = letters.next() {
+            text.push(if letter == '\\' {
+                letters.next().expect("an escaped character")
+            } else {
+                letter
+            });
+        }
+        text
+    }
+
+    proptest! {
+        #[test]
+        fn a_prefix_pattern_matches_its_prefix_letter_for_letter(prefix in "\\PC{0,24}") {
+            let pattern = prefix_pattern(&prefix);
+            prop_assert_eq!(unescaped(&pattern), prefix.clone());
+            // A backslash comes only before an operator, and every operator
+            // has one, so nothing in the pattern is an operator but `^`.
+            let escapes = prefix.chars().filter(|letter| REGEX_OPERATORS.contains(*letter)).count();
+            prop_assert_eq!(pattern.len(), 1 + prefix.len() + escapes);
+            let mut letters = pattern[1..].chars();
+            while let Some(letter) = letters.next() {
+                if letter == '\\' {
+                    let escaped = letters.next().expect("an escaped character");
+                    prop_assert!(REGEX_OPERATORS.contains(escaped), "{}", pattern);
+                } else {
+                    prop_assert!(!REGEX_OPERATORS.contains(letter), "{}", pattern);
+                }
+            }
+        }
+
+        #[test]
+        fn the_prefix_collation_leaves_out_exactly_one_leading_prefix(
+            prefix in proptest::sample::select(vec!["Dr. ", "Prof. ", "(a)*", "ő"]),
+            rest in "\\PC{0,24}",
+            other in "\\PC{0,24}",
+        ) {
+            let collation = Collation::HungarianWithoutPrefix(prefix);
+            let prefixed = format!("{prefix}{rest}");
+            prop_assert_eq!(collation.sort_text(&prefixed), rest.as_str());
+            // A value without the prefix at its start is compared whole, and
+            // what is compared is always the end of the value.
+            if !other.starts_with(prefix) {
+                prop_assert_eq!(collation.sort_text(&other), other.as_str());
+            }
+            prop_assert!(other.ends_with(collation.sort_text(&other)));
+        }
     }
 
     #[test]
@@ -2186,6 +2395,37 @@ mod tests {
             spec(&[ID], "id", &[IDS, SEARCH]).problems(),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn the_spec_check_names_the_defects_of_a_sort_without_a_prefix() {
+        const ID: SortKey = SortKey::plain("id", "id");
+        const PREFIXED_ID: SortKey = SortKey::text_without_prefix("id", "id", "Dr. ");
+        const EMPTY_PREFIX: SortKey = SortKey::text_without_prefix("name", "name", "");
+        const PREFIXED_NAME: SortKey = SortKey::text_without_prefix("name", "name", "Dr. ");
+        let spec = |sort_keys: &'static [SortKey]| ListSpec {
+            sort_keys,
+            default_sort: "name",
+            default_direction: Direction::Asc,
+            filters: &[],
+        };
+        for (defective, defect) in [
+            (
+                spec(&[PREFIXED_NAME, PREFIXED_ID]),
+                "the sort key on \"id\" must be SortKey::plain",
+            ),
+            (
+                spec(&[EMPTY_PREFIX, ID]),
+                "the prefix that its order leaves out is empty",
+            ),
+        ] {
+            let problems = defective.problems();
+            assert!(
+                problems.iter().any(|problem| problem.contains(defect)),
+                "{defect}: {problems:?}"
+            );
+        }
+        assert_eq!(spec(&[PREFIXED_NAME, ID]).problems(), Vec::<String>::new());
     }
 
     #[test]

@@ -2891,6 +2891,99 @@
       },
       "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
+    },
+    {
+      "name": "a secretary lists the colleagues",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "a secretary shows a colleague",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "edit colleagues alone lists the colleagues",
+      "permissions": ["edit colleagues"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "the admin role lists the colleagues",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "colleagues",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": true
+    },
+    {
+      "name": "a supervisor lists no colleagues",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit users shows no colleague",
+      "permissions": ["edit users"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the colleague forms are not offered before their routes exist",
+      "permissions": ["edit colleagues"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "create",
+      "record": null,
+      "access": ["list", "show"],
+      "expected": false
     }
   ]
 }

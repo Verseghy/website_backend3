@@ -4,6 +4,7 @@ mod activity_log;
 mod authors;
 mod authors_trash;
 mod authors_write;
+mod colleagues;
 mod database_failure;
 mod global_trash;
 mod grants;
