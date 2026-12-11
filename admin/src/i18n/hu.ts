@@ -921,6 +921,18 @@ export const hu = {
         "Az elem a lomtárba kerül, onnan visszaállítható. A lomtárban lévő fiókkal nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük.",
       account_consequence_many:
         "Az elemek a lomtárba kerülnek, onnan visszaállíthatók. A lomtárban lévő fiókokkal nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük őket.",
+      // A label's delete warns first with how many live posts use it
+      // (LBL-04, ADR 0011 §3), and that of several selected labels with how
+      // many use at least one of them, each post once (ADR 0056 §4 keeps the
+      // warning): the posts keep the labels until their purge. Hungarian
+      // keeps the noun singular after a numeral, so one form serves every
+      // number, 0 included.
+      label_usage: "Ezt a címkét %{count} élő bejegyzés használja.",
+      label_usage_many: "A kijelölt címkéket %{count} élő bejegyzés használja.",
+      label_usage_failed:
+        "Nem sikerült lekérdezni, hány élő bejegyzés használja ezt a címkét.",
+      label_usage_failed_many:
+        "Nem sikerült lekérdezni, hány élő bejegyzés használja a kijelölt címkéket.",
     },
     restore: {
       action: "Visszaállítás",

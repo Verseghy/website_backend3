@@ -414,7 +414,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        controllers::admin::routes::table,
+        controllers::admin::routes::{AdminRoute, table},
         domain::authz::{AccessAction, RESOURCE_ACCESS},
     };
 
@@ -436,18 +436,89 @@ mod tests {
         }
     }
 
-    /// The paths and requirements of the routes that serve `action` of
-    /// `kind`'s resource, in the table's order.
+    /// The reads that serve a step of the trash without taking it: the
+    /// numbers of live posts that the questions of a label's delete and of
+    /// the delete of several selected labels show (parity LBL-04, ADR 0011
+    /// §3). They ask what the delete asks, so they serve its action for the
+    /// access map; [`routes_of`] leaves them out, and
+    /// `only_the_known_reads_serve_a_step_without_taking_it` holds the list
+    /// to the table.
+    const QUESTION_READS: [&str; 2] = ["/api/admin/labels/{id}/usage", "/api/admin/labels/usage"];
+
+    /// Whether `route` is one of the [`QUESTION_READS`].
+    fn is_question_read(route: &AdminRoute) -> bool {
+        *route.method() == axum::http::Method::GET
+            && QUESTION_READS.contains(&route.path().as_str())
+    }
+
+    /// Whether `route` serves `action` of `kind`'s resource.
+    fn serves(route: &AdminRoute, kind: &dyn TrashedType, action: AccessAction) -> bool {
+        route
+            .serves()
+            .iter()
+            .any(|served| served.resource == kind.resource() && served.actions.contains(&action))
+    }
+
+    /// The paths and requirements of the routes that take the step `action`
+    /// of `kind`'s resource, in the table's order: those that serve it, but
+    /// for the [`QUESTION_READS`].
     fn routes_of(kind: &dyn TrashedType, action: AccessAction) -> Vec<(String, Requirement)> {
         table()
             .iter()
-            .filter(|route| {
-                route.serves().iter().any(|served| {
-                    served.resource == kind.resource() && served.actions.contains(&action)
-                })
-            })
+            .filter(|route| !is_question_read(route) && serves(route, kind, action))
             .map(|route| (route.path(), route.requirement()))
             .collect()
+    }
+
+    #[test]
+    fn only_the_known_reads_serve_a_step_without_taking_it() {
+        let steps = [
+            AccessAction::Delete,
+            AccessAction::Restore,
+            AccessAction::Purge,
+        ];
+        // Every read that serves a step of a type with a trash is one of
+        // them, so a new one is a decision of its own, not hidden here.
+        let reads: Vec<(String, Requirement)> = table()
+            .iter()
+            .filter(|route| *route.method() == axum::http::Method::GET)
+            .filter(|route| {
+                REGISTRY
+                    .iter()
+                    .any(|kind| steps.iter().any(|action| serves(route, *kind, *action)))
+            })
+            .map(|route| (route.path(), route.requirement()))
+            .collect();
+        let labels = REGISTRY
+            .iter()
+            .find(|kind| kind.resource() == "labels")
+            .expect("labels have a trash");
+        let delete_requires = routes_of(*labels, AccessAction::Delete)
+            .first()
+            .map(|(_, requirement)| *requirement)
+            .expect("labels have a delete");
+        // Each asks what the delete asks, and serves the delete only.
+        assert_eq!(
+            reads,
+            QUESTION_READS.map(|path| (path.to_owned(), delete_requires))
+        );
+        for route in table().iter().filter(|route| is_question_read(route)) {
+            assert!(
+                serves(route, *labels, AccessAction::Delete),
+                "{}",
+                route.path()
+            );
+            assert!(
+                !serves(route, *labels, AccessAction::Restore),
+                "{}",
+                route.path()
+            );
+            assert!(
+                !serves(route, *labels, AccessAction::Purge),
+                "{}",
+                route.path()
+            );
+        }
     }
 
     #[test]

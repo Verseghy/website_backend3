@@ -236,6 +236,15 @@ pub fn table() -> Vec<AdminRoute> {
         // delete with the `admin` role only (ADR 0007 §2, §4).
         AdminRoute::delete("/labels/{id}", labels::WRITE, labels::delete)
             .serving("labels", &[AccessAction::Delete]),
+        // How many live posts carry the label, which the delete's question
+        // warns with (LBL-04, ADR 0011 §3): what the delete asks.
+        AdminRoute::get("/labels/{id}/usage", labels::WRITE, labels::usage)
+            .serving("labels", &[AccessAction::Delete]),
+        // The same for the selected rows of the list (ADR 0056): how many
+        // live posts carry at least one of them. axum's router matches the
+        // fixed `usage` before the `{id}` of the label's record.
+        AdminRoute::get("/labels/usage", labels::WRITE, labels::usage_of_many)
+            .serving("labels", &[AccessAction::Delete]),
         AdminRoute::post("/labels/{id}/restore", labels::WRITE, labels::restore)
             .serving("labels", &[AccessAction::Restore]),
         AdminRoute::post("/labels/{id}/purge", labels::PURGE, labels::purge)
@@ -1129,11 +1138,23 @@ mod tests {
     fn the_table_declares_the_label_trash_with_its_requirements() {
         use crate::domain::authz::Permission::EditLabels;
         // ADR 0007 §4: delete and restore need the resource's permission,
-        // the permanent delete the `admin` role.
+        // the permanent delete the `admin` role. The number of live posts
+        // that the delete's question shows asks what the delete asks
+        // (ADR 0011 §3).
         for (method, path, requirement) in [
             (
                 Method::DELETE,
                 "/api/admin/labels/{id}",
+                Requirement::Permission(EditLabels),
+            ),
+            (
+                Method::GET,
+                "/api/admin/labels/{id}/usage",
+                Requirement::Permission(EditLabels),
+            ),
+            (
+                Method::GET,
+                "/api/admin/labels/usage",
                 Requirement::Permission(EditLabels),
             ),
             (

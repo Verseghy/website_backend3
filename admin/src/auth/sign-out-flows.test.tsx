@@ -255,6 +255,9 @@ class FakeApi {
       case "GET /api/admin/labels/1":
       case "DELETE /api/admin/labels/1":
         return json(200, this.label)
+      // What the question of the label's delete reads (parity LBL-04).
+      case "GET /api/admin/labels/1/usage":
+        return json(200, { live_posts: 0 })
       case LABEL_SAVE_REQUEST: {
         const { name, color } = JSON.parse(String(init?.body)) as {
           name: string

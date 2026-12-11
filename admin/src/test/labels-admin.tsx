@@ -16,8 +16,13 @@
  * refuses with `refuseNext`, and moves labels in and out of its
  * trash, which the global trash lists too, in front of the records of other
  * types that a test adds to `otherTrash`. The activity log of all records
- * lists what a test adds to `log`. Every Hungarian key a screen looks
- * up must exist: the test setup fails a test on a missing one.
+ * lists what a test adds to `log`. It answers how many live posts use a live
+ * label, or at least one of several, each post once, from the posts of each
+ * label in `usage`, before and apart from the refusal of `refuseNext`,
+ * which a test aims at the delete that the question leads to;
+ * `refuseNextUsage` refuses the next such read and `holdNextUsage` holds it
+ * back. Every Hungarian key a screen looks up must exist: the test setup
+ * fails a test on a missing one.
  */
 import { QueryClient } from "@tanstack/react-query"
 import { render } from "@testing-library/react"
@@ -181,8 +186,20 @@ export class FakeLabelsApi {
    */
   readonly refusedRecords = new Map<string, unknown>()
 
+  /**
+   * The ids of the live posts that carry each live label, by the label's id,
+   * from which the usage routes count; a label without an entry has none.
+   */
+  readonly usage = new Map<number, readonly number[]>()
+
   /** The answer to the next label record, save or step, if refused. */
   private refusal: (() => Response) | undefined
+
+  /** The answer to the next usage read, if refused. */
+  private usageRefusal: (() => Response) | undefined
+
+  /** What the next usage read waits for, if a test holds it. */
+  private usageHold: Promise<void> | undefined
 
   /** What the next save or step waits for, if a test holds it. */
   private hold: Promise<void> | undefined
@@ -234,6 +251,16 @@ export class FakeLabelsApi {
       return data === undefined
         ? refusal(500, "internal_error")()
         : json(200, { data, total: data.length })
+    }
+    // Before the refusal of `refuseNext`, which is meant for the delete that
+    // the question of the usage leads to.
+    const usage = /^\/labels\/(\d+)\/usage$/.exec(path)
+    if (usage !== null && method === "GET") {
+      return this.usageAnswer([Number(usage[1])], false)
+    }
+    if (path === "/labels/usage" && method === "GET") {
+      const ids = url.searchParams.getAll("id").map(Number)
+      return this.usageAnswer(ids, true)
     }
     const bulkStep = /^\/(?:trash|labels)\/(delete|restore|purge)$/.exec(path)
     const step = /^\/labels\/(\d+)(?:\/(restore|purge))?$/.exec(path)
@@ -331,6 +358,57 @@ export class FakeLabelsApi {
   }
 
   /**
+   * Refuses the next read of how many live posts use a label, or at least
+   * one of several.
+   *
+   * @param answer - makes the refusal; it may throw, as `fetch` does when
+   *   the server cannot be reached.
+   */
+  refuseNextUsage(answer: () => Response): void {
+    this.usageRefusal = answer
+  }
+
+  /**
+   * Holds the answer to the next read of how many live posts use a label, or
+   * at least one of several, back.
+   *
+   * @returns lets the answer go.
+   */
+  holdNextUsage(): () => void {
+    let letGo = () => {}
+    this.usageHold = new Promise((resolve) => {
+      letGo = resolve
+    })
+    return () => letGo()
+  }
+
+  /**
+   * The labels whose usage was read so far, one at a time, in order.
+   *
+   * @returns their ids.
+   */
+  usageReads(): number[] {
+    return this.fetch.mock.calls
+      .map(([input]) => new URL(String(input), "https://backend3.example"))
+      .map((url) => /^\/api\/admin\/labels\/(\d+)\/usage$/.exec(url.pathname))
+      .filter((match) => match !== null)
+      .map((match) => Number(match[1]))
+  }
+
+  /**
+   * The reads of how many live posts use at least one of several labels so
+   * far, in order.
+   *
+   * @returns the ids of each read's labels, as the request sent them.
+   */
+  usageOfManyReads(): number[][] {
+    return this.fetch.mock.calls
+      .map(([input]) => new URL(String(input), "https://backend3.example"))
+      .filter((url) => url.pathname === "/api/admin/labels/usage")
+      .map((url) => url.searchParams.getAll("id").map(Number))
+  }
+
+  /**
    * Holds the answer to the next save or trash step back.
    *
    * @returns lets the answer go.
@@ -406,6 +484,36 @@ export class FakeLabelsApi {
       this.trash.push({ id, name, color, version, deleted: DELETION })
     }
     return json(200, { id, name, color, version })
+  }
+
+  /**
+   * Answers how many live posts use a label, or at least one of several, as
+   * the server does: each post once, from the live labels only; the read of
+   * one label answers `404` for a label that is not live.
+   *
+   * @param ids - the labels.
+   * @param ofMany - whether it is the read of several labels.
+   * @returns `{ live_posts }`, the refusal of `refuseNextUsage`, or `404`,
+   *   once a hold of `holdNextUsage` lets it go.
+   */
+  private async usageAnswer(
+    ids: readonly number[],
+    ofMany: boolean
+  ): Promise<Response> {
+    const hold = this.usageHold
+    this.usageHold = undefined
+    await hold
+    const refuse = this.usageRefusal
+    if (refuse !== undefined) {
+      this.usageRefusal = undefined
+      return refuse()
+    }
+    const live = ids.filter((id) => this.stored(id) !== undefined)
+    if (!ofMany && live.length === 0) {
+      return refusal(404, "not_found")()
+    }
+    const posts = new Set(live.flatMap((id) => this.usage.get(id) ?? []))
+    return json(200, { live_posts: posts.size })
   }
 
   /**

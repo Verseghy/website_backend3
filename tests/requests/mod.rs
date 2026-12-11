@@ -13,6 +13,7 @@ mod admin_authz;
 mod admin_history;
 mod admin_labels;
 mod admin_labels_trash;
+mod admin_labels_usage;
 mod admin_labels_write;
 mod admin_media;
 mod admin_media_upload;

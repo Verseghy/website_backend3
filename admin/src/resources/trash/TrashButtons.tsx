@@ -6,7 +6,8 @@
  *
  * The delete asks first and says that the record can come back, and what
  * else a resource's delete does (`DeleteConsequence`, such as the end of an
- * account's sessions); its notice then offers „Visszavonás”
+ * account's sessions, or, for one label, how many live posts use it); its
+ * notice then offers „Visszavonás”
  * (`UndoNotice.tsx`). The permanent delete has a
  * question of its own, which names the record and says that nothing brings
  * it back. A restore asks nothing: it can be undone with a delete.
@@ -21,9 +22,10 @@ import {
   useNotify,
   useRecordContext,
   useResourceContext,
+  type Identifier,
   type RaRecord,
 } from "ra-core"
-import { useState, type ReactNode } from "react"
+import { useState, type ComponentType, type ReactNode } from "react"
 
 import {
   CanAccessPurgeButton,
@@ -43,6 +45,22 @@ import { useTrashStep, type TrashStepState } from "./use-trash-step"
 const DESTRUCTIVE =
   "cursor-pointer hover:bg-destructive/10! text-destructive! border-destructive! focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40"
 
+/** Props of {@link DeleteConsequence.Details}. */
+export interface DeleteDetailsProps {
+  /** The ra-core resource. */
+  readonly resource: string
+  /** The record that the question is about. */
+  readonly id: Identifier
+}
+
+/** Props of {@link DeleteConsequence.DetailsMany}. */
+export interface DeleteManyDetailsProps {
+  /** The ra-core resource. */
+  readonly resource: string
+  /** The records that the question is about, two or more. */
+  readonly ids: readonly Identifier[]
+}
+
 /**
  * What the question of a delete says will happen: that the records go to the
  * trash, from which they can come back, and what else the resource's delete
@@ -53,6 +71,19 @@ export interface DeleteConsequence {
   readonly one: MessageKey
   /** For several records. */
   readonly many: MessageKey
+  /**
+   * What the question about one record shows below `one`, such as how many
+   * live posts use a label (ADR 0011 §3). The dialog renders it only while
+   * it is open, so it may read the server then, for the number of the
+   * moment; it must not stop the delete when its read fails.
+   */
+  readonly Details?: ComponentType<DeleteDetailsProps>
+  /**
+   * What the question about several selected records shows below `many`,
+   * such as how many live posts use at least one of the labels (ADR 0011 §3,
+   * which ADR 0056 §4 keeps for them); rendered and read as `Details` is.
+   */
+  readonly DetailsMany?: ComponentType<DeleteManyDetailsProps>
 }
 
 /** What the delete of most resources does: nothing but the move. */
@@ -205,6 +236,7 @@ function MoveToTrash({
       showUndoNotice(resource, record)
     },
   })
+  const { Details } = consequence
   return (
     <AskFirstButton
       label="ra.action.delete"
@@ -219,7 +251,11 @@ function MoveToTrash({
           navigate(createPath({ resource, type: "list" }), { replace: true })
         }
       }}
-    />
+    >
+      {Details === undefined ? null : (
+        <Details resource={resource} id={record.id} />
+      )}
+    </AskFirstButton>
   )
 }
 
