@@ -93,6 +93,16 @@
 //! The siblings that move with the item get no entry of their own, and a
 //! move that leaves every position as stored writes nothing.
 //!
+//! **The items that link a page** come from one query,
+//! [`Model::page_links`], for everything that a page asks of the menu (ADR
+//! 0011 §3, §6, ADR 0018 §2.5): the live ones refuse the page's delete, are
+//! named by the warning before it is hidden and make the pages list's
+//! „Menüpont”, and every one, a trashed one included, refuses its purge.
+//! [`Model::linking_page`] reads them for one page as a refusal names them,
+//! and [`Model::under_page_links`] the live items under the live ones, which
+//! leave the public menu with them while the page is hidden (§3.5), so the
+//! warning names those too.
+//!
 //! **The audit columns** (ADR 0011 §2): `created_by` and `updated_by` are the
 //! actor's user id, NULL for the system; the instants are PostgreSQL's: an
 //! insert leaves `created_at` and `updated_at` to their `CURRENT_TIMESTAMP`
@@ -103,7 +113,7 @@
 use loco_rs::prelude::*;
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, IsolationLevel,
-    JoinType, Order, QueryOrder, QuerySelect, RelationTrait, Select, TransactionTrait,
+    JoinType, Order, QueryOrder, QuerySelect, QueryTrait, RelationTrait, Select, TransactionTrait,
     sea_query::{Alias, CaseStatement, LockType, NullOrdering},
 };
 
@@ -125,6 +135,7 @@ use crate::domain::{
         MenuParentError, ParentItem,
     },
     revision::{Reason, RevisionSnapshot},
+    trash::{Dependents, MAX_NAMED_DEPENDENTS},
     tree::{self, MoveError, PositionChange, Sibling},
 };
 
@@ -174,6 +185,20 @@ pub struct MenuItemRow {
     /// `menu_items.updated_at`, also the version that an update states (ADR
     /// 0064).
     pub updated_at: DateTimeWithTimeZone,
+}
+
+/// Which menu items count when a page asks which items link it
+/// ([`Model::page_links`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageLinkScope {
+    /// The items that are not in the trash: those that keep the page from
+    /// the trash (ADR 0018 §2.5), that the public menu leaves out while the
+    /// page is hidden (§3.5) and that the pages list's „Menüpont” shows.
+    Live,
+    /// Every item, one in the trash included: those that keep the page from
+    /// being deleted for good (ADR 0011 §6), because a restored item would
+    /// link it again.
+    Any,
 }
 
 /// The history of a menu item reads like any other's
@@ -487,6 +512,39 @@ async fn record_save(
     Ok(())
 }
 
+/// The menu items that `items` selects, as a refusal or a warning names
+/// them: the names of the newest [`MAX_NAMED_DEPENDENTS`], by id, and the
+/// number of all, in one statement.
+///
+/// - `db`: the connection or transaction to read with.
+/// - `items`: the select of the items, with its filters and no columns
+///   chosen yet.
+///
+/// # Errors
+///
+/// A database error.
+async fn named<C>(db: &C, items: Select<Entity>) -> ModelResult<Dependents>
+where
+    C: ConnectionTrait,
+{
+    let rows: Vec<(String, i64)> = items
+        .select_only()
+        .column(Column::Name)
+        // PostgreSQL counts the window before it applies the LIMIT, so each
+        // row carries the number of all the items.
+        .expr_as(Expr::cust("COUNT(*) OVER ()"), "total")
+        .order_by_desc(Column::Id)
+        .limit(MAX_NAMED_DEPENDENTS)
+        .into_tuple()
+        .all(db)
+        .await?;
+    let total = rows.first().map_or(0, |&(_, total)| total);
+    Ok(Dependents {
+        total,
+        names: rows.into_iter().map(|(name, _)| name).collect(),
+    })
+}
+
 /// The columns that a create and an edit both write from the checked
 /// properties; the others stay unset.
 ///
@@ -530,6 +588,98 @@ impl Model {
     #[must_use]
     pub fn find_live() -> Select<Entity> {
         Entity::find().filter(Column::DeletedAt.is_null())
+    }
+
+    /// The select of the menu items that link a page, within `scope`: the one
+    /// query of every check that a page makes of the menu (the module
+    /// documentation), so that its refusals, its warning and its list column
+    /// never disagree about which items link it.
+    ///
+    /// - `scope`: the live items only, or every item.
+    ///
+    /// A caller narrows it to one page with a filter on `page_id`
+    /// ([`Model::linking_page`]), or reads its `page_id`s for every page at
+    /// once (the pages list's join, `super::pages`).
+    #[must_use]
+    pub fn page_links(scope: PageLinkScope) -> Select<Entity> {
+        let items = match scope {
+            PageLinkScope::Live => Self::find_live(),
+            PageLinkScope::Any => Entity::find(),
+        };
+        // `page_id` is set exactly for a `page_link`, which a CHECK of the
+        // table holds (`menu_items_page_link_has_page`).
+        items.filter(Column::PageId.is_not_null())
+    }
+
+    /// The menu items within `scope` that link the page `page_id`, as a
+    /// refusal or a warning names them: the names of the newest
+    /// [`MAX_NAMED_DEPENDENTS`], by id, and the number of all.
+    ///
+    /// - `db`: the connection or transaction to read with. A step of the
+    ///   trash passes its transaction after it has locked the page's row, so
+    ///   this statement sees the item of a save that the lock waited for.
+    /// - `scope`: the live items only, or every item ([`Model::page_links`]).
+    /// - `page_id`: the page's id.
+    ///
+    /// No item row is locked: a save that links the page holds the page's
+    /// row `FOR SHARE` (`check_page`), so a step that locks it waits for
+    /// that save instead.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn linking_page<C>(
+        db: &C,
+        scope: PageLinkScope,
+        page_id: i64,
+    ) -> ModelResult<Dependents>
+    where
+        C: ConnectionTrait,
+    {
+        let items = Self::page_links(scope).filter(Column::PageId.eq(page_id));
+        named(db, items).await
+    }
+
+    /// The live menu items under the live items that link the page
+    /// `page_id`, which do not link it themselves: the public menu leaves
+    /// them out with the item above them while the page is hidden (ADR 0018
+    /// §3.5), so the page form's warning names them too (§2.5), the newest
+    /// [`MAX_NAMED_DEPENDENTS`] by id, and the number of all. It writes
+    /// nothing.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `page_id`: the page's id.
+    ///
+    /// An item that links the page itself is one of
+    /// [`Model::linking_page`]'s, so it is not counted twice. The items
+    /// under an item are its children: the menu has [`MENU_MAX_DEPTH`],
+    /// two, levels, so a child has none of its own (the assertion below
+    /// stops the build if the cap ever rises, and this read with it).
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn under_page_links<C>(db: &C, page_id: i64) -> ModelResult<Dependents>
+    where
+        C: ConnectionTrait,
+    {
+        // Two levels: the children of an item are all the items under it.
+        // A deeper menu needs a recursive read here.
+        const _: () = assert!(MENU_MAX_DEPTH == 2, "read the whole subtree");
+
+        let linking = Self::page_links(PageLinkScope::Live)
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::PageId.eq(page_id))
+            .into_query();
+        let items = Self::find_live()
+            .filter(Column::ParentId.in_subquery(linking))
+            .filter(
+                Condition::any()
+                    .add(Column::PageId.is_null())
+                    .add(Column::PageId.ne(page_id)),
+            );
+        named(db, items).await
     }
 
     /// The select of every live menu item as a [`MenuItemRow`]: its columns,

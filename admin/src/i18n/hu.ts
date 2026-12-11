@@ -564,6 +564,9 @@ export const hu = {
         // switch is labelled `enums.page_state.published`.
         published: "Állapot",
         updated_at: "Utolsó módosítás",
+        // Whether a live menu item links the page, as
+        // `resources.pages.menu_item` says.
+        has_menu_item: "Menüpont",
       },
       // The help texts under the inputs (SHR-08): where the public site shows
       // the value. The page's address is its „link”, because „cím” is also
@@ -594,6 +597,29 @@ export const hu = {
       // `slug` is the copy's. The button is `ra.action.clone`.
       cloned:
         "Elkészült a másolat „%{slug}” URL-névvel. Rejtett, amíg be nem kapcsolod a „Közzétéve” kapcsolót.",
+      // The list's column and its filter (ADR 0018 §2.5): whether a live
+      // menu item links the page.
+      menu_item: {
+        linked: "Van",
+        none: "Nincs",
+        without: "Nincs menüpontja",
+      },
+      // Under „Közzétéve” of a published page that the form hides, while
+      // live menu items link it (ADR 0018 §2.5): the public menu leaves them
+      // out with the items under them (§3.5), and the menu tree marks them
+      // with `resources.menu_items.page_hidden`. `count` is the number of
+      // all; `items` the names of the newest few, in quotation marks, with
+      // „…” at the end when there are more, so it ends the text. The count
+      // stands in brackets, so that one form serves every number.
+      hide_warning:
+        "Ha elrejted az oldalt, a rá mutató menüpontok (%{count}) az alájuk tartozókkal együtt eltűnnek a honlap Információk menüjéből, az Információk menü fáján pedig „Rejtett oldal” jelölést kapnak. Menüpontok: %{items}",
+      // A line of its own after `hide_warning`, only while live items are
+      // under those that link the page: §2.5 names every item that leaves
+      // the menu. `count` and `items` as there, of the items under them.
+      hide_warning_under:
+        "Velük együtt eltűnnek az alájuk tartozó menüpontok is (%{count}): %{items}",
+      hide_warning_failed:
+        "Nem sikerült lekérdezni, mely menüpontok mutatnak erre az oldalra. Ha elrejted az oldalt, a rá mutató menüpontok eltűnnek a honlap Információk menüjéből.",
     },
     // The Információk menü's items (ADR 0021 §6: an item is a „menüpont”, a
     // top-level one with items under it a „menücsoport”; never „menü”
@@ -1705,6 +1731,22 @@ export const hu = {
     // input, so the way out is to copy again, which takes the next number.
     "page.clone_slug_taken":
       "A másolat nem készült el, mert közben egy másik oldal kapta meg a „%{slug}” URL-nevet. Próbáld újra!",
+    // A page that menu items link (ADR 0018 §2.5, ADR 0011 §6): the delete
+    // counts the live items, the permanent delete every one, those in the
+    // trash included. `items` is the names of the newest few, in quotation
+    // marks, with „…” at the end when there are more, so it ends the text;
+    // `count` is the number of all. An item gets another page on its own
+    // form in the Információk menü.
+    "page.has_live_menu_items":
+      "Az oldal nem törölhető, mert %{count} menüpont mutat rá. Előbb az Információk menüben válassz ezekhez a menüpontokhoz másik oldalt! Menüpontok: %{items}",
+    "page.has_menu_items":
+      "Az oldal nem törölhető véglegesen, mert %{count} menüpont mutat rá, a lomtárban lévőket is számítva. Menüpontok: %{items}",
+    // A restore from the trash while a live page has the trashed page's
+    // slug (ADR 0011 §3, ADR 0018 §2.1). It belongs to no field, so it is a
+    // notification; `slug` is the trashed page's, and `title` names the live
+    // page that has it (its slug when that page changed meanwhile).
+    "page.restore_slug_taken":
+      "Az oldal nem állítható vissza, mert a „%{slug}” URL-nevet már egy másik oldal használja: „%{title}”. Előbb annak adj másik URL-nevet, vagy töröld!",
     // A page or a link that the item's kind does not use (ADR 0018 §3.2).
     // The admin sends only the one that the kind uses, so only another
     // client meets it.

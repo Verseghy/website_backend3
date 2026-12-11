@@ -2,13 +2,44 @@
 //! top of the generated `pages` entity: the live-row finders that every read
 //! of pages goes through (ADR 0011 §3), the slug of a new page, the create
 //! and the edit of a page's properties, and the copy of a page (Clone, ADR
-//! 0018 §2.4), which write a page under the safety net (ADR 0011 §7).
+//! 0018 §2.4), which write a page under the safety net (ADR 0011 §7), and the
+//! three steps of the trash.
 //!
 //! A page in the trash has `deleted_at` set. [`Model::find_live`] is the one
 //! place that leaves such rows out, and every live finder starts from it.
 //! Live is not public: a live page may be hidden, so a public read also asks
 //! for `published` (ADR 0018 §2.2). The admin list reads [`PageRow`], which
-//! leaves the body out.
+//! leaves the body out and adds whether a live menu item links the page,
+//! „Menüpont” (§2.5): the rows left-join the `page_id`s of those items as
+//! [`MENU_LINKS_ALIAS`], whose column the list's „Nincs menüpontja” filter
+//! names (`crate::domain::pages::LIST`). The items come from the one query
+//! of the menu items that link a page, `super::menu_items::Model::page_links`.
+//!
+//! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+//! [`ActiveModel::purge`]) follows `super::trash`, and refuses to take a page
+//! away from the menu (parity PAGE-01; ADR 0011 §3, §6, ADR 0018 §2.5): a
+//! delete while a live menu item links the page, and a purge while any item
+//! does, one in the trash included. The refusal names the items
+//! ([`MenuItemsInTheWay`]). A restore whose slug a live page has taken
+//! meanwhile is refused by [`LIVE_SLUG_INDEX`], as a save is.
+//!
+//! - Both refusals lock the page's row first and read the items in the next
+//!   statement. A menu item save holds the row of the page that it links
+//!   `FOR SHARE` (`super::menu_items`), so the delete waits for it and then
+//!   sees its item, and a save that comes later waits for the delete and
+//!   then finds no live page. No item row is locked.
+//! - The foreign key `menu_items.page_id` is `ON DELETE RESTRICT` (ADR 0009),
+//!   so even a purge that forgot the check could not leave an item without
+//!   its page.
+//! - Hiding a linked page is no step of the trash and is never refused: the
+//!   page form warns first, naming the items that [`Model::live_menu_items`]
+//!   reads, those that link the page and those under them, and the public
+//!   menu then leaves them all out (§3.5).
+//! - Every step runs in a transaction from [`begin_trash_step`], under `READ
+//!   COMMITTED`: the read after the lock sees what was committed while the
+//!   lock waited only under that level.
+//! - A restore refused for its slug names the live page by its title,
+//!   which [`Model::live_title_by_slug`] reads after the rollback.
 //!
 //! **The writes** ([`Model::create`], [`ActiveModel::edit`]) take the
 //! transaction, the actor and a checked
@@ -81,16 +112,18 @@ use std::collections::BTreeSet;
 use loco_rs::prelude::*;
 use sea_orm::{
     DatabaseConnection, DatabaseTransaction, FromQueryResult, IntoSimpleExpr, IsolationLevel,
-    PaginatorTrait, QuerySelect, Select, TransactionSession,
+    JoinType, PaginatorTrait, QuerySelect, QueryTrait, Select, TransactionSession,
+    sea_query::{Alias, LockType},
 };
 use serde_json::{Map, Value};
 
 pub use super::_entities::pages::{ActiveModel, Column, Entity, Model};
 use super::{
     list_page::{self, Page},
+    menu_items::{self, PageLinkScope},
     revisions::{self, Save},
     stale_save::Versioned,
-    trash::Trashable,
+    trash::{self, Deletion, Trashable},
     unique_index,
 };
 use crate::domain::{
@@ -100,6 +133,7 @@ use crate::domain::{
     revision::Reason,
     seed::SeedPage,
     slug,
+    trash::Dependents,
 };
 
 /// The `pages` entity, under the name Loco's generated models use.
@@ -110,6 +144,12 @@ pub type Pages = Entity;
 /// `m20261207_230000_pages`). Its refusal of a write is the `409` of a page
 /// save.
 pub const LIVE_SLUG_INDEX: &str = "pages_live_slug_key";
+
+/// The name under which the admin reads of pages left-join the `page_id`s of
+/// the live menu items that link a page, one row per page: the list spec's
+/// „Nincs menüpontja” filter names its column `menu_links.page_id`
+/// (`crate::domain::pages::LIST`).
+pub const MENU_LINKS_ALIAS: &str = "menu_links";
 
 /// A page as the admin list and the page form show it (ADR 0018 §2.5): never
 /// its body, which may be long and which no list shows.
@@ -129,29 +169,69 @@ pub struct PageRow {
     pub published: bool,
     /// `pages.updated_at`, also the version that an update states (ADR 0064).
     pub updated_at: DateTimeWithTimeZone,
+    /// Whether a live menu item links the page, „Menüpont” (ADR 0018 §2.5).
+    /// A write reads its answer's row again for it, since no column of the
+    /// page holds it: there is no `From<Model>`.
+    pub has_menu_item: bool,
 }
 
-impl From<Model> for PageRow {
-    /// The columns of the row of a stored page, as a write returns it.
-    ///
-    /// - `page`: the stored page.
-    fn from(page: Model) -> Self {
-        Self {
-            id: page.id,
-            title: page.title,
-            slug: page.slug,
-            internal_note: page.internal_note,
-            seo_description: page.seo_description,
-            published: page.published,
-            updated_at: page.updated_at,
-        }
+/// A row of the list of the trash: the [`PageRow`] and who deleted it when.
+#[derive(Debug, Clone, PartialEq, Eq, FromQueryResult)]
+struct TrashedPageRow {
+    /// The page's columns, read under their own names.
+    #[sea_orm(nested)]
+    page: PageRow,
+    /// `pages.deleted_at`, set for every page in the trash.
+    deleted_at: DateTimeWithTimeZone,
+    /// `pages.deleted_by`; NULL for the system.
+    deleted_by: Option<i64>,
+}
+
+/// The refusal of a delete or a purge of a page that menu items still link
+/// (ADR 0011 §3, §6, ADR 0018 §2.5). [`menu_items_in_the_way`] reads it from
+/// the error.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{} menu items link the page", items.total)]
+pub struct MenuItemsInTheWay {
+    /// The menu items, the newest first: the live ones for a delete, and
+    /// those in the trash too for a purge.
+    pub items: Dependents,
+}
+
+/// The menu items that kept a page from being deleted or purged, for the
+/// caller's `409` (`crate::dtos::admin::pages::has_menu_items_envelope`).
+///
+/// - `error`: the error of [`ActiveModel::move_to_trash`] or
+///   [`ActiveModel::purge`].
+///
+/// `None` for every other error.
+#[must_use]
+pub fn menu_items_in_the_way(error: &ModelError) -> Option<&Dependents> {
+    match error {
+        ModelError::Any(source) => source
+            .downcast_ref::<MenuItemsInTheWay>()
+            .map(|refusal| &refusal.items),
+        _ => None,
     }
 }
 
-/// The history of a page reads like any other's (`controllers::admin::history`,
-/// recipe 14). Pages have no trash route yet, and none is in the global trash
-/// (`controllers::admin::trash::REGISTRY`): the trash comes with its own
-/// slice, which also refuses the delete of a page that a menu item links.
+/// The live menu items that leave the public menu while a live page is
+/// hidden (ADR 0018 §2.5, §3.5), which the page form's warning names before
+/// the editor hides it ([`Model::live_menu_items`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageMenuItems {
+    /// The live items that link the page: the same items, by the same
+    /// query, that keep it from the trash (`page.has_live_menu_items`).
+    pub linking: Dependents,
+    /// The live items under those, which do not link the page themselves:
+    /// the public menu leaves out an item's subtree with it.
+    pub under: Dependents,
+}
+
+/// The history and the trash of a page read and write like any other's
+/// (`controllers::admin::history`, recipe 14; `super::trash`, recipe 13),
+/// and the global trash lists pages under their titles
+/// (`controllers::admin::trash::REGISTRY`).
 impl Trashable for Entity {
     type Snapshot = PageRevision;
 
@@ -182,13 +262,13 @@ impl Versioned for Entity {
     }
 }
 
-/// Why [`ActiveModel::edit`] refused a page before it wrote anything. A
-/// programming error of the caller, never of the request.
+/// Why [`ActiveModel::edit`], or a step of the trash, refused a page before
+/// it wrote anything. A programming error of the caller, never of the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EditPageError {
     /// The active model has no `id`, so no row can be addressed.
     #[error(
-        "edit needs the page's id: build the active model from a stored row \
+        "the write needs the page's id: build the active model from a stored row \
          (`into_active_model`)"
     )]
     NoId,
@@ -245,6 +325,33 @@ pub fn slug_taken(error: &ModelError) -> Option<&SlugTaken> {
 ///
 /// A database error when the transaction cannot begin.
 pub async fn begin_new_page(db: &DatabaseConnection) -> Result<DatabaseTransaction, DbErr> {
+    db.begin_with_config(Some(IsolationLevel::ReadCommitted), None)
+        .await
+}
+
+/// Begins the transaction of a step of a page's trash
+/// ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+/// [`ActiveModel::purge`]) under `READ COMMITTED`, whatever the
+/// `default_transaction_isolation` of the server, the database or the role.
+///
+/// - `db`: the application's pool.
+///
+/// A delete and a purge lock the page's row and then read the menu items
+/// that link it, so that they see the item of a save that the lock waited
+/// for. Under `REPEATABLE READ` or `SERIALIZABLE` the transaction keeps the
+/// snapshot of its first statement: a save that only holds the page `FOR
+/// SHARE` leaves no new row version, so no serialization error comes either,
+/// the read misses its item, and the delete would leave a live item linking
+/// a page in the trash. A restore and a purge that meet a step committed
+/// meanwhile read the row again under `READ COMMITTED`, and find it on the
+/// other side of the trash (`404`), where a stricter level fails with a
+/// serialization error. sea-orm sets the level right after `BEGIN`, before
+/// any query, as PostgreSQL requires.
+///
+/// # Errors
+///
+/// A database error when the transaction cannot begin.
+pub async fn begin_trash_step(db: &DatabaseConnection) -> Result<DatabaseTransaction, DbErr> {
     db.begin_with_config(Some(IsolationLevel::ReadCommitted), None)
         .await
 }
@@ -590,18 +697,58 @@ impl Model {
         Entity::find().filter(Column::DeletedAt.is_null())
     }
 
-    /// The select of every live page as a [`PageRow`]: the columns of the row
-    /// alone.
+    /// The select of every live page as a [`PageRow`].
     fn find_live_rows() -> Select<Entity> {
-        Self::find_live().select_only().columns([
-            Column::Id,
-            Column::Title,
-            Column::Slug,
-            Column::InternalNote,
-            Column::SeoDescription,
-            Column::Published,
-            Column::UpdatedAt,
-        ])
+        Self::rows_of(Self::find_live())
+    }
+
+    /// `pages` as [`PageRow`]s: the columns of the row, and whether a live
+    /// menu item links each page, from the `page_id`s of those items
+    /// left-joined as [`MENU_LINKS_ALIAS`].
+    ///
+    /// - `pages`: the pages to read, live ones or those in the trash. Both
+    ///   get the join, so the list's „Nincs menüpontja” filter, which names
+    ///   its column, works beside the trash filter too.
+    ///
+    /// The joined table holds each `page_id` once (`DISTINCT`), so a page
+    /// that several items link stays one row, and the list's total counts it
+    /// once.
+    fn rows_of(pages: Select<Entity>) -> Select<Entity> {
+        // Here only, for `is_not_null` and `equals` on a joined column: in a
+        // wider scope, its `eq` would compete with `ColumnTrait::eq`
+        // (`super::labels` says the same).
+        use sea_orm::sea_query::ExprTrait as _;
+
+        let links = Alias::new(MENU_LINKS_ALIAS);
+        let linked = menu_items::Model::page_links(PageLinkScope::Live)
+            .select_only()
+            .column(menu_items::Column::PageId)
+            .distinct()
+            .into_query();
+        let mut select = pages
+            .select_only()
+            .columns([
+                Column::Id,
+                Column::Title,
+                Column::Slug,
+                Column::InternalNote,
+                Column::SeoDescription,
+                Column::Published,
+                Column::UpdatedAt,
+            ])
+            .expr_as(
+                Expr::col((links.clone(), menu_items::Column::PageId)).is_not_null(),
+                "has_menu_item",
+            );
+        // sea-orm's `Select` joins entities and relations only; a derived
+        // table is joined on the statement underneath.
+        QueryTrait::query(&mut select).join_subquery(
+            JoinType::LeftJoin,
+            linked,
+            links.clone(),
+            Expr::col((links, menu_items::Column::PageId)).equals((Entity, Column::Id)),
+        );
+        select
     }
 
     /// One page of the live pages, hidden ones included, and their total, as
@@ -665,6 +812,147 @@ impl Model {
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The select of every page in the trash.
+    #[must_use]
+    pub fn find_trashed() -> Select<Entity> {
+        Entity::find().filter(Column::DeletedAt.is_not_null())
+    }
+
+    /// The page with `id` in the trash, body included.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the page's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no page has the id or it is live;
+    /// a database error otherwise.
+    pub async fn find_trashed_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_trashed()
+            .filter(Column::Id.eq(id))
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// The page with `id` in the trash, as the list shows it: the answer of
+    /// a delete, read in its transaction.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the page's id.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Model::find_trashed_by_id`].
+    pub async fn find_trashed_row_by_id<C>(db: &C, id: i64) -> ModelResult<PageRow>
+    where
+        C: ConnectionTrait,
+    {
+        Self::rows_of(Self::find_trashed())
+            .filter(Column::Id.eq(id))
+            .into_model::<PageRow>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// One page of the pages in the trash and their total, each with when
+    /// and by whom it was deleted, as a checked list request with the trash
+    /// filter asks: the [`PageRow`] of the live list, so the trash shows the
+    /// same columns.
+    ///
+    /// - `db`: the pool; the page and the total are read in one snapshot
+    ///   ([`list_page::fetch_rows`]), the names of the accounts in a second
+    ///   read (`trash::with_deletions`).
+    /// - `query`: the checked request.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &ListQuery,
+    ) -> ModelResult<Page<(PageRow, Deletion)>> {
+        let select = Self::rows_of(Self::find_trashed())
+            .column(Column::DeletedAt)
+            .column(Column::DeletedBy);
+        let page = list_page::fetch_rows::<Entity, TrashedPageRow>(db, select, query).await?;
+        let rows = page
+            .rows
+            .into_iter()
+            .map(|row| (row.page, row.deleted_at, row.deleted_by))
+            .collect();
+        Ok(Page {
+            total: page.total,
+            rows: trash::with_deletions(db, rows).await?,
+        })
+    }
+
+    /// The live menu items that leave the public menu while the live page
+    /// `id` is hidden (ADR 0018 §2.5, §3.5): those that link it and those
+    /// under them, which the page form's warning names before the editor
+    /// hides it. It writes nothing.
+    ///
+    /// - `db`: the connection to read with.
+    /// - `id`: the page's id.
+    ///
+    /// The two reads are two statements: on the pool, an item saved between
+    /// them may be in one and not the other. The warning informs and decides
+    /// nothing, and the form reads it again at the next switch-off.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no live page has the id, so a
+    /// trashed page reads like a missing one; a database error otherwise.
+    pub async fn live_menu_items<C>(db: &C, id: i64) -> ModelResult<PageMenuItems>
+    where
+        C: ConnectionTrait,
+    {
+        // Only whether it is live: the body may be long.
+        if Self::find_live()
+            .filter(Column::Id.eq(id))
+            .count(db)
+            .await?
+            == 0
+        {
+            return Err(ModelError::EntityNotFound);
+        }
+        Ok(PageMenuItems {
+            linking: menu_items::Model::linking_page(db, PageLinkScope::Live, id).await?,
+            under: menu_items::Model::under_page_links(db, id).await?,
+        })
+    }
+
+    /// The title of the live page whose slug is `slug`, if one has it: the
+    /// page that a refused restore names (`409 page.restore_slug_taken`, ADR
+    /// 0011 §3, ADR 0018 §2.1). It reads the title alone, never the body.
+    ///
+    /// - `db`: the connection to read with: the pool, because the index's
+    ///   refusal has aborted the restore's transaction.
+    /// - `slug`: the trashed page's slug, which a live page took.
+    ///
+    /// `None` when no live page has it any more: renamed or deleted since
+    /// the refusal.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn live_title_by_slug<C>(db: &C, slug: &str) -> ModelResult<Option<String>>
+    where
+        C: ConnectionTrait,
+    {
+        Ok(Self::find_live()
+            .select_only()
+            .column(Column::Title)
+            .filter(Column::Slug.eq(slug))
+            .into_tuple::<String>()
+            .one(db)
+            .await?)
     }
 
     /// The slug of a new page: the one that `title` gives, with a number
@@ -922,10 +1210,7 @@ impl ActiveModel {
         revert_of: Option<i32>,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
-        let id = match self.id {
-            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
-            ActiveValue::NotSet => return Err(ModelError::wrap(EditPageError::NoId)),
-        };
+        let id = self.stored_id()?;
         let page = save_row(txn, RowWrite::Update(id), actor, input)
             .await?
             .ok_or(ModelError::EntityNotFound)?;
@@ -940,5 +1225,192 @@ impl ActiveModel {
         )
         .await?;
         Ok(page)
+    }
+
+    /// Moves this live page to the trash as `actor`, with a `delete` entry
+    /// ([`trash::move_to_trash`]), and returns the stored row.
+    ///
+    /// - `self`: the page, from a stored row; only its `id` is read.
+    /// - `txn`: the delete's transaction, from [`begin_trash_step`]; the caller
+    ///   commits it, or rolls it back on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditPageError::NoId`] when `self` has no
+    ///   `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live page has the id;
+    /// - [`ModelError::Any`] with [`MenuItemsInTheWay`] while a live menu
+    ///   item links the page; nothing was written then;
+    /// - every other error of [`trash::move_to_trash`].
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = self.stored_id()?;
+        lock_live(txn, id).await?;
+        refuse_with_menu_items(txn, PageLinkScope::Live, id).await?;
+        trash::move_to_trash::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Brings this trashed page back as `actor`, with a `restore` entry
+    /// ([`trash::restore`]), and returns the stored row. It stays published
+    /// or hidden as it was.
+    ///
+    /// - `self`: the page, from a stored row; only its `id` is read.
+    /// - `txn`: the restore's transaction, from [`begin_trash_step`]; the
+    ///   caller commits it, or rolls it back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::EntityNotFound`] when no trashed page has the id;
+    /// - [`ModelError::EntityAlreadyExists`] when a live page has taken the
+    ///   page's slug meanwhile: [`LIVE_SLUG_INDEX`] refused the restore, and
+    ///   `txn` is aborted, so only a rollback is left to do (ADR 0011 §3);
+    /// - every other error of [`trash::restore`].
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::restore::<Entity>(txn, actor, self, request_id)
+            .await
+            .map_err(|error| match error {
+                ModelError::DbErr(error) => unique_index::conflict_or_error(error, LIVE_SLUG_INDEX),
+                error => error,
+            })
+    }
+
+    /// Deletes this trashed page for good as `actor`, with its revisions and
+    /// a `purge` entry that keeps its title ([`trash::purge`]), and returns
+    /// the row as it was (ADR 0011 §6). A page owns no file.
+    ///
+    /// - `self`: the page, from a stored row; only its `id` is read.
+    /// - `txn`: the **outermost** transaction of the purge, from
+    ///   [`begin_trash_step`], which becomes a permanent-delete transaction;
+    ///   the caller commits it, or rolls it back on any error.
+    /// - `actor`: who purges it.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditPageError::NoId`] when `self` has no
+    ///   `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no trashed page has the id;
+    /// - [`ModelError::Any`] with [`MenuItemsInTheWay`] while a menu item,
+    ///   live or in the trash, links the page; nothing was written then;
+    /// - every other error of [`trash::purge`].
+    pub async fn purge(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = self.stored_id()?;
+        // The lock that the DELETE takes, from here on: a restore, after
+        // which an item could link the page again, waits, and then finds no
+        // page; a purge that waited for a restore finds it live, `404`. The
+        // id alone: the body may be long.
+        Model::find_trashed()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::Id.eq(id))
+            .lock(LockType::Update)
+            .into_tuple::<i64>()
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)?;
+        refuse_with_menu_items(txn, PageLinkScope::Any, id).await?;
+        trash::purge::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// The id of the stored row that this active model was built from.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] with [`EditPageError::NoId`] when it has none.
+    fn stored_id(&self) -> ModelResult<i64> {
+        match self.id {
+            ActiveValue::Set(id) | ActiveValue::Unchanged(id) => Ok(id),
+            ActiveValue::NotSet => Err(ModelError::wrap(EditPageError::NoId)),
+        }
+    }
+}
+
+/// Reads the live page `id` and locks its row until `txn` ends.
+///
+/// - `txn`: the transaction of the delete.
+/// - `id`: the page's id.
+///
+/// The lock is the one that an `UPDATE` takes, which a menu item save's `FOR
+/// SHARE` on the page it links waits for, and which waits for that save: a
+/// stronger one would also hold up the foreign key check of an item that
+/// links the page.
+///
+/// # Errors
+///
+/// [`ModelError::EntityNotFound`] when no live page has the id, and
+/// [`ModelError::DbErr`].
+async fn lock_live(txn: &DatabaseTransaction, id: i64) -> ModelResult<()> {
+    Model::find_live()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::Id.eq(id))
+        .lock(LockType::NoKeyUpdate)
+        .into_tuple::<i64>()
+        .one(txn)
+        .await?
+        .map(|_| ())
+        .ok_or(ModelError::EntityNotFound)
+}
+
+/// Refuses a step of the trash while a menu item within `scope` links the
+/// page.
+///
+/// - `txn`: the step's transaction, which has locked the page's row. This
+///   statement comes after the lock, so it sees the item of a save that the
+///   lock waited for, under the `READ COMMITTED` of [`begin_trash_step`].
+/// - `scope`: the items that stand in the step's way: the live ones for a
+///   delete, every one for a purge.
+/// - `page_id`: the page's id.
+///
+/// # Errors
+///
+/// [`ModelError::Any`] with [`MenuItemsInTheWay`], and [`ModelError::DbErr`].
+async fn refuse_with_menu_items(
+    txn: &DatabaseTransaction,
+    scope: PageLinkScope,
+    page_id: i64,
+) -> ModelResult<()> {
+    let items = menu_items::Model::linking_page(txn, scope, page_id).await?;
+    if items.total == 0 {
+        return Ok(());
+    }
+    Err(ModelError::wrap(MenuItemsInTheWay { items }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::list_query::{FilterKind, parse};
+
+    #[test]
+    fn the_menu_item_filter_names_the_joined_column() {
+        // The spec lives in the pure domain, which cannot name this module's
+        // alias, so the two are held together here.
+        let query = parse(&pages::LIST, Some("without_menu_item=true")).expect("the filter");
+        let FilterKind::IsNull { column } = query.filters[0].key.kind else {
+            panic!("not the menu item filter: {query:?}");
+        };
+        assert_eq!(column, format!("{MENU_LINKS_ALIAS}.page_id"));
     }
 }

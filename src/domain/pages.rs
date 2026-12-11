@@ -2,7 +2,8 @@
 //! PAGE-02; ADR 0011 §4, ADR 0018 §2, ADR 0020).
 //!
 //! - The list contract of `GET /api/admin/pages` ([`LIST`]): the fields a
-//!   list of pages may be sorted on and the filters it takes.
+//!   list of pages may be sorted on and the filters it takes, „Nincs
+//!   menüpontja” and the trash filter among them (ADR 0011 §8, ADR 0018 §2.5).
 //! - The properties of a page save ([`PageInput::check`]): a title of
 //!   [`TITLE_MIN_CHARS`] to [`TITLE_MAX_CHARS`] characters, the URL-név
 //!   (slug), an internal note of at most [`INTERNAL_NOTE_MAX_CHARS`] and an
@@ -293,9 +294,17 @@ pub fn clone_entry_details(source_id: i64) -> Map<String, Value> {
 /// - Default order: the newest page first, by id, as backend1 listed them
 ///   (SHR-03).
 /// - Filters: `id`, for ra-core's `getMany`; the search box, `q`, over the
-///   title, the internal note and the slug (ADR 0020 §3, SHR-04); and
-///   `published`, the state, whose `false` lists the hidden pages. „Nincs
-///   menüpontja” comes with the menu items.
+///   title, the internal note and the slug (ADR 0020 §3, SHR-04);
+///   `published`, the state, whose `false` lists the hidden pages;
+///   `without_menu_item`, „Nincs menüpontja” (§2.5), the pages that no live
+///   menu item links, whose column is the `page_id` of the live items that
+///   the model left-joins as `menu_links` (`models::pages::MENU_LINKS_ALIAS`,
+///   whose test holds the two together); and the trash filter, `trashed`
+///   (ADR 0011 §8).
+///
+/// „Menüpont”, whether a live menu item links the page, is no sort field: it
+/// is computed from the joined table, and the filter answers the one
+/// question that the editors ask of it.
 ///
 /// The field names are those of the page DTO
 /// (`dtos::admin::pages::PageResponse`), because ra-core sorts on a record's
@@ -314,6 +323,8 @@ pub const LIST: ListSpec = ListSpec {
         FilterKey::ids("id", "id"),
         FilterKey::search(&["title", "internal_note", "slug"]),
         FilterKey::flag("published", "published"),
+        FilterKey::is_null("without_menu_item", "menu_links.page_id"),
+        FilterKey::trash(),
     ],
 };
 
@@ -717,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn the_filters_are_the_ids_the_search_box_and_the_state() {
+    fn the_filters_are_the_ids_the_search_box_the_state_the_menu_item_and_the_trash() {
         let searched = parse(&LIST, Some("q=menza")).expect("the search box");
         assert_eq!(
             searched.filters[0].key.kind.columns(),
@@ -731,8 +742,32 @@ mod tests {
             parse(&LIST, Some("published=hidden")),
             Err(ListQueryError::Filter("published", FilterError::Flag))
         );
-        // The trash filter comes with the trash (ADR 0011 §8).
-        for param in ["hidden", "slug", "deleted"] {
+        // „Nincs menüpontja” (ADR 0018 §2.5): only `true`, since a list
+        // without the filter shows the pages of both kinds.
+        let unlinked = parse(&LIST, Some("without_menu_item=true")).expect("„Nincs menüpontja”");
+        assert_eq!(unlinked.filters.len(), 1);
+        assert_eq!(
+            unlinked.filters[0].key.kind.columns(),
+            ["menu_links.page_id"]
+        );
+        assert_eq!(unlinked.filters[0].value, FilterValue::IsNull);
+        for value in ["false", "1", ""] {
+            assert_eq!(
+                parse(&LIST, Some(&format!("without_menu_item={value}"))),
+                Err(ListQueryError::Filter(
+                    "without_menu_item",
+                    FilterError::True
+                )),
+                "{value}"
+            );
+        }
+        // The trash filter (ADR 0011 §8), with the others beside it.
+        assert!(!unlinked.in_trash() && !hidden.in_trash());
+        let trashed = parse(&LIST, Some("trashed=true&q=menza&without_menu_item=true"))
+            .expect("the trash filter");
+        assert!(trashed.in_trash());
+        assert_eq!(trashed.filters.len(), 3);
+        for param in ["hidden", "slug", "deleted", "has_menu_item"] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=true"))),
                 Err(ListQueryError::UnknownFilter(param.to_owned())),

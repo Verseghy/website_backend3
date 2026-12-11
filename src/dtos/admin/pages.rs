@@ -12,6 +12,19 @@
 //! `POST /api/admin/pages/{id}/clone` (Clone, ADR 0018 §2.4) reads no body
 //! and answers the new copy as a [`PageResponse`]; a copy whose made slug
 //! other saves took meanwhile is answered with [`clone_slug_taken_envelope`].
+//!
+//! The trash (ADR 0011 §3, §6, §8): the list of the trash (`trashed=true`)
+//! sends each page with `deleted`, when and by whom it was deleted
+//! (`super::trash`); no other answer has the member. `DELETE
+//! /api/admin/pages/{id}` and `POST /api/admin/pages/{id}/restore` read no
+//! body and answer the page. A delete or a purge that menu items stand in the
+//! way of is answered with [`has_menu_items_envelope`], and a restore whose
+//! slug a live page has taken with [`restore_slug_taken_envelope`]. Before
+//! the editor hides a page, the form asks `GET
+//! /api/admin/pages/{id}/menu-items`, a [`PageMenuItemsResponse`], which
+//! live menu items link it and which live items are under those, so that
+//! its warning names every item that leaves the public menu (ADR 0018 §2.5,
+//! §3.5).
 
 use std::collections::BTreeMap;
 
@@ -21,9 +34,13 @@ use ts_rs::TS;
 
 use super::{
     error::{ErrorCode, ErrorEnvelope, ErrorParam},
+    trash::DeletionResponse,
     write::{deserialize_object, field_error_envelope},
 };
-use crate::domain::pages::{PageInputError, SLUG_FIELD};
+use crate::domain::{
+    pages::{PageInputError, SLUG_FIELD},
+    trash::Dependents,
+};
 
 /// A page as the admin reads it, in the page list and on the page's own form:
 /// its properties, without its body.
@@ -62,6 +79,56 @@ pub struct PageResponse {
     /// The last change, as an RFC 3339 instant in UTC.
     #[ts(type = "string")]
     pub updated_at: DateTime<Utc>,
+    /// Whether a menu item that is not in the trash links the page, the
+    /// list's „Menüpont” (ADR 0018 §2.5). While one does, the page cannot be
+    /// moved to the trash, and hiding it takes the item off the public menu.
+    pub has_menu_item: bool,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
+}
+
+/// The menu items that are not in the trash and leave the public menu while
+/// a page is hidden, which the page form's warning names before the editor
+/// hides the page: those that link the page, and the items under them, which
+/// the public menu leaves out with them (ADR 0018 §2.5, §3.5). The answer of
+/// `GET /api/admin/pages/{id}/menu-items`.
+// The doc comment above is exported into the TypeScript binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct PageMenuItemsResponse {
+    /// How many menu items link the page; `0` for none.
+    #[ts(type = "number")]
+    pub count: i64,
+    /// The names of the newest few of them, each in „…” quotation marks and
+    /// joined with `, `, with `, …` at the end when there are more: the same
+    /// text as the `items` of a delete's `page.has_live_menu_items`, so that
+    /// the warning and the refusal name them alike. Empty for none.
+    pub items: String,
+    /// How many menu items are under those that link the page, without the
+    /// ones that link it themselves; `0` for none.
+    #[ts(type = "number")]
+    pub under_count: i64,
+    /// Their names, written as `items` is. Empty for none.
+    pub under_items: String,
+}
+
+impl PageMenuItemsResponse {
+    /// The wire form of the menu items that leave the public menu with a
+    /// hidden page.
+    ///
+    /// - `linking`: the items that link the page, as the model read them.
+    /// - `under`: the items under those, as the model read them.
+    #[must_use]
+    pub fn new(linking: &Dependents, under: &Dependents) -> Self {
+        Self {
+            count: linking.total,
+            items: linking.named(),
+            under_count: under.total,
+            under_items: under.named(),
+        }
+    }
 }
 
 /// The body of a page save, `POST /api/admin/pages` (create) and
@@ -200,14 +267,60 @@ pub fn clone_slug_taken_envelope(slug: &str) -> ErrorEnvelope {
     }
 }
 
+/// The admin error envelope for a delete or a purge of a page that menu items
+/// still link (ADR 0011 §3, §6, ADR 0018 §2.5).
+///
+/// - `error`: [`ErrorCode::PageHasLiveMenuItems`] for the delete,
+///   [`ErrorCode::PageHasMenuItems`] for the purge.
+/// - `items`: the menu items, which the Hungarian message names.
+///
+/// `field` is `null`: neither step sends a field, so the admin shows the
+/// message as a notification.
+#[must_use]
+pub fn has_menu_items_envelope(error: ErrorCode, items: &Dependents) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([
+            ("count".to_owned(), ErrorParam::Number(items.total)),
+            ("items".to_owned(), ErrorParam::Text(items.named())),
+        ]),
+        ..ErrorEnvelope::new(error)
+    }
+}
+
+/// The admin error envelope for a restore of a page in the trash whose slug a
+/// live page has taken meanwhile (`409 page.restore_slug_taken`, ADR 0011 §3),
+/// which names the live page (ADR 0018 §2.1).
+///
+/// - `slug`: the trashed page's slug, which the live page has.
+/// - `live_title`: the live page's title, as stored, so that the editor finds
+///   the page in the way. The caller reads it after the index's refusal,
+///   when the page may have moved to another slug or to the trash; the slug
+///   then stands for it.
+///
+/// `field` is `null`: a restore sends no field, so the admin shows the
+/// message as a notification.
+#[must_use]
+pub fn restore_slug_taken_envelope(slug: &str, live_title: &str) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([
+            ("slug".to_owned(), ErrorParam::Text(slug.to_owned())),
+            ("title".to_owned(), ErrorParam::Text(live_title.to_owned())),
+        ]),
+        ..ErrorEnvelope::new(ErrorCode::PageRestoreSlugTaken)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::{
-        input::{FieldError, FieldRule},
-        pages::{INTERNAL_NOTE_FIELD, PUBLISHED_FIELD, SEO_DESCRIPTION_FIELD, TITLE_FIELD},
+    use crate::{
+        domain::{
+            input::{FieldError, FieldRule},
+            pages::{INTERNAL_NOTE_FIELD, PUBLISHED_FIELD, SEO_DESCRIPTION_FIELD, TITLE_FIELD},
+        },
+        dtos::admin::history::ActorResponse,
     };
 
     #[test]
@@ -222,19 +335,115 @@ mod tests {
             public_url: "https://example.org/information/felveteli".to_owned(),
             version: "2026-12-09T08:15:30.123456Z".parse().expect("RFC 3339"),
             updated_at: "2026-12-09T08:15:30.123456Z".parse().expect("RFC 3339"),
+            has_menu_item: true,
+            deleted: None,
+        };
+        let mut json = json!({
+            "id": 7,
+            "title": "Felvételi",
+            "slug": "felveteli",
+            "internal_note": "Régi név",
+            "seo_description": null,
+            "published": false,
+            "public_url": "https://example.org/information/felveteli",
+            "version": "2026-12-09T08:15:30.123456Z",
+            "updated_at": "2026-12-09T08:15:30.123456Z",
+            "has_menu_item": true,
+        });
+        assert_eq!(serde_json::to_value(&page).expect("serializes"), json);
+        // Only the list of the trash sends `deleted`.
+        let trashed = PageResponse {
+            has_menu_item: false,
+            deleted: Some(DeletionResponse {
+                at: "2026-11-15T08:30:00Z".parse().expect("RFC 3339"),
+                by: ActorResponse::System,
+            }),
+            ..page
+        };
+        json["has_menu_item"] = json!(false);
+        json["deleted"] = json!({"at": "2026-11-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(serde_json::to_value(trashed).expect("serializes"), json);
+    }
+
+    #[test]
+    fn the_menu_items_of_a_page_are_their_number_and_their_names_as_a_refusal_shows_them() {
+        let none = Dependents {
+            total: 0,
+            names: Vec::new(),
+        };
+        let many = Dependents {
+            total: 7,
+            names: vec!["Rólunk".to_owned(), "Felvételi".to_owned()],
+        };
+        let under = Dependents {
+            total: 2,
+            names: vec!["Tablók".to_owned(), "Archívum".to_owned()],
         };
         assert_eq!(
-            serde_json::to_value(&page).expect("serializes"),
+            serde_json::to_value(PageMenuItemsResponse::new(&none, &none)).expect("serializes"),
+            json!({"count": 0, "items": "", "under_count": 0, "under_items": ""})
+        );
+        let answer = PageMenuItemsResponse::new(&many, &under);
+        assert_eq!(
+            serde_json::to_value(&answer).expect("serializes"),
             json!({
-                "id": 7,
-                "title": "Felvételi",
-                "slug": "felveteli",
-                "internal_note": "Régi név",
-                "seo_description": null,
-                "published": false,
-                "public_url": "https://example.org/information/felveteli",
-                "version": "2026-12-09T08:15:30.123456Z",
-                "updated_at": "2026-12-09T08:15:30.123456Z",
+                "count": 7,
+                "items": "„Rólunk”, „Felvételi”, …",
+                "under_count": 2,
+                "under_items": "„Tablók”, „Archívum”",
+            })
+        );
+        // The delete's refusal names the linking ones with the same text.
+        let refusal = has_menu_items_envelope(ErrorCode::PageHasLiveMenuItems, &many);
+        assert_eq!(
+            refusal.params.get("items"),
+            Some(&ErrorParam::Text(answer.items))
+        );
+        let declaration = PageMenuItemsResponse::decl(&ts_rs::Config::default());
+        for member in [
+            "count: number",
+            "items: string",
+            "under_count: number",
+            "under_items: string",
+        ] {
+            assert!(declaration.contains(member), "{member}: {declaration}");
+        }
+    }
+
+    #[test]
+    fn menu_items_in_the_way_are_a_409_with_their_names_and_their_number() {
+        let items = Dependents {
+            total: 2,
+            names: vec!["Rólunk".to_owned(), "Régi rólunk".to_owned()],
+        };
+        for (code, wire) in [
+            (ErrorCode::PageHasLiveMenuItems, "page.has_live_menu_items"),
+            (ErrorCode::PageHasMenuItems, "page.has_menu_items"),
+        ] {
+            assert_eq!(code.status(), 409);
+            assert_eq!(
+                serde_json::to_value(has_menu_items_envelope(code, &items)).expect("serializes"),
+                json!({
+                    "error": wire,
+                    "description": code.default_description(),
+                    "field": null,
+                    "params": {"count": 2, "items": "„Rólunk”, „Régi rólunk”"},
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_restore_whose_slug_a_live_page_has_is_a_409_without_a_field_that_names_the_page() {
+        let envelope = restore_slug_taken_envelope("menza", "Őszi menza");
+        assert_eq!(envelope.error.status(), 409);
+        assert_eq!(
+            serde_json::to_value(&envelope).expect("serializes"),
+            json!({
+                "error": "page.restore_slug_taken",
+                "description": ErrorCode::PageRestoreSlugTaken.default_description(),
+                "field": null,
+                "params": {"slug": "menza", "title": "Őszi menza"},
             })
         );
     }

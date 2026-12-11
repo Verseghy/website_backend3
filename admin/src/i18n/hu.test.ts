@@ -62,7 +62,7 @@ const UPLOAD_REFUSAL_PARAMS = {
  * send them, and src/controllers/admin/credentials.rs for a reset link; the
  * Rust tests of those modules, tests/requests/admin_labels_write.rs,
  * tests/requests/admin_labels_trash.rs, tests/requests/admin_authors_trash.rs,
- * tests/requests/admin_posts_trash.rs,
+ * tests/requests/admin_posts_trash.rs, tests/requests/admin_pages_trash.rs,
  * tests/requests/account.rs, tests/requests/auth_change_password.rs,
  * tests/requests/auth_password_step.rs and
  * tests/requests/auth_reset_password.rs pin the same names.
@@ -94,6 +94,9 @@ const WRITE_REFUSAL_PARAMS = {
   "page.slug_invalid": [],
   "page.slug_taken": ["slug"],
   "page.clone_slug_taken": ["slug"],
+  "page.has_live_menu_items": ["count", "items"],
+  "page.has_menu_items": ["count", "items"],
+  "page.restore_slug_taken": ["slug", "title"],
   "menu.kind_mismatch": [],
   "menu.internal_link_invalid": [],
   "menu.external_link_invalid": [],

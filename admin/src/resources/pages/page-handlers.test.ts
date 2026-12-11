@@ -10,6 +10,7 @@ import {
   createPageHandlers,
   pageRequest,
   parsePage,
+  parsePageMenuItems,
 } from "./page-handlers"
 
 /** A version of a page, as backend3 sends it (ADR 0064). */
@@ -26,6 +27,13 @@ const PAGE = {
   public_url: "http://localhost:5150/information/oszi-probaoldal",
   version: V,
   updated_at: "2026-10-24T12:05:00Z",
+  has_menu_item: true,
+}
+
+/** How the list of the trash sends when and by whom a page was deleted. */
+const DELETED = {
+  at: "2026-11-15T08:30:00Z",
+  by: { kind: "user", name: "Próba Szerkesztő", active: true },
 }
 
 describe("parsePage", () => {
@@ -33,6 +41,11 @@ describe("parsePage", () => {
     expect(parsePage({ ...PAGE, content: "<p></p>" })).toEqual(PAGE)
     const described = { ...PAGE, internal_note: null, seo_description: "Ősz" }
     expect(parsePage(described)).toEqual(described)
+  })
+
+  it("reads a row of the trash with its deletion", () => {
+    const trashed = { ...PAGE, has_menu_item: false, deleted: DELETED }
+    expect(parsePage(trashed)).toEqual(trashed)
   })
 
   it.each([
@@ -57,6 +70,11 @@ describe("parsePage", () => {
     ["an empty version", { ...PAGE, version: "" }],
     ["no last change", { ...PAGE, updated_at: undefined }],
     ["a last change that is no instant", { ...PAGE, updated_at: "tegnap" }],
+    // The list's „Menüpont” (ADR 0018 §2.5).
+    ["no menu item flag", { ...PAGE, has_menu_item: undefined }],
+    ["a menu item flag that is no boolean", { ...PAGE, has_menu_item: 1 }],
+    ["a deletion that is none", { ...PAGE, deleted: { at: "tegnap" } }],
+    ["a deletion that is null", { ...PAGE, deleted: null }],
   ])("refuses %s", (_what, value) => {
     expect(parsePage(value)).toBeUndefined()
   })
@@ -221,6 +239,162 @@ describe("clone", () => {
     const { provider: data, fetch } = provider(COPY)
     await expect(
       data.clone(PAGES_RESOURCE, { id: "abc" })
+    ).rejects.toMatchObject({ status: 404 })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+describe("the pages' trash", () => {
+  it("moves a page to the trash, back, and away for good", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_input, init) =>
+      init?.method === "POST" && String(_input).endsWith("/purge")
+        ? new Response(null, { status: 204 })
+        : Response.json(PAGE)
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [PAGES_RESOURCE]: createPageHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      provider.delete(PAGES_RESOURCE, { id: 7, previousData: PAGE })
+    ).resolves.toEqual({ data: PAGE })
+    await expect(provider.restore(PAGES_RESOURCE, { id: 7 })).resolves.toEqual({
+      data: PAGE,
+    })
+    await provider.purge(PAGES_RESOURCE, { id: 7 })
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["DELETE", `/api/admin${PAGES_PATH}/7`],
+      ["POST", `/api/admin${PAGES_PATH}/7/restore`],
+      ["POST", `/api/admin${PAGES_PATH}/7/purge`],
+    ])
+  })
+})
+
+describe("parsePageMenuItems", () => {
+  /** No item under the linking ones. */
+  const NONE_UNDER = { under_count: 0, under_items: "" }
+
+  it("reads the number and the names of the items and of those under them", () => {
+    const read = {
+      count: 2,
+      items: "„Felvételi”, „Ebéd”",
+      under_count: 1,
+      under_items: "„Jelentkezés”",
+    }
+    expect(parsePageMenuItems({ ...read, extra: 1 })).toEqual(read)
+    const none = { count: 0, items: "", ...NONE_UNDER }
+    expect(parsePageMenuItems(none)).toEqual(none)
+  })
+
+  it.each([
+    ["no object", "2"],
+    ["null", null],
+    ["an array", [2]],
+    ["no count", { items: "„Felvételi”", ...NONE_UNDER }],
+    ["a count as text", { count: "1", items: "„Felvételi”", ...NONE_UNDER }],
+    ["a negative count", { count: -1, items: "„Felvételi”", ...NONE_UNDER }],
+    [
+      "a count that is no whole number",
+      { count: 1.5, items: "„Felvételi”", ...NONE_UNDER },
+    ],
+    [
+      "names that are no text",
+      { count: 1, items: ["Felvételi"], ...NONE_UNDER },
+    ],
+    ["a count without names", { count: 1, items: "", ...NONE_UNDER }],
+    [
+      "names without a count",
+      { count: 0, items: "„Felvételi”", ...NONE_UNDER },
+    ],
+    ["nothing under them", { count: 1, items: "„Felvételi”" }],
+    [
+      "a count under them as text",
+      { count: 1, items: "„Felvételi”", under_count: "1", under_items: "„A”" },
+    ],
+    [
+      "a count under them without names",
+      { count: 1, items: "„Felvételi”", under_count: 1, under_items: "" },
+    ],
+    [
+      "names under them without a count",
+      { count: 1, items: "„Felvételi”", under_count: 0, under_items: "„A”" },
+    ],
+    [
+      "items under none",
+      { count: 0, items: "", under_count: 1, under_items: "„A”" },
+    ],
+  ])("refuses %s", (_what, value) => {
+    expect(parsePageMenuItems(value)).toBeUndefined()
+  })
+})
+
+describe("getPageMenuItems", () => {
+  /**
+   * A provider over a `fetch` that answers `body` with `status`.
+   *
+   * @param body - the answer's body.
+   * @param status - its status.
+   * @returns the provider and its `fetch`.
+   */
+  function provider(body: unknown, status = 200) {
+    const fetch = vi.fn<typeof globalThis.fetch>(() =>
+      Promise.resolve(Response.json(body, { status }))
+    )
+    return {
+      fetch,
+      provider: createDataProvider({
+        apiBaseUrl: "/api/admin",
+        resources: { [PAGES_RESOURCE]: createPageHandlers() },
+        fetch,
+        sessionExpiry: createSessionExpiry(),
+      }),
+    }
+  }
+
+  const ITEMS = {
+    count: 1,
+    items: "„Felvételi”",
+    under_count: 1,
+    under_items: "„Jelentkezés”",
+  }
+
+  it("reads the page's menu items route and answers its items", async () => {
+    const { provider: data, fetch } = provider(ITEMS)
+    await expect(
+      data.getPageMenuItems(PAGES_RESOURCE, { id: 7 })
+    ).resolves.toEqual({ data: ITEMS })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      `/api/admin${PAGES_PATH}/7/menu-items`,
+      expect.not.objectContaining({ method: "POST" })
+    )
+  })
+
+  it("refuses an answer that is no list of items", async () => {
+    const { provider: data } = provider({ count: 1 })
+    await expect(
+      data.getPageMenuItems(PAGES_RESOURCE, { id: 7 })
+    ).rejects.toThrow()
+  })
+
+  it("rejects the server's 404 for a page in the trash with its envelope", async () => {
+    const envelope = {
+      error: "not_found",
+      description: "not found",
+      field: null,
+      params: {},
+    }
+    const { provider: data } = provider(envelope, 404)
+    await expect(
+      data.getPageMenuItems(PAGES_RESOURCE, { id: 7 })
+    ).rejects.toMatchObject({ status: 404, body: envelope })
+  })
+
+  it("sends nothing for an id that names no page", async () => {
+    const { provider: data, fetch } = provider(ITEMS)
+    await expect(
+      data.getPageMenuItems(PAGES_RESOURCE, { id: "abc" })
     ).rejects.toMatchObject({ status: 404 })
     expect(fetch).not.toHaveBeenCalled()
   })

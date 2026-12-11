@@ -178,6 +178,7 @@ async fn a_copy_answers_201_with_the_hidden_copy_and_writes_its_own_history() {
                 "published": false,
                 "public_url": format!("{SITE}/information/felveteli-2"),
                 "updated_at": version,
+                "has_menu_item": false,
             })
         );
 
