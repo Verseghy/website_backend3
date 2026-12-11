@@ -7,8 +7,9 @@
 //! its own (ADR 0011 §1, the join-table row).
 //!
 //! A link stays while its post or its label is in the trash, so a restore
-//! brings it back (ADR 0011 §3). A public read of a post's labels therefore
-//! also filters the labels with `labels::Model::find_live`'s condition. Only
+//! brings it back (ADR 0011 §3, parity LBL-04). A public read of a post's
+//! labels therefore takes them through `labels::Model::find_live_of_posts`,
+//! which leaves the labels in the trash out. Only
 //! an editor who takes the label off the post, or a permanent delete of the
 //! post or the label, removes the link, the latter through `ON DELETE
 //! CASCADE`. The admin reads and writes the links as they are stored, without

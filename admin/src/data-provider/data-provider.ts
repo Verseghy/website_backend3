@@ -57,7 +57,9 @@
  * (`./account-state-methods.ts`), and a post's address outside the admin
  * and a draft's new preview link, `POST_LINK_METHODS`
  * (`./post-link-methods.ts`), the copy of a record, `CLONE_METHODS`
- * (`./clone-methods.ts`), and an account's sign-in lock and its end,
+ * (`./clone-methods.ts`), how many live posts use a label, or at least one
+ * of several, which the question of a delete shows, `LABEL_USAGE_METHODS`
+ * (`./label-usage-methods.ts`), and an account's sign-in lock and its end,
  * `SIGN_IN_LOCK_METHODS` (`./sign-in-lock-methods.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
@@ -89,6 +91,10 @@ import {
   type ActivityLogMethods,
   type HistoryMethods,
 } from "./history-methods"
+import {
+  LABEL_USAGE_METHODS,
+  type LabelUsageMethods,
+} from "./label-usage-methods"
 import { POST_LINK_METHODS, type PostLinkMethods } from "./post-link-methods"
 import {
   SIGN_IN_LOCK_METHODS,
@@ -126,6 +132,7 @@ export const ALL_METHODS = [
   ...ACCOUNT_STATE_METHODS,
   ...POST_LINK_METHODS,
   ...CLONE_METHODS,
+  ...LABEL_USAGE_METHODS,
   ...SIGN_IN_LOCK_METHODS,
 ] as const
 
@@ -143,6 +150,7 @@ export type AdminDataProvider = DataProvider &
   AccountStateMethods &
   PostLinkMethods &
   CloneMethods &
+  LabelUsageMethods &
   SignInLockMethods
 
 /**

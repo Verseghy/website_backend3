@@ -14,13 +14,22 @@
 //! - The revision snapshot of a label ([`LabelRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4) and the legacy import's
 //!   `import` revisions use too.
+//! - The labels that the question of a delete of several labels asks about
+//!   ([`usage_ids`]): the query of `GET /api/admin/labels/usage` (parity
+//!   LBL-04, ADR 0011 §3).
+
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+use url::form_urlencoded;
 
 use super::{
     input::{self, FieldError},
-    list_query::{Direction, FilterKey, ListSpec, SortKey},
+    list_query::{
+        Direction, FilterError, FilterKey, ListQueryError, ListSpec, MAX_FILTER_IDS, SortKey,
+    },
     revision::RevisionSnapshot,
+    v1_params,
 };
 
 /// The name field of a label save, as the request DTO spells it
@@ -144,6 +153,54 @@ pub const LIST: ListSpec = ListSpec {
     ],
 };
 
+/// The one query parameter of `GET /api/admin/labels/usage`: a label's id,
+/// repeated once per label (`id=3&id=7`), as the `id` filter of [`LIST`]
+/// takes them and as the admin's `getMany` sends them.
+pub const USAGE_ID_PARAM: &str = "id";
+
+/// Reads the labels of `GET /api/admin/labels/usage`, the number of live
+/// posts with which the question of a delete of several selected labels
+/// warns (parity LBL-04, ADR 0011 §3; the selection of ADR 0056 §1).
+///
+/// - `raw`: the query string as the request carried it, without the leading
+///   `?` and still percent-encoded (axum's `RawQuery`), or `None` when the
+///   request had none.
+///
+/// The query takes [`USAGE_ID_PARAM`] only, 1 to [`MAX_FILTER_IDS`] values
+/// (the most rows that the list shows, and so that one delete selects,
+/// ADR 0056 §1), each a path-style id (`v1_params::id`), a repeated one
+/// counted once, as the list's `id` filter does. The refusals are the list
+/// contract's ([`ListQueryError`]), so the route answers them with the same
+/// `422` envelopes as a list, naming the parameter at fault.
+///
+/// # Errors
+///
+/// - [`ListQueryError::UnknownFilter`] with the first parameter, as the
+///   request wrote it, that is not [`USAGE_ID_PARAM`];
+/// - otherwise [`ListQueryError::Filter`] of [`USAGE_ID_PARAM`] with
+///   [`FilterError::Ids`] when there is no id, more than
+///   [`MAX_FILTER_IDS`] values, or a value that is not an id.
+pub fn usage_ids(raw: Option<&str>) -> Result<BTreeSet<i64>, ListQueryError> {
+    let mut values = Vec::new();
+    for (name, value) in form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        if name != USAGE_ID_PARAM {
+            return Err(ListQueryError::UnknownFilter(name.into_owned()));
+        }
+        values.push(value);
+    }
+    let refused = ListQueryError::Filter(USAGE_ID_PARAM, FilterError::Ids);
+    // The values are counted before their repeats are, as the list's `id`
+    // filter counts them, so a request cannot grow without bound.
+    if values.is_empty() || values.len() > MAX_FILTER_IDS {
+        return Err(refused);
+    }
+    values
+        .iter()
+        .map(|value| v1_params::id(value).ok())
+        .collect::<Option<BTreeSet<i64>>>()
+        .ok_or(refused)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -245,6 +302,112 @@ mod tests {
             .expect("accepted");
             prop_assert_eq!(query.page, page);
             prop_assert_eq!(query.order().last().map(|term| term.column), Some("id"));
+        }
+    }
+
+    /// The refusal of the usage query's ids.
+    const IDS_REFUSED: Result<BTreeSet<i64>, ListQueryError> =
+        Err(ListQueryError::Filter(USAGE_ID_PARAM, FilterError::Ids));
+
+    #[test]
+    fn the_usage_of_several_labels_takes_their_ids_each_once() {
+        assert_eq!(usage_ids(Some("id=7")), Ok(BTreeSet::from([7])));
+        assert_eq!(
+            usage_ids(Some("id=7&id=3&id=7&id=0012")),
+            Ok(BTreeSet::from([3, 7, 12]))
+        );
+        // Percent-encoded, as any query may be.
+        assert_eq!(usage_ids(Some("%69d=%37")), Ok(BTreeSet::from([7])));
+        let largest = v1_params::MAX_ID;
+        assert_eq!(
+            usage_ids(Some(&format!("id={largest}"))),
+            Ok(BTreeSet::from([largest]))
+        );
+        // The most rows that one delete selects, and one more.
+        let ids = |count: usize| {
+            (1..=count)
+                .map(|id| format!("id={id}"))
+                .collect::<Vec<_>>()
+                .join("&")
+        };
+        assert_eq!(
+            usage_ids(Some(&ids(MAX_FILTER_IDS))).map(|ids| ids.len()),
+            Ok(MAX_FILTER_IDS)
+        );
+        assert_eq!(usage_ids(Some(&ids(MAX_FILTER_IDS + 1))), IDS_REFUSED);
+        // The repeats count too, as for the list's `id` filter.
+        let repeated = vec!["id=1"; MAX_FILTER_IDS + 1].join("&");
+        assert_eq!(usage_ids(Some(&repeated)), IDS_REFUSED);
+    }
+
+    #[test]
+    fn the_usage_of_several_labels_refuses_no_id_a_bad_one_and_any_other_parameter() {
+        for raw in [None, Some(""), Some("id="), Some("id")] {
+            assert_eq!(usage_ids(raw), IDS_REFUSED, "{raw:?}");
+        }
+        let too_large = (v1_params::MAX_ID + 1).to_string();
+        for value in [
+            "0",
+            "-1",
+            "+1",
+            "1.0",
+            " 1",
+            "abc",
+            "%FF",
+            too_large.as_str(),
+        ] {
+            assert_eq!(
+                usage_ids(Some(&format!("id=1&id={value}"))),
+                IDS_REFUSED,
+                "{value}"
+            );
+        }
+        // The list's other parameters mean nothing here, and are refused
+        // before any id is looked at.
+        for (raw, name) in [
+            ("page=2&id=1", "page"),
+            ("id=1&perPage=100", "perPage"),
+            ("id=abc&sort=name", "sort"),
+            ("ids=1", "ids"),
+            ("ID=1", "ID"),
+            ("q=a", "q"),
+            ("trashed=true&id=1", "trashed"),
+        ] {
+            assert_eq!(
+                usage_ids(Some(raw)),
+                Err(ListQueryError::UnknownFilter(name.to_owned())),
+                "{raw}"
+            );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn any_one_to_a_hundred_ids_in_any_order_read_back_as_their_set(
+            ids in proptest::collection::vec(1..=v1_params::MAX_ID, 1..=MAX_FILTER_IDS),
+        ) {
+            let raw = ids
+                .iter()
+                .map(|id| format!("{USAGE_ID_PARAM}={id}"))
+                .collect::<Vec<_>>()
+                .join("&");
+            prop_assert_eq!(usage_ids(Some(&raw)), Ok(ids.into_iter().collect()));
+        }
+
+        #[test]
+        fn a_usage_query_is_its_ids_or_a_refusal_that_names_its_parameter(
+            raw in "[a-zA-Z0-9=&%+.-]{0,60}",
+        ) {
+            match usage_ids(Some(&raw)) {
+                Ok(ids) => {
+                    prop_assert!(!ids.is_empty() && ids.len() <= MAX_FILTER_IDS);
+                    prop_assert!(ids.iter().all(|id| (1..=v1_params::MAX_ID).contains(id)));
+                }
+                Err(ListQueryError::UnknownFilter(name)) => {
+                    prop_assert_ne!(name, USAGE_ID_PARAM);
+                }
+                Err(error) => prop_assert_eq!(Err(error), IDS_REFUSED),
+            }
         }
     }
 

@@ -60,11 +60,24 @@
 //! `POST /api/admin/labels/restore` (ADR 0056), and the global trash take
 //! labels through the same functions ([`LabelTrash`], `super::trash`).
 //!
+//! Labels are tags, so a label that live posts carry may go to the trash, and
+//! its links to them stay until the purge (parity LBL-04, ADR 0011 §3, §6;
+//! `crate::models::labels`). The question of the delete warns first, „Ezt a
+//! címkét N élő bejegyzés használja.”: the admin reads the number from
+//! `GET /api/admin/labels/{id}/usage` ([`usage`]) when it asks. The question
+//! of a delete of several selected labels warns with the live posts that
+//! carry at least one of them, each counted once, „A kijelölt címkéket N élő
+//! bejegyzés használja.”, from `GET /api/admin/labels/usage?id=…&id=…`
+//! ([`usage_of_many`]). Each is a read of its own, not a member of
+//! `LabelResponse`, because the list and the post form's picker answer that
+//! shape too and need no count.
+//!
 //! Who may call them: the reads ([`READ`]) an account with `edit labels`, or
 //! with `edit posts`, whose post form picks labels from this list (ADR 0007
 //! §4), which offers live labels only, so the list of the trash asks for
 //! [`WRITE`] (ADR 0011 §8) and answers the others `403`; the writes, the
-//! delete and the restore ([`WRITE`]) and the history
+//! delete, the number of its question and the restore ([`WRITE`]) and the
+//! history
 //! ([`HISTORY`], served by `super::history`) `edit labels` only; the purge
 //! ([`PURGE`]) the `admin` role only. The admin route table checks that
 //! before any handler runs, so a refused account's body is never read. The
@@ -100,12 +113,15 @@ use crate::{
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
-        labels::{LIST, LabelInput},
+        labels::{LIST, LabelInput, usage_ids},
         list_query, v1_params,
     },
     dtos::admin::{
         error::{ErrorCode, ErrorEnvelope},
-        labels::{LabelRequest, LabelResponse, name_taken_envelope, restore_name_taken_envelope},
+        labels::{
+            LabelRequest, LabelResponse, LabelUsageResponse, name_taken_envelope,
+            restore_name_taken_envelope,
+        },
         list::{ListResponse, list_query_error_envelope},
         write::{UpdateRequest, field_error_envelope},
     },
@@ -118,7 +134,8 @@ pub const READ: Requirement =
     Requirement::AnyPermission(&[Permission::EditLabels, Permission::EditPosts]);
 
 /// What the label writes ask of the account: `edit labels` (ADR 0007 §4,
-/// "create, update, delete, restore").
+/// "create, update, delete, restore"), and so do the numbers of live posts
+/// that the delete's question shows ([`usage`], [`usage_of_many`]).
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditLabels);
 
 /// What a label's history asks of the account: `edit labels`, which the
@@ -229,6 +246,69 @@ pub async fn show(
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }
+}
+
+/// `GET /api/admin/labels/{id}/usage`: how many live posts, drafts included,
+/// carry a live label, for the warning of its delete's question (parity
+/// LBL-04, ADR 0011 §3).
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `id`: the path's id, as text, or why axum could not read it.
+///
+/// An id that names no live label, or that cannot name one, answers
+/// `404 not_found`, as the record route does: only a live label is deleted.
+/// It writes nothing. The route asks for [`WRITE`], what the delete asks,
+/// because only the delete's question shows the number.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+#[debug_handler]
+pub async fn usage(
+    State(ctx): State<AppContext>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let Some(id) = label_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    match labels::Model::live_post_count(&ctx.db, id).await {
+        Ok(live_posts) => Ok(format::json(LabelUsageResponse { live_posts })?),
+        Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `GET /api/admin/labels/usage?id=…&id=…`: how many live posts, drafts
+/// included, carry at least one of the live labels named, each post counted
+/// once, for the warning of the question of a delete of several selected
+/// labels (parity LBL-04, ADR 0011 §3, ADR 0056 §3).
+///
+/// - `ctx`: the application context; the handler takes the database from
+///   it.
+/// - `raw`: the query string, still encoded: the labels' ids, `id`
+///   repeated once per label, 1 to 100 of them (`usage_ids`).
+///
+/// A query that `usage_ids` refuses answers the list contract's `422`
+/// envelope, naming the parameter at fault, before the database is asked
+/// anything. An id of a label in the trash, or of none, adds nothing: the
+/// bulk delete answers for each label itself (ADR 0056 §2). It writes
+/// nothing. The route asks for [`WRITE`], what the delete asks.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails.
+#[debug_handler]
+pub async fn usage_of_many(
+    State(ctx): State<AppContext>,
+    RawQuery(raw): RawQuery,
+) -> HandlerResult {
+    let ids = match usage_ids(raw.as_deref()) {
+        Ok(ids) => ids,
+        Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
+    };
+    let live_posts = labels::Model::live_post_count_of_any(&ctx.db, &ids).await?;
+    Ok(format::json(LabelUsageResponse { live_posts })?)
 }
 
 /// `POST /api/admin/labels`: creates a label, with its revision 1 and its

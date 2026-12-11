@@ -2235,7 +2235,20 @@ anonymised instead of purged.
    „Végleges törlés” has its own question. A resource whose delete does more
    says so in its question: its `DeleteConsequence`, passed to the table as
    `deleteConsequence` and to `MoveToTrashButton` as `consequence` (the
-   accounts' `ACCOUNT_DELETE`: their sessions end). The dialogs and
+   accounts' `ACCOUNT_DELETE`: their sessions end). A question about one
+   record that needs a number of the moment, such as how many live posts use
+   a label (`LABEL_DELETE` of `resources/labels/LabelUsage.tsx`, parity
+   LBL-04), gives its `DeleteConsequence` a `Details` component: the dialog
+   renders it only while it is open, so it reads the server then, through a
+   provider method of its own (`getLabelUsage`, `GET
+   /api/admin/labels/{id}/usage`, which asks what the delete asks), and a
+   read that fails says so without stopping the delete. The question about
+   several selected records shows its `DetailsMany` the same way, with their
+   ids: for labels, how many live posts use at least one of them, each post
+   once (`getLabelUsageOfMany`, `GET /api/admin/labels/usage?id=…&id=…`,
+   which takes 1 to 100 ids as a list's `id` filter does). Such a read
+   serves the delete's action in the route table, so the trash's route test
+   lists it in `QUESTION_READS` of `controllers/admin/trash.rs`. The dialogs and
    notices name the record with ra-core's `recordRepresentation`, by default
    its `name` or `title`. The shared parts are tested in
    `resources/trash/trash.test.tsx` and, for the selected rows,
