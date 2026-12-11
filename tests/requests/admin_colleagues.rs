@@ -8,8 +8,10 @@
 //! `Dr. ` left out, as `{data, total}`, searched by name and jobs, with the
 //! image as a root-relative `/storage` address and the category by its name.
 //! The record route answers a live colleague, and `404` for anything else.
-//! The writes come with the forms, so every other method is `405`. Every
-//! account and colleague is invented.
+//! Each answered colleague carries its version (ADR 0064), which
+//! `admin_stale_save.rs` compares with the stored one. The create and the
+//! edit are `admin_colleagues_write.rs`'s; the trash comes with its own
+//! slice, so its methods are `405`. Every account and colleague is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -28,6 +30,7 @@ use serde_json::{Value, json};
 use crate::support::{
     ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
+    stale_save::unversioned,
     with_server,
 };
 
@@ -139,7 +142,7 @@ async fn edit_colleagues_may_read_colleagues_and_nobody_else() {
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
             let offered = if reads {
-                json!(["list", "show"])
+                json!(["list", "show", "create", "edit", "history"])
             } else {
                 Value::Null
             };
@@ -185,7 +188,7 @@ async fn the_list_answers_live_colleagues_without_dr_in_hungarian_order_with_the
         // Exactly the colleague DTO. A stored image that names no file below
         // the media root is no image.
         assert_eq!(
-            response.json::<Value>()["data"],
+            unversioned(response.json::<Value>())["data"],
             json!([
                 {
                     "id": 4,
@@ -374,7 +377,7 @@ async fn the_record_route_answers_a_live_colleague_and_404_for_anything_else() {
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
         assert_eq!(
-            response.json::<Value>(),
+            unversioned(response.json::<Value>()),
             json!({
                 "id": 5,
                 "name": "Dr. Alma Próba",
@@ -399,9 +402,10 @@ async fn the_record_route_answers_a_live_colleague_and_404_for_anything_else() {
 }
 
 #[tokio::test]
-async fn colleagues_have_no_write_route_yet() {
-    // The forms, the image upload and the trash come with their own slices;
-    // until then axum answers 405 to every other method of the two paths.
+async fn colleagues_have_no_trash_route_yet() {
+    // The trash comes with its own slice; until then axum answers 405 to the
+    // other methods of the two paths. The create and the edit are
+    // `admin_colleagues_write.rs`'s.
     with_server(|server, ctx| async move {
         write(
             &ctx,
@@ -410,8 +414,9 @@ async fn colleagues_have_no_write_route_yet() {
         .await;
         let token = session_token(&ctx, &secretary(&ctx).await, SessionScope::Admin);
         for (method, path) in [
-            (Method::POST, LIST.to_owned()),
-            (Method::PUT, format!("{LIST}/1")),
+            (Method::DELETE, LIST.to_owned()),
+            (Method::PUT, LIST.to_owned()),
+            (Method::POST, format!("{LIST}/1")),
             (Method::DELETE, format!("{LIST}/1")),
             (Method::PATCH, format!("{LIST}/1")),
         ] {

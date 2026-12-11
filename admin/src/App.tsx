@@ -43,11 +43,11 @@
  * edit forms of the posts („Bejegyzések”) and of the accounts
  * („Felhasználók”), the list and the create and edit forms of the labels
  * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”), of the
- * menu items („Információk menü”, a tree with the forms beside it) and of
- * the canteen's dishes („Ételek”), the lists of the colleagues
- * („Munkatársak”), the events („Események”), the roles („Szerepkörök”) and
- * the permissions („Jogosultságok”), the media library („Médiatár”), the
- * global trash („Lomtár”), and the activity log („Tevékenységnapló”).
+ * menu items („Információk menü”, a tree with the forms beside it), of the
+ * canteen's dishes („Ételek”) and of the colleagues („Munkatársak”), the
+ * lists of the events („Események”), the roles („Szerepkörök”) and the
+ * permissions („Jogosultságok”), the media library („Médiatár”), the global
+ * trash („Lomtár”), and the activity log („Tevékenységnapló”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -86,6 +86,10 @@ import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
 import { AuthorCreate, AuthorEdit } from "@/resources/authors/AuthorForm"
 import { AuthorList } from "@/resources/authors/AuthorList"
 import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
+import {
+  ColleagueCreate,
+  ColleagueEdit,
+} from "@/resources/colleagues/ColleagueForm"
 import { ColleagueList } from "@/resources/colleagues/ColleagueList"
 import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
 import { DishCreate, DishEdit } from "@/resources/dishes/DishForm"
@@ -292,6 +296,8 @@ export function AdminApp({
       <Resource
         name={COLLEAGUES_RESOURCE}
         list={ColleagueList}
+        create={ColleagueCreate}
+        edit={ColleagueEdit}
         recordRepresentation="name"
       />
       <Resource

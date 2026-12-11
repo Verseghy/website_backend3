@@ -75,7 +75,7 @@ const RECORDS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek',
 
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 6] {
+fn first_revisions() -> [(&'static str, Value); 7] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -119,6 +119,22 @@ fn first_revisions() -> [(&'static str, Value); 6] {
             json!({"name": "Rólunk", "kind": "page_link", "page_id": 1, "link": null}),
         ),
         ("dishes", json!({"name": "Gulyásleves", "course": "soup"})),
+        // The colleague's image stays its bare file name in the history
+        // until the colleague image joins the file-owner registry
+        // (`domain::owned_files::FILE_OWNERS`) with its upload, so its
+        // revision route sends no address yet.
+        (
+            "colleagues",
+            json!({
+                "name": "Dr. Alma Próba",
+                "jobs": null,
+                "subjects": null,
+                "roles": null,
+                "category": "teachers",
+                "awards": null,
+                "image": "c.jpg",
+            }),
+        ),
     ]
 }
 

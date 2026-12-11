@@ -2325,7 +2325,9 @@ one revision. The handlers are generic over the entity
    shows: the panel and the activity log name the fields by it. A field that
    holds English identifiers, a list of them or one (a menu item's `kind`),
    joins `IDENTIFIER_FIELDS` of `HistoryPanel.tsx`, which names them in
-   Hungarian; the map goes by the field's name alone. A new `Reason` or
+   Hungarian; the map goes by the resource and the field's name, because
+   two resources may give one name to different fields (an account's `roles`
+   are identifiers, a colleague's free text). A new `Reason` or
    `Action` does not compile until `hu.ts` names it. The log of all records,
    „Tevékenységnapló” (`admin/src/resources/activity/`), needs nothing more
    from a resource that is registered under its `ENTITY_TYPE` (recipe 10

@@ -3205,7 +3205,7 @@
       "resource": "colleagues",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -3215,7 +3215,7 @@
       "resource": "colleagues",
       "action": "show",
       "record": { "id": 7 },
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -3225,7 +3225,7 @@
       "resource": "colleagues",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -3252,7 +3252,7 @@
       "resource": "colleagues",
       "action": "list",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": true
     },
     {
@@ -3282,13 +3282,79 @@
       "expected": false
     },
     {
-      "name": "the colleague forms are not offered before their routes exist",
-      "permissions": ["edit colleagues"],
+      "name": "a secretary creates a colleague",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
       "is_admin": false,
       "resource": "colleagues",
       "action": "create",
       "record": null,
-      "access": ["list", "show"],
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit colleagues alone edits a colleague",
+      "permissions": ["edit colleagues"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit colleagues alone reads a colleague's history",
+      "permissions": ["edit colleagues"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "a supervisor edits no colleague",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit events creates no colleague",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "create",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "view logs alone reads no colleague's history",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the colleague trash is not offered before its routes exist",
+      "permissions": ["edit colleagues"],
+      "is_admin": false,
+      "resource": "colleagues",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
       "expected": false
     },
     {
