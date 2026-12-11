@@ -168,7 +168,7 @@ actions! {
         Logout => "logout", "A user signed out.";
         PasswordChanged => "password_changed", "A password was changed.";
         ResetLinkIssued => "reset_link_issued", "An admin issued a password reset link.";
-        TemporaryPasswordIssued => "temporary_password_issued", "An admin issued a temporary password.";
+        TemporaryPasswordIssued => "temporary_password_issued", "An admin, or the system for the account-creation task, issued a temporary password.";
         TotpEnabled => "totp_enabled", "Two-factor sign-in was turned on.";
         TotpDisabled => "totp_disabled", "Two-factor sign-in was turned off.";
         TotpReset => "totp_reset", "An admin reset an account's two-factor sign-in.";

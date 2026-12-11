@@ -14,8 +14,10 @@
 //! an alphabet without look-alike characters, because a person reads it from
 //! a screen or a note and types it once. It is stored like any password, as
 //! the account's Argon2id hash, and the sign-in that it opens leads only to
-//! the forced password change (ADR 0006 §4, §5). The account-creation task of
-//! parity AUTH-09, a later slice, will make its password here too.
+//! the forced password change (ADR 0006 §4, §5). The `create_account` task
+//! (`crate::tasks::create_account`, parity AUTH-09) makes the temporary
+//! password of the account that it creates here too, through the same random
+//! source (`crate::models::credentials`).
 
 use std::{fmt, num::NonZeroU64};
 

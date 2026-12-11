@@ -804,6 +804,7 @@ impl Hooks for App {
         tasks.register(tasks::import_mysql::ImportMysql);
         tasks.register(tasks::rich_text_manifest::RichTextManifest);
         tasks.register(tasks::purge_login_throttle::PurgeLoginThrottle);
+        tasks.register(tasks::create_account::CreateAccount);
         // tasks-inject (do not remove)
     }
 

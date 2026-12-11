@@ -107,7 +107,8 @@ pub enum ActivityAction {
     PasswordChanged,
     /// An admin issued a password reset link.
     ResetLinkIssued,
-    /// An admin issued a temporary password.
+    /// An admin, or the system for the account-creation task, issued a
+    /// temporary password.
     TemporaryPasswordIssued,
     /// Two-factor sign-in was turned on.
     TotpEnabled,
