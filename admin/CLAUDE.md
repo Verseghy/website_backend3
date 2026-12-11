@@ -750,6 +750,13 @@ more answers goes in Playwright's `[value, options]` form,
 takes any array whose second item is an object for that form, and would read
 only the first answer (`e2e/session-expiry.spec.ts`). The path may be a
 regular expression, for a record whose id the test learns only when it runs.
+A test whose `afterEach` moves the records it wrote out of the live ones, or
+deletes them, ends only once its page reads none of them any more: a read
+sent after that cleanup answers `404`, rightly, and the guard fails the test.
+So a create that opens the edit page waits for that page's read of the new
+record (`save` of `e2e/event-forms.spec.ts`), and a test that ends with the
+history panel open waits until the panel shows the revision of its last save
+(`expectNewestInHistory` of `e2e/history.ts`).
 A test that writes a label names it with `writtenLabelName` of
 `e2e/written-labels.ts`, so that the label list's tests, which run beside
 it, still hold. A test that signs
