@@ -1,6 +1,6 @@
 # 0018. Content model: publishing, pages, menu tree, canteen week editor
 
-- Status: Amended by [0064](0064-saves-refused-when-the-record-changed-meanwhile.md) (2026-12-09)
+- Status: Amended by [0064](0064-saves-refused-when-the-record-changed-meanwhile.md) (2026-12-09) and by [0077](0077-a-copied-page-s-address-and-the-menu-s-link-rules.md) (2026-12-11)
 - Decision questions: Q21 (post publishing), Q22 (pages), Q23 (menu editor and storage) with its follow-up 23b (menu depth and import order), Q39 (canteen entry)
 
 ## Context
