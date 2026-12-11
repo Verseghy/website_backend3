@@ -854,3 +854,20 @@ fn every_config_hashes_passwords_under_the_same_limits() {
         assert!(source.contains(&expected), "{file}");
     }
 }
+
+#[test]
+fn every_config_bounds_the_queue_set_up_s_lock_wait_alike() {
+    // ADR 0076: the set-up that `db migrate` runs waits at most 2 s for its
+    // locks, below the readiness probe's timeout. The code has no default,
+    // and the bound tried locally is the one production uses.
+    let expected = "\n  job_queue:\n    setup_lock_timeout_ms: 2000\n";
+    for file in [
+        "config/development.yaml",
+        "config/test.yaml",
+        "config/e2e.yaml",
+        "config/production.yaml",
+    ] {
+        let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
+        assert!(source.contains(expected), "{file}");
+    }
+}

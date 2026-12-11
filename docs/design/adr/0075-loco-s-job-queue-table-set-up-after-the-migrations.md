@@ -1,6 +1,6 @@
 # 0075. Loco's job queue table set up after the migrations
 
-- Status: Accepted (2026-12-10)
+- Status: Amended by [0076](0076-a-bounded-lock-wait-for-the-job-queue-s-set-up-after-the-mig.md) (2026-12-11)
 - Decision questions: none: records the maintainer's answer of 2026-12-10 to item D236 of the third decision register (research: DECISIONS R54 (D236)), on how backend3's job queue table comes back after a database has been recreated and migrated. It amends [ADR 0016](0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) §3.
 
 ## Context

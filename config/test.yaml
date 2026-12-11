@@ -169,6 +169,11 @@ settings:
   password_hashing:
     permits: auto
     wait_secs: 5
+  # The set-up of the job queue's table that `db migrate` runs after the
+  # migrations (src/workers/queue_table.rs, ADR 0075); config/production.yaml
+  # explains the value (ADR 0076).
+  job_queue:
+    setup_lock_timeout_ms: 2000
   # How uploaded images are optimised (ADR 0015 §7, ADR 0033).
   # `pixel_budget`: the largest pixel count decoded for one image, 50
   # megapixels (ADR 0015 §7). `png`: the oxipng preset by image size

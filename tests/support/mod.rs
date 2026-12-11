@@ -689,6 +689,67 @@ pub async fn queue_jobs(db: &DatabaseConnection) -> Vec<(String, String, String)
         .collect()
 }
 
+/// A lock that a session of the test's database asks for and does not get
+/// yet, as `pg_locks` shows it ([`wait_for_lock_request`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockRequest {
+    /// A lock of this mode on `pg_loco_queue`, such as `AccessExclusiveLock`,
+    /// which the queue's set-up takes, or `AccessShareLock`, a reader's.
+    QueueTable(&'static str),
+    /// An advisory lock, such as the one that keeps two of Loco's set-ups
+    /// of the queue apart.
+    Advisory,
+}
+
+/// Waits until a session of the database of `db` waits for `request`, so
+/// that a test can act while the queue's set-up, or a reader behind it,
+/// waits. Fails the test when none does within a minute, stretched by
+/// [`time_limit()`].
+///
+/// Reads only `pg_locks`, `pg_class` and `pg_database`, which take no lock on
+/// `pg_loco_queue`, so the wait itself never queues behind the set-up.
+///
+/// A request that lasts only for the set-up's bound can end between two
+/// polls. So a caller races this wait with the operation that it watches
+/// (`tokio::select!`), and fails with a message of its own when that
+/// operation ends first, instead of waiting here for a request that is gone.
+///
+/// - `db`: a connection to the test's database, other than the waiting one.
+/// - `request`: the lock that some session waits for.
+pub async fn wait_for_lock_request(db: &DatabaseConnection, request: LockRequest) {
+    let this_database =
+        "database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    let sql = match request {
+        LockRequest::QueueTable(mode) => format!(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'relation' \
+             AND mode = '{mode}' AND {this_database} AND relation = (SELECT oid FROM pg_class \
+             WHERE relname = 'pg_loco_queue' AND relnamespace = 'public'::regnamespace)"
+        ),
+        LockRequest::Advisory => format!(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'advisory' \
+             AND {this_database}"
+        ),
+    };
+    let deadline = Instant::now() + time_limit(Duration::from_secs(60));
+    loop {
+        let waiting: i64 = db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql.clone()))
+            .await
+            .expect("read pg_locks")
+            .expect("one row")
+            .try_get_by_index(0)
+            .expect("a count");
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no session asked for {request:?} in time"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// Runs `test` with the URL of a database of its own, created empty on the
 /// server of `config/test.yaml` (or `DATABASE_URL`), as a database that was
 /// just dropped and created again is: no migration has run and no table

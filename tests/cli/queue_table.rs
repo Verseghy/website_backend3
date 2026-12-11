@@ -8,12 +8,15 @@
 //! no start in between, the second `db migrate` changes nothing, and a start
 //! on the table that `db migrate` set up still works. The other tests cover
 //! the `-e` option (also given twice), a command other than `db migrate`, a
-//! set-up that fails after the migrations, and a `db migrate` that Loco
-//! fails, after which nothing is set up.
+//! set-up that fails after the migrations, a `db migrate` that Loco fails,
+//! after which nothing is set up, and a set-up that a session holding the
+//! table makes give up within its bound (ADR 0076), while a running
+//! server's readiness check, which waits behind it, answers within that
+//! bound and the moment that its answer takes.
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -30,19 +33,34 @@ use loco_rs::{
     environment::Environment,
 };
 use migration::{Migrator, MigratorTrait};
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tokio::time::{sleep, timeout};
 
 use crate::support::{
-    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, cli_jwt_secret, cli_totp_key,
-    load_committed_config, queue_jobs, queue_table_shape, run_cli, test_server, time_limit,
-    with_empty_database,
+    CLI_MEDIA_PUBLIC_BASE_URL, CLI_PUBLIC_SITE_URL, CliRun, LockRequest, cli_jwt_secret,
+    cli_totp_key, load_committed_config, queue_jobs, queue_table_shape, run_cli, test_server,
+    time_limit, wait_for_lock_request, with_empty_database,
 };
 
 /// How long one command, or one job through the queue, may take: all
 /// migrations on a slow machine take a while.
 const PATIENCE: Duration = Duration::from_secs(180);
+
+/// The bound of the set-up's wait for a lock in config/production.yaml and
+/// config/development.yaml (`settings.job_queue.setup_lock_timeout_ms`,
+/// ADR 0076), which `tests/boot/config_files.rs` pins.
+const BOUND: Duration = Duration::from_secs(2);
+
+/// What a readiness check, or the command's exit, may take beyond [`BOUND`]
+/// on a loaded machine.
+const SLACK: Duration = Duration::from_secs(10);
+
+/// How long an answer may take on CI's runners once the set-up has given up
+/// on its lock: the lock passed on to the readiness check's queue ping, the
+/// ping's end and the answer. A check that began to wait behind the set-up
+/// after the set-up began to wait answers within [`BOUND`] and this.
+const ANSWER: Duration = Duration::from_secs(1);
 
 /// The line that the set-up logs.
 const SET_UP: &str = "set up the job queue's table pg_loco_queue, as a start does";
@@ -92,6 +110,14 @@ fn succeeded(run: &CliRun, args: &str) -> String {
         run.stdout
     );
     run.stdout.clone()
+}
+
+/// What a command that ran in a blocking task wrote to stderr, or why the
+/// task ended without its outcome, for a failure message.
+///
+/// - `run`: what the task's handle gave.
+fn stderr_of(run: Result<CliRun, tokio::task::JoinError>) -> String {
+    run.map_or_else(|error| error.to_string(), |run| run.stderr)
 }
 
 /// Connects to the database of `url`.
@@ -151,21 +177,31 @@ impl BackgroundWorker<ProbeArgs> for Probe {
     }
 }
 
-/// Enqueues one probe job on the database of `db` and runs Loco's worker
+/// Enqueues one probe job on the database of `url` and runs Loco's worker
 /// loop until the job is `completed`, with Loco's Postgres queue on a pool of
-/// the test's own and without its set-up, as no start has run. Returns the
-/// job's id.
+/// its own and without its set-up, as no start has run. Returns the job's id.
 ///
-/// - `db`: a connection to the database, whose pool the queue uses and the
-///   caller closes.
-async fn run_one_job(db: &DatabaseConnection) -> String {
+/// The queue's pool is closed before this returns, and that is what keeps a
+/// later `db migrate` of the same database from waiting on it. Loco's
+/// `dequeue` drops its transaction without a commit when no job is due, and
+/// sqlx sends that rollback only from a task that runs after the connection
+/// went back to the pool. The test's runtime has one thread, and the CLI runs
+/// that follow block it, so that task may not run in time: the connection
+/// would stay in its transaction, holding its lock on `pg_loco_queue`, and the
+/// set-up's bounded wait (ADR 0076) would give up. Closing the pool ends every
+/// connection of the queue, and with it any transaction still open.
+///
+/// - `url`: the database's URL, for the queue's own pool.
+/// - `db`: the test's connection, which only watches the jobs table.
+async fn run_one_job(url: &str, db: &DatabaseConnection) -> String {
+    let own = connect(url).await;
     #[allow(
         clippy::default_trait_access,
         reason = "the token is tokio-util's CancellationToken, a crate backend3 does not \
                   depend on, so its type is not named here"
     )]
     let queue = Queue::from_provider(Arc::new(PgQueue {
-        pool: db.get_postgres_connection_pool().clone(),
+        pool: own.get_postgres_connection_pool().clone(),
         registry: Arc::new(tokio::sync::Mutex::new(JobRegistry::new())),
         run_opts: RunOpts {
             num_workers: 1,
@@ -195,6 +231,7 @@ async fn run_one_job(db: &DatabaseConnection) -> String {
         }
     }
     queue.shutdown().expect("stop the worker");
+    own.close().await.expect("close the queue's own pool");
     let seen = probe
         .seen
         .lock()
@@ -240,7 +277,7 @@ async fn db_migrate_sets_up_the_queue_on_a_fresh_database_and_a_second_changes_n
         );
 
         // A job goes through the queue with no start in between.
-        let id = run_one_job(&db).await;
+        let id = run_one_job(&url, &db).await;
         let jobs = queue_jobs(&db).await;
 
         // The second run applies no migration and finds the table complete.
@@ -413,6 +450,129 @@ async fn nothing_is_set_up_after_a_command_that_loco_failed() {
         assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
         assert_eq!(queue_table_shape(&db).await, Vec::<String>::new());
 
+        db.close().await.expect("close");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_set_up_held_up_by_a_reader_gives_up_in_time_and_keeps_the_migrations() {
+    with_empty_database(|url| async move {
+        let db = connect(&url).await;
+        succeeded(&run_in_production(&url, &["db", "migrate"]), "db migrate");
+        let shape = queue_table_shape(&db).await;
+
+        // A running server on the same database, whose readiness pings the
+        // queue as Loco's `/_readiness` does. Without a worker, so that no
+        // pool outlives the test.
+        let server = App::boot(
+            StartMode::ServerOnly,
+            &Environment::Test,
+            started_config(&url).await,
+        )
+        .await
+        .expect("the application starts");
+        let probe = test_server(server.router.clone().expect("a router"));
+        assert_eq!(probe.get("/_readiness").await.status_code(), StatusCode::OK);
+
+        // A session that read the table and keeps its transaction open, as a
+        // long read or a pg_dump does, for the whole run of the command.
+        let holder = connect(&url).await;
+        let held = holder.begin().await.expect("begin");
+        held.execute_unprepared("SELECT count(*) FROM pg_loco_queue")
+            .await
+            .expect("read the table");
+
+        // The command runs as production's migrate Job runs it, before every
+        // deployment, with no migration pending.
+        let started = Instant::now();
+        let migrate_url = url.clone();
+        let mut migrate = tokio::task::spawn_blocking(move || {
+            run_in_production(&migrate_url, &["db", "migrate"])
+        });
+        // Its set-up asks for the table and waits behind the holder. Each
+        // watch of `pg_locks` races what it watches, so that a command or a
+        // check that ends before it is seen waiting fails with its own
+        // message, not with the bound's timeout below.
+        tokio::select! {
+            () = wait_for_lock_request(&db, LockRequest::QueueTable("AccessExclusiveLock")) => {}
+            run = &mut migrate => panic!(
+                "`db migrate` ended before its set-up was seen waiting for the table: {}",
+                stderr_of(run)
+            ),
+        }
+        let asked = Instant::now();
+        // Then a readiness check comes in. Its queue ping waits behind the
+        // set-up, and the check answers once the set-up has given up.
+        let mut readiness = Box::pin(async {
+            let response = probe.get("/_readiness").await;
+            (response, Instant::now())
+        });
+        tokio::select! {
+            () = wait_for_lock_request(&db, LockRequest::QueueTable("AccessShareLock")) => {}
+            (response, _) = &mut readiness => panic!(
+                "the readiness check answered {} before it was seen waiting behind the set-up",
+                response.status_code()
+            ),
+            run = &mut migrate => panic!(
+                "`db migrate` ended before the readiness check was seen waiting behind it: {}",
+                stderr_of(run)
+            ),
+        }
+        // Without the bound, the check would wait as long as the holder.
+        let (readiness, answered) = timeout(time_limit(BOUND + SLACK), readiness)
+            .await
+            .expect("the readiness check answers within the bound");
+        assert_eq!(readiness.status_code(), StatusCode::OK);
+        // The set-up's wait began before `asked`, so the check, which waited
+        // behind it, answers within the bound after it, give or take the
+        // moment that the answer takes.
+        let waited = answered.duration_since(asked);
+        assert!(waited <= BOUND + time_limit(ANSWER), "{waited:?}");
+
+        let run = migrate.await.expect("the command ran");
+        let took = started.elapsed();
+        // It gave up after its bound, and exited right after that.
+        let exited = asked.elapsed();
+        assert_eq!(run.status.code(), Some(1), "{}", run.stderr);
+        assert!(took >= BOUND, "{took:?}");
+        assert!(exited <= time_limit(BOUND + SLACK), "{exited:?}");
+        assert!(run.stderr.starts_with(SET_UP_FAILED), "{}", run.stderr);
+        for part in [
+            "the set-up waited 2000 ms (settings.job_queue.setup_lock_timeout_ms) for a lock in \
+             vain and gave up",
+            "It takes an ACCESS EXCLUSIVE lock on pg_loco_queue",
+            "(ADR 0076)",
+            "the table is as it was",
+            "The migrations stay applied.",
+            "run `db migrate` again",
+        ] {
+            assert!(run.stderr.contains(part), "{part}: {}", run.stderr);
+        }
+        assert!(!run.stdout.contains(SET_UP), "{}", run.stdout);
+        assert_all_migrations_applied(&db).await;
+        assert_eq!(queue_table_shape(&db).await, shape);
+
+        // Once the holder has ended, the next `db migrate` applies nothing
+        // and sets the table up, changing nothing.
+        held.rollback().await.expect("end the holder's transaction");
+        holder.close().await.expect("close the holder");
+        let log = succeeded(
+            &run_in_production(&url, &["db", "migrate"]),
+            "db migrate again",
+        );
+        assert!(log.contains("No pending migrations"), "{log}");
+        assert!(log.contains(SET_UP), "{log}");
+        assert_eq!(queue_table_shape(&db).await, shape);
+        assert_eq!(probe.get("/_readiness").await.status_code(), StatusCode::OK);
+
+        server
+            .app_context
+            .db
+            .close_by_ref()
+            .await
+            .expect("close the start's pool");
+        drop(server);
         db.close().await.expect("close");
     })
     .await;
