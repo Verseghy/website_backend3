@@ -33,6 +33,7 @@ mod m20261209_010000_password_reset_tokens;
 mod m20261210_090000_user_recovery_codes;
 mod m20261210_120000_users_temp_password_issuer;
 mod m20261210_200000_menu_items;
+mod m20261211_010000_colleagues;
 // Generated `mod` lines go above the first line naming `pub struct Migrator`,
 // which is this one, so the doc comment below stays attached to the struct
 // (the `missing_docs` lint requires that).
@@ -62,6 +63,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261210_090000_user_recovery_codes::Migration),
             Box::new(m20261210_120000_users_temp_password_issuer::Migration),
             Box::new(m20261210_200000_menu_items::Migration),
+            Box::new(m20261211_010000_colleagues::Migration),
             // inject-above (do not remove this comment)
         ]
     }

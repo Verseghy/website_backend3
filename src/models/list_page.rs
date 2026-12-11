@@ -25,7 +25,10 @@
 //!   for a collation, so [`order_expr`] writes it with `Expr::cust_with_expr`
 //!   around the typed column. The collation name is a constant of the
 //!   domain module (`Collation::sql_name`) and the column comes from the
-//!   spec, never from the request.
+//!   spec, never from the request. A sort that leaves a prefix out
+//!   (`Collation::HungarianWithoutPrefix`, the colleagues' `Dr. `) wraps the
+//!   column in `regexp_replace` first, with the domain's escaped pattern as
+//!   a bound value.
 //! - **A filter by role or extra grant is a subquery.** `<id> IN (SELECT
 //!   user_id FROM user_roles ...)` lets a row match once however many roles
 //!   its account holds; a join would repeat rows and change the total.
@@ -48,7 +51,7 @@ use sea_orm::{
 
 use super::{search, user_permissions, user_roles};
 use crate::domain::list_query::{
-    ACTOR_COLUMNS, Collation, Direction, Filter, FilterValue, ListQuery, OrderTerm,
+    ACTOR_COLUMNS, Collation, Direction, Filter, FilterValue, ListQuery, OrderTerm, prefix_pattern,
 };
 
 /// One page of a list: its rows, and how many rows the whole list has.
@@ -232,12 +235,16 @@ const fn nulls(term: &OrderTerm) -> Option<NullOrdering> {
     match (term.collation, term.direction) {
         (Collation::NullSmallest, Direction::Asc) => Some(NullOrdering::First),
         (Collation::NullSmallest, Direction::Desc) => Some(NullOrdering::Last),
-        (Collation::Default | Collation::Hungarian, _) => None,
+        (Collation::Default | Collation::Hungarian | Collation::HungarianWithoutPrefix(_), _) => {
+            None
+        }
     }
 }
 
 /// The expression one `ORDER BY` term sorts on: the column, table-qualified,
-/// with `COLLATE hu_icu` for a text field (ADR 0020 §4).
+/// with `COLLATE hu_icu` for a text field (ADR 0020 §4), and, for a field
+/// whose order leaves a prefix out, the column without that prefix,
+/// `regexp_replace(<column>, '^<prefix>', '') COLLATE hu_icu`.
 ///
 /// - `term`: the term, from [`ListQuery::order`].
 ///
@@ -246,12 +253,22 @@ const fn nulls(term: &OrderTerm) -> Option<NullOrdering> {
 /// [`ModelError::Message`] when the entity has no column of the term's name.
 pub fn order_expr<E: EntityTrait>(term: &OrderTerm) -> ModelResult<Expr> {
     let column = column_expr::<E>(term.column)?;
-    Ok(match term.collation.sql_name() {
+    // `$1` and `$2` are sea-query's placeholders for the expressions. The
+    // pattern is a bound value, escaped by the domain so that the prefix
+    // matches letter for letter; the third argument, the replacement, is the
+    // empty text. Without a flag, `regexp_replace` is case-sensitive.
+    let compared = match term.collation.ignored_prefix() {
         None => column,
-        // `$1` is sea-query's placeholder for the expression; the collation
-        // name is the domain's constant, an identifier that needs no
-        // quoting.
-        Some(collation) => Expr::cust_with_expr(format!("$1 COLLATE {collation}"), column),
+        Some(prefix) => Expr::cust_with_exprs(
+            "regexp_replace($1, $2, '')",
+            [column, Expr::val(prefix_pattern(prefix))],
+        ),
+    };
+    Ok(match term.collation.sql_name() {
+        None => compared,
+        // The collation name is the domain's constant, an identifier that
+        // needs no quoting.
+        Some(collation) => Expr::cust_with_expr(format!("$1 COLLATE {collation}"), compared),
     })
 }
 
@@ -354,6 +371,44 @@ mod tests {
                 r#"ORDER BY "labels"."name" COLLATE hu_icu DESC, "labels"."id" DESC LIMIT 10 OFFSET 20"#
             ),
             "{sql}"
+        );
+    }
+
+    #[test]
+    fn a_sort_that_leaves_a_prefix_out_replaces_it_before_the_collation() {
+        // ADR 0020 §4, the colleagues' name order, over the labels' table.
+        // The pattern is a bound value, shown inline by `to_string`, where
+        // sea-query doubles nothing but quotes; PostgreSQL gets it as a
+        // parameter. Both directions keep the tie-break descending.
+        const WITHOUT_DR: ListSpec = ListSpec {
+            sort_keys: &[
+                SortKey::text_without_prefix("name", "name", "Dr. "),
+                SortKey::plain("id", "id"),
+            ],
+            default_sort: "name",
+            ..LIST
+        };
+        for (raw, direction) in [("", "ASC"), ("sort=name&order=DESC", "DESC")] {
+            let sql = sql_of(&WITHOUT_DR, raw);
+            let expected = format!(
+                r#"ORDER BY regexp_replace("labels"."name", E'^Dr\\. ', '') COLLATE hu_icu {direction}, "labels"."id" DESC LIMIT 25 OFFSET 0"#
+            );
+            assert!(sql.ends_with(&expected), "{sql}");
+        }
+        let query = parse(&WITHOUT_DR, None).expect("the default");
+        let bound = sort(labels::Entity::find(), &query)
+            .expect("sort columns")
+            .build(DbBackend::Postgres);
+        assert!(
+            bound
+                .sql
+                .contains(r#"regexp_replace("labels"."name", $1, '')"#),
+            "{}",
+            bound.sql
+        );
+        assert_eq!(
+            bound.values.map(|values| values.0),
+            Some(vec![sea_orm::Value::from(r"^Dr\. ")])
         );
     }
 

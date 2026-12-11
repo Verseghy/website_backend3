@@ -122,8 +122,8 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, account, activity, auth, authors, authz, credentials, error_response, history,
-    labels, media_library, menu_items, origin, pages, post_links, posts,
+    JSON_BODY_LIMIT, account, activity, auth, authors, authz, colleagues, credentials,
+    error_response, history, labels, media_library, menu_items, origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -477,6 +477,13 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::menu_items::Entity>,
         )
         .serving("menu_items", &[AccessAction::History]),
+        // The colleagues (COL-01, COL-06): the list and the record, `edit
+        // colleagues` (ADR 0007 §4). The forms, the image upload and the
+        // trash add their routes with their slices.
+        AdminRoute::get("/colleagues", colleagues::READ, colleagues::list)
+            .serving("colleagues", &[AccessAction::List]),
+        AdminRoute::get("/colleagues/{id}", colleagues::READ, colleagues::show)
+            .serving("colleagues", &[AccessAction::Show]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -1351,6 +1358,50 @@ mod tests {
                     Method::GET,
                     "/api/admin/pages/{id}/activity".to_owned(),
                     edit,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn colleagues_are_read_with_edit_colleagues_only() {
+        // ADR 0007 §4: the colleagues row asks `edit colleagues` for every
+        // operation, the secretary's permission; no picker reads them.
+        use crate::domain::authz::Permission;
+        let edit = Requirement::Permission(Permission::EditColleagues);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/colleagues"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/colleagues".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "colleagues",
+                        actions: &[AccessAction::List],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/colleagues/{id}".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "colleagues",
+                        actions: &[AccessAction::Show],
+                    }],
                 ),
             ]
         );

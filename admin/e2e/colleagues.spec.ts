@@ -1,0 +1,195 @@
+/**
+ * The „Munkatársak” list in a real browser against backend3 (parity COL-01,
+ * COL-06's order, SHR-03, SHR-04): the colleagues by name in the Hungarian
+ * alphabet without one exact leading „Dr. ” (ADR 0020 §4), each category by
+ * the public page's heading (COL-02), a thumbnail that the browser loads from
+ * `/storage` on the admin's own host (ADR 0015 §3), a sort by category with
+ * the id as the tie-break, and a search by name and by jobs. Every test also
+ * passes the CSP and console guard of `fixtures.ts`, which an image that does
+ * not load fails. The paging is the label list's (`labels.spec.ts`).
+ *
+ * It needs the seed account and the seed's colleagues
+ * (`seed-colleagues.ts`): `LOCO_ENV=e2e cargo loco db seed` after the server
+ * has migrated `backend3_e2e` (the E2E CI job does both). The seed writes no
+ * file, so the tests put the one colleague's image into the server's media
+ * root themselves, as `authors.spec.ts` does. Each test searches for a term
+ * that only seeded colleagues hold, so colleagues that a later test writes do
+ * not show.
+ */
+import { mkdir, rm, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+import type { Locator, Page } from "@playwright/test"
+
+import { expect, signIn, test } from "./fixtures.ts"
+import { SEED_COLLEAGUE_IMAGE, SEED_COLLEAGUES } from "./seed-colleagues.ts"
+
+/** The folder of the colleagues' images in the E2E server's media root. */
+const IMAGES = fileURLToPath(
+  new URL("../../target/media/e2e/public/colleagues_images/", import.meta.url)
+)
+
+/** A PNG image of one pixel. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64"
+)
+
+/**
+ * The seeded names in the Hungarian alphabet, „Cu” before „Cs” and „Zú”
+ * before „Zs”, with each exact „Dr. ” left out of the order: „Dr. Csiga”
+ * sorts as „Csiga” and „Dr. Zsák” as „Zsák”, while „dr. Olló”, whose prefix
+ * is not exactly „Dr. ”, sorts under „d”.
+ */
+const BY_NAME = [
+  "Ábra Próba",
+  "Cukor Próba",
+  "Dr. Csiga Próba",
+  "dr. Olló Próba",
+  "Őz Próba",
+  "Zúgó Próba",
+  "Dr. Zsák Próba",
+]
+
+/**
+ * The name cells of the table's rows, top to bottom.
+ *
+ * @param page - the test's page.
+ * @returns the locator of the first cell of every body row: the list selects
+ *   no rows, so it has no checkbox column.
+ */
+function nameCells(page: Page): Locator {
+  return page.locator("table tbody tr td:nth-child(1)")
+}
+
+/**
+ * Signs in and opens the colleague list from the sidebar, searched for
+ * `term`.
+ *
+ * @param page - the test's page.
+ * @param term - what to type into the search box.
+ * @returns the search box.
+ */
+async function openColleagues(page: Page, term: string): Promise<Locator> {
+  await signIn(page)
+  await page
+    .locator('[data-sidebar="content"]')
+    .getByRole("link", { name: "Munkatársak", exact: true })
+    .click()
+  await expect(
+    page.getByRole("heading", { name: "Munkatársak", exact: true })
+  ).toBeVisible()
+  const box = page.getByRole("textbox", { name: "Keresés", exact: true })
+  await box.fill(term)
+  return box
+}
+
+test.describe("the „Munkatársak” list", () => {
+  // One worker for the file's tests, so one test's clean-up cannot take the
+  // image from another (`fullyParallel` would share them out).
+  test.describe.configure({ mode: "default" })
+
+  const image = path.join(IMAGES, SEED_COLLEAGUE_IMAGE)
+
+  test.beforeAll(async () => {
+    await mkdir(IMAGES, { recursive: true })
+    await writeFile(image, PNG)
+  })
+
+  test.afterAll(async () => {
+    await rm(image, { force: true })
+  })
+
+  test("lists the colleagues by name without a leading „Dr. ”, each category by its heading, with a thumbnail from /storage", async ({
+    page,
+  }) => {
+    await openColleagues(page, "próba")
+    await expect(
+      nameCells(page),
+      "the seed's colleagues: run `LOCO_ENV=e2e cargo loco db seed` first"
+    ).toHaveText(BY_NAME)
+    expect(BY_NAME.length).toBe(SEED_COLLEAGUES.length)
+
+    // A colleague without jobs or an image, and one with jobs: each
+    // category by its heading on the public page.
+    const rows = page.locator("table tbody tr")
+    await expect(rows.nth(0).locator("td")).toHaveText([
+      "Ábra Próba",
+      "",
+      "",
+      "Nevelő, oktató munkát közvetlenül segítők",
+    ])
+    await expect(rows.nth(5).locator("td")).toHaveText([
+      "Zúgó Próba",
+      "Portás",
+      "",
+      "Karbantartók, portások, takarítók",
+    ])
+
+    const thumbnail = page.getByRole("img", { name: "Dr. Csiga Próba képe" })
+    await expect(thumbnail).toHaveAttribute(
+      "src",
+      `/storage/colleagues_images/${SEED_COLLEAGUE_IMAGE}`
+    )
+    await expect
+      .poll(() =>
+        thumbnail.evaluate((image) => (image as HTMLImageElement).naturalWidth)
+      )
+      .toBe(1)
+    // The other seeded colleagues have no image.
+    await expect(page.locator("table tbody img")).toHaveCount(1)
+
+    // Z to A by name: the same rule backwards.
+    await page.getByRole("button", { name: "Név", exact: true }).click()
+    await expect(page).toHaveURL(/[?&]order=DESC(&|$)/)
+    await expect(nameCells(page)).toHaveText([...BY_NAME].reverse())
+  })
+
+  test("sorts by category in the order of the public headings, with the id as the tie-break (SHR-03)", async ({
+    page,
+  }) => {
+    await openColleagues(page, "próba")
+    await expect(nameCells(page)).toHaveText(BY_NAME)
+    const header = page.getByRole("button", { name: "Kategória", exact: true })
+    // Two share „Vezetőség” and two „Tanárok”; the one seeded later has the
+    // higher id and comes first among equals whatever the direction.
+    await header.click()
+    await expect(page).toHaveURL(/[?&]sort=category(&|$)/)
+    await expect(nameCells(page)).toHaveText([
+      "dr. Olló Próba",
+      "Dr. Csiga Próba",
+      "Cukor Próba",
+      "Dr. Zsák Próba",
+      "Őz Próba",
+      "Ábra Próba",
+      "Zúgó Próba",
+    ])
+    await header.click()
+    await expect(nameCells(page)).toHaveText([
+      "Zúgó Próba",
+      "Ábra Próba",
+      "Őz Próba",
+      "Cukor Próba",
+      "Dr. Zsák Próba",
+      "dr. Olló Próba",
+      "Dr. Csiga Próba",
+    ])
+  })
+
+  test("searches the names and the jobs without regard to case and accents (SHR-04)", async ({
+    page,
+  }) => {
+    // The jobs: „Igazgató” and „Igazgatóhelyettes”.
+    const box = await openColleagues(page, "IGAZGATO")
+    await expect(nameCells(page)).toHaveText([
+      "Dr. Csiga Próba",
+      "dr. Olló Próba",
+    ])
+    // The names: the search reads the prefix that the order leaves out.
+    await box.fill("dr. zsak")
+    await expect(nameCells(page)).toHaveText(["Dr. Zsák Próba"])
+    await box.fill("zugo proba")
+    await expect(nameCells(page)).toHaveText(["Zúgó Próba"])
+  })
+})

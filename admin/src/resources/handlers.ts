@@ -22,6 +22,10 @@ import {
   AUTHORS_RESOURCE,
   createAuthorHandlers,
 } from "./authors/author-handlers"
+import {
+  COLLEAGUES_RESOURCE,
+  createColleagueHandlers,
+} from "./colleagues/colleague-handlers"
 import { LABELS_RESOURCE, createLabelHandlers } from "./labels/label-handlers"
 import { MEDIA_RESOURCE, createMediaHandlers } from "./media/media-handlers"
 import {
@@ -55,6 +59,7 @@ export function createResourceHandlers(): Readonly<
     [AUTHORS_RESOURCE]: createAuthorHandlers(),
     [PAGES_RESOURCE]: createPageHandlers(),
     [MENU_ITEMS_RESOURCE]: createMenuItemHandlers(),
+    [COLLEAGUES_RESOURCE]: createColleagueHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
     [USERS_RESOURCE]: createUserHandlers(),
