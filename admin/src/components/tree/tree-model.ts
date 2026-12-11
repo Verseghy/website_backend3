@@ -16,7 +16,10 @@
  *
  * A node is found by the text of its id, its key, because an address
  * carries an id as text (`/menu_items/7`) while a record holds it as a
- * number: `7` and `"7"` name one node.
+ * number: `7` and `"7"` name one node. The key also names the node's
+ * elements in the page (`treeIdPart`), so their ids follow the record and
+ * not its place among the rows, which moves whenever a row before it comes
+ * or goes.
  *
  * The nesting is never trusted: a row whose parent is not among the rows
  * (it is in the trash, or the answer is partial) becomes a top-level node,
@@ -56,11 +59,6 @@ export interface TreeNode<R extends TreeRecord> {
    * below it is rooted.
    */
   readonly rooted: boolean
-  /**
-   * Its index in the tree's depth-first order, from 0: a stable, safe part
-   * of an HTML id, whatever characters the record's id has.
-   */
-  readonly index: number
   /** Its children, in `position` order, then by id. */
   readonly children: readonly TreeNode<R>[]
 }
@@ -83,6 +81,33 @@ export interface BuiltTree<R extends TreeRecord> {
  */
 export function treeKey(id: Identifier): string {
   return String(id)
+}
+
+/** One UTF-16 code unit that {@link treeIdPart} writes out. */
+const ESCAPED_UNIT = /[^A-Za-z0-9-]/g
+
+/**
+ * The part of an HTML id that names a node: its key, with every UTF-16 code
+ * unit other than `A`–`Z`, `a`–`z`, `0`–`9` and `-` written as `_` and its
+ * four hexadecimal digits (`"a b"` is `a_0020b`, `7` stays `7`).
+ *
+ * So the part has no white space, which would split the id list of an ARIA
+ * attribute such as `aria-controls`, and two keys never share a part: `_`
+ * is written out too, so the part reads back to its key. It follows the
+ * record, not the node's place in the tree: a new read of the rows in which
+ * other rows come, go or move leaves it as it was, and an id read once
+ * names the same node's element for as long as the node is shown.
+ *
+ * @param key - a node's key, the text of its record's id.
+ * @returns the part, of `A`–`Z`, `a`–`z`, `0`–`9`, `_` and `-` only.
+ */
+export function treeIdPart(key: string): string {
+  // Without the `u` flag the class matches single code units, so each half
+  // of a surrogate pair, and a lone one, gets its own four digits.
+  return key.replace(
+    ESCAPED_UNIT,
+    (unit) => `_${unit.charCodeAt(0).toString(16).padStart(4, "0")}`
+  )
 }
 
 /**
@@ -116,7 +141,6 @@ interface Frame<R extends TreeRecord> {
   readonly key: string
   readonly depth: number
   readonly rooted: boolean
-  readonly index: number
   /** The children still to build, in sibling order. */
   readonly pending: R[]
   /** The children built so far. */
@@ -206,11 +230,10 @@ export function buildTree<R extends TreeRecord>(
 
   const nodes = new Map<string, TreeNode<R>>()
   const parents = new Map<string, string | null>()
-  let next = 0
 
   /**
-   * Starts a node: gives it its index and claims its children, so that a
-   * cycle back to any of them finds it placed and stops there.
+   * Starts a node: places it under its parent and claims its children, so
+   * that a cycle back to any of them finds it placed and stops there.
    */
   const open = (
     record: R,
@@ -220,15 +243,13 @@ export function buildTree<R extends TreeRecord>(
   ): Frame<R> => {
     const key = treeKey(record.id)
     parents.set(key, parent)
-    const index = next
-    next += 1
     const pending = (childrenOf.get(key) ?? []).filter(
       (child) => !parents.has(treeKey(child.id))
     )
     for (const child of pending) {
       parents.set(treeKey(child.id), key)
     }
-    return { record, key, depth, rooted, index, pending, built: [] }
+    return { record, key, depth, rooted, pending, built: [] }
   }
 
   /**
@@ -251,7 +272,6 @@ export function buildTree<R extends TreeRecord>(
         key: frame.key,
         depth: frame.depth,
         rooted: frame.rooted,
-        index: frame.index,
         children: frame.built,
       }
       nodes.set(frame.key, node)

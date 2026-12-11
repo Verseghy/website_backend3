@@ -41,6 +41,7 @@ import {
   ancestorKeys,
   buildTree,
   canHaveChildren,
+  treeIdPart,
   treeKey,
   type TreeNode,
   type TreeRecord,
@@ -134,7 +135,10 @@ function TreeItem<R extends TreeRecord>({
   }
   const hasChildren = node.children.length > 0
   const open = hasChildren && tree.isOpen(node)
-  const groupId = `${tree.idPrefix}-${String(node.index)}`
+  // From the record's id, not the node's place: when a new read of the
+  // records drops or adds a node before this one, its list keeps its id,
+  // and an id read before still names this node's list, never another's.
+  const groupId = `${tree.idPrefix}-${treeIdPart(node.key)}`
   const Chevron = open ? ChevronDown : ChevronRight
   return (
     <li>

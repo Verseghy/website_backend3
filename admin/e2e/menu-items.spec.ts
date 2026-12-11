@@ -159,7 +159,10 @@ function node(page: Page, name: string): Locator {
 }
 
 /**
- * The list of a node's children, which its disclosure button controls.
+ * The list of a node's children, which its disclosure button controls. The
+ * list's id follows the node's record, not its place in the tree, so the id
+ * read here still names this list when the tree is read again without the
+ * items of a test that ran beside this one and has ended.
  *
  * @param page - the test's page.
  * @param name - the node's name.

@@ -1,7 +1,8 @@
 /**
  * The generic tree component (`./Tree.tsx`, ADR 0018 §3.4) on its own, with
  * invented records: the nested lists and their order, the disclosure
- * buttons with their ARIA state, expand and collapse per node, a small tree
+ * buttons with their ARIA state, the ids of the lists, which follow the
+ * records and not their places, expand and collapse per node, a small tree
  * fully expanded and a large one open only on the way to the selected node,
  * a selection that opens the way to it, also when its node arrives after
  * it, and the depth cap that it reports to the screen's buttons. The screen
@@ -182,6 +183,70 @@ describe("Tree", () => {
     await userEvent.click(toggle)
     expect(toggle).toHaveAttribute("aria-expanded", "true")
     expect(screen.getByText("Évkönyvek")).toBeVisible()
+  })
+
+  it("keeps the id of each node's list when a read drops a node before it", () => {
+    // Three groups of one item each, as three tests that run beside each
+    // other write them; the first one's test then moves its rows out of the
+    // live ones, and the next read of the tree comes without them.
+    const records = groupsOfOne(3)
+    const { show } = renderTree({ records })
+    const toggles = ["Csoport 1", "Csoport 2"].map((name) =>
+      screen.getByRole("button", { name: toggleName(name) })
+    )
+    const ids = toggles.map((toggle) => toggle.getAttribute("aria-controls"))
+    show(
+      records.filter((item) => item.id !== 100 && item.id !== 200),
+      undefined
+    )
+    expect(
+      screen.queryByRole("button", { name: toggleName("Csoport 0") })
+    ).toBeNull()
+    // The id read before the read still names the same node's list, which
+    // the node's button still controls; no other list took it.
+    for (const [i, toggle] of toggles.entries()) {
+      expect(toggle).toHaveAttribute("aria-controls", ids[i])
+      const list = document.getElementById(ids[i] ?? "")
+      expect(list?.tagName).toBe("UL")
+      expect(
+        [...(list?.querySelectorAll("[data-name]") ?? [])].map(
+          (span) => span.textContent
+        )
+      ).toEqual([`Elem ${String(i + 1)}`])
+    }
+  })
+
+  it("names each list with one id from a text id, also one with white space, which no other text id shares", () => {
+    // `a b` would become `a_0020b` if `_` were kept as it is.
+    renderTree({
+      records: [
+        { id: "a b", parent_id: null, position: 0, name: "Szóközös" },
+        { id: "a b/1", parent_id: "a b", position: 0, name: "Szóközös eleme" },
+        { id: "a_0020b", parent_id: null, position: 1, name: "Aláhúzásos" },
+        {
+          id: "a_0020b/1",
+          parent_id: "a_0020b",
+          position: 0,
+          name: "Aláhúzásos eleme",
+        },
+      ],
+    })
+    const ids = ["Szóközös", "Aláhúzásos"].map((name) => {
+      const id =
+        screen
+          .getByRole("button", { name: toggleName(name) })
+          .getAttribute("aria-controls") ?? ""
+      // One id: white space would make it a list of two.
+      expect(id).toMatch(/^\S+$/)
+      expect(
+        [
+          ...(document.getElementById(id)?.querySelectorAll("[data-name]") ??
+            []),
+        ].map((span) => span.textContent)
+      ).toEqual([`${name} eleme`])
+      return id
+    })
+    expect(new Set(ids).size).toBe(2)
   })
 
   it("starts a tree of exactly SMALL_TREE_NODES nodes fully expanded", () => {
