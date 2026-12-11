@@ -27,6 +27,7 @@ pub mod authors;
 pub mod authz;
 pub mod base_url;
 pub mod budapest;
+pub mod canteen;
 pub mod cli_guard;
 pub mod clock;
 pub mod colleagues;

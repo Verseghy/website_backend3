@@ -1,6 +1,6 @@
 //! The development, test and E2E seed: the one invented account and the
-//! invented labels, authors, posts, pages, colleagues and events that
-//! `cargo loco db seed` creates, and the environments in which seeding may
+//! invented labels, authors, posts, pages, colleagues, events and canteen days
+//! that `cargo loco db seed` creates, and the environments in which seeding may
 //! run at all.
 //!
 //! Why it exists: the E2E suite signs in through the admin's sign-in screen,
@@ -19,8 +19,9 @@
 //! label like any other. The invented authors of [`SEED_AUTHORS`] come the
 //! same way, for the author list's tests (parity AUT-01), and so do the
 //! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03), pages of
-//! [`SEED_PAGES`] (PAGE-01), colleagues of [`SEED_COLLEAGUES`] (COL-01) and
-//! events of [`SEED_EVENTS`] (EVT-01).
+//! [`SEED_PAGES`] (PAGE-01), colleagues of [`SEED_COLLEAGUES`] (COL-01),
+//! events of [`SEED_EVENTS`] (EVT-01) and canteen days of
+//! [`SEED_CANTEEN_DAYS`] with the dishes they name (CAN-01).
 //!
 //! The account is invented. Its name and address belong to no person
 //! (`example.org` is reserved for examples, RFC 2606), and its password,
@@ -47,7 +48,10 @@
 
 use chrono::{NaiveDate, NaiveDateTime};
 
-use super::{authz::Role, colleagues::ColleagueCategory, database_target::LOCAL_ONLY_ENVIRONMENTS};
+use super::{
+    authz::Role, colleagues::ColleagueCategory, database_target::LOCAL_ONLY_ENVIRONMENTS,
+    dishes::DishCourse,
+};
 
 /// The environments in which `Hooks::seed` runs: exactly those whose
 /// database must be local ([`LOCAL_ONLY_ENVIRONMENTS`]). Seeding is tied to
@@ -572,6 +576,119 @@ pub const SEED_EVENTS: &[SeedEvent] = &[
     ),
 ];
 
+/// A dish of a seed canteen day (`dishes`, parity DSH-01, DSH-02): its name
+/// and its course. The seed creates it unless a live dish already has the
+/// name and the course, and then uses that one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedDish {
+    /// The name, `dishes.name`.
+    pub name: &'static str,
+    /// The course, `dishes.course`.
+    pub course: DishCourse,
+}
+
+/// A canteen day that the seed creates (`canteen_days`, parity CAN-01). Its
+/// date is a calendar day, which the seed stores as the instant of its
+/// Europe/Budapest midnight through `budapest::date_to_stored_midnight`, as
+/// every write of a day does (ADR 0010 point 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedCanteenDay {
+    /// The day, `canteen_days.date`.
+    pub date: NaiveDate,
+    /// The day's dishes, in the order of its slots
+    /// (`canteen_day_dishes.position` 0, 1, 2; ADR 0018 §4.1).
+    pub dishes: &'static [SeedDish],
+}
+
+/// A dish of [`SEED_CANTEEN_DAYS`].
+///
+/// - `name`: its name.
+/// - `course`: its course.
+const fn dish(name: &'static str, course: DishCourse) -> SeedDish {
+    SeedDish { name, course }
+}
+
+/// One entry of [`SEED_CANTEEN_DAYS`], with its date as plain numbers.
+///
+/// - `(year, month, day)`: the calendar day.
+/// - `dishes`: its dishes, in slot order.
+///
+/// # Panics
+///
+/// For numbers that name no day. It only ever runs while the compiler
+/// evaluates [`SEED_CANTEEN_DAYS`], so a wrong literal fails the build.
+const fn canteen_day(
+    (year, month, day): (i32, u32, u32),
+    dishes: &'static [SeedDish],
+) -> SeedCanteenDay {
+    match NaiveDate::from_ymd_opt(year, month, day) {
+        Some(date) => SeedCanteenDay { date, dishes },
+        None => panic!("a seed canteen day is not in the calendar"),
+    }
+}
+
+/// The invented canteen days of the development, test and E2E seed, in the
+/// order the seed writes them, so their ids grow down the list, with the
+/// invented dishes they name.
+///
+/// The E2E suite lists them (`admin/e2e/canteen-days.spec.ts`;
+/// `admin/e2e/seed-canteen-days.ts` holds the same values, and
+/// `tests/seed/mod.rs` checks that the two agree). Their dates are in
+/// neither the date order nor its reverse, so only the server's sort by date
+/// orders them. Some are in summer time and some in winter time, so a list
+/// that took the day of the stored instant in another zone than Budapest's
+/// would show some a day early. One is a Saturday, a school day that the
+/// single-day form keeps (ADR 0018 §4.5), and one has two main dishes, whose
+/// slots put a soup between them, so the list's grouping by course has to
+/// keep their slot order (ADR 0018 §4.1). The later of the two is a dish
+/// that an earlier day of the list created, so its id is the lower one: a
+/// list that ordered them by id would show them the other way round. One day
+/// has only two dishes. Two dishes are on two days each, as the canteen
+/// reuses its dishes.
+///
+/// Every dish is invented for the seed, a plausible school menu.
+pub const SEED_CANTEEN_DAYS: &[SeedCanteenDay] = &[
+    canteen_day(
+        (2026, 9, 1),
+        &[
+            dish("Gulyásleves", DishCourse::Soup),
+            dish("Lencsefőzelék", DishCourse::MainDish),
+            dish("Palacsinta", DishCourse::Dessert),
+        ],
+    ),
+    canteen_day(
+        (2026, 12, 14),
+        &[
+            dish("Rakott krumpli", DishCourse::MainDish),
+            dish("Zöldborsóleves", DishCourse::Soup),
+            dish("Lencsefőzelék", DishCourse::MainDish),
+        ],
+    ),
+    canteen_day(
+        (2027, 1, 4),
+        &[
+            dish("Paprikás csirke", DishCourse::MainDish),
+            dish("Gulyásleves", DishCourse::Soup),
+            dish("Somlói galuska", DishCourse::Dessert),
+        ],
+    ),
+    canteen_day(
+        (2026, 10, 24),
+        &[
+            dish("Húsleves", DishCourse::Soup),
+            dish("Túrós csusza", DishCourse::MainDish),
+        ],
+    ),
+    canteen_day(
+        (2026, 3, 30),
+        &[
+            dish("Bableves", DishCourse::Soup),
+            dish("Mákos tészta", DishCourse::MainDish),
+            dish("Gyümölcsjoghurt", DishCourse::Dessert),
+        ],
+    ),
+];
+
 /// Why `Hooks::seed` refused to run. The `Display` text is the message the
 /// operator or developer sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -952,6 +1069,82 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn the_seed_canteen_days_are_storable_and_fit_the_canteen_lists_tests() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use chrono::{Datelike, Offset, TimeZone, Weekday};
+
+        use crate::domain::{budapest, dishes::DishInput};
+
+        let mut dates = BTreeSet::new();
+        let mut offsets = BTreeSet::new();
+        let mut courses_of_name = BTreeMap::new();
+        for day in SEED_CANTEEN_DAYS {
+            // One live day per date (ADR 0018 §4.1), each with a midnight
+            // that backend3 stores.
+            assert!(dates.insert(day.date), "{day:?}");
+            let midnight = budapest::date_to_stored_midnight(day.date).expect("storable");
+            offsets.insert(
+                budapest::ZONE
+                    .offset_from_utc_datetime(&midnight.naive_utc())
+                    .fix()
+                    .local_minus_utc(),
+            );
+            // 2 or 3 dishes (CAN-02), each at most once a day (the join
+            // table's primary key), and each a dish the dish form would save.
+            assert!((2..=3).contains(&day.dishes.len()), "{day:?}");
+            let names: BTreeSet<_> = day.dishes.iter().map(|dish| dish.name).collect();
+            assert_eq!(names.len(), day.dishes.len(), "{day:?}");
+            for dish in day.dishes {
+                DishInput::check(dish.name, Some(dish.course)).expect("a valid dish");
+                // A name names one dish of the seed: one course.
+                assert_eq!(
+                    *courses_of_name.entry(dish.name).or_insert(dish.course),
+                    dish.course,
+                    "{dish:?}"
+                );
+            }
+        }
+        // Neither in date order nor in its reverse.
+        let written: Vec<_> = SEED_CANTEEN_DAYS.iter().map(|day| day.date).collect();
+        let mut ordered = written.clone();
+        ordered.sort_unstable();
+        assert_ne!(written, ordered);
+        ordered.reverse();
+        assert_ne!(written, ordered);
+        // Summer time and winter time are both there, and so is a Saturday.
+        assert_eq!(offsets, [3600, 7200].into());
+        assert!(
+            SEED_CANTEEN_DAYS
+                .iter()
+                .any(|day| day.date.weekday() == Weekday::Sat)
+        );
+        // A day with two main dishes on either side of its soup, a day with
+        // two dishes, and a dish on two days.
+        let (index, two_mains) = SEED_CANTEEN_DAYS
+            .iter()
+            .enumerate()
+            .find(|(_, day)| {
+                let courses: Vec<_> = day.dishes.iter().map(|dish| dish.course).collect();
+                courses == [DishCourse::MainDish, DishCourse::Soup, DishCourse::MainDish]
+            })
+            .expect("a day with two main dishes");
+        // The seed creates a day's missing dishes in slot order, day by day,
+        // so the later main dish has the lower id only when an earlier day
+        // created it and the earlier one is new: then neither the list's E2E
+        // test nor the seed's own can pass with the dishes ordered by id.
+        let earlier: Vec<_> = SEED_CANTEEN_DAYS[..index]
+            .iter()
+            .flat_map(|day| day.dishes)
+            .collect();
+        assert!(earlier.contains(&&two_mains.dishes[2]), "{two_mains:?}");
+        assert!(!earlier.contains(&&two_mains.dishes[0]), "{two_mains:?}");
+        assert!(SEED_CANTEEN_DAYS.iter().any(|day| day.dishes.len() == 2));
+        let uses = SEED_CANTEEN_DAYS.iter().flat_map(|day| day.dishes).count();
+        assert!(courses_of_name.len() < uses);
     }
 
     proptest! {

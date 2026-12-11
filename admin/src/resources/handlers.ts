@@ -23,6 +23,10 @@ import {
   createAuthorHandlers,
 } from "./authors/author-handlers"
 import {
+  CANTEEN_DAYS_RESOURCE,
+  createCanteenDayHandlers,
+} from "./canteen-days/canteen-day-handlers"
+import {
   COLLEAGUES_RESOURCE,
   createColleagueHandlers,
 } from "./colleagues/colleague-handlers"
@@ -64,6 +68,7 @@ export function createResourceHandlers(): Readonly<
     [COLLEAGUES_RESOURCE]: createColleagueHandlers(),
     [EVENTS_RESOURCE]: createEventHandlers(),
     [DISHES_RESOURCE]: createDishHandlers(),
+    [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
     [USERS_RESOURCE]: createUserHandlers(),

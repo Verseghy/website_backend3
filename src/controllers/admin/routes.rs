@@ -122,9 +122,9 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, account, activity, auth, authors, authz, colleagues, credentials, dishes,
-    error_response, events, history, labels, media_library, menu_items, origin, pages, post_links,
-    posts,
+    JSON_BODY_LIMIT, account, activity, auth, authors, authz, canteen_days, colleagues,
+    credentials, dishes, error_response, events, history, labels, media_library, menu_items,
+    origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -586,6 +586,15 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::dishes::Entity>,
         )
         .serving("dishes", &[AccessAction::History]),
+        // The canteen days (CAN-01): the list and the record, `edit
+        // canteens` (ADR 0007 §4), under the table's name `canteen_days` in
+        // the access map and the hyphenated `/canteen-days` here. The
+        // single-day form, the week editor, the trash and the history add
+        // their routes with their slices.
+        AdminRoute::get("/canteen-days", canteen_days::READ, canteen_days::list)
+            .serving("canteen_days", &[AccessAction::List]),
+        AdminRoute::get("/canteen-days/{id}", canteen_days::READ, canteen_days::show)
+            .serving("canteen_days", &[AccessAction::Show]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -1648,6 +1657,50 @@ mod tests {
                     vec![ServedAccess {
                         resource: "events",
                         actions: &[AccessAction::History],
+                    }],
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn canteen_days_are_read_with_edit_canteens_under_their_table_name() {
+        // ADR 0007 §4: `edit canteens` covers the dishes and the canteen
+        // days. The routes keep the hyphen, the access map the table's name.
+        use crate::domain::authz::Permission;
+        let edit = Requirement::Permission(Permission::EditCanteens);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/canteen-days"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/canteen-days".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "canteen_days",
+                        actions: &[AccessAction::List],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/canteen-days/{id}".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "canteen_days",
+                        actions: &[AccessAction::Show],
                     }],
                 ),
             ]

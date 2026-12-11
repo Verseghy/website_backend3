@@ -10,6 +10,11 @@
 //! - [`activity_log`]: the append-only activity log (ADR 0011 §5).
 //! - [`authors`]: the post authors (parity AUT-01), with the live-row finders
 //!   every read of them goes through (ADR 0011 §3).
+//! - [`canteen_day_dishes`]: the dishes of each canteen day, one row per day
+//!   and dish in its slot (ADR 0018 §4.1).
+//! - [`canteen_days`]: the canteen's days (parity CAN-01), with the live-row
+//!   finders every read of them goes through (ADR 0011 §3), each day read
+//!   with its dishes.
 //! - [`colleagues`]: the staff directory (parity COL-01, COL-06), with the
 //!   live-row finders every read of them goes through (ADR 0011 §3).
 //! - [`credentials`]: the operating system's random source of the credentials
@@ -101,6 +106,8 @@
 pub mod _entities;
 pub mod activity_log;
 pub mod authors;
+pub mod canteen_day_dishes;
+pub mod canteen_days;
 pub mod colleagues;
 pub mod credentials;
 pub mod database_failure;

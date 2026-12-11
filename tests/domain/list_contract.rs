@@ -12,7 +12,7 @@
 //! what the screens build on them.
 
 use backend3::domain::{
-    authors, colleagues, dishes, events, labels,
+    authors, canteen, colleagues, dishes, events, labels,
     list_query::{
         DEFAULT_PER_PAGE, FilterKey, ListSpec, MAX_FILTER_IDS, ORDER_PARAM, PAGE_PARAM, PAGE_SIZES,
         PER_PAGE_PARAM, SEARCH_PARAM, SORT_PARAM, TRASH_PARAM,
@@ -50,6 +50,8 @@ const LIST_SPECS: &[(&str, &ListSpec, &[&str])] = &[
     ("colleagues", &colleagues::LIST, &["name", "jobs"]),
     ("events", &events::LIST, &["title", "description"]),
     ("dishes", &dishes::LIST, &["name"]),
+    // No search: a canteen day has no text column (recipe 11 step 1).
+    ("canteen_days", &canteen::LIST, &[]),
 ];
 
 #[test]

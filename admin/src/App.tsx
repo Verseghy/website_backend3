@@ -45,9 +45,10 @@
  * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”), of the
  * events („Események”), of the menu items („Információk menü”, a tree with
  * the forms beside it), of the canteen's dishes („Ételek”) and of the
- * colleagues („Munkatársak”), the lists of the roles („Szerepkörök”) and the
- * permissions („Jogosultságok”), the media library („Médiatár”), the global
- * trash („Lomtár”), and the activity log („Tevékenységnapló”).
+ * colleagues („Munkatársak”), the lists of the canteen days („Menzanapok”),
+ * the roles („Szerepkörök”) and the permissions („Jogosultságok”), the media
+ * library („Médiatár”), the global trash („Lomtár”), and the activity log
+ * („Tevékenységnapló”).
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -85,6 +86,8 @@ import { ActivityLogList } from "@/resources/activity/ActivityLogList"
 import { AUTHORS_RESOURCE } from "@/resources/authors/author-handlers"
 import { AuthorCreate, AuthorEdit } from "@/resources/authors/AuthorForm"
 import { AuthorList } from "@/resources/authors/AuthorList"
+import { CANTEEN_DAYS_RESOURCE } from "@/resources/canteen-days/canteen-day-handlers"
+import { CanteenDayList } from "@/resources/canteen-days/CanteenDayList"
 import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
 import {
   ColleagueCreate,
@@ -315,6 +318,7 @@ export function AdminApp({
         edit={DishEdit}
         recordRepresentation="name"
       />
+      <Resource name={CANTEEN_DAYS_RESOURCE} list={CanteenDayList} />
       <Resource name={ROLES_RESOURCE} list={RoleList} />
       <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />
       <Resource

@@ -4,6 +4,8 @@ pub mod prelude;
 
 pub mod activity_log;
 pub mod authors;
+pub mod canteen_day_dishes;
+pub mod canteen_days;
 pub mod colleagues;
 pub mod dishes;
 pub mod events;

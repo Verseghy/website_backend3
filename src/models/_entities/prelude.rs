@@ -2,6 +2,8 @@
 
 pub use super::activity_log::Entity as ActivityLog;
 pub use super::authors::Entity as Authors;
+pub use super::canteen_day_dishes::Entity as CanteenDayDishes;
+pub use super::canteen_days::Entity as CanteenDays;
 pub use super::colleagues::Entity as Colleagues;
 pub use super::dishes::Entity as Dishes;
 pub use super::events::Entity as Events;

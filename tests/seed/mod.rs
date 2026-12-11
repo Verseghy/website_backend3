@@ -11,16 +11,18 @@
 //! The seed also creates the invented labels of `SEED_LABELS` once, which the
 //! E2E suite lists, and leaves a live label with one of their names alone.
 //! The invented authors of `SEED_AUTHORS`, posts of `SEED_POSTS`, pages of
-//! `SEED_PAGES`, colleagues of `SEED_COLLEAGUES` and events of `SEED_EVENTS`
-//! come the same way.
+//! `SEED_PAGES`, colleagues of `SEED_COLLEAGUES`, events of `SEED_EVENTS` and
+//! canteen days of `SEED_CANTEEN_DAYS`, with the dishes they name, come the
+//! same way.
 //!
 //! The E2E suite types the account into the sign-in screen and checks the
-//! label, author, post, page, colleague and event lists against the seed's
-//! rows, so its files `admin/e2e/seed-account.ts`,
+//! label, author, post, page, colleague, event and canteen day lists against
+//! the seed's rows, so its files `admin/e2e/seed-account.ts`,
 //! `admin/e2e/seed-labels.ts`, `admin/e2e/seed-authors.ts`,
 //! `admin/e2e/seed-posts.ts`, `admin/e2e/seed-pages.ts`,
-//! `admin/e2e/seed-colleagues.ts` and `admin/e2e/seed-events.ts` must hold the
-//! same values; the `the_e2e_suite_holds_*` tests check that.
+//! `admin/e2e/seed-colleagues.ts`, `admin/e2e/seed-events.ts` and
+//! `admin/e2e/seed-canteen-days.ts` must hold the same values; the
+//! `the_e2e_suite_holds_*` tests check that.
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -32,18 +34,24 @@ use backend3::{
         budapest, date_text,
         password_hash::{self, PasswordHashKind},
         seed::{
-            SEED_ACCOUNT, SEED_AUTHORS, SEED_COLLEAGUE_IMAGE, SEED_COLLEAGUES, SEED_EVENTS,
-            SEED_LABELS, SEED_PAGES, SEED_POST_COLOR, SEED_POST_IMAGE, SEED_POSTS,
+            SEED_ACCOUNT, SEED_AUTHORS, SEED_CANTEEN_DAYS, SEED_COLLEAGUE_IMAGE, SEED_COLLEAGUES,
+            SEED_EVENTS, SEED_LABELS, SEED_PAGES, SEED_POST_COLOR, SEED_POST_IMAGE, SEED_POSTS,
         },
         session_cookie::SESSION_COOKIE_NAME,
         slug,
     },
-    dtos::{admin::colleagues::ColleagueCategory, shared::EventWallTime},
+    dtos::{
+        admin::{canteen_days::Weekday, colleagues::ColleagueCategory, dishes::DishCourse},
+        shared::{CalendarDate, EventWallTime},
+    },
     models::{
-        authors, colleagues, events, labels, pages, posts,
+        authors,
+        canteen_days::{self, CanteenDayRow},
+        colleagues, dishes, events, labels, pages, posts,
         users::{Entity, Model},
     },
 };
+use chrono::Datelike;
 use loco_rs::{
     app::{AppContext, Hooks},
     environment::Environment,
@@ -141,6 +149,19 @@ async fn event_count(ctx: &AppContext) -> u64 {
         .count(&ctx.db)
         .await
         .expect("count events")
+}
+
+/// How many canteen days the database holds, live or trashed.
+async fn canteen_day_count(ctx: &AppContext) -> u64 {
+    canteen_days::Entity::find()
+        .count(&ctx.db)
+        .await
+        .expect("count canteen days")
+}
+
+/// The name of a seed dish's course on the wire, as the E2E suite writes it.
+fn course_name(course: backend3::domain::dishes::DishCourse) -> Value {
+    serde_json::to_value(DishCourse::from(course)).expect("a name")
 }
 
 /// `SEED_PAGES` as rows, `(title, slug, internal note, published)`: each with
@@ -492,6 +513,69 @@ async fn the_seed_creates_the_invented_events_in_order_and_only_once() {
 }
 
 #[tokio::test]
+async fn the_seed_creates_the_invented_canteen_days_in_order_and_only_once() {
+    // Each at its Budapest midnight (ADR 0010 point 2), with its dishes in
+    // the seed's slot order, and each dish of a name and course once.
+    let expected: Vec<_> = SEED_CANTEEN_DAYS
+        .iter()
+        .map(|day| {
+            (
+                budapest::date_to_stored_midnight(day.date).expect("a midnight"),
+                day.dishes
+                    .iter()
+                    .map(|dish| (dish.name.to_owned(), dish.course.code()))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let dishes: BTreeSet<_> = SEED_CANTEEN_DAYS
+        .iter()
+        .flat_map(|day| day.dishes)
+        .map(|dish| (dish.name, dish.course))
+        .collect();
+    with_app(|_router, ctx| async move {
+        for run in ["first seed", "second seed"] {
+            seed(&ctx).await.expect(run);
+            let mut rows = canteen_days::Model::find_live_rows()
+                .into_model::<CanteenDayRow>()
+                .all(&ctx.db)
+                .await
+                .expect(run);
+            rows.sort_by_key(|day| day.id);
+            let rows: Vec<_> = rows
+                .into_iter()
+                .map(|day| {
+                    (
+                        day.date.to_utc(),
+                        day.dish_names.into_iter().zip(day.dish_courses).collect(),
+                    )
+                })
+                .collect();
+            assert_eq!(rows, expected, "{run}");
+            assert_eq!(
+                canteen_day_count(&ctx).await,
+                SEED_CANTEEN_DAYS.len() as u64
+            );
+            assert!(
+                canteen_days::Entity::find()
+                    .all(&ctx.db)
+                    .await
+                    .expect(run)
+                    .iter()
+                    .all(|day| day.created_by.is_none() && day.deleted_at.is_none()),
+                "{run}"
+            );
+            assert_eq!(
+                dishes::Entity::find().count(&ctx.db).await.expect(run),
+                dishes.len() as u64,
+                "{run}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_seed_runs_in_development_test_and_e2e() {
     with_app(|_router, ctx| async move {
         for environment in [
@@ -511,6 +595,10 @@ async fn the_seed_runs_in_development_test_and_e2e() {
         assert_eq!(page_count(&ctx).await, SEED_PAGES.len() as u64);
         assert_eq!(colleague_count(&ctx).await, SEED_COLLEAGUES.len() as u64);
         assert_eq!(event_count(&ctx).await, SEED_EVENTS.len() as u64);
+        assert_eq!(
+            canteen_day_count(&ctx).await,
+            SEED_CANTEEN_DAYS.len() as u64
+        );
     })
     .await;
 }
@@ -548,6 +636,11 @@ async fn the_seed_refuses_every_other_environment_before_writing() {
             assert_eq!(page_count(&ctx).await, 0, "{name} wrote a page");
             assert_eq!(colleague_count(&ctx).await, 0, "{name} wrote a colleague");
             assert_eq!(event_count(&ctx).await, 0, "{name} wrote an event");
+            assert_eq!(
+                canteen_day_count(&ctx).await,
+                0,
+                "{name} wrote a canteen day"
+            );
         }
     })
     .await;
@@ -834,6 +927,45 @@ fn the_e2e_suite_holds_the_seed_events() {
         expected,
         "{} must hold the events of SEED_EVENTS in src/domain/seed.rs, one line each, in the \
          same order",
+        path.display()
+    );
+}
+
+/// `admin/e2e/seed-canteen-days.ts` holds the canteen days, with their dates
+/// and days of the week as the admin API sends them, and their dishes in
+/// slot order with the courses' wire names, which the E2E suite orders by
+/// course as the list shows them.
+#[test]
+fn the_e2e_suite_holds_the_seed_canteen_days() {
+    let path = repository_root().join("admin/e2e/seed-canteen-days.ts");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let lines: Vec<&str> = source
+        .lines()
+        .filter(|line| line.starts_with("  ["))
+        .collect();
+    let expected: Vec<String> = SEED_CANTEEN_DAYS
+        .iter()
+        .map(|day| {
+            let date = CalendarDate::new(day.date).expect("a calendar day");
+            let dishes: Vec<String> = day
+                .dishes
+                .iter()
+                .map(|dish| format!("[{:?}, {}]", dish.name, course_name(dish.course)))
+                .collect();
+            format!(
+                "  [{}, {}, [{}]],",
+                json!(date),
+                json!(Weekday::from(day.date.weekday())),
+                dishes.join(", ")
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        expected,
+        "{} must hold the canteen days of SEED_CANTEEN_DAYS in src/domain/seed.rs, one line \
+         each, in the same order",
         path.display()
     );
 }
