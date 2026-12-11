@@ -139,7 +139,7 @@ Source: research: SYNTHESIS §2.7.
 | ID | Feature | Disposition | ADR | Notes |
 |---|---|---|---|---|
 | COL-01 | Colleagues list, create, edit, delete; list shows name, jobs, image, category; search by name and jobs; ordered by name | port-with-fix | [0007], [0011], [0020] | Hungarian ordering. |
-| COL-02 | Fields: name; jobs, subjects, roles, awards (text, up to 2,048 characters each); category (5 fixed values) | port-with-fix | [0009], [0021] | Category is required. The option labels match the public headings: "Vezetőség", "Tanárok", "Óraadók", "Nevelő, oktató munkát közvetlenül segítők", "Karbantartók, portások, takarítók". |
+| COL-02 | Fields: name; jobs, subjects, roles, awards (text, up to 2,048 characters each); category (5 fixed values) | port-with-fix | [0009], [0021] | Category is required. A new colleague starts with no category chosen, and the form and the server refuse a save without one: a preselected heading would file a colleague under it unnoticed (the maintainer's answer of 2026-12-11; research: DECISIONS R56 (D258)). The option labels match the public headings: "Vezetőség", "Tanárok", "Óraadók", "Nevelő, oktató munkát közvetlenül segítők", "Karbantartók, portások, takarítók". |
 | COL-03 | Colleague image stored under `colleagues_images/` | port-with-fix | [0015] | Same directory and stored-value shape. JPEG, PNG, GIF or WebP; no size rule beyond the global upload limit. Images are optimised on upload. |
 | COL-04 | Awards entered one per line (the public page splits them on line breaks) | port | [0021] | Shown as help text on the field |
 | COL-05 | Deleting a colleague deletes the image | replaced | [0011] | Trash, then permanent delete |
@@ -175,8 +175,8 @@ Source: research: SYNTHESIS §2.10.
 | ID | Feature | Disposition | ADR | Notes |
 |---|---|---|---|---|
 | EVT-01 | Events list, create, edit, delete; list shows title, description, start and end; search; ordered by start, descending | port-with-fix | [0007], [0011], [0020] | Delete moves the event to the trash. |
-| EVT-02 | Fields: title, description, start, end (end not before start), colour | port-with-fix | [0009] | Length limits match the columns. Colour required, as `#rrggbb`. |
-| EVT-03 | Start and end are Budapest wall-clock times; whole-day events are entered as 00:00-23:59 | port-with-fix | [0010] | Stored as `timestamptz` (converted from Europe/Budapest at import). The API renders them back as naive Budapest time. |
+| EVT-02 | Fields: title, description, start, end (end not before start), colour | port-with-fix | [0009] | The title holds at most 255 characters, the old admin's rule. The description holds at most 1,024 characters, as a post's and an author's do (POS-F01, AUT-02), not the 191 of its old `varchar(191)` column, a leftover of an old index-length limit (ADR 0009; the maintainer's answer of 2026-12-11; research: DECISIONS R56 (D259)). Colour required, as `#rrggbb`. |
+| EVT-03 | Start and end are Budapest wall-clock times; whole-day events are entered as 00:00-23:59 | port-with-fix | [0010] | Stored as `timestamptz` (converted from Europe/Budapest at import). The API renders them back as naive Budapest time. The form shows a time's seconds only when they are not zero: a save that leaves a time alone keeps its seconds, such as an old event's picker seconds, and retyping the time drops them (the maintainer's answer of 2026-12-11; research: DECISIONS R56 (D260)). |
 | EVT-04 | Deleting an event | replaced | [0011] | Trash, then permanent delete |
 | EVT-05 | Public: events that overlap a calendar month | port-with-fix | [0005], [api] | Covers the full Monday-Sunday grid (backend2 fix #248) |
 
