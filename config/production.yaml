@@ -133,11 +133,12 @@ server:
 workers:
   mode: BackgroundQueue
 
-# Every server start briefly takes an ACCESS EXCLUSIVE lock on pg_loco_queue:
-# the queue's set-up runs ALTER TABLE ... ADD COLUMN IF NOT EXISTS each time
-# (loco-rs 1.4.0 src/bgworker/pg.rs). During a pg_dump the start waits for the
-# dump to end, and every other statement on the table waits behind it. On a
-# read-only database the set-up is left out (src/workers/read_only_queue.rs).
+# Every server start, and every `db migrate` after the migrations (ADR 0075),
+# briefly takes an ACCESS EXCLUSIVE lock on pg_loco_queue: the queue's set-up
+# runs ALTER TABLE ... ADD COLUMN IF NOT EXISTS each time (loco-rs 1.4.0
+# src/bgworker/pg.rs). During a pg_dump the start or the migration waits for
+# the dump to end, and every other statement on the table waits behind it. On
+# a read-only start the set-up is left out (src/workers/read_only_queue.rs).
 queue:
   kind: Postgres
   uri: <%= get_env(name="DATABASE_URL") %>

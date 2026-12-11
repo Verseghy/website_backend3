@@ -11,6 +11,9 @@
 //!   files that a purge left unreferenced (ADR 0011 §6).
 //! - [`read_only_queue`]: not a worker, but the queue of a server that starts
 //!   on a read-only database (ADR 0003).
+//! - [`queue_table`]: not a worker either, but the set-up of the queue's
+//!   table that `backend3-cli` runs after `db migrate` (ADR 0075).
 
 pub mod delete_owned_files;
+pub mod queue_table;
 pub mod read_only_queue;
