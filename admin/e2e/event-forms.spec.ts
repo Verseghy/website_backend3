@@ -14,8 +14,9 @@
  *
  * It needs the seed account. The events have no trash yet, so each test's
  * event is moved out of the live events with `psql` when the test ends
- * (`database.ts`). Its title holds none of the terms that `events.spec.ts`
- * searches for at the same time.
+ * (`database.ts`), and a test ends only once its page has read the event that
+ * it created (`save`). Its title holds none of the terms that
+ * `events.spec.ts` searches for at the same time.
  */
 import { randomUUID } from "node:crypto"
 
@@ -26,6 +27,9 @@ import { expect, signIn, test } from "./fixtures.ts"
 
 /** The events' endpoint. */
 const EVENTS_PATH = "/api/admin/events"
+
+/** The path of one event, which its edit page reads; the group is its id. */
+const EVENT_PATH = /^\/api\/admin\/events\/(\d+)$/
 
 /** The label of the save button that stays on the edit page. */
 const GO_ON = "Mentés és szerkesztés"
@@ -69,6 +73,30 @@ function inputs(page: Page) {
 /** The ids of the events that the running test has created. */
 let written: number[] = []
 
+/**
+ * The status of the latest read of each event by the running test's page
+ * (`GET /api/admin/events/{id}`), by the event's id.
+ */
+let reads = new Map<number, number>()
+
+test.beforeEach(({ page }) => {
+  reads = new Map()
+  page.on("response", (response) => {
+    const read = EVENT_PATH.exec(new URL(response.url()).pathname)
+    if (read !== null && response.request().method() === "GET") {
+      reads.set(Number(read[1]), response.status())
+    }
+  })
+})
+
+/**
+ * Moves the events that the test created out of the live ones. Such an event
+ * then answers `404` to a read, as it should, and the page guard of
+ * `fixtures.ts` fails a test whose page reads one after this hook: so the
+ * test must not end while its page is still on the way to a read of one,
+ * which is why `save` waits for the read of the edit page that a create
+ * opens.
+ */
 test.afterEach(async () => {
   const ids = written
   written = []
@@ -83,6 +111,13 @@ test.afterEach(async () => {
  * Presses a save button and waits for the server's answer. With the keyboard,
  * as in `page-forms.spec.ts`: the notice of a refused save lies over the
  * buttons. A created event joins {@link written}.
+ *
+ * After a create with {@link GO_ON}, it also waits until the admin has opened
+ * the new event's edit page and that page has read the event with a `200`.
+ * ra-core's edit page sends that read only once its session check,
+ * `/auth/me`, has answered: up to a few hundred milliseconds after the `201`.
+ * A test that ended at the `201` let `afterEach` move the event out of the
+ * live ones in that time, and the read's `404` failed the page guard.
  *
  * @param page - the test's page.
  * @param button - the button's label.
@@ -99,7 +134,18 @@ async function save(page: Page, button: string, method: "POST" | "PUT") {
   const response = await answer
   const body = (await response.json()) as unknown
   if (response.status() === 201) {
-    written.push((body as { id: number }).id)
+    const { id } = body as { id: number }
+    written.push(id)
+    if (button === GO_ON) {
+      await expect(page).toHaveURL(new RegExp(`/admin/events/${String(id)}$`))
+      // The listener of `beforeEach` has heard the read even if it came
+      // before this line.
+      await expect
+        .poll(() => reads.get(id), {
+          message: `the edit page did not read event ${String(id)}`,
+        })
+        .toBe(200)
+    }
   }
   return { status: response.status(), body }
 }
