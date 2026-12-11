@@ -56,6 +56,13 @@
 //! side of refusing: when `-e` appears more than once, any `production`
 //! value counts, and `--config` or `--production` with an inline value,
 //! which clap refuses, counts as the flag.
+//!
+//! The same parser also tells `src/bin/main.rs` whether the arguments name
+//! `db migrate`, and with which `-e` value: after Loco has run it, the binary
+//! sets up Loco's job queue table, as a start does ([`db_migrate`],
+//! ADR 0075). That answer refuses nothing and errs on no side: the set-up
+//! runs only after Loco itself parsed the arguments and ran the command
+//! without an error, and arguments that clap would refuse never get that far.
 
 /// The environment in which the pre-check refuses its commands.
 pub const PRODUCTION: &str = "production";
@@ -310,6 +317,53 @@ pub fn check(args: &[String], ambient_environment: &str) -> Result<(), Refusal> 
     match source {
         Some(source) => Err(Refusal { command, source }),
         None => Ok(()),
+    }
+}
+
+/// The `db migrate` that the arguments of `backend3-cli` name, with what
+/// `src/bin/main.rs` needs to set up the job queue's table after it
+/// (ADR 0075).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbMigrate {
+    /// The value of the `-e`/`--environment` option; `None` without the
+    /// option, when Loco uses the ambient environment
+    /// (`loco_rs::environment::resolve_from_env`).
+    pub environment: Option<String>,
+}
+
+/// Tells whether the arguments of `backend3-cli` name `db migrate`, and
+/// which environment they select.
+///
+/// - `args`: the arguments after the program name, as the process received
+///   them.
+///
+/// Returns `None` for every other command. `db reset` and `db seed --reset`
+/// apply the migrations too, but production refuses both before they run
+/// (above), and backend3 never resets a database elsewhere either: it
+/// recreates the database and runs `db migrate` (`AGENTS.md`, "Commands").
+///
+/// The answer describes the arguments only: the caller acts on it once Loco
+/// has parsed them itself and run the command without an error (the module
+/// documentation). The environment is the last `-e` value: loco-rs 1.4.0
+/// declares `-e` as a global option with one value, and clap takes it once
+/// at each subcommand level and keeps the deepest level's value, which is
+/// the last one in the arguments (`-e test db migrate -e development` runs
+/// in `development`); it refuses the option twice at one level. So the
+/// set-up uses the configuration whose database Loco's migrations used.
+#[must_use]
+pub fn db_migrate(args: &[String]) -> Option<DbMigrate> {
+    let parsed = parse(args);
+    match parsed
+        .positionals
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["db", "migrate", ..] => Some(DbMigrate {
+            environment: parsed.environments.last().cloned(),
+        }),
+        _ => None,
     }
 }
 
@@ -649,6 +703,123 @@ mod tests {
         assert_eq!(RefusedCommand::DoctorConfig.as_str(), "doctor --config");
     }
 
+    fn migrate(line: &str) -> Option<DbMigrate> {
+        db_migrate(&args(line))
+    }
+
+    fn found_in(environment: Option<&str>) -> DbMigrate {
+        DbMigrate {
+            environment: environment.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn names_db_migrate() {
+        assert_eq!(migrate("db migrate"), Some(found_in(None)));
+        // clap would refuse the extra argument; Loco then runs nothing, and
+        // so the caller sets nothing up.
+        assert_eq!(migrate("db migrate extra"), Some(found_in(None)));
+    }
+
+    #[test]
+    fn every_other_command_is_none() {
+        for line in [
+            "",
+            "start",
+            "start --server-and-worker",
+            "start --worker",
+            "db",
+            "db status",
+            "db down",
+            "db down 2",
+            // These apply the migrations too, but never run in production
+            // and never on backend3's databases (`db_migrate`).
+            "db reset",
+            "db seed --reset",
+            "db seed -r",
+            "db truncate",
+            "db entities",
+            "db schema",
+            "db seed",
+            "db seed --dump",
+            "jobs tidy",
+            "task migrate",
+            "task db migrate",
+            "migrate",
+            "migrate db",
+            "doctor",
+        ] {
+            assert_eq!(migrate(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_environment_is_the_option_s_value_wherever_it_stands() {
+        for (line, environment) in [
+            ("-e production db migrate", "production"),
+            ("--environment production db migrate", "production"),
+            ("--environment=staging db migrate", "staging"),
+            ("db -etest migrate", "test"),
+            ("db -e=e2e migrate", "e2e"),
+            ("db migrate -e development", "development"),
+            ("db migrate --environment development", "development"),
+            // clap takes -e once at each subcommand level and keeps the
+            // deepest level's value, the last one: Loco's migrations ran in
+            // that environment, so the set-up must too.
+            ("-e test db migrate -e development", "development"),
+            ("db -e test migrate -e e2e", "e2e"),
+            ("-e production db -e test migrate", "test"),
+            ("--environment=test db --environment ci migrate", "ci"),
+            // clap refuses -e twice at one level, so this never reaches the
+            // set-up; the answer is still defined.
+            ("-e test -e production db migrate", "production"),
+        ] {
+            assert_eq!(migrate(line), Some(found_in(Some(environment))), "{line}");
+        }
+    }
+
+    #[test]
+    fn an_option_value_is_no_subcommand() {
+        // `db` is the value of -e, so the positionals are `migrate` only.
+        assert_eq!(migrate("-e db migrate"), None);
+        // `migrate` is the value of -e, so the positionals are `db` only.
+        assert_eq!(migrate("db -e migrate"), None);
+        assert_eq!(migrate("db --environment migrate"), None);
+    }
+
+    /// The tokens of the commands that this module knows, the `-e` option
+    /// left out: argument lists over them reach every branch of the parser.
+    fn command_token() -> impl Strategy<Value = &'static str> {
+        proptest::sample::select(vec![
+            "db",
+            "migrate",
+            "reset",
+            "seed",
+            "truncate",
+            "status",
+            "doctor",
+            "-r",
+            "--reset",
+            "-d",
+            "-dr",
+            "--from",
+            "--dump-tables",
+            "src/fixtures",
+            "--",
+        ])
+    }
+
+    /// An `-e` option with `name` in one of the spellings that clap takes.
+    fn environment_named(name: &str) -> impl Strategy<Value = Vec<String>> + use<> {
+        prop_oneof![
+            Just(vec!["-e".to_owned(), name.to_owned()]),
+            Just(vec!["--environment".to_owned(), name.to_owned()]),
+            Just(vec![format!("--environment={name}")]),
+            Just(vec![format!("-e{name}")]),
+            Just(vec![format!("-e={name}")]),
+        ]
+    }
+
     /// Arguments that can never form a refused command or set the
     /// environment: no `db`, no `doctor`, no option starting with `-e` or
     /// `--environment`.
@@ -779,6 +950,94 @@ mod tests {
             let refusal = check(&args, "development");
             prop_assert!(refusal.is_err(), "{args:?}");
             prop_assert_eq!(refusal.unwrap_err().source, EnvironmentSource::Option);
+        }
+
+        #[test]
+        fn db_migrate_never_panics(args in proptest::collection::vec(any::<String>(), 0..8)) {
+            let _ = db_migrate(&args);
+        }
+
+        /// Wherever the option stands and however it is spelt, `db migrate`
+        /// is found and the environment is the option's value.
+        #[test]
+        fn db_migrate_is_found_with_its_environment(
+            (name, option) in "[a-z][a-z0-9_]{0,11}".prop_flat_map(|name| {
+                (Just(name.clone()), environment_named(&name))
+            }),
+            position in 0usize..3,
+        ) {
+            let mut args = vec!["db".to_owned(), "migrate".to_owned()];
+            for (offset, part) in option.into_iter().enumerate() {
+                args.insert(position + offset, part);
+            }
+            prop_assert_eq!(
+                db_migrate(&args),
+                Some(DbMigrate { environment: Some(name) }),
+                "{:?}",
+                args
+            );
+        }
+
+        /// clap takes `-e` once at each subcommand level and keeps the
+        /// deepest level's value: with one option before `db` and a second
+        /// one after `db` or `migrate`, Loco's migrations run in the second
+        /// one's environment, so it is the one found.
+        #[test]
+        fn the_deepest_environment_is_found(
+            (outer, outer_option) in "[a-z][a-z0-9_]{0,11}".prop_flat_map(|name| {
+                (Just(name.clone()), environment_named(&name))
+            }),
+            (inner, inner_option) in "[a-z][a-z0-9_]{0,11}".prop_flat_map(|name| {
+                (Just(name.clone()), environment_named(&name))
+            }),
+            after_migrate in any::<bool>(),
+        ) {
+            let mut args = outer_option;
+            args.push("db".to_owned());
+            if after_migrate {
+                args.push("migrate".to_owned());
+                args.extend(inner_option);
+            } else {
+                args.extend(inner_option);
+                args.push("migrate".to_owned());
+            }
+            prop_assert_eq!(
+                db_migrate(&args),
+                Some(DbMigrate { environment: Some(inner) }),
+                "{:?} (outer {})",
+                args,
+                outer
+            );
+        }
+
+        #[test]
+        fn commands_without_db_never_migrate(
+            args in proptest::collection::vec(harmless_arg(), 0..8),
+        ) {
+            prop_assert_eq!(db_migrate(&args), None);
+        }
+
+        /// Both answers come from one parser, and no command that the
+        /// pre-check refuses in production is ever `db migrate`. Without
+        /// `-e` among the words, the ambient environment stands. Half of the
+        /// lists start with `db migrate`, whatever follows, so that the
+        /// property meets it often.
+        #[test]
+        fn db_migrate_is_never_a_refused_command(
+            starts_with_it in any::<bool>(),
+            words in proptest::collection::vec(command_token(), 0..7),
+        ) {
+            let head: &[&str] = if starts_with_it { &["db", "migrate"] } else { &[] };
+            let args: Vec<String> =
+                head.iter().chain(&words).map(|word| (*word).to_owned()).collect();
+            let found = db_migrate(&args);
+            if starts_with_it {
+                prop_assert!(found.is_some(), "{:?}", args);
+            }
+            if let Some(found) = found {
+                prop_assert!(check(&args, PRODUCTION).is_ok(), "{:?}", args);
+                prop_assert_eq!(found.environment, None);
+            }
         }
     }
 }

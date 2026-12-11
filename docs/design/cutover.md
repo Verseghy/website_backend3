@@ -110,7 +110,7 @@ Staging is a namespace on the LAN-only hub cluster (Q42). Only developers use it
 A scheduled job on staging (a Kubernetes CronJob, as in [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md)) runs every night:
 
 1. Load the newest dump into the throwaway MySQL. The dump is taken with `--lock-all-tables`. The copy of the uploads must be at least as new as the dump (section 5.1), or the import fails on V7. How both reach staging is in the private runbook.
-2. Drop and recreate staging's PostgreSQL database, then run the migrations.
+2. Drop and recreate staging's PostgreSQL database, then run the migrations with `backend3-cli db migrate`, which also sets up Loco's job queue table, so staging's running backend3 becomes ready again without a restart ([ADR 0075](adr/0075-loco-s-job-queue-table-set-up-after-the-migrations.md)).
 3. Run the import task against the throwaway MySQL, then the release-1 seed (P14).
 4. Save the import report.
 5. Run the smoke suite against staging's `/api/v1`.

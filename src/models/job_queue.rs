@@ -3,15 +3,16 @@
 //! ([`refuses_writes`], ADR 0003).
 //!
 //! A model module without an entity (ADR 0008 rule 5): Loco creates and
-//! owns the table (`loco_rs::bgworker::pg::initialize_database`), and
-//! Sea-ORM migrations never touch it, so there is no entity to generate.
+//! owns the table (`loco_rs::bgworker::pg::initialize_database`, which every
+//! start runs, and `backend3-cli db migrate` after the migrations, ADR 0075),
+//! and Sea-ORM migrations never touch it, so there is no entity to generate.
 //! Raw queries stay out of controllers (rule 4), so the scrape's one query,
 //! [`jobs_by_status`], lives here and takes its connection and its time limit
 //! as arguments (rule 2). It is a single read-only aggregate: it locks no row,
 //! so it never waits for the worker's `FOR UPDATE SKIP LOCKED` dequeue. Only a
-//! table lock (a migration's or a starting server's `ALTER TABLE`, a `VACUUM
-//! FULL`) or an overloaded server makes it wait, and the time limit covers
-//! those.
+//! table lock (the `ALTER TABLE` of the queue's set-up at a start or after
+//! `db migrate`, a `VACUUM FULL`) or an overloaded server makes it wait, and
+//! the time limit covers those.
 
 use std::time::Duration;
 

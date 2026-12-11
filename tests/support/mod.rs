@@ -640,6 +640,109 @@ pub async fn create_queue_table(ctx: &AppContext) {
         .expect("create pg_loco_queue");
 }
 
+/// The shape of `pg_loco_queue` in the database of `db`, one sorted line per
+/// fact: the table's oid, which changes when the table is dropped and made
+/// again, each column with its type, nullability and default, each index's
+/// definition and each constraint's. Empty when the table does not exist.
+///
+/// Two equal shapes mean that nothing changed the table in between, so a
+/// test can tell a set-up that found nothing to do from one that changed
+/// the table or made it anew.
+///
+/// - `db`: a connection to the database.
+pub async fn queue_table_shape(db: &DatabaseConnection) -> Vec<String> {
+    let sql = "SELECT 'table ' || oid::text FROM pg_class \
+         WHERE oid = to_regclass('public.pg_loco_queue') \
+         UNION ALL SELECT 'column ' || column_name || ' ' || data_type || ' ' || is_nullable \
+             || ' ' || coalesce(column_default, '') \
+         FROM information_schema.columns \
+         WHERE table_schema = 'public' AND table_name = 'pg_loco_queue' \
+         UNION ALL SELECT 'index ' || indexdef FROM pg_indexes \
+         WHERE schemaname = 'public' AND tablename = 'pg_loco_queue' \
+         UNION ALL SELECT 'constraint ' || conname || ' ' || pg_get_constraintdef(oid) \
+         FROM pg_constraint WHERE conrelid = to_regclass('public.pg_loco_queue') \
+         ORDER BY 1";
+    db.query_all_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await
+        .expect("read the queue table's shape")
+        .iter()
+        .map(|row| row.try_get_by_index::<String>(0).expect("a line"))
+        .collect()
+}
+
+/// The jobs in `pg_loco_queue`, as `(id, name, status)` sorted by id.
+///
+/// - `db`: a connection to the database, which must hold the table.
+pub async fn queue_jobs(db: &DatabaseConnection) -> Vec<(String, String, String)> {
+    let sql = "SELECT id, name, status FROM pg_loco_queue ORDER BY id";
+    db.query_all_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await
+        .expect("read the jobs")
+        .iter()
+        .map(|row| {
+            (
+                row.try_get_by_index(0).expect("id"),
+                row.try_get_by_index(1).expect("name"),
+                row.try_get_by_index(2).expect("status"),
+            )
+        })
+        .collect()
+}
+
+/// Runs `test` with the URL of a database of its own, created empty on the
+/// server of `config/test.yaml` (or `DATABASE_URL`), as a database that was
+/// just dropped and created again is: no migration has run and no table
+/// exists, not even the job queue's. Drops the database afterwards, also
+/// when `test` panics, and returns what `test` returned.
+///
+/// Loco makes the database and its name (`_loco_test_...`,
+/// `loco_rs::testing::db::init_test_db_creation`), as for [`with_app`]. The
+/// drop is `DROP DATABASE ... WITH (FORCE)`, which ends the sessions that a
+/// child process or a pool of the test may still hold there, so the test
+/// needs to wait for none of them; PostgreSQL ends only the sessions of this
+/// database.
+///
+/// - `test`: the test body; it gets the database's URL.
+pub async fn with_empty_database<F, Fut, T>(test: F) -> T
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = T>,
+{
+    let config = App::load_config(&loco_rs::environment::Environment::Test)
+        .await
+        .expect("load config/test.yaml");
+    let database = loco_rs::testing::db::init_test_db_creation(&config.database.uri)
+        .expect("name a database of the test's own");
+    database.init_db().await;
+    let url = database.get_connection_str().to_owned();
+    let outcome = AssertUnwindSafe(test(url.clone())).catch_unwind().await;
+    drop_empty_database(&url).await;
+    match outcome {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// Drops the database of `url`, which [`with_empty_database`] created, from
+/// the server's `postgres` database.
+async fn drop_empty_database(url: &str) {
+    let mut root = url::Url::parse(url).expect("the database URL");
+    let name = root.path().trim_start_matches('/').to_owned();
+    assert!(
+        name.starts_with("_loco_test_"),
+        "only a database of the test's own is dropped, not {name:?}"
+    );
+    root.set_path("/postgres");
+    let server = sea_orm::Database::connect(root.as_str())
+        .await
+        .expect("connect to the postgres database");
+    server
+        .execute_unprepared(&format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"))
+        .await
+        .expect("drop the test's database");
+    server.close().await.expect("close the connection");
+}
+
 /// Enqueues one job through Loco's Postgres queue, due `due_in_seconds`
 /// from now (negative: overdue), and returns its id. No worker runs in the
 /// tests, so it stays queued like a job in a process that runs no worker.

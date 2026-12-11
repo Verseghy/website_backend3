@@ -10,14 +10,24 @@
 //! argument that is not `key:value`, which Loco would hand to a task that
 //! never reads it. Both stop the command before any configuration is loaded
 //! or any connection is made.
+//!
+//! After Loco has run `db migrate` without an error, the binary sets up
+//! Loco's job queue table with Loco's own set-up, as a start does, so that a
+//! recreated and migrated database has it before any start (ADR 0075,
+//! `workers::queue_table`). Loco's CLI has no hook after a command, so this
+//! runs here, once `cli::main` has returned.
 
 use std::process::ExitCode;
 
 use backend3::{
     app::App,
     domain::{cli_guard, task_arguments},
+    workers::queue_table,
 };
-use loco_rs::{cli, environment::resolve_from_env};
+use loco_rs::{
+    cli,
+    environment::{Environment, resolve_from_env},
+};
 use migration::Migrator;
 
 /// Exit code of a command refused before Loco runs it: the conventional code of
@@ -40,14 +50,27 @@ async fn main() -> ExitCode {
         eprintln!("Error: {refusal}");
         return ExitCode::from(EXIT_REFUSED);
     }
+    // Read before Loco runs, from the same arguments. The environment
+    // resolves as Loco resolves it in `cli::main`: the `-e` value that clap
+    // keeps (the last one; `cli_guard::db_migrate`), otherwise the ambient
+    // one.
+    let db_migrate = cli_guard::db_migrate(&args).map(|db_migrate| {
+        Environment::from(db_migrate.environment.unwrap_or_else(resolve_from_env))
+    });
 
-    match cli::main::<App, Migrator>().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            // Display, not Debug: the guards' messages are written for
-            // operators and must reach them verbatim.
-            eprintln!("Error: {error}");
-            ExitCode::FAILURE
-        }
+    if let Err(error) = cli::main::<App, Migrator>().await {
+        // Display, not Debug: the guards' messages are written for
+        // operators and must reach them verbatim.
+        eprintln!("Error: {error}");
+        return ExitCode::FAILURE;
     }
+    // Only after Loco ran the command without an error: clap has accepted
+    // the arguments as `db migrate`, and the migrations are applied.
+    if let Some(environment) = db_migrate
+        && let Err(error) = queue_table::after_db_migrate(&environment).await
+    {
+        eprintln!("Error: {error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
