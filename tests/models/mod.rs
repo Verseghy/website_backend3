@@ -11,6 +11,7 @@ mod database_failure;
 mod dishes;
 mod dishes_write;
 mod events;
+mod events_write;
 mod global_trash;
 mod grants;
 mod history;

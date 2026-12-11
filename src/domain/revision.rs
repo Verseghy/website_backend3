@@ -349,6 +349,15 @@ pub trait RevisionSnapshot: Serialize + DeserializeOwned {
     /// revert leaves those out (ADR 0011 §4, "Revert").
     const REFERENCES: &'static [Reference] = &[];
 
+    /// Those of [`RevisionSnapshot::FIELDS`] that hold an instant which the
+    /// admin reads and writes as a Europe/Budapest wall time, such as an
+    /// event's start (ADR 0010, "Wire formats"). The snapshot stores the
+    /// instant, as the column does, an RFC 3339 text in UTC; the history
+    /// sends the wall time instead, as the record's own route does, so that
+    /// the panel compares like with like and a revert loads what the form's
+    /// input holds (`super::history::wall_time_value`).
+    const WALL_TIME_FIELDS: &'static [&'static str] = &[];
+
     /// The upcaster registry: one step from each earlier version to the
     /// next, in order, so [`RevisionSnapshot::SCHEMA_VERSION`] `- 1` steps.
     /// A first version has none.
@@ -510,6 +519,17 @@ pub enum SnapshotTypeError {
         /// The refused table name.
         table: &'static str,
     },
+    /// A wall-time field is not in the allow-list.
+    #[error(
+        "the revision snapshot of {entity_type} names {field:?} in WALL_TIME_FIELDS, but its \
+         FIELDS do not list it"
+    )]
+    UnlistedWallTime {
+        /// The snapshot type's entity type.
+        entity_type: &'static str,
+        /// The unlisted field name.
+        field: &'static str,
+    },
 }
 
 /// Checks the constants of the snapshot type `S` against the rules of
@@ -517,8 +537,8 @@ pub enum SnapshotTypeError {
 /// upcaster step per version step in order, a non-empty allow-list of
 /// distinct `snake_case` names without a secret, whose rich-text columns are
 /// all named as rich text and whose ids are all named as references, no
-/// rich-text field outside that list, and no reference outside it or to
-/// something that is not a table name.
+/// rich-text field outside that list, no reference outside it or to
+/// something that is not a table name, and no wall-time field outside it.
 ///
 /// The model runs it before every write, and each snapshot type's unit test
 /// runs it, so a gap in a registry fails the type's own tests first.
@@ -604,6 +624,11 @@ pub fn check_snapshot_type<S: RevisionSnapshot>() -> Result<(), SnapshotTypeErro
                 field,
                 table,
             });
+        }
+    }
+    for &field in S::WALL_TIME_FIELDS {
+        if !seen.contains(field) {
+            return Err(SnapshotTypeError::UnlistedWallTime { entity_type, field });
         }
     }
     Ok(())
@@ -1313,6 +1338,19 @@ mod tests {
         const RICH_TEXT_FIELDS: &'static [&'static str] = &["content", "body"];
     }
 
+    /// Names `starts_at` as a wall time, which its allow-list lacks.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct UnlistedWallTime {
+        title: String,
+    }
+
+    impl RevisionSnapshot for UnlistedWallTime {
+        const ENTITY_TYPE: &'static str = "notes";
+        const SCHEMA_VERSION: i32 = 1;
+        const FIELDS: &'static [&'static str] = &["title"];
+        const WALL_TIME_FIELDS: &'static [&'static str] = &["starts_at"];
+    }
+
     /// Defines a snapshot type with one field and the references given.
     macro_rules! reference_type {
         ($name:ident, $field:literal, $references:expr) => {
@@ -1581,6 +1619,24 @@ mod tests {
                 entity_type: "notes",
                 field: "body"
             })
+        );
+    }
+
+    #[test]
+    fn a_wall_time_field_must_be_listed() {
+        assert_eq!(
+            check_snapshot_type::<UnlistedWallTime>(),
+            Err(SnapshotTypeError::UnlistedWallTime {
+                entity_type: "notes",
+                field: "starts_at"
+            })
+        );
+        assert_eq!(
+            check_snapshot_type::<UnlistedWallTime>()
+                .unwrap_err()
+                .to_string(),
+            "the revision snapshot of notes names \"starts_at\" in WALL_TIME_FIELDS, but its \
+             FIELDS do not list it"
         );
     }
 

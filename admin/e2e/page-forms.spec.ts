@@ -14,7 +14,8 @@
  * moved out of the live pages with `psql` when the test ends
  * (`database.ts`), its copies too: it no longer takes its slug, and no list
  * shows it. Its title holds none of the terms that `pages.spec.ts` searches
- * for at the same time.
+ * for at the same time. A test that ends with the history open waits until it
+ * shows the revision of its last save (`history.ts`).
  */
 import { randomUUID } from "node:crypto"
 
@@ -22,6 +23,7 @@ import type { Page } from "@playwright/test"
 
 import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
+import { expectNewestInHistory } from "./history.ts"
 import { SEED_PAGES } from "./seed-pages.ts"
 
 /** The pages' endpoint. */
@@ -292,6 +294,8 @@ test.describe("the page forms", () => {
         .locator("tbody tr")
         .first()
     ).toContainText("Visszaállítás egy korábbi változatra")
+    // The revert wrote revision 3, which the panel reads last.
+    await expectNewestInHistory(page, 3)
   })
 })
 

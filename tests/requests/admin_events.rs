@@ -8,8 +8,10 @@
 //! title and description, with the start and the end as the Europe/Budapest
 //! wall times `YYYY-MM-DD HH:MM:SS` of the stored instants, in summer time
 //! and in winter time, their seconds kept. The record route answers a live
-//! event, and `404` for anything else. The writes come with the forms, so
-//! every other method is `405`. Every account and event is invented.
+//! event, and `404` for anything else; each answer carries the event's
+//! version (ADR 0064). The writes are `admin_events_write.rs`'s; the trash
+//! comes with its own slice, so a delete is `405`. Every account and event
+//! is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -28,6 +30,7 @@ use serde_json::{Value, json};
 use crate::support::{
     ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
+    stale_save::unversioned,
     with_server,
 };
 
@@ -142,7 +145,7 @@ async fn edit_events_may_read_events_and_nobody_else() {
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
             let offered = if reads {
-                json!(["list", "show"])
+                json!(["list", "show", "create", "edit", "history"])
             } else {
                 Value::Null
             };
@@ -187,7 +190,7 @@ async fn the_list_answers_live_events_by_start_with_budapest_wall_times() {
         // Exactly the event DTO. In the repeated autumn hour the end, 02:15
         // winter time, reads earlier than the start, 02:45 summer time.
         assert_eq!(
-            response.json::<Value>()["data"],
+            unversioned(response.json::<Value>())["data"],
             json!([
                 {
                     "id": 2,
@@ -394,7 +397,7 @@ async fn the_record_route_answers_a_live_event_and_404_for_anything_else() {
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
         assert_eq!(
-            response.json::<Value>(),
+            unversioned(response.json::<Value>()),
             json!({
                 "id": 5,
                 "title": "Tanévnyitó",
@@ -417,9 +420,9 @@ async fn the_record_route_answers_a_live_event_and_404_for_anything_else() {
 }
 
 #[tokio::test]
-async fn events_have_no_write_route_yet() {
-    // The forms and the trash come with their own slices; until then axum
-    // answers 405 to every other method of the two paths.
+async fn events_have_no_trash_route_yet() {
+    // The trash comes with its own slice; until then axum answers 405 to
+    // every other method of the two paths.
     with_server(|server, ctx| async move {
         write(
             &ctx,
@@ -431,10 +434,11 @@ async fn events_have_no_write_route_yet() {
         .await;
         let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
         for (method, path) in [
-            (Method::POST, LIST.to_owned()),
-            (Method::PUT, format!("{LIST}/1")),
             (Method::DELETE, format!("{LIST}/1")),
             (Method::PATCH, format!("{LIST}/1")),
+            (Method::PUT, LIST.to_owned()),
+            (Method::DELETE, LIST.to_owned()),
+            (Method::POST, format!("{LIST}/1")),
         ] {
             let response = server
                 .method(method.clone(), &path)

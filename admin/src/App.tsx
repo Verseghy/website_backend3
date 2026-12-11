@@ -43,9 +43,9 @@
  * edit forms of the posts („Bejegyzések”) and of the accounts
  * („Felhasználók”), the list and the create and edit forms of the labels
  * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”), of the
- * menu items („Információk menü”, a tree with the forms beside it), of the
- * canteen's dishes („Ételek”) and of the colleagues („Munkatársak”), the
- * lists of the events („Események”), the roles („Szerepkörök”) and the
+ * events („Események”), of the menu items („Információk menü”, a tree with
+ * the forms beside it), of the canteen's dishes („Ételek”) and of the
+ * colleagues („Munkatársak”), the lists of the roles („Szerepkörök”) and the
  * permissions („Jogosultságok”), the media library („Médiatár”), the global
  * trash („Lomtár”), and the activity log („Tevékenységnapló”).
  */
@@ -94,6 +94,7 @@ import { ColleagueList } from "@/resources/colleagues/ColleagueList"
 import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
 import { DishCreate, DishEdit } from "@/resources/dishes/DishForm"
 import { DishList } from "@/resources/dishes/DishList"
+import { EventCreate, EventEdit } from "@/resources/events/EventForm"
 import { EVENTS_RESOURCE } from "@/resources/events/event-handlers"
 import { EventList } from "@/resources/events/EventList"
 import { LABELS_RESOURCE } from "@/resources/labels/label-handlers"
@@ -303,6 +304,8 @@ export function AdminApp({
       <Resource
         name={EVENTS_RESOURCE}
         list={EventList}
+        create={EventCreate}
+        edit={EventEdit}
         recordRepresentation="title"
       />
       <Resource

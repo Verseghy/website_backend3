@@ -15,6 +15,7 @@ mod admin_colleagues_write;
 mod admin_dishes;
 mod admin_dishes_write;
 mod admin_events;
+mod admin_events_write;
 mod admin_history;
 mod admin_labels;
 mod admin_labels_trash;

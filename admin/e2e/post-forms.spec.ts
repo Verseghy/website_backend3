@@ -17,7 +17,9 @@
  * that its form created for good afterwards (`written-posts.ts`); their titles
  * hold none of the terms that `posts.spec.ts` searches for. The list is only
  * opened searched for such a title: the seeded posts have an image that only
- * `posts.spec.ts` writes, and the console guard fails on a missing one.
+ * `posts.spec.ts` writes, and the console guard fails on a missing one. A
+ * test that ends with the history open waits until it shows the revision of
+ * its last save (`history.ts`).
  */
 import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
@@ -25,6 +27,7 @@ import { readFile } from "node:fs/promises"
 import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
+import { expectNewestInHistory } from "./history.ts"
 import { createMediaRoot, imageField, imageFixture } from "./image-field.ts"
 import { purgePosts } from "./written-posts.ts"
 
@@ -322,6 +325,8 @@ test.describe("the post forms", () => {
       body: { label_ids: both, author_name: "Őz szakkör" },
     })
     await expect(entry).toContainText("Visszaállítás egy korábbi változatra")
+    // The revert wrote revision 3, which the panel reads last.
+    await expectNewestInHistory(page, 3)
   })
 
   test("require an index image, which can be replaced and brought back", async ({
@@ -577,6 +582,8 @@ test.describe("the post forms", () => {
     })
     await page.getByRole("button", { name: "Előzmények", exact: true }).click()
     await expect(entry).toContainText("Közzététel visszavonása")
+    // The unpublishing wrote revision 4, which the panel reads last.
+    await expectNewestInHistory(page, 4)
   })
 
   test("offer a draft's preview link once it has an author, copy and replace it, and a published post's address", async ({
@@ -677,6 +684,9 @@ test.describe("the post forms", () => {
       body: { published: false },
     })
     await expect(preview).toHaveValue(link)
+    // The history is still open: the unpublishing wrote revision 4 (a
+    // new preview link writes none), which the panel reads last.
+    await expectNewestInHistory(page, 4)
   })
 
   test("show the server's refusals at their inputs and keep the form", async ({

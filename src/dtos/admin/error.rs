@@ -50,7 +50,9 @@
 //! store: `field_required`, `field_too_long` (`params`: `max`), with the
 //! page's title `field_too_short` (`params`: `min`),
 //! `field_invalid_character`, `field_invalid_color`, with the first calendar
-//! day (the post's) `field_invalid_day` (`params`: `max_year`), since the own
+//! day (the post's) `field_invalid_day` (`params`: `max_year`), with the
+//! first Europe/Budapest wall time (an event's start) `field_invalid_time`,
+//! since the own
 //! account page `field_invalid_email`, with the first entity image (the
 //! authors') `field_unknown_image` and, with the first field that names other
 //! records (the post's labels, parity POS-H11), `field_unavailable_record`,
@@ -96,6 +98,12 @@
 //! and an edit no parent); and `menu.max_depth`, an item below the menu's
 //! two levels. A missing or trashed page or parent is the shared
 //! `field_unavailable_record`.
+//!
+//! The event writes (parity EVT-02, EVT-03; ADR 0010 point 6) add
+//! `event.ends_before_start`, the `422` of an end before the start, on the
+//! field `ends_at`: the events' own, since no other resource has a start and
+//! an end. A time that the spring change skips is the shared
+//! `field_invalid_time` on its field.
 //!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
@@ -344,6 +352,10 @@ pub enum ErrorCode {
     /// 1984 that had no midnight. `field`: the field; `params`: `max_year`,
     /// the last year.
     FieldInvalidDay,
+    /// `422`: a Europe/Budapest wall time of a create or an update cannot be
+    /// stored: the clocks skip it when summer time starts (02:00 to 02:59 on
+    /// the last Sunday of March). `field`: the field.
+    FieldInvalidTime,
     /// `422`: an e-mail address field of a create or an update is no address
     /// that the sign-in screen takes. `field`: the field.
     FieldInvalidEmail,
@@ -449,6 +461,10 @@ pub enum ErrorCode {
     /// levels of the „Információk menü”. `field`: `parent_id`.
     #[serde(rename = "menu.max_depth")]
     MenuMaxDepth,
+    /// `422`: an event's end is before its start, compared as instants.
+    /// `field`: `ends_at`.
+    #[serde(rename = "event.ends_before_start")]
+    EventEndsBeforeStart,
     /// `409`: another account, one in the trash included, already has the
     /// e-mail address, compared without regard to case. `field`: `email`;
     /// `params`: `email`, the address as sent, trimmed.
@@ -676,6 +692,7 @@ impl ErrorCode {
             | Self::FieldInvalidCharacter
             | Self::FieldInvalidColor
             | Self::FieldInvalidDay
+            | Self::FieldInvalidTime
             | Self::FieldInvalidEmail
             | Self::FieldUnknownImage
             | Self::FieldUnavailableRecord
@@ -689,6 +706,7 @@ impl ErrorCode {
             | Self::MenuExternalLinkInvalid
             | Self::MenuCycle
             | Self::MenuMaxDepth
+            | Self::EventEndsBeforeStart
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
@@ -806,6 +824,9 @@ impl ErrorCode {
             Self::FieldInvalidCharacter => "The field holds a character that cannot be stored",
             Self::FieldInvalidColor => "The colour is not of the form #rrggbb",
             Self::FieldInvalidDay => "The day cannot be stored",
+            Self::FieldInvalidTime => {
+                "The time cannot be stored: the clocks skip it when summer time starts"
+            }
             Self::FieldInvalidEmail => "The e-mail address is not valid",
             Self::FieldUnknownImage => "The record never had this image",
             Self::FieldUnavailableRecord => {
@@ -868,6 +889,7 @@ impl ErrorCode {
                 "A menu item cannot be placed under itself or under one of its own items"
             }
             Self::MenuMaxDepth => "The menu has at most two levels",
+            Self::EventEndsBeforeStart => "The event's end is before its start",
             Self::UserEmailTaken => {
                 "Another account already has this e-mail address, compared without regard to case"
             }
@@ -1076,6 +1098,7 @@ mod tests {
             ),
             (ErrorCode::FieldInvalidColor, 422, "field_invalid_color"),
             (ErrorCode::FieldInvalidDay, 422, "field_invalid_day"),
+            (ErrorCode::FieldInvalidTime, 422, "field_invalid_time"),
             (ErrorCode::FieldInvalidEmail, 422, "field_invalid_email"),
             (ErrorCode::FieldUnknownImage, 422, "field_unknown_image"),
             (
@@ -1128,6 +1151,11 @@ mod tests {
             ),
             (ErrorCode::MenuCycle, 422, "menu.cycle"),
             (ErrorCode::MenuMaxDepth, 422, "menu.max_depth"),
+            (
+                ErrorCode::EventEndsBeforeStart,
+                422,
+                "event.ends_before_start",
+            ),
             (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
             (ErrorCode::UserOwnEmail, 403, "user.own_email"),
             (ErrorCode::UserOwnGrants, 403, "user.own_grants"),
@@ -1233,7 +1261,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "event.ends_before_start" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

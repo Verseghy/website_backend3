@@ -45,6 +45,7 @@ use crate::domain::{
     activity::{Action, Actor, media_paths},
     history::{
         RecordState, ShownActor, changed_fields, ordered_fields, reference_ids, revision_actor,
+        wall_time_value,
     },
     list_query::{Collation, Direction, ListQuery, OrderTerm},
     owned_files::{FILE_OWNERS, column_addresses},
@@ -320,6 +321,12 @@ pub async fn revisions_page(
 /// ([`column_addresses`]): the panel compares the two, and a revert sends the
 /// address back (`super::owned_files::kept_image`).
 ///
+/// A field that the admin reads as a Europe/Budapest wall time
+/// ([`RevisionSnapshot::WALL_TIME_FIELDS`], an event's start and end) holds
+/// that wall time, as the record's own route sends it, and not the instant
+/// that the snapshot stores ([`wall_time_value`]): the panel compares the
+/// two, and a revert loads it into the form's input as it is.
+///
 /// - `db`: the connection or transaction to read with.
 /// - `entity_id`: the record's id.
 /// - `revision_no`: the revision's number.
@@ -327,7 +334,9 @@ pub async fn revisions_page(
 /// # Errors
 ///
 /// - [`ModelError::EntityNotFound`] when the record has no such revision;
-/// - [`ModelError::Any`] when the stored snapshot cannot be upcast;
+/// - [`ModelError::Any`] when the stored snapshot cannot be upcast, or holds
+///   a wall-time field that is no instant of whole seconds
+///   ([`crate::domain::history::WallTimeValueError`]);
 /// - [`ModelError::DbErr`] when a query fails.
 pub async fn snapshot_fields<S: RevisionSnapshot>(
     db: &impl ConnectionTrait,
@@ -348,6 +357,9 @@ pub async fn snapshot_fields<S: RevisionSnapshot>(
             .find(|owner| owner.entity == S::ENTITY_TYPE && owner.column == name)
         {
             Some(owner) => column_addresses(owner.folder, &value),
+            None if S::WALL_TIME_FIELDS.contains(&name) => {
+                wall_time_value(name, &value).map_err(ModelError::wrap)?
+            }
             None => value,
         };
         let purged_ids = match S::REFERENCES.iter().find(|named| named.field == name) {

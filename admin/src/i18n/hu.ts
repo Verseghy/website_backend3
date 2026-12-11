@@ -333,6 +333,8 @@ export const hu = {
       pick_color: "Szín kiválasztása",
       // A text in a date input that names no day.
       invalid_day: "Ez nem dátum. Így add meg: 2026. 10. 24.",
+      // A text in a date-and-time input that names no time of a day.
+      invalid_wall_time: "Ez nem időpont. Így add meg: 2026. 10. 24. 14:05",
       // The mark on the tab of a form whose panel has a refused input.
       tab_has_error: "hibás mezővel",
       // The image of a record: its current one, or a chosen file.
@@ -683,8 +685,17 @@ export const hu = {
       fields: {
         title: "Cím",
         description: "Leírás",
+        color: "Szín",
         starts_at: "Kezdete",
         ends_at: "Vége",
+      },
+      // Under the start and the end on the event form (parity EVT-03): the
+      // times are the school's, and a whole-day event is 00:00 to 23:59.
+      help: {
+        starts_at:
+          "Magyarországi idő szerint, például 2026. 10. 24. 14:05. Egész napos eseménynél 00:00: ezt kapja a naptárból választott nap, ha még nincs megadva idő.",
+        ends_at:
+          "Nem lehet a kezdés előtt. Egész napos eseménynél az utolsó nap 23:59: ezt kapja a naptárból választott nap, ha még nincs megadva idő.",
       },
     },
     // The canteen's dishes (ADR 0018 §4): an „étel”, never a „menü”, and
@@ -1578,6 +1589,11 @@ export const hu = {
     // A mistyped year, or one of the few days before 1984 without a midnight.
     field_invalid_day:
       "Ezt a napot nem lehet menteni. Adj meg egy 1984 és %{max_year} közötti napot!",
+    // An event time that the clocks skip when summer time starts: 02:00 to
+    // 02:59 on the last Sunday of March never happens in Hungary (ADR 0010
+    // point 6).
+    field_invalid_time:
+      "Ez az időpont nem létezik: a nyári időszámítás kezdetekor az órák 02:00-ról 03:00-ra ugranak. Adj meg egy másik időpontot!",
     field_invalid_email: "Ez nem érvényes e-mail-cím.",
     // An image address that is neither the record's own nor one of its
     // revisions', for example after another editor's save.
@@ -1669,6 +1685,9 @@ export const hu = {
     "menu.cycle":
       "Egy menüpont nem kerülhet a saját maga vagy egy alárendelt menüpontja alá.",
     "menu.max_depth": "Az Információk menü legfeljebb két szintű lehet.",
+    // An event's end before its start, compared as instants (parity
+    // EVT-02).
+    "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":

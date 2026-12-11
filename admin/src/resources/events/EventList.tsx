@@ -14,8 +14,9 @@
  * title and the description.
  *
  * A text longer than 40 characters is cut, with the whole text in its
- * tooltip (SHR-05). The forms and the trash come with their own slices, so a
- * row opens nothing yet, and the list selects no rows.
+ * tooltip (SHR-05). A row opens the event's edit form (`./EventForm.tsx`),
+ * and „Új” its create form, for an account that the access map offers them.
+ * The trash comes with its own slice, so the list selects no rows yet.
  */
 import type { SortPayload } from "ra-core"
 
@@ -62,7 +63,9 @@ export function EventList() {
       sort={EVENT_LIST_SORT}
       filters={EVENT_LIST_FILTERS}
     >
-      <DataTable<EventResponse> rowClick={false} bulkActionButtons={false}>
+      {/* No rowClick: ra-core then opens the edit form only for an account
+          that the access map offers it. */}
+      <DataTable<EventResponse> bulkActionButtons={false}>
         <DataTable.Col<EventResponse>
           source="title"
           field={TruncatedTextField}

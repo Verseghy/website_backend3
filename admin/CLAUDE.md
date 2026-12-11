@@ -250,7 +250,17 @@ ADR 0005 (bindings) before changing anything here.
   start or end, which the server sends as a Budapest wall time
   (`EventWallTime`, ADR 0010), through `formatWallTime`, which converts
   nothing: never read a wall time as a `Date`, which would put it in the
-  browser's time zone.
+  browser's time zone. A form edits one with `WallTimeInput` of
+  `src/resources/WallTimeInput.tsx`, never the kit's `DateTimeInput`, whose
+  browser input shows the browser's language and clock (`10/24/2026, 2:05 PM`)
+  and turns the value into an instant in the browser's zone: it shows and
+  reads `2026. 10. 24. 14:05` on the 24-hour clock, with the seconds only
+  when they are not zero (`formatWallTimeInput`, so a legacy second survives
+  a save), holds `YYYY-MM-DD HH:MM:SS` or nothing, and gives a day picked in
+  the calendar the time that the field holds, or its `pickedTime` (00:00 for
+  a start, 23:59 for an end: a whole-day event, parity EVT-03). Whether
+  Budapest's clocks show a time is the server's question
+  (`field_invalid_time`).
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice
   to set it to `false` does not apply (the copied files use `import type`, and
   `npm run typecheck` passes with it on).
@@ -740,6 +750,13 @@ more answers goes in Playwright's `[value, options]` form,
 takes any array whose second item is an object for that form, and would read
 only the first answer (`e2e/session-expiry.spec.ts`). The path may be a
 regular expression, for a record whose id the test learns only when it runs.
+A test whose `afterEach` moves the records it wrote out of the live ones, or
+deletes them, ends only once its page reads none of them any more: a read
+sent after that cleanup answers `404`, rightly, and the guard fails the test.
+So a create that opens the edit page waits for that page's read of the new
+record (`save` of `e2e/event-forms.spec.ts`), and a test that ends with the
+history panel open waits until the panel shows the revision of its last save
+(`expectNewestInHistory` of `e2e/history.ts`).
 A test that writes a label names it with `writtenLabelName` of
 `e2e/written-labels.ts`, so that the label list's tests, which run beside
 it, still hold. A test that signs

@@ -6,9 +6,12 @@ import {
   formatDay,
   formatInstant,
   formatWallTime,
+  formatWallTimeInput,
   isInstant,
   isWallTime,
   parseDay,
+  parseWallTime,
+  wallTimeOnDay,
 } from "./dates"
 
 /** Any day the server takes, 0001-01-01 to 9999-12-31, as `YYYY-MM-DD`. */
@@ -235,5 +238,122 @@ describe("formatWallTime", () => {
     ]) {
       expect(formatWallTime(text)).toBe(text)
     }
+  })
+})
+
+describe("parseWallTime", () => {
+  it.each([
+    ["2026. 10. 24. 14:05", "2026-10-24 14:05:00"],
+    ["2026. 10. 24. 14:05:52", "2026-10-24 14:05:52"],
+    ["2026.10.24. 9:05", "2026-10-24 09:05:00"],
+    ["2026.10.24.9:05", "2026-10-24 09:05:00"],
+    ["2026. 1. 5. 0:00", "2026-01-05 00:00:00"],
+    [" 2026. 12. 31. 23:59 ", "2026-12-31 23:59:00"],
+    ["2026-10-24 14:05:00", "2026-10-24 14:05:00"],
+    ["2026-10-24 14:05", "2026-10-24 14:05:00"],
+    ["2026-10-24T14:05", "2026-10-24 14:05:00"],
+    ["2026/10/24 14 : 05", "2026-10-24 14:05:00"],
+    ["2028. 2. 29. 08:00", "2028-02-29 08:00:00"],
+    // The form only: the server refuses a time that the spring change
+    // skips, at the field.
+    ["2026. 03. 29. 02:30", "2026-03-29 02:30:00"],
+  ])("reads %j", (text, wall) => {
+    expect(parseWallTime(text)).toBe(wall)
+  })
+
+  it.each([
+    "",
+    "2026. 10. 24.",
+    "2026-10-24",
+    "14:05",
+    "2026. 10. 24. 14",
+    "2026. 10. 24. 24:00",
+    "2026. 10. 24. 14:60",
+    "2026. 10. 24. 14:05:60",
+    "2026. 10. 24. 14:5",
+    "2026. 10. 24. 2:05 PM",
+    "2026. 2. 29. 08:00",
+    "0000. 01. 01. 00:00",
+    "10/24/2026 14:05",
+    "2026. 10. 2414:05",
+    "2026-10-24 14:05:00Z",
+    "2026-10-24 14:05:00.5",
+  ])("refuses %j", (text) => {
+    expect(parseWallTime(text)).toBeUndefined()
+  })
+
+  it("reads back every wall time that the input writes, and the API's form", () => {
+    fc.assert(
+      fc.property(wallTime, (wall) => {
+        expect(parseWallTime(formatWallTimeInput(wall))).toBe(wall)
+        expect(parseWallTime(wall)).toBe(wall)
+      })
+    )
+  })
+
+  it("answers any text with a wall time or nothing", () => {
+    fc.assert(
+      fc.property(fc.string({ unit: "binary" }), (text) => {
+        const wall = parseWallTime(text)
+        expect(wall === undefined || isWallTime(wall)).toBe(true)
+      })
+    )
+  })
+})
+
+describe("formatWallTimeInput", () => {
+  it.each([
+    ["2026-10-24 14:05:00", "2026. 10. 24. 14:05"],
+    // A legacy picker second stays in sight, and so in the saved value.
+    ["2026-09-01 00:00:52", "2026. 09. 01. 00:00:52"],
+    ["2026-12-01 23:59:00", "2026. 12. 01. 23:59"],
+    ["holnap", "holnap"],
+    ["", ""],
+  ])("writes %j as %j", (wall, text) => {
+    expect(formatWallTimeInput(wall)).toBe(text)
+  })
+
+  it("writes what the lists write, with the seconds only when there are some", () => {
+    fc.assert(
+      fc.property(wallTime, (wall) => {
+        const shown = formatWallTimeInput(wall)
+        expect(shown.startsWith(formatWallTime(wall))).toBe(true)
+        expect(shown === formatWallTime(wall)).toBe(wall.endsWith(":00"))
+      })
+    )
+  })
+})
+
+describe("wallTimeOnDay", () => {
+  it("keeps the time that the input holds", () => {
+    expect(wallTimeOnDay("2026-12-06", "2026-10-24 14:05:52", "00:00:00")).toBe(
+      "2026-12-06 14:05:52"
+    )
+  })
+
+  it("gives a day without a time the whole-day time", () => {
+    for (const current of [undefined, "", "2026. 10. 2"]) {
+      expect(wallTimeOnDay("2026-12-06", current, "23:59:00")).toBe(
+        "2026-12-06 23:59:00"
+      )
+    }
+  })
+
+  it("names no time of a day that is none", () => {
+    for (const day of ["", "2026-02-30", "2026. 12. 06."]) {
+      expect(wallTimeOnDay(day, "2026-10-24 14:05:00", "00:00:00")).toBe(
+        undefined
+      )
+    }
+  })
+
+  it("gives the picked day with the time that it keeps", () => {
+    fc.assert(
+      fc.property(isoDay, wallTime, (day, current) => {
+        expect(wallTimeOnDay(day, current, "00:00:00")).toBe(
+          `${day} ${current.slice(11)}`
+        )
+      })
+    )
   })
 })

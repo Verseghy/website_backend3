@@ -75,7 +75,7 @@ const RECORDS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek',
 
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 7] {
+fn first_revisions() -> [(&'static str, Value); 8] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -117,6 +117,17 @@ fn first_revisions() -> [(&'static str, Value); 7] {
         (
             "menu_items",
             json!({"name": "Rólunk", "kind": "page_link", "page_id": 1, "link": null}),
+        ),
+        // The stored instants of event 1, as the revision holds them.
+        (
+            "events",
+            json!({
+                "title": "Évnyitó",
+                "description": null,
+                "color": "#1E88E5",
+                "starts_at": "2026-09-01T06:00:00Z",
+                "ends_at": "2026-09-01T08:00:00Z",
+            }),
         ),
         ("dishes", json!({"name": "Gulyásleves", "course": "soup"})),
         // The colleague's image stays its bare file name in the history
