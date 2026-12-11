@@ -1,6 +1,6 @@
 # 0066. Reset link steps that outlive a disconnect and end the address lock
 
-- Status: Accepted (2026-12-09)
+- Status: Amended by [0070](0070-temporary-passwords-checked-at-sign-in-and-ending-the-lock.md) (2026-12-10)
 - Decision questions: none: records the maintainer's answers of 2026-12-09 to items D219, D220 and D221 of the third decision register (research: DECISIONS R50 (D219, D220, D221)), on the use of a one-time reset link. It amends [ADR 0057](0057-sign-in-database-steps-that-outlive-a-disconnect.md) §1 and §2, as [ADR 0060](0060-own-e-mail-change-steps-that-outlive-a-disconnect.md) §3 and [ADR 0065](0065-own-account-password-check-steps-that-outlive-a-disconnect.md) §3 give them, and the "Per account" row of [ADR 0023](0023-operations-hardening-rate-limits-monitoring-backups-secrets.md) §3.
 
 ## Context

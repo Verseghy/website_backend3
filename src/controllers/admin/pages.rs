@@ -1,7 +1,11 @@
 //! The information pages, „oldalak”, of the admin API (parity PAGE-01,
 //! PAGE-02; ADR 0018 §2.5): the list, `GET /api/admin/pages`, one page,
-//! `GET /api/admin/pages/{id}`, and the two writes of a page's properties,
-//! `POST /api/admin/pages` (create) and `PUT /api/admin/pages/{id}` (edit).
+//! `GET /api/admin/pages/{id}`, the two writes of a page's properties,
+//! `POST /api/admin/pages` (create) and `PUT /api/admin/pages/{id}` (edit),
+//! and the copy of a page, `POST /api/admin/pages/{id}/clone` (Clone, ADR
+//! 0018 §2.4), a create that takes its values from the source page: a hidden
+//! page with the source's slug and the first free number, which the admin
+//! opens at once.
 //!
 //! The reads follow the shared admin list contract (recipe 11 of the project
 //! skill), as the posts do: the query is checked against
@@ -38,7 +42,8 @@
 //!
 //! Who may call them: the reads ([`READ`]) an account with `edit pages`, or
 //! with `edit menu`, whose menu form picks a page from this list (ADR 0007
-//! §4); the writes ([`WRITE`]) and the history ([`HISTORY`], served by
+//! §4); the writes ([`WRITE`]), the copy among them ("Clone is a create",
+//! ADR 0007 §4), and the history ([`HISTORY`], served by
 //! `super::history`) `edit pages` only (ADR 0018 §2.5: "Every page operation
 //! requires `edit pages`"). The admin route table checks that before any
 //! handler runs, so a refused account's body is never read. The access map
@@ -48,7 +53,7 @@
 //! The record routes read their id as text and answer `404 not_found` for
 //! one that cannot name a page (the public API's id rule,
 //! `crate::domain::v1_params::id`), never axum's plain-text `400`; an edit
-//! reads its id before its body.
+//! reads its id before its body, and the copy reads none.
 
 use axum::{
     Extension, Json,
@@ -79,7 +84,10 @@ use crate::{
     dtos::admin::{
         error::{ErrorCode, ErrorEnvelope},
         list::{ListResponse, list_query_error_envelope},
-        pages::{PageRequest, PageResponse, page_input_envelope, slug_taken_envelope},
+        pages::{
+            PageRequest, PageResponse, clone_slug_taken_envelope, page_input_envelope,
+            slug_taken_envelope,
+        },
         write::UpdateRequest,
     },
     models::{
@@ -293,8 +301,9 @@ pub async fn create(
     };
     let actor = Actor::User(session.user.id);
     // A failed write drops `txn`, which rolls the row, the revision and the
-    // entry back together (ADR 0011 §7).
-    let txn = ctx.db.begin().await?;
+    // entry back together (ADR 0011 §7). `READ COMMITTED`, whatever the
+    // database's default: the retry of a made slug needs it.
+    let txn = pages::begin_new_page(&ctx.db).await?;
     match pages::Model::create(&txn, actor, &input, request_id_of(request_id)).await {
         Ok(page) => {
             txn.commit().await?;
@@ -400,6 +409,73 @@ pub async fn update(
         Some(slug_taken_envelope(&taken.slug))
     } else {
         refusal_envelope(&error)
+    };
+    match refusal {
+        Some(refusal) => {
+            txn.rollback().await?;
+            Ok(envelope_response(refusal))
+        }
+        None => Err(error.into()),
+    }
+}
+
+/// `POST /api/admin/pages/{id}/clone`: copies a live page (Clone, ADR 0018
+/// §2.4), with the copy's revision 1 and its `create` entry, which names the
+/// source page, and answers `201 Created` with the copy.
+///
+/// - `ctx`: the application context; the handler takes the database and the
+///   [`PageLinks`] from it.
+/// - `session`: the checked admin session; its account is the actor, the
+///   copy's `created_by` and `updated_by`.
+/// - `request_id`: Loco's request id, which the revision and the entry
+///   record.
+/// - `id`: the source page's id, as text, or why axum could not read it.
+///
+/// The copy has the source's title, internal note, content and SEO
+/// description, starts hidden, and its slug is the source's with the first
+/// number that no page, live or trashed, has. A body, if one is sent, is not
+/// read, and the request states no version: a copy is a create, which takes
+/// nothing from the form (ADR 0064, recipe 12 step 10 of the project skill).
+///
+/// The refusals: `404 not_found` for an id that cannot name a page or names
+/// none that is live, and `409 page.clone_slug_taken` when other saves took
+/// the made slug twice at the same moment (the one retry of §2.4). A refused
+/// copy writes nothing.
+///
+/// # Errors
+///
+/// An internal error (`500`) when the database fails, including a refused
+/// revision or activity entry, which rolls the whole copy back.
+#[debug_handler]
+pub async fn clone_page(
+    State(ctx): State<AppContext>,
+    session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> HandlerResult {
+    let links = links(&ctx)?;
+    let Some(id) = page_id(id) else {
+        return Ok(error_response(ErrorCode::NotFound));
+    };
+    let actor = Actor::User(session.user.id);
+    // A failed copy drops `txn`, which rolls the row, the revision and the
+    // entry back together (ADR 0011 §7). `READ COMMITTED`, whatever the
+    // database's default: the retry of the made slug needs it.
+    let txn = pages::begin_new_page(&ctx.db).await?;
+    let error = match pages::Model::create_copy(&txn, actor, id, request_id_of(request_id)).await {
+        Ok(copy) => {
+            txn.commit().await?;
+            return Ok(format::render()
+                .status(StatusCode::CREATED)
+                .json(links.response(copy.into()))?);
+        }
+        Err(error) => error,
+    };
+    let refusal = if matches!(error, ModelError::EntityNotFound) {
+        Some(ErrorEnvelope::new(ErrorCode::NotFound))
+    } else {
+        // The index's refusal aborted `txn`; nothing was written.
+        slug_taken(&error).map(|taken| clone_slug_taken_envelope(&taken.slug))
     };
     match refusal {
         Some(refusal) => {

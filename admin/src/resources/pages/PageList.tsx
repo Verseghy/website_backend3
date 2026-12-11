@@ -12,8 +12,10 @@
  * the create form, for an account that the access map offers them
  * (`./PageForm.tsx`). Each row ends with „Megnyitás a honlapon”, the page on
  * the public site, as backend1's „Open” button did (parity PAGE-01), disabled
- * for a hidden page (ADR 0018 §2.5). The list selects no rows: Clone, the
- * trash and the menu item column come with their own slices.
+ * for a hidden page (ADR 0018 §2.5), after „Másolat készítése”, which copies
+ * the page and opens the copy (`./ClonePageButton.tsx`, ADR 0018 §2.4), for an
+ * account that may create pages. The list selects no rows: the trash and the
+ * menu item column come with their own slices.
  */
 import type { SortPayload } from "ra-core"
 import type { MouseEvent } from "react"
@@ -27,6 +29,7 @@ import { useT, type MessageKey } from "@/i18n/keys"
 import { ResourceList } from "@/resources/ResourceList"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
+import { ClonePageButton } from "./ClonePageButton"
 import { OpenOnSiteButton } from "./PageForm"
 
 /**
@@ -67,7 +70,8 @@ function PageState({ published }: { readonly published: boolean }) {
 }
 
 /**
- * The buttons at the end of a row: „Megnyitás a honlapon”.
+ * The buttons at the end of a row: „Másolat készítése” and „Megnyitás a
+ * honlapon”.
  *
  * @returns the buttons, in the row's record context.
  */
@@ -75,12 +79,13 @@ function RowButtons() {
   return (
     <div
       className="flex justify-end gap-2"
-      // A click on the link must open the public page only, not also the
+      // A click on a button or the link must do that only, not also open the
       // row's edit form.
       onClick={(event: MouseEvent) => {
         event.stopPropagation()
       }}
     >
+      <ClonePageButton />
       <OpenOnSiteButton inRow />
     </div>
   )

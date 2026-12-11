@@ -20,6 +20,7 @@ import {
   createUserHandlers,
   parseResetLink,
   parseSignInLock,
+  parseTemporaryPassword,
   parseUser,
   userEditRequest,
   userRequest,
@@ -136,6 +137,29 @@ describe("parseResetLink", () => {
     ["an expiry that is no instant", { ...issued, expires_at: "holnap" }],
   ])("refuses %s", (_case, value) => {
     expect(parseResetLink(value)).toBeUndefined()
+  })
+})
+
+describe("parseTemporaryPassword", () => {
+  const issued = {
+    password: "ABCDEFGHJKLMNPQR",
+    expires_at: "2026-12-13T10:00:00Z",
+  }
+
+  it("reads the password and its expiry, and nothing else", () => {
+    expect(parseTemporaryPassword({ ...issued, id: 7 })).toEqual(issued)
+  })
+
+  it.each([
+    ["no object", null],
+    ["a list", [issued.password, issued.expires_at]],
+    ["no password", { ...issued, password: undefined }],
+    ["an empty password", { ...issued, password: "" }],
+    ["a password that is no text", { ...issued, password: 42 }],
+    ["no expiry", { ...issued, expires_at: undefined }],
+    ["an expiry that is no instant", { ...issued, expires_at: "holnap" }],
+  ])("refuses %s", (_case, value) => {
+    expect(parseTemporaryPassword(value)).toBeUndefined()
   })
 })
 

@@ -71,6 +71,7 @@ pub mod history;
 pub mod labels;
 pub mod media;
 pub mod media_library;
+pub mod menu_items;
 pub mod origin;
 pub mod pages;
 pub mod post_links;

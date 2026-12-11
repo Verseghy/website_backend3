@@ -3,8 +3,9 @@
  * ADR 0006 §7): the name and the e-mail address, both required, and on the
  * edit page the roles and the extra permissions (`GrantInputs.tsx`). A new
  * account starts without either. An account is deactivated in the list and on
- * its page (`AccountStateButtons.tsx`). The temporary password comes with its
- * own slice.
+ * its page (`AccountStateButtons.tsx`). The edit page offers the two
+ * credentials for another account, „Jelszó-visszaállító link” and „Ideiglenes
+ * jelszó” (`CredentialButtons.tsx`).
  *
  * - A new account has no password, so the create page says what comes next
  *   (ADR 0006 §5).
@@ -45,7 +46,7 @@ import {
 import { MoveToTrashButton } from "@/resources/trash/TrashButtons"
 
 import { GrantInputs } from "./GrantInputs"
-import { ResetLinkButton } from "./ResetLinkButton"
+import { ResetLinkButton, TemporaryPasswordButton } from "./CredentialButtons"
 import { ACCOUNT_DELETE } from "./user-fields"
 import { USERS_RESOURCE } from "./user-handlers"
 
@@ -220,6 +221,7 @@ export function UserEdit() {
       actions={
         <div className="flex flex-wrap justify-end gap-2">
           <ResetLinkButton />
+          <TemporaryPasswordButton />
           <MoveToTrashButton leadsToList consequence={ACCOUNT_DELETE} />
         </div>
       }

@@ -74,7 +74,7 @@ fn invented_codes() -> Vec<RecoveryCode> {
 
 /// Stores [`invented_codes`] as the recovery codes of `user`, as a
 /// confirmation stores its set, and returns them as the admin shows them.
-async fn with_codes(ctx: &AppContext, user: &Model) -> Vec<String> {
+pub(super) async fn with_codes(ctx: &AppContext, user: &Model) -> Vec<String> {
     let codes = invented_codes();
     // Hashes of invented codes that protect nothing.
     let hashes: Vec<String> = codes
@@ -91,7 +91,7 @@ async fn with_codes(ctx: &AppContext, user: &Model) -> Vec<String> {
 
 /// Posts the recovery code `code` to the code step with the `Cookie` header
 /// `cookie`.
-async fn recovery_step(
+pub(super) async fn recovery_step(
     server: &axum_test::TestServer,
     cookie: &str,
     code: &str,
@@ -100,7 +100,7 @@ async fn recovery_step(
 }
 
 /// How many of the stored recovery codes are used.
-async fn used_codes(ctx: &AppContext) -> u64 {
+pub(super) async fn used_codes(ctx: &AppContext) -> u64 {
     user_recovery_codes::Entity::find()
         .filter(user_recovery_codes::Column::UsedAt.is_not_null())
         .count(&ctx.db)

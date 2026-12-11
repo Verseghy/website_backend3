@@ -1,6 +1,6 @@
 # 0067. Two-factor sign-in code steps that outlive a disconnect
 
-- Status: Accepted (2026-12-09)
+- Status: Amended by [0072](0072-a-script-s-sign-in-code-check-that-outlives-a-disconnect.md) and [0074](0074-the-database-steps-of-a-sign-in-with-a-recovery-code.md) (2026-12-10)
 - Decision questions: none: records the maintainer's answer of 2026-12-09 to item D229 of the third decision register (research: DECISIONS R51 (D229)), on the code step of a two-factor sign-in whose client disconnects. It amends [ADR 0057](0057-sign-in-database-steps-that-outlive-a-disconnect.md) §1 and §2, as [ADR 0060](0060-own-e-mail-change-steps-that-outlive-a-disconnect.md) §3, [ADR 0065](0065-own-account-password-check-steps-that-outlive-a-disconnect.md) §3 and [ADR 0066](0066-reset-link-steps-that-outlive-a-disconnect-and-end-the-addre.md) §5 give them.
 
 ## Context

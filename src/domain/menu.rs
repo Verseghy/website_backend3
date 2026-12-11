@@ -1,0 +1,1174 @@
+//! The pure rules of the „Információk menü” and its entries, the menu items,
+//! „menüpontok” (parity MENU-01, MENU-02; ADR 0011 §4, ADR 0018 §3, ADR
+//! 0020, ADR 0021 §6).
+//!
+//! - The list contract of `GET /api/admin/menu-items` ([`LIST`]): the fields
+//!   a list of menu items may be sorted on and the filters it takes.
+//! - The properties of a menu item save ([`MenuItemInput::check`], ADR 0018
+//!   §3.2): a name of 1 to [`NAME_MAX_CHARS`] characters, trimmed and checked
+//!   with the shared input rules of `super::input` (SHR-09, SHR-13), and the
+//!   target that the [`MenuItemKind`] asks for: a page for a `page_link`, a
+//!   path of the public site for an `internal_link` ([`is_internal_link`]),
+//!   an absolute `http` or `https` address for an `external_link`
+//!   ([`is_external_link`]), each link at most [`LINK_MAX_CHARS`]
+//!   characters. Every limit and CHECK of the `menu_items` table is checked
+//!   here, so a value the database would refuse is a field error first,
+//!   never a server error.
+//! - The rules that need a stored record, applied by the model to what it
+//!   read: the linked page must be live, a hidden one included, which the
+//!   admin flags ([`check_linked_page`]), and the parent must be live, must
+//!   not be the item itself, and must leave the item within
+//!   [`MENU_MAX_DEPTH`] levels ([`check_parent`], [`fits_depth`]).
+//! - The revision snapshot of a menu item ([`MenuItemRevision`], version 1),
+//!   which every create and update writes (ADR 0011 §4).
+//!
+//! The terms are ADR 0021 §6's: the menu is the „Információk menü”, an
+//! entry a „menüpont”, and a top-level item with children a „menücsoport”.
+//! The tree, the moves and the trash of menu items come with their own
+//! slices; the generic tree functions of ADR 0018 §3.2 (descendants, cycles
+//! through descendants, renumbering) come with the moves, which are the only
+//! writes that change a parent.
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use super::{
+    input::{self, FieldError, FieldRule},
+    list_query::{Direction, FilterKey, ListSpec, SortKey},
+    revision::{Reference, RevisionSnapshot},
+};
+
+/// The name field of a menu item save, as the request DTO spells it
+/// (`dtos::admin::menu_items::MenuItemCreateRequest`), and its column: the
+/// label that the site shows.
+pub const NAME_FIELD: &str = "name";
+
+/// The kind field of a menu item save and its column (ADR 0018 §3.1).
+pub const KIND_FIELD: &str = "kind";
+
+/// The linked page of a `page_link`, and its column.
+pub const PAGE_ID_FIELD: &str = "page_id";
+
+/// The path or address of an `internal_link` or an `external_link`, and its
+/// column.
+pub const LINK_FIELD: &str = "link";
+
+/// The parent of a new menu item, and its column; none for a top-level item.
+pub const PARENT_ID_FIELD: &str = "parent_id";
+
+/// The most characters a menu item's name has, once trimmed: backend1's
+/// `varchar(100)` (ADR 0018 §3.1).
+pub const NAME_MAX_CHARS: usize = 100;
+
+/// The most characters a menu item's link has, once trimmed (ADR 0018 §3.1).
+pub const LINK_MAX_CHARS: usize = 255;
+
+/// The most levels of the „Információk menü”: a menücsoport and its
+/// menüpontok. ADR 0018 §3.2 keeps it one constant; both public frontends
+/// render exactly two levels (ADR 0018, "Menu").
+pub const MENU_MAX_DEPTH: u8 = 2;
+
+/// What a menu item links (ADR 0018 §3.1), the values of the `kind` column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MenuItemKind {
+    /// A page of the site, by its id (`page_id`): the public site links it at
+    /// `/information/<slug>`.
+    PageLink,
+    /// A path of the public site (`link`), such as `/misc/colleagues`.
+    InternalLink,
+    /// The address of another site (`link`), such as `https://example.org/`.
+    ExternalLink,
+}
+
+impl MenuItemKind {
+    /// Every kind, in the order the menu form offers them.
+    pub const ALL: [Self; 3] = [Self::PageLink, Self::InternalLink, Self::ExternalLink];
+
+    /// The kind as the `kind` column, the revision and the wire spell it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PageLink => "page_link",
+            Self::InternalLink => "internal_link",
+            Self::ExternalLink => "external_link",
+        }
+    }
+
+    /// The kind that `text` spells ([`MenuItemKind::as_str`]), exactly.
+    ///
+    /// - `text`: a stored `kind`.
+    ///
+    /// `None` for any other text, which the table's CHECK
+    /// (`menu_items_kind_known`) keeps out of the column.
+    #[must_use]
+    pub fn from_stored(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    /// Whether the kind links a page, so the item stores `page_id` and no
+    /// `link`; the two other kinds store a `link` and no `page_id`.
+    #[must_use]
+    pub const fn links_a_page(self) -> bool {
+        matches!(self, Self::PageLink)
+    }
+}
+
+/// What a checked menu item links: the one target that its kind asks for,
+/// so a value with both a page and a link, or with neither, cannot be built
+/// (the two shape CHECKs of ADR 0018 §3.1).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MenuTarget {
+    /// A `page_link` to the page with this id.
+    Page(i64),
+    /// An `internal_link` to this path ([`is_internal_link`]).
+    Internal(String),
+    /// An `external_link` to this address ([`is_external_link`]).
+    External(String),
+}
+
+impl MenuTarget {
+    /// The kind of the target.
+    #[must_use]
+    pub const fn kind(&self) -> MenuItemKind {
+        match self {
+            Self::Page(_) => MenuItemKind::PageLink,
+            Self::Internal(_) => MenuItemKind::InternalLink,
+            Self::External(_) => MenuItemKind::ExternalLink,
+        }
+    }
+
+    /// The linked page's id, the `page_id` to store; `None` for a link.
+    #[must_use]
+    pub const fn page_id(&self) -> Option<i64> {
+        match self {
+            Self::Page(id) => Some(*id),
+            Self::Internal(_) | Self::External(_) => None,
+        }
+    }
+
+    /// The path or address, the `link` to store; `None` for a page link.
+    #[must_use]
+    pub fn link(&self) -> Option<&str> {
+        match self {
+            Self::Page(_) => None,
+            Self::Internal(link) | Self::External(link) => Some(link),
+        }
+    }
+}
+
+/// Why a menu item save was refused before the database was asked, by
+/// [`MenuItemInput::check`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum MenuItemInputError {
+    /// A field broke one of the rules that every resource shares: an empty
+    /// name or a missing target ([`FieldRule::Required`]), a NUL, or a text
+    /// that is too long.
+    #[error(transparent)]
+    Field(#[from] FieldError),
+    /// The save sent a value for the target field that its kind does not
+    /// use: a link for a `page_link`, or a page for one of the two link
+    /// kinds. The table's shape CHECKs would refuse the row, and quietly
+    /// dropping the value would store something else than the editor saw,
+    /// so it is refused on that field (`menu.kind_mismatch`).
+    #[error("{field} has a value, but the menu item's kind does not use it; send null")]
+    KindMismatch {
+        /// The field that has the value, [`PAGE_ID_FIELD`] or [`LINK_FIELD`].
+        field: &'static str,
+    },
+    /// The link of an `internal_link` is no path of the public site
+    /// ([`is_internal_link`]; `menu.internal_link_invalid`).
+    #[error(
+        "{LINK_FIELD} of an internal link must start with a single / and hold no white space \
+         or control character"
+    )]
+    InternalLinkInvalid,
+    /// The link of an `external_link` is no absolute `http` or `https`
+    /// address with a host ([`is_external_link`];
+    /// `menu.external_link_invalid`).
+    #[error(
+        "{LINK_FIELD} of an external link must be an absolute http:// or https:// address with \
+         a host and without white space"
+    )]
+    ExternalLinkInvalid,
+}
+
+impl MenuItemInputError {
+    /// The field that the refusal names, as the request DTO spells it.
+    #[must_use]
+    pub const fn field(&self) -> &'static str {
+        match self {
+            Self::Field(error) => error.field,
+            Self::KindMismatch { field } => field,
+            Self::InternalLinkInvalid | Self::ExternalLinkInvalid => LINK_FIELD,
+        }
+    }
+}
+
+/// The properties of a menu item save, checked and trimmed: what a create or
+/// an update writes from the request, and nothing else (parity SHR-10). The
+/// parent of a create is checked against the stored menu ([`check_parent`]);
+/// an update never moves an item (ADR 0018 §3.3).
+///
+/// The only way to build one is [`MenuItemInput::check`], so a value that
+/// reaches the model has passed every rule; its fields are private for that
+/// reason.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MenuItemInput {
+    /// The trimmed name, 1 to [`NAME_MAX_CHARS`] characters, without U+0000.
+    name: String,
+    /// What the item links.
+    target: MenuTarget,
+}
+
+impl MenuItemInput {
+    /// Checks the properties of a menu item save, in the order the menu form
+    /// shows them, and returns the values to store.
+    ///
+    /// - `name`: the name as the request sent it.
+    /// - `kind`: what the item links.
+    /// - `page_id`: the linked page as the request sent it: required for a
+    ///   `page_link`, `null` for the other kinds. Whether the page exists and
+    ///   is live is the model's to ask ([`check_linked_page`]).
+    /// - `link`: the path or address as the request sent it: required for an
+    ///   `internal_link` or an `external_link`, `null` (or empty) for a
+    ///   `page_link`.
+    ///
+    /// The name and the link are trimmed; a link is otherwise stored as
+    /// typed, never normalised, so the editor sees the address that the site
+    /// gets. A link that is empty once trimmed counts as none, as every
+    /// optional text does (SHR-09).
+    ///
+    /// # Errors
+    ///
+    /// The [`MenuItemInputError`] of the first field that breaks a rule: the
+    /// name (`super::input::required_text`, [`NAME_MAX_CHARS`]), then the
+    /// target: a missing page or link ([`FieldRule::Required`] on
+    /// [`PAGE_ID_FIELD`] or [`LINK_FIELD`]), a value in the field the kind
+    /// does not use ([`MenuItemInputError::KindMismatch`]), a link that the
+    /// shared rules refuse ([`LINK_MAX_CHARS`]), and a link that is no path
+    /// or address of its kind.
+    pub fn check(
+        name: &str,
+        kind: MenuItemKind,
+        page_id: Option<i64>,
+        link: Option<&str>,
+    ) -> Result<Self, MenuItemInputError> {
+        let name = input::required_text(NAME_FIELD, name, NAME_MAX_CHARS)?;
+        let link = input::optional_text(LINK_FIELD, link, LINK_MAX_CHARS);
+        let target = match kind {
+            MenuItemKind::PageLink => {
+                let page_id =
+                    page_id.ok_or_else(|| FieldError::new(PAGE_ID_FIELD, FieldRule::Required))?;
+                // An empty link is none; any other text, even one the shared
+                // rules would refuse, is a value the kind does not use.
+                if !matches!(link, Ok(None)) {
+                    return Err(MenuItemInputError::KindMismatch { field: LINK_FIELD });
+                }
+                MenuTarget::Page(page_id)
+            }
+            MenuItemKind::InternalLink | MenuItemKind::ExternalLink => {
+                let link = link?.ok_or_else(|| FieldError::new(LINK_FIELD, FieldRule::Required))?;
+                if page_id.is_some() {
+                    return Err(MenuItemInputError::KindMismatch {
+                        field: PAGE_ID_FIELD,
+                    });
+                }
+                if kind == MenuItemKind::InternalLink {
+                    if !is_internal_link(&link) {
+                        return Err(MenuItemInputError::InternalLinkInvalid);
+                    }
+                    MenuTarget::Internal(link)
+                } else {
+                    if !is_external_link(&link) {
+                        return Err(MenuItemInputError::ExternalLinkInvalid);
+                    }
+                    MenuTarget::External(link)
+                }
+            }
+        };
+        Ok(Self { name, target })
+    }
+
+    /// The checked name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What the item links.
+    #[must_use]
+    pub const fn target(&self) -> &MenuTarget {
+        &self.target
+    }
+}
+
+/// Whether `text` is a path of the public site that an `internal_link` may
+/// hold (ADR 0018 §3.2): it starts with `/`, its second character is neither
+/// `/` nor `\`, and it holds no white space and no control character.
+///
+/// - `text`: the trimmed link.
+///
+/// A link that starts with `//` is a protocol-relative address of another
+/// host, not a path. A browser reads `/\` the same way: the URL standard
+/// (WHATWG) treats `\` like `/` in `http` and `https` addresses, so `/\host`
+/// would leave the site as `//host` does; the rule refuses both. White space
+/// is any Unicode white space (`char::is_whitespace`), which also covers the
+/// characters the admin's `trim` removes (`super::input::is_trimmed`).
+#[must_use]
+pub fn is_internal_link(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next() == Some('/')
+        && !matches!(chars.next(), Some('/' | '\\'))
+        && !text.chars().any(is_space_or_control)
+}
+
+/// Whether `text` is an address that an `external_link` may hold (ADR 0018
+/// §3.2): an absolute `http` or `https` URL with a host.
+///
+/// - `text`: the trimmed link.
+///
+/// The text must start with `http://` or `https://` (the scheme in any case)
+/// and a host, not a third `/` or a `\`; hold no white space and no control
+/// character; and parse as a URL (the `url` crate, which implements the
+/// WHATWG URL standard that browsers follow) with a non-empty host. The form
+/// is checked on the text itself because the standard's parser forgives
+/// forms such as `http:example.org`, `http:\\example.org` or
+/// `https:///example.org`, which it reads as `http://example.org/`; the
+/// stored text is what the site puts into its links, so only the plain form
+/// is taken.
+#[must_use]
+pub fn is_external_link(text: &str) -> bool {
+    let rest = ["http://", "https://"].iter().find_map(|prefix| {
+        text.get(..prefix.len())
+            .filter(|start| start.eq_ignore_ascii_case(prefix))
+            .map(|_| &text[prefix.len()..])
+    });
+    rest.is_some_and(|rest| !rest.starts_with(['/', '\\']))
+        && !text.chars().any(is_space_or_control)
+        && Url::parse(text).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some_and(|host| !host.is_empty())
+        })
+}
+
+/// Whether a link may not hold `c`: any Unicode white space, a character
+/// that the admin's `trim` removes (`super::input::is_trimmed`, which adds
+/// U+FEFF), or a control character, which a link could only hold by mistake
+/// and which a browser would drop or refuse.
+fn is_space_or_control(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || input::is_trimmed(c)
+}
+
+/// What the model read of the page that a `page_link` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LinkedPage {
+    /// Whether the page is live, not in the trash.
+    pub live: bool,
+    /// Whether the page is published; `false` for a hidden one.
+    pub published: bool,
+}
+
+/// Whether the public site shows a menu item's page: ADR 0018 §3.5 leaves a
+/// `page_link` to a hidden page out of the public menu, so the admin flags
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PageVisibility {
+    /// The page is published; the public menu shows the item.
+    Published,
+    /// The page is hidden; the save is allowed, but the public menu leaves
+    /// the item out until the page is published.
+    Hidden,
+}
+
+/// Checks the page that a `page_link` save names (ADR 0018 §3.2): it must
+/// exist and be live; a hidden page is allowed and flagged.
+///
+/// - `page`: what the model read of the page, `None` when no page has the
+///   id.
+///
+/// # Errors
+///
+/// A [`FieldError`] on [`PAGE_ID_FIELD`] with
+/// [`FieldRule::UnavailableRecord`] when the page is missing or in the
+/// trash.
+pub fn check_linked_page(page: Option<LinkedPage>) -> Result<PageVisibility, FieldError> {
+    match page {
+        Some(LinkedPage {
+            live: true,
+            published,
+        }) => Ok(if published {
+            PageVisibility::Published
+        } else {
+            PageVisibility::Hidden
+        }),
+        Some(LinkedPage { live: false, .. }) | None => {
+            Err(FieldError::new(PAGE_ID_FIELD, FieldRule::UnavailableRecord))
+        }
+    }
+}
+
+/// What the model read of the menu item that a save names as its parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ParentItem {
+    /// The parent's id.
+    pub id: i64,
+    /// Whether the parent is live, not in the trash.
+    pub live: bool,
+    /// The parent's depth in the menu: 1 for a top-level item, one more for
+    /// each ancestor (ADR 0018 §3.2). The model may stop counting above
+    /// [`MENU_MAX_DEPTH`], because any depth from there is refused alike.
+    pub depth: u8,
+}
+
+/// Why a parent was refused, by [`check_parent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum MenuParentError {
+    /// No menu item has the id, or it is in the trash
+    /// (`field_unavailable_record`).
+    #[error("{PARENT_ID_FIELD} names a menu item that does not exist or is in the trash")]
+    Unavailable,
+    /// The parent is the item itself (`menu.cycle`). The moves also refuse
+    /// one of the item's descendants, which needs the tree (ADR 0018 §3.2).
+    #[error("{PARENT_ID_FIELD} names the menu item itself")]
+    Cycle,
+    /// Under the parent, the item would be deeper than [`MENU_MAX_DEPTH`]
+    /// levels (`menu.max_depth`).
+    #[error("{PARENT_ID_FIELD}: the menu has at most {MENU_MAX_DEPTH} levels")]
+    MaxDepth,
+}
+
+/// Whether a subtree of `subtree_height` levels fits under a parent at
+/// `parent_depth` (ADR 0018 §3.2): `depth(new parent) + height(subtree) ≤`
+/// [`MENU_MAX_DEPTH`].
+///
+/// - `parent_depth`: the new parent's depth, 1 for a top-level item, 0 for
+///   no parent (the top level itself).
+/// - `subtree_height`: the levels of the item with its descendants, 1 for a
+///   single item.
+///
+/// The sum is taken without overflow, so any depth counts.
+#[must_use]
+pub const fn fits_depth(parent_depth: u8, subtree_height: u8) -> bool {
+    match parent_depth.checked_add(subtree_height) {
+        Some(depth) => depth <= MENU_MAX_DEPTH,
+        None => false,
+    }
+}
+
+/// Checks the parent of a single item (ADR 0018 §3.2): the parent exists, is
+/// live, is not the item itself, and keeps the item within
+/// [`MENU_MAX_DEPTH`] levels.
+///
+/// - `item`: the item's own id, or `None` for a new item, which no parent
+///   can be.
+/// - `parent`: what the model read of the parent, `None` when no menu item
+///   has the requested id. A top-level item has no parent to check.
+///
+/// The item is a single one, of height 1: a create adds one without
+/// children, and only a move, which comes with the tree, moves a subtree.
+///
+/// # Errors
+///
+/// The [`MenuParentError`] of the first rule broken, in the order above.
+pub fn check_parent(item: Option<i64>, parent: Option<ParentItem>) -> Result<(), MenuParentError> {
+    let parent = match parent {
+        Some(parent) if parent.live => parent,
+        Some(_) | None => return Err(MenuParentError::Unavailable),
+    };
+    if item == Some(parent.id) {
+        return Err(MenuParentError::Cycle);
+    }
+    if !fits_depth(parent.depth, 1) {
+        return Err(MenuParentError::MaxDepth);
+    }
+    Ok(())
+}
+
+/// The revision snapshot of a menu item (ADR 0011 §4), version 1: what a
+/// save writes, as stored after it, in the order of the menu form.
+///
+/// The place in the menu, `parent_id` and `position`, is not in it: an
+/// update never moves an item (ADR 0018 §3.3), so a revert gives the form
+/// its name and its target back and leaves the item where it is. The moves
+/// write their own `reorder` entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MenuItemRevision {
+    /// The item's name.
+    pub name: String,
+    /// The item's kind, as [`MenuItemKind::as_str`] spells it.
+    pub kind: String,
+    /// The linked page of a `page_link`, `None` for the other kinds.
+    pub page_id: Option<i64>,
+    /// The path or address of a link, `None` for a `page_link`.
+    pub link: Option<String>,
+}
+
+impl RevisionSnapshot for MenuItemRevision {
+    const ENTITY_TYPE: &'static str = "menu_items";
+    const SCHEMA_VERSION: i32 = 1;
+    const FIELDS: &'static [&'static str] = &[NAME_FIELD, KIND_FIELD, PAGE_ID_FIELD, LINK_FIELD];
+    const REFERENCES: &'static [Reference] = &[Reference {
+        field: PAGE_ID_FIELD,
+        table: "pages",
+    }];
+}
+
+/// What the admin list of menu items accepts (the shared list contract of
+/// `super::list_query`), for the flat „Információk menü” screen until the
+/// tree lands.
+///
+/// - Sort fields: the name, the kind, the menücsoport's name, the position
+///   among the siblings, the last change, and `id`; the texts in the
+///   Hungarian alphabet (ADR 0020 §4).
+/// - Default order: the newest item first, by id, as backend1 listed them
+///   (SHR-03; research: SYNTHESIS §3.6.1).
+/// - Filters: `id`, for ra-core's `getMany`; the search box, `q`, over the
+///   name, the link, the linked page's title and the menücsoport's name,
+///   the texts that the list shows (ADR 0020 §3, SHR-04); `parent_id`, the
+///   items of one menücsoport, which sorted by `position` are its order on
+///   the site; and `top_level`, the items without a parent, which the form
+///   offers as menücsoportok.
+///
+/// The field names are those of the menu item DTO
+/// (`dtos::admin::menu_items::MenuItemResponse`), because ra-core sorts on a
+/// record's fields. The joined columns need the joins of
+/// `models::menu_items`: `pages` for the linked page and `parents`, the
+/// table again, for the parent.
+pub const LIST: ListSpec = ListSpec {
+    sort_keys: &[
+        SortKey::text("name", "name"),
+        SortKey::plain("kind", "kind"),
+        SortKey::text("parent_name", "parents.name"),
+        SortKey::plain("position", "position"),
+        SortKey::plain("updated_at", "updated_at"),
+        SortKey::plain("id", "id"),
+    ],
+    default_sort: "id",
+    default_direction: Direction::Desc,
+    filters: &[
+        FilterKey::ids("id", "id"),
+        FilterKey::search(&["name", "link", "pages.title", "parents.name"]),
+        FilterKey::ids("parent_id", "parent_id"),
+        FilterKey::is_null("top_level", "parent_id"),
+    ],
+};
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::domain::{
+        input::{NUL, char_count, trim},
+        list_query::{Collation, FilterValue, ListQueryError, OrderTerm, parse},
+        revision::{check_snapshot_type, read_snapshot, snapshot_object},
+    };
+
+    /// The refusal of `rule` on `field`.
+    fn refused(field: &'static str, rule: FieldRule) -> MenuItemInputError {
+        MenuItemInputError::Field(FieldError::new(field, rule))
+    }
+
+    /// `MenuItemInput::check` of an item named „Rólunk” of `kind` with
+    /// `page_id` and `link`.
+    fn target(
+        kind: MenuItemKind,
+        page_id: Option<i64>,
+        link: Option<&str>,
+    ) -> Result<MenuItemInput, MenuItemInputError> {
+        MenuItemInput::check("Rólunk", kind, page_id, link)
+    }
+
+    #[test]
+    fn the_kinds_are_spelt_as_the_column_and_read_back_exactly() {
+        assert_eq!(
+            MenuItemKind::ALL.map(MenuItemKind::as_str),
+            ["page_link", "internal_link", "external_link"]
+        );
+        for kind in MenuItemKind::ALL {
+            assert_eq!(MenuItemKind::from_stored(kind.as_str()), Some(kind));
+        }
+        for text in ["", "Page_link", "page_link ", "page-link", "link"] {
+            assert_eq!(MenuItemKind::from_stored(text), None, "{text:?}");
+        }
+        assert!(MenuItemKind::PageLink.links_a_page());
+        assert!(!MenuItemKind::InternalLink.links_a_page());
+        assert!(!MenuItemKind::ExternalLink.links_a_page());
+    }
+
+    #[test]
+    fn a_page_link_stores_its_page_and_no_link() {
+        let input = MenuItemInput::check("  Rólunk ", MenuItemKind::PageLink, Some(7), None)
+            .expect("valid");
+        assert_eq!(input.name(), "Rólunk");
+        assert_eq!(input.target(), &MenuTarget::Page(7));
+        assert_eq!(input.target().kind(), MenuItemKind::PageLink);
+        assert_eq!(
+            (input.target().page_id(), input.target().link()),
+            (Some(7), None)
+        );
+        // An empty link is none (SHR-09).
+        for empty in ["", "  ", "\t"] {
+            assert_eq!(
+                target(MenuItemKind::PageLink, Some(7), Some(empty)),
+                Ok(input.clone()),
+                "{empty:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_internal_and_an_external_link_store_their_link_trimmed_and_no_page() {
+        let internal = target(MenuItemKind::InternalLink, None, Some(" /hirek?oldal=2 "))
+            .expect("an internal link");
+        assert_eq!(
+            internal.target(),
+            &MenuTarget::Internal("/hirek?oldal=2".to_owned())
+        );
+        assert_eq!(
+            (internal.target().page_id(), internal.target().link()),
+            (None, Some("/hirek?oldal=2"))
+        );
+        let external = target(
+            MenuItemKind::ExternalLink,
+            None,
+            Some("HTTPS://Example.org/Ünnep#x"),
+        )
+        .expect("an external link");
+        // Stored as typed: never normalised to the parser's form.
+        assert_eq!(
+            external.target(),
+            &MenuTarget::External("HTTPS://Example.org/Ünnep#x".to_owned())
+        );
+        assert_eq!(external.target().kind(), MenuItemKind::ExternalLink);
+    }
+
+    #[test]
+    fn each_kind_requires_its_own_target() {
+        assert_eq!(
+            target(MenuItemKind::PageLink, None, None),
+            Err(refused(PAGE_ID_FIELD, FieldRule::Required))
+        );
+        for kind in [MenuItemKind::InternalLink, MenuItemKind::ExternalLink] {
+            for link in [None, Some(""), Some(" \n ")] {
+                assert_eq!(
+                    target(kind, None, link),
+                    Err(refused(LINK_FIELD, FieldRule::Required)),
+                    "{kind:?} {link:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_in_the_field_that_the_kind_does_not_use_is_refused() {
+        // backend1's form sent the first page's id with every internal link
+        // (ADR 0018, "Menu"); such a value is refused, never dropped.
+        for link in ["/hirek", "x", "\0"] {
+            assert_eq!(
+                target(MenuItemKind::PageLink, Some(1), Some(link)),
+                Err(MenuItemInputError::KindMismatch { field: LINK_FIELD }),
+                "{link:?}"
+            );
+        }
+        for (kind, link) in [
+            (MenuItemKind::InternalLink, "/hirek"),
+            (MenuItemKind::ExternalLink, "https://example.org"),
+        ] {
+            assert_eq!(
+                target(kind, Some(1), Some(link)),
+                Err(MenuItemInputError::KindMismatch {
+                    field: PAGE_ID_FIELD
+                }),
+                "{kind:?}"
+            );
+        }
+        // The missing target comes first: the form names the empty input.
+        assert_eq!(
+            target(MenuItemKind::InternalLink, Some(1), None),
+            Err(refused(LINK_FIELD, FieldRule::Required))
+        );
+    }
+
+    #[test]
+    fn a_name_has_one_to_a_hundred_characters_once_trimmed() {
+        for (name, expected) in [
+            ("", Err(refused(NAME_FIELD, FieldRule::Required))),
+            (
+                " \u{a0}\u{feff} ",
+                Err(refused(NAME_FIELD, FieldRule::Required)),
+            ),
+            ("R", Ok("R".to_owned())),
+            (&"ő".repeat(NAME_MAX_CHARS), Ok("ő".repeat(NAME_MAX_CHARS))),
+            (
+                &"ő".repeat(NAME_MAX_CHARS + 1),
+                Err(refused(
+                    NAME_FIELD,
+                    FieldRule::TooLong {
+                        max: NAME_MAX_CHARS,
+                    },
+                )),
+            ),
+            (
+                "Ró\0lunk",
+                Err(refused(NAME_FIELD, FieldRule::InvalidCharacter)),
+            ),
+        ] {
+            assert_eq!(
+                MenuItemInput::check(name, MenuItemKind::PageLink, Some(1), None)
+                    .map(|input| input.name().to_owned()),
+                expected,
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_has_at_most_255_characters_and_no_nul() {
+        let longest = format!("/{}", "a".repeat(LINK_MAX_CHARS - 1));
+        assert!(target(MenuItemKind::InternalLink, None, Some(&longest)).is_ok());
+        assert_eq!(
+            target(
+                MenuItemKind::InternalLink,
+                None,
+                Some(&format!("{longest}a"))
+            ),
+            Err(refused(
+                LINK_FIELD,
+                FieldRule::TooLong {
+                    max: LINK_MAX_CHARS
+                }
+            ))
+        );
+        // Counted in characters, as every limit is.
+        let accented = format!("https://ö.hu/{}", "é".repeat(LINK_MAX_CHARS - 13));
+        assert_eq!(char_count(&accented), LINK_MAX_CHARS);
+        assert!(target(MenuItemKind::ExternalLink, None, Some(&accented)).is_ok());
+        assert_eq!(
+            target(MenuItemKind::ExternalLink, None, Some("https://a.hu/\0")),
+            Err(refused(LINK_FIELD, FieldRule::InvalidCharacter))
+        );
+    }
+
+    #[test]
+    fn an_internal_link_is_a_path_of_the_site() {
+        // The paths of the three internal links of today's menu (items 9, 10
+        // and 14; data-migration.md §6.11) pass, so the import keeps them as
+        // they are.
+        for link in [
+            "/archive",
+            "/misc/authors",
+            "/misc/colleagues",
+            "/",
+            "/hirek",
+            "/information/rolunk",
+            "/hirek?oldal=2#lista",
+            "/a/b//c",
+            "/ünnep",
+            "/a\\b",
+        ] {
+            assert!(is_internal_link(link), "{link:?}");
+            assert!(target(MenuItemKind::InternalLink, None, Some(link)).is_ok());
+        }
+        for link in [
+            "hirek",
+            "//example.org",
+            "/\\example.org",
+            "https://example.org",
+            "/hi rek",
+            "/hi\trek",
+            "/hi\u{a0}rek",
+            "/hi\u{2028}rek",
+            "/hi\u{feff}rek",
+            "/hi\u{7f}rek",
+            "\\hirek",
+            "./hirek",
+            "?x",
+        ] {
+            assert!(!is_internal_link(link), "{link:?}");
+            assert_eq!(
+                target(MenuItemKind::InternalLink, None, Some(link)),
+                Err(MenuItemInputError::InternalLinkInvalid),
+                "{link:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_external_link_is_an_absolute_http_or_https_address_with_a_host() {
+        for link in [
+            "http://example.org",
+            "https://example.org/",
+            "https://www.example.org/a/b?c=d#e",
+            "HTTP://EXAMPLE.ORG",
+            "https://ünnep.example/",
+            "https://example.org:8443/x",
+            "https://192.0.2.1/",
+            "https://[2001:db8::1]/",
+        ] {
+            assert!(is_external_link(link), "{link:?}");
+            assert!(target(MenuItemKind::ExternalLink, None, Some(link)).is_ok());
+        }
+        for link in [
+            "example.org",
+            "www.example.org",
+            "/hirek",
+            "//example.org",
+            "ftp://example.org",
+            "mailto:info@example.org",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "http://",
+            "https://",
+            "http:example.org",
+            "http:/example.org",
+            "http:\\\\example.org",
+            "https:///example.org",
+            "http://\\\\example.org",
+            "https://exa mple.org",
+            "https://example.org/a b",
+            // Inside the address: at its end, trimming would remove the
+            // no-break space before the check.
+            "https://example.org/a\u{a0}b",
+            "https://example.org/\u{7f}",
+            "https://exa%mple.org",
+            "https://[::1",
+            "httpx://example.org",
+        ] {
+            assert!(!is_external_link(link), "{link:?}");
+            assert_eq!(
+                target(MenuItemKind::ExternalLink, None, Some(link)),
+                Err(MenuItemInputError::ExternalLinkInvalid),
+                "{link:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_of_one_kind_is_refused_as_the_other() {
+        assert_eq!(
+            target(
+                MenuItemKind::InternalLink,
+                None,
+                Some("https://example.org")
+            ),
+            Err(MenuItemInputError::InternalLinkInvalid)
+        );
+        assert_eq!(
+            target(MenuItemKind::ExternalLink, None, Some("/hirek")),
+            Err(MenuItemInputError::ExternalLinkInvalid)
+        );
+    }
+
+    #[test]
+    fn the_name_is_checked_before_the_target() {
+        assert_eq!(
+            MenuItemInput::check("", MenuItemKind::InternalLink, Some(1), Some("x")),
+            Err(refused(NAME_FIELD, FieldRule::Required))
+        );
+    }
+
+    #[test]
+    fn every_refusal_names_its_field_and_describes_the_rule() {
+        for (error, field) in [
+            (refused(NAME_FIELD, FieldRule::Required), NAME_FIELD),
+            (
+                MenuItemInputError::KindMismatch {
+                    field: PAGE_ID_FIELD,
+                },
+                PAGE_ID_FIELD,
+            ),
+            (MenuItemInputError::InternalLinkInvalid, LINK_FIELD),
+            (MenuItemInputError::ExternalLinkInvalid, LINK_FIELD),
+        ] {
+            assert_eq!(error.field(), field);
+            assert!(error.to_string().starts_with(field), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_linked_page_must_be_live_and_a_hidden_one_is_flagged() {
+        let page = |live, published| Some(LinkedPage { live, published });
+        assert_eq!(
+            check_linked_page(page(true, true)),
+            Ok(PageVisibility::Published)
+        );
+        assert_eq!(
+            check_linked_page(page(true, false)),
+            Ok(PageVisibility::Hidden)
+        );
+        for missing in [None, page(false, true), page(false, false)] {
+            assert_eq!(
+                check_linked_page(missing),
+                Err(FieldError::new(PAGE_ID_FIELD, FieldRule::UnavailableRecord)),
+                "{missing:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_depth_rule_is_adr_0018s_sum() {
+        assert_eq!(MENU_MAX_DEPTH, 2);
+        // No parent (0) and a top-level parent (1) take a single item.
+        assert!(fits_depth(0, 1));
+        assert!(fits_depth(1, 1));
+        // A menücsoport with children fits only at the top level.
+        assert!(fits_depth(0, 2));
+        assert!(!fits_depth(1, 2));
+        // A child cannot have children.
+        assert!(!fits_depth(2, 1));
+        assert!(!fits_depth(u8::MAX, 1));
+        assert!(!fits_depth(1, u8::MAX));
+    }
+
+    #[test]
+    fn a_parent_is_live_not_the_item_and_at_the_top_level() {
+        let parent = |id, live, depth| Some(ParentItem { id, live, depth });
+        assert_eq!(check_parent(None, parent(3, true, 1)), Ok(()));
+        assert_eq!(check_parent(Some(4), parent(3, true, 1)), Ok(()));
+        assert_eq!(check_parent(None, None), Err(MenuParentError::Unavailable));
+        assert_eq!(
+            check_parent(None, parent(3, false, 1)),
+            Err(MenuParentError::Unavailable)
+        );
+        assert_eq!(
+            check_parent(Some(3), parent(3, true, 1)),
+            Err(MenuParentError::Cycle)
+        );
+        for depth in [2, 3, u8::MAX] {
+            assert_eq!(
+                check_parent(None, parent(3, true, depth)),
+                Err(MenuParentError::MaxDepth),
+                "{depth}"
+            );
+        }
+        // The rules come in order: a trashed parent is unavailable first.
+        assert_eq!(
+            check_parent(Some(3), parent(3, false, 2)),
+            Err(MenuParentError::Unavailable)
+        );
+        assert!(
+            MenuParentError::MaxDepth
+                .to_string()
+                .starts_with(PARENT_ID_FIELD)
+        );
+    }
+
+    /// A revision with a page.
+    fn revision() -> MenuItemRevision {
+        MenuItemRevision {
+            name: "Rólunk".to_owned(),
+            kind: "page_link".to_owned(),
+            page_id: Some(7),
+            link: None,
+        }
+    }
+
+    #[test]
+    fn the_revision_snapshot_is_version_one_of_the_form_without_the_place() {
+        check_snapshot_type::<MenuItemRevision>().expect("a valid snapshot type");
+        assert_eq!(MenuItemRevision::ENTITY_TYPE, "menu_items");
+        assert_eq!(MenuItemRevision::SCHEMA_VERSION, 1);
+        assert_eq!(
+            Value::Object(snapshot_object(&revision()).expect("the allow-list")),
+            json!({"name": "Rólunk", "kind": "page_link", "page_id": 7, "link": null})
+        );
+        assert_eq!(
+            MenuItemRevision::REFERENCES,
+            [Reference {
+                field: PAGE_ID_FIELD,
+                table: "pages"
+            }]
+        );
+    }
+
+    #[test]
+    fn the_menu_item_list_meets_the_list_contract() {
+        assert_eq!(LIST.problems(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn menu_items_are_listed_by_id_the_newest_first() {
+        let query = parse(&LIST, None).expect("the default");
+        assert_eq!(
+            query.order(),
+            [OrderTerm {
+                column: "id",
+                collation: Collation::Default,
+                direction: Direction::Desc,
+            }]
+        );
+    }
+
+    #[test]
+    fn the_shown_columns_and_the_id_are_the_sortable_fields() {
+        for (field, column, collation) in [
+            ("name", "name", Collation::Hungarian),
+            ("kind", "kind", Collation::Default),
+            ("parent_name", "parents.name", Collation::Hungarian),
+            ("position", "position", Collation::Default),
+            ("updated_at", "updated_at", Collation::Default),
+            ("id", "id", Collation::Default),
+        ] {
+            let query = parse(&LIST, Some(&format!("sort={field}"))).expect(field);
+            assert_eq!(
+                (query.sort.column, query.sort.collation),
+                (column, collation)
+            );
+        }
+        for field in ["link", "page_id", "page_title", "parent_id", "Name"] {
+            assert_eq!(
+                parse(&LIST, Some(&format!("sort={field}"))),
+                Err(ListQueryError::Sort),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_filters_are_the_ids_the_search_box_a_menucsoport_and_the_top_level() {
+        let searched = parse(&LIST, Some("q=r%C3%B3lunk")).expect("the search box");
+        assert_eq!(
+            searched.filters[0].key.kind.columns(),
+            ["name", "link", "pages.title", "parents.name"]
+        );
+        let group = parse(&LIST, Some("parent_id=7&sort=position&order=ASC")).expect("a group");
+        assert_eq!(group.filters[0].key.kind.columns(), ["parent_id"]);
+        let top = parse(&LIST, Some("top_level=true")).expect("the top level");
+        assert_eq!(top.filters[0].key.kind.columns(), ["parent_id"]);
+        assert_eq!(top.filters[0].value, FilterValue::IsNull);
+        for param in ["kind", "page_id", "deleted", "trashed"] {
+            assert_eq!(
+                parse(&LIST, Some(&format!("{param}=true"))),
+                Err(ListQueryError::UnknownFilter(param.to_owned())),
+                "{param}"
+            );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_checked_menu_item_holds_only_what_the_table_takes(
+            name in prop_oneof![any::<String>(), "[ A-Za-zÁÉŐőű]{0,110}"],
+            kind in proptest::sample::select(MenuItemKind::ALL.to_vec()),
+            page_id in proptest::option::of(any::<i64>()),
+            link in proptest::option::of(prop_oneof![
+                any::<String>(),
+                " ?/[a-z0-9/?=#%\\\\-]{0,40} ?",
+                " ?(https?|HTTP|ftp)://[a-z0-9.-]{0,20}(/[a-zé ]{0,10})? ?",
+                "[ \t]{0,2}",
+            ]),
+        ) {
+            match MenuItemInput::check(&name, kind, page_id, link.as_deref()) {
+                Ok(input) => {
+                    prop_assert_eq!(input.name(), trim(&name));
+                    let name_chars = char_count(input.name());
+                    prop_assert!((1..=NAME_MAX_CHARS).contains(&name_chars));
+                    prop_assert!(!input.name().contains(NUL));
+                    let target = input.target();
+                    prop_assert_eq!(target.kind(), kind);
+                    // The two shape CHECKs of the table.
+                    prop_assert_eq!(target.page_id().is_some(), kind.links_a_page());
+                    prop_assert_eq!(target.link().is_some(), !kind.links_a_page());
+                    if let Some(stored) = target.link() {
+                        prop_assert_eq!(Some(stored), link.as_deref().map(trim));
+                        prop_assert!(char_count(stored) <= LINK_MAX_CHARS);
+                        prop_assert!(!stored.contains(NUL));
+                        prop_assert!(!stored.chars().any(char::is_whitespace));
+                        if kind == MenuItemKind::InternalLink {
+                            prop_assert!(stored.starts_with('/'));
+                            prop_assert!(!stored.starts_with("//"));
+                        } else {
+                            let url = Url::parse(stored).expect("an address");
+                            prop_assert!(["http", "https"].contains(&url.scheme()));
+                        }
+                    } else {
+                        prop_assert_eq!(target.page_id(), page_id);
+                        let empty = link.as_deref().is_none_or(|link| trim(link).is_empty());
+                        prop_assert!(empty);
+                    }
+                }
+                Err(MenuItemInputError::KindMismatch { field }) => {
+                    if kind.links_a_page() {
+                        prop_assert_eq!(field, LINK_FIELD);
+                    } else {
+                        prop_assert_eq!(field, PAGE_ID_FIELD);
+                        prop_assert!(page_id.is_some());
+                    }
+                }
+                Err(MenuItemInputError::InternalLinkInvalid) => {
+                    prop_assert_eq!(kind, MenuItemKind::InternalLink);
+                }
+                Err(MenuItemInputError::ExternalLinkInvalid) => {
+                    prop_assert_eq!(kind, MenuItemKind::ExternalLink);
+                }
+                Err(MenuItemInputError::Field(error)) => {
+                    prop_assert!([NAME_FIELD, PAGE_ID_FIELD, LINK_FIELD].contains(&error.field));
+                }
+            }
+        }
+
+        #[test]
+        fn an_accepted_internal_link_never_leaves_the_site(text in any::<String>()) {
+            if is_internal_link(&text) {
+                // Resolved against the site, as a browser resolves the link,
+                // it stays on the site's host.
+                let base = Url::parse("https://example.org/information/rolunk").expect("a base");
+                let resolved = base.join(&text).expect("a path resolves");
+                prop_assert_eq!(resolved.host_str(), Some("example.org"));
+                prop_assert_eq!(resolved.scheme(), "https");
+            }
+        }
+
+        #[test]
+        fn an_accepted_external_link_is_an_http_address_with_a_host(text in prop_oneof![
+            any::<String>(),
+            "(https?|HTTPS?|Https?)://[a-zA-Z0-9.:@\\[\\]%-]{0,24}(/[a-z]{0,6})?",
+        ]) {
+            if is_external_link(&text) {
+                let url = Url::parse(&text).expect("an address");
+                prop_assert!(["http", "https"].contains(&url.scheme()));
+                prop_assert!(url.host_str().is_some_and(|host| !host.is_empty()));
+                prop_assert!(!is_internal_link(&text));
+            }
+        }
+
+        #[test]
+        fn a_parent_is_taken_exactly_when_it_is_live_another_item_and_top_level(
+            item in proptest::option::of(1..20_i64),
+            parent in proptest::option::of((1..20_i64, any::<bool>(), any::<u8>())),
+        ) {
+            let parent = parent.map(|(id, live, depth)| ParentItem { id, live, depth });
+            let taken = parent.is_some_and(|parent| {
+                parent.live && item != Some(parent.id) && parent.depth < MENU_MAX_DEPTH
+            });
+            prop_assert_eq!(check_parent(item, parent).is_ok(), taken);
+        }
+
+        #[test]
+        fn a_revision_of_any_menu_item_reads_back_as_itself(
+            name in any::<String>(),
+            kind in proptest::sample::select(MenuItemKind::ALL.to_vec()),
+            page_id in any::<Option<i64>>(),
+            link in any::<Option<String>>(),
+        ) {
+            let revision = MenuItemRevision { name, kind: kind.as_str().to_owned(), page_id, link };
+            let stored = snapshot_object(&revision).expect("the allow-list");
+            prop_assert_eq!(
+                read_snapshot::<MenuItemRevision>(1, Value::Object(stored)),
+                Ok(revision)
+            );
+        }
+
+        #[test]
+        fn every_sort_of_the_menu_item_list_ends_on_the_id(
+            key in proptest::sample::select(LIST.sort_keys.to_vec()),
+            direction in proptest::sample::select(Direction::ALL.to_vec()),
+        ) {
+            let query = parse(&LIST, Some(&format!("sort={}&order={direction}", key.field)))
+                .expect("accepted");
+            prop_assert_eq!(query.order().last().map(|term| term.column), Some("id"));
+        }
+    }
+}

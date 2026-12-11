@@ -295,11 +295,7 @@ async fn pages_have_no_delete_route_yet() {
                 "{method} {path}"
             );
         }
-        for path in [
-            format!("{LIST}/1/restore"),
-            format!("{LIST}/1/purge"),
-            format!("{LIST}/1/clone"),
-        ] {
+        for path in [format!("{LIST}/1/restore"), format!("{LIST}/1/purge")] {
             let response = server
                 .post(&path)
                 .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))

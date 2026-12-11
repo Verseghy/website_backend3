@@ -55,6 +55,7 @@
 import type { ActivityAction } from "../bindings/ActivityAction"
 import type { ErrorCode } from "../bindings/ErrorCode"
 import type { MediaKind } from "../bindings/MediaKind"
+import type { MenuItemKind } from "../bindings/MenuItemKind"
 import type { Permission } from "../bindings/Permission"
 import type { RevisionReason } from "../bindings/RevisionReason"
 import type { Role } from "../bindings/Role"
@@ -584,6 +585,54 @@ export const hu = {
       open_on_site: "Megnyitás a honlapon",
       open_on_site_hidden:
         "A rejtett oldal nem látszik a honlapon. Kapcsold be a „Közzétéve” kapcsolót, és mentsd az oldalt!",
+      // The notice after a copy (ADR 0018 §2.4), on the copy's edit page;
+      // `slug` is the copy's. The button is `ra.action.clone`.
+      cloned:
+        "Elkészült a másolat „%{slug}” URL-névvel. Rejtett, amíg be nem kapcsolod a „Közzétéve” kapcsolót.",
+    },
+    // The Információk menü's items (ADR 0021 §6: an item is a „menüpont”, a
+    // top-level one with items under it a „menücsoport”; never „menü”
+    // alone). The list's title and the sidebar say „Információk menü”.
+    menu_items: {
+      name: "Menüpont |||| Információk menü",
+      fields: {
+        name: "Név",
+        // The kind, shown as `enums.menu_item_kind`.
+        kind: "Típus",
+        page_id: "Oldal",
+        // An address on the site or elsewhere: the „link”, as on the page
+        // form (ADR 0021 §6: one term per concept).
+        link: "Link",
+        // The list's column of the page or the link, whichever the kind
+        // uses.
+        target: "Hová mutat",
+        parent_id: "Menücsoport",
+        parent_name: "Menücsoport",
+        position: "Sorrend",
+        updated_at: "Utolsó módosítás",
+      },
+      // The help texts under the inputs (SHR-08). A picker's button takes no
+      // `aria-required`, so the page's says that it is required.
+      help: {
+        name: "Ez a szöveg látszik a honlap Információk menüjében.",
+        page_id:
+          "Kötelező. Rejtett oldal is választható, de a menüpont csak akkor látszik a honlapon, ha az oldal közzé van téve.",
+        internal_link:
+          "A honlap egy címe a domain nélkül, perjellel kezdve, például /misc/colleagues. Szóköz nem lehet benne.",
+        external_link:
+          "Egy másik weboldal teljes címe http:// vagy https:// kezdettel, például https://example.org/.",
+        parent_id:
+          "Üresen hagyva a menüpont a felső szintre kerül. Csak felső szintű menüpont lehet menücsoport. Az új menüpont a menücsoport végére kerül.",
+        parent_fixed:
+          "A mentés a menüpontot a helyén hagyja: a menücsoportja és a sorrendje nem változik.",
+      },
+      // In the menücsoport column, for an item without one.
+      top_level: "Felső szint",
+      // The badge of an item whose page the public site does not serve
+      // (ADR 0018 §3.4, §3.5), with the reason in its tooltip.
+      page_hidden: "Rejtett oldal",
+      page_hidden_help:
+        "Az oldal rejtett vagy a lomtárban van, ezért ez a menüpont nem látszik a honlapon.",
     },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
@@ -663,12 +712,27 @@ export const hu = {
         ask: "Egyszer használható linket adsz ki, amellyel %{name} új jelszót állíthat be. A korábban kiadott, még fel nem használt link érvényét veszti, és a fiókot minden eszközön kijelentkeztetjük. Ha a fióknak már van jelszava, az a link felhasználásáig érvényes marad.",
         issue: "Link kiadása",
         once: "Másold ki most, mert többször nem jelenik meg! Személyesen vagy iskolai csatornán add át neki: %{name}.",
-        link: "Link",
+        value: "Link",
         copy: "Másolás",
         copied: "A link a vágólapon van.",
         copy_failed:
           "Nem sikerült a másolás. Jelöld ki a linket, és másold ki kézzel!",
         expires: "Eddig használható: %{until}",
+      },
+      // The temporary password for another account (ADR 0006 §5): the
+      // question, then the password itself, shown once. It opens only the
+      // forced password change.
+      temporary_password: {
+        title: "Ideiglenes jelszó",
+        ask: "Ideiglenes jelszót adsz ki, amellyel %{name} bejelentkezhet, de utána rögtön új jelszót kell választania. A fiók eddigi jelszava és a még fel nem használt jelszó-visszaállító linkje érvényét veszti, és a fiókot minden eszközön kijelentkeztetjük.",
+        issue: "Jelszó kiadása",
+        once: "Másold ki most, mert többször nem jelenik meg! Személyesen vagy iskolai csatornán add át neki: %{name}.",
+        value: "Jelszó",
+        copy: "Másolás",
+        copied: "A jelszó a vágólapon van.",
+        copy_failed:
+          "Nem sikerült a másolás. Jelöld ki a jelszót, és másold ki kézzel!",
+        expires: "Eddig lehet vele bejelentkezni: %{until}",
       },
     },
     media: {
@@ -738,6 +802,13 @@ export const hu = {
       published: "Közzétéve",
       hidden: "Rejtett",
     },
+    // What a menu item links (ADR 0018 §3.1), in the order the form offers
+    // them.
+    menu_item_kind: {
+      page_link: "Oldal",
+      internal_link: "Belső link",
+      external_link: "Külső link",
+    } satisfies Record<MenuItemKind, string>,
     // ADR 0007 §1's labels.
     permission: {
       "edit posts": "Bejegyzések szerkesztése",
@@ -1325,9 +1396,10 @@ export const hu = {
     // the lock ends, so the message asks the user to wait, not to type it
     // again.
     too_many_attempts: "Túl sok sikertelen próbálkozás. Próbáld újra később!",
-    // The server is checking as many passwords as it can, or its database is
-    // too slow for another sign-in. It says nothing about what was typed, and
-    // a few seconds later it works again.
+    // The server is checking or hashing as many passwords as it can (the
+    // sign-ins, the password changes, the issue of a temporary password), or
+    // its database is too slow for another sign-in. It says nothing about what
+    // was typed, and a few seconds later it works again.
     server_busy:
       "A szerver most túl van terhelve. Próbáld újra néhány másodperc múlva!",
     // Upload refusals (ADR 0015 §6 and §7, ADR 0033 §4): each says what
@@ -1451,6 +1523,27 @@ export const hu = {
     // the slug as stored, typed or made from the title. It names no empty
     // field as a way out: an edit refuses one (ADR 0018 §2.3).
     "page.slug_taken": "Már van „%{slug}” URL-nevű oldal. Adj meg másikat!",
+    // A copy whose made slug other saves took twice at the same moment
+    // (ADR 0018 §2.4); `slug` is the one it made last. The copy has no slug
+    // input, so the way out is to copy again, which takes the next number.
+    "page.clone_slug_taken":
+      "A másolat nem készült el, mert közben egy másik oldal kapta meg a „%{slug}” URL-nevet. Próbáld újra!",
+    // A page or a link that the item's kind does not use (ADR 0018 §3.2).
+    // The admin sends only the one that the kind uses, so only another
+    // client meets it.
+    "menu.kind_mismatch":
+      "Ennél a menüponttípusnál ez a mező nem használható, hagyd üresen!",
+    // A link that is no path of the site, or no address elsewhere (ADR 0018
+    // §3.2).
+    "menu.internal_link_invalid":
+      "A belső link perjellel (/) kezdődik, utána nem jöhet még egy perjel vagy fordított perjel, és nem lehet benne szóköz. Például: /misc/colleagues",
+    "menu.external_link_invalid":
+      "Adj meg egy teljes webcímet http:// vagy https:// kezdettel, például https://example.org/!",
+    // ADR 0018 §3.2 gives both texts. Only the moves of the tree can meet
+    // `menu.cycle`; the code is in the contract already.
+    "menu.cycle":
+      "Egy menüpont nem kerülhet a saját maga vagy egy alárendelt menüpontja alá.",
+    "menu.max_depth": "Az Információk menü legfeljebb két szintű lehet.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":
@@ -1486,18 +1579,18 @@ export const hu = {
     "user.last_admin":
       "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle, és a fiókja nem deaktiválható és nem törölhető. Előbb adj másnak is ilyen szerepkört!",
     // An action on an account with the admin role by someone without it, such
-    // as the issue of a reset link, a change of the account's state, its delete
-    // or its restore (ADR 0007 §6).
+    // as the issue of a reset link or a temporary password, a change of the
+    // account's state, its delete or its restore (ADR 0007 §6).
     "user.admin_account":
       "Egy adminisztrátor fiókjával ezt csak adminisztrátor teheti meg.",
-    // A reset link for one's own account: one's own password changes with the
-    // current one (ADR 0006 §6).
+    // A reset link or a temporary password for one's own account: one's own
+    // password changes with the current one (ADR 0006 §6, ADR 0062 §1).
     "user.own_credential":
-      "A saját fiókodhoz nem adhatsz ki linket. A jelszavadat a Jelszó módosítása oldalon cserélheted le, a jelenlegi jelszavaddal.",
-    // A reset link for an account with a permission that one lacks, from a
-    // role or an extra permission (ADR 0062 §2).
+      "A saját fiókodhoz nem adhatsz ki jelszó-visszaállító linket vagy ideiglenes jelszót. A jelszavadat a Jelszó módosítása oldalon cserélheted le, a jelenlegi jelszavaddal.",
+    // A reset link or a temporary password for an account with a permission
+    // that one lacks, from a role or an extra permission (ADR 0062 §2).
     "user.more_rights":
-      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért nem adhatsz ki hozzá linket. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
+      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért nem adhatsz ki hozzá jelszó-visszaállító linket vagy ideiglenes jelszót. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
     // Deactivating, activating or deleting one's own account (ADR 0007 §6).
     "user.own_state":
       "A saját fiókod állapotát nem módosíthatod, és a fiókodat nem törölheted. Kérj meg rá egy másik felhasználókezelőt!",

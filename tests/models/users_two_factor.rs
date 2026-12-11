@@ -16,8 +16,13 @@
 //! one signs in again; the step it opens follows the password rules of the
 //! locked row, with `last_login_at` and the `login` entry only for the full
 //! session, and judges a temporary password's expiry at the password step's
-//! instant; and a sign-in that cannot complete tests no code. Every account
-//! is invented.
+//! instant; and a sign-in that cannot complete tests no code. A script's
+//! sign-in, `record_sign_in_with_code` (ADR 0006 §3), takes both steps on
+//! one transaction: only a right code commits them, the rehash included,
+//! and the two sign-ins share the last used step. A stored secret that
+//! cannot be used is an error there too; the session follows the locked
+//! row, which the caller compares with its answer; and two sign-ins with one
+//! code at once sign in once. Every account is invented.
 
 use backend3::{
     domain::{
@@ -37,10 +42,14 @@ use chrono::{DateTime, TimeDelta, Utc};
 use loco_rs::{app::AppContext, model::ModelError};
 use sea_orm::{
     ActiveValue, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, PaginatorTrait,
-    QueryFilter, QueryOrder, TransactionTrait,
+    QueryFilter, QueryOrder, QuerySelect, TransactionTrait, sea_query::LockType,
 };
 
-use crate::support::{admin_probe::account_with, with_app};
+use crate::support::{
+    admin_probe::account_with,
+    concurrent::{until_waiting, with_second_pool},
+    with_app,
+};
 
 /// The instant of every check, as the app clock would give it.
 fn now() -> DateTime<Utc> {
@@ -692,6 +701,346 @@ async fn the_password_step_stores_the_rehash_and_the_due_change_only() {
         assert_eq!(recorded.await.expect("no error"), None);
         txn.commit().await.expect("commit");
         assert_eq!(stored(&ctx.db, user.id).await, ended);
+    })
+    .await;
+}
+
+/// Runs `record_sign_in_with_code` for `user` with `code` at [`now`], as a
+/// script's sign-in does, on a transaction of its own, which it commits
+/// after a sign-in and rolls back otherwise.
+///
+/// - `user`: the account as the password check saw it.
+/// - `step`: what the password rules decided for the right password.
+/// - `rehash`: the rehash of a legacy password, if the password was one.
+async fn script_sign_in(
+    ctx: &AppContext,
+    user: &Model,
+    step: PasswordStep,
+    rehash: Option<&str>,
+    code: &str,
+) -> CodeSignInOutcome {
+    let accepted = AcceptedSignIn {
+        user: user.clone(),
+        rehashed_password: rehash.map(str::to_owned),
+    };
+    let txn = ctx.db.begin().await.expect("begin");
+    let key = published_key();
+    let recorded = accepted.into_active_model().record_sign_in_with_code(
+        &txn,
+        step,
+        &key,
+        code,
+        now(),
+        RequestContext::default(),
+    );
+    let outcome = recorded.await.expect("no error");
+    if matches!(outcome, CodeSignInOutcome::SignedIn { .. }) {
+        txn.commit().await.expect("commit");
+    } else {
+        txn.rollback().await.expect("rollback");
+    }
+    outcome
+}
+
+#[tokio::test]
+async fn a_script_s_sign_in_records_the_password_step_and_the_code_together() {
+    // ADR 0006 §3: a script sends the code with its password, so both steps
+    // are recorded on one transaction, and only a right code commits them.
+    with_app(|_router, ctx| async move {
+        let user = two_factor_account(&ctx, "anna@example.test", |_| {}).await;
+        let rehash = "invented rehash of a legacy password";
+
+        // A wrong code: nothing is written, the rehash included.
+        let wrong = format!(
+            "{:06}",
+            (current_code().parse::<u32>().expect("digits") + 1) % 1_000_000
+        );
+        let outcome = script_sign_in(&ctx, &user, PasswordStep::Done, Some(rehash), &wrong).await;
+        assert!(
+            matches!(
+                outcome,
+                CodeSignInOutcome::WrongCode(CodeRejection::Mismatch)
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(stored(&ctx.db, user.id).await, user);
+        assert_eq!(entries(&ctx.db).await, 0);
+
+        // A right code: the rehash, the code's step, `last_login_at` and the
+        // `login` entry, as the two steps of the browser write them; the
+        // session state stays, so the token holds.
+        let outcome = script_sign_in(
+            &ctx,
+            &user,
+            PasswordStep::Done,
+            Some(rehash),
+            &current_code(),
+        )
+        .await;
+        let CodeSignInOutcome::SignedIn {
+            user: signed_in,
+            step,
+        } = outcome
+        else {
+            panic!("a right code: {outcome:?}");
+        };
+        assert_eq!(step, PasswordStep::Done);
+        let after = stored(&ctx.db, user.id).await;
+        assert_eq!(*signed_in, after);
+        assert_eq!(after.password_hash.as_deref(), Some(rehash));
+        assert_eq!(after.totp_last_step, Some(step_at(now().timestamp())));
+        assert!(after.last_login_at.is_some());
+        assert!(!after.must_change_password);
+        assert_eq!(after.session_state(), user.session_state());
+        assert_eq!(actions(&ctx.db).await, ["login"]);
+
+        // The same code, and one of an earlier step, never sign in again,
+        // whichever sign-in used them (ADR 0006 §6, "Replay").
+        for (case, code) in [
+            ("the same code", current_code()),
+            ("an earlier step", code_at(-1)),
+        ] {
+            let outcome = script_sign_in(&ctx, &after, PasswordStep::Done, None, &code).await;
+            assert!(
+                matches!(
+                    outcome,
+                    CodeSignInOutcome::WrongCode(CodeRejection::Replayed)
+                ),
+                "{case}: {outcome:?}"
+            );
+            let outcome = sign_in_with(&ctx, &after, &code).await;
+            assert!(
+                matches!(
+                    outcome,
+                    CodeSignInOutcome::WrongCode(CodeRejection::Replayed)
+                ),
+                "{case}, at the browser's step: {outcome:?}"
+            );
+        }
+        assert_eq!(stored(&ctx.db, user.id).await, after);
+        assert_eq!(actions(&ctx.db).await, ["login"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_script_s_right_code_with_a_due_password_change_opens_only_that_step() {
+    // ADR 0006 §3, §4: the caller answers the 403; the code is used, the
+    // change stored, and the sign-in is not complete, so neither
+    // `last_login_at` nor `login`.
+    with_app(|_router, ctx| async move {
+        let user = two_factor_account(&ctx, "anna@example.test", |_| {}).await;
+        let outcome = script_sign_in(
+            &ctx,
+            &user,
+            PasswordStep::ChangePassword,
+            Some("invented rehash of a short legacy password"),
+            &current_code(),
+        )
+        .await;
+        let CodeSignInOutcome::SignedIn {
+            user: signed_in,
+            step,
+        } = outcome
+        else {
+            panic!("a right code: {outcome:?}");
+        };
+        assert_eq!(step, PasswordStep::ChangePassword);
+        assert_eq!(
+            *signed_in,
+            Model {
+                must_change_password: true,
+                password_hash: Some("invented rehash of a short legacy password".to_owned()),
+                totp_last_step: Some(step_at(now().timestamp())),
+                ..user
+            }
+        );
+        assert_eq!(stored(&ctx.db, user.id).await, *signed_in);
+        assert_eq!(entries(&ctx.db).await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_script_s_sign_in_of_a_changed_account_tests_no_code() {
+    with_app(|_router, ctx| async move {
+        // Sessions ended since the password was checked: the password step
+        // matches no row, so no code is tested and nothing is written.
+        let user = two_factor_account(&ctx, "anna@example.test", |_| {}).await;
+        let ended = change(
+            &ctx,
+            &user,
+            ActiveModel {
+                token_version: ActiveValue::Set(user.token_version + 1),
+                ..Default::default()
+            },
+        )
+        .await;
+        let outcome = script_sign_in(
+            &ctx,
+            &user,
+            PasswordStep::Done,
+            Some("rehash"),
+            &current_code(),
+        )
+        .await;
+        assert!(
+            matches!(outcome, CodeSignInOutcome::SessionEnded),
+            "{outcome:?}"
+        );
+        assert_eq!(stored(&ctx.db, user.id).await, ended);
+
+        // Two-factor turned off outside backend3 with the session state
+        // unchanged: the password step matches, the code's check finds
+        // two-factor off, and the rollback drops the password step's writes.
+        let off = change(&ctx, &ended, turned_off()).await;
+        let outcome = script_sign_in(
+            &ctx,
+            &ended,
+            PasswordStep::Done,
+            Some("rehash"),
+            &current_code(),
+        )
+        .await;
+        assert!(
+            matches!(outcome, CodeSignInOutcome::SessionEnded),
+            "{outcome:?}"
+        );
+        assert_eq!(stored(&ctx.db, user.id).await, off);
+        assert_eq!(entries(&ctx.db).await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_script_s_sign_in_with_an_unusable_secret_is_an_error_and_writes_nothing() {
+    // A defect, never a wrong code: the caller answers `500` and drops the
+    // transaction, which takes the password step's writes with it, the
+    // rehash included.
+    with_app(|_router, ctx| async move {
+        let user = two_factor_account(&ctx, "anna@example.test", |_| {}).await;
+        // Bytes of another account's row: the associated data differs.
+        let copied = encrypt(&published_key(), user.id + 1, NONCE, &invented_secret()).to_vec();
+        for (columns, expected) in [
+            (
+                turned_on(None),
+                StoredSecretError::Missing {
+                    account_id: user.id,
+                },
+            ),
+            (
+                turned_on(Some(copied)),
+                StoredSecretError::Unreadable {
+                    account_id: user.id,
+                    source: DecryptError::Authentication,
+                },
+            ),
+        ] {
+            let broken = change(&ctx, &user, columns).await;
+            let accepted = AcceptedSignIn {
+                user: broken.clone(),
+                rehashed_password: Some("invented rehash of a legacy password".to_owned()),
+            };
+            let (key, code) = (published_key(), current_code());
+            let txn = ctx.db.begin().await.expect("begin");
+            let recorded = accepted.into_active_model().record_sign_in_with_code(
+                &txn,
+                PasswordStep::Done,
+                &key,
+                &code,
+                now(),
+                RequestContext::default(),
+            );
+            let error = recorded.await.expect_err("no usable secret");
+            assert_eq!(stored_secret_error(&error), expected);
+            txn.rollback().await.expect("rollback");
+            assert_eq!(stored(&ctx.db, user.id).await, broken);
+        }
+        assert_eq!(entries(&ctx.db).await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_script_s_sign_in_opens_the_session_of_the_locked_row() {
+    // The password check saw no temporary password, so it decided the full
+    // session; a temporary password's expiry set outside backend3 since then,
+    // without ending the sessions, still lets the password step's `UPDATE`
+    // match. The code's check decides from the locked row, as the browser's
+    // TOTP step does, and says so: the caller compares it with the session
+    // that its answer was built for.
+    with_app(|_router, ctx| async move {
+        let user = two_factor_account(&ctx, "anna@example.test", |_| {}).await;
+        let until = now() + TimeDelta::hours(1);
+        let temporary = ActiveModel {
+            temp_password_expires_at: ActiveValue::Set(Some(until.into())),
+            ..Default::default()
+        };
+        let changed = change(&ctx, &user, temporary).await;
+        assert_eq!(changed.session_state(), user.session_state());
+        let outcome = script_sign_in(&ctx, &user, PasswordStep::Done, None, &current_code()).await;
+        let CodeSignInOutcome::SignedIn {
+            user: signed_in,
+            step,
+        } = outcome
+        else {
+            panic!("a right code: {outcome:?}");
+        };
+        assert_eq!(step, PasswordStep::ChangePassword);
+        // The model writes what that session writes: the code's step, and no
+        // `last_login_at` or `login`. The controller refuses such a sign-in
+        // and rolls it back (`auth_token_totp.rs` tests that); this helper
+        // commits every sign-in.
+        assert_eq!(signed_in.totp_last_step, Some(step_at(now().timestamp())));
+        assert_eq!(signed_in.last_login_at, None);
+        assert_eq!(entries(&ctx.db).await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn two_script_sign_ins_with_one_code_at_once_sign_in_once() {
+    // ADR 0006 §6, "Replay": the password step's `UPDATE` locks the row, and
+    // the code's check reads the last used step under that lock, so the
+    // second sign-in waits for the first and then finds the code used.
+    with_app(|_router, ctx| async move {
+        let user = two_factor_account(&ctx, "anna@example.test", |_| {}).await;
+        let (ctx, user) = (&ctx, &user);
+        // One session holds the row, the other polls: the test
+        // configuration's two connections both wait in a sign-in.
+        with_second_pool(&ctx.config.database.uri, 2, |pool| async move {
+            let holding = pool.begin().await.expect("begin");
+            let row = Entity::find_by_id(user.id).lock(LockType::NoKeyUpdate);
+            let row = row.one(&holding).await.expect("lock the account");
+            assert_eq!(row.as_ref(), Some(user));
+            let code = current_code();
+            let (first, second, ()) = tokio::join!(
+                script_sign_in(ctx, user, PasswordStep::Done, None, &code),
+                script_sign_in(ctx, user, PasswordStep::Done, None, &code),
+                async {
+                    until_waiting(&pool, 2).await;
+                    holding.commit().await.expect("release the row");
+                }
+            );
+            let signed_in = [&first, &second]
+                .into_iter()
+                .filter(|outcome| matches!(outcome, CodeSignInOutcome::SignedIn { .. }))
+                .count();
+            let replayed = [&first, &second]
+                .into_iter()
+                .filter(|outcome| {
+                    matches!(
+                        outcome,
+                        CodeSignInOutcome::WrongCode(CodeRejection::Replayed)
+                    )
+                })
+                .count();
+            assert_eq!((signed_in, replayed), (1, 1), "{first:?}, {second:?}");
+        })
+        .await;
+        let after = stored(&ctx.db, user.id).await;
+        assert_eq!(after.totp_last_step, Some(step_at(now().timestamp())));
+        assert_eq!(actions(&ctx.db).await, ["login"]);
     })
     .await;
 }

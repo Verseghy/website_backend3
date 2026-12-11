@@ -123,7 +123,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
     JSON_BODY_LIMIT, account, activity, auth, authors, authz, credentials, error_response, history,
-    labels, media_library, origin, pages, post_links, posts,
+    labels, media_library, menu_items, origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -416,8 +416,9 @@ pub fn table() -> Vec<AdminRoute> {
         .serving("posts", &[AccessAction::History]),
         // Pages (PAGE-01, PAGE-02): the list and the record, which `edit pages`
         // reads, and so does `edit menu` for the menu form's page picker
-        // (ADR 0007 §4); the create, the edit and the history, `edit pages`
-        // only (ADR 0018 §2.5).
+        // (ADR 0007 §4); the create, the edit, the copy (Clone is a create,
+        // ADR 0007 §4, ADR 0018 §2.4) and the history, `edit pages` only
+        // (ADR 0018 §2.5).
         AdminRoute::get("/pages", pages::READ, pages::list).serving("pages", &[AccessAction::List]),
         AdminRoute::get("/pages/{id}", pages::READ, pages::show)
             .serving("pages", &[AccessAction::Show]),
@@ -425,6 +426,8 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("pages", &[AccessAction::Create]),
         AdminRoute::put("/pages/{id}", pages::WRITE, pages::update)
             .serving("pages", &[AccessAction::Edit]),
+        AdminRoute::post("/pages/{id}/clone", pages::WRITE, pages::clone_page)
+            .serving("pages", &[AccessAction::Create]),
         AdminRoute::get(
             "/pages/{id}/revisions",
             pages::HISTORY,
@@ -443,6 +446,37 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::pages::Entity>,
         )
         .serving("pages", &[AccessAction::History]),
+        // The menu items of the „Információk menü” (MENU-01, MENU-02): every
+        // route `edit menu` (ADR 0007 §4, ADR 0018 §3.3), the history
+        // included (ADR 0011 §8). The resource is
+        // named after its table, as the access map's rows are, while the
+        // routes keep the hyphen.
+        AdminRoute::get("/menu-items", menu_items::READ, menu_items::list)
+            .serving("menu_items", &[AccessAction::List]),
+        AdminRoute::get("/menu-items/{id}", menu_items::READ, menu_items::show)
+            .serving("menu_items", &[AccessAction::Show]),
+        AdminRoute::post("/menu-items", menu_items::WRITE, menu_items::create)
+            .serving("menu_items", &[AccessAction::Create]),
+        AdminRoute::put("/menu-items/{id}", menu_items::WRITE, menu_items::update)
+            .serving("menu_items", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/menu-items/{id}/revisions",
+            menu_items::HISTORY,
+            history::revisions::<models::menu_items::Entity>,
+        )
+        .serving("menu_items", &[AccessAction::History]),
+        AdminRoute::get(
+            "/menu-items/{id}/revisions/{no}",
+            menu_items::HISTORY,
+            history::revision::<models::menu_items::Entity>,
+        )
+        .serving("menu_items", &[AccessAction::History]),
+        AdminRoute::get(
+            "/menu-items/{id}/activity",
+            menu_items::HISTORY,
+            history::activity::<models::menu_items::Entity>,
+        )
+        .serving("menu_items", &[AccessAction::History]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -459,12 +493,18 @@ pub fn table() -> Vec<AdminRoute> {
         AdminRoute::put("/users/{id}", users::WRITE, users::update)
             .serving("users", &[AccessAction::Edit]),
         // The issue of a credential (ADR 0006 §5), an action of the account's
-        // page that comes with `edit`; the guards of ADR 0007 §6 are the
-        // handler's.
+        // page that comes with `edit`; the guards of ADR 0007 §6 and ADR 0062
+        // are the handlers'.
         AdminRoute::post(
             "/users/{id}/reset-link",
             users::WRITE,
             credentials::issue_reset_link,
+        )
+        .serving("users", &[AccessAction::Edit]),
+        AdminRoute::post(
+            "/users/{id}/temporary-password",
+            users::WRITE,
+            credentials::issue_temporary_password,
         )
         .serving("users", &[AccessAction::Edit]),
         // The account's state comes with `edit`; whose may change is the
@@ -1216,8 +1256,7 @@ mod tests {
 
     #[test]
     fn every_user_route_asks_for_edit_users() {
-        // ADR 0007 §4, §5. The temporary password and the anonymisation come
-        // with their own slices.
+        // ADR 0007 §4, §5. The anonymisation comes with its own slice.
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -1235,6 +1274,7 @@ mod tests {
             (Method::POST, ""),
             (Method::PUT, "/{id}"),
             (Method::POST, "/{id}/reset-link"),
+            (Method::POST, "/{id}/temporary-password"),
             (Method::POST, "/{id}/deactivate"),
             (Method::POST, "/{id}/activate"),
             (Method::GET, "/{id}/sign-in-lock"),
@@ -1313,6 +1353,7 @@ mod tests {
                 (Method::GET, "/api/admin/pages/{id}".to_owned(), read),
                 (Method::POST, "/api/admin/pages".to_owned(), edit),
                 (Method::PUT, "/api/admin/pages/{id}".to_owned(), edit),
+                (Method::POST, "/api/admin/pages/{id}/clone".to_owned(), edit),
                 (
                     Method::GET,
                     "/api/admin/pages/{id}/revisions".to_owned(),
@@ -1327,6 +1368,95 @@ mod tests {
                     Method::GET,
                     "/api/admin/pages/{id}/activity".to_owned(),
                     edit,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn menu_items_are_read_and_written_with_edit_menu_under_their_table_name() {
+        // ADR 0018 §3.3: "Every menu operation requires `edit menu`". The
+        // routes keep the hyphen, the access map the table's name.
+        use crate::domain::authz::Permission;
+        let menu = Requirement::Permission(Permission::EditMenu);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/menu-items"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/menu-items".to_owned(),
+                    menu,
+                    vec![ServedAccess {
+                        resource: "menu_items",
+                        actions: &[AccessAction::List],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/menu-items/{id}".to_owned(),
+                    menu,
+                    vec![ServedAccess {
+                        resource: "menu_items",
+                        actions: &[AccessAction::Show],
+                    }],
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/menu-items".to_owned(),
+                    menu,
+                    vec![ServedAccess {
+                        resource: "menu_items",
+                        actions: &[AccessAction::Create],
+                    }],
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/menu-items/{id}".to_owned(),
+                    menu,
+                    vec![ServedAccess {
+                        resource: "menu_items",
+                        actions: &[AccessAction::Edit],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/menu-items/{id}/revisions".to_owned(),
+                    menu,
+                    vec![ServedAccess {
+                        resource: "menu_items",
+                        actions: &[AccessAction::History],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/menu-items/{id}/revisions/{no}".to_owned(),
+                    menu,
+                    vec![ServedAccess {
+                        resource: "menu_items",
+                        actions: &[AccessAction::History],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/menu-items/{id}/activity".to_owned(),
+                    menu,
+                    vec![ServedAccess {
+                        resource: "menu_items",
+                        actions: &[AccessAction::History],
+                    }],
                 ),
             ]
         );

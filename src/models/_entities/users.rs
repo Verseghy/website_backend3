@@ -31,6 +31,7 @@ pub struct Model {
     pub updated_by: Option<i64>,
     pub deleted_at: Option<DateTimeWithTimeZone>,
     pub deleted_by: Option<i64>,
+    pub temp_password_issued_by: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -52,10 +53,18 @@ pub enum Relation {
         on_update = "NoAction",
         on_delete = "Restrict"
     )]
-    SelfRef3,
+    SelfRef4,
     #[sea_orm(
         belongs_to = "Entity",
         from = "Column::DeletedBy",
+        to = "Column::Id",
+        on_update = "NoAction",
+        on_delete = "Restrict"
+    )]
+    SelfRef3,
+    #[sea_orm(
+        belongs_to = "Entity",
+        from = "Column::TempPasswordIssuedBy",
         to = "Column::Id",
         on_update = "NoAction",
         on_delete = "Restrict"

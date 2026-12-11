@@ -59,11 +59,13 @@
 //! ([`check_state_change`]), on issuing a credential for it
 //! ([`check_credential_issue`], with ADR 0062's rule that a credential
 //! reaches no account with more rights than its issuer), which
-//! [`credential_still_stands`] asks again when the credential is used, and on
-//! clearing its sign-in lock ([`check_unlock`], with the same rule for one's
-//! own account and for an account with more rights, ADR 0071). Both compare
-//! two accounts' rights with [`AccountGrants::holds_every_permission_of`].
-//! The guards on its delete join them with the slice that needs them.
+//! [`credential_still_stands`] asks again when the credential is used (when
+//! a reset link is redeemed, and when a temporary password signs in: ADR 0062
+//! §2, ADR 0070 §2), and on clearing its sign-in lock ([`check_unlock`], with
+//! the same rule for one's own account and for an account with more rights,
+//! ADR 0071). Both compare two accounts' rights with
+//! [`AccountGrants::holds_every_permission_of`]. The guards on its delete
+//! join them with the slice that needs them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -766,8 +768,13 @@ pub struct ResourceAccess {
 /// - `pages`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   pages` (ADR 0018 §2.5). The routes of `list` and `show` also let in
 ///   `edit menu` for the menu form's page picker, which is no screen, as for
-///   the labels (D153). Clone and the trash add their actions with their
-///   routes.
+///   the labels (D153). The copy of a page (Clone, ADR 0018 §2.4) is a
+///   `create` (ADR 0007 §4) and needs no action of its own. The trash adds
+///   its actions with its routes.
+/// - `menu_items`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   menu` (ADR 0018 §3.3: "Every menu operation requires `edit menu`"), the
+///   „Információk menü” screen. The tree, the moves and the trash add their
+///   actions with their routes.
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
@@ -990,6 +997,31 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditPages)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "menu_items",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditMenu)],
             ),
         ],
     },
@@ -1242,9 +1274,9 @@ pub enum CredentialGuard {
 ///
 /// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
 /// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
-/// The redemption of a reset link asks it again, through
-/// [`credential_still_stands`], with the grants of both accounts at that time
-/// (ADR 0062 §2).
+/// The redemption of a reset link and a sign-in with a temporary password
+/// ask it again, through [`credential_still_stands`], with the grants of both
+/// accounts at that time (ADR 0062 §2, ADR 0070 §2).
 ///
 /// # Errors
 ///
@@ -1390,7 +1422,9 @@ pub fn check_unlock(
 }
 
 /// Whether a credential that an account issued may still be used: whether
-/// that account could issue it again now.
+/// that account could issue it again now (ADR 0062 §2, as ADR 0070 §2 amends
+/// it). The redemption of a reset link asks it, and so does a sign-in with a
+/// temporary password, at its password step.
 ///
 /// - `issuer`: the roles and grants that the issuer holds now. The caller has
 ///   checked that the issuer is live and active.
@@ -1399,9 +1433,10 @@ pub fn check_unlock(
 ///   now.
 ///
 /// The issue asked for `edit users` and [`check_credential_issue`]. Both are
-/// asked again, because a credential lives for a day or more: an account that
-/// became an admin meanwhile or gained a permission that the issuer lacks, or
-/// an issuer who is no longer one, would otherwise turn it into a way around
+/// asked again when the credential is used, because it works for a day (a
+/// reset link) or for three (a temporary password): an account that became
+/// an admin meanwhile or gained a permission that the issuer lacks, or an
+/// issuer who is no longer one, would otherwise turn it into a way around
 /// ADR 0007 §6 and ADR 0062 §2.
 #[must_use]
 pub fn credential_still_stands(

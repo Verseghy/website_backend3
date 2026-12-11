@@ -8,6 +8,10 @@
 //! saved page as a [`PageResponse`]. A refused field is answered with
 //! [`page_input_envelope`], and a slug that a live page already has with
 //! [`slug_taken_envelope`], the `409` of ADR 0021 §4.
+//!
+//! `POST /api/admin/pages/{id}/clone` (Clone, ADR 0018 §2.4) reads no body
+//! and answers the new copy as a [`PageResponse`]; a copy whose made slug
+//! other saves took meanwhile is answered with [`clone_slug_taken_envelope`].
 
 use std::collections::BTreeMap;
 
@@ -175,6 +179,24 @@ pub fn slug_taken_envelope(slug: &str) -> ErrorEnvelope {
         field: Some(SLUG_FIELD.to_owned()),
         params: BTreeMap::from([("slug".to_owned(), ErrorParam::Text(slug.to_owned()))]),
         ..ErrorEnvelope::new(ErrorCode::PageSlugTaken)
+    }
+}
+
+/// The admin error envelope for a copy of a page whose made slug other saves
+/// took meanwhile, after the one retry of ADR 0018 §2.4
+/// (`409 page.clone_slug_taken`, ADR 0021 §4).
+///
+/// - `slug`: the slug that the copy would have stored last, which the
+///   Hungarian message shows.
+///
+/// `field` is `null`: the copy's request has no slug, so the admin shows the
+/// message as a notification, which asks to copy again; the next copy takes
+/// the next free number.
+#[must_use]
+pub fn clone_slug_taken_envelope(slug: &str) -> ErrorEnvelope {
+    ErrorEnvelope {
+        params: BTreeMap::from([("slug".to_owned(), ErrorParam::Text(slug.to_owned()))]),
+        ..ErrorEnvelope::new(ErrorCode::PageCloneSlugTaken)
     }
 }
 
@@ -394,6 +416,21 @@ mod tests {
                 "description": ErrorCode::PageSlugTaken.default_description(),
                 "field": "slug",
                 "params": {"slug": "menza-1"},
+            })
+        );
+    }
+
+    #[test]
+    fn a_copy_whose_slug_was_taken_twice_is_a_409_without_a_field() {
+        let envelope = clone_slug_taken_envelope("menza-2");
+        assert_eq!(envelope.error.status(), 409);
+        assert_eq!(
+            serde_json::to_value(&envelope).expect("serializes"),
+            json!({
+                "error": "page.clone_slug_taken",
+                "description": ErrorCode::PageCloneSlugTaken.default_description(),
+                "field": null,
+                "params": {"slug": "menza-2"},
             })
         );
     }

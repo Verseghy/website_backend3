@@ -8,16 +8,18 @@
 //!   transaction.
 //! - [`reset`] forgets the failures of the key, on the transaction of the
 //!   success.
-//! - [`end_lock`] forgets the failures of another key, which the success
-//!   proves the right to: the use of a reset link ends the lock of its
-//!   account's e-mail address (ADR 0066 §3).
+//! - [`end_lock`] forgets the failures of another key, for an event that
+//!   gives the key's account a new password without trying its secret: the
+//!   use of a reset link and the issue of a temporary password end the lock
+//!   of their account's e-mail address (ADR 0066 §3, ADR 0070 §3).
 //! - [`account_lock`] reads the lock of a key that runs now, and
 //!   [`clear_account_lock`] forgets the key's failures and so ends it, for
 //!   „Zárolás feloldása” on an account's page (ADR 0006 §5, ADR 0023 §3).
 //! - [`purge_expired`] removes the rows that no longer count, for the daily
 //!   `purge_login_throttle` task. Otherwise only a success removes a row: the
 //!   counter of its own key, or of the address whose account a reset link
-//!   gave a new password, or one that an account manager unlocked, never the
+//!   gave a new password or an `edit users` holder a temporary one, or one
+//!   that an account manager unlocked, never the
 //!   row of a client network.
 //!
 //! The rules are `crate::domain::throttle`'s. The counters of the keys are
@@ -49,12 +51,14 @@
 //! **Lock order.** A transaction of an attempt waits for at most one row of
 //! each table, the key's first, so two of them never wait for each other.
 //! The use of a reset link takes a second counter later, that of its
-//! account's address ([`end_lock`]), but only when no other transaction holds
-//! it: it never waits for that row, so it closes no circle either. The purge
-//! locks many rows, but of one table per transaction, so it can wait for an
-//! attempt and never in a circle with one. The unlock waits for one counter
-//! and holds no other row of these tables, and no account's row, while it
-//! waits ([`clear_account_lock`]), so it never closes one either.
+//! account's address ([`end_lock`]), and so does the issue of a temporary
+//! password, which locks the account's row first and no counter before, but
+//! only when no other transaction holds it: neither waits for that row, so
+//! neither closes a circle. The purge locks many rows, but of one table per
+//! transaction, so it can wait for an attempt and never in a circle with one.
+//! The unlock waits for one counter and holds no other row of these tables,
+//! and no account's row, while it waits ([`clear_account_lock`]), so it never
+//! closes one either.
 //!
 //! **Connections.** Attempts of one key or one client address wait for each
 //! other's row locks, each with a connection of the pool. The handlers
@@ -412,24 +416,25 @@ pub async fn reset(
 }
 
 /// Ends a lock that failed attempts put on `key`, by forgetting its failures
-/// on `txn`, for a success that proves the right to the key's account without
-/// trying its secret: the use of a reset link ends the lock of its account's
-/// e-mail address (ADR 0066 §3; research: DECISIONS R50 (D221)). The failures
-/// of every client address stay, as after [`reset`].
+/// on `txn`, for an event that gives the key's account a new password without
+/// trying its secret: the use of a reset link (ADR 0066 §3; research:
+/// DECISIONS R50 (D221)) and the issue of a temporary password (ADR 0070 §3;
+/// research: DECISIONS R53 (D232)) end the lock of their account's e-mail
+/// address. The failures of every client address stay, as after [`reset`].
 ///
-/// - `txn`: the transaction of that success, so that the counter goes only
-///   when the success is recorded. The caller commits it.
+/// - `txn`: the transaction of that event, so that the counter goes only
+///   when the event is recorded. The caller commits it.
 /// - `key`: the counter to forget, such as `ThrottleKey::email` of the
 ///   account's stored address. PostgreSQL folds it as every attempt's, so
 ///   every spelling that finds the account shares it.
 ///
 /// It never waits: a counter whose row another transaction holds is left to
 /// that transaction. The caller has locked rows that a sign-in locks after
-/// this counter's (its client address and its account), so waiting could
-/// close a circle (the module documentation says why). Only an attempt that
-/// records its outcome on the same address at that very moment, or the
-/// purge, holds the row, and the counter then stays as that transaction
-/// leaves it.
+/// this counter's (its account, and for a reset link its client address), so
+/// waiting could close a circle (the module documentation says why). Only an
+/// attempt that records its outcome on the same address at that very moment,
+/// or the purge, holds the row, and the counter then stays as that
+/// transaction leaves it.
 ///
 /// Returns whether a counter was removed: `false` when there was none, or
 /// when another transaction held it.

@@ -1,6 +1,6 @@
 # 0057. Sign-in database steps that outlive a disconnect
 
-- Status: Amended by [0060](0060-own-e-mail-change-steps-that-outlive-a-disconnect.md) (2026-12-08) and by [0065](0065-own-account-password-check-steps-that-outlive-a-disconnect.md), [0066](0066-reset-link-steps-that-outlive-a-disconnect-and-end-the-addre.md) and [0067](0067-two-factor-sign-in-code-steps-that-outlive-a-disconnect.md) (2026-12-09)
+- Status: Amended by [0060](0060-own-e-mail-change-steps-that-outlive-a-disconnect.md) (2026-12-08), by [0065](0065-own-account-password-check-steps-that-outlive-a-disconnect.md), [0066](0066-reset-link-steps-that-outlive-a-disconnect-and-end-the-addre.md) and [0067](0067-two-factor-sign-in-code-steps-that-outlive-a-disconnect.md) (2026-12-09) and by [0072](0072-a-script-s-sign-in-code-check-that-outlives-a-disconnect.md) (2026-12-10)
 - Decision questions: none: records the maintainer's answers of 2026-12-08 to items D198 and D199 of the third decision register (research: DECISIONS R45 (D198, D199)), on sign-ins that find no free database connection and on database steps that run on after the client has disconnected. It amends [ADR 0016](0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md) §3.
 
 ## Context

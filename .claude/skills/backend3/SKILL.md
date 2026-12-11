@@ -1301,9 +1301,16 @@ outside the table; its documentation lists what a text check cannot see.
    the address meanwhile or `503`, is the same for both, so its time must
    not tell that the password was right (ADR 0023 §3; research: DECISIONS
    R39 (D171)). A model test holds each such path to it with
-   `tests/support/hashing_cost.rs`. Its two steps in the database, the throttle
-   check with the lookup before the hashing and the record of the outcome
-   after it, each run inside `SignInConnections::step`
+   `tests/support/hashing_cost.rs`, which times paths of a few hashes only:
+   a cost of many, such as the ten verifications of a recovery code's
+   comparison or a new set's ten hashes, is proven by counting them, through
+   the hashing that the blocking helper takes as an argument
+   (`users::find_open_recovery_code`, `users::check_password_for_new_codes`),
+   and the model method that runs the helper is held to a floor of half of
+   them by `assert_hashing_cost_floor` (the module documentation of
+   `hashing_cost` says why). The handler's two steps in the database, the
+   throttle check with the lookup before the hashing and the record of the
+   outcome after it, each run inside `SignInConnections::step`
    (`src/models/sign_in_connections.rs`; `Attempt::step` in
    `controllers/admin/auth.rs` does it and answers the refusals): one `step`
    for everything the answer records, and no hashing in it. Such a step runs
@@ -1314,14 +1321,29 @@ outside the table; its documentation lists what a text check cannot see.
    (ADR 0069) and off and new recovery codes
    (`controllers/admin/two_factor.rs`), ADR 0066 the use
    of a one-time reset link (`controllers/admin/credentials.rs`; research:
-   DECISIONS R50 (D219)), and ADR 0067 the sign-in's TOTP step, which checks
+   DECISIONS R50 (D219)), ADR 0067 the sign-in's TOTP step, which checks
    a code of the app, or a recovery code in its place, not a password, and
    completes a password sign-in
-   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)). The
+   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)), and
+   ADR 0072 the check of the TOTP code that a script's sign-in
+   (`/auth/token`) sends with its password (ADR 0006 §3). That code is
+   checked inside the step that records the script's sign-in, which runs to
+   its end like every step of a password sign-in, so a right code still
+   signs in and a wrong code that was checked is still counted; the check
+   adds no step of its own (`Attempt::check_script_code` in
+   `controllers/admin/auth.rs`; research: DECISIONS R54 (D239)). The
    steps of any other check of a password or a code may run on only once an
    ADR names that check, with the maintainer's answer. `Busy` and
    `NoConnection` are answered with `server_busy_response` and count as no
    failure.
+   A handler that sets a password without checking one, the issue of a
+   temporary password (`controllers/admin/credentials.rs`), has neither the
+   throttle check nor those steps: it hashes with no transaction open, then
+   asks again, on the transaction that stores the hash, what it asked
+   before the hash, so that a change made meanwhile is judged too. On that
+   transaction it also ends the lock on the account's e-mail address with
+   `login_throttle::end_lock`, which never waits for the counter's row, as
+   the use of a reset link does (ADR 0066 §3, ADR 0070 §3).
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
    and on a new blocking helper in `src/models/users.rs` that hashes until its
    `HASHING_FUNCTIONS` names it.
@@ -1365,6 +1387,14 @@ outside the table; its documentation lists what a text check cannot see.
    `roles` and `extra_permissions`. A rule about what a save may change compares
    the submitted values with those of the locked row, as `check_post_save`
    does for the posts, and is asked before the model's own refusals.
+   A credential that an account issues for another one names its issuer
+   (`password_reset_tokens.issued_by`, `users.temp_password_issued_by`,
+   NULL for the system's), and its use asks the issue's rule again on the
+   account's locked row, with the grants and the states of both accounts
+   then (`credential_still_stands`, ADR 0062 §2, ADR 0070 §2): the
+   redemption of a reset link and the password step of a sign-in with a
+   temporary password, which a refusal turns into a wrong password. A new
+   kind of credential does the same.
    A change that can take an active admin away
    (its role, its state, its record) also asks
    `users::Model::is_last_admin`, after it has locked every account that it
@@ -1995,8 +2025,10 @@ updates, and both answer the saved record as the record route sends it.
     nothing, so that its answer is either the page's own save or the version
     that it sent. A create, a trash step and a bulk step state no version,
     and neither does a draft's new preview token, which is no content update
-    and moves no version (ADR 0068), nor an account's „Zárolás feloldása”,
-    an account event that writes no column of the account (ADR 0011 §4,
+    and moves no version (ADR 0068), or the issue of an account's reset link
+    or temporary password, an account event that leaves `updated_at` alone
+    (ADR 0011 §4), or an account's „Zárolás feloldása”, an account event that
+    writes no column of the account (ADR 0011 §4,
     `controllers/admin/sign_in_lock.rs`).
     Tests: `tests/support/stale_save.rs` adds the stored version to a test's
     update (`versioned_body`, `image_upload_version`) and takes it out of an
@@ -2256,8 +2288,9 @@ one revision. The handlers are generic over the entity
    Give every field of the revision snapshot type its label,
    `resources.<resource>.fields.<field>` in `hu.ts`, also one that no form
    shows: the panel and the activity log name the fields by it. A field that
-   holds a list of English identifiers joins `IDENTIFIER_FIELDS` of
-   `HistoryPanel.tsx`, which names them in Hungarian. A new `Reason` or
+   holds English identifiers, a list of them or one (a menu item's `kind`),
+   joins `IDENTIFIER_FIELDS` of `HistoryPanel.tsx`, which names them in
+   Hungarian; the map goes by the field's name alone. A new `Reason` or
    `Action` does not compile until `hu.ts` names it. The log of all records,
    „Tevékenységnapló” (`admin/src/resources/activity/`), needs nothing more
    from a resource that is registered under its `ENTITY_TYPE` (recipe 10

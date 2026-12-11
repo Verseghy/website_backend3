@@ -1,8 +1,9 @@
 //! Wire types of the credentials that are issued for another account
-//! (ADR 0006 §5): so far the one-time reset link.
-//! `POST /api/admin/users/{id}/reset-link` answers a [`ResetLinkResponse`], and
+//! (ADR 0006 §5): the one-time reset link and the temporary password.
+//! `POST /api/admin/users/{id}/reset-link` answers a [`ResetLinkResponse`],
 //! `POST /api/admin/auth/reset-password`, which uses the link, takes a
-//! [`ResetPasswordRequest`].
+//! [`ResetPasswordRequest`], and `POST /api/admin/users/{id}/temporary-password`
+//! answers a [`TemporaryPasswordResponse`].
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -22,6 +23,26 @@ pub struct ResetLinkResponse {
     /// The whole address, to be handed to the person.
     pub link: String,
     /// When the link stops working, as an RFC 3339 instant in UTC.
+    #[ts(type = "string")]
+    pub expires_at: DateTime<Utc>,
+}
+
+/// A new temporary password, „Ideiglenes jelszó”.
+///
+/// This answer is the only place that ever shows the password: the server
+/// stores its Argon2id hash, so no request can read it again. The person signs
+/// in with it and must then choose a password of their own: until they do, and
+/// until it expires, it opens only that password change.
+// The doc comment above is exported into the TypeScript binding. No `Debug`
+// on purpose, as on `ResetLinkResponse`: it would print the credential.
+#[derive(Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct TemporaryPasswordResponse {
+    /// The password, 16 characters from digits and capital letters without
+    /// look-alikes, to be handed to the person.
+    pub password: String,
+    /// When the password stops opening the password change, as an RFC 3339
+    /// instant in UTC.
     #[ts(type = "string")]
     pub expires_at: DateTime<Utc>,
 }
@@ -87,6 +108,21 @@ mod tests {
             json!({
                 "link": "https://admin.example.test/admin/jelszo-visszaallitas#token=a",
                 "expires_at": "2026-12-10T10:00:00Z",
+            })
+        );
+    }
+
+    #[test]
+    fn a_temporary_password_is_sent_with_its_expiry() {
+        let response = TemporaryPasswordResponse {
+            password: "ABCDEFGHJKLMNPQR".to_owned(),
+            expires_at: "2026-12-13T10:00:00Z".parse().expect("RFC 3339"),
+        };
+        assert_eq!(
+            serde_json::to_value(response).expect("serializes"),
+            json!({
+                "password": "ABCDEFGHJKLMNPQR",
+                "expires_at": "2026-12-13T10:00:00Z",
             })
         );
     }

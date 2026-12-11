@@ -112,13 +112,16 @@ impl<'de> Deserialize<'de> for LoginRequest {
 }
 
 /// The body of a script's sign-in: the account's e-mail address and
-/// password.
+/// password, and the code that the authenticator app shows now when the
+/// account has two-factor sign-in on (ADR 0006 §3).
 ///
-/// Read only from a JSON object with exactly these two string members, as
-/// the browser sign-in's body is.
-// No `Debug` on purpose, as on `LoginRequest`: it would print the password.
-// ADR 0006 §3 also gives the endpoint the TOTP code of an account with
-// two-factor on; that member comes with the two-factor step's slice.
+/// Read only from a JSON object with the string members `email` and
+/// `password`, an optional `code`, and no other member. White space in the
+/// code is dropped; what is left must be six digits, whatever the account.
+/// An account without two-factor sign-in needs no code, and one that is sent
+/// for it is not checked any further.
+// The doc comment above is exported into the TypeScript binding. No `Debug`
+// on purpose, as on `LoginRequest`: it would print the password and the code.
 #[derive(Clone, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub struct TokenRequest {
@@ -126,18 +129,47 @@ pub struct TokenRequest {
     pub email: String,
     /// The password as typed.
     pub password: String,
+    /// The code the authenticator app shows now, as typed. Left out, `null`,
+    /// empty or only white space, it is no code.
+    #[ts(optional)]
+    pub code: Option<String>,
+}
+
+/// The members of a [`TokenRequest`], read by serde's derive, which refuses
+/// any other member, a repeated one and a missing `email` or `password`.
+/// A missing `code` is `None`, as is `null`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TokenFields {
+    email: String,
+    password: String,
+    code: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for TokenRequest {
-    /// Reads the request exactly as a [`LoginRequest`] is read: from a JSON
-    /// object with the members `email` and `password` and nothing else,
-    /// streamed, so the two sign-ins refuse the same bodies with the same
-    /// `422` (its `Deserialize` says why it reads the body that way).
+    /// Reads the request from a JSON object only, streamed, as a
+    /// [`LoginRequest`] is read ([`deserialize_object`]; the `Deserialize`
+    /// of [`LoginRequest`] says why the sign-ins read their bodies that way).
+    /// So every body that the browser sign-in refuses, the token refuses
+    /// too, but one that adds a `code` to the browser's two members, and
+    /// both answer it the same `422 invalid_body`.
     ///
     /// - `deserializer`: the JSON body.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let LoginRequest { email, password } = LoginRequest::deserialize(deserializer)?;
-        Ok(Self { email, password })
+        let TokenFields {
+            email,
+            password,
+            code,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members email and password and, for an account with \
+             two-factor sign-in on, code",
+        )?;
+        Ok(Self {
+            email,
+            password,
+            code,
+        })
     }
 }
 
@@ -663,33 +695,95 @@ mod tests {
         }
     }
 
+    /// Why `body` is not a [`TokenRequest`]; panics when it is one, as
+    /// [`refusal`] does for a [`LoginRequest`].
+    fn token_refusal(body: &str) -> serde_json::Error {
+        match serde_json::from_str::<TokenRequest>(body) {
+            Ok(_) => panic!("accepted: {body}"),
+            Err(error) => error,
+        }
+    }
+
     #[test]
-    fn a_token_request_reads_exactly_what_a_login_request_reads() {
-        let request: TokenRequest =
-            serde_json::from_value(json!({ "email": "szkript@example.test", "password": "pw" }))
-                .expect("valid");
-        assert_eq!(
-            (request.email.as_str(), request.password.as_str()),
-            ("szkript@example.test", "pw")
-        );
-        // Every body the browser sign-in refuses, the token refuses too,
-        // with the same message.
+    fn a_token_request_has_email_and_password_and_an_optional_code() {
+        for (body, code) in [
+            (
+                json!({ "email": "szkript@example.test", "password": "pw" }),
+                None,
+            ),
+            (
+                json!({ "email": "szkript@example.test", "password": "pw", "code": null }),
+                None,
+            ),
+            // Read as sent: dropping the white space, and reading a blank
+            // code as none, is the domain's (`optional_typed_code`).
+            (
+                json!({ "email": "szkript@example.test", "password": "pw", "code": " 123 456 " }),
+                Some(" 123 456 "),
+            ),
+            (
+                json!({ "code": "", "password": "pw", "email": "szkript@example.test" }),
+                Some(""),
+            ),
+        ] {
+            let request: TokenRequest = serde_json::from_value(body.clone()).expect("valid");
+            assert_eq!(
+                (
+                    request.email.as_str(),
+                    request.password.as_str(),
+                    request.code.as_deref()
+                ),
+                ("szkript@example.test", "pw", code),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_request_refuses_every_body_that_a_login_request_refuses_but_a_code() {
+        // The body that the browser sign-in refuses only for its `code`.
+        let with_code = r#"{"email":"a@example.test","password":"pw","code":"123456"}"#;
+        let _ = refusal(with_code);
+        assert!(serde_json::from_str::<TokenRequest>(with_code).is_ok());
+        // Every other body that the browser sign-in refuses, the token
+        // refuses too, for the same kind of reason: the two answer the same
+        // `422 invalid_body`, whose envelope holds no serde message.
         for body in [
             r#"{"email":"a@example.test"}"#,
             r#"{"password":"pw"}"#,
             r#"{"email":"a@example.test","password":5}"#,
-            r#"{"email":"a@example.test","password":"pw","code":"123456"}"#,
+            r#"{"email":"a@example.test","password":"pw","remember":true}"#,
             r#"{"email":"a@example.test","password":"pw","email":"b@example.test"}"#,
             r#"{"x": this is not JSON"#,
             r#"["a@example.test","pw"]"#,
+            r#""a@example.test""#,
             "null",
         ] {
-            let Err(token) = serde_json::from_str::<TokenRequest>(body) else {
-                panic!("accepted: {body}");
-            };
-            assert_eq!(token.to_string(), refusal(body).to_string(), "{body}");
-            assert_eq!(token.classify(), refusal(body).classify(), "{body}");
+            assert_eq!(
+                token_refusal(body).classify(),
+                refusal(body).classify(),
+                "{body}"
+            );
         }
+        // And the code's own: not a string, repeated, or beside an unknown
+        // member, which is refused at its name without reading on, as at the
+        // browser sign-in.
+        for body in [
+            r#"{"email":"a@example.test","password":"pw","code":123456}"#,
+            r#"{"email":"a@example.test","password":"pw","code":["123456"]}"#,
+            r#"{"email":"a@example.test","password":"pw","code":"1","code":"123456"}"#,
+            r#"{"email":"a@example.test","password":"pw","code":"123456","recovery_code":"x"}"#,
+        ] {
+            let error = token_refusal(body);
+            assert_eq!(
+                error.classify(),
+                serde_json::error::Category::Data,
+                "{body}"
+            );
+        }
+        let error = token_refusal(r#"{"email":"a@example.test","code":"1","x":[[],[],"#);
+        assert_eq!(error.classify(), serde_json::error::Category::Data);
+        assert!(error.to_string().contains("unknown field `x`"), "{error}");
     }
 
     #[test]
@@ -1232,10 +1326,9 @@ mod tests {
             "{request}"
         );
         let token_request = TokenRequest::decl(&config);
-        assert!(
-            token_request.contains("email: string") && token_request.contains("password: string"),
-            "{token_request}"
-        );
+        for field in ["email: string", "password: string", "code?: string"] {
+            assert!(token_request.contains(field), "{field}: {token_request}");
+        }
         let change = ChangePasswordRequest::decl(&config);
         assert!(
             change.contains("current_password: string") && change.contains("new_password: string"),

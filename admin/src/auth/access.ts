@@ -252,8 +252,9 @@ const POST_LOCKED_ACTIONS: ReadonlySet<string> = new Set([
  *   permission of its checklists (`resources/users/GrantInputs.tsx`) and
  *   „Deaktiválás” and „Aktiválás” about the state
  *   (`resources/users/AccountStateButtons.tsx`), and
- *   {@link mayIssueCredential}, which `resources/users/ResetLinkButton.tsx`
- *   asks, and {@link mayUnlock}, which „Zárolás feloldása”
+ *   {@link mayIssueCredential}, which `resources/users/CredentialButtons.tsx`
+ *   asks for a reset link and a temporary password alike, and
+ *   {@link mayUnlock}, which „Zárolás feloldása”
  *   (`resources/users/SignInLock.tsx`) asks. Each lets a question through
  *   that is not its own. „Törlés” and „Visszaállítás” (`resources/trash/`)
  *   ask {@link mayChangeState}.

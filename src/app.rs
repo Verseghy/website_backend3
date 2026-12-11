@@ -20,8 +20,8 @@
 //!   which the sliding refresh of the admin session reads, the sign-in
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
 //!   §8 and the sign-in throttle of ADR 0023 §3), which the two password
-//!   sign-ins read, what the reset links take from the settings
-//!   ([`ResetLinks`]), what two-factor sign-in takes from them
+//!   sign-ins read, what the issued credentials take from the settings
+//!   ([`CredentialSettings`]), what two-factor sign-in takes from them
 //!   ([`TwoFactorSettings`]: the TOTP key of ADR 0006 §6, and the issuer,
 //!   the admin origin's host), the
 //!   permits under which passwords are hashed
@@ -150,7 +150,7 @@ use crate::{
     controllers::{
         self,
         admin::{
-            auth::SignInRules, credentials::ResetLinks, media::MediaUploads,
+            auth::SignInRules, credentials::CredentialSettings, media::MediaUploads,
             media_library::MediaLibrary, origin::set_admin_origin, pages::PageLinks,
             password_hashing, post_links::PostLinks, session::SessionLimits,
             two_factor::TwoFactorSettings,
@@ -174,7 +174,7 @@ use crate::{
     },
     log_writer::{DroppedLines, LogWriter},
     models::{
-        authors, labels, login_throttle_accounts, login_throttle_addresses, pages,
+        authors, labels, login_throttle_accounts, login_throttle_addresses, menu_items, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
         sign_in_connections::SignInConnections,
@@ -520,9 +520,9 @@ impl Hooks for App {
     /// limits that the sliding refresh reads ([`SessionLimits`]), the rule of
     /// a short legacy password and the throttle that the sign-ins read
     /// ([`SignInRules`]),
-    /// the sign-in metrics that they record ([`LoginMetrics`]), what the reset
-    /// links take from the settings ([`ResetLinks`]), what two-factor sign-in
-    /// takes from them ([`TwoFactorSettings`]),
+    /// the sign-in metrics that they record ([`LoginMetrics`]), what the
+    /// issued credentials take from the settings ([`CredentialSettings`]),
+    /// what two-factor sign-in takes from them ([`TwoFactorSettings`]),
     /// the hashing permits ([`PasswordHashing`]) and the sign-ins' share of
     /// the database pool ([`SignInConnections`]), one set of each per process,
     /// and the admin origin of `settings.admin_auth.origin`
@@ -576,8 +576,9 @@ impl Hooks for App {
         // The password sign-ins' legacy password rule (ADR 0006 §6, §8) and
         // throttle (ADR 0023 §3).
         ctx.shared_store.insert(SignInRules::new(&settings));
-        // The origin and the lifetime of the reset links (ADR 0006 §5, §8).
-        ctx.shared_store.insert(ResetLinks::new(&settings));
+        // The admin origin of the reset links and the lifetimes of the reset
+        // links and the temporary passwords (ADR 0006 §5, §8).
+        ctx.shared_store.insert(CredentialSettings::new(&settings));
         // The TOTP key of two-factor sign-in (ADR 0006 §6), and the issuer
         // that authenticator apps show, the admin origin's host.
         ctx.shared_store.insert(TwoFactorSettings::new(&settings));
@@ -825,17 +826,20 @@ impl Hooks for App {
     /// four rows that only its migration writes, which nothing would put
     /// back (ADR 0007 §3).
     ///
-    /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`
-    /// and `pages`, each before the tables it references. All but the first
-    /// also reference `users` (the audit columns), which this leaves alone. The
-    /// sign-in throttle's `login_throttle_accounts` and
-    /// `login_throttle_addresses` go too: they reference nothing, and without
-    /// their rows every lock is simply over.
+    /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`,
+    /// `menu_items` and `pages`, each before the tables it references: a menu
+    /// item references its page, and its parent in its own table, which one
+    /// `DELETE` empties together (the `RESTRICT` key is checked at the end of
+    /// the statement). All but the first also reference `users` (the audit
+    /// columns), which this leaves alone. The sign-in throttle's
+    /// `login_throttle_accounts` and `login_throttle_addresses` go too: they
+    /// reference nothing, and without their rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
         truncate_table(&ctx.db, post_labels::Entity).await?;
         truncate_table(&ctx.db, posts::Entity).await?;
         truncate_table(&ctx.db, labels::Entity).await?;
         truncate_table(&ctx.db, authors::Entity).await?;
+        truncate_table(&ctx.db, menu_items::Entity).await?;
         truncate_table(&ctx.db, pages::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
