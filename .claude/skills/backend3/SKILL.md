@@ -287,8 +287,9 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     models (`AGENTS.md`, "The seed account"), which refuses every environment
     but development, test and e2e; the values the E2E suite expects are
     mirrored in a file of `admin/e2e/` that `tests/seed/mod.rs` holds to the
-    seed's constants (`seed-account.ts`, `seed-labels.ts`, `seed-authors.ts`,
-    `seed-posts.ts`, `seed-pages.ts`), and a
+    seed's constants (one `seed-<resource>.ts` per seeded resource, such as
+    `seed-account.ts`, `seed-labels.ts` and `seed-events.ts`; the `e2e/` row
+    of `admin/README.md` lists them all), and a
     test that writes such rows must leave the seeded ones as the other
     tests, which run in parallel, expect them. Tests that a generator writes use
     `boot_test` and `serial_test`, which backend3 does not depend on: rewrite

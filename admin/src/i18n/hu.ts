@@ -648,6 +648,17 @@ export const hu = {
       // The thumbnail's alternative text; `name` is the colleague's name.
       image_alt: "%{name} képe",
     },
+    // The school calendar's events (ADR 0021 §6: „esemény”). The start and
+    // the end are Budapest's wall times (ADR 0010).
+    events: {
+      name: "Esemény |||| Események",
+      fields: {
+        title: "Cím",
+        description: "Leírás",
+        starts_at: "Kezdete",
+        ends_at: "Vége",
+      },
+    },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
       fields: {

@@ -11,13 +11,15 @@
 //! The seed also creates the invented labels of `SEED_LABELS` once, which the
 //! E2E suite lists, and leaves a live label with one of their names alone.
 //! The invented authors of `SEED_AUTHORS`, posts of `SEED_POSTS`, pages of
-//! `SEED_PAGES` and colleagues of `SEED_COLLEAGUES` come the same way.
+//! `SEED_PAGES`, colleagues of `SEED_COLLEAGUES` and events of `SEED_EVENTS`
+//! come the same way.
 //!
 //! The E2E suite types the account into the sign-in screen and checks the
-//! label, author, post, page and colleague lists against the seed's rows, so
-//! its files `admin/e2e/seed-account.ts`, `admin/e2e/seed-labels.ts`,
-//! `admin/e2e/seed-authors.ts`, `admin/e2e/seed-posts.ts`,
-//! `admin/e2e/seed-pages.ts` and `admin/e2e/seed-colleagues.ts` must hold the
+//! label, author, post, page, colleague and event lists against the seed's
+//! rows, so its files `admin/e2e/seed-account.ts`,
+//! `admin/e2e/seed-labels.ts`, `admin/e2e/seed-authors.ts`,
+//! `admin/e2e/seed-posts.ts`, `admin/e2e/seed-pages.ts`,
+//! `admin/e2e/seed-colleagues.ts` and `admin/e2e/seed-events.ts` must hold the
 //! same values; the `the_e2e_suite_holds_*` tests check that.
 
 use std::{collections::BTreeSet, path::Path};
@@ -30,15 +32,15 @@ use backend3::{
         budapest, date_text,
         password_hash::{self, PasswordHashKind},
         seed::{
-            SEED_ACCOUNT, SEED_AUTHORS, SEED_COLLEAGUE_IMAGE, SEED_COLLEAGUES, SEED_LABELS,
-            SEED_PAGES, SEED_POST_COLOR, SEED_POST_IMAGE, SEED_POSTS,
+            SEED_ACCOUNT, SEED_AUTHORS, SEED_COLLEAGUE_IMAGE, SEED_COLLEAGUES, SEED_EVENTS,
+            SEED_LABELS, SEED_PAGES, SEED_POST_COLOR, SEED_POST_IMAGE, SEED_POSTS,
         },
         session_cookie::SESSION_COOKIE_NAME,
         slug,
     },
-    dtos::admin::colleagues::ColleagueCategory,
+    dtos::{admin::colleagues::ColleagueCategory, shared::EventWallTime},
     models::{
-        authors, colleagues, labels, pages, posts,
+        authors, colleagues, events, labels, pages, posts,
         users::{Entity, Model},
     },
 };
@@ -131,6 +133,14 @@ async fn colleague_count(ctx: &AppContext) -> u64 {
 /// writes it.
 fn category_name(category: backend3::domain::colleagues::ColleagueCategory) -> Value {
     serde_json::to_value(ColleagueCategory::from(category)).expect("a name")
+}
+
+/// How many events the database holds, live or trashed.
+async fn event_count(ctx: &AppContext) -> u64 {
+    events::Entity::find()
+        .count(&ctx.db)
+        .await
+        .expect("count events")
 }
 
 /// `SEED_PAGES` as rows, `(title, slug, internal note, published)`: each with
@@ -439,6 +449,49 @@ async fn the_seed_creates_the_invented_colleagues_in_order_and_only_once() {
 }
 
 #[tokio::test]
+async fn the_seed_creates_the_invented_events_in_order_and_only_once() {
+    // Each at the instant of its Budapest wall time (ADR 0010 point 5).
+    let expected: Vec<_> = SEED_EVENTS
+        .iter()
+        .map(|event| {
+            (
+                event.title.to_owned(),
+                event.description.map(str::to_owned),
+                event.color.to_owned(),
+                budapest::wall_to_instant(event.starts_at).expect("a start"),
+                budapest::wall_to_instant(event.ends_at).expect("an end"),
+            )
+        })
+        .collect();
+    with_app(|_router, ctx| async move {
+        for run in ["first seed", "second seed"] {
+            seed(&ctx).await.expect(run);
+            let mut rows = events::Entity::find().all(&ctx.db).await.expect(run);
+            rows.sort_by_key(|event| event.id);
+            assert!(
+                rows.iter()
+                    .all(|event| event.created_by.is_none() && event.deleted_at.is_none()),
+                "{run}"
+            );
+            let rows: Vec<_> = rows
+                .into_iter()
+                .map(|event| {
+                    (
+                        event.title,
+                        event.description,
+                        event.color,
+                        event.starts_at.to_utc(),
+                        event.ends_at.to_utc(),
+                    )
+                })
+                .collect();
+            assert_eq!(rows, expected, "{run}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_seed_runs_in_development_test_and_e2e() {
     with_app(|_router, ctx| async move {
         for environment in [
@@ -457,6 +510,7 @@ async fn the_seed_runs_in_development_test_and_e2e() {
         assert_eq!(post_count(&ctx).await, SEED_POSTS.len() as u64);
         assert_eq!(page_count(&ctx).await, SEED_PAGES.len() as u64);
         assert_eq!(colleague_count(&ctx).await, SEED_COLLEAGUES.len() as u64);
+        assert_eq!(event_count(&ctx).await, SEED_EVENTS.len() as u64);
     })
     .await;
 }
@@ -493,6 +547,7 @@ async fn the_seed_refuses_every_other_environment_before_writing() {
             assert_eq!(post_count(&ctx).await, 0, "{name} wrote a post");
             assert_eq!(page_count(&ctx).await, 0, "{name} wrote a page");
             assert_eq!(colleague_count(&ctx).await, 0, "{name} wrote a colleague");
+            assert_eq!(event_count(&ctx).await, 0, "{name} wrote an event");
         }
     })
     .await;
@@ -745,6 +800,40 @@ fn the_e2e_suite_holds_the_seed_colleagues() {
         expected,
         "{} must hold SEED_COLLEAGUE_IMAGE and the colleagues of SEED_COLLEAGUES in \
          src/domain/seed.rs, one line each, in the same order",
+        path.display()
+    );
+}
+
+/// `admin/e2e/seed-events.ts` holds the events, with their wall times as the
+/// admin API sends them, as the E2E suite expects the event list to show them.
+#[test]
+fn the_e2e_suite_holds_the_seed_events() {
+    let path = repository_root().join("admin/e2e/seed-events.ts");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let lines: Vec<&str> = source
+        .lines()
+        .filter(|line| line.starts_with("  ["))
+        .collect();
+    let wire = |wall| EventWallTime::new(wall).expect("a wall time").to_string();
+    let expected: Vec<String> = SEED_EVENTS
+        .iter()
+        .map(|event| {
+            format!(
+                "  [{:?}, {}, {:?}, {:?}, {:?}],",
+                event.title,
+                json!(event.description),
+                event.color,
+                wire(event.starts_at),
+                wire(event.ends_at)
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        expected,
+        "{} must hold the events of SEED_EVENTS in src/domain/seed.rs, one line each, in the \
+         same order",
         path.display()
     );
 }

@@ -358,6 +358,7 @@ describe("the filters of the log", () => {
     expect(options.map((option) => option.textContent)).toEqual([
       "Bejegyzés",
       "Címke",
+      "Esemény",
       "Felhasználó",
       "Menüpont",
       "Munkatárs",

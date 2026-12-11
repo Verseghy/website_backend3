@@ -123,7 +123,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
     JSON_BODY_LIMIT, account, activity, auth, authors, authz, colleagues, credentials,
-    error_response, history, labels, media_library, menu_items, origin, pages, post_links, posts,
+    error_response, events, history, labels, media_library, menu_items, origin, pages, post_links,
+    posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
@@ -493,6 +494,13 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("colleagues", &[AccessAction::List]),
         AdminRoute::get("/colleagues/{id}", colleagues::READ, colleagues::show)
             .serving("colleagues", &[AccessAction::Show]),
+        // The events (EVT-01): the list and the record, `edit events` (ADR
+        // 0007 §4). The forms and the trash add their routes with their
+        // slices.
+        AdminRoute::get("/events", events::READ, events::list)
+            .serving("events", &[AccessAction::List]),
+        AdminRoute::get("/events/{id}", events::READ, events::show)
+            .serving("events", &[AccessAction::Show]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -1438,6 +1446,50 @@ mod tests {
                     edit,
                     vec![ServedAccess {
                         resource: "colleagues",
+                        actions: &[AccessAction::Show],
+                    }],
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn events_are_read_with_edit_events_only() {
+        // ADR 0007 §4: the events row asks `edit events` for every
+        // operation, the secretary's permission; no picker reads them.
+        use crate::domain::authz::Permission;
+        let edit = Requirement::Permission(Permission::EditEvents);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/events"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/events".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::List],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/events/{id}".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
                         actions: &[AccessAction::Show],
                     }],
                 ),

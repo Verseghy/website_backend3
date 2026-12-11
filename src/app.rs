@@ -174,8 +174,8 @@ use crate::{
     },
     log_writer::{DroppedLines, LogWriter},
     models::{
-        authors, colleagues, labels, login_throttle_accounts, login_throttle_addresses, menu_items,
-        pages,
+        authors, colleagues, events, labels, login_throttle_accounts, login_throttle_addresses,
+        menu_items, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
         sign_in_connections::SignInConnections,
@@ -828,13 +828,14 @@ impl Hooks for App {
     /// back (ADR 0007 §3).
     ///
     /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`,
-    /// `menu_items`, `pages` and `colleagues`, each before the tables it
-    /// references: a menu item references its page, and its parent in its own
-    /// table, which one `DELETE` empties together (the `RESTRICT` key is
-    /// checked at the end of the statement). All but the first also reference
-    /// `users` (the audit columns), which this leaves alone. The sign-in throttle's
-    /// `login_throttle_accounts` and `login_throttle_addresses` go too: they
-    /// reference nothing, and without their rows every lock is simply over.
+    /// `menu_items`, `pages`, `colleagues` and `events`, each before the
+    /// tables it references: a menu item references its page, and its parent
+    /// in its own table, which one `DELETE` empties together (the `RESTRICT`
+    /// key is checked at the end of the statement). All but the first also
+    /// reference `users` (the audit columns), which this leaves alone. The
+    /// sign-in throttle's `login_throttle_accounts` and
+    /// `login_throttle_addresses` go too: they reference nothing, and without
+    /// their rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
         truncate_table(&ctx.db, post_labels::Entity).await?;
         truncate_table(&ctx.db, posts::Entity).await?;
@@ -843,6 +844,7 @@ impl Hooks for App {
         truncate_table(&ctx.db, menu_items::Entity).await?;
         truncate_table(&ctx.db, pages::Entity).await?;
         truncate_table(&ctx.db, colleagues::Entity).await?;
+        truncate_table(&ctx.db, events::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
         Ok(())
@@ -857,8 +859,9 @@ impl Hooks for App {
     /// authors of [`seed::SEED_AUTHORS`] ([`authors::Model::seed_authors`])
     /// and then the posts of [`seed::SEED_POSTS`], which name those authors
     /// ([`posts::Model::seed_posts`]), the pages of [`seed::SEED_PAGES`]
-    /// ([`pages::Model::seed_pages`]) and the colleagues of
-    /// [`seed::SEED_COLLEAGUES`] ([`colleagues::Model::seed_colleagues`]);
+    /// ([`pages::Model::seed_pages`]), the colleagues of
+    /// [`seed::SEED_COLLEAGUES`] ([`colleagues::Model::seed_colleagues`]) and
+    /// the events of [`seed::SEED_EVENTS`] ([`events::Model::seed_events`]);
     /// the E2E suite lists them all.
     ///
     /// - `ctx`: the application context; the hook takes the environment and
@@ -916,6 +919,12 @@ impl Hooks for App {
             created,
             listed = seed::SEED_COLLEAGUES.len(),
             "created the seed colleagues that no live colleague named yet"
+        );
+        let created = events::Model::seed_events(&ctx.db, seed::SEED_EVENTS).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_EVENTS.len(),
+            "created the seed events that no live event named yet"
         );
         Ok(())
     }

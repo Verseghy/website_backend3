@@ -68,6 +68,8 @@ const RECORDS: &str = "INSERT INTO labels (id, name, color) VALUES (1, 'Hírek',
      VALUES (1, 'Rólunk', 'page_link', 1, 0); \
      INSERT INTO colleagues (id, name, image, category) \
      VALUES (1, 'Dr. Alma Próba', 'c.jpg', 1); \
+     INSERT INTO events (id, title, color, starts_at, ends_at) \
+     VALUES (1, 'Évnyitó', '#1E88E5', '2026-09-01 06:00:00+00', '2026-09-01 08:00:00+00'); \
      SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)";
 
 /// Revision 1 of each record of the test that no upload writes one for: the

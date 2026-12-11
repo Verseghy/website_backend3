@@ -1,5 +1,5 @@
 //! The development, test and E2E seed: the one invented account and the
-//! invented labels, authors, posts, pages and colleagues that
+//! invented labels, authors, posts, pages, colleagues and events that
 //! `cargo loco db seed` creates, and the environments in which seeding may
 //! run at all.
 //!
@@ -19,7 +19,8 @@
 //! label like any other. The invented authors of [`SEED_AUTHORS`] come the
 //! same way, for the author list's tests (parity AUT-01), and so do the
 //! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03), pages of
-//! [`SEED_PAGES`] (PAGE-01) and colleagues of [`SEED_COLLEAGUES`] (COL-01).
+//! [`SEED_PAGES`] (PAGE-01), colleagues of [`SEED_COLLEAGUES`] (COL-01) and
+//! events of [`SEED_EVENTS`] (EVT-01).
 //!
 //! The account is invented. Its name and address belong to no person
 //! (`example.org` is reserved for examples, RFC 2606), and its password,
@@ -44,7 +45,7 @@
 //! loads; [`check_environment`] is the second wall, which `Hooks::seed` runs
 //! on every call, whatever started it and whatever the environment is called.
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 
 use super::{authz::Role, colleagues::ColleagueCategory, database_target::LOCAL_ONLY_ENVIRONMENTS};
 
@@ -450,6 +451,127 @@ pub const SEED_COLLEAGUES: &[SeedColleague] = &[
 /// E2E test writes into `colleagues_images/`.
 pub const SEED_COLLEAGUE_IMAGE: &str = "00112233445566778899aabbccddeeff.png";
 
+/// An event that the seed creates (`events`, parity EVT-01). Its start and
+/// end are Europe/Budapest wall times, which the seed converts to the stored
+/// instants through `budapest::wall_to_instant`, as every event write does
+/// (ADR 0010 point 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedEvent {
+    /// The title, `events.title`.
+    pub title: &'static str,
+    /// The description, `events.description`; `None` for none.
+    pub description: Option<&'static str>,
+    /// The colour, `events.color`, `#rrggbb`.
+    pub color: &'static str,
+    /// The start, `events.starts_at`, as a Budapest wall time.
+    pub starts_at: NaiveDateTime,
+    /// The end, `events.ends_at`, as a Budapest wall time.
+    pub ends_at: NaiveDateTime,
+}
+
+/// A wall time of [`SEED_EVENTS`], from plain numbers.
+///
+/// - `year`, `month`, `day`, `hour`, `minute`, `second`: its parts.
+///
+/// # Panics
+///
+/// For parts that name no date and time. It only ever runs while the
+/// compiler evaluates [`SEED_EVENTS`], so a wrong literal fails the build.
+const fn wall(
+    (year, month, day, hour, minute, second): (i32, u32, u32, u32, u32, u32),
+) -> NaiveDateTime {
+    match NaiveDate::from_ymd_opt(year, month, day) {
+        Some(date) => match date.and_hms_opt(hour, minute, second) {
+            Some(wall) => wall,
+            None => panic!("a seed event's time of day is not a time"),
+        },
+        None => panic!("a seed event's day is not in the calendar"),
+    }
+}
+
+/// One entry of [`SEED_EVENTS`], with its wall times as plain numbers.
+///
+/// - `title`: the title.
+/// - `description`: the description, if any.
+/// - `color`: the colour.
+/// - `starts_at`: the start's year, month, day, hour, minute and second.
+/// - `ends_at`: the end's, in the same order.
+const fn event(
+    title: &'static str,
+    description: Option<&'static str>,
+    color: &'static str,
+    starts_at: (i32, u32, u32, u32, u32, u32),
+    ends_at: (i32, u32, u32, u32, u32, u32),
+) -> SeedEvent {
+    SeedEvent {
+        title,
+        description,
+        color,
+        starts_at: wall(starts_at),
+        ends_at: wall(ends_at),
+    }
+}
+
+/// The invented events of the development, test and E2E seed, in the order
+/// the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite sorts and searches the event list over them
+/// (`admin/e2e/events.spec.ts`; `admin/e2e/seed-events.ts` holds the same
+/// values, and `tests/seed/mod.rs` checks that the two agree). Their starts
+/// are in no order, two events start at the same instant, so that only the
+/// id orders them (SHR-03), and their titles are in neither the Hungarian
+/// nor the byte order (ADR 0020 §4). Some start in summer time and some in
+/// winter time, so a list that showed a wall time an hour off would show
+/// it; one is a whole-day event, 00:00 to 23:59 (parity EVT-03), and has no
+/// description; one lasts three days; and two descriptions share a word
+/// with accents for the search.
+///
+/// Every title and description is invented.
+pub const SEED_EVENTS: &[SeedEvent] = &[
+    event(
+        "Csillagászati próbaest",
+        Some("Távcsöves bemutató az udvaron"),
+        "#1E88E5",
+        (2026, 10, 24, 19, 0, 0),
+        (2026, 10, 24, 21, 30, 0),
+    ),
+    event(
+        "Zsákbamacska próbavásár",
+        Some("Jótékonysági vásár az aulában"),
+        "#E53935",
+        (2027, 2, 15, 8, 0, 0),
+        (2027, 2, 15, 12, 0, 0),
+    ),
+    event(
+        "Őszi próbatúra",
+        Some("Háromnapos kirándulás"),
+        "#FDD835",
+        (2026, 10, 24, 19, 0, 0),
+        (2026, 10, 26, 18, 0, 0),
+    ),
+    event(
+        "Cukrászati próbanap",
+        None,
+        "#43A047",
+        (2026, 12, 1, 0, 0, 0),
+        (2026, 12, 1, 23, 59, 0),
+    ),
+    event(
+        "Ábra-próbaverseny",
+        Some("Rajzverseny az aulában"),
+        "#8E24AA",
+        (2026, 7, 1, 8, 0, 0),
+        (2026, 7, 1, 12, 0, 0),
+    ),
+    event(
+        "Zúgó próbakoncert",
+        Some("A kórus téli koncertje"),
+        "#00897B",
+        (2026, 12, 18, 17, 0, 0),
+        (2026, 12, 18, 19, 0, 0),
+    ),
+];
+
 /// Why `Hooks::seed` refused to run. The `Display` text is the message the
 /// operator or developer sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -780,6 +902,56 @@ mod tests {
         assert!(crate::domain::media_rules::is_entity_image_name(
             SEED_COLLEAGUE_IMAGE
         ));
+    }
+
+    #[test]
+    fn the_seed_events_are_storable_and_fit_the_event_lists_tests() {
+        use chrono::{NaiveTime, Offset, TimeZone};
+
+        use crate::domain::{budapest, input::is_color};
+
+        let mut titles = std::collections::BTreeSet::new();
+        let mut starts = std::collections::BTreeSet::new();
+        let mut offsets = std::collections::BTreeSet::new();
+        for event in SEED_EVENTS {
+            assert_eq!(event.title.trim(), event.title, "{event:?}");
+            assert!(titles.insert(event.title), "{event:?}");
+            assert!(is_color(event.color), "{event:?}");
+            // The checks of the `events` table: both wall times have an
+            // instant, and the end is not before the start.
+            let start = budapest::wall_to_instant(event.starts_at).expect("a start");
+            let end = budapest::wall_to_instant(event.ends_at).expect("an end");
+            assert!(end >= start, "{event:?}");
+            starts.insert(start);
+            offsets.insert(
+                budapest::ZONE
+                    .offset_from_utc_datetime(&start.naive_utc())
+                    .fix()
+                    .local_minus_utc(),
+            );
+        }
+        // Two share a start; summer time and winter time are both there.
+        assert_eq!(starts.len(), SEED_EVENTS.len() - 1);
+        assert_eq!(offsets, [3600, 7200].into());
+        // A whole-day event, 00:00 to 23:59 of one day, without a
+        // description (EVT-03).
+        let midnight = NaiveTime::MIN;
+        let last_minute = NaiveTime::from_hms_opt(23, 59, 0).expect("23:59");
+        assert!(SEED_EVENTS.iter().any(|event| {
+            event.starts_at.time() == midnight
+                && event.ends_at == event.starts_at.date().and_time(last_minute)
+                && event.description.is_none()
+        }));
+        // Two descriptions share the word the search finds without accents.
+        assert_eq!(
+            SEED_EVENTS
+                .iter()
+                .filter(|event| event
+                    .description
+                    .is_some_and(|text| text.contains("aulában")))
+                .count(),
+            2
+        );
     }
 
     proptest! {

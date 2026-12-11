@@ -13,6 +13,7 @@ pub mod colleagues;
 pub mod content;
 pub mod credentials;
 pub mod error;
+pub mod events;
 pub mod history;
 pub mod labels;
 pub mod list;
