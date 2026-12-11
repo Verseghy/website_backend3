@@ -2,7 +2,9 @@
 //! ADR 0006 §7, ADR 0011 §2-§7): `Model::create` and `ActiveModel::edit` pass
 //! every check of the safety-net helper (`tests/support/safety_net.rs`) for a
 //! user and for the system, with activity entries that have no label, because
-//! an account is a person; a new account is pending; an address that another
+//! an account is a person; a new account is pending, and one that
+//! `Model::create_with_grants` makes holds its grants from its revision 1,
+//! with only its `create` entry (parity AUTH-09); an address that another
 //! account has, in the trash too, is `EntityAlreadyExists`, also when the
 //! other save is not committed yet; an edit changes the name, the address, the
 //! roles and the grants only, of a live account only; a change of the state is
@@ -180,6 +182,64 @@ async fn a_new_account_is_pending_and_holds_nothing() {
         assert!(!user.verify_password(""));
         let other = create(&ctx.db, "masik@example.test").await;
         assert_ne!(user.pid, other.pid);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_new_account_with_grants_holds_them_from_its_revision_1_with_one_entry() {
+    // The account-creation task's create (parity AUTH-09): the roles and the
+    // grants are part of the create, so its revision 1 holds them and it
+    // writes no `roles_changed` or `grants_changed` beside `create`.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let grants = AccountGrants {
+            roles: [Role::Writer, Role::Supervisor].into(),
+            extra: [Permission::ViewLogs].into(),
+        };
+        let txn = db.begin().await.expect("begin");
+        let next = input("Próba Béla", "bela@example.test");
+        let request_id = Some("create-with-grants".to_owned());
+        let user = Model::create_with_grants(&txn, Actor::System, &next, &grants, request_id)
+            .await
+            .expect("create");
+        txn.commit().await.expect("commit");
+        assert_eq!(user, stored(db, user.id).await);
+        assert_eq!(user.grants(db).await.expect("the grants"), grants);
+        // Still pending, as every new account (ADR 0006 §7).
+        assert_eq!((user.password_hash.as_deref(), user.active), (None, true));
+        assert_eq!((user.created_by, user.updated_by), (None, None));
+
+        let saves = revisions::Entity::find()
+            .filter(revisions::Column::EntityType.eq("users"))
+            .filter(revisions::Column::EntityId.eq(user.id))
+            .all(db)
+            .await
+            .expect("the revisions");
+        let [first] = &saves[..] else {
+            panic!("one revision expected: {saves:?}");
+        };
+        assert_eq!((first.revision_no, first.reason.as_str()), (1, "create"));
+        assert_eq!(
+            first.read_snapshot::<UserRevision>(),
+            Ok(user.revision_snapshot(&grants))
+        );
+        let entries = activity_log::Entity::find().all(db).await.expect("the log");
+        let shown: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.action().expect("known"), entry.revision_id))
+            .collect();
+        assert_eq!(shown, [(Action::Create, Some(first.id))]);
+
+        // The same address again is refused like the editor's create, and
+        // leaves no role behind.
+        let before = totals(db).await;
+        let txn = db.begin().await.expect("begin");
+        let again = input("Más Béla", "BELA@example.test");
+        let refused = Model::create_with_grants(&txn, Actor::System, &again, &grants, None).await;
+        assert!(matches!(refused, Err(ModelError::EntityAlreadyExists)));
+        txn.rollback().await.expect("rollback");
+        assert_eq!(totals(db).await, before);
     })
     .await;
 }

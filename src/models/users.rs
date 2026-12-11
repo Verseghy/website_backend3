@@ -1117,13 +1117,16 @@ impl ActiveModel {
     /// `temporary_password_issued` entry, and returns the account as stored
     /// afterwards (ADR 0006 §2, §5; ADR 0011 §5; ADR 0070).
     ///
-    /// - `self`: the account, from [`Model::lock_live_by_id`], without changes.
+    /// - `self`: the account, without changes, locked on `txn`: from
+    ///   [`Model::lock_live_by_id`], or the row that `txn` has just inserted
+    ///   ([`Model::create_with_grants`], as the `create_account` task does),
+    ///   which no other transaction sees before the commit.
     /// - `txn`: the transaction of the issue, which the caller commits, or
     ///   drops on any error.
     /// - `issuer`: who issues it, the entry's actor and the stored
     ///   `temp_password_issued_by`: an account, which the caller has asked
     ///   `crate::domain::authz::check_credential_issue` about, or
-    ///   [`Actor::System`] for the account-creation task (parity AUTH-09),
+    ///   [`Actor::System`] for the `create_account` task (parity AUTH-09),
     ///   stored as NULL.
     /// - `password_hash`: the Argon2id hash of the temporary password
     ///   ([`hash_password`] of `crate::domain::credentials::TemporaryPassword`).
@@ -2934,6 +2937,48 @@ impl Model {
         input: &UserInput,
         request_id: Option<String>,
     ) -> ModelResult<Self> {
+        // A new account of the user editor holds nothing.
+        Self::create_with_grants(txn, actor, input, &AccountGrants::default(), request_id).await
+    }
+
+    /// Creates an account as `actor` that holds `grants` from the start: the
+    /// row, its roles and extra grants, then its revision 1 and its `create`
+    /// entry, in `txn` (ADR 0011 §7), and returns the stored row.
+    ///
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who creates it; its user id becomes `created_by` and
+    ///   `updated_by`, NULL for [`Actor::System`] (ADR 0011 §2).
+    /// - `input`: the checked name and e-mail address.
+    /// - `grants`: the roles and extra grants the account starts with. The
+    ///   caller has decided that they may be given: the user editor gives
+    ///   none ([`Model::create`]), and the account-creation task of parity
+    ///   AUTH-09 gives the one role that its operator named
+    ///   (`crate::tasks::create_account`).
+    /// - `request_id`: Loco's request id, written on the revision and the
+    ///   entry; `None` outside a request.
+    ///
+    /// Revision 1 holds the grants, so the account's history starts with
+    /// what it holds, and the first edit lists the roles among its changed
+    /// fields only when it changes them. The save writes only its `create`
+    /// entry: `roles_changed` and `grants_changed` record a change of what
+    /// an account held (ADR 0011 §5), and a new account held nothing before
+    /// its revision 1, as an imported one holds its roles from its `import`
+    /// revision without such an entry.
+    ///
+    /// The account is pending (ADR 0006 §7): active and without a password,
+    /// so nobody can sign in to it until a credential is issued.
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::create`].
+    pub async fn create_with_grants(
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &UserInput,
+        grants: &AccountGrants,
+        request_id: Option<String>,
+    ) -> ModelResult<Self> {
         let user = ActiveModel {
             created_by: ActiveValue::Set(actor.user_id()),
             // Every other column stays unset: `before_save` gives the `pid`,
@@ -2943,9 +2988,14 @@ impl Model {
         .insert(txn)
         .await
         .map_err(|error| unique_index::conflict_or_error(error, EMAIL_INDEX))?;
-        // A new account holds nothing.
-        let grants = AccountGrants::default();
-        record_save(txn, actor, &user, &grants, Reason::Create, None, request_id).await?;
+        let none = AccountGrants::default();
+        // The user editor's create gives nothing, so it sends no statement here.
+        if *grants != none {
+            user_roles::Model::replace_roles(txn, user.id, &none.roles, &grants.roles).await?;
+            user_permissions::Model::replace_permissions(txn, user.id, &none.extra, &grants.extra)
+                .await?;
+        }
+        record_save(txn, actor, &user, grants, Reason::Create, None, request_id).await?;
         Ok(user)
     }
 

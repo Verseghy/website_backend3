@@ -1,13 +1,13 @@
 //! `users::ActiveModel::issue_temporary_password` (ADR 0006 §2, §5; ADR 0011
 //! §4, §5; ADR 0070 §1): what the request tests (`admin_temporary_password`)
-//! do not reach. The system can issue one, as the account-creation task will
-//! (parity AUTH-09), with an entry that has no actor, no request id and no
-//! address, and with no issuer stored, so that it replaces an account's;
-//! two issues for one account at once leave the later password; and an issue
-//! that fails, also at its last statement, the entry, leaves the account, its
-//! links, its sessions and the lock on its e-mail address as they were
-//! (ADR 0070 §3). Every account and hash is invented: the hashes are no
-//! hashes of any password.
+//! do not reach. The system can issue one, as the `create_account` task
+//! (`backend3::tasks::create_account`, parity AUTH-09) does, with an entry
+//! that has no actor, no request id and no address, and with no issuer
+//! stored, so that it replaces an account's; two issues for one account at
+//! once leave the later password; and an issue that fails, also at its last
+//! statement, the entry, leaves the account, its links, its sessions and the
+//! lock on its e-mail address as they were (ADR 0070 §3). Every account and
+//! hash is invented: the hashes are no hashes of any password.
 
 use backend3::{
     controllers::admin::auth::sign_in_rules,

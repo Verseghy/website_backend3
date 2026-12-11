@@ -5,7 +5,8 @@
 //! (parity AUTH-05), which `POST /api/admin/users/{id}/temporary-password`
 //! issues and the sign-in takes until it expires.
 //!
-//! The server makes the credential and shows it once, in the answer. Who may
+//! The server makes the credential, from the random source of
+//! [`crate::models::credentials`], and shows it once, in the answer. Who may
 //! issue one for which account is
 //! [`check_credential_issue`](crate::domain::authz::check_credential_issue):
 //! never for one's own account, and only for an account none of whose
@@ -74,10 +75,7 @@ use crate::{
     domain::{
         activity::Actor,
         authz::{CredentialGuard, check_credential_issue},
-        credentials::{
-            RESET_TOKEN_BYTES, ResetToken, TEMPORARY_PASSWORD_LENGTH, TemporaryPassword,
-            expires_at, reset_token_sha256,
-        },
+        credentials::{expires_at, reset_token_sha256},
         origin::AdminOrigin,
         password_rule::check_new_password,
         throttle::{Locked, ThrottleKey},
@@ -88,7 +86,11 @@ use crate::{
         credentials::{ResetLinkResponse, ResetPasswordRequest, TemporaryPasswordResponse},
         error::ErrorCode,
     },
-    models::{activity_log::RequestContext, password_reset_tokens, users},
+    models::{
+        activity_log::RequestContext,
+        credentials::{new_reset_token, new_temporary_password},
+        password_reset_tokens, users,
+    },
     settings::Settings,
 };
 
@@ -135,33 +137,6 @@ fn credential_settings(ctx: &AppContext) -> Result<CredentialSettings> {
              registers it, so this context was not built by App::boot",
         )
     })
-}
-
-/// A new token, from the operating system's random source.
-///
-/// # Errors
-///
-/// [`Error::Message`] when the random source fails.
-fn new_reset_token() -> Result<ResetToken> {
-    let mut random = [0; RESET_TOKEN_BYTES];
-    getrandom::fill(&mut random)
-        .map_err(|error| Error::string(&format!("no random bytes for a reset link: {error}")))?;
-    Ok(ResetToken::from_random(random))
-}
-
-/// A new temporary password, from the operating system's random source.
-///
-/// # Errors
-///
-/// [`Error::Message`] when the random source fails.
-fn new_temporary_password() -> Result<TemporaryPassword> {
-    let mut random = [0; TEMPORARY_PASSWORD_LENGTH];
-    getrandom::fill(&mut random).map_err(|error| {
-        Error::string(&format!(
-            "no random bytes for a temporary password: {error}"
-        ))
-    })?;
-    Ok(TemporaryPassword::from_random(random))
 }
 
 /// The error code of a refused issue.
@@ -547,24 +522,6 @@ mod tests {
         assert_eq!(
             guard_code(CredentialGuard::MoreRights),
             ErrorCode::UserMoreRights
-        );
-    }
-
-    #[test]
-    fn two_tokens_differ() {
-        assert_ne!(
-            new_reset_token().expect("random bytes").sha256(),
-            new_reset_token().expect("random bytes").sha256()
-        );
-    }
-
-    #[test]
-    fn two_temporary_passwords_differ() {
-        // 80 random bits each: equal ones would mean that the random source
-        // is not read.
-        assert_ne!(
-            new_temporary_password().expect("random bytes"),
-            new_temporary_password().expect("random bytes")
         );
     }
 }

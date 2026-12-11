@@ -32,6 +32,7 @@ pub mod clock;
 pub mod colleagues;
 pub mod configured_key;
 pub mod connection_share;
+pub mod create_account;
 pub mod credentials;
 pub mod database_failure;
 pub mod database_target;
