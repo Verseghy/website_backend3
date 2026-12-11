@@ -721,6 +721,8 @@ export const hu = {
         // The account's page: the lock that failed sign-ins put on its address
         // (ADR 0023 §3).
         sign_in_lock: "Bejelentkezési zárolás",
+        // Whether the account's two-factor sign-in is on (ADR 0006 §6).
+        totp_enabled: "Kétlépcsős azonosítás",
         // The filters; „Soha nem lépett be” is also what the column shows
         // for such an account.
         role: "Szerepkör",
@@ -784,6 +786,19 @@ export const hu = {
         copy_failed:
           "Nem sikerült a másolás. Jelöld ki a jelszót, és másold ki kézzel!",
         expires: "Eddig lehet vele bejelentkezni: %{until}",
+      },
+      // Another account's two-factor sign-in on its page: whether it is on,
+      // and its reset for a person who lost the device and the recovery codes
+      // (ADR 0006 §6).
+      two_factor: {
+        on: "Bekapcsolva",
+        off: "Kikapcsolva",
+        reset: "Kétlépcsős azonosítás alaphelyzetbe állítása",
+        question:
+          "Alaphelyzetbe állítod ennek a fióknak a kétlépcsős azonosítását: „%{name}”?",
+        consequence:
+          "A titkos kulcsát és a helyreállító kódjait töröljük, és a fiókot minden eszközön kijelentkeztetjük. Ezután a jelszavával, kód nélkül léphet be, és a Fiókom oldalon újra bekapcsolhatja a kétlépcsős azonosítást. Csak akkor tedd meg, ha meggyőződtél róla, hogy valóban ő kéri!",
+        done: "Kétlépcsős azonosítás alaphelyzetbe állítva: „%{name}”.",
       },
     },
     media: {
@@ -1666,7 +1681,8 @@ export const hu = {
       "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle, és a fiókja nem deaktiválható és nem törölhető. Előbb adj másnak is ilyen szerepkört!",
     // An action on an account with the admin role by someone without it, such
     // as the issue of a reset link or a temporary password, a change of the
-    // account's state, its delete or its restore (ADR 0007 §6).
+    // account's state, its delete, its restore or the reset of its two-factor
+    // sign-in (ADR 0007 §6).
     "user.admin_account":
       "Egy adminisztrátor fiókjával ezt csak adminisztrátor teheti meg.",
     // A reset link or a temporary password for one's own account: one's own
@@ -1674,9 +1690,11 @@ export const hu = {
     "user.own_credential":
       "A saját fiókodhoz nem adhatsz ki jelszó-visszaállító linket vagy ideiglenes jelszót. A jelszavadat a Jelszó módosítása oldalon cserélheted le, a jelenlegi jelszavaddal.",
     // A reset link or a temporary password for an account with a permission
-    // that one lacks, from a role or an extra permission (ADR 0062 §2).
+    // that one lacks, from a role or an extra permission (ADR 0062 §2), and
+    // the reset of such an account's two-factor sign-in, which the same
+    // comparison guards.
     "user.more_rights":
-      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért nem adhatsz ki hozzá jelszó-visszaállító linket vagy ideiglenes jelszót. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
+      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért nem adhatsz ki hozzá jelszó-visszaállító linket vagy ideiglenes jelszót, és a kétlépcsős azonosítását sem állíthatod alaphelyzetbe. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
     // Deactivating, activating or deleting one's own account (ADR 0007 §6).
     "user.own_state":
       "A saját fiókod állapotát nem módosíthatod, és a fiókodat nem törölheted. Kérj meg rá egy másik felhasználókezelőt!",
@@ -1691,6 +1709,10 @@ export const hu = {
     // a role or an extra permission (ADR 0071 §2).
     "user.more_rights_unlock":
       "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért a bejelentkezési zárolását nem oldhatod fel. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
+    // A reset of one's own two-factor sign-in: one turns it off on the own
+    // account page, with the password and a code (ADR 0006 §6).
+    "user.own_totp_reset":
+      "A saját kétlépcsős azonosításodat itt nem állíthatod alaphelyzetbe. A Fiókom oldalon kapcsolhatod ki, a jelszavaddal és egy kóddal vagy helyreállító kóddal.",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",
@@ -1701,7 +1723,8 @@ export const hu = {
       "Az új jelszó nem lehet ugyanaz, mint a jelenlegi. Adj meg másik jelszót!",
     // Two-factor sign-in on the own account page (ADR 0006 §6). The first
     // three say that another tab or device changed the state meanwhile; the
-    // page reads the state again by itself, so they ask for no reload.
+    // page reads the state again by itself, so they ask for no reload. The
+    // second is also the refusal of a reset on an account's page.
     "totp.already_enabled":
       "A kétlépcsős azonosítást közben bekapcsolták, például egy másik lapon.",
     "totp.not_enabled":

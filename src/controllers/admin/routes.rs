@@ -129,7 +129,7 @@ use super::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
-    sign_in_lock, totp_step, trash, two_factor, users,
+    sign_in_lock, totp_reset, totp_step, trash, two_factor, users,
 };
 use crate::{
     controllers::error::loco_error_response,
@@ -563,6 +563,11 @@ pub fn table() -> Vec<AdminRoute> {
             credentials::issue_temporary_password,
         )
         .serving("users", &[AccessAction::Edit]),
+        // The reset of another account's two-factor sign-in (ADR 0006 §6), an
+        // action of the account's page that comes with `edit` too; its guards
+        // (`domain::authz::check_two_factor_reset`) are the handler's.
+        AdminRoute::post("/users/{id}/totp-reset", users::WRITE, totp_reset::reset)
+            .serving("users", &[AccessAction::Edit]),
         // The account's state comes with `edit`; whose may change is the
         // handlers' check (ADR 0007 §6).
         AdminRoute::post("/users/{id}/deactivate", users::WRITE, users::deactivate)
@@ -1343,6 +1348,7 @@ mod tests {
             (Method::PUT, "/{id}"),
             (Method::POST, "/{id}/reset-link"),
             (Method::POST, "/{id}/temporary-password"),
+            (Method::POST, "/{id}/totp-reset"),
             (Method::POST, "/{id}/deactivate"),
             (Method::POST, "/{id}/activate"),
             (Method::GET, "/{id}/sign-in-lock"),

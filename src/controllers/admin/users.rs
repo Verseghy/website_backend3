@@ -161,7 +161,7 @@ fn stored_email(user: &users::Model) -> Result<&str> {
 /// # Errors
 ///
 /// As [`stored_email`].
-fn user_response(user: users::Model, grants: AccountGrants) -> Result<UserResponse> {
+pub(super) fn user_response(user: users::Model, grants: AccountGrants) -> Result<UserResponse> {
     let email = stored_email(&user)?.to_owned();
     Ok(UserResponse {
         id: user.id,
@@ -170,6 +170,7 @@ fn user_response(user: users::Model, grants: AccountGrants) -> Result<UserRespon
         roles: grants.roles.into_iter().map(Into::into).collect(),
         extra_permissions: grants.extra.into_iter().map(Into::into).collect(),
         active: user.active,
+        totp_enabled: user.totp_enabled_at.is_some(),
         last_login_at: user.last_login_at.map(|at| at.with_timezone(&Utc)),
         deleted_at: user.deleted_at.map(|at| at.with_timezone(&Utc)),
         version: user.updated_at.with_timezone(&Utc),

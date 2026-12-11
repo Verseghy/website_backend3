@@ -121,6 +121,7 @@ const WRITE_REFUSAL_PARAMS = {
   "user.own_unlock": [],
   "user.admin_unlock": [],
   "user.more_rights_unlock": [],
+  "user.own_totp_reset": [],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {

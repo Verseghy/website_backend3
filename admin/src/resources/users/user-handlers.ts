@@ -4,11 +4,11 @@
  * `/api/admin/users`, with the reader of one account, the request of a save,
  * and the list's filter names; the issue of a reset link and of a temporary
  * password (ADR 0006 §5); the steps that deactivate an account and activate
- * it; the account's sign-in lock and „Zárolás feloldása” (ADR 0006 §5,
- * ADR 0023 §3); and the trash (ADR 0011 §3, §8): the delete and the restore
- * of one account and of the list's selected rows. An account has no purge: it
- * is anonymised instead (ADR 0011 §6), so the accounts have no `purge`
- * handler.
+ * it; the reset of its two-factor sign-in (ADR 0006 §6); the account's
+ * sign-in lock and „Zárolás feloldása” (ADR 0006 §5, ADR 0023 §3); and the
+ * trash (ADR 0011 §3, §8): the delete and the restore of one account and of
+ * the list's selected rows. An account has no purge: it is anonymised
+ * instead (ADR 0011 §6), so the accounts have no `purge` handler.
  */
 import { HttpError, type Identifier } from "ra-core"
 
@@ -93,6 +93,7 @@ export function parseUser(value: unknown): UserResponse | undefined {
     name,
     email,
     active,
+    totp_enabled,
     last_login_at,
     deleted_at,
     version,
@@ -107,6 +108,7 @@ export function parseUser(value: unknown): UserResponse | undefined {
     roles === undefined ||
     extra_permissions === undefined ||
     typeof active !== "boolean" ||
+    typeof totp_enabled !== "boolean" ||
     !(last_login_at === null || isInstant(last_login_at)) ||
     !(deleted_at === null || isInstant(deleted_at)) ||
     !isVersion(version)
@@ -120,6 +122,7 @@ export function parseUser(value: unknown): UserResponse | undefined {
     roles,
     extra_permissions,
     active,
+    totp_enabled,
     last_login_at,
     deleted_at,
     version,
@@ -345,7 +348,7 @@ async function takeStateStep(
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash's
  *   `delete`, `restore`, `trashMany` and `restoreMany`, the history methods,
  *   `issueResetLink`, `issueTemporaryPassword` and the steps of the accounts'
- *   state, and `getSignInLock` and `unlock`, for `users`.
+ *   state, `resetTwoFactor`, and `getSignInLock` and `unlock`, for `users`.
  */
 export function createUserHandlers(): ResourceHandlers {
   const resource = { path: USERS_PATH, parseRow: parseUser }
@@ -372,6 +375,20 @@ export function createUserHandlers(): ResourceHandlers {
         "temporary-password",
         parseTemporaryPassword
       ),
+    async resetTwoFactor({ id }, context) {
+      const target = `${recordPath(USERS_PATH, id)}/totp-reset`
+      // The route reads no body; the empty one makes it a POST. An account
+      // event states no version and changes none, so nothing is noted.
+      const { status, body } = await requestJson(context, target, undefined, {})
+      const data = parseUser(body)
+      if (data === undefined) {
+        throw new UnreadableAnswerError(
+          `${context.apiBaseUrl}${target}`,
+          status
+        )
+      }
+      return { data }
+    },
     activate: (params, context) => takeStateStep(context, params, "activate"),
     deactivate: (params, context) =>
       takeStateStep(context, params, "deactivate"),

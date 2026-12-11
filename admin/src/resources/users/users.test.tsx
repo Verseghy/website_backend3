@@ -58,6 +58,7 @@ const ANNA: UserResponse = {
   roles: ["writer", "supervisor"],
   extra_permissions: ["view logs"],
   active: true,
+  totp_enabled: true,
   last_login_at: "2026-10-24T12:05:00Z",
   deleted_at: null,
 }
@@ -69,6 +70,7 @@ const BELA: UserResponse = {
   roles: [],
   extra_permissions: [],
   active: false,
+  totp_enabled: false,
   last_login_at: null,
   deleted_at: null,
 }

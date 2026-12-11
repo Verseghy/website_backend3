@@ -1135,7 +1135,7 @@ async fn a_refused_entry_keeps_the_account_as_it_was() {
 }
 
 /// Makes every insert into `activity_log` fail, as a broken database would.
-async fn refuse_entries(ctx: &AppContext) {
+pub(super) async fn refuse_entries(ctx: &AppContext) {
     ctx.db
         .execute_unprepared(
             "CREATE FUNCTION refuse_insert() RETURNS trigger LANGUAGE plpgsql AS \
