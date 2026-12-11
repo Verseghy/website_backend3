@@ -397,6 +397,103 @@ describe("decideAccess", () => {
     )
   })
 
+  it("asks the two-factor reset's guards on an edit only, and refuses lists it cannot read", () => {
+    const resetOf = (
+      action: AccessAction,
+      record: Readonly<Record<string, unknown>>,
+      is_admin = false
+    ) =>
+      RECORD_RULES.users(
+        action,
+        { ...record, totp_reset: true },
+        { ...WRITER, is_admin }
+      )
+    const anna = { id: 7, email: "anna@example.test" }
+    expect(resetOf("edit", { ...anna, roles: [], extra_permissions: [] })).toBe(
+      true
+    )
+    expect(
+      resetOf("edit", { ...anna, roles: ["writer"], extra_permissions: [] })
+    ).toBe(true)
+    // A permission that the subject lacks, from a role or an extra one.
+    expect(
+      resetOf("edit", { ...anna, roles: ["supervisor"], extra_permissions: [] })
+    ).toBe(false)
+    expect(
+      resetOf("edit", { ...anna, roles: [], extra_permissions: ["view logs"] })
+    ).toBe(false)
+    expect(
+      resetOf("edit", { ...anna, roles: ["admin"], extra_permissions: [] })
+    ).toBe(false)
+    expect(
+      resetOf(
+        "edit",
+        { ...anna, roles: ["admin"], extra_permissions: [] },
+        true
+      )
+    ).toBe(true)
+    // Lists that cannot be read may hold the admin role or a permission that
+    // the subject lacks.
+    for (const unreadable of [undefined, null, "writer", ["owner"]]) {
+      for (const [roles, extra] of [
+        [unreadable, []],
+        [["writer"], unreadable],
+      ]) {
+        const record = { ...anna, roles, extra_permissions: extra }
+        expect(resetOf("edit", record)).toBe(false)
+        expect(resetOf("edit", record, true)).toBe(true)
+        expect(resetOf("show", record)).toBe(true)
+      }
+    }
+    // Never one's own, also for an admin.
+    const own = { id: 8, email: WRITER.email, roles: [], extra_permissions: [] }
+    expect(resetOf("edit", own, true)).toBe(false)
+    expect(resetOf("edit", own)).toBe(false)
+  })
+
+  it("resets the two-factor sign-in exactly for another account whose every permission the subject holds", () => {
+    // ADR 0062's comparison as a reading for the reset, read from its words:
+    // not one's own, an admin's only with the role, and otherwise only when
+    // the subject lacks none of the account's permissions, from its roles or
+    // its extra ones.
+    const roles = fc.uniqueArray(
+      fc.constantFrom<Role>("writer", "secretary", "supervisor", "admin")
+    )
+    const permissions = fc.uniqueArray(
+      fc.constantFrom(...(Object.keys(KNOWN_PERMISSIONS) as Permission[]))
+    )
+    fc.assert(
+      fc.property(
+        permissions,
+        fc.boolean(),
+        roles,
+        permissions,
+        fc.boolean(),
+        (held, is_admin, targetRoles, targetExtra, own) => {
+          const subject: AccessSubject = {
+            ...WRITER,
+            permissions: held,
+            is_admin,
+          }
+          const record = {
+            id: 7,
+            email: own ? subject.email : "anna@example.test",
+            roles: targetRoles,
+            extra_permissions: targetExtra,
+            totp_reset: true,
+          }
+          const holdsAll = [
+            ...targetRoles.flatMap((role) => ROLE_PERMISSIONS[role]),
+            ...targetExtra,
+          ].every((permission) => held.includes(permission))
+          expect(RECORD_RULES.users("edit", record, subject)).toBe(
+            !own && (is_admin || (!targetRoles.includes("admin") && holdsAll))
+          )
+        }
+      )
+    )
+  })
+
   it("never allows what the map does not list, whatever the rule says", () => {
     const allowAll: RecordRule = () => true
     fc.assert(

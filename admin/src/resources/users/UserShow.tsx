@@ -1,13 +1,14 @@
 /**
  * An account's page (parity RBAC-02, NEW-10): what the list shows of it, read
- * only, with „Jelszó-visszaállító link”, „Ideiglenes jelszó”, „Deaktiválás”
- * or „Aktiválás”, „Törlés” and „Szerkesztés” beside the title, and its
- * sign-in lock with „Zárolás feloldása” (`SignInLock.tsx`). It also opens
- * for an account in the trash, which the list shows only under „Lomtár”, and
- * says so: other records keep naming the account (ADR 0006 §7). Such an
- * account cannot be edited and gets neither a credential, nor a state button,
- * nor „Törlés”; it is restored from the list's trash, and shows no sign-in
- * lock.
+ * only, with whether its two-factor sign-in is on (parity NEW-09), and
+ * „Jelszó-visszaállító link”, „Ideiglenes jelszó”, „Kétlépcsős azonosítás
+ * alaphelyzetbe állítása”, „Deaktiválás” or „Aktiválás”, „Törlés” and
+ * „Szerkesztés” beside the title, and its sign-in lock with „Zárolás
+ * feloldása” (`SignInLock.tsx`). It also opens for an account in the trash,
+ * which the list shows only under „Lomtár”, and says so: other records keep
+ * naming the account (ADR 0006 §7). Such an account cannot be edited and gets
+ * neither a credential, nor the reset, nor a state button, nor „Törlés”; it
+ * is restored from the list's trash, and shows no sign-in lock.
  */
 import { useRecordContext } from "ra-core"
 
@@ -20,6 +21,7 @@ import { MoveToTrashButton } from "@/resources/trash/TrashButtons"
 import { AccountStateButton } from "./AccountStateButtons"
 import { ResetLinkButton, TemporaryPasswordButton } from "./CredentialButtons"
 import { SignInLockField } from "./SignInLock"
+import { TwoFactorResetButton, TwoFactorStatus } from "./TwoFactorReset"
 import { ACCOUNT_DELETE, LastLogin, UserStatusBadge } from "./user-fields"
 
 /**
@@ -50,6 +52,7 @@ export function UserShow() {
         <div className="flex flex-wrap justify-end gap-2">
           <ResetLinkButton />
           <TemporaryPasswordButton />
+          <TwoFactorResetButton />
           <AccountStateButton />
           <LiveActions />
         </div>
@@ -77,6 +80,10 @@ export function UserShow() {
           render={(user) => <LastLogin user={user} />}
         />
         <SignInLockField />
+        <RecordField<UserResponse>
+          source="totp_enabled"
+          render={(user) => <TwoFactorStatus user={user} />}
+        />
       </div>
     </Show>
   )

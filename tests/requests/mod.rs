@@ -40,6 +40,7 @@ mod admin_reset_link;
 mod admin_routes;
 mod admin_stale_save;
 mod admin_temporary_password;
+mod admin_totp_reset;
 mod admin_trash;
 mod admin_ui;
 mod admin_users;

@@ -177,6 +177,8 @@ async fn an_account_is_answered_with_its_allow_listed_members_and_no_secret() {
             "roles": ["writer", "supervisor"],
             "extra_permissions": ["edit events", "view logs"],
             "active": false,
+            // Whether two-factor is on, and nothing else of it.
+            "totp_enabled": true,
             "last_login_at": "2026-10-24T12:05:00Z",
             "deleted_at": null,
         });
@@ -194,6 +196,7 @@ async fn an_account_is_answered_with_its_allow_listed_members_and_no_secret() {
                         "roles": [],
                         "extra_permissions": ["edit users"],
                         "active": true,
+                        "totp_enabled": false,
                         "last_login_at": null,
                         "deleted_at": null,
                     },

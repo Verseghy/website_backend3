@@ -3,9 +3,11 @@
 //!
 //! `GET /api/admin/users` answers a `ListResponse<UserResponse>`
 //! (`super::list`), and `GET /api/admin/users/{id}` one [`UserResponse`].
-//! The type is an allow-list: the password hash, the TOTP columns, the
-//! recovery codes, `token_version` and the session key `pid` have no member
-//! here, so no answer can carry them (ADR 0005, ADR 0011 §4).
+//! The type is an allow-list: the password hash, the TOTP secret and its last
+//! used step, the recovery codes, `token_version` and the session key `pid`
+//! have no member here, so no answer can carry them (ADR 0005, ADR 0011 §4).
+//! Of two-factor sign-in it says only whether it is on (`totp_enabled`), which
+//! the account page needs for its reset.
 //!
 //! `POST /api/admin/users` reads a [`UserRequest`] and
 //! `PUT /api/admin/users/{id}` a [`UserEditRequest`], which also holds the
@@ -21,6 +23,10 @@
 //! saw (ADR 0064), and answer the account, or the guard that refuses the change
 //! ([`state_refusal_envelope`]). `POST /api/admin/users/bulk-deactivate` reads
 //! and answers what a resource's bulk delete does (`super::trash`).
+//!
+//! `POST /api/admin/users/{id}/totp-reset` reads no body: an account event
+//! states no version (ADR 0064). It answers the account, with two-factor off,
+//! or the guard that refuses the reset ([`two_factor_reset_refusal_envelope`]).
 //!
 //! `DELETE /api/admin/users/{id}` and `POST /api/admin/users/{id}/restore`
 //! answer the account too, or the same guards' refusal, and the bulk delete
@@ -49,7 +55,10 @@ use super::{
     write::deserialize_object,
 };
 use crate::domain::{
-    authz::{AccountGrants, GrantGuard, GrantList, GrantRefusal, StateGuard, UnlockGuard},
+    authz::{
+        AccountGrants, GrantGuard, GrantList, GrantRefusal, StateGuard, TwoFactorResetGuard,
+        UnlockGuard,
+    },
     throttle::Locked,
     users::{EMAIL_FIELD, EXTRA_PERMISSIONS_FIELD, ROLES_FIELD},
 };
@@ -77,6 +86,11 @@ pub struct UserResponse {
     pub extra_permissions: Vec<Permission>,
     /// Whether the account may sign in; `false` for a deactivated one.
     pub active: bool,
+    /// Whether two-factor sign-in is on, so that a sign-in asks for a code
+    /// after the password (ADR 0006 §6). A set-up that no code has confirmed
+    /// yet does not count. The account page offers its reset only while it is
+    /// on.
+    pub totp_enabled: bool,
     /// The last sign-in, as an RFC 3339 instant in UTC; `null` when the
     /// account has never signed in to backend3.
     #[ts(type = "string | null")]
@@ -295,6 +309,22 @@ pub fn unlock_refusal_envelope(guard: UnlockGuard) -> ErrorEnvelope {
     })
 }
 
+/// The admin error envelope of a two-factor reset that a guard refuses
+/// (`crate::domain::authz::check_two_factor_reset`): a `403` with the guard's
+/// own code, `user.own_totp_reset`, `user.admin_account` or
+/// `user.more_rights`, the last two shared with a credential's refusal. It
+/// has no `field`, because no input asked for it.
+///
+/// - `guard`: the guard.
+#[must_use]
+pub fn two_factor_reset_refusal_envelope(guard: TwoFactorResetGuard) -> ErrorEnvelope {
+    ErrorEnvelope::new(match guard {
+        TwoFactorResetGuard::OwnAccount => ErrorCode::UserOwnTotpReset,
+        TwoFactorResetGuard::AdminAccount => ErrorCode::UserAdminAccount,
+        TwoFactorResetGuard::MoreRights => ErrorCode::UserMoreRights,
+    })
+}
+
 /// The admin error envelope for a save in the user editor that changes the
 /// e-mail address of the account that makes it (`403 user.own_email`,
 /// `crate::domain::users::changes_own_email`).
@@ -423,6 +453,23 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_two_factor_reset_has_the_guard_s_code_and_no_field() {
+        for (guard, code) in [
+            (TwoFactorResetGuard::OwnAccount, ErrorCode::UserOwnTotpReset),
+            (
+                TwoFactorResetGuard::AdminAccount,
+                ErrorCode::UserAdminAccount,
+            ),
+            (TwoFactorResetGuard::MoreRights, ErrorCode::UserMoreRights),
+        ] {
+            assert_eq!(
+                two_factor_reset_refusal_envelope(guard),
+                ErrorEnvelope::new(code)
+            );
+        }
+    }
+
+    #[test]
     fn a_request_refuses_every_other_member_and_shape() {
         // SHR-10: the rest of the record, and what no route writes.
         for extra in [
@@ -520,6 +567,7 @@ mod tests {
             roles: vec![Role::Writer],
             extra_permissions: vec![Permission::ViewLogs],
             active: true,
+            totp_enabled: true,
             last_login_at: Some(at("2026-10-24T12:05:00Z")),
             deleted_at: None,
             version: at("2026-12-09T08:15:30.000001Z"),
@@ -532,6 +580,7 @@ mod tests {
             "roles": ["writer"],
             "extra_permissions": ["view logs"],
             "active": true,
+            "totp_enabled": true,
             "last_login_at": "2026-10-24T12:05:00Z",
             "deleted_at": null,
             "version": "2026-12-09T08:15:30.000001Z",

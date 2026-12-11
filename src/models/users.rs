@@ -203,8 +203,8 @@ mod sign_in_lock;
 mod two_factor;
 
 pub use two_factor::{
-    CodeInstants, CodeSignInOutcome, DisableOutcome, EnableOutcome, RegenerateOutcome, SetUpCheck,
-    StartOutcome, StoredSecretError,
+    CodeInstants, CodeSignInOutcome, DisableOutcome, EnableOutcome, RegenerateOutcome,
+    ResetOutcome, SetUpCheck, StartOutcome, StoredSecretError,
 };
 
 /// The roles and the extra grants of the account `$1`, in one statement:

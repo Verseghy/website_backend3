@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use backend3::domain::authz::{
     AccessAction, AccountGrants, GrantChange, Permission, RESOURCE_ACCESS, ROLE_PERMISSIONS,
     ResourceAccess, Role, access_map, check_credential_issue, check_grant_change,
-    check_state_change, check_unlock, may_edit_post,
+    check_state_change, check_two_factor_reset, check_unlock, may_edit_post,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -176,6 +176,7 @@ fn record_rule_allows(
             toggled.is_none_or(|toggled| may_toggle(toggled, record, grants))
                 && (!record.contains_key("credential") || may_issue_credential(record, grants))
                 && (!record.contains_key("unlock") || may_unlock(record, grants))
+                && (!record.contains_key("totp_reset") || may_reset_two_factor(record, grants))
         }
         // Into the trash and back: the guards of the account's state.
         ("users", AccessAction::Delete | AccessAction::Restore) => {
@@ -227,6 +228,15 @@ fn may_issue_credential(record: &Map<String, Value>, grants: &AccountGrants) -> 
 fn may_unlock(record: &Map<String, Value>, grants: &AccountGrants) -> bool {
     let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
     check_unlock(grants, own_account, &stored_grants(record)).is_ok()
+}
+
+/// Whether an account with `grants` may reset the two-factor sign-in of the
+/// user `record`, whose roles and extra grants the rule weighs against
+/// `grants` as a credential's does (`check_two_factor_reset`).
+fn may_reset_two_factor(record: &Map<String, Value>, grants: &AccountGrants) -> bool {
+    let target = stored_grants(record);
+    let own_account = record.get("email").and_then(Value::as_str) == Some(OWN_EMAIL);
+    check_two_factor_reset(grants, own_account, &target).is_ok()
 }
 
 /// The roles and extra grants of the user `record`, from its `roles` and

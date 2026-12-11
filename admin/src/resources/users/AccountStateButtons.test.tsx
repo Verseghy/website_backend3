@@ -67,6 +67,7 @@ function account(
     roles: [],
     extra_permissions: [],
     active: true,
+    totp_enabled: false,
     last_login_at: null,
     deleted_at: null,
     ...changes,
