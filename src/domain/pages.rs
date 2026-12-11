@@ -22,11 +22,16 @@
 //!   never changes a stored slug (parity PAGE-01).
 //! - The revision snapshot of a page ([`PageRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4).
+//! - What the `create` entry of a copy of a page (Clone, ADR 0018 §2.4)
+//!   holds beside its own: the source page's id under [`CLONE_SOURCE_KEY`]
+//!   ([`clone_entry_details`], ADR 0011 §5). The copy's slug is
+//!   `super::slug::clone_slug`'s.
 //!
 //! A save does not write the content yet: it comes with its own slice, as the
 //! posts' did.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::{
     input::{self, FieldError},
@@ -261,6 +266,25 @@ impl RevisionSnapshot for PageRevision {
     ];
 }
 
+/// The member of a copy's `create` entry `details` that holds the id of the
+/// page it was copied from: "a page Clone is a `create` with the source page
+/// id in `details`" (ADR 0011 §5; ADR 0018 §2.4, "The activity log records
+/// the source page"). The entry is the copy's, so it names the copy as its
+/// record; the source is the one fact that the record itself does not hold.
+pub const CLONE_SOURCE_KEY: &str = "source_id";
+
+/// The `details` that a copy's `create` entry holds beside its own:
+/// `{"source_id": <id>}`.
+///
+/// - `source_id`: the id of the page that was copied.
+///
+/// The id stays as it is when the source page is purged later: `details` is
+/// a fact of the log, not a reference (ADR 0011 §5).
+#[must_use]
+pub fn clone_entry_details(source_id: i64) -> Map<String, Value> {
+    Map::from_iter([(CLONE_SOURCE_KEY.to_owned(), Value::from(source_id))])
+}
+
 /// What the admin list of pages accepts (the shared list contract of
 /// `super::list_query`).
 ///
@@ -300,9 +324,13 @@ mod tests {
 
     use super::*;
     use crate::domain::{
+        activity::CHANGED_FIELDS_KEY,
         input::{FieldRule, NUL, char_count, trim},
         list_query::{Collation, FilterError, FilterValue, ListQueryError, OrderTerm, parse},
-        revision::{check_snapshot_type, read_snapshot, snapshot_object},
+        revision::{
+            REVERT_OF_KEY, Reason, check_snapshot_type, read_snapshot, save_entry_details,
+            snapshot_object,
+        },
     };
 
     /// `PageInput::check` with the slug, the note and the description left
@@ -635,6 +663,17 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_s_entry_names_its_source_page_by_id() {
+        assert_eq!(
+            Value::Object(clone_entry_details(8)),
+            json!({"source_id": 8})
+        );
+        // Beside the keys that a save's own details take, never instead of
+        // one: `revisions::record_save` refuses those as extra details.
+        assert!(![CHANGED_FIELDS_KEY, REVERT_OF_KEY].contains(&CLONE_SOURCE_KEY));
+    }
+
+    #[test]
     fn the_page_list_meets_the_list_contract() {
         assert_eq!(LIST.problems(), Vec::<String>::new());
     }
@@ -802,6 +841,22 @@ mod tests {
             let revision = PageRevision { title, slug, internal_note, seo_description, published };
             let stored = snapshot_object(&revision).expect("the allow-list");
             prop_assert_eq!(read_snapshot::<PageRevision>(1, Value::Object(stored)), Ok(revision));
+        }
+
+        #[test]
+        fn a_copy_s_entry_holds_exactly_its_source_id(source_id in any::<i64>()) {
+            let details = clone_entry_details(source_id);
+            prop_assert_eq!(details.len(), 1);
+            prop_assert_eq!(details[CLONE_SOURCE_KEY].as_i64(), Some(source_id));
+            // What `save_entry_details` adds to a create entry: these alone.
+            let saved = save_entry_details(
+                Reason::Create,
+                None,
+                None,
+                &Map::new(),
+                Some(details.clone()),
+            );
+            prop_assert_eq!(saved, Ok(Some(details)));
         }
 
         #[test]

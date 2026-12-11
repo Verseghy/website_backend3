@@ -92,6 +92,7 @@ const WRITE_REFUSAL_PARAMS = {
   "post.restore_author_trashed": ["author"],
   "page.slug_invalid": [],
   "page.slug_taken": ["slug"],
+  "page.clone_slug_taken": ["slug"],
   "menu.kind_mismatch": [],
   "menu.internal_link_invalid": [],
   "menu.external_link_invalid": [],

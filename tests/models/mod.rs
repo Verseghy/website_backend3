@@ -21,6 +21,7 @@ pub(crate) mod menu_items;
 mod menu_items_write;
 mod owned_files;
 mod pages;
+mod pages_clone;
 mod pages_write;
 mod posts;
 mod posts_preview_token;

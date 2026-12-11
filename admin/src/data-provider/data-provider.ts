@@ -56,7 +56,8 @@
  * deactivate an account and activate it, `ACCOUNT_STATE_METHODS`
  * (`./account-state-methods.ts`), and a post's address outside the admin
  * and a draft's new preview link, `POST_LINK_METHODS`
- * (`./post-link-methods.ts`).
+ * (`./post-link-methods.ts`), and the copy of a record, `CLONE_METHODS`
+ * (`./clone-methods.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -79,6 +80,7 @@ import {
   CREDENTIAL_METHODS,
   type CredentialMethods,
 } from "./credential-methods"
+import { CLONE_METHODS, type CloneMethods } from "./clone-methods"
 import { DEFAULTS_METHODS, type DefaultsMethods } from "./defaults-methods"
 import {
   ACTIVITY_LOG_METHODS,
@@ -118,6 +120,7 @@ export const ALL_METHODS = [
   ...CREDENTIAL_METHODS,
   ...ACCOUNT_STATE_METHODS,
   ...POST_LINK_METHODS,
+  ...CLONE_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
@@ -132,7 +135,8 @@ export type AdminDataProvider = DataProvider &
   BulkTrashMethods &
   CredentialMethods &
   AccountStateMethods &
-  PostLinkMethods
+  PostLinkMethods &
+  CloneMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

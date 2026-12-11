@@ -10,15 +10,22 @@
  * and with its address on the public site, which only the server builds
  * (`domain::public_urls`). The list and the record routes let in `edit pages`,
  * and `edit menu` for the menu form's page picker (ADR 0007 §4). A save sends
- * the `PageRequest` binding and needs `edit pages`, as the history does. The
- * content, Clone and the trash come with their own slices.
+ * the `PageRequest` binding and needs `edit pages`, as the history does, and
+ * so does the copy of a page, `clone` (ADR 0018 §2.4), a create that sends no
+ * values and answers the new page. The content and the trash come with their
+ * own slices.
  */
 import type { PageRequest } from "@/bindings/PageRequest"
 import type { PageResponse } from "@/bindings/PageResponse"
 import type { ResourceHandlers } from "@/data-provider/data-provider"
 import { createHistoryHandlers } from "@/data-provider/history-handlers"
 import { isRecordId } from "@/data-provider/list-contract"
-import { createListHandlers } from "@/data-provider/list-handlers"
+import {
+  UnreadableAnswerError,
+  createListHandlers,
+  recordPath,
+  requestJson,
+} from "@/data-provider/list-handlers"
 import { isVersion } from "@/data-provider/stale-save"
 import { createWriteHandlers } from "@/data-provider/write-handlers"
 import { isInstant } from "@/i18n/dates"
@@ -133,8 +140,8 @@ export function pageRequest(
  * Builds the pages' handlers. They send through the data provider's
  * `request`, as every handler does (`src/data-provider/list-handlers.ts`).
  *
- * @returns `getList`, `getOne`, `getMany`, `create`, `update` and the
- *   history methods for `pages`.
+ * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the history
+ *   methods and `clone` for `pages`.
  */
 export function createPageHandlers(): ResourceHandlers {
   const resource = { path: PAGES_PATH, parseRow: parsePage }
@@ -142,5 +149,19 @@ export function createPageHandlers(): ResourceHandlers {
     ...createListHandlers(resource),
     ...createWriteHandlers({ ...resource, toRequest: pageRequest }),
     ...createHistoryHandlers(PAGES_PATH),
+    async clone({ id }, context) {
+      const target = `${recordPath(PAGES_PATH, id)}/clone`
+      // The route reads no body and states no version, because a copy is a
+      // create (ADR 0064); the empty body makes it a POST.
+      const { status, body } = await requestJson(context, target, undefined, {})
+      const data = parsePage(body)
+      if (data === undefined) {
+        throw new UnreadableAnswerError(
+          `${context.apiBaseUrl}${target}`,
+          status
+        )
+      }
+      return { data }
+    },
   }
 }
