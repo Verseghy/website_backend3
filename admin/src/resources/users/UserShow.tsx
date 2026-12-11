@@ -1,11 +1,13 @@
 /**
  * An account's page (parity RBAC-02, NEW-10): what the list shows of it, read
  * only, with „Jelszó-visszaállító link”, „Ideiglenes jelszó”, „Deaktiválás”
- * or „Aktiválás”, „Törlés” and „Szerkesztés” beside the title. It also opens
+ * or „Aktiválás”, „Törlés” and „Szerkesztés” beside the title, and its
+ * sign-in lock with „Zárolás feloldása” (`SignInLock.tsx`). It also opens
  * for an account in the trash, which the list shows only under „Lomtár”, and
  * says so: other records keep naming the account (ADR 0006 §7). Such an
  * account cannot be edited and gets neither a credential, nor a state button,
- * nor „Törlés”; it is restored from the list's trash.
+ * nor „Törlés”; it is restored from the list's trash, and shows no sign-in
+ * lock.
  */
 import { useRecordContext } from "ra-core"
 
@@ -17,6 +19,7 @@ import { MoveToTrashButton } from "@/resources/trash/TrashButtons"
 
 import { AccountStateButton } from "./AccountStateButtons"
 import { ResetLinkButton, TemporaryPasswordButton } from "./CredentialButtons"
+import { SignInLockField } from "./SignInLock"
 import { ACCOUNT_DELETE, LastLogin, UserStatusBadge } from "./user-fields"
 
 /**
@@ -73,6 +76,7 @@ export function UserShow() {
           source="last_login_at"
           render={(user) => <LastLogin user={user} />}
         />
+        <SignInLockField />
       </div>
     </Show>
   )

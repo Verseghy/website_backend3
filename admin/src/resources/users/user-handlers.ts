@@ -3,11 +3,12 @@
  * RBAC-02, NEW-10): the generic list, write and history handlers over
  * `/api/admin/users`, with the reader of one account, the request of a save,
  * and the list's filter names; the issue of a reset link and of a temporary
- * password (ADR 0006 §5); the
- * steps that deactivate an account and activate it; and the trash (ADR 0011
- * §3, §8): the delete and the restore of one account and of the list's
- * selected rows. An account has no purge: it is anonymised instead (ADR 0011
- * §6), so the accounts have no `purge` handler.
+ * password (ADR 0006 §5); the steps that deactivate an account and activate
+ * it; the account's sign-in lock and „Zárolás feloldása” (ADR 0006 §5,
+ * ADR 0023 §3); and the trash (ADR 0011 §3, §8): the delete and the restore
+ * of one account and of the list's selected rows. An account has no purge: it
+ * is anonymised instead (ADR 0011 §6), so the accounts have no `purge`
+ * handler.
  */
 import { HttpError, type Identifier } from "ra-core"
 
@@ -15,6 +16,7 @@ import { errorCodeKey } from "@/api/error-envelope"
 import { isPermission, isRole, readPermissions, readRoles } from "@/auth/authz"
 import type { ResetLinkResponse } from "@/bindings/ResetLinkResponse"
 import type { Role } from "@/bindings/Role"
+import type { SignInLockResponse } from "@/bindings/SignInLockResponse"
 import type { TemporaryPasswordResponse } from "@/bindings/TemporaryPasswordResponse"
 import type { UserEditRequest } from "@/bindings/UserEditRequest"
 import type { UserRequest } from "@/bindings/UserRequest"
@@ -191,6 +193,30 @@ export function parseResetLink(value: unknown): ResetLinkResponse | undefined {
 }
 
 /**
+ * Reads the answer to the read of an account's sign-in lock, or to its
+ * unlock.
+ *
+ * @param value - the answer's body.
+ * @returns the lock's end, or `null` for an account that is not locked; or
+ *   `undefined` for anything else, a member besides `locked_until` included.
+ */
+export function parseSignInLock(
+  value: unknown
+): SignInLockResponse | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined
+  }
+  const answer = value as Record<string, unknown>
+  const { locked_until } = answer
+  if (Object.keys(answer).length !== 1) {
+    return undefined
+  }
+  return locked_until === null || isInstant(locked_until)
+    ? { locked_until }
+    : undefined
+}
+
+/**
  * Reads the answer to the issue of a temporary password.
  *
  * @param value - the answer's body.
@@ -209,6 +235,40 @@ export function parseTemporaryPassword(
     isInstant(expires_at)
     ? { password, expires_at }
     : undefined
+}
+
+/**
+ * Sends the read of an account's sign-in lock, or its unlock, and reads the
+ * answer.
+ *
+ * @param context - the provider's context, whose `request` sends it.
+ * @param id - the account's id.
+ * @param step - `sign-in-lock`, the read, which passes `signal` on, or
+ *   `unlock`, which posts.
+ * @param signal - ra-core's abort signal of the read, if it passed one.
+ * @returns the lock as the server answered it.
+ * @throws as `requestJson` and `recordPath` do, and
+ *   {@link UnreadableAnswerError} for an answer that is not a lock.
+ */
+async function sendLockRequest(
+  context: DataProviderContext,
+  id: Identifier,
+  step: "sign-in-lock" | "unlock",
+  signal?: AbortSignal
+): Promise<{ data: SignInLockResponse }> {
+  const target = `${recordPath(USERS_PATH, id)}/${step}`
+  // The unlock reads no body; the empty one makes it a POST. It states no
+  // version, unlike `takeStateStep`, and notes no own save: it moves no
+  // version of the account (ADR 0064 §4, `SignInLock.tsx`).
+  const { status, body } =
+    step === "unlock"
+      ? await requestJson(context, target, undefined, {})
+      : await requestJson(context, target, signal)
+  const data = parseSignInLock(body)
+  if (data === undefined) {
+    throw new UnreadableAnswerError(`${context.apiBaseUrl}${target}`, status)
+  }
+  return { data }
 }
 
 /**
@@ -285,7 +345,7 @@ async function takeStateStep(
  * @returns `getList`, `getOne`, `getMany`, `create`, `update`, the trash's
  *   `delete`, `restore`, `trashMany` and `restoreMany`, the history methods,
  *   `issueResetLink`, `issueTemporaryPassword` and the steps of the accounts'
- *   state for `users`.
+ *   state, and `getSignInLock` and `unlock`, for `users`.
  */
 export function createUserHandlers(): ResourceHandlers {
   const resource = { path: USERS_PATH, parseRow: parseUser }
@@ -319,5 +379,8 @@ export function createUserHandlers(): ResourceHandlers {
       takeBulkStep(context, `${USERS_PATH}/bulk-deactivate`, records, {
         ids: records.map(({ id }) => id),
       }),
+    getSignInLock: ({ id, signal }, context) =>
+      sendLockRequest(context, id, "sign-in-lock", signal),
+    unlock: ({ id }, context) => sendLockRequest(context, id, "unlock"),
   }
 }

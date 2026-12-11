@@ -24,6 +24,11 @@
  *   event, which leaves `updated_at` alone (ADR 0011 §4), so it neither
  *   depends on what the page shows nor moves the version that the account's
  *   edit form saves on.
+ * - An issued temporary password also ends the lock that failed sign-ins put
+ *   on the account's e-mail address (ADR 0070 §3), so the account's page reads
+ *   its lock again (`SignInLock.tsx`), which would otherwise show the ended
+ *   lock, and „Zárolás feloldása”, until its next read. A reset link ends the
+ *   lock only when it is used, which this page does not see.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -64,6 +69,7 @@ import { useRefreshHistory } from "@/resources/history/history-queries"
 import { useNotifyRejection } from "@/resources/notify-rejection"
 import { cn } from "@/lib/utils"
 
+import { signInLockKey } from "./SignInLock"
 import { USERS_RESOURCE } from "./user-handlers"
 
 /**
@@ -90,6 +96,12 @@ interface KindParts {
    */
   readonly monospaced: boolean
   /**
+   * Whether the issue itself ends the sign-in lock on the account's e-mail
+   * address: a temporary password's does (ADR 0070 §3), a reset link's does
+   * not, since only its use ends the lock (ADR 0066 §3).
+   */
+  readonly endsLock: boolean
+  /**
    * Issues the credential through the data provider.
    *
    * @param dataProvider - the admin's data provider.
@@ -108,6 +120,7 @@ const KINDS: Readonly<Record<CredentialKind, KindParts>> = {
   reset_link: {
     icon: KeyRound,
     monospaced: false,
+    endsLock: false,
     issue: async (dataProvider, id) => {
       // ra-core answers a call that ended in a sign-out with `{ data: {} }`.
       const { data }: { data: Partial<ResetLinkResponse> } =
@@ -121,6 +134,7 @@ const KINDS: Readonly<Record<CredentialKind, KindParts>> = {
   temporary_password: {
     icon: RectangleEllipsis,
     monospaced: true,
+    endsLock: true,
     issue: async (dataProvider, id) => {
       const { data }: { data: Partial<TemporaryPasswordResponse> } =
         await dataProvider.issueTemporaryPassword(USERS_RESOURCE, { id })
@@ -298,6 +312,7 @@ function IssueCredential({
 }) {
   const t = useT()
   const dataProvider = useDataProvider<AdminDataProvider>()
+  const queryClient = useQueryClient()
   const notifyRejection = useNotifyRejection()
   const refreshHistory = useRefreshHistory()
   const readAgainWhenStale = useReadAgainWhenStale(user.id)
@@ -320,6 +335,13 @@ function IssueCredential({
       } else {
         // The edit page shows the account's activity.
         refreshHistory({ resource: USERS_RESOURCE, id: user.id })
+        if (KINDS[kind].endsLock) {
+          // The show page shows the lock, which the issue ended; the edit
+          // page reads none, so there is nothing to read again.
+          void queryClient.invalidateQueries({
+            queryKey: signInLockKey(user.id),
+          })
+        }
       }
     },
     onError: (error) => {

@@ -1377,9 +1377,14 @@ outside the table; its documentation lists what a text check cannot see.
      handlers take `AdminSession<AdminOrPasswordChange>`; such a route goes
      into `PASSWORD_CHANGE_ROUTES` of the same test.
    A record-level rule (a published post, the user guards of ADR 0007
-   section 6 and ADR 0062) is not a route requirement: the handler checks it after
+   section 6, ADR 0062 and ADR 0071) is not a route requirement: the handler checks it after
    loading the record, with a function of `src/domain/authz.rs`, and
-   answers its own `403` code. A rule about what a save may change compares
+   answers its own `403` code. A rule that compares one account's rights
+   with another's asks `AccountGrants::holds_every_permission_of`, as
+   `check_credential_issue` and `check_unlock` do, and never copies the
+   comparison; its admin mirror asks `holdsEveryPermissionOf` of
+   `admin/src/auth/access.ts`, and its question carries the account's
+   `roles` and `extra_permissions`. A rule about what a save may change compares
    the submitted values with those of the locked row, as `check_post_save`
    does for the posts, and is asked before the model's own refusals.
    A credential that an account issues for another one names its issuer
@@ -2028,7 +2033,9 @@ updates, and both answer the saved record as the record route sends it.
     and neither does a draft's new preview token, which is no content update
     and moves no version (ADR 0068), or the issue of an account's reset link
     or temporary password, an account event that leaves `updated_at` alone
-    (ADR 0011 §4).
+    (ADR 0011 §4), or an account's „Zárolás feloldása”, an account event that
+    writes no column of the account (ADR 0011 §4,
+    `controllers/admin/sign_in_lock.rs`).
     Tests: `tests/support/stale_save.rs` adds the stored version to a test's
     update (`versioned_body`, `image_upload_version`) and takes it out of an
     answer that a test compares whole (`unversioned`); the resource joins
@@ -2042,7 +2049,8 @@ updates, and both answer the saved record as the record route sends it.
     with „Újabb változat betöltése” and „Mentés így is”, and the page's own
     saves (`data-provider/stale-save.ts`). A step that the write handlers do
     not send states the version itself and notes its answer with
-    `noteOwnSave` (`resources/users/user-handlers.ts`). Test a refusal on the
+    `noteOwnSave` (`resources/users/user-handlers.ts`), unless it moves no
+    version, as the unlock there. Test a refusal on the
     resource's form (`resources/labels/LabelForm.test.tsx`).
 
 ---

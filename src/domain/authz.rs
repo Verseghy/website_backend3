@@ -56,13 +56,16 @@
 //! the writer lock of published posts ([`may_edit_post`],
 //! [`check_post_save`]), and the guards of §6 on an account: on its roles and
 //! extra grants ([`check_grant_change`]), on whether it is active
-//! ([`check_state_change`]) and on issuing a credential for it
+//! ([`check_state_change`]), on issuing a credential for it
 //! ([`check_credential_issue`], with ADR 0062's rule that a credential
 //! reaches no account with more rights than its issuer), which
-//! [`credential_still_stands`] asks again when the credential is used: when
-//! a reset link is redeemed, and when a temporary password signs in (ADR 0062
-//! §2, ADR 0070 §2). The guards on its delete join them with the slice that
-//! needs them.
+//! [`credential_still_stands`] asks again when the credential is used (when
+//! a reset link is redeemed, and when a temporary password signs in: ADR 0062
+//! §2, ADR 0070 §2), and on clearing its sign-in lock ([`check_unlock`], with
+//! the same rule for one's own account and for an account with more rights,
+//! ADR 0071). Both compare two accounts' rights with
+//! [`AccountGrants::holds_every_permission_of`]. The guards on its delete
+//! join them with the slice that needs them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -443,6 +446,23 @@ impl AccountGrants {
     pub fn is_admin(&self) -> bool {
         is_admin(self.roles.iter().copied())
     }
+
+    /// Whether this account holds every effective permission of `other`,
+    /// from its roles and its extra grants together (ADR 0062 §2): whether
+    /// `other` has no more rights than this account.
+    ///
+    /// - `other`: the account whose permissions are compared, as stored.
+    ///
+    /// Where a permission comes from does not matter: a role's permissions
+    /// held as extra grants count like the role. The `admin` role is no
+    /// permission (ADR 0007 §2), so this never asks about it; the rules that
+    /// call it ask about the role first. It is the one comparison of rights
+    /// between two accounts, which [`check_credential_issue`] and
+    /// [`check_unlock`] share (ADR 0071 §2), so the two cannot drift apart.
+    #[must_use]
+    pub fn holds_every_permission_of(&self, other: &Self) -> bool {
+        other.effective().is_subset(&self.effective())
+    }
 }
 
 /// What an admin API route asks of the account that calls it (ADR 0007 §4,
@@ -733,7 +753,8 @@ pub struct ResourceAccess {
 ///   author picker, which is no screen, as for the labels (D153).
 /// - `users`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   users`. Deactivating an account and activating it come with `edit`: whose
-///   account is a record rule, [`check_state_change`]. The trash adds its
+///   account is a record rule, [`check_state_change`]. So does clearing its
+///   sign-in lock, whose record rule is [`check_unlock`]. The trash adds its
 ///   actions with its routes.
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
@@ -1261,8 +1282,9 @@ pub enum CredentialGuard {
 ///
 /// Whoever issues a credential sees it and could sign in with it, so it
 /// reaches only an account whose every effective permission, from its roles
-/// and its extra grants, the issuer holds too (ADR 0062 §2): the same bound
-/// as giving a role or a grant ([`check_grant_change`]). The `admin` role is
+/// and its extra grants, the issuer holds too (ADR 0062 §2,
+/// [`AccountGrants::holds_every_permission_of`]): the same bound as giving a
+/// role or a grant ([`check_grant_change`]). The `admin` role is
 /// asked about on its own, before that, because it unlocks what no
 /// permission gives (ADR 0007 §2): an account with every permission as extra
 /// grants still issues none for an admin.
@@ -1286,7 +1308,7 @@ pub fn check_credential_issue(
         Err(CredentialGuard::OwnAccount)
     } else if target.is_admin() && !issuer.is_admin() {
         Err(CredentialGuard::AdminAccount)
-    } else if !target.effective().is_subset(&issuer.effective()) {
+    } else if !issuer.holds_every_permission_of(target) {
         Err(CredentialGuard::MoreRights)
     } else {
         Ok(())
@@ -1339,6 +1361,78 @@ pub fn check_state_change(
         Err(StateGuard::OwnAccount)
     } else if target.is_admin() && !actor.is_admin() {
         Err(StateGuard::AdminAccount)
+    } else {
+        Ok(())
+    }
+}
+
+/// Why an account may not clear a sign-in lock ([`check_unlock`]). Each guard
+/// has its own error code (ADR 0007 §6: "Each guard has its own error
+/// message").
+///
+/// The variants are declared in the order in which the rule asks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnlockGuard {
+    /// The lock is the account's own: it is cleared by another account
+    /// manager, or runs out (ADR 0071 §1).
+    OwnAccount,
+    /// The account has the `admin` role, and the account that clears its lock
+    /// does not (ADR 0006 §5, ADR 0007 §6).
+    AdminAccount,
+    /// The account holds a permission, through a role or an extra grant, that
+    /// the account that clears its lock does not hold (ADR 0071 §2).
+    MoreRights,
+}
+
+/// The record-level rule of „Zárolás feloldása”: whether an account with `edit
+/// users` may clear the sign-in lock that failed sign-ins put on this
+/// account's e-mail address (ADR 0006 §5, ADR 0023 §3, ADR 0071).
+///
+/// - `actor`: the roles and grants of the account that clears it.
+/// - `own_account`: whether the lock is the actor's own. It may not clear it.
+/// - `target`: the roles and grants of the locked account, as stored.
+///
+/// Nobody clears their own lock, an admin included (ADR 0071 §1): the checks
+/// of the current password on one's own account page count on the same lock
+/// as the sign-in (ADR 0023 §3, ADR 0065), so that whoever reaches an open
+/// session learns no more about the password than a sign-in would. ADR 0071
+/// §1 extends ADR 0007 §6's "No self-changes" row to the unlock, as ADR 0062
+/// §1 extends it to credentials.
+///
+/// Only the `admin` role clears an admin's lock (ADR 0007 §6): every permission
+/// as an extra grant is still not the role (§2). Whether the account is live is
+/// the caller's check, which answers `404` first.
+///
+/// Last, the lock of an account with more rights than the actor stays
+/// (ADR 0071 §2): the actor must hold every effective permission of the
+/// account, from its roles and its extra grants, with the comparison of the
+/// credentials ([`AccountGrants::holds_every_permission_of`], ADR 0062 §2).
+/// The lock is part of what protects the account's password, so an account
+/// manager lifts it for exactly the accounts for which they may issue a
+/// credential: the guards and their order are [`check_credential_issue`]'s,
+/// each with a refusal of its own that names the unlock.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
+/// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The [`UnlockGuard`] that refuses it, the first in declaration order:
+/// [`UnlockGuard::OwnAccount`] for the actor's own lock,
+/// [`UnlockGuard::AdminAccount`] for an account with the `admin` role when
+/// `actor` does not hold it, and [`UnlockGuard::MoreRights`] for an account
+/// with a permission that `actor` lacks.
+pub fn check_unlock(
+    actor: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> Result<(), UnlockGuard> {
+    if own_account {
+        Err(UnlockGuard::OwnAccount)
+    } else if target.is_admin() && !actor.is_admin() {
+        Err(UnlockGuard::AdminAccount)
+    } else if !actor.holds_every_permission_of(target) {
+        Err(UnlockGuard::MoreRights)
     } else {
         Ok(())
     }
@@ -1879,6 +1973,270 @@ mod tests {
                 check_state_change(actor, true, target),
                 Err(StateGuard::OwnAccount)
             );
+        }
+    }
+
+    #[test]
+    fn an_admin_s_lock_is_cleared_by_admins_and_any_other_by_whoever_holds_its_rights() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        // Every permission as an extra grant is still not the role.
+        let everything = account(&[], &Permission::ALL);
+        let nothing = account(&[], &[]);
+        for (actor, target, expected) in [
+            (&admin, &admin, Ok(())),
+            (&admin, &editor, Ok(())),
+            (&admin, &everything, Ok(())),
+            (&admin, &nothing, Ok(())),
+            (&editor, &editor, Ok(())),
+            (&editor, &nothing, Ok(())),
+            (&everything, &everything, Ok(())),
+            (&everything, &editor, Ok(())),
+            (&editor, &everything, Err(UnlockGuard::MoreRights)),
+            (&nothing, &editor, Err(UnlockGuard::MoreRights)),
+            // The role's guard answers first, also for an actor who lacks
+            // the admin's permissions too.
+            (&editor, &admin, Err(UnlockGuard::AdminAccount)),
+            (&everything, &admin, Err(UnlockGuard::AdminAccount)),
+            (&nothing, &admin, Err(UnlockGuard::AdminAccount)),
+        ] {
+            assert_eq!(
+                check_unlock(actor, false, target),
+                expected,
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lock_needs_every_permission_of_the_account_from_wherever_it_comes() {
+        let manager = |extra: &[Permission]| {
+            let mut extra = extra.to_vec();
+            extra.push(Permission::EditUsers);
+            account(&[], &extra)
+        };
+        let writer = account(&[Role::Writer], &[]);
+        let unlock =
+            |actor: &AccountGrants, target: &AccountGrants| check_unlock(actor, false, target);
+        // A role of the account is covered by the actor's role or grants.
+        assert_eq!(
+            unlock(&manager(Role::Writer.permissions()), &writer),
+            Ok(())
+        );
+        let supervisor = account(
+            &[Role::Supervisor, Role::Secretary],
+            &[Permission::EditUsers],
+        );
+        assert_eq!(unlock(&supervisor, &writer), Ok(()));
+        // One permission of the role that the actor lacks is enough to refuse.
+        let without_media = manager(&[
+            Permission::EditPosts,
+            Permission::EditLabels,
+            Permission::EditAuthors,
+        ]);
+        assert_eq!(
+            unlock(&without_media, &writer),
+            Err(UnlockGuard::MoreRights)
+        );
+        // An extra grant of the account counts like a role's permission.
+        let logs = account(&[], &[Permission::ViewLogs]);
+        assert_eq!(unlock(&manager(&[]), &logs), Err(UnlockGuard::MoreRights));
+        assert_eq!(unlock(&manager(&[Permission::ViewLogs]), &logs), Ok(()));
+        // As much as the actor, or less: `edit users` of the account is a
+        // permission like the others.
+        assert_eq!(unlock(&manager(&[]), &manager(&[])), Ok(()));
+        assert_eq!(unlock(&manager(&[]), &account(&[], &[])), Ok(()));
+    }
+
+    #[test]
+    fn the_unlock_guards_are_asked_in_their_order() {
+        let admin = account(&[Role::Admin], &[]);
+        let manager = account(&[], &[Permission::EditUsers]);
+        // One's own lock first, whatever the grants say; then the role,
+        // before the permissions that the admin also has more of.
+        assert_eq!(
+            check_unlock(&manager, true, &admin),
+            Err(UnlockGuard::OwnAccount)
+        );
+        assert_eq!(
+            check_unlock(&manager, false, &admin),
+            Err(UnlockGuard::AdminAccount)
+        );
+        let writer = account(&[Role::Writer], &[]);
+        assert_eq!(
+            check_unlock(&manager, true, &writer),
+            Err(UnlockGuard::OwnAccount)
+        );
+        assert_eq!(
+            check_unlock(&manager, false, &writer),
+            Err(UnlockGuard::MoreRights)
+        );
+    }
+
+    #[test]
+    fn holding_every_permission_of_an_account_reads_roles_and_grants_alike() {
+        let writer = account(&[Role::Writer], &[]);
+        let as_grants = account(&[], Role::Writer.permissions());
+        let nothing = account(&[], &[]);
+        let admin = account(&[Role::Admin], &[]);
+        let everything = account(&[], &Permission::ALL);
+        for (holder, other, expected) in [
+            // A role and its permissions as extra grants are the same rights.
+            (&writer, &as_grants, true),
+            (&as_grants, &writer, true),
+            // Everybody holds what an account with nothing has.
+            (&nothing, &nothing, true),
+            (&writer, &nothing, true),
+            (&nothing, &writer, false),
+            // The admin role is no permission: every permission as an extra
+            // grant holds an admin's permissions, and the rules ask about the
+            // role on their own.
+            (&everything, &admin, true),
+            (&admin, &everything, true),
+            (&writer, &everything, false),
+        ] {
+            assert_eq!(
+                holder.holds_every_permission_of(other),
+                expected,
+                "{holder:?} {other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nobody_clears_their_own_lock_and_that_refusal_comes_first() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        let everything = account(&[], &Permission::ALL);
+        // An admin's own lock too, and before the admin guard would answer.
+        for (actor, target) in [
+            (&admin, &admin),
+            (&editor, &editor),
+            (&everything, &everything),
+            (&editor, &admin),
+        ] {
+            assert_eq!(
+                check_unlock(actor, true, target),
+                Err(UnlockGuard::OwnAccount),
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    proptest! {
+        /// ADR 0007 §6 and ADR 0071 read from their words, in their order:
+        /// one's own lock never, an admin's only with the role, and any other
+        /// account's only when none of its permissions, from its roles and
+        /// its extra grants, is one that the actor lacks (the route has asked
+        /// for `edit users`).
+        #[test]
+        fn a_lock_is_refused_by_the_first_guard_whose_words_hold(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let held = actor.effective();
+            let lacks_one = target.effective().iter().any(|permission| !held.contains(permission));
+            let expected = if own_account {
+                Err(UnlockGuard::OwnAccount)
+            } else if target_roles.contains(&Role::Admin)
+                && !actor_roles.contains(&Role::Admin)
+            {
+                Err(UnlockGuard::AdminAccount)
+            } else if lacks_one {
+                Err(UnlockGuard::MoreRights)
+            } else {
+                Ok(())
+            };
+            prop_assert_eq!(check_unlock(&actor, own_account, &target), expected);
+            // One's own lock stays whatever anybody holds.
+            prop_assert_eq!(
+                check_unlock(&actor, true, &target),
+                Err(UnlockGuard::OwnAccount)
+            );
+            // Every permission as an extra grant never stands in for the role,
+            // and the role clears every other account's lock.
+            let granted = account(&[], &Permission::ALL);
+            prop_assert_eq!(
+                check_unlock(&granted, false, &target).is_ok(),
+                !target_roles.contains(&Role::Admin)
+            );
+            let admin = account(&[Role::Admin], &actor_extra);
+            prop_assert_eq!(check_unlock(&admin, false, &target), Ok(()));
+        }
+
+        /// ADR 0071 §2: a lock is cleared for exactly the accounts for which
+        /// a credential may be issued, and each refusal answers for the same
+        /// guard, so the two rules cannot drift apart.
+        #[test]
+        fn a_lock_is_cleared_exactly_where_a_credential_may_be_issued(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let credential = check_credential_issue(&actor, own_account, &target);
+            let expected = credential.map_err(|guard| match guard {
+                CredentialGuard::OwnAccount => UnlockGuard::OwnAccount,
+                CredentialGuard::AdminAccount => UnlockGuard::AdminAccount,
+                CredentialGuard::MoreRights => UnlockGuard::MoreRights,
+            });
+            prop_assert_eq!(check_unlock(&actor, own_account, &target), expected);
+        }
+
+        /// A role or a grant more for the actor never refuses an unlock that
+        /// was allowed; one more for the account never allows one that was
+        /// refused.
+        #[test]
+        fn more_for_the_actor_never_refuses_and_more_for_the_account_never_allows_an_unlock(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            added_role in role(),
+            added_permission in permission(),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let allowed = check_unlock(&actor, false, &target).is_ok();
+            for (role, permission) in [(Some(added_role), None), (None, Some(added_permission))] {
+                let more = with(&actor, role, permission);
+                if allowed {
+                    prop_assert!(check_unlock(&more, false, &target).is_ok(), "{more:?}");
+                }
+                let more = with(&target, role, permission);
+                if !allowed {
+                    prop_assert!(check_unlock(&actor, false, &more).is_err(), "{more:?}");
+                }
+            }
+        }
+
+        /// The comparison is the subset of the effective permissions,
+        /// whatever gives them, and every account holds its own and those of
+        /// any account with fewer roles and grants.
+        #[test]
+        fn holding_every_permission_is_the_subset_of_the_effective_permissions(
+            (roles, extra) in (roles(), grants()),
+            (other_roles, other_extra) in (roles(), grants()),
+        ) {
+            let holder = account(&roles, &extra);
+            let other = account(&other_roles, &other_extra);
+            prop_assert_eq!(
+                holder.holds_every_permission_of(&other),
+                other.effective().is_subset(&holder.effective())
+            );
+            prop_assert!(holder.holds_every_permission_of(&holder));
+            let both = AccountGrants {
+                roles: &holder.roles | &other.roles,
+                extra: &holder.extra | &other.extra,
+            };
+            prop_assert!(both.holds_every_permission_of(&holder));
+            prop_assert!(both.holds_every_permission_of(&other));
+            // A role's permissions held as extra grants count like the role.
+            let as_grants = account(&[], &Vec::from_iter(holder.effective()));
+            prop_assert!(as_grants.holds_every_permission_of(&holder));
+            prop_assert!(holder.holds_every_permission_of(&as_grants));
         }
     }
 

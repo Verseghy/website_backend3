@@ -681,6 +681,9 @@ export const hu = {
         // The account's page: active, deactivated or in the trash.
         status: "Állapot",
         last_login_at: "Utolsó belépés",
+        // The account's page: the lock that failed sign-ins put on its address
+        // (ADR 0023 §3).
+        sign_in_lock: "Bejelentkezési zárolás",
         // The filters; „Soha nem lépett be” is also what the column shows
         // for such an account.
         role: "Szerepkör",
@@ -704,6 +707,17 @@ export const hu = {
           "Ezek a szerepkörök jogosultságain felül járnak. Csak olyat adhatsz, amely neked is megvan.",
         own_grants:
           "A saját szerepköreidet és egyéni jogosultságaidat nem módosíthatod.",
+      },
+      // „Bejelentkezési zárolás” on the account's page and „Zárolás feloldása”
+      // (ADR 0006 §5, ADR 0023 §3). The lock of a client address or of its
+      // IPv6 /64 network stays, and the screen says so.
+      sign_in_lock: {
+        none: "Nincs",
+        until: "Zárolva eddig: %{until}",
+        help: "Sok sikertelen bejelentkezés után a rendszer egy időre zárolja a fiók e-mail-címét. A feloldás csak ezt a zárolást szünteti meg: ha egy hálózati címről (vagy IPv6-hálózatból) túl sok sikertelen próbálkozás érkezett, onnan továbbra sem lehet bejelentkezni, amíg az a zárolás le nem jár.",
+        unlock: "Zárolás feloldása",
+        unlocked: "Zárolás feloldva: „%{name}”.",
+        load_failed: "Nem sikerült betölteni a bejelentkezési zárolást.",
       },
       // The one-time link for another account (ADR 0006 §5): the question, then
       // the link itself, shown once.
@@ -1615,6 +1629,17 @@ export const hu = {
     // Deactivating, activating or deleting one's own account (ADR 0007 §6).
     "user.own_state":
       "A saját fiókod állapotát nem módosíthatod, és a fiókodat nem törölheted. Kérj meg rá egy másik felhasználókezelőt!",
+    // „Zárolás feloldása” of one's own account (`check_unlock`).
+    "user.own_unlock":
+      "A saját fiókod bejelentkezési zárolását nem oldhatod fel. Kérj meg rá egy másik felhasználókezelőt, vagy várd meg, amíg lejár!",
+    // „Zárolás feloldása” of an admin's account by someone without the role
+    // (ADR 0006 §5, ADR 0007 §6).
+    "user.admin_unlock":
+      "Adminisztrátor fiókjának bejelentkezési zárolását csak adminisztrátor oldhatja fel.",
+    // „Zárolás feloldása” of an account with a permission that one lacks, from
+    // a role or an extra permission (ADR 0071 §2).
+    "user.more_rights_unlock":
+      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért a bejelentkezési zárolását nem oldhatod fel. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",

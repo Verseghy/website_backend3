@@ -146,7 +146,11 @@
 //! guards `user.own_credential` (ADR 0062 §1), again `user.admin_account`
 //! (ADR 0007 §6), and `user.more_rights` for an account with a permission
 //! that the issuer lacks (ADR 0062 §2), for which
-//! `crate::domain::authz::check_credential_issue` gives the reason. Using
+//! `crate::domain::authz::check_credential_issue` gives the reason. Clearing
+//! an account's sign-in lock („Zárolás feloldása”) asks the same guards, each
+//! with a code of its own that names the unlock (ADR 0071):
+//! `user.own_unlock`, `user.admin_unlock` and `user.more_rights_unlock`
+//! (`dtos::admin::users::unlock_refusal_envelope`). Using
 //! a reset link adds `reset.invalid_or_expired`, the one `422` of every link
 //! that sets no password. It is no `401`, which tells the admin that a session
 //! ended.
@@ -483,6 +487,20 @@ pub enum ErrorCode {
     /// `403`: an account deactivated, activated or deleted itself.
     #[serde(rename = "user.own_state")]
     UserOwnState,
+    /// `403`: an account cleared its own sign-in lock („Zárolás feloldása”,
+    /// `crate::domain::authz::check_unlock`).
+    #[serde(rename = "user.own_unlock")]
+    UserOwnUnlock,
+    /// `403`: an account without the `admin` role cleared the sign-in lock of an
+    /// account that has it („Zárolás feloldása”, ADR 0006 §5, ADR 0007 §6).
+    #[serde(rename = "user.admin_unlock")]
+    UserAdminUnlock,
+    /// `403`: an account cleared the sign-in lock of an account that holds a
+    /// permission, through a role or an extra grant, that it does not hold
+    /// („Zárolás feloldása”, ADR 0071 §2). An admin, or an account manager who
+    /// holds all of them, clears it.
+    #[serde(rename = "user.more_rights_unlock")]
+    UserMoreRightsUnlock,
     /// `422`: a path that is not one of the media library: outside
     /// `uploads/`, or not a plain relative path. `field`: `path` or `parent`.
     #[serde(rename = "media.invalid_path")]
@@ -589,7 +607,10 @@ impl ErrorCode {
             | Self::UserAdminAccount
             | Self::UserOwnCredential
             | Self::UserMoreRights
-            | Self::UserOwnState => 403,
+            | Self::UserOwnState
+            | Self::UserOwnUnlock
+            | Self::UserAdminUnlock
+            | Self::UserMoreRightsUnlock => 403,
             // ADR 0021 §4's 429 row.
             Self::TooManyAttempts => 429,
             // ADR 0021 §4 has no row for it. 503 Service Unavailable with
@@ -862,6 +883,15 @@ impl ErrorCode {
                  holds"
             }
             Self::UserOwnState => "An account cannot deactivate, activate or delete itself",
+            Self::UserOwnUnlock => "An account cannot clear its own sign-in lock",
+            Self::UserAdminUnlock => {
+                "Only an account with the admin role can clear the sign-in lock of an account that \
+                 has it"
+            }
+            Self::UserMoreRightsUnlock => {
+                "A sign-in lock can be cleared only for an account whose every permission the \
+                 account that clears it holds"
+            }
             Self::MediaInvalidPath => "The path is not one of the media library",
             Self::MediaInvalidName => {
                 "The name holds a slash, a backslash or a control character, or starts with a dot"
@@ -1090,6 +1120,13 @@ mod tests {
             (ErrorCode::UserOwnCredential, 403, "user.own_credential"),
             (ErrorCode::UserMoreRights, 403, "user.more_rights"),
             (ErrorCode::UserOwnState, 403, "user.own_state"),
+            (ErrorCode::UserOwnUnlock, 403, "user.own_unlock"),
+            (ErrorCode::UserAdminUnlock, 403, "user.admin_unlock"),
+            (
+                ErrorCode::UserMoreRightsUnlock,
+                403,
+                "user.more_rights_unlock",
+            ),
             (ErrorCode::MediaInvalidPath, 422, "media.invalid_path"),
             (ErrorCode::MediaInvalidName, 422, "media.invalid_name"),
             (ErrorCode::MediaNameTooLong, 422, "media.name_too_long"),
@@ -1177,7 +1214,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

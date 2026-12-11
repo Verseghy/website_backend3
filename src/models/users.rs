@@ -147,6 +147,12 @@
 //! password, like using a link, also ends the lock that failed sign-ins put
 //! on the account's e-mail address (ADR 0066 §3, ADR 0070 §3).
 //!
+//! The sign-in lock that failed sign-ins put on an account's address, and its
+//! end by an account manager, „Zárolás feloldása”, are [`Model::sign_in_lock`]
+//! and [`Model::clear_sign_in_lock`] (`users/sign_in_lock.rs`, ADR 0006 §5,
+//! ADR 0023 §3): an account event, with its `account_unlocked` entry and
+//! nothing else.
+//!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`), so a [`Model`] can be neither a response nor a request
 //! body: accounts go out only through allow-listed DTOs, without the password
@@ -193,6 +199,7 @@ use crate::domain::{
 };
 use crate::settings::LoginThrottleSettings;
 
+mod sign_in_lock;
 mod two_factor;
 
 pub use two_factor::{
