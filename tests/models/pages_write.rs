@@ -7,11 +7,12 @@
 //! slug, and an edit without one is refused before it writes (ADR 0018
 //! §2.3); a typed slug that a live page has is `SlugTaken` and writes
 //! nothing, while a trashed page's slug is free; a made slug that another
-//! create took meanwhile is made once more, and only a third save at the
-//! same moment makes it `SlugTaken`; an edit of a missing or trashed page is
-//! `EntityNotFound`; a save that
-//! changes nothing still writes its revision; and only the live-slug index
-//! counts as a conflict. Every title is invented.
+//! create took meanwhile is made once more, also where the sessions start
+//! under `REPEATABLE READ` (a new page's transaction is `READ COMMITTED`,
+//! `begin_new_page`), and only a third save at the same moment makes it
+//! `SlugTaken`; an edit of a missing or trashed page is `EntityNotFound`; a
+//! save that changes nothing still writes its revision; and only the
+//! live-slug index counts as a conflict. Every title is invented.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -26,7 +27,7 @@ use backend3::{
         activity_log,
         pages::{
             ActiveModel, Column, EditPageError, Entity, LIVE_SLUG_INDEX, Model, SlugTaken,
-            slug_taken,
+            begin_new_page, slug_taken,
         },
         revisions, unique_index,
     },
@@ -40,9 +41,11 @@ use serde_json::json;
 
 use crate::support::{
     admin_probe::account_with,
-    concurrent::{until_one_waits, with_second_pool},
+    concurrent::{
+        backend_pid, default_isolation_level, until_blocked_by, until_one_waits, with_second_pool,
+    },
     safety_net::{SafetyNetEntity, assert_safety_net},
-    time_limit, with_app,
+    with_app,
 };
 
 /// The checked input of a new page; panics on a refusal.
@@ -66,7 +69,7 @@ pub fn edit_input(title: &str, slug: &str, published: bool) -> PageInput {
 }
 
 /// The number of rows of `table`.
-async fn count(db: &DatabaseConnection, table: &str) -> i64 {
+pub(super) async fn count(db: &DatabaseConnection, table: &str) -> i64 {
     db.query_one_raw(Statement::from_string(
         DbBackend::Postgres,
         format!("SELECT count(*) FROM {table}"),
@@ -80,7 +83,7 @@ async fn count(db: &DatabaseConnection, table: &str) -> i64 {
 
 /// The number of pages, revisions and activity entries, to show that a
 /// refused save wrote none.
-async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
+pub(super) async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
     (
         count(db, "pages").await,
         count(db, "revisions").await,
@@ -89,8 +92,8 @@ async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
 }
 
 /// Creates and commits a page as `actor`, and returns the stored row.
-async fn create(db: &DatabaseConnection, actor: Actor, page: &PageInput) -> Model {
-    let txn = db.begin().await.expect("begin");
+pub(super) async fn create(db: &DatabaseConnection, actor: Actor, page: &PageInput) -> Model {
+    let txn = begin_new_page(db).await.expect("begin");
     let saved = Model::create(&txn, actor, page, None)
         .await
         .unwrap_or_else(|error| panic!("create {page:?}: {error}"));
@@ -126,7 +129,7 @@ where
 }
 
 /// The slug of a [`SlugTaken`] refusal, or a panic for any other outcome.
-fn taken_slug(outcome: &ModelResult<Model>) -> String {
+pub(super) fn taken_slug(outcome: &ModelResult<Model>) -> String {
     match outcome {
         Err(error) => match slug_taken(error) {
             Some(SlugTaken { slug }) => slug.clone(),
@@ -137,7 +140,7 @@ fn taken_slug(outcome: &ModelResult<Model>) -> String {
 }
 
 /// Moves page `id` to the trash, straight in the table.
-async fn trash(db: &DatabaseConnection, id: i64) {
+pub(super) async fn trash(db: &DatabaseConnection, id: i64) {
     db.execute_unprepared(&format!(
         "UPDATE pages SET deleted_at = CURRENT_TIMESTAMP WHERE id = {id}"
     ))
@@ -146,7 +149,7 @@ async fn trash(db: &DatabaseConnection, id: i64) {
 }
 
 /// The slugs of the pages, live and trashed, by id.
-async fn slugs(db: &DatabaseConnection) -> Vec<String> {
+pub(super) async fn slugs(db: &DatabaseConnection) -> Vec<String> {
     Entity::find()
         .order_by_asc(Column::Id)
         .all(db)
@@ -222,7 +225,7 @@ impl SafetyNetEntity for PageSaves {
 }
 
 /// An account with `edit pages` as its only grant.
-async fn editor(ctx: &loco_rs::app::AppContext) -> i64 {
+pub(super) async fn editor(ctx: &loco_rs::app::AppContext) -> i64 {
     account_with(
         ctx,
         "oldalak@example.test",
@@ -447,7 +450,9 @@ async fn a_made_slug_that_another_save_took_meanwhile_is_made_again() {
     // make the same slug at the same moment both look before either has
     // written it. The second waits for the first's uncommitted row; once
     // the first commits, the second makes its slug again and takes the next
-    // number, and once it rolls back, the second keeps the slug it made.
+    // number, and once it rolls back, the second keeps the slug it made. The
+    // sessions start under `REPEATABLE READ`, under which a transaction would
+    // never see the first's slug: the second's own `READ COMMITTED` does.
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let actor = Actor::System;
@@ -455,6 +460,7 @@ async fn a_made_slug_that_another_save_took_meanwhile_is_made_again() {
             (FirstSave::Commits, "Közös", "kozos-1"),
             (FirstSave::RollsBack, "Közös 3", "kozos-3"),
         ];
+        default_isolation_level(db, "repeatable read").await;
         with_second_pool(ctx.config.database.uri.as_str(), 2, |pool| async move {
             for (first_save, title, expected) in cases {
                 let case = format!("{first_save:?}");
@@ -463,7 +469,7 @@ async fn a_made_slug_that_another_save_took_meanwhile_is_made_again() {
                     .await
                     .unwrap_or_else(|error| panic!("{case}: the first save: {error}"));
                 let second = async {
-                    let txn = pool.begin().await.expect("begin the second save");
+                    let txn = begin_new_page(&pool).await.expect("begin the second save");
                     let saved = Model::create(&txn, actor, &input(title, None, true), None)
                         .await
                         .unwrap_or_else(|error| panic!("{case}: {error}"));
@@ -503,59 +509,20 @@ async fn a_made_slug_that_another_save_took_meanwhile_is_made_again() {
     .await;
 }
 
-/// Polls until a session of the test's database waits for the lock of the
-/// session `blocker`; panics after about five seconds (times the time limit
-/// factor).
-///
-/// - `db`: a connection to the test's database, outside the sessions that
-///   take part.
-/// - `blocker`: the backend process id of the session that holds the lock.
-async fn until_blocked_by(db: &DatabaseConnection, blocker: i32) {
-    let sql = format!(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-         AND {blocker} = ANY (pg_blocking_pids(pid))"
-    );
-    let deadline = tokio::time::Instant::now() + time_limit(std::time::Duration::from_secs(5));
-    while tokio::time::Instant::now() < deadline {
-        let waiting: i64 = db
-            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql.clone()))
-            .await
-            .expect("poll")
-            .expect("one row")
-            .try_get_by_index(0)
-            .expect("a count");
-        if waiting > 0 {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    panic!("no session ever waited for session {blocker}");
-}
-
-/// The backend process id of the session of `txn`.
-async fn backend_pid(txn: &DatabaseTransaction) -> i32 {
-    txn.query_one_raw(Statement::from_string(
-        DbBackend::Postgres,
-        "SELECT pg_backend_pid()",
-    ))
-    .await
-    .expect("the pid")
-    .expect("one row")
-    .try_get_by_index(0)
-    .expect("an int")
-}
-
 #[tokio::test]
 async fn a_made_slug_is_made_twice_at_most_and_a_third_save_at_the_same_moment_is_taken() {
     // The backstop that ADR 0018 §2.4 sets for Clone, which "retries once on
     // a conflict", applied to a create's made slug: a create makes its slug
     // again once, so a third save that takes the second slug too, at the
     // same moment, leaves it a `SlugTaken` with the slug it made last, which
-    // the editor sees at the slug input.
+    // the editor sees at the slug input. Under `REPEATABLE READ`, which the
+    // sessions start under, the second would make `menza` twice; its own
+    // `READ COMMITTED` lets it see that slug.
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let actor = Actor::System;
         let before = totals(db).await;
+        default_isolation_level(db, "repeatable read").await;
         with_second_pool(ctx.config.database.uri.as_str(), 3, |pool| async move {
             // `menza`, uncommitted, and `menza-1`, typed and uncommitted.
             let first = pool.begin().await.expect("begin the first save");
@@ -568,7 +535,7 @@ async fn a_made_slug_is_made_twice_at_most_and_a_third_save_at_the_same_moment_i
                 .expect("the third save");
             let (first_pid, third_pid) = (backend_pid(&first).await, backend_pid(&third).await);
             let second = async {
-                let txn = pool.begin().await.expect("begin the second save");
+                let txn = begin_new_page(&pool).await.expect("begin the second save");
                 let outcome = Model::create(&txn, actor, &input("Menza", None, true), None).await;
                 txn.rollback().await.expect("roll the second save back");
                 outcome

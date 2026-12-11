@@ -1,0 +1,190 @@
+/**
+ * The create and edit pages of the Információk menü's items, „menüpontok”
+ * (parity MENU-01, MENU-02; ADR 0018 §3), until the tree of ADR 0018 §3.4
+ * holds them: the name, the kind, and the one target that the kind uses.
+ *
+ * - The kind is one of three radio buttons: „Oldal”, a page of the site,
+ *   chosen with the page picker by its title; „Belső link”, a path of the
+ *   site such as `/misc/colleagues`; „Külső link”, the full address of
+ *   another site. Only the target that the kind uses is shown and sent
+ *   (`menuItemEditRequest`), so switching the kind back and forth keeps what
+ *   was typed. A hidden page may be chosen; the help text says that the
+ *   public menu leaves the item out until the page is published.
+ * - A new item goes last into its menücsoport, a top-level item that the
+ *   parent picker offers, or onto the top level when none is chosen
+ *   (ADR 0018 §3.3). An edit never moves an item, so the edit page shows its
+ *   menücsoport without an input.
+ *
+ * `required()` gives the name and the link the marker (SHR-07); the page
+ * picker shows it too, and its help text says it. Every other rule is the
+ * server's alone, shown at its input in Hungarian (SHR-18): the lengths, the
+ * forms of the links, a page in the trash, and a parent that is not a live
+ * top-level item.
+ */
+import { required, useRecordContext } from "ra-core"
+import { useWatch } from "react-hook-form"
+
+import type { MenuItemResponse } from "@/bindings/MenuItemResponse"
+import { RadioButtonGroupInput, TextInput } from "@/components/admin"
+import { useT, type MessageKey } from "@/i18n/keys"
+import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
+import { RecordPicker } from "@/resources/RecordPicker"
+import {
+  ResourceCreate,
+  ResourceEdit,
+  ResourceForm,
+} from "@/resources/ResourceForms"
+
+import {
+  MENU_ITEMS_RESOURCE,
+  MENU_ITEM_KINDS,
+  TOP_LEVEL_FILTER,
+} from "./menu-item-handlers"
+
+/** One validator for every render, so react-hook-form sees no new rule. */
+const REQUIRED = required()
+
+/** The kinds as the radio buttons offer them; ra-core translates the names. */
+const KIND_CHOICES = MENU_ITEM_KINDS.map((kind) => ({
+  id: kind,
+  name: `enums.menu_item_kind.${kind}` satisfies MessageKey,
+}))
+
+/**
+ * A new item links a page, the most common kind in the menu, and has neither
+ * a target nor a menücsoport yet.
+ */
+const DEFAULT_VALUES = {
+  kind: "page_link",
+  page_id: null,
+  link: null,
+  parent_id: null,
+}
+
+/** The parents that a new item may have: the top-level items (ADR 0018 §3.2). */
+const PARENT_FILTER = { [TOP_LEVEL_FILTER]: true }
+
+/**
+ * The input of the target that the form's kind uses: the page picker of a
+ * page link, or the link of the two other kinds, with the help text of its
+ * kind.
+ *
+ * @returns the input.
+ */
+function TargetInput() {
+  const kind: unknown = useWatch({ name: "kind" })
+  if (kind === "internal_link" || kind === "external_link") {
+    return (
+      // aria-required: the marker itself is hidden from screen readers.
+      <TextInput
+        source="link"
+        validate={REQUIRED}
+        autoComplete="off"
+        aria-required
+        helperText={`resources.menu_items.help.${kind}` satisfies MessageKey}
+      />
+    )
+  }
+  return (
+    <RecordPicker
+      source="page_id"
+      reference={PAGES_RESOURCE}
+      nameField="title"
+      label="resources.menu_items.fields.page_id"
+      isRequired
+      helperText="resources.menu_items.help.page_id"
+    />
+  )
+}
+
+/**
+ * The menücsoport of the edited item, which an edit does not change.
+ *
+ * @returns its name, or „Felső szint”, with why it has no input; nothing
+ *   before the item is read.
+ */
+function FixedParent() {
+  const t = useT()
+  const item = useRecordContext<MenuItemResponse>()
+  if (item === undefined) {
+    return null
+  }
+  return (
+    <dl className="flex flex-col gap-1">
+      <dt className="text-sm font-medium">
+        {t("resources.menu_items.fields.parent_id")}
+      </dt>
+      <dd className="wrap-anywhere">
+        {item.parent_name ?? t("resources.menu_items.top_level")}
+      </dd>
+      <dd className="text-sm text-muted-foreground">
+        {t("resources.menu_items.help.parent_fixed")}
+      </dd>
+    </dl>
+  )
+}
+
+/**
+ * The menu item form: the name, the kind and its target, and the
+ * menücsoport, over the save toolbar.
+ *
+ * @param props.edit - `true` on the edit page, where the menücsoport is
+ *   shown and not chosen.
+ * @returns the form of the surrounding create or edit page.
+ */
+function MenuItemForm({ edit }: { readonly edit: boolean }) {
+  return (
+    <ResourceForm defaultValues={DEFAULT_VALUES}>
+      <TextInput
+        source="name"
+        validate={REQUIRED}
+        autoComplete="off"
+        aria-required
+        helperText="resources.menu_items.help.name"
+      />
+      <RadioButtonGroupInput
+        source="kind"
+        choices={KIND_CHOICES}
+        validate={REQUIRED}
+      />
+      <TargetInput />
+      {edit ? (
+        <FixedParent />
+      ) : (
+        <RecordPicker
+          source="parent_id"
+          reference={MENU_ITEMS_RESOURCE}
+          filter={PARENT_FILTER}
+          label="resources.menu_items.fields.parent_id"
+          helperText="resources.menu_items.help.parent_id"
+        />
+      )}
+    </ResourceForm>
+  )
+}
+
+/**
+ * The create page of the `menu_items` resource.
+ *
+ * @returns the page.
+ */
+export function MenuItemCreate() {
+  return (
+    <ResourceCreate>
+      <MenuItemForm edit={false} />
+    </ResourceCreate>
+  )
+}
+
+/**
+ * The edit page of the `menu_items` resource.
+ *
+ * @returns the page.
+ */
+export function MenuItemEdit() {
+  return (
+    <ResourceEdit>
+      <MenuItemForm edit />
+    </ResourceEdit>
+  )
+}

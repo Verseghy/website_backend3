@@ -19,6 +19,10 @@
  * - The server does the matching (ADR 0020), and answers the smallest page of
  *   a list, {@link OFFERED}. The names are shown in the Hungarian alphabet,
  *   and records with the same name newest first (ADR 0020 §4).
+ * - A record's name is its `name` unless the field says another
+ *   (`nameField`: a page's `title`), and the popup may offer only the records
+ *   that a filter of the list lets through (`filter`: the menücsoportok, the
+ *   top-level menu items, for a menu item's parent).
  */
 import { keepPreviousData } from "@tanstack/react-query"
 import { CheckIcon, XIcon } from "lucide-react"
@@ -29,6 +33,7 @@ import {
   useInput,
   useResourceContext,
   type InputProps,
+  type RaRecord,
 } from "ra-core"
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react"
 
@@ -67,6 +72,27 @@ interface NamedRecord {
   readonly name: string
 }
 
+/** The field of a record that names it, unless a picker says another. */
+const NAME_FIELD = "name"
+
+/** No filter: the popup offers every live record. */
+const NO_FILTER: Readonly<Record<string, unknown>> = {}
+
+/**
+ * What the picker shows of a record of the list.
+ *
+ * @param record - a record that the list or `getMany` answered.
+ * @param nameField - the field that names it.
+ * @returns its id and the text of that field, or `#<id>`, as for a record
+ *   whose name is not read yet, when the field holds no text: the list's
+ *   reader has checked its type, so only a wrong `nameField` gives none.
+ */
+export function namedRecord(record: RaRecord, nameField: string): NamedRecord {
+  const id = Number(record.id)
+  const name: unknown = (record as Readonly<Record<string, unknown>>)[nameField]
+  return { id, name: typeof name === "string" ? name : `#${String(id)}` }
+}
+
 /** The order of names, the same as in the admin lists (ADR 0020 §4). */
 const COLLATOR = new Intl.Collator("hu")
 
@@ -88,8 +114,18 @@ export interface RecordPickerProps extends Pick<
 > {
   /** The `hu.ts` key of the field's label. */
   readonly label: MessageKey
-  /** The resource of the records, whose list takes `q` and sorts on `name`. */
+  /**
+   * The resource of the records, whose list takes `q` and sorts on the field
+   * that names a record.
+   */
   readonly reference: string
+  /** The field that names a record, `name` by default. */
+  readonly nameField?: string
+  /**
+   * The filters of the list that the popup offers, beside the search term;
+   * none by default. The chosen records are read by id whatever they say.
+   */
+  readonly filter?: Readonly<Record<string, unknown>>
   /** Whether the field holds several records. */
   readonly multiple?: boolean
   /**
@@ -107,6 +143,10 @@ export interface RecordPickerProps extends Pick<
 interface SearchProps {
   /** The resource of the records. */
   readonly reference: string
+  /** The field that names a record. */
+  readonly nameField: string
+  /** The filters of the offered records, beside the search term. */
+  readonly filter: Readonly<Record<string, unknown>>
   /** Whether the field holds several records. */
   readonly multiple: boolean
   /** The ids that the field holds, which are ticked. */
@@ -126,7 +166,14 @@ interface SearchProps {
  * @param props - see {@link SearchProps}.
  * @returns the search.
  */
-function Search({ reference, multiple, chosen, onChoose }: SearchProps) {
+function Search({
+  reference,
+  nameField,
+  filter,
+  multiple,
+  chosen,
+  onChoose,
+}: SearchProps) {
   const t = useT()
   const listId = useId()
   const input = useRef<HTMLInputElement>(null)
@@ -142,16 +189,18 @@ function Search({ reference, multiple, chosen, onChoose }: SearchProps) {
       clearTimeout(pause)
     }
   }, [text])
-  const { data, total, isError, isPlaceholderData } = useGetList<NamedRecord>(
+  const { data, total, isError, isPlaceholderData } = useGetList(
     reference,
     {
       pagination: { page: 1, perPage: OFFERED },
-      sort: { field: "name", order: "ASC" },
-      filter: term === "" ? {} : { [SEARCH_PARAM]: term },
+      sort: { field: nameField, order: "ASC" },
+      filter: term === "" ? filter : { ...filter, [SEARCH_PARAM]: term },
     },
     { placeholderData: keepPreviousData }
   )
-  const offered = isError ? [] : (data ?? []).toSorted(byName)
+  const offered = isError
+    ? []
+    : (data ?? []).map((record) => namedRecord(record, nameField)).sort(byName)
   // The last answer stays until the next one is there. Nothing can be chosen
   // from it: Enter right after the typing would take a record of the old one.
   const isStale = text.trim() !== term || isPlaceholderData
@@ -272,6 +321,8 @@ export function RecordPicker({
   source,
   label,
   reference,
+  nameField = NAME_FIELD,
+  filter = NO_FILTER,
   multiple = false,
   isRequired = false,
   disabled,
@@ -293,7 +344,7 @@ export function RecordPicker({
 
   const held: unknown = field.value
   const ids = [held].flat().filter((one) => typeof one === "number")
-  const names = useGetMany<NamedRecord>(
+  const names = useGetMany(
     reference,
     { ids },
     { placeholderData: keepPreviousData }
@@ -311,7 +362,9 @@ export function RecordPicker({
   const chosen = ids
     .map((one) => {
       const isSame = (record: NamedRecord) => record.id === one
-      const live = names.data?.find(isSame)
+      const found = names.data?.find(({ id: other }) => other === one)
+      const live =
+        found === undefined ? undefined : namedRecord(found, nameField)
       const name = (live ?? picked.find(isSame))?.name
       if (name === undefined && names.isPending) {
         return { id: one, name: "…" }
@@ -423,6 +476,8 @@ export function RecordPicker({
         <PopoverContent align="start" aria-labelledby={labelId} className="p-0">
           <Search
             reference={reference}
+            nameField={nameField}
+            filter={filter}
             multiple={multiple}
             chosen={ids}
             onChoose={choose}

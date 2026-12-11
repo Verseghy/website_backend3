@@ -1,6 +1,6 @@
 //! The stale-save guard on the locked row (`models::stale_save`, ADR 0064),
 //! for each entity that an admin form edits: the labels, the authors, the
-//! posts, the pages and the accounts.
+//! posts, the pages, the menu items and the accounts.
 //!
 //! `lock_and_check` lets a save based on the stored version through and
 //! refuses one based on any other version, older or not, with the
@@ -16,7 +16,7 @@
 use backend3::{
     domain::authz::Role,
     models::{
-        authors, labels, pages, posts,
+        authors, labels, menu_items, pages, posts,
         stale_save::{self, BasedOn, RecordChanged, Versioned, lock_and_check},
         users,
     },
@@ -41,15 +41,17 @@ enum Table {
     Authors,
     Posts,
     Pages,
+    MenuItems,
     Users,
 }
 
 impl Table {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
         Self::Pages,
+        Self::MenuItems,
         Self::Users,
     ];
 
@@ -60,6 +62,7 @@ impl Table {
             Self::Authors => "authors",
             Self::Posts => "posts",
             Self::Pages => "pages",
+            Self::MenuItems => "menu_items",
             Self::Users => "users",
         }
     }
@@ -80,6 +83,12 @@ impl Table {
             ),
             Self::Pages => format!(
                 "INSERT INTO pages (title, slug) VALUES ('Oldal {number}', 'oldal-{number}') \
+                 RETURNING id"
+            ),
+            // A top-level internal link, each at its own position.
+            Self::MenuItems => format!(
+                "INSERT INTO menu_items (name, kind, link, position) \
+                 VALUES ('Menüpont {number}', 'internal_link', '/hirek', {number}) \
                  RETURNING id"
             ),
             Self::Users => {
@@ -147,6 +156,7 @@ impl Table {
             Self::Authors => lock_and_check::<authors::Entity>(txn, id, based_on).await,
             Self::Posts => lock_and_check::<posts::Entity>(txn, id, based_on).await,
             Self::Pages => lock_and_check::<pages::Entity>(txn, id, based_on).await,
+            Self::MenuItems => lock_and_check::<menu_items::Entity>(txn, id, based_on).await,
             Self::Users => lock_and_check::<users::Entity>(txn, id, based_on).await,
         }
     }

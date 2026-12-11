@@ -1,0 +1,594 @@
+//! Wire types of the menu items of the „Információk menü”, „menüpontok”
+//! (parity MENU-01, MENU-02; ADR 0018 §3).
+//!
+//! `GET /api/admin/menu-items` answers a `ListResponse<MenuItemResponse>`
+//! (`super::list`), and `GET /api/admin/menu-items/{id}` one
+//! [`MenuItemResponse`]. `POST /api/admin/menu-items` reads a
+//! [`MenuItemCreateRequest`] and `PUT /api/admin/menu-items/{id}` a
+//! [`MenuItemEditRequest`], each through the write contract of `super::write`
+//! (only its declared members, from a JSON object only, parity SHR-10), and
+//! both answer the saved item as a [`MenuItemResponse`]. Only a create names
+//! the parent: an edit never moves an item (ADR 0018 §3.3), so its body has
+//! no `parent_id`, and one that sends it is refused whole.
+//!
+//! A refused property is answered with [`menu_item_input_envelope`], and a
+//! refused parent with [`menu_parent_envelope`]; a page that is missing or in
+//! the trash is the shared `field_unavailable_record`.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Deserializer, Serialize};
+use ts_rs::TS;
+
+use super::{
+    error::{ErrorCode, ErrorEnvelope},
+    write::{deserialize_object, field_error_envelope},
+};
+use crate::domain::{
+    input::{FieldError, FieldRule},
+    menu::{self, MenuItemInputError, MenuParentError, PARENT_ID_FIELD},
+};
+
+/// What a menu item links: a page of the site (`page_link`), a path of the
+/// public site (`internal_link`), or the address of another site
+/// (`external_link`).
+// The doc comment above is exported into the TypeScript binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub enum MenuItemKind {
+    /// A page of the site, by `page_id`.
+    PageLink,
+    /// A path of the public site, in `link`.
+    InternalLink,
+    /// The address of another site, in `link`.
+    ExternalLink,
+}
+
+impl From<MenuItemKind> for menu::MenuItemKind {
+    /// The domain's kind of the wire's.
+    ///
+    /// - `kind`: the kind as the request sent it.
+    fn from(kind: MenuItemKind) -> Self {
+        match kind {
+            MenuItemKind::PageLink => Self::PageLink,
+            MenuItemKind::InternalLink => Self::InternalLink,
+            MenuItemKind::ExternalLink => Self::ExternalLink,
+        }
+    }
+}
+
+impl From<menu::MenuItemKind> for MenuItemKind {
+    /// The wire's kind of the domain's.
+    ///
+    /// - `kind`: the stored kind.
+    fn from(kind: menu::MenuItemKind) -> Self {
+        match kind {
+            menu::MenuItemKind::PageLink => Self::PageLink,
+            menu::MenuItemKind::InternalLink => Self::InternalLink,
+            menu::MenuItemKind::ExternalLink => Self::ExternalLink,
+        }
+    }
+}
+
+/// A menu item as the admin reads it, in the „Információk menü” list and on
+/// the item's own form: its properties, its target with what the list shows
+/// of it, and its place in the menu.
+///
+/// Its field names are the ones the list sorts on (`sort=name`,
+/// `sort=position`).
+// The doc comment above is exported into the TypeScript binding. The other
+// audit columns are left out, as the history reads them from the revisions
+// (ADR 0011 §8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MenuItemResponse {
+    /// The menu item's id.
+    #[ts(type = "number")]
+    pub id: i64,
+    /// The label that the site shows.
+    pub name: String,
+    /// What the item links.
+    pub kind: MenuItemKind,
+    /// The linked page of a `page_link`, `null` for the other kinds.
+    #[ts(type = "number | null")]
+    pub page_id: Option<i64>,
+    /// The linked page's title, `null` for the other kinds.
+    pub page_title: Option<String>,
+    /// Whether the linked page is hidden, or in the trash: the public menu
+    /// leaves such an item out (ADR 0018 §3.5). `false` for the other kinds.
+    pub page_hidden: bool,
+    /// The path or address of an `internal_link` or an `external_link`,
+    /// `null` for a `page_link`.
+    pub link: Option<String>,
+    /// The menücsoport the item belongs to, `null` for a top-level item.
+    #[ts(type = "number | null")]
+    pub parent_id: Option<i64>,
+    /// The menücsoport's name, `null` for a top-level item.
+    pub parent_name: Option<String>,
+    /// The item's place among the live items of its parent, from 0: the
+    /// public menu's order.
+    pub position: i32,
+    /// The version of the record that this answer shows, its `updated_at` as
+    /// an RFC 3339 instant in UTC: an update sends it back unchanged as
+    /// `version` (ADR 0064). Compare it only for equality, as text.
+    #[ts(type = "string")]
+    pub version: DateTime<Utc>,
+    /// The last change, as an RFC 3339 instant in UTC.
+    #[ts(type = "string")]
+    pub updated_at: DateTime<Utc>,
+}
+
+/// The body of `POST /api/admin/menu-items`: a new menu item, which is added
+/// last among the items of its parent.
+///
+/// Read only from a JSON object with exactly these members; `page_id`, `link`
+/// and `parent_id` may be `null` but not left out. The server trims the
+/// texts. The name has 1 to 100 characters. A `page_link` names a page that
+/// is not in the trash, a hidden one included, and sends `link: null`; an
+/// `internal_link` sends a path that starts with a single `/`, and an
+/// `external_link` an absolute `http://` or `https://` address, each up to
+/// 255 characters and without white space, with `page_id: null`. The parent
+/// is a top-level item that is not in the trash, or `null` for a new
+/// top-level item.
+// The doc comment above is exported into the TypeScript binding. The members
+// are spelt as the `*_FIELD` constants of `domain::menu`, the `field` of a
+// refusal; the tests below hold the two together.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MenuItemCreateRequest {
+    /// The label that the site shows.
+    pub name: String,
+    /// What the item links.
+    pub kind: MenuItemKind,
+    /// The linked page of a `page_link`; `null` for the other kinds.
+    #[ts(type = "number | null")]
+    pub page_id: Option<i64>,
+    /// The path or address of a link; `null` for a `page_link`.
+    pub link: Option<String>,
+    /// The menücsoport to add the item to; `null` for the top level.
+    #[ts(type = "number | null")]
+    pub parent_id: Option<i64>,
+}
+
+/// The members of a [`MenuItemCreateRequest`], read by serde's derive, which
+/// refuses a repeated, missing or wrongly typed member, an unknown kind, and,
+/// through `deny_unknown_fields`, an unknown member (parity SHR-10).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MenuItemCreateFields {
+    name: String,
+    kind: MenuItemKind,
+    // Required, though they may be `null`: serde reads a missing `Option` as
+    // `None`, and `deserialize_with` refuses it, so a script that does not
+    // know a member is told so instead of adding an item it did not mean,
+    // such as a top-level one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    page_id: Option<i64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    link: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    parent_id: Option<i64>,
+}
+
+impl<'de> Deserialize<'de> for MenuItemCreateRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let MenuItemCreateFields {
+            name,
+            kind,
+            page_id,
+            link,
+            parent_id,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members name, kind, page_id, link and parent_id",
+        )?;
+        Ok(Self {
+            name,
+            kind,
+            page_id,
+            link,
+            parent_id,
+        })
+    }
+}
+
+/// The body of `PUT /api/admin/menu-items/{id}`: the menu item's name and
+/// target. An edit never moves the item, so the body has no `parent_id`.
+///
+/// Read only from a JSON object with exactly these members, beside those of
+/// every update (`version`, and `revert_of` for a revert); `page_id` and
+/// `link` may be `null` but not left out. The rules of each member are those
+/// of a create.
+// The doc comment above is exported into the TypeScript binding.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct MenuItemEditRequest {
+    /// The label that the site shows.
+    pub name: String,
+    /// What the item links.
+    pub kind: MenuItemKind,
+    /// The linked page of a `page_link`; `null` for the other kinds.
+    #[ts(type = "number | null")]
+    pub page_id: Option<i64>,
+    /// The path or address of a link; `null` for a `page_link`.
+    pub link: Option<String>,
+}
+
+/// The members of a [`MenuItemEditRequest`], read as those of a create but
+/// without `parent_id`, which `deny_unknown_fields` refuses (ADR 0018 §3.3).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MenuItemEditFields {
+    name: String,
+    kind: MenuItemKind,
+    #[serde(deserialize_with = "Option::deserialize")]
+    page_id: Option<i64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    link: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for MenuItemEditRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let MenuItemEditFields {
+            name,
+            kind,
+            page_id,
+            link,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members name, kind, page_id and link",
+        )?;
+        Ok(Self {
+            name,
+            kind,
+            page_id,
+            link,
+        })
+    }
+}
+
+/// The admin error envelope for a menu item save that was refused before
+/// the database was asked (ADR 0021 §4): a `422` on the refused field.
+///
+/// - `error`: the refusal of `domain::menu::MenuItemInput::check`.
+///
+/// A shared rule is answered as every resource answers it
+/// ([`field_error_envelope`]); the menu's own rules get the menu's codes,
+/// with the domain's English description, which names the field.
+#[must_use]
+pub fn menu_item_input_envelope(error: &MenuItemInputError) -> ErrorEnvelope {
+    let code = match error {
+        MenuItemInputError::Field(error) => return field_error_envelope(error),
+        MenuItemInputError::KindMismatch { .. } => ErrorCode::MenuKindMismatch,
+        MenuItemInputError::InternalLinkInvalid => ErrorCode::MenuInternalLinkInvalid,
+        MenuItemInputError::ExternalLinkInvalid => ErrorCode::MenuExternalLinkInvalid,
+    };
+    ErrorEnvelope {
+        description: error.to_string(),
+        field: Some(error.field().to_owned()),
+        ..ErrorEnvelope::new(code)
+    }
+}
+
+/// The admin error envelope for a parent that a menu item save names but
+/// cannot have (ADR 0018 §3.2): a `422` on `parent_id`.
+///
+/// - `error`: the refusal of `domain::menu::check_parent`.
+///
+/// A parent that is missing or in the trash is the shared
+/// `field_unavailable_record`, as every other unavailable record is; the
+/// item itself is `menu.cycle`, which only the moves of the tree can meet (a
+/// create names no item), and a parent too deep for the menu's two levels
+/// `menu.max_depth`.
+#[must_use]
+pub fn menu_parent_envelope(error: MenuParentError) -> ErrorEnvelope {
+    let code = match error {
+        MenuParentError::Unavailable => {
+            return field_error_envelope(&FieldError::new(
+                PARENT_ID_FIELD,
+                FieldRule::UnavailableRecord,
+            ));
+        }
+        MenuParentError::Cycle => ErrorCode::MenuCycle,
+        MenuParentError::MaxDepth => ErrorCode::MenuMaxDepth,
+    };
+    ErrorEnvelope {
+        description: error.to_string(),
+        field: Some(PARENT_ID_FIELD.to_owned()),
+        ..ErrorEnvelope::new(code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::domain::menu::{KIND_FIELD, LINK_FIELD, NAME_FIELD, PAGE_ID_FIELD};
+
+    #[test]
+    fn a_menu_item_serializes_with_its_target_place_and_version() {
+        let item = MenuItemResponse {
+            id: 8,
+            name: "Iskolatörténet".to_owned(),
+            kind: MenuItemKind::PageLink,
+            page_id: Some(3),
+            page_title: Some("Az iskola története".to_owned()),
+            page_hidden: true,
+            link: None,
+            parent_id: Some(7),
+            parent_name: Some("Rólunk".to_owned()),
+            position: 1,
+            version: "2026-12-10T08:15:30.123456Z".parse().expect("RFC 3339"),
+            updated_at: "2026-12-10T08:15:30.123456Z".parse().expect("RFC 3339"),
+        };
+        assert_eq!(
+            serde_json::to_value(&item).expect("serializes"),
+            json!({
+                "id": 8,
+                "name": "Iskolatörténet",
+                "kind": "page_link",
+                "page_id": 3,
+                "page_title": "Az iskola története",
+                "page_hidden": true,
+                "link": null,
+                "parent_id": 7,
+                "parent_name": "Rólunk",
+                "position": 1,
+                "version": "2026-12-10T08:15:30.123456Z",
+                "updated_at": "2026-12-10T08:15:30.123456Z",
+            })
+        );
+    }
+
+    #[test]
+    fn the_kinds_are_spelt_as_the_domain_spells_them() {
+        for kind in menu::MenuItemKind::ALL {
+            let wire = MenuItemKind::from(kind);
+            assert_eq!(menu::MenuItemKind::from(wire), kind);
+            assert_eq!(
+                serde_json::to_value(wire).expect("serializes"),
+                json!(kind.as_str())
+            );
+        }
+        let declaration = MenuItemKind::decl(&ts_rs::Config::default());
+        assert!(
+            declaration.contains(r#""page_link" | "internal_link" | "external_link""#),
+            "{declaration}"
+        );
+    }
+
+    #[test]
+    fn the_ids_are_numbers_in_typescript() {
+        // ADR 0005 §3: no 64-bit integer becomes a `bigint`.
+        let declaration = MenuItemResponse::decl(&ts_rs::Config::default());
+        for member in [
+            "id: number",
+            "page_id: number | null",
+            "parent_id: number | null",
+            "page_title: string | null",
+            "kind: MenuItemKind",
+        ] {
+            assert!(declaration.contains(member), "{member}: {declaration}");
+        }
+        assert!(!declaration.contains("bigint"), "{declaration}");
+        let create = MenuItemCreateRequest::decl(&ts_rs::Config::default());
+        for member in [
+            "name: string",
+            "kind: MenuItemKind",
+            "page_id: number | null",
+            "link: string | null",
+            "parent_id: number | null",
+        ] {
+            assert!(create.contains(member), "{member}: {create}");
+        }
+        let edit = MenuItemEditRequest::decl(&ts_rs::Config::default());
+        assert!(!edit.contains("parent_id"), "{edit}");
+    }
+
+    #[test]
+    fn a_create_has_exactly_the_five_members_spelt_as_the_fields() {
+        let body = json!({
+            NAME_FIELD: " Rólunk ",
+            KIND_FIELD: "internal_link",
+            PAGE_ID_FIELD: null,
+            LINK_FIELD: " /hirek",
+            PARENT_ID_FIELD: 7,
+        });
+        assert_eq!(
+            serde_json::from_value::<MenuItemCreateRequest>(body).expect("valid"),
+            MenuItemCreateRequest {
+                name: " Rólunk ".to_owned(),
+                kind: MenuItemKind::InternalLink,
+                page_id: None,
+                link: Some(" /hirek".to_owned()),
+                parent_id: Some(7),
+            }
+        );
+    }
+
+    #[test]
+    fn an_edit_has_the_four_members_and_never_a_parent() {
+        let mut body = json!({"name": "Rólunk", "kind": "page_link", "page_id": 3, "link": null});
+        assert_eq!(
+            serde_json::from_value::<MenuItemEditRequest>(body.clone()).expect("valid"),
+            MenuItemEditRequest {
+                name: "Rólunk".to_owned(),
+                kind: MenuItemKind::PageLink,
+                page_id: Some(3),
+                link: None,
+            }
+        );
+        // ADR 0018 §3.3: an update never moves an item.
+        for parent in [json!(null), json!(7)] {
+            body[PARENT_ID_FIELD] = parent;
+            let error =
+                serde_json::from_value::<MenuItemEditRequest>(body.clone()).expect_err("no parent");
+            assert!(
+                error.to_string().contains("unknown field `parent_id`"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_refuses_every_member_it_does_not_declare() {
+        // SHR-10: what ra-core's record holds besides the members, the
+        // columns of other slices, the audit and trash columns, a typo, and
+        // backend1's spelling of the kind.
+        for extra in [
+            "id",
+            "page_title",
+            "page_hidden",
+            "parent_name",
+            "position",
+            "version",
+            "updated_at",
+            "created_by",
+            "deleted_at",
+            "type",
+            "Name",
+        ] {
+            let mut body = json!({
+                "name": "Rólunk",
+                "kind": "page_link",
+                "page_id": 3,
+                "link": null,
+                "parent_id": null,
+            });
+            body[extra] = json!(null);
+            let error = serde_json::from_value::<MenuItemCreateRequest>(body).expect_err(extra);
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("unknown field `{extra}`")),
+                "{extra}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_refuses_a_missing_repeated_or_mistyped_member_and_non_objects() {
+        const VALID: &str =
+            r#"{"name":"Rólunk","kind":"page_link","page_id":3,"link":null,"parent_id":null}"#;
+        serde_json::from_str::<MenuItemCreateRequest>(VALID).expect("valid");
+        for (member, replacement) in [
+            (r#""name":"Rólunk","#, ""),
+            (r#""name":"Rólunk""#, r#""name":null"#),
+            (r#""name":"Rólunk""#, r#""name":5"#),
+            (r#""name":"Rólunk""#, r#""name":"Rólunk","name":"Más""#),
+            (r#""kind":"page_link","#, ""),
+            (r#""kind":"page_link""#, r#""kind":"link""#),
+            (r#""kind":"page_link""#, r#""kind":"PageLink""#),
+            (r#""kind":"page_link""#, r#""kind":null"#),
+            // Left out, a page or a link could be lost unnoticed.
+            (r#""page_id":3,"#, ""),
+            (r#""page_id":3"#, r#""page_id":"3""#),
+            (r#""page_id":3"#, r#""page_id":3.5"#),
+            (r#","link":null"#, ""),
+            (r#""link":null"#, r#""link":["/hirek"]"#),
+            // Left out, the item would land at the top level.
+            (r#","parent_id":null"#, ""),
+            (r#""parent_id":null"#, r#""parent_id":"7""#),
+        ] {
+            assert!(VALID.contains(member), "{member}");
+            let body = VALID.replacen(member, replacement, 1);
+            assert!(
+                serde_json::from_str::<MenuItemCreateRequest>(&body).is_err(),
+                "{body}"
+            );
+        }
+        for body in [r#"["Rólunk"]"#, r#""Rólunk""#, "null", "{}", "5"] {
+            assert!(
+                serde_json::from_str::<MenuItemCreateRequest>(body).is_err(),
+                "{body}"
+            );
+            assert!(
+                serde_json::from_str::<MenuItemEditRequest>(body).is_err(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_property_is_a_422_on_its_field() {
+        let shared = menu_item_input_envelope(&MenuItemInputError::Field(FieldError::new(
+            NAME_FIELD,
+            FieldRule::TooLong { max: 100 },
+        )));
+        assert_eq!(shared.error.status(), 422);
+        assert_eq!(
+            serde_json::to_value(&shared).expect("serializes"),
+            json!({
+                "error": "field_too_long",
+                "description": "name is longer than 100 characters once trimmed",
+                "field": "name",
+                "params": {"max": 100},
+            })
+        );
+        for (error, code, field) in [
+            (
+                MenuItemInputError::KindMismatch { field: LINK_FIELD },
+                "menu.kind_mismatch",
+                "link",
+            ),
+            (
+                MenuItemInputError::KindMismatch {
+                    field: PAGE_ID_FIELD,
+                },
+                "menu.kind_mismatch",
+                "page_id",
+            ),
+            (
+                MenuItemInputError::InternalLinkInvalid,
+                "menu.internal_link_invalid",
+                "link",
+            ),
+            (
+                MenuItemInputError::ExternalLinkInvalid,
+                "menu.external_link_invalid",
+                "link",
+            ),
+        ] {
+            let envelope = menu_item_input_envelope(&error);
+            assert_eq!(envelope.error.status(), 422);
+            assert_eq!(
+                serde_json::to_value(&envelope).expect("serializes"),
+                json!({
+                    "error": code,
+                    "description": error.to_string(),
+                    "field": field,
+                    "params": {},
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_parent_is_a_422_on_the_parent() {
+        for (error, code) in [
+            (MenuParentError::Unavailable, "field_unavailable_record"),
+            (MenuParentError::Cycle, "menu.cycle"),
+            (MenuParentError::MaxDepth, "menu.max_depth"),
+        ] {
+            let envelope = menu_parent_envelope(error);
+            assert_eq!(envelope.error.status(), 422);
+            let value = serde_json::to_value(&envelope).expect("serializes");
+            assert_eq!(value["error"], code, "{error:?}");
+            assert_eq!(value["field"], "parent_id", "{error:?}");
+            assert_eq!(value["params"], json!({}), "{error:?}");
+        }
+        assert_eq!(
+            menu_parent_envelope(MenuParentError::MaxDepth).description,
+            MenuParentError::MaxDepth.to_string()
+        );
+    }
+}

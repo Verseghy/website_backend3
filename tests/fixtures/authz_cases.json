@@ -1382,6 +1382,102 @@
       "expected": false
     },
     {
+      "name": "edit menu alone lists the menu items",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit menu alone shows a menu item",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit menu alone creates a menu item",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "create",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit menu alone edits a menu item",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit menu alone reads a menu item's history",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "view logs alone reads no menu item's history",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit pages lists no menu items",
+      "permissions": ["edit pages"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a supervisor edits no menu item",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the menu trash is not offered before its routes exist",
+      "permissions": ["edit menu"],
+      "is_admin": false,
+      "resource": "menu_items",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "history"],
+      "expected": false
+    },
+    {
       "name": "view logs alone lists the global trash",
       "permissions": ["view logs"],
       "is_admin": false,

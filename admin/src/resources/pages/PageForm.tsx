@@ -2,7 +2,9 @@
  * The create and edit pages of the information pages, „oldalak” (parity
  * PAGE-01, PAGE-02; ADR 0018 §2): one form with the page's properties, the
  * title, the URL-név (slug), the internal note, the SEO description and
- * „Közzétéve”. The content, Clone and the trash come with their own slices.
+ * „Közzétéve”. The copy of a page, „Másolat készítése”, is on the rows of the
+ * list (`./ClonePageButton.tsx`); the content and the trash come with their
+ * own slices.
  *
  * - The slug of a new page may be left empty: the server then makes it from
  *   the title (ADR 0018 §2.3, "on create"). An edit states the slug, so on

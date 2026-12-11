@@ -747,8 +747,13 @@ pub struct ResourceAccess {
 /// - `pages`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   pages` (ADR 0018 §2.5). The routes of `list` and `show` also let in
 ///   `edit menu` for the menu form's page picker, which is no screen, as for
-///   the labels (D153). Clone and the trash add their actions with their
-///   routes.
+///   the labels (D153). The copy of a page (Clone, ADR 0018 §2.4) is a
+///   `create` (ADR 0007 §4) and needs no action of its own. The trash adds
+///   its actions with its routes.
+/// - `menu_items`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   menu` (ADR 0018 §3.3: "Every menu operation requires `edit menu`"), the
+///   „Információk menü” screen. The tree, the moves and the trash add their
+///   actions with their routes.
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
@@ -971,6 +976,31 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditPages)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "menu_items",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditMenu)],
             ),
         ],
     },

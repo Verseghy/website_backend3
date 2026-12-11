@@ -4,15 +4,17 @@
  * a title edit that keeps the slug, „Megnyitás a honlapon” at the public
  * address on the edit page and on the list's row, an emptied slug of an edit
  * refused, a slug that another page has refused at its input, a slug edit
- * with the warning of a published page, the page hidden, and an old version
- * brought back from the history with „Közzétéve” left as it is.
+ * with the warning of a published page, the page hidden, an old version
+ * brought back from the history with „Közzétéve” left as it is, and a copy
+ * made from the list's row, which opens hidden with the next free slug
+ * (Clone, ADR 0018 §2.4).
  *
  * It needs the seed account and the seed's pages (`seed-pages.ts`), one of
  * whose slugs it types. The pages have no trash yet, so each test's page is
  * moved out of the live pages with `psql` when the test ends
- * (`database.ts`): it no longer takes its slug, and no list shows it. Its
- * title holds none of the terms that `pages.spec.ts` searches for at the
- * same time.
+ * (`database.ts`), its copies too: it no longer takes its slug, and no list
+ * shows it. Its title holds none of the terms that `pages.spec.ts` searches
+ * for at the same time.
  */
 import { randomUUID } from "node:crypto"
 
@@ -290,5 +292,67 @@ test.describe("the page forms", () => {
         .locator("tbody tr")
         .first()
     ).toContainText("Visszaállítás egy korábbi változatra")
+  })
+})
+
+test.describe("the copy of a page", () => {
+  test("copy a page from its row, and open the hidden copy with the next free slug", async ({
+    page,
+  }) => {
+    const { title: unique, made } = writtenPage()
+    const { title, slug, published } = inputs(page)
+    await signIn(page)
+    const source = await openNewPage(page, unique)
+
+    const filter = encodeURIComponent(JSON.stringify({ q: unique }))
+    await page.goto(`/admin/pages?filter=${filter}`)
+    const answer = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `${PAGES_PATH}/${String(source)}/clone` &&
+        response.request().method() === "POST"
+    )
+    await page
+      .getByRole("row")
+      .filter({ hasText: made })
+      .getByRole("button", { name: "Másolat készítése", exact: true })
+      .click()
+    const response = await answer
+    const copy = (await response.json()) as { id: number }
+    expect(response.status()).toBe(201)
+    written.push(copy.id)
+    expect(copy).toMatchObject({
+      title: unique,
+      slug: `${made}-1`,
+      published: false,
+      public_url: `${PUBLIC_SITE}/information/${made}-1`,
+    })
+
+    // The admin opens the copy at once: hidden, with the source's values.
+    await expect(page).toHaveURL(new RegExp(`/admin/pages/${String(copy.id)}$`))
+    await expect(
+      page.getByText(
+        `Elkészült a másolat „${made}-1” URL-névvel. Rejtett, amíg be nem kapcsolod a „Közzétéve” kapcsolót.`
+      )
+    ).toBeVisible()
+    await expect(title).toHaveValue(unique)
+    await expect(slug).toHaveValue(`${made}-1`)
+    await expect(published).not.toBeChecked()
+    // Its history starts with its own creation.
+    await page.getByRole("button", { name: "Előzmények", exact: true }).click()
+    await expect(
+      page
+        .getByRole("table", { name: "Tevékenységnapló", exact: true })
+        .locator("tbody tr")
+    ).toHaveCount(1)
+
+    // The list shows both pages: the source as it was, and the hidden copy.
+    await page.goto(`/admin/pages?filter=${filter}`)
+    await expect(
+      page.getByRole("row").filter({ hasText: `${made}-1` })
+    ).toContainText("Rejtett")
+    await expect(page.getByRole("row").filter({ hasText: unique })).toHaveCount(
+      2
+    )
   })
 })

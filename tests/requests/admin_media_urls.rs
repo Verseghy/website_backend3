@@ -57,7 +57,7 @@ fn addresses(member: &str, value: &Value, found: &mut Vec<(String, String)>) {
 
 /// Revision 1 of each record of the test that no upload writes one for: the
 /// entity type and the snapshot.
-fn first_revisions() -> [(&'static str, Value); 4] {
+fn first_revisions() -> [(&'static str, Value); 5] {
     [
         ("labels", json!({"name": "Hírek", "color": "#123456"})),
         // The test's one account.
@@ -96,6 +96,10 @@ fn first_revisions() -> [(&'static str, Value); 4] {
                 "published": false,
             }),
         ),
+        (
+            "menu_items",
+            json!({"name": "Rólunk", "kind": "page_link", "page_id": 1, "link": null}),
+        ),
     ]
 }
 
@@ -119,6 +123,8 @@ async fn every_media_address_of_the_admin_api_is_root_relative() {
                  featured, index_image) VALUES \
                  (1, 'Terv', '#FDD835', '', 'a', false, false, 'index/a.jpg'); \
                  INSERT INTO pages (id, title, slug) VALUES (1, 'Rólunk', 'rolunk'); \
+                 INSERT INTO menu_items (id, name, kind, page_id, position) \
+                 VALUES (1, 'Rólunk', 'page_link', 1, 0); \
                  SELECT setval(pg_get_serial_sequence('posts', 'id'), 1)",
             )
             .await

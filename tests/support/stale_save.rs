@@ -18,9 +18,20 @@ use serde_json::{Value, json};
 /// which the handlers answer before they compare versions.
 pub const NO_RECORD_VERSION: &str = "2000-01-01T00:00:00Z";
 
-/// The tables of the admin records whose updates state a version, by the
-/// path segment of their routes.
-const TABLES: &[&str] = &["labels", "authors", "posts", "pages", "users"];
+/// The tables of the admin records whose updates state a version.
+const TABLES: &[&str] = &["labels", "authors", "posts", "pages", "menu_items", "users"];
+
+/// The table of the records whose routes start with `segment`, of
+/// [`TABLES`]: the segment is the table's name, with a hyphen for an
+/// underscore (`/menu-items` for `menu_items`).
+///
+/// - `segment`: the first segment of the path below `/api/admin/`.
+fn table_of(segment: &str) -> Option<&'static str> {
+    TABLES
+        .iter()
+        .copied()
+        .find(|table| table.replace('_', "-") == segment)
+}
 
 /// The version of record `id` in `table` as the admin API sends it, an RFC
 /// 3339 instant in UTC with the stored microseconds; `None` when no row, live
@@ -96,7 +107,7 @@ pub async fn versioned_body(
 fn versioned_route(method: &Method, path: &str) -> Option<(&'static str, Option<i64>)> {
     let rest = path.strip_prefix("/api/admin/")?;
     let (segment, rest) = rest.split_once('/')?;
-    let table = *TABLES.iter().find(|table| **table == segment)?;
+    let table = table_of(segment)?;
     let id = match (method, rest.split_once('/')) {
         (&Method::PUT, None) => rest,
         (&Method::POST, Some((id, "activate" | "deactivate"))) if table == "users" => id,
@@ -142,7 +153,12 @@ fn a_versioned_route_names_its_table_and_perhaps_its_id() {
         (Method::POST, "/api/admin/users/bulk-deactivate", None),
         (Method::POST, "/api/admin/posts/7/images", None),
         (Method::PUT, "/api/admin/pages/7", Some(("pages", Some(7)))),
-        (Method::PUT, "/api/admin/menu-items/7", None),
+        (
+            Method::PUT,
+            "/api/admin/menu-items/7",
+            Some(("menu_items", Some(7))),
+        ),
+        (Method::PUT, "/api/admin/menu_items/7", None),
         (Method::PUT, "/api/v1/labels/7", None),
     ] {
         assert_eq!(versioned_route(&method, path), expected, "{method} {path}");
