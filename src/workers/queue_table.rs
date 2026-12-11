@@ -146,7 +146,9 @@ fn with_bounded_queue(config: &Config, bound: SetupLockTimeout) -> Result<Config
 ///
 /// - `error`: what `Queue::setup` returned. Loco boxes the driver's error
 ///   into an `Error::Any`, whose chain `models::database_failure` follows.
-fn gave_up_waiting(error: &Error) -> bool {
+///   `workers::migration_locks` asks the same of what Loco's `db migrate`
+///   returned, an `Error::DB` (ADR 0079).
+pub(crate) fn gave_up_waiting(error: &Error) -> bool {
     database_failure::of_error(error)
         .and_then(|failure| failure.sqlstate)
         .is_some_and(|sqlstate| gave_up_on_a_lock(sqlstate.as_str()))

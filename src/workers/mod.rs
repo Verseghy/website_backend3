@@ -14,7 +14,12 @@
 //! - [`queue_table`]: not a worker either, but the set-up of the queue's
 //!   table that `backend3-cli` runs after `db migrate` (ADR 0075), with a
 //!   bound on its wait for a lock (ADR 0076).
+//! - [`migration_locks`]: not a worker either, but the bound on the lock
+//!   wait of the migrations that `backend3-cli db migrate` applies, and the
+//!   error that names the migration, its lock and its table when one gave up
+//!   (ADR 0079).
 
 pub mod delete_owned_files;
+pub mod migration_locks;
 pub mod queue_table;
 pub mod read_only_queue;

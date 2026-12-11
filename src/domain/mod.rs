@@ -54,6 +54,7 @@ pub mod list_query;
 pub mod media_paths;
 pub mod media_rules;
 pub mod menu;
+pub mod migration_locks;
 pub mod normalise;
 pub mod origin;
 pub mod owned_files;

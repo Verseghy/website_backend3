@@ -39,7 +39,12 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
 2. **Schema**: a migration in `migration/src/` (`cargo loco generate migration`
    or `generate model`), following ADR 0009 (naming, `bigint` identity ids,
    `timestamptz`, `CHECK`s, an index on every foreign key) and ADR 0010 for
-   instants. SQL that takes a date, hour, month or year from a
+   instants. `db migrate` runs it in a transaction of its own and gives each
+   of its lock requests at most `settings.migrations.lock_timeout_ms`, then
+   rolls it back (ADR 0079), so do not turn that transaction off with
+   `use_transaction` until a decision on online schema changes allows it
+   (ADR 0079 §5; `tests/workers/migration_locks.rs` is the test to change
+   then). SQL that takes a date, hour, month or year from a
    `timestamptz`, in a migration or a model, names the school's zone (ADR
    0010 points 4 and 10): `(date AT TIME ZONE 'Europe/Budapest')::date`, or
    `date_trunc('month', starts_at, 'Europe/Budapest')`, or a zone bound as a

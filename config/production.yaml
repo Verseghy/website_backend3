@@ -167,6 +167,10 @@ cache:
   max_capacity: 1000
 
 database:
+  # `db migrate` adds `lock_timeout` (settings.migrations.lock_timeout_ms below)
+  # and its own application_name to this URI for the pool that applies the
+  # migrations, and only there (ADR 0079). A running server's pool keeps it
+  # as it is: set no lock_timeout here.
   uri: <%= get_env(name="DATABASE_URL") %>
   enable_logging: false
   connect_timeout: <%= get_env(name="DB_CONNECT_TIMEOUT", default="5000") %>
@@ -302,6 +306,21 @@ settings:
   # naming the key.
   job_queue:
     setup_lock_timeout_ms: 2000
+  # The migrations that `db migrate` applies (src/workers/migration_locks.rs)
+  # ask for locks on the tables they change: SHARE ROW EXCLUSIVE on a table
+  # that a new foreign key points at, ACCESS EXCLUSIVE for most changes of a
+  # table itself. While one waits, every statement that conflicts with its
+  # request waits behind it, the writes of the table and, for ACCESS
+  # EXCLUSIVE, its reads too. `lock_timeout_ms`: how long each lock request
+  # of a migration waits before the migration gives up, rolls back and
+  # `db migrate` exits 1, naming the migration, the lock and its table; the
+  # migrations before it stay applied, and the migrate Job's next try or the
+  # next `db migrate` applies it. From 100 to 10000; 2000 keeps the stall of
+  # the table's users short. Only the pool of `db migrate` gets it, never
+  # `database.uri` or `queue.uri` of a running process (ADR 0079). Boot
+  # refuses any other value, naming the key.
+  migrations:
+    lock_timeout_ms: 2000
   # How uploaded images are optimised (ADR 0015 §7, ADR 0033). `png`: oxipng's
   # preset 2 up to `threshold_pixels` pixels and the cheaper `large_preset`
   # (0 or 1) above, so a PNG at the pixel budget finishes inside the 120 s

@@ -43,6 +43,10 @@
 //!   of the local configurations (ADR 0034 §3). Every Loco entry point calls
 //!   it before it connects anywhere: the test boot helpers, `cargo loco` and
 //!   the `backend3-cli` binary.
+//!   In the process of `db migrate`, which [`bound_migrations`] marks, it
+//!   hands `database.uri` on with the bound on the migrations' lock wait,
+//!   `settings.migrations.lock_timeout_ms`, so that only the pool on which
+//!   Loco applies the migrations gets it ([`with_migrator_uri`], ADR 0079).
 //! - `before_routes` mounts the `/admin` router and the JSON `404` fallback.
 //!   In loco-rs 1.4.0 the router returned here receives Loco's routes and is
 //!   then wrapped by Loco's whole middleware stack, so `/admin` and the
@@ -170,6 +174,7 @@ use crate::{
         clock::Clock,
         connection_share::sign_in_places,
         database_target::{self, Connection},
+        migration_locks::migrator_uri,
         seed,
     },
     log_writer::{DroppedLines, LogWriter},
@@ -195,6 +200,75 @@ pub struct App;
 /// shared store cannot hold it: for `start`, Loco sets up the logger with one
 /// context and serves with another (loco-rs 1.4.0 `src/cli.rs`).
 static LOG: OnceLock<LogWriter> = OnceLock::new();
+
+/// Set in the process that runs `db migrate`, by [`bound_migrations`],
+/// before Loco loads the configuration. While it is set, [`App::load_config`]
+/// hands `database.uri` on as the migrator's URI, which bounds the lock
+/// wait of every migration (ADR 0079).
+///
+/// A static, because nothing else reaches the hook: Loco's CLI calls
+/// `Hooks::load_config` with the environment alone and builds the pool of
+/// `db migrate` from what it returns (loco-rs 1.4.0 `src/cli.rs`,
+/// `src/boot.rs` `create_context`). It is set once and never cleared, so a
+/// process either migrates with the bound or never sees it, and only
+/// `src/bin/main.rs` sets it, through `workers::migration_locks::run`.
+static MIGRATOR: OnceLock<()> = OnceLock::new();
+
+/// Marks this process as the one that runs `db migrate`: from here on,
+/// [`App::load_config`] gives `database.uri` the parameters of
+/// [`with_migrator_uri`], so that every migration that Loco applies on that
+/// pool waits at most `settings.migrations.lock_timeout_ms` for a lock
+/// (ADR 0079). A second call changes nothing.
+///
+/// Only the `db migrate` of `backend3-cli` calls it
+/// (`workers::migration_locks::run`): a server's pool, a task's or a
+/// test's never gets the bound, because `lock_timeout` would end their
+/// statements on an ordinary wait.
+pub fn bound_migrations() {
+    // `set` refuses a second value, which is the same marker.
+    let _ = MIGRATOR.set(());
+}
+
+/// Whether [`bound_migrations`] marked this process.
+fn migrations_bound() -> bool {
+    MIGRATOR.get().is_some()
+}
+
+/// `config` with `database.uri` replaced by the migrator's URI
+/// (`domain::migration_locks::migrator_uri`): the same database, with the
+/// `options` parameter that sets `lock_timeout` to
+/// `settings.migrations.lock_timeout_ms` of `config` itself in every session
+/// of the pool, and, last, the migrator's own `application_name` with
+/// `process_id` in it. Nothing else changes: `queue.uri`, the queue's pool
+/// and every other section stay as loaded (ADR 0079, and ADR 0076's refusal
+/// of a `lock_timeout` in `queue.uri`).
+///
+/// It reads the bound from `config`, not from an argument, so that the
+/// bound of the migrations is always the one that the command's own
+/// configuration gives (`tests/workers/migration_locks.rs` holds that with a
+/// value that no committed configuration has).
+///
+/// - `config`: the loaded and checked configuration.
+/// - `process_id`: the process id of `db migrate`, `std::process::id()`,
+///   for the name of the migrator's sessions
+///   (`domain::migration_locks::migrator_application_name`).
+///
+/// # Errors
+///
+/// - [`Error::Message`] with `Settings::from_section`'s refusal, which names
+///   the key, when the `settings` section is refused.
+/// - [`Error::Message`] when `database.uri` is not a URL, which names the
+///   key and never the URI, because it holds the database password.
+pub fn with_migrator_uri(mut config: Config, process_id: u32) -> Result<Config> {
+    let bound = Settings::from_section(config.settings.as_ref())
+        .map_err(Error::msg)?
+        .migrations
+        .lock_timeout_ms;
+    config.database.uri = migrator_uri(&config.database.uri, bound, process_id)
+        .map_err(Error::msg)?
+        .uri;
+    Ok(config)
+}
 
 /// How long the end of [`App::serve`] waits for the queued log lines, well
 /// within the 30 seconds that the kubelet gives a pod by default. It limits
@@ -628,6 +702,13 @@ impl Hooks for App {
                 settings.refuse_published_keys(env, &jwt_secret)
             })
             .map_err(Error::msg)?;
+        // Only in the process of `db migrate` (ADR 0079). After the guard,
+        // which has checked the URI as configured: the bound adds only
+        // `options` and `application_name`, which name no other target
+        // (`domain::database_target` lists the parameters that do).
+        if migrations_bound() {
+            return with_migrator_uri(config, std::process::id());
+        }
         Ok(config)
     }
 

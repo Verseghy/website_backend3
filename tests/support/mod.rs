@@ -84,6 +84,7 @@ use backend3::{
         api_path::{ApiFamily, api_family},
         base_url::BaseUrl,
         clock::Clock,
+        migration_locks::MIGRATOR_APPLICATION_NAME,
         task_lock_key::task_lock_key,
     },
     models::{
@@ -288,13 +289,16 @@ pub fn child_database_url(ctx: &AppContext) -> String {
 /// A child closes its sockets when it exits, and PostgreSQL ends their
 /// sessions a moment later, on its own time. [`with_app`] drops the test's
 /// database when the test ends, and PostgreSQL refuses that while another
-/// session still uses it, so the test waits here first.
+/// session still uses it, so the test waits here first. A child that runs
+/// `db migrate` names its migrator's sessions itself, with its process id
+/// after `MIGRATOR_APPLICATION_NAME` (ADR 0079), so those count too.
 ///
 /// - `ctx`: the test's context.
 pub async fn wait_for_children_to_disconnect(ctx: &AppContext) {
     let sql = format!(
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-         AND application_name = '{CHILD_APPLICATION}'"
+         AND (application_name = '{CHILD_APPLICATION}' \
+         OR starts_with(application_name, '{MIGRATOR_APPLICATION_NAME} '))"
     );
     for _ in 0..500 {
         let row = ctx
@@ -699,6 +703,15 @@ pub enum LockRequest {
     /// An advisory lock, such as the one that keeps two of Loco's set-ups
     /// of the queue apart.
     Advisory,
+    /// A lock of mode `mode` on the table `table` of the `public` schema,
+    /// such as the `ShareRowExclusiveLock` on `users` that a migration
+    /// takes to add a foreign key that points at it (ADR 0079).
+    Table {
+        /// The table's name.
+        table: &'static str,
+        /// The lock's mode, as `pg_locks` names it.
+        mode: &'static str,
+    },
 }
 
 /// Waits until a session of the database of `db` waits for `request`, so
@@ -707,7 +720,8 @@ pub enum LockRequest {
 /// [`time_limit()`].
 ///
 /// Reads only `pg_locks`, `pg_class` and `pg_database`, which take no lock on
-/// `pg_loco_queue`, so the wait itself never queues behind the set-up.
+/// `pg_loco_queue` or on another table of the schema, so the wait itself
+/// never queues behind the set-up or a migration.
 ///
 /// A request that lasts only for the set-up's bound can end between two
 /// polls. So a caller races this wait with the operation that it watches
@@ -728,6 +742,11 @@ pub async fn wait_for_lock_request(db: &DatabaseConnection, request: LockRequest
         LockRequest::Advisory => format!(
             "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'advisory' \
              AND {this_database}"
+        ),
+        LockRequest::Table { table, mode } => format!(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'relation' \
+             AND mode = '{mode}' AND {this_database} AND relation = (SELECT oid FROM pg_class \
+             WHERE relname = '{table}' AND relnamespace = 'public'::regnamespace)"
         ),
     };
     let deadline = Instant::now() + time_limit(Duration::from_secs(60));
