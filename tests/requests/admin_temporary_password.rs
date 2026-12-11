@@ -921,9 +921,10 @@ async fn a_refused_password_works_once_its_reason_is_gone_and_the_systems_always
         let signed_in = sign_in(&server, LOGIN, &password).await;
         assert_eq!(signed_in.text(), r#"{"step":"change_password"}"#);
 
-        // The system's temporary password, as the account-creation task will
-        // issue it (parity AUTH-09), has no issuer whose rights could limit
-        // it: it stands for an admin with every grant.
+        // The system's temporary password, as the `create_account` task
+        // (`backend3::tasks::create_account`, parity AUTH-09) issues it, has
+        // no issuer whose rights could limit it: it stands for an admin with
+        // every grant.
         let txn = ctx.db.begin().await.expect("begin");
         let account = users::Model::lock_live_by_id(&txn, target.id).await;
         let account = account.expect("the account").into_active_model();
