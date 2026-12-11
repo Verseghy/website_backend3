@@ -59,8 +59,10 @@
 //! ([`check_state_change`]) and on issuing a credential for it
 //! ([`check_credential_issue`], with ADR 0062's rule that a credential
 //! reaches no account with more rights than its issuer), which
-//! [`credential_still_stands`] asks again when the credential is used. The
-//! guards on its delete join them with the slice that needs them.
+//! [`credential_still_stands`] asks again when the credential is used: when
+//! a reset link is redeemed, and when a temporary password signs in (ADR 0062
+//! §2, ADR 0070 §2). The guards on its delete join them with the slice that
+//! needs them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1250,9 +1252,9 @@ pub enum CredentialGuard {
 ///
 /// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
 /// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
-/// The redemption of a reset link asks it again, through
-/// [`credential_still_stands`], with the grants of both accounts at that time
-/// (ADR 0062 §2).
+/// The redemption of a reset link and a sign-in with a temporary password
+/// ask it again, through [`credential_still_stands`], with the grants of both
+/// accounts at that time (ADR 0062 §2, ADR 0070 §2).
 ///
 /// # Errors
 ///
@@ -1326,7 +1328,9 @@ pub fn check_state_change(
 }
 
 /// Whether a credential that an account issued may still be used: whether
-/// that account could issue it again now.
+/// that account could issue it again now (ADR 0062 §2, as ADR 0070 §2 amends
+/// it). The redemption of a reset link asks it, and so does a sign-in with a
+/// temporary password, at its password step.
 ///
 /// - `issuer`: the roles and grants that the issuer holds now. The caller has
 ///   checked that the issuer is live and active.
@@ -1335,9 +1339,10 @@ pub fn check_state_change(
 ///   now.
 ///
 /// The issue asked for `edit users` and [`check_credential_issue`]. Both are
-/// asked again, because a credential lives for a day or more: an account that
-/// became an admin meanwhile or gained a permission that the issuer lacks, or
-/// an issuer who is no longer one, would otherwise turn it into a way around
+/// asked again when the credential is used, because it works for a day (a
+/// reset link) or for three (a temporary password): an account that became
+/// an admin meanwhile or gained a permission that the issuer lacks, or an
+/// issuer who is no longer one, would otherwise turn it into a way around
 /// ADR 0007 §6 and ADR 0062 §2.
 #[must_use]
 pub fn credential_still_stands(

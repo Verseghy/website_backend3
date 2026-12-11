@@ -1,6 +1,6 @@
 # 0062. Credentials only for accounts with no more rights than the issuer
 
-- Status: Accepted (2026-12-09)
+- Status: Amended by [0070](0070-temporary-passwords-checked-at-sign-in-and-ending-the-lock.md) (2026-12-10)
 - Decision questions: none: records the maintainer's answers of 2026-12-09 to items D215 and D216 of the third decision register (research: DECISIONS R49 (D215, D216)), on a credential for one's own account and for an account with more rights than the issuer. It amends [ADR 0006](0006-admin-authentication-and-account-lifecycle.md) §5 and [ADR 0007](0007-authorization-four-roles-enforced-on-every-operation.md) §6.
 
 ## Context

@@ -1,6 +1,6 @@
 # 0006. Admin authentication and account lifecycle
 
-- Status: Amended by [0040](0040-local-seed-account-and-every-db-seed-refused-in-production.md) (2026-11-01), by [0044](0044-cookie-authenticated-admin-writes-need-the-admin-origin.md) (2026-11-15), by [0061](0061-a-different-password-in-a-forced-password-change.md) (2026-12-08) and by [0062](0062-credentials-only-for-accounts-with-no-more-rights-than-the-issuer.md) and [0069](0069-the-current-password-to-turn-two-factor-sign-in-on.md) (2026-12-09)
+- Status: Amended by [0040](0040-local-seed-account-and-every-db-seed-refused-in-production.md) (2026-11-01), by [0044](0044-cookie-authenticated-admin-writes-need-the-admin-origin.md) (2026-11-15), by [0061](0061-a-different-password-in-a-forced-password-change.md) (2026-12-08), by [0062](0062-credentials-only-for-accounts-with-no-more-rights-than-the-issuer.md) and [0069](0069-the-current-password-to-turn-two-factor-sign-in-on.md) (2026-12-09) and by [0070](0070-temporary-passwords-checked-at-sign-in-and-ending-the-lock.md) (2026-12-10)
 - Decision questions: Q5, Q10a, Q10b, Q10c, Q10d, Q10e (10e was added during the design review; it has no entry in the question list)
 
 ## Context

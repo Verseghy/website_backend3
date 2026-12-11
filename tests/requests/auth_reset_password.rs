@@ -101,7 +101,7 @@ async fn reset_with(server: &TestServer, client: &str, body: &Value) -> TestResp
 }
 
 /// Uses the link with `token` from [`CLIENT`] to set the password [`NEW`].
-async fn reset(server: &TestServer, token: &str) -> TestResponse {
+pub(super) async fn reset(server: &TestServer, token: &str) -> TestResponse {
     let body = json!({ "token": token, "new_password": NEW });
     reset_with(server, CLIENT, &body).await
 }

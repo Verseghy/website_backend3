@@ -1,7 +1,9 @@
-//! The `users` migration (ADR 0006 §7, ADR 0009, ADR 0011): the column set,
-//! the anonymisation CHECKs, the case-insensitive e-mail key over all rows and
-//! the self-referencing audit columns. Rows are written in SQL, so each test
-//! controls every column. Every address is invented.
+//! The `users` migration (ADR 0006 §7, ADR 0009, ADR 0011) and the issuer of
+//! a temporary password that a later one adds (ADR 0070 §1): the column set,
+//! the anonymisation CHECKs, the case-insensitive e-mail key over all rows,
+//! the self-referencing audit columns and the issuer's reference and CHECK.
+//! Rows are written in SQL, so each test controls every column. Every address
+//! is invented.
 //!
 //! The rollback is covered by `search_support`'s test, which migrates every
 //! migration down and up again.
@@ -89,6 +91,7 @@ async fn the_table_has_exactly_the_planned_columns() {
                 "password_hash text YES",
                 "pid uuid NO",
                 "temp_password_expires_at timestamp with time zone YES",
+                "temp_password_issued_by bigint YES",
                 "token_version integer NO",
                 "totp_enabled_at timestamp with time zone YES",
                 "totp_last_step bigint YES",
@@ -202,9 +205,11 @@ async fn emails_and_pids_are_unique_across_trashed_rows() {
 
 #[tokio::test]
 async fn every_audit_reference_is_indexed_and_restricts_deletes() {
-    // ADR 0009 wants an index on every foreign key. The audit references
-    // refuse the delete at once: not SET NULL, which would erase authorship,
-    // nor NO ACTION, which checks only at the end of the statement.
+    // ADR 0009 wants an index on every foreign key. The audit references,
+    // and the issuer of a temporary password (ADR 0070 §1), refuse the
+    // delete at once: not SET NULL, which would erase authorship or turn an
+    // issuer into the system, nor NO ACTION, which checks only at the end of
+    // the statement.
     with_app(|_router, ctx| async move {
         let foreign_keys = texts(
             &ctx.db,
@@ -214,7 +219,13 @@ async fn every_audit_reference_is_indexed_and_restricts_deletes() {
         .await;
         assert_eq!(
             foreign_keys,
-            ["created_by", "deleted_by", "updated_by"].map(|column| format!(
+            [
+                "created_by",
+                "deleted_by",
+                "temp_password_issued_by",
+                "updated_by",
+            ]
+            .map(|column| format!(
                 "users_{column}_fkey: FOREIGN KEY ({column}) REFERENCES users(id) ON DELETE RESTRICT"
             ))
         );
@@ -231,6 +242,7 @@ async fn every_audit_reference_is_indexed_and_restricts_deletes() {
                 "CREATE UNIQUE INDEX users_lower_email_key ON public.users USING btree (lower(email))",
                 "CREATE UNIQUE INDEX users_pid_key ON public.users USING btree (pid)",
                 "CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)",
+                "CREATE INDEX users_temp_password_issued_by_idx ON public.users USING btree (temp_password_issued_by)",
                 "CREATE INDEX users_updated_by_idx ON public.users USING btree (updated_by)",
             ]
         );
@@ -262,6 +274,71 @@ async fn an_account_that_authored_a_change_cannot_be_deleted() {
             "users_updated_by_fkey",
         )
         .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_temporary_password_s_issuer_stands_only_beside_its_expiry() {
+    // ADR 0070 §1: the issuer of the pending temporary password, an account
+    // that cannot be deleted, and none once its expiry is cleared.
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        execute(db, &insert("id, email", "1001, 'kiado@example.test'"))
+            .await
+            .expect("the issuer");
+        let pending = format!("{AT}, 1001");
+        execute(
+            db,
+            &insert(
+                "id, email, temp_password_expires_at, temp_password_issued_by",
+                &format!("1002, 'fiok@example.test', {pending}"),
+            ),
+        )
+        .await
+        .expect("a temporary password with its issuer");
+        execute(
+            db,
+            &insert(
+                "email, temp_password_expires_at",
+                &format!("'rendszer@example.test', {AT}"),
+            ),
+        )
+        .await
+        .expect("the system's, with no issuer");
+
+        let check = "users_temp_password_issuer_pending";
+        let without_expiry = insert(
+            "email, temp_password_issued_by",
+            "'arva@example.test', 1001",
+        );
+        assert_refused(db, &without_expiry, check).await;
+        let clear_expiry = "UPDATE users SET temp_password_expires_at = NULL WHERE id = 1002";
+        assert_refused(db, clear_expiry, check).await;
+        execute(
+            db,
+            "UPDATE users SET temp_password_expires_at = NULL, temp_password_issued_by = NULL \
+             WHERE id = 1002",
+        )
+        .await
+        .expect("both cleared together");
+
+        let fkey = "users_temp_password_issued_by_fkey";
+        let unknown = insert(
+            "email, temp_password_expires_at, temp_password_issued_by",
+            &format!("'ismeretlen@example.test', {AT}, 999999"),
+        );
+        assert_refused(db, &unknown, fkey).await;
+        execute(
+            db,
+            &format!(
+                "UPDATE users SET temp_password_expires_at = {AT}, temp_password_issued_by = 1001 \
+                 WHERE id = 1002"
+            ),
+        )
+        .await
+        .expect("issued again");
+        assert_refused(db, "DELETE FROM users WHERE id = 1001", fkey).await;
     })
     .await;
 }
