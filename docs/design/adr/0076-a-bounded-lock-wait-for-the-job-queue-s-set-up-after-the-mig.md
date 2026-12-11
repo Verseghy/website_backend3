@@ -1,7 +1,7 @@
 # 0076. A bounded lock wait for the job queue's set-up after the migrations
 
-- Status: Proposed (2026-12-11)
-- Decision questions: none yet: proposes how long the set-up of the job queue's table that `db migrate` runs since [ADR 0075](0075-loco-s-job-queue-table-set-up-after-the-migrations.md) may wait for a lock, and so hold up the readers of the table. It amends ADR 0075 §2 and §3. A maintainer's answer accepts or rejects it ([ADR 0001](0001-record-architecture-decisions.md) §6).
+- Status: Accepted (2026-12-11)
+- Decision questions: none: records the maintainer's answers of 2026-12-11 to items D251 and D252 of the third decision register (research: DECISIONS R55 (D251, D252)), on how long the set-up of the job queue's table that `db migrate` runs since [ADR 0075](0075-loco-s-job-queue-table-set-up-after-the-migrations.md) may wait for a lock, and so hold up the readers of the table. D251: "Yes, accept ADR 0076". D252, on a start's set-up (section 4): "Leave a start's set-up as Loco's". It amends ADR 0075 §2 and §3.
 
 ## Context
 
@@ -40,7 +40,7 @@ Loco's readiness ping runs on the process's queue pool, and Loco takes no settin
 
 ### 4. A start's set-up stays Loco's
 
-A starting process runs Loco's set-up inside Loco's start (`create_app`, `bgworker::converge`) on the pool that its workers then keep, as ADR 0075 §2 says, and this ADR does not change it: a start waits for the table as before. Bounding it would need either the URI parameter on that shared pool, which section 3 rules out, or a replacement of the start's queue whose set-up runs on a pool of its own, as `workers::read_only_queue` replaces it on a read-only database; that would change every start, which would then fail and be restarted instead of waiting, and is left to a decision of its own.
+A starting process runs Loco's set-up inside Loco's start (`create_app`, `bgworker::converge`) on the pool that its workers then keep, as ADR 0075 §2 says, and this ADR does not change it: a start waits for the table as before. Bounding it would need either the URI parameter on that shared pool, which section 3 rules out, or a replacement of the start's queue whose set-up runs on a pool of its own, as `workers::read_only_queue` replaces it on a read-only database; that would change every start, which would then fail and be restarted instead of waiting. The maintainer chose to keep a start's set-up as Loco's (D252, 2026-12-11).
 
 ### 5. What this amends
 
@@ -81,7 +81,7 @@ Everything else in ADR 0075 holds.
 | `lock_timeout` or `statement_timeout` in `queue.uri` of the configurations | this ADR | It would reach every statement of the queue's pool in the running processes, the workers' included (section 3). |
 | A bound on the readiness ping only | this ADR | Loco runs the ping on the process's queue pool, which its workers share, with no setting of its own (section 3); and a ping that fails fast fails the probe all the same, while the set-up keeps waiting. |
 | A pool of backend3's own for the set-up, which sets `lock_timeout` on each new connection itself (sqlx's `after_connect`, through the sqlx that Sea-ORM re-exports), passed to Loco's public `bgworker::pg::initialize_database` | loco-rs@1.4.0:src/bgworker/pg.rs (`initialize_database`, `connect`) | It would not depend on Loco's `connect` passing the URI's `options` on, the one fragile link of the chosen design (Negative). But it leaves out `create_queue_provider` and `Queue::setup`, which ADR 0075 §1 chose so that the configuration decides as it does for a start: backend3 would decide itself whether `workers.mode` and the `queue` section give a Postgres queue, and build that queue's pool itself, a second copy of Loco's `connect` with its sizes and timeouts, which a Loco upgrade would leave behind. It would also call the Postgres provider's own set-up function, where a start goes through `Queue::setup`. The tests that hold the table fail when the URI's parameter stops reaching the set-up (Negative), so the chosen design's one weak link is checked, while this one's copy would not be. |
-| Bound a start's set-up too, through a queue of backend3's own at a start | this ADR | Changes every start (section 4); left to a decision of its own. |
+| Bound a start's set-up too, through a queue of backend3's own at a start | this ADR | Changes every start, which would fail and be restarted instead of waiting (section 4); the maintainer kept a start's set-up as Loco's (D252). |
 
 ## References
 

@@ -485,7 +485,7 @@ of the table, `/_readiness` among them, waits behind it. So the set-up after
 `db migrate` waits at most `settings.job_queue.setup_lock_timeout_ms` (2000
 in every configuration) for its locks, the advisory lock of another
 process's set-up included, and then gives up once, with an error that names
-the lock and who may hold it (ADR 0076, proposed). The bound goes into the
+the lock and who may hold it (ADR 0076). The bound goes into the
 URI of the set-up's own pool as libpq's `options` parameter
 (`src/domain/queue_setup.rs`), never into `queue.uri` of a configuration:
 that pool is the workers' and the readiness ping's too, and their
