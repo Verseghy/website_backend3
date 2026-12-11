@@ -1,8 +1,8 @@
 /**
- * The readers of one account, of an issued reset link and of a sign-in lock,
- * the request of a save, the address of a role's accounts, the steps of an
- * account's state, the read and the unlock of its sign-in lock, and its trash,
- * which has no purge.
+ * The readers of one account, of an issued reset link or temporary password
+ * and of a sign-in lock, the request of a save, the address of a role's
+ * accounts, the steps of an account's state, the read and the unlock of its
+ * sign-in lock, and its trash, which has no purge.
  */
 import { describe, expect, it, vi } from "vitest"
 
