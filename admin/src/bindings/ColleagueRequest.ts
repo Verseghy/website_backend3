@@ -2,8 +2,8 @@
 import type { ColleagueCategory } from "./ColleagueCategory";
 
 /**
- * The body of a colleague create, and of an update beside its `version`:
- * the fields that a save writes, and no other.
+ * The body of a colleague create: the fields that it writes, and no other.
+ * An update sends them with the image (`ColleagueEditRequest`).
  *
  * Read only from a JSON object with these members: any other member, such
  * as the record's `id` or `image`, is refused, so send only these. The
@@ -11,7 +11,7 @@ import type { ColleagueCategory } from "./ColleagueCategory";
  * to 255 characters; the jobs, the subjects, the roles and the awards at
  * most 2048 each, and one that is `null`, empty or only white space is
  * stored as none. The category is required: `null` is refused at its field.
- * A save leaves the colleague's image as it is.
+ * A new colleague has no image: it is uploaded once the colleague exists.
  */
 export type ColleagueRequest = { 
 /**

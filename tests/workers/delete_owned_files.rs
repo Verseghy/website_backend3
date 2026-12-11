@@ -401,12 +401,14 @@ async fn a_folder_without_a_registered_owner_fails_the_job() {
             .await
             .expect_err("no owner");
         assert!(error.to_string().contains("FILE_OWNERS"), "{error}");
-        // The production registry has no colleague column yet either.
+        assert_eq!(files(&volume), set(&[&author, &colleague]));
+        // The production registry has the colleagues' image column (COL-03),
+        // and no colleague or revision shows this file, so it goes.
         use_volume(&ctx, &volume, FILE_OWNERS);
         run(&ctx, std::slice::from_ref(&colleague))
             .await
-            .expect_err("no owner yet");
-        assert_eq!(files(&volume), set(&[&author, &colleague]));
+            .expect("the colleagues own their folder");
+        assert_eq!(files(&volume), set(&[&author]));
     })
     .await;
 }

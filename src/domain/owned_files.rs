@@ -51,7 +51,7 @@ use serde_json::Value;
 
 use super::{
     activity::is_snake_case,
-    authors,
+    authors, colleagues,
     media_rules::{EntityImageFolder, PathRuleError, relative_segments},
     posts,
     storage_rules::entity_image_url,
@@ -86,6 +86,7 @@ pub struct FileOwner {
 /// paths ([`require_owners`]).
 pub const FILE_OWNERS: &[FileOwner] = &[
     authors::IMAGE_OWNER,
+    colleagues::IMAGE_OWNER,
     posts::INDEX_IMAGE_OWNER,
     posts::GALLERY_OWNER,
 ];
@@ -578,8 +579,11 @@ mod tests {
     ];
 
     #[test]
-    fn the_production_registry_passes_its_checks() {
+    fn the_production_registry_passes_its_checks_and_has_every_owned_column() {
         assert_eq!(check_file_owners(FILE_OWNERS), Ok(()));
+        // Since the colleagues joined it, the registry is the one that the
+        // tests here assume.
+        assert_eq!(FILE_OWNERS, OWNERS);
     }
 
     #[test]
@@ -972,9 +976,12 @@ mod tests {
             }
         );
         assert!(error.to_string().contains("FILE_OWNERS"), "{error}");
-        // The production registry owns no colleague image yet.
-        let colleague = OwnedPath::parse(&format!("colleagues_images/{NAME}")).expect("colleague");
-        assert!(require_owners(FILE_OWNERS, &[colleague]).is_err());
+        // The production registry owns every entity image folder.
+        let every_folder: Vec<OwnedPath> = EntityImageFolder::ALL
+            .into_iter()
+            .map(|folder| OwnedPath::parse(&format!("{}/{NAME}", folder.path())).expect("a path"))
+            .collect();
+        assert_eq!(require_owners(FILE_OWNERS, &every_folder), Ok(()));
     }
 
     /// A plain path segment: no dot first, no slash, backslash or control

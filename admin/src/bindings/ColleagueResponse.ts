@@ -46,7 +46,8 @@ image: string | null,
 category: ColleagueCategory, 
 /**
  * The version of the record that this answer shows, its `updated_at` as
- * an RFC 3339 instant in UTC: an update sends it back unchanged as
- * `version` (ADR 0064). Compare it only for equality, as text.
+ * an RFC 3339 instant in UTC: an update and an image upload send it
+ * back unchanged as `version` (ADR 0064). Compare it only for equality,
+ * as text.
  */
 version: string, };

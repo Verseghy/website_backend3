@@ -9,9 +9,9 @@
 //! through and answers the next one, a save based on an older one is refused,
 //! a save that changes no field included, and an overwrite on purpose replaces
 //! the newer version with its own revision. An update without a version is no
-//! update. The image uploads of an author and of a post state their version
-//! in their first part and are refused before their file is read, or after
-//! it, when the record is saved while the file arrives. An account's single
+//! update. The image uploads of an author, a colleague and a post state their
+//! version in their first part and are refused before their file is read, or
+//! after it, when the record is saved while the file arrives. An account's single
 //! state steps state theirs, and are compared also when they would change
 //! nothing. „Fiókom” states the version of
 //! `auth/me` and is refused before its password is checked. Bulk steps and the
@@ -142,7 +142,9 @@ impl Resource {
             ],
             Self::MenuItems => &["name", "kind", "page_id", "link"],
             Self::Dishes => &["name", "course"],
-            Self::Colleagues => &["name", "jobs", "subjects", "roles", "category", "awards"],
+            Self::Colleagues => &[
+                "name", "jobs", "subjects", "roles", "category", "awards", "image",
+            ],
             Self::Users => &["name", "email", "roles", "extra_permissions"],
             Self::Events => &["title", "description", "color", "starts_at", "ends_at"],
         };
@@ -486,8 +488,9 @@ fn fields_part(body: &Value) -> Vec<u8> {
 
 /// The image upload routes of an existing record, with the resource that owns
 /// them.
-const IMAGE_ROUTES: [(Resource, &str); 3] = [
+const IMAGE_ROUTES: [(Resource, &str); 4] = [
     (Resource::Authors, "image"),
+    (Resource::Colleagues, "image"),
     (Resource::Posts, "index_image"),
     (Resource::Posts, "images"),
 ];
@@ -1032,6 +1035,46 @@ async fn a_label_or_an_author_over_a_newer_version_is_refused_as_such_first() {
                 route: (Method::PUT, author_path),
                 body: author_revert,
                 versions: author_versions,
+                later: (StatusCode::UNPROCESSABLE_ENTITY, "invalid_revert_of"),
+            },
+        ];
+        assert_changed_first(&server, &ctx, &cases).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_colleague_over_a_newer_version_is_refused_as_such_first() {
+    with_server(|server, ctx| async move {
+        let editor = admin(&ctx).await;
+        let colleague = Resource::Colleagues.create(&server, &ctx, &editor).await;
+        let path = Resource::Colleagues.path(colleague);
+        let loaded = read(&server, &ctx, &editor, &path).await;
+        let versions = saved_meanwhile(&ctx, "colleagues", colleague).await;
+
+        // Both refusals read the stored colleague: the image against the
+        // addresses of its revisions (`kept_image`), the revert against its
+        // revisions.
+        let with = |member: &str, value: Value| {
+            let mut body = Resource::Colleagues.edited(&loaded, "Más");
+            body[member] = value;
+            body
+        };
+        let cases = [
+            Ordered {
+                case: "an image that the colleague never had",
+                actor: &editor,
+                route: (Method::PUT, path.clone()),
+                body: with("image", json!("https://example.test/a.png")),
+                versions: versions.clone(),
+                later: (StatusCode::UNPROCESSABLE_ENTITY, "field_unknown_image"),
+            },
+            Ordered {
+                case: "a colleague's revision that it does not have",
+                actor: &editor,
+                route: (Method::PUT, path),
+                body: with("revert_of", json!(99)),
+                versions,
                 later: (StatusCode::UNPROCESSABLE_ENTITY, "invalid_revert_of"),
             },
         ];

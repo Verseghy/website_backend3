@@ -17,8 +17,10 @@
 //!   which every create and update writes, and the legacy import for every
 //!   colleague that it brings (ADR 0011 §4).
 //!
-//! The image has no rule here: the upload comes with its own slice, and a
-//! save leaves the stored image as it is.
+//! The image has no rule here: the upload's rules are in `super::media_rules`,
+//! and an update may only name an image that the colleague has or had
+//! (`models::owned_files::kept_image`). The image column joins the file-owner
+//! registry ([`IMAGE_OWNER`], `super::owned_files::FILE_OWNERS`).
 //!
 //! The name order is the one rule that the colleagues add to the shared
 //! list contract: backend2 sorted them in the Hungarian alphabet after it
@@ -33,6 +35,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     input::{self, FieldError, FieldRule},
     list_query::{Direction, FilterKey, ListSpec, SortKey},
+    media_rules::EntityImageFolder,
+    owned_files::FileOwner,
     revision::RevisionSnapshot,
 };
 
@@ -62,10 +66,20 @@ pub const CATEGORY_FIELD: &str = "category";
 /// DTO spells it, and the column it is stored in.
 pub const AWARDS_FIELD: &str = "awards";
 
-/// The image of a colleague, as the record route spells it, and the column
-/// it is stored in: the bare file name in `colleagues_images/`. No save
-/// writes it yet; the revision snapshot holds it.
+/// The image field of a colleague update, as the request DTO spells it
+/// (`dtos::admin::colleagues::ColleagueEditRequest`), and the column it is
+/// stored in: the bare file name in `colleagues_images/`.
 pub const IMAGE_FIELD: &str = "image";
+
+/// The colleagues' line of the file-owner registry
+/// (`super::owned_files::FILE_OWNERS`): the image is the bare name of a file
+/// in `colleagues_images/` (data-migration.md §6.5), as an author's is in
+/// `authors_images/`.
+pub const IMAGE_OWNER: FileOwner = FileOwner {
+    entity: ColleagueRevision::ENTITY_TYPE,
+    column: IMAGE_FIELD,
+    folder: EntityImageFolder::ColleagueImages,
+};
 
 /// The most characters a colleague's name has, once trimmed: the limit of
 /// the old admin (parity COL-02; ADR 0009, "Column types": the length limit
@@ -152,9 +166,12 @@ impl ColleagueCategory {
     }
 }
 
-/// The fields of a colleague save, checked and trimmed: what a create or an
-/// update writes, and nothing else (parity SHR-10). The image is not one of
-/// them: a save leaves it as it is.
+/// The text fields and the category of a colleague save, checked and
+/// trimmed: what a create writes, and nothing else, and an update only the
+/// image besides (parity SHR-10). The image is not one of them: an update
+/// names it by its address, which the model checks against the colleague's
+/// own images (`models::owned_files::kept_image`), and a new file comes with
+/// its upload.
 ///
 /// The only way to build one is [`ColleagueInput::check`], so a value that
 /// reaches the model has passed every rule; its fields are private for that
@@ -262,12 +279,11 @@ impl ColleagueInput {
 /// as stored after the save, the category by its name
 /// ([`ColleagueCategory`] says why).
 ///
-/// The image is the column of a colleague's owned file (ADR 0011 §6): a
-/// purge will find the files of a colleague's earlier images only in its
-/// revisions, and the first revision of a colleague that the legacy import
-/// brings holds the colleague's image (data-migration.md §6.5). The
-/// colleague image upload registers the column as an owned file's
-/// (`super::owned_files::FILE_OWNERS`).
+/// The image is the column of a colleague's owned file ([`IMAGE_OWNER`] in
+/// `super::owned_files::FILE_OWNERS`; ADR 0011 §6): a purge will find the
+/// files of a colleague's earlier images only in its revisions, and the
+/// first revision of a colleague that the legacy import brings holds the
+/// colleague's image (data-migration.md §6.5).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ColleagueRevision {
     /// The colleague's name, a `Dr. ` included.
@@ -351,6 +367,7 @@ mod tests {
     use crate::domain::{
         input::{char_count, trim},
         list_query::{Collation, ListQueryError, OrderTerm, TIE_BREAK, parse},
+        owned_files::{FILE_OWNERS, snapshot_owners},
         revision::{check_snapshot_type, read_snapshot, snapshot_object},
     };
 
@@ -692,6 +709,29 @@ mod tests {
                 "image": "0f1e.png",
             })
         );
+    }
+
+    #[test]
+    fn the_colleagues_own_the_files_of_their_image_column_and_their_snapshot_holds_it() {
+        // The worker checks a file of `colleagues_images/` against this line
+        // only, and a purge reads the column's files from every revision
+        // (ADR 0011 §6), so it refuses a snapshot type without the column.
+        assert_eq!(
+            IMAGE_OWNER,
+            FileOwner {
+                entity: "colleagues",
+                column: "image",
+                folder: EntityImageFolder::ColleagueImages,
+            }
+        );
+        assert!(FILE_OWNERS.contains(&IMAGE_OWNER));
+        let owners = snapshot_owners(
+            FILE_OWNERS,
+            ColleagueRevision::ENTITY_TYPE,
+            ColleagueRevision::FIELDS,
+        )
+        .expect("every column");
+        assert_eq!(owners, [IMAGE_OWNER]);
     }
 
     /// Any category.

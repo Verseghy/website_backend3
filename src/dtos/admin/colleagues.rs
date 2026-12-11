@@ -4,10 +4,12 @@
 //! `GET /api/admin/colleagues` answers a `ListResponse<ColleagueResponse>`
 //! (`super::list`), and `GET /api/admin/colleagues/{id}` one
 //! [`ColleagueResponse`]. `POST /api/admin/colleagues` reads a
-//! [`ColleagueRequest`], and `PUT /api/admin/colleagues/{id}` the same
-//! request beside the `revert_of` and the `version` of every update, through
-//! the write contract of `super::write` (ADR 0011 §4, ADR 0064). Both answer
-//! the saved colleague as a [`ColleagueResponse`].
+//! [`ColleagueRequest`], and `PUT /api/admin/colleagues/{id}` a
+//! [`ColleagueEditRequest`], the same fields and the image, beside the
+//! `revert_of` and the `version` of every update, through the write contract
+//! of `super::write` (ADR 0011 §4, ADR 0064). Both answer the saved colleague
+//! as a [`ColleagueResponse`], and so does the image upload,
+//! `POST /api/admin/colleagues/{id}/image`, whose body is no JSON.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -105,14 +107,15 @@ pub struct ColleagueResponse {
     /// The heading of the public page that the colleague is listed under.
     pub category: ColleagueCategory,
     /// The version of the record that this answer shows, its `updated_at` as
-    /// an RFC 3339 instant in UTC: an update sends it back unchanged as
-    /// `version` (ADR 0064). Compare it only for equality, as text.
+    /// an RFC 3339 instant in UTC: an update and an image upload send it
+    /// back unchanged as `version` (ADR 0064). Compare it only for equality,
+    /// as text.
     #[ts(type = "string")]
     pub version: DateTime<Utc>,
 }
 
-/// The body of a colleague create, and of an update beside its `version`:
-/// the fields that a save writes, and no other.
+/// The body of a colleague create: the fields that it writes, and no other.
+/// An update sends them with the image (`ColleagueEditRequest`).
 ///
 /// Read only from a JSON object with these members: any other member, such
 /// as the record's `id` or `image`, is refused, so send only these. The
@@ -120,7 +123,7 @@ pub struct ColleagueResponse {
 /// to 255 characters; the jobs, the subjects, the roles and the awards at
 /// most 2048 each, and one that is `null`, empty or only white space is
 /// stored as none. The category is required: `null` is refused at its field.
-/// A save leaves the colleague's image as it is.
+/// A new colleague has no image: it is uploaded once the colleague exists.
 // The doc comment above is exported into the TypeScript binding. The members
 // are spelt as the field constants of `domain::colleagues` (`NAME_FIELD` and
 // the others), the `field` of a refusal; the tests below hold the two
@@ -192,13 +195,121 @@ impl<'de> Deserialize<'de> for ColleagueRequest {
     }
 }
 
+/// The body of a colleague update: the fields of `ColleagueRequest`, under
+/// the same rules, and the image.
+///
+/// The image is always sent: the address that the colleague's `image` has
+/// keeps it, `null` clears it, and the address that one of the colleague's
+/// revisions shows brings that image back. Any other address is refused with
+/// `field_unknown_image`. A new image is uploaded on its own,
+/// `POST /api/admin/colleagues/{id}/image`.
+// The doc comment above is exported into the TypeScript binding. The members
+// are those of `ColleagueRequest` and `IMAGE_FIELD` of `domain::colleagues`.
+#[derive(Debug, Clone, PartialEq, Eq, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct ColleagueEditRequest {
+    /// The colleague's name.
+    pub name: String,
+    /// The colleague's jobs, or `null` for none.
+    pub jobs: Option<String>,
+    /// The subjects the colleague teaches, or `null` for none.
+    pub subjects: Option<String>,
+    /// The colleague's other roles at the school, or `null` for none.
+    pub roles: Option<String>,
+    /// The heading of the public page that the colleague is listed under;
+    /// `null` is refused as `field_required`.
+    pub category: Option<ColleagueCategory>,
+    /// The colleague's awards, one per line, or `null` for none.
+    pub awards: Option<String>,
+    /// The address of the image to keep or to bring back, or `null` for none.
+    pub image: Option<String>,
+}
+
+impl ColleagueEditRequest {
+    /// The request split in two: the fields that a create sends, which are
+    /// checked by the same rules (`ColleagueInput::check` of
+    /// `domain::colleagues`), and the image's address.
+    #[must_use]
+    pub fn into_parts(self) -> (ColleagueRequest, Option<String>) {
+        let Self {
+            name,
+            jobs,
+            subjects,
+            roles,
+            category,
+            awards,
+            image,
+        } = self;
+        let fields = ColleagueRequest {
+            name,
+            jobs,
+            subjects,
+            roles,
+            category,
+            awards,
+        };
+        (fields, image)
+    }
+}
+
+/// The members of a [`ColleagueEditRequest`], read as [`ColleagueFields`]
+/// are.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ColleagueEditFields {
+    name: String,
+    jobs: Option<String>,
+    subjects: Option<String>,
+    roles: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    category: Option<ColleagueCategory>,
+    awards: Option<String>,
+    // Required too, as `category` is: a client that does not know the
+    // member, such as a tab that was open before this release, must not clear
+    // the image.
+    #[serde(deserialize_with = "Option::deserialize")]
+    image: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for ColleagueEditRequest {
+    /// Reads the request from a JSON object only
+    /// ([`deserialize_object`] says why).
+    ///
+    /// - `deserializer`: the JSON body.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let ColleagueEditFields {
+            name,
+            jobs,
+            subjects,
+            roles,
+            category,
+            awards,
+            image,
+        } = deserialize_object(
+            deserializer,
+            "a JSON object with the members name, jobs, subjects, roles, category, awards \
+             and image",
+        )?;
+        Ok(Self {
+            name,
+            jobs,
+            subjects,
+            roles,
+            category,
+            awards,
+            image,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
     use crate::domain::colleagues::{
-        AWARDS_FIELD, CATEGORY_FIELD, JOBS_FIELD, NAME_FIELD, ROLES_FIELD, SUBJECTS_FIELD,
+        AWARDS_FIELD, CATEGORY_FIELD, IMAGE_FIELD, JOBS_FIELD, NAME_FIELD, ROLES_FIELD,
+        SUBJECTS_FIELD,
     };
 
     #[test]
@@ -381,5 +492,96 @@ mod tests {
             declaration.contains("category: ColleagueCategory | null"),
             "{declaration}"
         );
+    }
+
+    #[test]
+    fn an_update_also_has_the_image_which_it_must_send() {
+        for image in [None, Some("/storage/colleagues_images/a.png")] {
+            let body = json!({
+                NAME_FIELD: "Alma",
+                CATEGORY_FIELD: "teachers",
+                AWARDS_FIELD: "Díj",
+                IMAGE_FIELD: image,
+            });
+            let request = serde_json::from_value::<ColleagueEditRequest>(body).expect("valid");
+            assert_eq!(
+                request,
+                ColleagueEditRequest {
+                    name: "Alma".to_owned(),
+                    jobs: None,
+                    subjects: None,
+                    roles: None,
+                    category: Some(ColleagueCategory::Teachers),
+                    awards: Some("Díj".to_owned()),
+                    image: image.map(str::to_owned),
+                }
+            );
+            // The fields go to the create's rules, the image to the model.
+            assert_eq!(
+                request.into_parts(),
+                (
+                    ColleagueRequest {
+                        name: "Alma".to_owned(),
+                        jobs: None,
+                        subjects: None,
+                        roles: None,
+                        category: Some(ColleagueCategory::Teachers),
+                        awards: Some("Díj".to_owned()),
+                    },
+                    image.map(str::to_owned)
+                )
+            );
+        }
+        for (body, reason) in [
+            // An older client's body, which must not clear the image.
+            (
+                r#"{"name":"Alma","category":"teachers"}"#,
+                "missing field `image`",
+            ),
+            (
+                r#"{"name":"Alma","image":null}"#,
+                "missing field `category`",
+            ),
+            (
+                r#"{"category":"teachers","image":null}"#,
+                "missing field `name`",
+            ),
+            (
+                r#"{"name":"Alma","category":"teachers","image":5}"#,
+                "invalid type",
+            ),
+            (
+                r#"{"name":"Alma","category":"teachers","image":{}}"#,
+                "invalid type",
+            ),
+            (
+                r#"{"name":"Alma","category":"teachers","image":null,"image":null}"#,
+                "duplicate field `image`",
+            ),
+            (
+                r#"{"name":"Alma","category":"teachers","image":null,"id":1}"#,
+                "unknown field `id`",
+            ),
+            (
+                r#"{"name":"Alma","category":"teachers","image":null,"version":null}"#,
+                "unknown field `version`",
+            ),
+            (
+                r#"["Alma",null,null,null,"teachers",null,null]"#,
+                "a JSON object",
+            ),
+        ] {
+            let error = serde_json::from_str::<ColleagueEditRequest>(body).expect_err(body);
+            assert!(error.to_string().contains(reason), "{body}: {error}");
+        }
+        let declaration = ColleagueEditRequest::decl(&ts_rs::Config::default());
+        for member in [
+            "name: string",
+            "jobs: string | null",
+            "category: ColleagueCategory | null",
+            "image: string | null",
+        ] {
+            assert!(declaration.contains(member), "{declaration}");
+        }
     }
 }
