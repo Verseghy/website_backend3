@@ -604,9 +604,6 @@ export const hu = {
         // An address on the site or elsewhere: the „link”, as on the page
         // form (ADR 0021 §6: one term per concept).
         link: "Link",
-        // The list's column of the page or the link, whichever the kind
-        // uses.
-        target: "Hová mutat",
         parent_id: "Menücsoport",
         parent_name: "Menücsoport",
         position: "Sorrend",
@@ -634,6 +631,24 @@ export const hu = {
       page_hidden: "Rejtett oldal",
       page_hidden_help:
         "Az oldal rejtett vagy a lomtárban van, ezért ez a menüpont nem látszik a honlapon.",
+      // The tree screen with its details pane (ADR 0018 §3.4).
+      tree: {
+        // The name of the tree's navigation landmark.
+        label: "Menüpontok",
+        // The header's button; the new item goes onto the top level.
+        new_top_level: "Új felső szintű menüpont",
+        // A menücsoport's button; `name` is the menücsoport's.
+        new_child: "Új menüpont ide: %{name}",
+        // The details pane while no item is chosen.
+        pick: "Válassz egy menüpontot a szerkesztéshez, vagy hozz létre újat!",
+        empty: "Az Információk menüben még nincs menüpont.",
+        failed: "Az Információk menü betöltése nem sikerült.",
+        // The badge of a top-level item without items (ADR 0018 §3.4), with
+        // the reason in its tooltip.
+        no_children: "Üres menücsoport",
+        no_children_help:
+          "A felső szintű menüpont a honlapon menücsoport, amely a benne lévő menüpontokat nyitja meg. Tegyél bele legalább egy menüpontot!",
+      },
     },
     // The school's staff (ADR 0021 §6: a colleague is a „munkatárs”).
     colleagues: {
@@ -872,6 +887,13 @@ export const hu = {
       presentation: "PowerPoint-bemutató",
       other: "Egyéb fájl",
     } satisfies Record<MediaKind, string>,
+  },
+  // The generic tree of ADR 0018 §3.4 (`src/components/tree/`). A screen
+  // that shows a tree names it and its records with keys of its own.
+  tree: {
+    // The disclosure button of a node with children; `name` is the node's.
+    // Its state is in aria-expanded, so the label stays the same.
+    toggle: "„%{name}” alatti elemek megjelenítése vagy elrejtése",
   },
   // The media library screen (ADR 0015 §5).
   media: {

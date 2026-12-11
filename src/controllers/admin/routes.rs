@@ -463,6 +463,10 @@ pub fn table() -> Vec<AdminRoute> {
         // routes keep the hyphen.
         AdminRoute::get("/menu-items", menu_items::READ, menu_items::list)
             .serving("menu_items", &[AccessAction::List]),
+        // The whole tree, which the „Információk menü” screen shows in place
+        // of the list (MENU-03, ADR 0018 §3.4).
+        AdminRoute::get("/menu-items/tree", menu_items::READ, menu_items::tree)
+            .serving("menu_items", &[AccessAction::List]),
         AdminRoute::get("/menu-items/{id}", menu_items::READ, menu_items::show)
             .serving("menu_items", &[AccessAction::Show]),
         AdminRoute::post("/menu-items", menu_items::WRITE, menu_items::create)
@@ -1522,6 +1526,16 @@ mod tests {
                 (
                     Method::GET,
                     "/api/admin/menu-items".to_owned(),
+                    menu,
+                    vec![ServedAccess {
+                        resource: "menu_items",
+                        actions: &[AccessAction::List],
+                    }],
+                ),
+                // The tree is the list read whole (ADR 0018 §3.4).
+                (
+                    Method::GET,
+                    "/api/admin/menu-items/tree".to_owned(),
                     menu,
                     vec![ServedAccess {
                         resource: "menu_items",

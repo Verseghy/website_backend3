@@ -9,6 +9,7 @@ import {
   MENU_ITEMS_PATH,
   MENU_ITEMS_RESOURCE,
   MENU_ITEM_KINDS,
+  MENU_MAX_DEPTH,
   createMenuItemHandlers,
   isMenuItemKind,
   menuItemCreateRequest,
@@ -261,5 +262,31 @@ describe("the menu items' history", () => {
       `/api/admin${MENU_ITEMS_PATH}/7/revisions/1`,
       `/api/admin${MENU_ITEMS_PATH}/7/activity?page=1`,
     ])
+  })
+})
+
+describe("the menu items' tree", () => {
+  it("reads every item from /api/admin/menu-items/tree, without a query", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json({ data: [LINK, ITEM], total: 2 })
+    )
+    const provider = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [MENU_ITEMS_RESOURCE]: createMenuItemHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    const { signal } = new AbortController()
+    await expect(
+      provider.getTree(MENU_ITEMS_RESOURCE, { signal })
+    ).resolves.toEqual({ data: [LINK, ITEM] })
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      `/api/admin${MENU_ITEMS_PATH}/tree`,
+      expect.objectContaining({ method: "GET", signal })
+    )
+  })
+
+  it("caps the menu at two levels, as the server does", () => {
+    expect(MENU_MAX_DEPTH).toBe(2)
   })
 })

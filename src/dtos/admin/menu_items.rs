@@ -1,8 +1,10 @@
 //! Wire types of the menu items of the „Információk menü”, „menüpontok”
-//! (parity MENU-01, MENU-02; ADR 0018 §3).
+//! (parity MENU-01 to MENU-03; ADR 0018 §3).
 //!
 //! `GET /api/admin/menu-items` answers a `ListResponse<MenuItemResponse>`
-//! (`super::list`), and `GET /api/admin/menu-items/{id}` one
+//! (`super::list`), and so does `GET /api/admin/menu-items/tree`, with every
+//! live item for the tree screen (ADR 0018 §3.4); the admin nests them by
+//! `parent_id`. `GET /api/admin/menu-items/{id}` answers one
 //! [`MenuItemResponse`]. `POST /api/admin/menu-items` reads a
 //! [`MenuItemCreateRequest`] and `PUT /api/admin/menu-items/{id}` a
 //! [`MenuItemEditRequest`], each through the write contract of `super::write`

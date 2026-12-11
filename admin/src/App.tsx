@@ -43,7 +43,7 @@
  * edit forms of the posts („Bejegyzések”) and of the accounts
  * („Felhasználók”), the list and the create and edit forms of the labels
  * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”) and of the menu
- * items („Információk menü”, a flat list until the tree lands), the
+ * items („Információk menü”, a tree with the forms beside it), the
  * lists of the colleagues („Munkatársak”), the events („Események”), the
  * roles („Szerepkörök”) and the permissions („Jogosultságok”), the media
  * library („Médiatár”), the global trash
@@ -95,11 +95,7 @@ import { LabelList } from "@/resources/labels/LabelList"
 import { MEDIA_RESOURCE } from "@/resources/media/media-handlers"
 import { MediaLibrary } from "@/resources/media/MediaLibrary"
 import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
-import {
-  MenuItemCreate,
-  MenuItemEdit,
-} from "@/resources/menu-items/MenuItemForm"
-import { MenuItemList } from "@/resources/menu-items/MenuItemList"
+import { MenuTree } from "@/resources/menu-items/MenuTree"
 import { PERMISSIONS_RESOURCE } from "@/resources/permissions/permission-handlers"
 import { PermissionList } from "@/resources/permissions/PermissionList"
 import { PAGES_RESOURCE } from "@/resources/pages/page-handlers"
@@ -279,11 +275,15 @@ export function AdminApp({
         edit={PageEdit}
         recordRepresentation="title"
       />
+      {/* The tree screen holds the create and edit forms in its pane
+          (ADR 0018 §3.4), so it takes their addresses too: the flags tell
+          ra-core that they exist without routes of their own, which would
+          hide the tree. */}
       <Resource
         name={MENU_ITEMS_RESOURCE}
-        list={MenuItemList}
-        create={MenuItemCreate}
-        edit={MenuItemEdit}
+        list={MenuTree}
+        hasCreate
+        hasEdit
         recordRepresentation="name"
       />
       <Resource

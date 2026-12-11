@@ -24,8 +24,10 @@
 //!
 //! The terms are ADR 0021 §6's: the menu is the „Információk menü”, an
 //! entry a „menüpont”, and a top-level item with children a „menücsoport”.
-//! The tree, the moves and the trash of menu items come with their own
-//! slices; the generic tree functions of ADR 0018 §3.2 (descendants, cycles
+//! The tree screen reads the whole menu at once
+//! (`GET /api/admin/menu-items/tree`, `models::menu_items::Model::live_tree`,
+//! ADR 0018 §3.4); the moves and the trash of menu items come with their own
+//! slices. The generic tree functions of ADR 0018 §3.2 (descendants, cycles
 //! through descendants, renumbering) come with the moves, which are the only
 //! writes that change a parent.
 
@@ -465,7 +467,8 @@ pub const fn fits_depth(parent_depth: u8, subtree_height: u8) -> bool {
 ///   has the requested id. A top-level item has no parent to check.
 ///
 /// The item is a single one, of height 1: a create adds one without
-/// children, and only a move, which comes with the tree, moves a subtree.
+/// children, and only a move, which comes with its own slice, moves a
+/// subtree.
 ///
 /// # Errors
 ///
@@ -514,8 +517,12 @@ impl RevisionSnapshot for MenuItemRevision {
 }
 
 /// What the admin list of menu items accepts (the shared list contract of
-/// `super::list_query`), for the flat „Információk menü” screen until the
-/// tree lands.
+/// `super::list_query`), which the paged list route
+/// `GET /api/admin/menu-items` serves: to the item form's parent picker,
+/// which searches the top level by name (`top_level`, `q`, sorted on
+/// `name`) and reads the chosen menücsoport by `id` (ra-core's `getMany`),
+/// and to scripts. The tree screen reads the whole menu through the tree
+/// route instead (ADR 0018 §3.4).
 ///
 /// - Sort fields: the name, the kind, the menücsoport's name, the position
 ///   among the siblings, the last change, and `id`; the texts in the

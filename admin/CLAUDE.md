@@ -62,13 +62,14 @@ ADR 0005 (bindings) before changing anything here.
   which answers the new record (`src/data-provider/clone-methods.ts`),
   `getLabelUsage` and `getLabelUsageOfMany`, how many live posts use a
   label, or at least one of several, which the question of a delete reads
-  when it opens (`src/data-provider/label-usage-methods.ts`), and
+  when it opens (`src/data-provider/label-usage-methods.ts`),
   `getSignInLock` and `unlock`, an account's sign-in lock, which no answer of
   its record holds, and „Zárolás feloldása”
-  (`src/data-provider/sign-in-lock-methods.ts`).
-  They are called through `useDataProvider<AdminDataProvider>()`, the
-  trash's only by `useTrashStep` and `useBulkTrashStep` of
-  `src/resources/trash/`.
+  (`src/data-provider/sign-in-lock-methods.ts`), and `getTree`, a
+  resource's whole tree (`src/data-provider/tree-methods.ts`), registered
+  with `createTreeHandlers`. They are called through
+  `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
+  and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -90,6 +91,16 @@ ADR 0005 (bindings) before changing anything here.
   A text column shows its value through `TruncatedTextField`
   (`<DataTable.Col source="name" field={TruncatedTextField} />`), which
   cuts it to 40 characters; the edit page shows it whole (parity SHR-05).
+  A hierarchy is shown as a tree instead (ADR 0018 §3.4): the generic,
+  clean-room screen `TreeWithDetails` of `src/components/tree/`, which reads
+  the rows with `getTree`, nests them in its `Tree`, shows the create and
+  edit forms in a details pane beside it, and offers the new top-level and
+  new child buttons behind the `create` access gate. The resource's screen
+  passes only its texts, the depth cap, its forms and what a node shows
+  beside its name: so far the menu items'
+  `src/resources/menu-items/MenuTree.tsx`. Its `<Resource>` has only `list`,
+  with `hasCreate` and `hasEdit`: the screen routes `create/*` and `:id/*`
+  to its pane itself, and ra-core's own routes for them would hide the tree.
 - **Trash.** A resource with a trash gets its screens from
   `src/resources/trash/` (parity NEW-05, SHR-12; ADR 0011 §8): `TrashFilter`,
   the „Lomtár” button of the list's `filters`; `TrashDataTable` instead of the
