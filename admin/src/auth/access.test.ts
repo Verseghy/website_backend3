@@ -452,10 +452,10 @@ describe("decideAccess", () => {
   })
 
   it("resets the two-factor sign-in exactly for another account whose every permission the subject holds", () => {
-    // ADR 0062's comparison as a reading for the reset, read from its words:
-    // not one's own, an admin's only with the role, and otherwise only when
-    // the subject lacks none of the account's permissions, from its roles or
-    // its extra ones.
+    // ADR 0078 §1's rule for the reset, read from its words: not one's own,
+    // an admin's only with the role, and otherwise only when the subject
+    // lacks none of the account's permissions, from its roles or its extra
+    // ones (ADR 0062's comparison).
     const roles = fc.uniqueArray(
       fc.constantFrom<Role>("writer", "secretary", "supervisor", "admin")
     )

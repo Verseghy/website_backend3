@@ -7,9 +7,10 @@
 //! with the `admin` role only with that role (`403 user.admin_account`), and
 //! only for an account none of whose permissions, from its roles and its
 //! extra grants, the manager lacks (`403 user.more_rights`, ADR 0062 §2's
-//! comparison). The first and the last are readings that wait for the
-//! maintainer's answer (`domain::authz::check_two_factor_reset`). A reset of
-//! two-factor that is off is `409 totp.not_enabled`. A refusal writes nothing.
+//! comparison), as ADR 0078 §1 has it
+//! (`domain::authz::check_two_factor_reset`). A reset of two-factor that is
+//! off, a set-up that no code confirmed included, is `409 totp.not_enabled`
+//! (ADR 0078 §3). A refusal writes nothing.
 //!
 //! What a reset does: the secret, `totp_enabled_at`, `totp_last_step` and
 //! the account's recovery codes are gone, its sessions end (an open code step

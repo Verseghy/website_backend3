@@ -61,11 +61,12 @@ pub fn generate(title: &str, taken: &BTreeSet<String>) -> String {
 /// taken, as for a long title (ADR 0018 §2.3 step 8).
 ///
 /// A typed or an imported source may start with a hyphen or hold `--`
-/// (`-menza`, `a--b`). ADR 0018 §2.1 counts a copy's slug among the
-/// generated ones, which have neither, while §2.4 makes it the source's slug
-/// with the number; for such a source the two differ. This function keeps
-/// the source as it is stored, all but the hyphens at the end of the part
-/// that it keeps (`a--b` gives `a--b-1`, `-menza` gives `-menza-1`).
+/// (`-menza`, `a--b`). ADR 0018 §2.1 counted a copy's slug among the
+/// generated ones, which have neither, while §2.4 made it the source's slug
+/// with the number; for such a source the two differ. ADR 0077 §1 settles
+/// it: a copy keeps the source as it is stored, all but the hyphens at the
+/// end of the part that it keeps (`a--b` gives `a--b-1`, `-menza` gives
+/// `-menza-1`).
 ///
 /// The result is never in `taken`, has at most [`SLUG_MAX_CHARS`]
 /// characters, and is a slug ([`is_slug`]) whenever `source` is one, as every
