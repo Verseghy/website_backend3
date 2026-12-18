@@ -247,9 +247,11 @@ impl RevisionSnapshot for EventRevision {
 /// - Default order: by start, the latest first (EVT-01, "ordered by start,
 ///   descending"), then by id descending (SHR-03), so of two events that
 ///   start at the same instant the one created later comes first.
-/// - Filters: `id`, for ra-core's `getMany`; and the search box, `q`, over
-///   the title and the description, the text columns that the list shows
-///   (EVT-01, "search"; ADR 0020 §3; SHR-04).
+/// - Filters: `id`, for ra-core's `getMany`; the search box, `q`, over the
+///   title and the description, the text columns that the list shows
+///   (EVT-01, "search"; ADR 0020 §3; SHR-04); and `trashed`, the events in
+///   the trash instead of the live ones (ADR 0011 §8), with the same sorts
+///   and search.
 ///
 /// The field names are those of the event DTO
 /// (`dtos::admin::events::EventResponse`), because ra-core sorts on a
@@ -267,6 +269,7 @@ pub const LIST: ListSpec = ListSpec {
     filters: &[
         FilterKey::ids("id", "id"),
         FilterKey::search(&["title", "description"]),
+        FilterKey::trash(),
     ],
 };
 
@@ -630,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_reads_events_by_id_and_searches_the_title_and_the_description() {
+    fn the_list_reads_events_by_id_searches_them_and_lists_the_trash() {
         let query = parse(&LIST, Some("id=4&id=2")).expect("getMany");
         assert_eq!(query.filters.len(), 1);
         assert_eq!(query.filters[0].key.kind.columns(), ["id"]);
@@ -644,10 +647,29 @@ mod tests {
             searched.filters[0].key.kind.columns(),
             ["title", "description"]
         );
-        // The trash filter comes with the trash (ADR 0011 §8); the list has
-        // no filter by colour or by month: the public calendar has the
-        // months.
-        for param in ["title", "color", "starts_at", "month", "trashed"] {
+        assert!(!query.in_trash() && !searched.in_trash());
+        // The trash filter (ADR 0011 §8) takes the search and the sorts of
+        // the live list.
+        let trashed =
+            parse(&LIST, Some("trashed=true&q=tanevnyito&sort=title")).expect("the trash filter");
+        assert!(trashed.in_trash());
+        assert_eq!(trashed.sort.column, "title");
+        for value in ["false", "", "1"] {
+            assert!(
+                parse(&LIST, Some(&format!("trashed={value}"))).is_err(),
+                "trashed={value}"
+            );
+        }
+        // The list has no filter by colour or by month: the public calendar
+        // has the months.
+        for param in [
+            "title",
+            "color",
+            "starts_at",
+            "month",
+            "deleted",
+            "deleted_at",
+        ] {
             assert_eq!(
                 parse(&LIST, Some(&format!("{param}=x"))),
                 Err(ListQueryError::UnknownFilter(param.to_owned())),

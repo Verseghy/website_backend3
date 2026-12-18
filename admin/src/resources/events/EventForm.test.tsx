@@ -1,10 +1,11 @@
 /**
- * The event forms (parity EVT-02, EVT-03; SHR-07, SHR-08, SHR-18; ADR 0010,
- * ADR 0021 §5) in the whole admin over one `fetch` stub: the fields, what
- * each save sends, the start and the end as Budapest wall times typed and
- * picked on the 24-hour clock and sent unconverted, a whole-day event, the
- * refusals at their inputs, a save refused for a newer version, and the
- * history with its wall times and a revert. What every resource form shares
+ * The event forms (parity EVT-02, EVT-03, EVT-04; SHR-07, SHR-08, SHR-18;
+ * ADR 0010, ADR 0021 §5) in the whole admin over one `fetch` stub: the
+ * fields, what each save sends, the start and the end as Budapest wall times
+ * typed and picked on the 24-hour clock and sent unconverted, a whole-day
+ * event, the refusals at their inputs, a save refused for a newer version,
+ * the edit page's „Törlés”, and the history with its wall times and a
+ * revert. What every resource form shares
  * is tested with the labels (`labels/LabelForm.test.tsx`, `history/`), and
  * the date and time input alone in `WallTimeInput.test.tsx`. The rules are
  * the server's (`tests/requests/admin_events_write.rs`, and
@@ -35,6 +36,7 @@ import { hu } from "@/i18n/hu"
 import { createI18nProvider } from "@/i18n/provider"
 import { createResourceHandlers } from "@/resources/handlers"
 import { adminRoutes } from "@/router"
+import { accessChecksAnswered } from "@/test/access-checks"
 import { AFTER_NAVIGATION, refusal } from "@/test/labels-admin"
 
 /**
@@ -51,7 +53,10 @@ const EVENT: EventResponse = {
   version: "2026-12-11T08:00:00.000001Z",
 }
 
-/** An invented account with every event action that this slice offers. */
+/**
+ * An invented account with every event action but the delete and the
+ * permanent delete, so that the tests of the forms see no „Törlés”.
+ */
 const ME: MeResponse = {
   pid: "3e7a1c95-2b4d-4f08-a6c3-9d1e5f7b2a40",
   name: "Próba Titkár",
@@ -105,16 +110,18 @@ const { help } = hu.resources.events
  *
  * @param entry - the initial path.
  * @param options - `event`: the stored event, {@link EVENT} by default;
- *   `refuse`: the answer to the first save, if it is refused.
- * @returns the memory router, and the saves received so far, each as its
- *   method and path and its body, parsed.
+ *   `refuse`: the answer to the first save, if it is refused; `me`: the
+ *   signed-in account, {@link ME} by default.
+ * @returns the memory router, the query client, and the saves received so
+ *   far, each as its method and path and its body, parsed (`null` for none).
  */
 function mount(
   entry: string,
   {
     event = EVENT,
     refuse,
-  }: { event?: EventResponse; refuse?: () => Response } = {}
+    me = ME,
+  }: { event?: EventResponse; refuse?: () => Response; me?: MeResponse } = {}
 ) {
   const saves: [string, unknown][] = []
   const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
@@ -123,14 +130,16 @@ function mount(
     const method = init?.method ?? "GET"
     if (method !== "GET") {
       const isFirst = saves.length === 0
-      saves.push([`${method} ${path}`, JSON.parse(String(init?.body))])
+      // A delete sends no body.
+      const body = init?.body == null ? null : JSON.parse(String(init.body))
+      saves.push([`${method} ${path}`, body])
       return isFirst && refuse !== undefined
         ? refuse()
         : Response.json(event, { status: method === "POST" ? 201 : 200 })
     }
     switch (path) {
       case "/auth/me":
-        return Response.json(ME)
+        return Response.json(me)
       case "/events":
         return Response.json({ data: [event], total: 1 })
       case "/events/7":
@@ -150,6 +159,7 @@ function mount(
   // One retry queue for both providers and the app, as main.tsx has it.
   const sessionExpiry = createSessionExpiry()
   const providers = { apiBaseUrl: "/api/admin", fetch, sessionExpiry }
+  const queryClient = new QueryClient()
   const router = createMemoryRouter(
     adminRoutes(
       <AdminApp
@@ -159,7 +169,7 @@ function mount(
         })}
         authProvider={createAuthProvider(providers)}
         i18nProvider={createI18nProvider({ reportMissingKeys: true })}
-        queryClient={new QueryClient()}
+        queryClient={queryClient}
         sourceCommit={undefined}
         activityTarget={new EventTarget()}
         now={() => 0}
@@ -169,7 +179,7 @@ function mount(
     { initialEntries: [entry] }
   )
   render(<RouterProvider router={router} />)
-  return { router, saves }
+  return { router, queryClient, saves }
 }
 
 /** The title input, once the form is on screen. */
@@ -388,9 +398,38 @@ describe("editing an event", () => {
     })
   })
 
-  it("offers no „Törlés”: the events' trash comes with its own slice", async () => {
-    mount("/admin/events/7")
+  it("offers „Törlés”, which asks first and then moves the event to the trash and opens the list (EVT-04)", async () => {
+    const me: MeResponse = {
+      ...ME,
+      access: { events: [...(ME.access.events ?? []), "delete", "restore"] },
+    }
+    const { router, saves } = mount("/admin/events/7", { me })
     await titleInput()
+    await click(hu.ra.action.delete)
+    const dialog = within(await screen.findByRole("dialog"))
+    expect(
+      dialog.getByText(hu.trash.delete.question.replace("%{name}", EVENT.title))
+    ).toBeInTheDocument()
+    expect(saves).toEqual([])
+    await userEvent.click(
+      dialog.getByRole("button", { name: hu.ra.action.delete })
+    )
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/admin/events")
+    })
+    expect(saves).toEqual([["DELETE /events/7", null]])
+    expect(
+      await screen.findByText(
+        hu.trash.delete.done.replace("%{name}", EVENT.title)
+      )
+    ).toBeInTheDocument()
+  })
+
+  it("offers no „Törlés” to an account that may not delete events", async () => {
+    const { queryClient } = mount("/admin/events/7")
+    await titleInput()
+    // A missing button proves nothing until the questions have their answers.
+    await accessChecksAnswered(queryClient)
     expect(
       screen.queryByRole("button", { name: hu.ra.action.delete })
     ).toBeNull()

@@ -23,6 +23,12 @@ const EVENT = {
   version: "2026-12-11T08:00:00.000001Z",
 }
 
+/** How the list of the trash sends when and by whom an event was deleted. */
+const DELETED = {
+  at: "2026-11-15T08:30:00Z",
+  by: { kind: "user", name: "Próba Titkár", active: true },
+}
+
 /**
  * A provider of the events over a `fetch` that answers `body`.
  *
@@ -57,6 +63,16 @@ describe("parseEvent", () => {
     expect(parseEvent(whole_day)).toEqual(whole_day)
   })
 
+  it("reads a row of the trash with its deletion", () => {
+    const trashed = { ...EVENT, deleted: DELETED }
+    expect(parseEvent(trashed)).toEqual(trashed)
+    const by_system = {
+      ...EVENT,
+      deleted: { ...DELETED, by: { kind: "system" } },
+    }
+    expect(parseEvent(by_system)).toEqual(by_system)
+  })
+
   it("takes an end that reads earlier than the start, as in the repeated autumn hour", () => {
     // 02:45 summer time, then 02:15 winter time: the server keeps the order
     // on the stored instants (ADR 0010).
@@ -89,6 +105,12 @@ describe("parseEvent", () => {
     ["no version", { ...EVENT, version: undefined }],
     ["an empty version", { ...EVENT, version: "" }],
     ["a version that is no text", { ...EVENT, version: 1 }],
+    ["a deletion that is none", { ...EVENT, deleted: { at: "tegnap" } }],
+    ["a deletion that is null", { ...EVENT, deleted: null }],
+    [
+      "a deletion by nobody",
+      { ...EVENT, deleted: { at: DELETED.at, by: { kind: "user" } } },
+    ],
   ])("refuses %s", (_what, value) => {
     expect(parseEvent(value)).toBeUndefined()
   })
@@ -135,13 +157,97 @@ describe("eventRequest", () => {
 })
 
 describe("the events' handlers", () => {
-  it("read, save and read the history: the trash comes with its own slice", () => {
+  it("read, save, take the steps of the trash and read the history", () => {
     const methods = Object.keys(createEventHandlers())
-    for (const method of ["getList", "getMany", "getOne", "create", "update"]) {
+    for (const method of [
+      "getList",
+      "getMany",
+      "getOne",
+      "create",
+      "update",
+      "delete",
+      "trashMany",
+      "restore",
+      "restoreMany",
+      "purge",
+      "getRevisions",
+      "getRevisionFields",
+    ]) {
       expect(methods).toContain(method)
     }
-    expect(methods).not.toContain("delete")
-    expect(methods).not.toContain("restore")
+  })
+
+  it("move an event to the trash, back, and away for good", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>((target, init) =>
+      Promise.resolve(
+        init?.method === "POST" && String(target).endsWith("/purge")
+          ? new Response(null, { status: 204 })
+          : Response.json(EVENT)
+      )
+    )
+    const data = createDataProvider({
+      apiBaseUrl: "/api/admin",
+      resources: { [EVENTS_RESOURCE]: createEventHandlers() },
+      fetch,
+      sessionExpiry: createSessionExpiry(),
+    })
+    await expect(
+      data.delete(EVENTS_RESOURCE, { id: 7, previousData: EVENT })
+    ).resolves.toEqual({ data: EVENT })
+    await expect(data.restore(EVENTS_RESOURCE, { id: 7 })).resolves.toEqual({
+      data: EVENT,
+    })
+    await data.purge(EVENTS_RESOURCE, { id: 7 })
+    expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+      ["DELETE", `/api/admin${EVENTS_PATH}/7`],
+      ["POST", `/api/admin${EVENTS_PATH}/7/restore`],
+      ["POST", `/api/admin${EVENTS_PATH}/7/purge`],
+    ])
+  })
+
+  it.each([
+    ["trashMany", `/api/admin${EVENTS_PATH}/delete`],
+    ["restoreMany", `/api/admin${EVENTS_PATH}/restore`],
+  ] as const)(
+    "send %s with the ids, and return what became of each",
+    async (method, path) => {
+      const records = [7, 8].map((id) => ({ resource: EVENTS_RESOURCE, id }))
+      const gone = {
+        error: "not_found",
+        field: null,
+        params: {},
+        description: "Not found",
+      }
+      const results = [
+        { ...records[0], refusal: null },
+        { ...records[1], refusal: gone },
+      ]
+      const { provider: data, fetch } = provider({ results })
+      await expect(data[method](EVENTS_RESOURCE, { records })).resolves.toEqual(
+        { data: results }
+      )
+      const [url, init] = fetch.mock.calls[0] ?? []
+      expect([init?.method, url, init?.body]).toEqual([
+        "POST",
+        path,
+        JSON.stringify({ ids: [7, 8] }),
+      ])
+    }
+  )
+
+  it("read a page of the trash with when and by whom each was deleted", async () => {
+    const trashed = { ...EVENT, deleted: DELETED }
+    const { provider: data, fetch } = provider({ data: [trashed], total: 1 })
+    await expect(
+      data.getList(EVENTS_RESOURCE, {
+        pagination: { page: 1, perPage: 25 },
+        sort: { field: "starts_at", order: "DESC" },
+        filter: { trashed: true },
+      })
+    ).resolves.toEqual({ data: [trashed], total: 1 })
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(
+      `/api/admin${EVENTS_PATH}?page=1&perPage=25&sort=starts_at&order=DESC&trashed=true`
+    )
   })
 
   it("create an event with exactly the request's members", async () => {

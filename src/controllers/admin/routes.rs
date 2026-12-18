@@ -564,8 +564,7 @@ pub fn table() -> Vec<AdminRoute> {
         )
         .serving("colleagues", &[AccessAction::History]),
         // The events (EVT-01 to EVT-03): the list, the record, the create and
-        // the edit and the history, `edit events` (ADR 0007 §4). The trash
-        // adds its routes with its slice.
+        // the edit and the history, `edit events` (ADR 0007 §4).
         AdminRoute::get("/events", events::READ, events::list)
             .serving("events", &[AccessAction::List]),
         AdminRoute::get("/events/{id}", events::READ, events::show)
@@ -574,6 +573,27 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("events", &[AccessAction::Create]),
         AdminRoute::put("/events/{id}", events::WRITE, events::update)
             .serving("events", &[AccessAction::Edit]),
+        // The event trash (EVT-01, EVT-04, NEW-05), as the labels' is: into
+        // the trash and back with `edit events`, and the permanent delete
+        // with the `admin` role (ADR 0007 §2, ADR 0011 §6).
+        AdminRoute::delete("/events/{id}", events::WRITE, events::delete)
+            .serving("events", &[AccessAction::Delete]),
+        AdminRoute::post("/events/{id}/restore", events::WRITE, events::restore)
+            .serving("events", &[AccessAction::Restore]),
+        AdminRoute::post("/events/{id}/purge", events::PURGE, events::purge)
+            .serving("events", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/events/delete",
+            events::WRITE,
+            trash::delete_ids::<events::EventTrash>,
+        )
+        .serving("events", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/events/restore",
+            events::WRITE,
+            trash::restore_ids::<events::EventTrash>,
+        )
+        .serving("events", &[AccessAction::Restore]),
         AdminRoute::get(
             "/events/{id}/revisions",
             events::HISTORY,
@@ -1608,11 +1628,12 @@ mod tests {
     }
 
     #[test]
-    fn events_are_read_and_written_with_edit_events_only() {
+    fn event_routes_ask_for_edit_events_and_the_purge_for_admins() {
         // ADR 0007 §4: the events row asks `edit events` for every
-        // operation, the secretary's permission; no picker reads them.
+        // operation, the secretary's permission, but the permanent delete,
+        // which is the `admin` role's (ADR 0007 §2, ADR 0011 §6); no picker
+        // reads them.
         use crate::domain::authz::Permission;
-        let edit = Requirement::Permission(Permission::EditEvents);
         let declared: Vec<_> = table()
             .iter()
             .filter(|route| route.path().starts_with("/api/admin/events"))
@@ -1626,74 +1647,54 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(
-            declared,
-            [
-                (
-                    Method::GET,
-                    "/api/admin/events".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::List],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/events/{id}".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::Show],
-                    }],
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/events".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::Create],
-                    }],
-                ),
-                (
-                    Method::PUT,
-                    "/api/admin/events/{id}".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::Edit],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/events/{id}/revisions".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::History],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/events/{id}/revisions/{no}".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::History],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/events/{id}/activity".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::History],
-                    }],
-                ),
-            ]
-        );
+        let edit = Requirement::Permission(Permission::EditEvents);
+        let expected = [
+            (Method::GET, "", edit, &[AccessAction::List]),
+            (Method::GET, "/{id}", edit, &[AccessAction::Show]),
+            (Method::POST, "", edit, &[AccessAction::Create]),
+            (Method::PUT, "/{id}", edit, &[AccessAction::Edit]),
+            (Method::DELETE, "/{id}", edit, &[AccessAction::Delete]),
+            (
+                Method::POST,
+                "/{id}/restore",
+                edit,
+                &[AccessAction::Restore],
+            ),
+            (
+                Method::POST,
+                "/{id}/purge",
+                Requirement::AdminRole,
+                &[AccessAction::Purge],
+            ),
+            (Method::POST, "/delete", edit, &[AccessAction::Delete]),
+            (Method::POST, "/restore", edit, &[AccessAction::Restore]),
+            (
+                Method::GET,
+                "/{id}/revisions",
+                edit,
+                &[AccessAction::History],
+            ),
+            (
+                Method::GET,
+                "/{id}/revisions/{no}",
+                edit,
+                &[AccessAction::History],
+            ),
+            (
+                Method::GET,
+                "/{id}/activity",
+                edit,
+                &[AccessAction::History],
+            ),
+        ]
+        .map(|(method, path, asks, actions)| {
+            let served = vec![ServedAccess {
+                resource: "events",
+                actions,
+            }];
+            (method, format!("/api/admin/events{path}"), asks, served)
+        });
+        assert_eq!(declared, expected);
     }
 
     #[test]

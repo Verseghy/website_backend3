@@ -48,14 +48,17 @@ function shown(wall: string): string {
 }
 
 /**
- * The cells of one column of the table's rows, top to bottom.
+ * The cells of one of the event's columns of the table's rows, top to
+ * bottom.
  *
  * @param page - the test's page.
- * @param column - the column's number, from 1.
+ * @param column - the column's number among the event's fields, from 1:
+ *   the title is the first. The table's own first column, the row's tick
+ *   box for the selection (ADR 0056), comes before them.
  * @returns the locator of that cell of every body row.
  */
 function cells(page: Page, column: number): Locator {
-  return page.locator(`table tbody tr td:nth-child(${column})`)
+  return page.locator(`table tbody tr td:nth-child(${String(column + 1)})`)
 }
 
 /**
@@ -102,7 +105,10 @@ test.describe("the „Események” list", () => {
     const wholeDay = page.locator("table tbody tr", {
       hasText: "Cukrászati próbanap",
     })
-    await expect(wholeDay.locator("td")).toHaveText([
+    // Between the tick box and the buttons.
+    await expect(
+      wholeDay.locator("td:not(:first-child):not(:last-child)")
+    ).toHaveText([
       "Cukrászati próbanap",
       "",
       "2026. 12. 01. 00:00",

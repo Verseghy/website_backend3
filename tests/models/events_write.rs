@@ -80,7 +80,7 @@ async fn count(db: &DatabaseConnection, table: &str) -> i64 {
 
 /// The number of events, revisions and activity entries, to show that a
 /// refused save wrote none.
-async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
+pub async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
     (
         count(db, "events").await,
         count(db, "revisions").await,
@@ -89,7 +89,7 @@ async fn totals(db: &DatabaseConnection) -> (i64, i64, i64) {
 }
 
 /// Creates and commits an event as `actor`, and returns the stored row.
-async fn create(db: &DatabaseConnection, actor: Actor, input: &EventInput) -> Model {
+pub async fn create(db: &DatabaseConnection, actor: Actor, input: &EventInput) -> Model {
     let txn = db.begin().await.expect("begin");
     let event = Model::create(&txn, actor, input, None)
         .await
