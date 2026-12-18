@@ -342,8 +342,8 @@ pub fn revert_of_envelope(error: UnknownRevertOf) -> ErrorEnvelope {
 /// so the form shows the message at that input; the English `description`
 /// names the field and the rule; `params` holds what the Hungarian message
 /// needs, `max` (in characters) for a text that is too long, `min` for one that
-/// is too short, `max_year` for a day that cannot be stored, and nothing for
-/// the other rules.
+/// is too short, `max_year` for a day that cannot be stored, `min` and `max`
+/// for a whole number outside its range, and nothing for the other rules.
 #[must_use]
 pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
     let (code, params) = match error.rule {
@@ -377,6 +377,15 @@ pub fn field_error_envelope(error: &FieldError) -> ErrorEnvelope {
         FieldRule::InvalidEmail => (ErrorCode::FieldInvalidEmail, BTreeMap::new()),
         FieldRule::UnknownImage => (ErrorCode::FieldUnknownImage, BTreeMap::new()),
         FieldRule::UnavailableRecord => (ErrorCode::FieldUnavailableRecord, BTreeMap::new()),
+        FieldRule::OutOfRange { min, max } => (
+            ErrorCode::FieldOutOfRange,
+            BTreeMap::from([
+                ("min".to_owned(), ErrorParam::Number(min)),
+                ("max".to_owned(), ErrorParam::Number(max)),
+            ]),
+        ),
+        FieldRule::InvalidLink => (ErrorCode::FieldInvalidLink, BTreeMap::new()),
+        FieldRule::InvalidLibraryImage => (ErrorCode::FieldInvalidLibraryImage, BTreeMap::new()),
     };
     ErrorEnvelope {
         description: error.to_string(),
@@ -734,6 +743,17 @@ mod tests {
             (
                 FieldRule::UnavailableRecord,
                 "field_unavailable_record",
+                json!({}),
+            ),
+            (
+                FieldRule::OutOfRange { min: 1, max: 1000 },
+                "field_out_of_range",
+                json!({"min": 1, "max": 1000}),
+            ),
+            (FieldRule::InvalidLink, "field_invalid_link", json!({})),
+            (
+                FieldRule::InvalidLibraryImage,
+                "field_invalid_library_image",
                 json!({}),
             ),
         ] {

@@ -360,7 +360,7 @@ erDiagram
   notices {
     int id PK
   }
-  partner_banners {
+  banners {
     int id PK
   }
   site_settings {
@@ -391,7 +391,7 @@ The diagram shows keys only. ADR 0011 fixes the safety-net tables and ADR 0019 t
 | `users` | 40 imported admin accounts | Argon2id hashes, `token_version`, an active flag, last login, must-change flag, optional TOTP with recovery codes. | [ADR 0006](adr/0006-admin-authentication-and-account-lifecycle.md) |
 | `roles`, `user_roles`, `user_permissions` | Authorization | 4 roles; the role-to-permission map is defined in code and migrations; per-user extra grants. | [ADR 0007](adr/0007-authorization-four-roles-enforced-on-every-operation.md) |
 | Audit columns, `deleted_at`, `revisions`, `activity_log` | The safety net | One generic soft-delete convention, one revisions table of JSON snapshots and one append-only activity log for every admin-editable entity. | [ADR 0011](adr/0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) |
-| `notices`, `partner_banners`, `site_settings`, `diaktoll_issues` | Release-1 additions | Each with an admin screen and a public read endpoint. | [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) |
+| `notices`, `banners`, `site_settings`, `diaktoll_issues` | Release-1 additions | Each with an admin screen and a public read endpoint; `banners` holds the partner banners. | [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) |
 | `public_read_counts` | Dashboard read counts | Daily public API reads per post and page (day, resource, resource_id, reads); no cookies, no IP or user agent. | [ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) |
 | Loco's queue table | Durable jobs | Created by Loco's Postgres queue, at every start and by `backend3-cli db migrate` after the migrations, whose set-up waits at most 2 s for its locks (ADR 0076). | [ADR 0016](adr/0016-no-redis-in-memory-cache-postgres-queue-cronjob-tasks.md), [ADR 0075](adr/0075-loco-s-job-queue-table-set-up-after-the-migrations.md), [ADR 0076](adr/0076-a-bounded-lock-wait-for-the-job-queue-s-set-up-after-the-mig.md) |
 
@@ -582,6 +582,7 @@ ADRs 0001 to 0024 were accepted on 2026-10-24. ADR 0013 was accepted once the ma
 | [0079](adr/0079-a-bounded-lock-wait-for-the-migrations-of-db-migrate.md) | A bounded lock wait for the migrations of `db migrate` | Accepted | Every migration that `db migrate` applies waits at most 2 s for each lock and then gives up, rolled back, with an error that names it, its lock and its table, so a table's writers wait behind a migration's lock request for at most that long; the bound is a key of its own beside ADR 0076's (D263). |
 | [0080](adr/0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) | A menu move locked to its own list, not a content update | Accepted | Amends ADR 0018 §3.3 and ADR 0011 §2 and §4: a move of a menu item among its siblings locks only the live items of its own list, `FOR NO KEY UPDATE`, under `READ COMMITTED` (D261), and writes one `reorder` entry, no revision, and leaves `updated_at`, `updated_by` and the version alone (D262). |
 | [0081](adr/0081-what-an-anonymised-account-keeps.md) | What an anonymised account keeps | Accepted | Amends ADR 0011 §6 and §8: an account's permanent delete leaves the sign-in throttle's counters to their daily purge (D253) and the issuer of the credentials that it issued for others (D254); its row keeps `pid`, `token_version`, `last_login_at` and the created and updated columns (D255); the client address goes from the entries whose actor it is and from its failed sign-ins and locks, not from those that others wrote about it (D256); the notice after it is the shared one (D257). |
+| [0082](adr/0082-the-partner-banners-order-kept-dense-not-a-content-update.md) | The partner banners' order kept dense, not a content update | Proposed | Reads ADR 0080 for the partner banners and would amend ADR 0011 §2 and §4 for them, and ADR 0019 §5 for the rules of their `position`: dense places `0..n-1`, a create and a restore last, a delete closing its gap, and a move under row locks of every live banner that writes one `reorder` entry, no revision, and leaves `updated_at`, `updated_by` and the version alone. The pull request that builds the banners waits for its acceptance (ADR 0001 §6). |
 
 ## Specs
 

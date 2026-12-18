@@ -4,6 +4,8 @@ mod activity_log;
 mod authors;
 mod authors_trash;
 mod authors_write;
+mod banners;
+mod banners_order;
 mod canteen_days;
 mod colleagues;
 mod colleagues_write;

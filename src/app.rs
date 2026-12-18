@@ -179,7 +179,7 @@ use crate::{
     },
     log_writer::{DroppedLines, LogWriter},
     models::{
-        authors, canteen_day_dishes, canteen_days, colleagues, dishes, events, labels,
+        authors, banners, canteen_day_dishes, canteen_days, colleagues, dishes, events, labels,
         login_throttle_accounts, login_throttle_addresses, menu_items, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
@@ -911,7 +911,7 @@ impl Hooks for App {
     ///
     /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`,
     /// `menu_items`, `pages`, `colleagues`, `events`, `canteen_day_dishes`,
-    /// `canteen_days` and `dishes`, each before the tables it references: a
+    /// `canteen_days`, `dishes` and `banners`, each before the tables it references: a
     /// menu item references its page, and its parent in its own table, which
     /// one `DELETE` empties together (the `RESTRICT` key is checked at the
     /// end of the statement), and a canteen day's dish link references its
@@ -931,6 +931,7 @@ impl Hooks for App {
         truncate_table(&ctx.db, canteen_day_dishes::Entity).await?;
         truncate_table(&ctx.db, canteen_days::Entity).await?;
         truncate_table(&ctx.db, dishes::Entity).await?;
+        truncate_table(&ctx.db, banners::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
         Ok(())

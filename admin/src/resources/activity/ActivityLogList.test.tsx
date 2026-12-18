@@ -364,6 +364,7 @@ describe("the filters of the log", () => {
       "Menüpont",
       "Munkatárs",
       "Oldal",
+      "Partnerbanner",
       "Szerző",
     ])
   })

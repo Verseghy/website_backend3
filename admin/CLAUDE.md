@@ -39,7 +39,14 @@ ADR 0005 (bindings) before changing anything here.
   A form that needs a file of the library opens
   `src/resources/media/MediaLibraryPicker.tsx` with the kinds it takes, and
   stores the picked entry's `src`, never its `public_url` (ADR 0015 §3). Its
-  `refuse` shows why a file of those kinds cannot be used.
+  `refuse` shows why a file of those kinds cannot be used. A record field
+  that the server keeps as the file's path in the library, such as a partner
+  banner's image, is a `LibraryImageInput`
+  (`src/resources/LibraryImageInput.tsx`) instead: it stores the picked
+  entry's `id`, the path below `uploads/`, and shows the image from
+  `/storage/` (`libraryFileSrc`); without `manage media` it offers no picker
+  and its help text says so, with a text of its own for a form that holds no
+  image yet, such as a create page.
   Beside ra-core's methods the provider has backend3's own (ADR 0011 §8),
   so far a record's history, `getRevisions`, `getRevisionFields` and
   `getActivity` (`src/data-provider/history-methods.ts`), registered with
@@ -74,7 +81,10 @@ ADR 0005 (bindings) before changing anything here.
   (`src/data-provider/sign-in-lock-methods.ts`), and `getTree`, a
   resource's whole tree, and `moveInTree`, the move of a record among its
   siblings, which answers the whole tree (`src/data-provider/tree-methods.ts`),
-  registered with `createTreeHandlers`. They are called through
+  registered with `createTreeHandlers`, and `moveInList`, the move of a record
+  to an index of a flat list whose order the editors set by hand, which
+  answers the moved record (`src/data-provider/list-order-methods.ts`),
+  registered with `createListOrderHandlers`. They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
   and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
@@ -113,6 +123,16 @@ ADR 0005 (bindings) before changing anything here.
   `src/resources/menu-items/MenuTree.tsx`. Its `<Resource>` has only `list`,
   with `hasCreate` and `hasEdit`: the screen routes `create/*` and `:id/*`
   to its pane itself, and ra-core's own routes for them would hide the tree.
+  A flat list whose order the editors set by hand (the partner banners,
+  ADR 0082) shows each record's place in a column of
+  `ListOrderButtons` (`src/resources/ListOrderButtons.tsx`), with „Fel” and
+  „Le” behind the `edit` gate, only in the list's own order (by the place,
+  ascending, with no search, trash or other filter: `inOwnOrder`), where the
+  rows on screen are neighbours; a record of the trash shows no place, since
+  the one it kept may be a live record's by now. A press sends `moveInList`
+  with the index one above or below, holds every row's buttons until the
+  answer, and then reads the resource's lists and the record's history
+  again; a refused move shows its message.
 - **Trash.** A resource with a trash gets its screens from
   `src/resources/trash/` (parity NEW-05, SHR-12; ADR 0011 §8): `TrashFilter`,
   the „Lomtár” button of the list's `filters`; `TrashDataTable` instead of the

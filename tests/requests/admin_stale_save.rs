@@ -4,7 +4,8 @@
 //! unless it says `overwrite: true`.
 //!
 //! What every resource shares is checked for each of them in turn (labels,
-//! authors, posts, pages, menu items, dishes, colleagues, accounts, events):
+//! authors, posts, pages, menu items, dishes, colleagues, accounts, events,
+//! partner banners):
 //! the record's answers carry its stored version, a save based on it goes
 //! through and answers the next one, a save based on an older one is refused,
 //! a save that changes no field included, and an overwrite on purpose replaces
@@ -65,10 +66,11 @@ enum Resource {
     Colleagues,
     Users,
     Events,
+    Banners,
 }
 
 impl Resource {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -78,6 +80,7 @@ impl Resource {
         Self::Colleagues,
         Self::Users,
         Self::Events,
+        Self::Banners,
     ];
 
     /// The resource's table.
@@ -92,6 +95,7 @@ impl Resource {
             Self::Colleagues => "colleagues",
             Self::Users => "users",
             Self::Events => "events",
+            Self::Banners => "banners",
         }
     }
 
@@ -105,6 +109,7 @@ impl Resource {
     const fn text_field(self) -> &'static str {
         match self {
             Self::Posts | Self::Pages | Self::Events => "title",
+            Self::Banners => "alt",
             _ => "name",
         }
     }
@@ -147,6 +152,7 @@ impl Resource {
             ],
             Self::Users => &["name", "email", "roles", "extra_permissions"],
             Self::Events => &["title", "description", "color", "starts_at", "ends_at"],
+            Self::Banners => &["image", "alt", "link", "height", "visible"],
         };
         let mut body = serde_json::Map::new();
         for member in members {
@@ -192,6 +198,11 @@ impl Resource {
                 "/api/admin/events",
                 json!({"title": "Tanévnyitó", "description": null, "color": "#1E88E5",
                        "starts_at": "2026-09-01 08:00:00", "ends_at": "2026-09-01 09:00:00"}),
+            ),
+            Self::Banners => (
+                "/api/admin/banners",
+                json!({"image": "uploads/partnerek/logo.png", "alt": "Partner iskola",
+                       "link": "/pages/partner", "height": null, "visible": true}),
             ),
         };
         let response = send_raw(

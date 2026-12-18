@@ -45,9 +45,11 @@
  * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”), of the
  * events („Események”), of the menu items („Információk menü”, a tree with
  * the forms beside it), of the canteen's dishes („Ételek”) and of the
- * colleagues („Munkatársak”), the lists of the canteen days („Menzanapok”),
- * the roles („Szerepkörök”) and the permissions („Jogosultságok”), the media
- * library („Médiatár”), the global trash („Lomtár”), and the activity log
+ * colleagues („Munkatársak”), the list and the create and edit forms of
+ * the partner banners („Partnerbannerek”), with „Fel” and „Le” in the
+ * list, the lists of the canteen days („Menzanapok”), the roles
+ * („Szerepkörök”) and the permissions („Jogosultságok”), the media library
+ * („Médiatár”), the global trash („Lomtár”), and the activity log
  * („Tevékenységnapló”).
  */
 import type { QueryClient } from "@tanstack/react-query"
@@ -94,6 +96,9 @@ import {
   ColleagueEdit,
 } from "@/resources/colleagues/ColleagueForm"
 import { ColleagueList } from "@/resources/colleagues/ColleagueList"
+import { BANNERS_RESOURCE } from "@/resources/banners/banner-handlers"
+import { BannerCreate, BannerEdit } from "@/resources/banners/BannerForm"
+import { BannerList } from "@/resources/banners/BannerList"
 import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
 import { DishCreate, DishEdit } from "@/resources/dishes/DishForm"
 import { DishList } from "@/resources/dishes/DishList"
@@ -319,6 +324,13 @@ export function AdminApp({
         recordRepresentation="name"
       />
       <Resource name={CANTEEN_DAYS_RESOURCE} list={CanteenDayList} />
+      <Resource
+        name={BANNERS_RESOURCE}
+        list={BannerList}
+        create={BannerCreate}
+        edit={BannerEdit}
+        recordRepresentation="alt"
+      />
       <Resource name={ROLES_RESOURCE} list={RoleList} />
       <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />
       <Resource

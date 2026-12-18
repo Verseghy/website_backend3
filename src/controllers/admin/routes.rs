@@ -122,7 +122,7 @@ use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, account, activity, auth, authors, authz, canteen_days, colleagues,
+    JSON_BODY_LIMIT, account, activity, auth, authors, authz, banners, canteen_days, colleagues,
     credentials, dishes, error_response, events, history, labels, media_library, menu_items,
     origin, pages, post_links, posts,
     session::{
@@ -620,6 +620,62 @@ pub fn table() -> Vec<AdminRoute> {
             history::activity::<models::dishes::Entity>,
         )
         .serving("dishes", &[AccessAction::History]),
+        // The partner banners (NEW-02; ADR 0019 §5, ADR 0082): every route
+        // `edit banners` (ADR 0007 §4), the move and the history included,
+        // and the permanent delete the `admin` role only (ADR 0007 §2). The
+        // form's image picker reads the media library's own routes, which ask
+        // for `manage media`: that is the `manage media` that ADR 0007 §8 and
+        // ADR 0019 §5 name for editing banners, and no route here asks it.
+        AdminRoute::get("/banners", banners::READ, banners::list)
+            .serving("banners", &[AccessAction::List]),
+        AdminRoute::get("/banners/{id}", banners::READ, banners::show)
+            .serving("banners", &[AccessAction::Show]),
+        AdminRoute::post("/banners", banners::WRITE, banners::create)
+            .serving("banners", &[AccessAction::Create]),
+        AdminRoute::put("/banners/{id}", banners::WRITE, banners::update)
+            .serving("banners", &[AccessAction::Edit]),
+        // „Fel” and „Le” change no field of the banner, but the access map
+        // offers them with the edit, as it offers a menu item's move.
+        AdminRoute::post("/banners/{id}/move", banners::WRITE, banners::move_banner)
+            .serving("banners", &[AccessAction::Edit]),
+        AdminRoute::delete("/banners/{id}", banners::WRITE, banners::delete)
+            .serving("banners", &[AccessAction::Delete]),
+        AdminRoute::post("/banners/{id}/restore", banners::WRITE, banners::restore)
+            .serving("banners", &[AccessAction::Restore]),
+        AdminRoute::post("/banners/{id}/purge", banners::PURGE, banners::purge)
+            .serving("banners", &[AccessAction::Purge]),
+        // The delete and the restore again, for the selected rows of the list
+        // (ADR 0056).
+        AdminRoute::post(
+            "/banners/delete",
+            banners::WRITE,
+            trash::delete_ids::<banners::BannerTrash>,
+        )
+        .serving("banners", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/banners/restore",
+            banners::WRITE,
+            trash::restore_ids::<banners::BannerTrash>,
+        )
+        .serving("banners", &[AccessAction::Restore]),
+        AdminRoute::get(
+            "/banners/{id}/revisions",
+            banners::HISTORY,
+            history::revisions::<models::banners::Entity>,
+        )
+        .serving("banners", &[AccessAction::History]),
+        AdminRoute::get(
+            "/banners/{id}/revisions/{no}",
+            banners::HISTORY,
+            history::revision::<models::banners::Entity>,
+        )
+        .serving("banners", &[AccessAction::History]),
+        AdminRoute::get(
+            "/banners/{id}/activity",
+            banners::HISTORY,
+            history::activity::<models::banners::Entity>,
+        )
+        .serving("banners", &[AccessAction::History]),
         // The canteen days (CAN-01): the list and the record, `edit
         // canteens` (ADR 0007 §4), under the table's name `canteen_days` in
         // the access map and the hyphenated `/canteen-days` here. The
@@ -1874,6 +1930,81 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn banners_are_read_and_written_with_edit_banners_and_purged_by_admins() {
+        // ADR 0007 §4: the partner banners ask `edit banners` for every
+        // operation, the move and the history included, and not `manage
+        // media`, which only the form's picker asks, through the media
+        // library's own routes (ADR 0007 §8); the permanent delete asks for
+        // the `admin` role (ADR 0007 §2, ADR 0011 §6).
+        use crate::domain::authz::Permission;
+        let edit = Requirement::Permission(Permission::EditBanners);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/banners"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                let [served] = route.serves() else {
+                    panic!("{} serves one row", route.path());
+                };
+                assert_eq!(served.resource, "banners", "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    served.actions,
+                )
+            })
+            .collect();
+        let expected = [
+            (Method::GET, "", edit, &[AccessAction::List][..]),
+            (Method::GET, "/{id}", edit, &[AccessAction::Show][..]),
+            (Method::POST, "", edit, &[AccessAction::Create][..]),
+            (Method::PUT, "/{id}", edit, &[AccessAction::Edit][..]),
+            // „Fel” and „Le” go with the edit in the access map, as a menu
+            // item's move does (ADR 0082).
+            (Method::POST, "/{id}/move", edit, &[AccessAction::Edit][..]),
+            (Method::DELETE, "/{id}", edit, &[AccessAction::Delete][..]),
+            (
+                Method::POST,
+                "/{id}/restore",
+                edit,
+                &[AccessAction::Restore][..],
+            ),
+            (
+                Method::POST,
+                "/{id}/purge",
+                Requirement::AdminRole,
+                &[AccessAction::Purge][..],
+            ),
+            // The selected rows of the list (ADR 0056).
+            (Method::POST, "/delete", edit, &[AccessAction::Delete][..]),
+            (Method::POST, "/restore", edit, &[AccessAction::Restore][..]),
+            (
+                Method::GET,
+                "/{id}/revisions",
+                edit,
+                &[AccessAction::History][..],
+            ),
+            (
+                Method::GET,
+                "/{id}/revisions/{no}",
+                edit,
+                &[AccessAction::History][..],
+            ),
+            (
+                Method::GET,
+                "/{id}/activity",
+                edit,
+                &[AccessAction::History][..],
+            ),
+        ]
+        .map(|(method, below, asks, actions)| {
+            (method, format!("/api/admin/banners{below}"), asks, actions)
+        });
+        assert_eq!(declared, expected);
     }
 
     #[test]

@@ -1795,6 +1795,25 @@ data-provider method is `moveInTree` (`createTreeHandlers`), and
 the move at once and then show the server's tree, or roll it back with the
 Hungarian message (`src/components/tree/MoveButtons.tsx`).
 
+A flat list whose order the editors set by hand, so far the partner banners
+(`POST /banners/{id}/move` with `{index}`, `src/controllers/admin/banners.rs`,
+parity NEW-02), follows the same plan over one list, the live records
+(ADR 0082, which reads ADR 0080 for them): the live records hold `0..n-1`
+under a partial unique index of the live rows; a create and a restore put a
+record last under `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE`; a move and a
+delete run at `READ COMMITTED` and lock every live record `FOR NO KEY
+UPDATE`, in id order, before they read the positions; a delete renumbers
+the live records after its own `UPDATE`, so it closes its gap; and a move
+writes the two steps of `domain::tree` and one `reorder` entry, no
+revision, leaves the audit columns and the version alone, writes nothing
+when it changes no position, and answers the moved record. The record's
+revision snapshot holds no position. In the admin the data-provider method
+is `moveInList` (`createListOrderHandlers` of
+`src/data-provider/list-order-handlers.ts`), and the list shows the place
+with „Fel” and „Le” in a column of `ListOrderButtons`
+(`src/resources/ListOrderButtons.tsx`), only in the list's own order, and
+no place for a record of the trash, whose kept place a live record may hold.
+
 **Links to the public website.** An absolute link that an editor copies or
 sends is built by a function of `src/domain/public_urls.rs` on
 `settings.public_site_url`, never on `media.public_base_url` (the public API's
@@ -2080,7 +2099,8 @@ updates, and both answer the saved record as the record route sends it.
     that it sent. A create, a trash step and a bulk step state no version,
     and neither does a draft's new preview token, which is no content update
     and moves no version (ADR 0068), or a menu item's move among its
-    siblings, which moves none either (ADR 0080 §2), or the issue of an
+    siblings, which moves none either (ADR 0080 §2), or a partner banner's
+    move in its list, which moves none either (ADR 0082), or the issue of an
     account's reset link or temporary password, an account event that leaves
     `updated_at` alone (ADR 0011 §4), or an account's „Zárolás feloldása”, an
     account event that writes no column of the account (ADR 0011 §4,

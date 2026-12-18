@@ -368,6 +368,14 @@ export const hu = {
         load: "Újabb változat betöltése",
         overwrite: "Mentés így is",
       },
+      // An image of the media library that a record names by its path, such
+      // as a partner banner's (`LibraryImageInput`); `path` is the path.
+      library_image: {
+        choose: "Kép kiválasztása a médiatárból",
+        replace: "Másik kép választása a médiatárból",
+        current: "A kiválasztott kép",
+        path: "Fájl: %{path}",
+      },
       // The list of a record's images, such as a post's gallery.
       gallery: {
         add: "Képek hozzáadása",
@@ -749,6 +757,54 @@ export const hu = {
       // One dish of the list's cell: its course (`enums.dish_course`) and
       // its name.
       dish: "%{course}: %{name}",
+    },
+    // The partner banners of the home page (ADR 0019 §5, ADR 0082).
+    banners: {
+      name: "Partnerbanner |||| Partnerbannerek",
+      fields: {
+        // The image of the media library, shown as a thumbnail in the list.
+        image: "Kép",
+        alt: "Alternatív szöveg",
+        // An address on the site or elsewhere: the „link”, as on the menu
+        // item form (ADR 0021 §6: one term per concept).
+        link: "Link",
+        height: "Magasság",
+        visible: "Látható a honlapon",
+        // The place in the list, with „Fel” and „Le” (`order`).
+        position: "Sorrend",
+      },
+      // The help texts under the inputs (SHR-08). The image's button takes
+      // no `aria-required`, so its help says that it is required.
+      help: {
+        image:
+          "Kötelező. A kép a médiatárból választható; új képet előbb a Médiatárba tölts fel.",
+        // For an account without „Médiatár kezelése”: on the edit page, which
+        // holds an image, and on the create page, which holds none.
+        image_no_picker:
+          "Kötelező. Másik képet csak a »Médiatár kezelése« jogosultsággal lehet választani.",
+        image_no_picker_empty:
+          "Kötelező. Képet csak a »Médiatár kezelése« jogosultsággal lehet választani, ezért új partnerbannert is csak azzal lehet felvenni.",
+        alt: "Ezt olvassa fel a képernyőolvasó, és ez látszik, ha a kép nem töltődik be: általában a partner neve.",
+        link: "A honlap egy címe perjellel kezdve, például /pages/partnereink, vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel.",
+        height:
+          "Képpontban, 1 és 1000 között. Üresen hagyva a kép a saját magasságában látszik.",
+        visible:
+          "Kikapcsolva a partnerbanner megmarad, de a honlap nem mutatja. Az új partnerbanner a lista végére kerül.",
+      },
+      // The list's „Fel” and „Le” (ADR 0082); `name` is the banner's
+      // alternative text, `place` its place from 1.
+      order: {
+        up: "Fel",
+        up_help: "„%{name}” mozgatása egy hellyel feljebb",
+        down: "Le",
+        down_help: "„%{name}” mozgatása egy hellyel lejjebb",
+        place: "%{place}.",
+      },
+      // The height column: a height in pixels, or the image's own.
+      pixels: "%{height} px",
+      natural_height: "Eredeti",
+      // The image column of a stored path that names no file of the library.
+      no_image: "Nincs kép",
     },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
@@ -1665,6 +1721,17 @@ export const hu = {
     // that a loaded revision brought back.
     field_unavailable_record:
       "Olyan elem is ki van választva, amely a lomtárban van, vagy már törölték. Vedd le, vagy válassz helyette másikat!",
+    // A whole number outside its range, such as a partner banner's height
+    // in pixels; `min` and `max` are the bounds, both allowed.
+    field_out_of_range: "%{min} és %{max} közötti egész szám legyen.",
+    // A link that is neither a path of the public site nor a web address,
+    // such as a partner banner's.
+    field_invalid_link:
+      "A link a honlap egy címe legyen, „/” jellel kezdve (például /pages/partnereink), vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel.",
+    // An image that is not a picture of the media library, which only a
+    // stale form or a script sends: the picker offers nothing else.
+    field_invalid_library_image:
+      "Ez nem a médiatár egyik képe. Válassz egy képet a médiatárból!",
     // A save that was loaded from a revision which the record does not have.
     // It belongs to no input, so it is a notification; the button that it
     // names is in the notice above the form (`history.revert.undo`).

@@ -3979,6 +3979,198 @@
       "record": null,
       "access": [],
       "expected": false
+    },
+    {
+      "name": "edit banners alone lists the banners",
+      "permissions": ["edit banners"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit banners alone shows a banner",
+      "permissions": ["edit banners"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "show",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit banners alone creates a banner",
+      "permissions": ["edit banners"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "create",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit banners alone edits a banner, and moves it with the edit",
+      "permissions": ["edit banners"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit banners alone may delete a banner",
+      "permissions": ["edit banners"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit banners alone may restore a banner",
+      "permissions": ["edit banners"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit banners alone reads a banner's history",
+      "permissions": ["edit banners"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit banners alone may not purge a banner",
+      "permissions": ["edit banners"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "the admin role may purge a banner",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "banners",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "restore",
+        "purge",
+        "history"
+      ],
+      "expected": true
+    },
+    {
+      "name": "every permission without the admin role may not purge a banner",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "manage media alone, the image picker's permission, lists no banners",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a writer may not delete a banner",
+      "permissions": [
+        "edit posts",
+        "edit labels",
+        "edit authors",
+        "manage media"
+      ],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a secretary may not restore a banner",
+      "permissions": [
+        "edit events",
+        "edit canteens",
+        "edit colleagues"
+      ],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "view logs alone reads no banner's history",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "banners",
+      "action": "history",
+      "record": { "id": 7 },
+      "access": [],
+      "expected": false
     }
   ]
 }

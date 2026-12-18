@@ -23,6 +23,10 @@ import {
   createAuthorHandlers,
 } from "./authors/author-handlers"
 import {
+  BANNERS_RESOURCE,
+  createBannerHandlers,
+} from "./banners/banner-handlers"
+import {
   CANTEEN_DAYS_RESOURCE,
   createCanteenDayHandlers,
 } from "./canteen-days/canteen-day-handlers"
@@ -69,6 +73,7 @@ export function createResourceHandlers(): Readonly<
     [EVENTS_RESOURCE]: createEventHandlers(),
     [DISHES_RESOURCE]: createDishHandlers(),
     [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers(),
+    [BANNERS_RESOURCE]: createBannerHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
     [USERS_RESOURCE]: createUserHandlers(),

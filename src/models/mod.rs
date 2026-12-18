@@ -10,6 +10,9 @@
 //! - [`activity_log`]: the append-only activity log (ADR 0011 §5).
 //! - [`authors`]: the post authors (parity AUT-01), with the live-row finders
 //!   every read of them goes through (ADR 0011 §3).
+//! - [`banners`]: the partner banners of the home page (parity NEW-02), with
+//!   the live-row finders every read of them goes through (ADR 0011 §3), their
+//!   writes under the safety net (ADR 0011 §7), their order and their trash.
 //! - [`canteen_day_dishes`]: the dishes of each canteen day, one row per day
 //!   and dish in its slot (ADR 0018 §4.1).
 //! - [`canteen_days`]: the canteen's days (parity CAN-01), with the live-row
@@ -106,6 +109,7 @@
 pub mod _entities;
 pub mod activity_log;
 pub mod authors;
+pub mod banners;
 pub mod canteen_day_dishes;
 pub mod canteen_days;
 pub mod colleagues;

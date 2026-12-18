@@ -793,6 +793,12 @@ pub struct ResourceAccess {
 ///   canteens` („Menza szerkesztése”), which covers the dishes and the
 ///   canteen days (ADR 0007 §4), the „Ételek” screen. The trash adds its
 ///   actions with its routes.
+/// - `banners`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit banners` („Partnerbannerek szerkesztése”, ADR 0007
+///   §4), the „Partnerbannerek” screen, and `purge`, for the `admin` role.
+///   „Fel” and „Le”, the move of a banner, come with `edit`, as a menu
+///   item's move does. The form's image picker reads the media library,
+///   whose `media` row asks for `manage media` of its own.
 /// - `canteen_days`: `list` and `show`, for `edit canteens`, the
 ///   „Menzanapok” screen, under the table's name while its routes are under
 ///   `/canteen-days`. The single-day form, the week editor, the trash and the
@@ -1129,6 +1135,40 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "banners",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditBanners)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditBanners)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditBanners)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditBanners)],
+            ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditBanners)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditBanners)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditBanners)],
             ),
         ],
     },

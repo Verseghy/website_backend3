@@ -1,7 +1,7 @@
 //! The stale-save guard on the locked row (`models::stale_save`, ADR 0064),
 //! for each entity that an admin form edits: the labels, the authors, the
-//! posts, the pages, the menu items, the dishes, the colleagues, the accounts
-//! and the events.
+//! posts, the pages, the menu items, the dishes, the colleagues, the accounts,
+//! the events and the partner banners.
 //!
 //! `lock_and_check` lets a save based on the stored version through and
 //! refuses one based on any other version, older or not, with the
@@ -17,7 +17,7 @@
 use backend3::{
     domain::authz::Role,
     models::{
-        authors, colleagues, dishes, events, labels, menu_items, pages, posts,
+        authors, banners, colleagues, dishes, events, labels, menu_items, pages, posts,
         stale_save::{self, BasedOn, RecordChanged, Versioned, lock_and_check},
         users,
     },
@@ -47,10 +47,11 @@ enum Table {
     Colleagues,
     Users,
     Events,
+    Banners,
 }
 
 impl Table {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -60,6 +61,7 @@ impl Table {
         Self::Colleagues,
         Self::Users,
         Self::Events,
+        Self::Banners,
     ];
 
     /// The table's name.
@@ -74,6 +76,7 @@ impl Table {
             Self::Colleagues => "colleagues",
             Self::Users => "users",
             Self::Events => "events",
+            Self::Banners => "banners",
         }
     }
 
@@ -113,6 +116,12 @@ impl Table {
                  VALUES ('Esemény {number}', '#1E88E5', \
                  TIMESTAMPTZ '2026-09-01 06:00:00+00' + interval '{number} days', \
                  TIMESTAMPTZ '2026-09-01 07:00:00+00' + interval '{number} days') \
+                 RETURNING id"
+            ),
+            // Each at its own place in the one list of banners.
+            Self::Banners => format!(
+                "INSERT INTO banners (image, alt, link, position) \
+                 VALUES ('uploads/partner-{number}.png', 'Partner {number}', '/', {number}) \
                  RETURNING id"
             ),
             Self::Users => {
@@ -185,6 +194,7 @@ impl Table {
             Self::Colleagues => lock_and_check::<colleagues::Entity>(txn, id, based_on).await,
             Self::Users => lock_and_check::<users::Entity>(txn, id, based_on).await,
             Self::Events => lock_and_check::<events::Entity>(txn, id, based_on).await,
+            Self::Banners => lock_and_check::<banners::Entity>(txn, id, based_on).await,
         }
     }
 }
