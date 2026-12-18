@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use crate::support::{
     admin_probe::{account_with, session_token},
+    stale_save::unversioned,
     with_server,
 };
 
@@ -176,13 +177,15 @@ async fn an_account_is_answered_with_its_allow_listed_members_and_no_secret() {
             "roles": ["writer", "supervisor"],
             "extra_permissions": ["edit events", "view logs"],
             "active": false,
+            // Whether two-factor is on, and nothing else of it.
+            "totp_enabled": true,
             "last_login_at": "2026-10-24T12:05:00Z",
             "deleted_at": null,
         });
 
         let list = get(&server, &ctx, LIST, Some(&editor)).await;
         assert_eq!(
-            list.json::<Value>(),
+            unversioned(list.json::<Value>()),
             json!({
                 "data": [
                     expected,
@@ -193,6 +196,7 @@ async fn an_account_is_answered_with_its_allow_listed_members_and_no_secret() {
                         "roles": [],
                         "extra_permissions": ["edit users"],
                         "active": true,
+                        "totp_enabled": false,
                         "last_login_at": null,
                         "deleted_at": null,
                     },
@@ -203,7 +207,7 @@ async fn an_account_is_answered_with_its_allow_listed_members_and_no_secret() {
         let record = get(&server, &ctx, &format!("{LIST}/{}", full.id), Some(&editor)).await;
         assert_eq!(record.status_code(), StatusCode::OK);
         assert_eq!(record.header("cache-control"), "no-store");
-        assert_eq!(record.json::<Value>(), expected);
+        assert_eq!(unversioned(record.json::<Value>()), expected);
 
         let pid = full.pid.to_string();
         for text in [list.text(), record.text()] {

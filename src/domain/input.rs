@@ -25,16 +25,23 @@
 //! - **Empty optional text is NULL** (SHR-09): an optional text field that is
 //!   absent, empty or only white space is stored as NULL, never as `''`, so
 //!   "no value" has one form in the database ([`optional_text`]).
+//! - **A field that names another record names a live one** (POS-H11). Only
+//!   the database knows which records are live, so the model checks it
+//!   (`models::posts` is the first) and refuses with the shared rule
+//!   [`FieldRule::UnavailableRecord`].
 //! - **Every column limit is checked here first** (SHR-13): a value that the
 //!   database would refuse is refused with a field error before any
 //!   statement runs, so the editor sees a message at the input and never a
 //!   server error. The length limits of ADR 0009 live in domain validation,
 //!   not in the schema, and are counted in characters (Unicode scalar
 //!   values), as PostgreSQL's `length()` counts them; a colour is checked
-//!   against the `#rrggbb` form of its CHECK ([`is_color`]); and the one
-//!   character a PostgreSQL `text` value cannot hold, U+0000, is refused in
-//!   every text field, where the database would fail the whole statement
-//!   ([`NUL`]).
+//!   against the `#rrggbb` form of its CHECK ([`is_color`]); a calendar day
+//!   must have a Budapest midnight that can be stored ([`stored_day`]); an
+//!   event's Europe/Budapest wall time must name an instant that the clocks
+//!   show, in whole seconds ([`stored_wall_time`]); and
+//!   the one character a PostgreSQL `text` value cannot hold, U+0000, is
+//!   refused in every text field, where the database would fail the whole
+//!   statement ([`NUL`]).
 //!
 //! Each function checks one field and returns the first rule it breaks, in a
 //! fixed order (required, then the characters, then the length), so the same
@@ -43,6 +50,13 @@
 //! ADR 0021 §4 names one field.
 
 use std::fmt;
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+
+use super::{
+    budapest::{self, CHRONO_TZ_LAST_CHANGE_YEAR},
+    date_text,
+};
 
 /// The one character that a PostgreSQL `text` value cannot hold: a value
 /// with it fails the whole statement ("invalid byte sequence for encoding
@@ -60,10 +74,33 @@ pub enum FieldRule {
         /// The most characters the field takes.
         max: usize,
     },
+    /// The trimmed text is shorter than `min` characters, though not empty
+    /// (an empty one is [`FieldRule::Required`]).
+    TooShort {
+        /// The fewest characters the field takes.
+        min: usize,
+    },
     /// The text holds [`NUL`], which the database cannot store.
     InvalidCharacter,
     /// The colour is not `#rrggbb` ([`is_color`]).
     InvalidColor,
+    /// The calendar day has no Budapest midnight that can be stored
+    /// ([`stored_day`]).
+    InvalidDay {
+        /// The last year whose days can be stored.
+        max_year: i32,
+    },
+    /// The Europe/Budapest wall time has no instant that can be stored
+    /// ([`stored_wall_time`]).
+    InvalidTime,
+    /// The text is no e-mail address that the sign-in screen takes
+    /// ([`is_email`]).
+    InvalidEmail,
+    /// The image is neither the record's own nor one of its revisions'. Only
+    /// the model can tell (`models::owned_files::kept_image`).
+    UnknownImage,
+    /// The field names a record that does not exist or is in the trash.
+    UnavailableRecord,
 }
 
 impl fmt::Display for FieldRule {
@@ -77,10 +114,28 @@ impl fmt::Display for FieldRule {
             Self::TooLong { max } => {
                 write!(formatter, "is longer than {max} characters once trimmed")
             }
+            Self::TooShort { min } => {
+                write!(formatter, "is shorter than {min} characters once trimmed")
+            }
             Self::InvalidCharacter => {
                 formatter.write_str("holds the character U+0000, which cannot be stored")
             }
             Self::InvalidColor => formatter.write_str("is not a colour of the form #rrggbb"),
+            Self::InvalidDay { max_year } => write!(
+                formatter,
+                "is a day that cannot be stored: one after {max_year}, or one of the few before \
+                 1984 without a Budapest midnight"
+            ),
+            Self::InvalidTime => formatter.write_str(
+                "is a Europe/Budapest wall time that cannot be stored: one that the clocks skip \
+                 when summer time starts, or one that is not a whole second",
+            ),
+            Self::InvalidEmail => formatter.write_str("is not an e-mail address"),
+            Self::UnknownImage => formatter
+                .write_str("is not the address of an image that the record has or once had"),
+            Self::UnavailableRecord => {
+                formatter.write_str("names a record that does not exist or is in the trash")
+            }
         }
     }
 }
@@ -185,6 +240,33 @@ pub fn is_color(text: &str) -> bool {
         .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
+/// Whether `text` is an e-mail address as HTML defines a valid one: ASCII
+/// letters, digits and some punctuation before one `@`, and after it one or
+/// more labels of 1 to 63 ASCII letters, digits and inner hyphens, with a dot
+/// between two of them.
+///
+/// - `text`: the text to check, already trimmed.
+///
+/// It is the rule of `<input type="email">`, which the sign-in screen uses.
+/// Chromium turns an accented domain typed there into its `xn--` form, so an
+/// account with another kind of address could not sign in with it.
+#[must_use]
+pub fn is_email(text: &str) -> bool {
+    let is_local =
+        |byte: u8| byte.is_ascii_alphanumeric() || b".!#$%&'*+/=?^_`{|}~-".contains(&byte);
+    let is_label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    text.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && local.bytes().all(is_local) && domain.split('.').all(is_label)
+    })
+}
+
 /// The value of a required text field: `raw`, trimmed ([`trim`]).
 ///
 /// - `field`: the field's name, as the request DTO spells it.
@@ -205,6 +287,36 @@ pub fn required_text(field: &'static str, raw: &str, max: usize) -> Result<Strin
     }
     check_text(field, text, max)?;
     Ok(text.to_owned())
+}
+
+/// The value of a required text field with a least length: `raw`, trimmed
+/// ([`trim`]), of `min` to `max` characters ([`char_count`]).
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `raw`: the text as the request sent it.
+/// - `min`: the fewest characters the field takes once trimmed, from 1; a
+///   page's title takes 2, as backend1's rule did (ADR 0018 §2.1).
+/// - `max`: the most characters the field takes once trimmed, not below
+///   `min`.
+///
+/// The rules come in [`required_text`]'s order, and the least length last:
+/// a text that is too short is never also too long.
+///
+/// # Errors
+///
+/// The [`FieldError`] of [`required_text`], and [`FieldRule::TooShort`] when
+/// the trimmed text has fewer than `min` characters.
+pub fn required_text_between(
+    field: &'static str,
+    raw: &str,
+    min: usize,
+    max: usize,
+) -> Result<String, FieldError> {
+    let text = required_text(field, raw, max)?;
+    if char_count(&text) < min {
+        return Err(FieldError::new(field, FieldRule::TooShort { min }));
+    }
+    Ok(text)
 }
 
 /// The value of an optional text field: `raw`, trimmed ([`trim`]), or
@@ -259,6 +371,88 @@ pub fn color(field: &'static str, raw: &str) -> Result<String, FieldError> {
     Ok(text.to_owned())
 }
 
+/// The value of a calendar-day field: the Europe/Budapest midnight of `day`,
+/// the instant that the column stores (ADR 0010 point 2).
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `day`: the day as the request sent it.
+///
+/// # Errors
+///
+/// A [`FieldError`] on `field` with [`FieldRule::InvalidDay`] for a day that
+/// [`budapest::date_to_stored_midnight`] refuses: one after
+/// [`CHRONO_TZ_LAST_CHANGE_YEAR`] (ADR 0041 §2), or one of the few days
+/// before 1984 on which the clocks skipped 00:00. One rule for both: an
+/// editor meets either only through a mistyped year, and fixes it the same
+/// way.
+pub fn stored_day(field: &'static str, day: NaiveDate) -> Result<DateTime<Utc>, FieldError> {
+    budapest::date_to_stored_midnight(day).map_err(|_| {
+        FieldError::new(
+            field,
+            FieldRule::InvalidDay {
+                max_year: CHRONO_TZ_LAST_CHANGE_YEAR,
+            },
+        )
+    })
+}
+
+/// The value of a Europe/Budapest wall-time field, such as an event's start:
+/// the instant that the column stores (ADR 0010 points 1 and 6).
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `wall`: the wall time as the request sent it, the
+///   `dtos::shared::EventWallTime::wall` of the field.
+///
+/// A wall time that the autumn change repeats takes the earlier instant,
+/// summer time (`+02:00`), as [`budapest::wall_to_instant`] converts it, so
+/// the stored instant shows the same wall time again.
+///
+/// The instant has whole seconds, the rule of the stored event times that no
+/// CHECK of the schema holds (ADR 0009 lists the constraints, and none of
+/// them looks at a fraction): every reader sends them back as a wall time
+/// without one (`EventWallTime::from_instant`), which refuses a stored
+/// fraction instead of rounding it. The wire's form never carries a fraction,
+/// a leap second or a year outside 0001 to 9999, so the check here only
+/// keeps a caller that builds the wall time itself to the same rule.
+///
+/// # Errors
+///
+/// A [`FieldError`] on `field` with [`FieldRule::InvalidTime`] for a wall
+/// time that the spring change skips (such as 02:00 to 02:59 on the last
+/// Sunday of March), the one refusal that an editor can meet, and for a wall
+/// time that [`date_text::check_wall_time`] refuses: a fraction of a second,
+/// a leap second, or a year outside 0001 to 9999. One rule for all, as
+/// [`stored_day`] has one for its two cases: none of them names a time that
+/// can be stored.
+pub fn stored_wall_time(
+    field: &'static str,
+    wall: NaiveDateTime,
+) -> Result<DateTime<Utc>, FieldError> {
+    date_text::check_wall_time(wall)
+        .ok()
+        .and_then(|wall| budapest::wall_to_instant(wall).ok())
+        .ok_or(FieldError::new(field, FieldRule::InvalidTime))
+}
+
+/// The value of a required e-mail address field: `raw`, trimmed ([`trim`]),
+/// with its letters' case as written.
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `raw`: the text as the request sent it.
+/// - `max`: the most characters the field takes once trimmed.
+///
+/// # Errors
+///
+/// The [`FieldError`] of [`required_text`], and [`FieldRule::InvalidEmail`]
+/// when the trimmed text is no address ([`is_email`]).
+pub fn email(field: &'static str, raw: &str, max: usize) -> Result<String, FieldError> {
+    let text = required_text(field, raw, max)?;
+    if !is_email(&text) {
+        return Err(FieldError::new(field, FieldRule::InvalidEmail));
+    }
+    Ok(text)
+}
+
 /// The checks that every non-empty, trimmed text gets: no [`NUL`], and at
 /// most `max` characters.
 fn check_text(field: &'static str, text: &str, max: usize) -> Result<(), FieldError> {
@@ -273,6 +467,7 @@ fn check_text(field: &'static str, text: &str, max: usize) -> Result<(), FieldEr
 
 #[cfg(test)]
 mod tests {
+    use chrono::Timelike;
     use proptest::prelude::*;
 
     use super::*;
@@ -392,6 +587,40 @@ mod tests {
     }
 
     #[test]
+    fn a_least_length_counts_characters_after_trimming_and_comes_last() {
+        // Two two-byte letters inside white space are two characters.
+        assert_eq!(
+            required_text_between(FIELD, " Ős\n", 2, 255),
+            Ok("Ős".to_owned())
+        );
+        assert_eq!(
+            required_text_between(FIELD, "🙂🙂", 2, 255),
+            Ok("🙂🙂".to_owned())
+        );
+        for short in ["Ő", " a ", "\u{feff}x\u{a0}", "🙂"] {
+            assert_eq!(
+                required_text_between(FIELD, short, 2, 255),
+                Err(refused(FieldRule::TooShort { min: 2 })),
+                "{short:?}"
+            );
+        }
+        // An empty text is required, not short; a NUL and the most
+        // characters come first, as for every required text.
+        assert_eq!(
+            required_text_between(FIELD, "  ", 2, 255),
+            Err(refused(FieldRule::Required))
+        );
+        assert_eq!(
+            required_text_between(FIELD, "\0", 2, 255),
+            Err(refused(FieldRule::InvalidCharacter))
+        );
+        assert_eq!(
+            required_text_between(FIELD, "abc", 2, 2),
+            Err(refused(FieldRule::TooLong { max: 2 }))
+        );
+    }
+
+    #[test]
     fn a_nul_character_is_refused_before_the_length() {
         assert_eq!(
             required_text(FIELD, "Hír\0ek", 64),
@@ -457,6 +686,92 @@ mod tests {
     }
 
     #[test]
+    fn a_day_is_stored_as_its_budapest_midnight() {
+        let day = |text: &str| text.parse::<NaiveDate>().expect(text);
+        // Summer time, winter time, and the last day that can be stored.
+        for (text, midnight) in [
+            ("2026-10-24", "2026-10-23T22:00:00Z"),
+            ("2026-12-01", "2026-11-30T23:00:00Z"),
+            ("2099-12-31", "2099-12-30T23:00:00Z"),
+        ] {
+            assert_eq!(
+                stored_day(FIELD, day(text)),
+                Ok(midnight.parse().expect(midnight)),
+                "{text}"
+            );
+        }
+        // After chrono-tz's table, in summer and in winter, and a day whose
+        // midnight the clocks skipped.
+        for text in ["2100-01-01", "2100-07-01", "9999-12-31", "1981-03-29"] {
+            assert_eq!(
+                stored_day(FIELD, day(text)),
+                Err(refused(FieldRule::InvalidDay { max_year: 2099 })),
+                "{text}"
+            );
+        }
+    }
+
+    /// A wall time of the tests, written `YYYY-MM-DD HH:MM:SS`.
+    fn wall(text: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").expect(text)
+    }
+
+    #[test]
+    fn a_wall_time_is_stored_as_its_budapest_instant() {
+        for (text, instant) in [
+            // Summer time and winter time.
+            ("2026-07-01 08:00:00", "2026-07-01T06:00:00Z"),
+            ("2026-12-01 08:00:00", "2026-12-01T07:00:00Z"),
+            // The last second before the spring change and the first after.
+            ("2026-03-29 01:59:59", "2026-03-29T00:59:59Z"),
+            ("2026-03-29 03:00:00", "2026-03-29T01:00:00Z"),
+            // The repeated autumn hour takes its first instant, summer time.
+            ("2026-10-25 02:00:00", "2026-10-25T00:00:00Z"),
+            ("2026-10-25 02:30:00", "2026-10-25T00:30:00Z"),
+            ("2026-10-25 02:59:59", "2026-10-25T00:59:59Z"),
+            ("2026-10-25 03:00:00", "2026-10-25T02:00:00Z"),
+            // A whole-day event's end at the year's boundary, and the form's
+            // last second.
+            ("2026-12-31 23:59:00", "2026-12-31T22:59:00Z"),
+            ("9999-12-31 23:59:59", "9999-12-31T22:59:59Z"),
+        ] {
+            assert_eq!(
+                stored_wall_time(FIELD, wall(text)),
+                Ok(instant.parse().expect(instant)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wall_time_that_the_clocks_skip_or_that_has_no_whole_second_is_refused() {
+        let invalid = Err(refused(FieldRule::InvalidTime));
+        // The spring change, its first and its last second.
+        for text in [
+            "2026-03-29 02:00:00",
+            "2026-03-29 02:30:00",
+            "2026-03-29 02:59:59",
+            "2027-03-28 02:15:00",
+        ] {
+            assert_eq!(stored_wall_time(FIELD, wall(text)), invalid, "{text}");
+        }
+        // What the wire's form never carries: a fraction, a leap second and
+        // a year that the form cannot write.
+        let noon = wall("2026-09-01 12:00:00");
+        let fraction = noon.with_nanosecond(1).expect("a fraction");
+        let leap = noon.with_nanosecond(1_000_000_000).expect("a leap second");
+        let year_zero = wall("0001-01-01 00:00:00") - chrono::Duration::seconds(1);
+        let year_ten_thousand = wall("9999-12-31 23:59:59") + chrono::Duration::seconds(1);
+        for refused_wall in [fraction, leap, year_zero, year_ten_thousand] {
+            assert_eq!(
+                stored_wall_time(FIELD, refused_wall),
+                invalid,
+                "{refused_wall}"
+            );
+        }
+    }
+
+    #[test]
     fn a_field_error_describes_its_field_and_rule() {
         assert_eq!(
             FieldError::new("name", FieldRule::TooLong { max: 64 }).to_string(),
@@ -467,12 +782,88 @@ mod tests {
             "name is required, but it is empty or only white space"
         );
         assert_eq!(
+            FieldError::new("title", FieldRule::TooShort { min: 2 }).to_string(),
+            "title is shorter than 2 characters once trimmed"
+        );
+        assert_eq!(
             FieldError::new("color", FieldRule::InvalidColor).to_string(),
             "color is not a colour of the form #rrggbb"
         );
         assert_eq!(
+            FieldError::new("image", FieldRule::UnknownImage).to_string(),
+            "image is not the address of an image that the record has or once had"
+        );
+        assert_eq!(
             FieldError::new("name", FieldRule::InvalidCharacter).to_string(),
             "name holds the character U+0000, which cannot be stored"
+        );
+        assert_eq!(
+            FieldError::new("date", FieldRule::InvalidDay { max_year: 2099 }).to_string(),
+            "date is a day that cannot be stored: one after 2099, or one of the few before 1984 \
+             without a Budapest midnight"
+        );
+        assert_eq!(
+            FieldError::new("email", FieldRule::InvalidEmail).to_string(),
+            "email is not an e-mail address"
+        );
+        assert_eq!(
+            FieldError::new("author_id", FieldRule::UnavailableRecord).to_string(),
+            "author_id names a record that does not exist or is in the trash"
+        );
+        assert_eq!(
+            FieldError::new("starts_at", FieldRule::InvalidTime).to_string(),
+            "starts_at is a Europe/Budapest wall time that cannot be stored: one that the clocks \
+             skip when summer time starts, or one that is not a whole second"
+        );
+    }
+
+    #[test]
+    fn an_email_address_is_what_the_sign_in_input_takes() {
+        let longest_label = "a".repeat(63);
+        for address in [
+            "szerkeszto@example.test",
+            "Anna.Proba+admin@mail.example.test",
+            "a@b",
+            "o'neil_{x}@a-b.example",
+            &format!("a@{longest_label}.test"),
+        ] {
+            assert!(is_email(address), "{address}");
+            let padded = format!("\u{feff} {address}\n");
+            assert_eq!(email(FIELD, &padded, 254), Ok(address.to_owned()));
+        }
+        for text in [
+            "szerkeszto",
+            "@example.test",
+            "a@",
+            "a@b@c",
+            "a b@example.test",
+            "a@example..test",
+            "a@.test",
+            "a@example.test.",
+            "a@-example.test",
+            "a@example-.test",
+            "a@exa_mple.test",
+            "ő@example.test",
+            "a@példa.test",
+            "a\u{200b}@example.test",
+            "Anna <a@example.test>",
+            &format!("a@{longest_label}a.test"),
+        ] {
+            assert!(!is_email(text), "{text}");
+            assert_eq!(
+                email(FIELD, text, 254),
+                Err(refused(FieldRule::InvalidEmail)),
+                "{text}"
+            );
+        }
+        assert_eq!(email(FIELD, " ", 254), Err(refused(FieldRule::Required)));
+        assert_eq!(
+            email(FIELD, "a@b\0", 254),
+            Err(refused(FieldRule::InvalidCharacter))
+        );
+        assert_eq!(
+            email(FIELD, "ab@example.test", 14),
+            Err(refused(FieldRule::TooLong { max: 14 }))
         );
     }
 
@@ -510,6 +901,28 @@ mod tests {
                         FieldRule::TooLong { max }
                     };
                     prop_assert_eq!(error.rule, expected);
+                }
+            }
+        }
+
+        #[test]
+        fn a_text_between_two_lengths_is_the_required_text_of_at_least_the_least(
+            raw in any::<String>(),
+            min in 1usize..6,
+            extra in 0usize..80,
+        ) {
+            let max = min + extra;
+            let outcome = required_text_between(FIELD, &raw, min, max);
+            match required_text(FIELD, &raw, max) {
+                // Every refusal of the plain rule is the same refusal here.
+                Err(error) => prop_assert_eq!(outcome, Err(error)),
+                Ok(text) if char_count(&text) < min => prop_assert_eq!(
+                    outcome,
+                    Err(FieldError::new(FIELD, FieldRule::TooShort { min }))
+                ),
+                Ok(text) => {
+                    prop_assert!((min..=max).contains(&char_count(&text)));
+                    prop_assert_eq!(outcome, Ok(text));
                 }
             }
         }
@@ -608,6 +1021,60 @@ mod tests {
             padding in "[ \t\n]{0,3}",
         ) {
             prop_assert_eq!(color(FIELD, &format!("{padding}{raw}{padding}")), Ok(raw.clone()));
+        }
+
+        #[test]
+        fn an_address_of_the_form_is_accepted_and_nothing_with_another_character(
+            local in "[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,20}",
+            domain in "[a-z0-9]([a-z0-9-]{0,20}[a-z0-9])?([.][a-z0-9]{1,10}){0,3}",
+            other in "[^A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]",
+        ) {
+            let address = format!("{local}@{domain}");
+            prop_assert!(is_email(&address));
+            prop_assert_eq!(email(FIELD, &address, 254), Ok(address.clone()));
+            let with_local = format!("{local}{other}@{domain}");
+            let with_domain = format!("{address}{other}");
+            prop_assert!(!is_email(&with_local));
+            prop_assert!(!is_email(&with_domain));
+        }
+
+        #[test]
+        fn an_accepted_email_is_the_trimmed_input_within_the_limit(
+            raw in "[ a-c@.-]{0,12}",
+            max in 1usize..12,
+        ) {
+            if let Ok(text) = email(FIELD, &raw, max) {
+                prop_assert_eq!(text.as_str(), trim(&raw));
+                prop_assert!(is_email(&text));
+                prop_assert!(char_count(&text) <= max);
+            }
+        }
+
+        #[test]
+        fn a_wall_time_is_stored_exactly_when_the_clocks_show_it_and_comes_back_unchanged(
+            days in 0i64..3_652_059,
+            seconds in 0u32..86_400,
+        ) {
+            // Every whole-second wall time of the form's years 0001 to 9999.
+            let date = NaiveDate::from_ymd_opt(1, 1, 1).expect("the first day")
+                + chrono::Duration::days(days);
+            let time = chrono::NaiveTime::from_num_seconds_from_midnight_opt(seconds, 0)
+                .expect("a time of day");
+            let wall = date.and_time(time);
+            match stored_wall_time(FIELD, wall) {
+                Ok(instant) => {
+                    prop_assert_eq!(instant.nanosecond(), 0);
+                    prop_assert_eq!(budapest::instant_to_wall(instant), Ok(wall));
+                }
+                Err(error) => {
+                    prop_assert_eq!(error, FieldError::new(FIELD, FieldRule::InvalidTime));
+                    // Only a time that the spring change skips is refused.
+                    prop_assert_eq!(
+                        budapest::wall_to_instant(wall),
+                        Err(budapest::BudapestTimeError::NonexistentWallTime { wall })
+                    );
+                }
+            }
         }
 
         #[test]

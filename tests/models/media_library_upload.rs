@@ -4,6 +4,7 @@
 //! Every test has a volume and a database of its own; every file is invented.
 
 use std::{
+    fmt::Debug,
     fs,
     future::poll_fn,
     os::unix::fs::symlink,
@@ -35,8 +36,8 @@ use backend3::{
 use futures_util::{FutureExt as _, Stream, StreamExt as _, future::join_all, stream};
 use loco_rs::app::AppContext;
 use sea_orm::{
-    ConnectionTrait as _, DatabaseTransaction, EntityTrait as _, QueryOrder as _, Statement,
-    TransactionTrait as _,
+    ConnectionTrait as _, DatabaseConnection, DatabaseTransaction, EntityTrait as _,
+    QueryOrder as _, Statement, TransactionTrait as _,
 };
 use serde_json::{Value, json};
 
@@ -448,6 +449,19 @@ async fn the_folder_must_exist_except_uploads_itself() {
     .await;
 }
 
+/// Lets every activity entry be written, and fails its commit.
+pub(super) async fn refuse_commits(db: &DatabaseConnection) {
+    db.execute_unprepared(
+        "CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql \
+         AS $$ BEGIN RAISE EXCEPTION 'an invented failure'; END $$; \
+         CREATE CONSTRAINT TRIGGER refuse_commit AFTER INSERT ON activity_log \
+         DEFERRABLE INITIALLY DEFERRED \
+         FOR EACH ROW EXECUTE FUNCTION refuse_commit()",
+    )
+    .await
+    .expect("create the trigger");
+}
+
 #[tokio::test]
 async fn an_upload_without_its_entry_is_undone() {
     with_app(|_router, ctx| async move {
@@ -458,18 +472,7 @@ async fn an_upload_without_its_entry_is_undone() {
         let nobody = i64::from(i32::MAX);
         for user in [nobody, library.user] {
             if user == library.user {
-                library
-                    .ctx
-                    .db
-                    .execute_unprepared(
-                        "CREATE FUNCTION refuse_commit() RETURNS trigger LANGUAGE plpgsql \
-                         AS $$ BEGIN RAISE EXCEPTION 'an invented failure'; END $$; \
-                         CREATE CONSTRAINT TRIGGER refuse_commit AFTER INSERT ON activity_log \
-                         DEFERRABLE INITIALLY DEFERRED \
-                         FOR EACH ROW EXECUTE FUNCTION refuse_commit()",
-                    )
-                    .await
-                    .expect("create the trigger");
+                refuse_commits(&library.ctx.db).await;
             }
             for (name, choice) in [
                 ("a.pdf", OnConflict::Replace),
@@ -480,7 +483,7 @@ async fn an_upload_without_its_entry_is_undone() {
                     .upload_as(user, ("uploads", name), PDF, choice)
                     .await;
                 assert!(
-                    matches!(failed, Err(StoreError::Entry(_))),
+                    matches!(failed, Err(StoreError::Library(LibraryError::Entry(_)))),
                     "{name}: {failed:?}"
                 );
                 assert_eq!(library.files(), held(&[("a.pdf", b"old")]), "{name}");
@@ -491,20 +494,20 @@ async fn an_upload_without_its_entry_is_undone() {
     .await;
 }
 
-/// Locks the activity log, so that an upload waits between its rename and its
+/// Locks the activity log, so that a change waits between the volume and its
 /// entry until the returned transaction ends.
-async fn lock_entries(library: &Library) -> DatabaseTransaction {
-    let lock = library.ctx.db.begin().await.expect("begin");
+pub(super) async fn lock_entries(db: &DatabaseConnection) -> DatabaseTransaction {
+    let lock = db.begin().await.expect("begin");
     lock.execute_unprepared("LOCK TABLE activity_log IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock");
     lock
 }
 
-/// Runs `upload` until it waits for `lock`, a [`lock_entries`].
-async fn run_into_lock<F>(upload: &mut F, lock: &DatabaseTransaction)
+/// Runs `change` until it waits for `lock`, a [`lock_entries`].
+pub(super) async fn run_into_lock<F>(change: &mut F, lock: &DatabaseTransaction)
 where
-    F: Future<Output = Result<StoredFile, StoreError>> + Unpin,
+    F: Future<Output: Debug> + Unpin,
 {
     let waiting = async {
         let locks = Statement::from_string(
@@ -522,9 +525,9 @@ where
         }
     };
     tokio::select! {
-        ended = upload => panic!("not held back: {ended:?}"),
+        ended = change => panic!("not held back: {ended:?}"),
         waited = tokio::time::timeout(time_limit(Duration::from_secs(60)), waiting) => {
-            waited.expect("the upload waits for the lock");
+            waited.expect("the change waits for the lock");
         }
     }
 }
@@ -559,7 +562,7 @@ async fn a_dropped_request_leaves_the_file_with_its_entry_or_neither() {
                 if choice == OnConflict::Replace {
                     fs::write(library.uploads().join(&name), b"old").expect("write");
                 }
-                let lock = lock_entries(&library).await;
+                let lock = lock_entries(&library.ctx.db).await;
                 let mut upload = Box::pin(library.upload(&name, PDF, choice));
                 run_into_lock(&mut upload, &lock).await;
                 let stored = if polls == 0 {
@@ -615,7 +618,7 @@ async fn an_undo_leaves_the_file_of_another_request() {
             ("a.pdf", OnConflict::Replace),
         ] {
             let path = library.uploads().join(name);
-            let lock = lock_entries(&library).await;
+            let lock = lock_entries(&library.ctx.db).await;
             let mut upload = Box::pin(library.upload(name, PDF, choice));
             run_into_lock(&mut upload, &lock).await;
             assert_eq!(fs::read(&path).expect("read"), PDF);

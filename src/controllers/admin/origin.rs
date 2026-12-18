@@ -32,7 +32,7 @@
 
 use axum::{
     http::{HeaderValue, header::ORIGIN, request::Parts},
-    response::{IntoResponse as _, Response},
+    response::Response,
 };
 use loco_rs::{
     Error, Result,
@@ -42,6 +42,7 @@ use loco_rs::{
 
 use super::error_response;
 use crate::{
+    controllers::error::loco_error_response,
     domain::origin::{AdminOrigin, CREDENTIAL_COOKIES, check_origin, is_checked},
     dtos::admin::error::ErrorCode,
 };
@@ -140,7 +141,7 @@ fn refusal_in(parts: &Parts, store: &SharedStore) -> Option<Response> {
         Ok(admin) => admin,
         Err(error) => {
             tracing::error!(%error, "admin write refused: the admin origin is not configured");
-            return Some(Error::InternalServerError.into_response());
+            return Some(loco_error_response(Error::InternalServerError));
         }
     };
     let origins = parts.headers.get_all(ORIGIN);

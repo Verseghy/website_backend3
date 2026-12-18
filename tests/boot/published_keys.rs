@@ -122,7 +122,7 @@ fn listed_by_the_refusal(value: &str) -> bool {
 
 /// Whether `name`, a file name in `config/`, is one of the personal
 /// overrides that `.gitignore` keeps out of the repository: `local.yaml` and
-/// `<anything>.local.yaml`, which loco-rs 1.2.0 merges over `<env>.yaml`.
+/// `<anything>.local.yaml`, which loco-rs 1.4.0 merges over `<env>.yaml`.
 ///
 /// - `name`: the file name, without its directory.
 fn is_personal_override(name: &str) -> bool {

@@ -10,15 +10,20 @@
  */
 import {
   useInfiniteQuery,
+  useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
 import { useDataProvider, type Identifier } from "ra-core"
+import { use } from "react"
 
 import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { AdminDataProvider } from "@/data-provider/data-provider"
 import type { HistoryPageParams } from "@/data-provider/history-methods"
 import type { ListPage } from "@/data-provider/list-handlers"
+import { useNotifyRejection } from "@/resources/notify-rejection"
+
+import { RevisionLoaderContext } from "./LoadedRevision"
 
 /** A record whose history is shown. */
 export interface HistoryRecord {
@@ -173,6 +178,59 @@ export function useRevisionFields(record: HistoryRecord, revisionNo: number) {
     staleTime: Infinity,
     retry: false,
   })
+}
+
+/** What {@link useLoadRevision} returns. */
+export interface LoadRevisionState {
+  /**
+   * Loads a revision into the edit form.
+   *
+   * @param revisionNo - the revision's number.
+   */
+  readonly load: (revisionNo: number) => void
+  /** Whether the server's answer is awaited. */
+  readonly isPending: boolean
+}
+
+/**
+ * Reads a revision for the edit form.
+ *
+ * It asks the server every time: the cached fields of {@link useRevisionFields}
+ * never go stale, but a row that a field names can be purged meanwhile. A
+ * refusal is a notification, and the form stays as it is.
+ *
+ * @param record - the record.
+ * @returns see {@link LoadRevisionState}.
+ */
+export function useLoadRevision(record: HistoryRecord): LoadRevisionState {
+  const dataProvider = useDataProvider<AdminDataProvider>()
+  const notifyRejection = useNotifyRejection()
+  const loader = use(RevisionLoaderContext)
+  const { mutate, isPending } = useMutation({
+    networkMode: "always",
+    mutationFn: async (revisionNo: number) => {
+      const { data } = await dataProvider.getRevisionFields(record.resource, {
+        id: record.id,
+        revisionNo,
+      })
+      return data
+    },
+  })
+  return {
+    load: (revisionNo) =>
+      // react-query drops these callbacks with the panel, so an answer that
+      // comes late never reaches the next record's form.
+      mutate(revisionNo, {
+        onSuccess: (revision) => {
+          // `{}` after a refusal that signed the user out, as above.
+          if (revision.fields !== undefined) {
+            loader?.current?.(revision)
+          }
+        },
+        onError: notifyRejection,
+      }),
+    isPending,
+  }
 }
 
 /**

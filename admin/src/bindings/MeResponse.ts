@@ -54,4 +54,16 @@ is_admin: boolean,
  * `password_change` session, which reaches no resource, gets `{}`.
  * `authProvider.canAccess` answers from it without asking the server.
  */
-access: { [key in string]: Array<AccessAction> }, };
+access: { [key in string]: Array<AccessAction> }, 
+/**
+ * Whether two-factor sign-in is on for the account (ADR 0006 §6), so
+ * that „Fiókom” offers to turn it on or off. A set-up that no code has
+ * confirmed yet does not count.
+ */
+totp_enabled: boolean, 
+/**
+ * The version of the account that this answer shows, its `updated_at` as
+ * an RFC 3339 instant in UTC: a save of „Fiókom” sends it back unchanged
+ * as `version` (ADR 0064). Compare it only for equality, as text.
+ */
+version: string, };

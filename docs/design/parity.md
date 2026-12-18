@@ -72,7 +72,7 @@ Source: research: SYNTHESIS §2.4.5, §2.4.8.
 | POS-H11 | Author and label references on a post | port-with-fix | [0009] | Foreign keys and existence validation |
 | POS-H12 | A published post may have no author | port-with-fix | [0017], [0018], [api] | Posts 55, 61 and 66 get authors from the signed resolution list, and publishing requires an author. An author cannot be moved to the trash while a live post has it (ADR 0011). Only a draft preview can show `author: null`. |
 | POS-H13 | Index image required on create; it can be replaced, never cleared | port | [0018], [0015], [0017] | Post 70, the one published post without an index image, gets one that editors set in the current admin before the final dump. The importer refuses a published post without an index image, and the schema checks it (ADR 0009, ADR 0017, [data-migration.md](data-migration.md) D3). |
-| POS-H14 | Post date optional; some drafts have NULL or `1970-01-01` | port-with-fix | [0017], [0018] | The sentinel dates become NULL. A date is required on the next save. |
+| POS-H14 | Post date optional; some drafts have NULL or `1970-01-01` | port-with-fix | [0017], [0018] | The sentinel dates on drafts become NULL; a published post with one gets the date that its signed entry gives ([data-migration.md](data-migration.md) §8.1, D5). A date is required on the next save. |
 | POS-H15 | Posts written before 2022 show a date one day early | port-with-fix | [0017] | +1 day on the 181 posts in the signed resolution list |
 | POS-H16 | Editing only the labels leaves the post's timestamp unchanged | port-with-fix | [0011] | Every change, labels included, updates `updated_at` and `updated_by` and writes a revision |
 | POS-H17 | Labels on a post are ordered by label id, descending | port | [api] | |
@@ -139,7 +139,7 @@ Source: research: SYNTHESIS §2.7.
 | ID | Feature | Disposition | ADR | Notes |
 |---|---|---|---|---|
 | COL-01 | Colleagues list, create, edit, delete; list shows name, jobs, image, category; search by name and jobs; ordered by name | port-with-fix | [0007], [0011], [0020] | Hungarian ordering. |
-| COL-02 | Fields: name; jobs, subjects, roles, awards (text, up to 2,048 characters each); category (5 fixed values) | port-with-fix | [0009], [0021] | Category is required. The option labels match the public headings: "Vezetőség", "Tanárok", "Óraadók", "Nevelő, oktató munkát közvetlenül segítők", "Karbantartók, portások, takarítók". |
+| COL-02 | Fields: name; jobs, subjects, roles, awards (text, up to 2,048 characters each); category (5 fixed values) | port-with-fix | [0009], [0021] | Category is required. A new colleague starts with no category chosen, and the form and the server refuse a save without one: a preselected heading would file a colleague under it unnoticed (the maintainer's answer of 2026-12-11; research: DECISIONS R56 (D258)). The option labels match the public headings: "Vezetőség", "Tanárok", "Óraadók", "Nevelő, oktató munkát közvetlenül segítők", "Karbantartók, portások, takarítók". |
 | COL-03 | Colleague image stored under `colleagues_images/` | port-with-fix | [0015] | Same directory and stored-value shape. JPEG, PNG, GIF or WebP; no size rule beyond the global upload limit. Images are optimised on upload. |
 | COL-04 | Awards entered one per line (the public page splits them on line breaks) | port | [0021] | Shown as help text on the field |
 | COL-05 | Deleting a colleague deletes the image | replaced | [0011] | Trash, then permanent delete |
@@ -175,8 +175,8 @@ Source: research: SYNTHESIS §2.10.
 | ID | Feature | Disposition | ADR | Notes |
 |---|---|---|---|---|
 | EVT-01 | Events list, create, edit, delete; list shows title, description, start and end; search; ordered by start, descending | port-with-fix | [0007], [0011], [0020] | Delete moves the event to the trash. |
-| EVT-02 | Fields: title, description, start, end (end not before start), colour | port-with-fix | [0009] | Length limits match the columns. Colour required, as `#rrggbb`. |
-| EVT-03 | Start and end are Budapest wall-clock times; whole-day events are entered as 00:00-23:59 | port-with-fix | [0010] | Stored as `timestamptz` (converted from Europe/Budapest at import). The API renders them back as naive Budapest time. |
+| EVT-02 | Fields: title, description, start, end (end not before start), colour | port-with-fix | [0009] | The title holds at most 255 characters, the old admin's rule. The description holds at most 1,024 characters, as a post's and an author's do (POS-F01, AUT-02), not the 191 of its old `varchar(191)` column, a leftover of an old index-length limit (ADR 0009; the maintainer's answer of 2026-12-11; research: DECISIONS R56 (D259)). Colour required, as `#rrggbb`. |
+| EVT-03 | Start and end are Budapest wall-clock times; whole-day events are entered as 00:00-23:59 | port-with-fix | [0010] | Stored as `timestamptz` (converted from Europe/Budapest at import). The API renders them back as naive Budapest time. The form shows a time's seconds only when they are not zero: a save that leaves a time alone keeps its seconds, such as an old event's picker seconds, and retyping the time drops them (the maintainer's answer of 2026-12-11; research: DECISIONS R56 (D260)). |
 | EVT-04 | Deleting an event | replaced | [0011] | Trash, then permanent delete |
 | EVT-05 | Public: events that overlap a calendar month | port-with-fix | [0005], [api] | Covers the full Monday-Sunday grid (backend2 fix #248) |
 
@@ -201,8 +201,8 @@ Source: research: SYNTHESIS §3.1, §3.2.
 | AUTH-04 | Logout | port-with-fix | [0006] | Logout revokes every token of the account (`token_version`) |
 | AUTH-05 | Forgot-password flow by e-mail | replaced | [0006] | Admin-issued one-time reset links or temporary passwords, which must be changed at the first login. No e-mail. |
 | AUTH-06 | Self-registration (closed) | retired | [0006] | Only admins create accounts |
-| AUTH-07 | My account: name, e-mail, password change | port-with-fix | [0006] | The current password is required, and new passwords have at least 12 characters. TOTP enrolment as well (NEW-09). |
-| AUTH-08 | Avatar in the user menu | port-with-fix | [0006] | Where the avatar comes from is an open item (below) |
+| AUTH-07 | My account: name, e-mail, password change | port-with-fix | [0006] | The current password is required for a new e-mail address and a new password, and new passwords have at least 12 characters. TOTP enrolment as well (NEW-09). |
+| AUTH-08 | Avatar in the user menu | port-with-fix | [0006] | The initials of the name, made in the browser: no request to another service, so the admin CSP stays as it is ([0023]) |
 | AUTH-09 | Account creation from the command line | port-with-fix | [0006] | Ported as a Loco task that creates an account with a role and a temporary password, which must be changed at the first login. It creates the first admin on a fresh development or staging database. In production the first accounts come only from the import (ADR 0003), which refuses a non-empty `users` table ([data-migration.md](data-migration.md) §4.2). |
 
 ## 11. Users, roles and permissions (RBAC)
@@ -320,7 +320,7 @@ These are capabilities that other decisions add. They do not map onto a single l
 |---|---|---|---|---|
 | NEW-05 | Trash: soft delete, restore and permanent delete for every admin-editable entity | new | [0011] | One generic convention and one trash UI pattern. A clean-room build, never copying Enterprise source. |
 | NEW-06 | Revisions: a JSON snapshot on every save, with view and restore | new | [0011] | One generic revisions table |
-| NEW-07 | Activity log: append-only record of who did what and when, with an admin screen | new | [0011] | |
+| NEW-07 | Activity log: append-only record of who did what and when, with an admin screen | new | [0011], [0050] | The screen also shows the client address stored with sign-ins, locks and other account entries. A record's own history does not (research: DECISIONS R46 (D200)). |
 | NEW-08 | Audit columns `created_by` and `updated_by` (and `deleted_by` where the entity has a trash) on every admin-editable entity table that ADR 0011 §1 lists | new | [0011] | |
 | NEW-09 | TOTP two-factor login with recovery codes | new | [0006] | Available to every account, mandatory for none |
 | NEW-10 | Account lifecycle: active flag, bulk deactivate, last login shown | new | [0006] | Deactivated users keep their authorship and history |
@@ -390,11 +390,7 @@ Repository, delivery, deployment and cut-over work. Items in website_k8s and web
 
 ## 23. Open items
 
-These rows depend on something no decision has settled yet. Each is settled in the named place before its slice merges.
-
-| Item | Rows | How it is settled |
-|---|---|---|
-| Where the user-menu avatar comes from: Gravatar (a third-party request that the admin CSP would have to allow) or initials, which need no request | AUTH-08 | The maintainer decides in the auth slice; ADR 0006 and ADR 0023 record it |
+None. The last one, where the user-menu avatar comes from (AUTH-08), is settled: initials ([0006] §7, [0023] §6).
 
 [0002]: adr/0002-postgresql-as-the-database.md
 [0003]: adr/0003-cut-over-one-rehearsed-flip-then-a-read-only-parallel-run.md
@@ -420,4 +416,5 @@ These rows depend on something no decision has settled yet. Each is settled in t
 [0024]: adr/0024-ai-maintainability-instruction-files-the-loco-skill-guardrai.md
 [0026]: adr/0026-backend2-unchanged-and-running-until-decommissioning.md
 [0032]: adr/0032-backend1-s-public-rest-api-retired.md
+[0050]: adr/0050-account-locked-entries-for-known-accounts-only.md
 [api]: public-api.md

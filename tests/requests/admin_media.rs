@@ -2,10 +2,10 @@
 //! `GET /api/admin/media?path=` and `POST /api/admin/media/folders`.
 //!
 //! Who may call them (`manage media`, `401`, `403`), what a folder and a new
-//! folder answer, that no path leaves `uploads/`, and every refusal. The
-//! upload is in `admin_media_upload.rs`. The file-system side has its own
-//! tests (`tests/models/media_library.rs`). Every account is invented and
-//! every test has a media volume of its own.
+//! folder answer, the new folder's activity entry, that no path leaves
+//! `uploads/`, and every refusal. The upload is in `admin_media_upload.rs`. The
+//! file-system side has its own tests (`tests/models/media_library.rs`). Every
+//! account is invented and every test has a media volume of its own.
 
 use std::{fs, os::unix::fs::symlink};
 
@@ -22,10 +22,11 @@ use backend3::{
         session::SessionScope,
         session_cookie::SESSION_COOKIE_NAME,
     },
-    models::users::Model as User,
+    models::{activity_log, users::Model as User},
 };
 use loco_rs::app::AppContext;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use sea_orm::{ConnectionTrait as _, EntityTrait as _};
 use serde_json::{Value, json};
 
 use crate::support::{
@@ -323,6 +324,7 @@ async fn a_new_folder_is_trimmed_normalised_and_answered() {
             })
         );
         assert!(volume.settings().root.join("uploads/posts/képek").is_dir());
+        let request_id = response.header("x-request-id");
 
         // The same name again, in the other spelling of its accent.
         let taken = post(json!({"parent": "uploads/posts", "name": "képek"})).await;
@@ -363,6 +365,54 @@ async fn a_new_folder_is_trimmed_normalised_and_answered() {
                 &Value::Null,
             );
         }
+
+        // One entry: the refused requests wrote none (ADR 0053).
+        let entries = activity_log::Entity::find()
+            .all(&ctx.db)
+            .await
+            .expect("read the entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].action, "media_folder_create");
+        assert_eq!(entries[0].actor_id, Some(user.id));
+        assert_eq!(entries[0].request_id.as_deref(), request_id.to_str().ok());
+        assert_eq!(
+            entries[0].details,
+            Some(json!({"old_path": null, "new_path": "uploads/posts/képek", "size": null}))
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_folder_whose_entry_cannot_be_written_is_a_server_error() {
+    with_server(|server, ctx| async move {
+        let volume = use_volume(&ctx);
+        let user = media_manager(&ctx).await;
+        ctx.db
+            .execute_unprepared(
+                "ALTER TABLE activity_log ADD CONSTRAINT an_invented_failure \
+                 CHECK (action <> 'media_folder_create')",
+            )
+            .await
+            .expect("add the constraint");
+        let body = json!({"parent": "uploads", "name": "a"});
+        let response = call(
+            &server,
+            &ctx,
+            Some(&user),
+            Method::POST,
+            FOLDERS,
+            Some(&body),
+        )
+        .await;
+        assert_eq!(response.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        // Why it failed goes to the log, never to the client.
+        assert_eq!(
+            response.json::<Value>(),
+            json!({"error": "internal_server_error", "description": "Internal Server Error"})
+        );
+        // No folder without its entry (ADR 0053).
+        assert!(!volume.settings().root.join("uploads/a").exists());
     })
     .await;
 }

@@ -51,7 +51,20 @@
 //!   that a rule of the target refuses, the exemptions from save-time rules,
 //!   the next id of a sequence, the activity entry's details and the checks
 //!   V1 to V3 (§4.2, §4.3, §5.1, §5.4, §10);
+//! - [`files`]: V7, the files that the rows of a table name and what the
+//!   report says about a missing one (§10);
+//! - [`digests`]: V4, the column digests: what a step expected a table to
+//!   hold, column by column, against what is read back from it (§10);
+//! - [`accounts`]: the accounts step: the rules that the legacy accounts,
+//!   roles and permissions must meet, the accounts' rows, roles and grants,
+//!   and V10 (§6.12-§6.15, §10);
+//! - [`authors`]: the authors step's row (§6.4);
 //! - [`labels`]: the labels step's row (§6.2);
+//! - [`posts`]: the posts step's row: the gallery, the date, the preview
+//!   token and the exemptions of a legacy post (§6.1);
+//! - [`post_dates`]: D1 and D5, the defects of a legacy post's date (§8.1),
+//!   as rules of the detector, and the day that the posts step writes once
+//!   they are decided;
 //! - [`report`]: the run report's `summary.json` and its Markdown skeleton
 //!   (data-migration.md §11.3), from the instants the task read from the app
 //!   clock, with the source session's, the defect detectors' and the table
@@ -68,12 +81,18 @@
 //! removes the importer (data-migration.md §13 item 9) removes them with the
 //! task.
 
+pub mod accounts;
+pub mod authors;
 pub mod defects;
+pub mod digests;
+pub mod files;
 pub mod fingerprint;
 pub mod labels;
 pub mod n7_review;
 pub mod not_migrated;
 pub mod options;
+pub mod post_dates;
+pub mod posts;
 pub mod report;
 pub mod resolutions;
 pub mod signoff;

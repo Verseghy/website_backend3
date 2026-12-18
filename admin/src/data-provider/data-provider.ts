@@ -41,11 +41,31 @@
  *
  * Beside ra-core's methods the provider has backend3's own, the custom
  * methods of ADR 0011 §8: a record's history, `HISTORY_METHODS`
- * (`./history-handlers.ts`), and the trash's restore and permanent delete,
- * `TRASH_METHODS` (`./trash-handlers.ts`). They are registered and
- * dispatched like the rest, so they share the sign-in wait, the sign-out
- * rule and the signal. A screen calls them through
- * `useDataProvider<AdminDataProvider>()`.
+ * (`./history-handlers.ts`), the actors of the activity log,
+ * `ACTIVITY_LOG_METHODS` (`src/resources/activity/activity-handlers.ts`), the
+ * trash's restore and permanent delete, `TRASH_METHODS`
+ * (`./trash-handlers.ts`), and the trash steps of several records,
+ * `BULK_TRASH_METHODS` (there, and for the global trash in
+ * `src/resources/trash/global-trash-handlers.ts`).
+ * They are registered and dispatched like the rest, so they share the sign-in
+ * wait, the sign-out rule and the signal. A screen calls them through
+ * `useDataProvider<AdminDataProvider>()`. The values that a form fills in and
+ * only the server knows are a method like these too, `DEFAULTS_METHODS`
+ * (`./defaults-methods.ts`), and so are the issue of a credential for another
+ * account, `CREDENTIAL_METHODS` (`./credential-methods.ts`), the steps that
+ * deactivate an account and activate it, `ACCOUNT_STATE_METHODS`
+ * (`./account-state-methods.ts`), the reset of another account's two-factor
+ * sign-in, `TWO_FACTOR_RESET_METHODS` (`./two-factor-reset-methods.ts`), a
+ * post's address outside the admin and a draft's new preview link,
+ * `POST_LINK_METHODS` (`./post-link-methods.ts`), the copy of a record,
+ * `CLONE_METHODS` (`./clone-methods.ts`), how many live posts use a label,
+ * or at least one of several, which the question of a delete shows,
+ * `LABEL_USAGE_METHODS` (`./label-usage-methods.ts`), the live menu items
+ * that link a page, which the page form's warning names before the page is
+ * hidden, `PAGE_MENU_ITEMS_METHODS` (`./page-menu-items-methods.ts`), an
+ * account's sign-in lock and its end, `SIGN_IN_LOCK_METHODS`
+ * (`./sign-in-lock-methods.ts`), and a resource's whole tree, `TREE_METHODS`
+ * (`./tree-methods.ts`, `./tree-handlers.ts`).
  *
  * Configuration arrives as explicit arguments ({@link DataProviderOptions}),
  * never from globals, so tests build a provider against stubs.
@@ -60,8 +80,46 @@ import {
 } from "@/auth/session-expiry"
 import type { MessageKey } from "@/i18n/keys"
 
-import { HISTORY_METHODS, type HistoryMethods } from "./history-methods"
-import { TRASH_METHODS, type TrashMethods } from "./trash-methods"
+import {
+  ACCOUNT_STATE_METHODS,
+  type AccountStateMethods,
+} from "./account-state-methods"
+import {
+  CREDENTIAL_METHODS,
+  type CredentialMethods,
+} from "./credential-methods"
+import { CLONE_METHODS, type CloneMethods } from "./clone-methods"
+import { DEFAULTS_METHODS, type DefaultsMethods } from "./defaults-methods"
+import {
+  ACTIVITY_LOG_METHODS,
+  HISTORY_METHODS,
+  type ActivityLogMethods,
+  type HistoryMethods,
+} from "./history-methods"
+import {
+  LABEL_USAGE_METHODS,
+  type LabelUsageMethods,
+} from "./label-usage-methods"
+import {
+  PAGE_MENU_ITEMS_METHODS,
+  type PageMenuItemsMethods,
+} from "./page-menu-items-methods"
+import { POST_LINK_METHODS, type PostLinkMethods } from "./post-link-methods"
+import {
+  SIGN_IN_LOCK_METHODS,
+  type SignInLockMethods,
+} from "./sign-in-lock-methods"
+import {
+  BULK_TRASH_METHODS,
+  TRASH_METHODS,
+  type BulkTrashMethods,
+  type TrashMethods,
+} from "./trash-methods"
+import { TREE_METHODS, type TreeMethods } from "./tree-methods"
+import {
+  TWO_FACTOR_RESET_METHODS,
+  type TwoFactorResetMethods,
+} from "./two-factor-reset-methods"
 
 /** The ra-core data provider methods backend3 implements, in ra-core's order. */
 export const DATA_PROVIDER_METHODS = [
@@ -79,15 +137,41 @@ export const DATA_PROVIDER_METHODS = [
 /** Every method of the provider: ra-core's, then backend3's own. */
 export const ALL_METHODS = [
   ...DATA_PROVIDER_METHODS,
+  ...DEFAULTS_METHODS,
   ...HISTORY_METHODS,
+  ...ACTIVITY_LOG_METHODS,
   ...TRASH_METHODS,
+  ...BULK_TRASH_METHODS,
+  ...CREDENTIAL_METHODS,
+  ...ACCOUNT_STATE_METHODS,
+  ...TWO_FACTOR_RESET_METHODS,
+  ...POST_LINK_METHODS,
+  ...CLONE_METHODS,
+  ...LABEL_USAGE_METHODS,
+  ...PAGE_MENU_ITEMS_METHODS,
+  ...SIGN_IN_LOCK_METHODS,
+  ...TREE_METHODS,
 ] as const
 
 /** One of {@link ALL_METHODS}. */
 export type DataProviderMethod = (typeof ALL_METHODS)[number]
 
 /** ra-core's data provider with backend3's own methods. */
-export type AdminDataProvider = DataProvider & HistoryMethods & TrashMethods
+export type AdminDataProvider = DataProvider &
+  DefaultsMethods &
+  HistoryMethods &
+  ActivityLogMethods &
+  TrashMethods &
+  BulkTrashMethods &
+  CredentialMethods &
+  AccountStateMethods &
+  TwoFactorResetMethods &
+  PostLinkMethods &
+  CloneMethods &
+  LabelUsageMethods &
+  PageMenuItemsMethods &
+  SignInLockMethods &
+  TreeMethods
 
 /**
  * A request body that can be sent a second time, after the in-place

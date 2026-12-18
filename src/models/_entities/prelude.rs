@@ -2,14 +2,22 @@
 
 pub use super::activity_log::Entity as ActivityLog;
 pub use super::authors::Entity as Authors;
+pub use super::canteen_day_dishes::Entity as CanteenDayDishes;
+pub use super::canteen_days::Entity as CanteenDays;
+pub use super::colleagues::Entity as Colleagues;
+pub use super::dishes::Entity as Dishes;
+pub use super::events::Entity as Events;
 pub use super::labels::Entity as Labels;
 pub use super::login_throttle_accounts::Entity as LoginThrottleAccounts;
 pub use super::login_throttle_addresses::Entity as LoginThrottleAddresses;
+pub use super::menu_items::Entity as MenuItems;
 pub use super::pages::Entity as Pages;
+pub use super::password_reset_tokens::Entity as PasswordResetTokens;
 pub use super::post_labels::Entity as PostLabels;
 pub use super::posts::Entity as Posts;
 pub use super::revisions::Entity as Revisions;
 pub use super::roles::Entity as Roles;
 pub use super::user_permissions::Entity as UserPermissions;
+pub use super::user_recovery_codes::Entity as UserRecoveryCodes;
 pub use super::user_roles::Entity as UserRoles;
 pub use super::users::Entity as Users;

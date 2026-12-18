@@ -457,10 +457,17 @@ async fn no_statement_of_the_session_names_a_table_the_import_never_reads() {
         lock < fingerprints[1],
         "a fingerprint under the lock:\n{text}"
     );
+    // The posts step reads every column of `posts_data` but the body, which
+    // its own step reads (data-migration.md §6.1).
+    let posts_read = "SELECT `id`, `title`, `color`, `description`, `index_image`, `author_id`, \
+                      `images`, `date`, `created_at`, `updated_at`, `featured`, `published`, \
+                      `previewToken` FROM `posts_data` ORDER BY `id`";
+    assert!(!text.contains("`content`"), "the body in the log:\n{text}");
     for read in [
         "FROM information_schema.TABLES",
         "SELECT MAX(`created_at`), MAX(`updated_at`) FROM `posts_data`",
         "OVER (PARTITION BY `name` COLLATE utf8mb4_unicode_ci)",
+        posts_read,
     ] {
         let at = position(read);
         assert!(

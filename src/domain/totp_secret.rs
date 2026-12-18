@@ -102,8 +102,8 @@ impl TotpEncryptionKey {
     ///   `TOTP_ENCRYPTION_KEY`. It is decoded as every configured key is
     ///   ([`decode_configured_key`]): with the engine that Loco's JWT uses
     ///   for `JWT_SECRET` (`STANDARD`, canonical padding; base64 0.23 here
-    ///   and 0.22 under jsonwebtoken, which decode alike). Nothing is
-    ///   trimmed: a trailing newline is refused.
+    ///   and 0.22 in Loco, which decode alike). Nothing is trimmed: a
+    ///   trailing newline is refused.
     ///
     /// # Errors
     ///

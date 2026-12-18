@@ -3,8 +3,9 @@
 //! the writer that every table step uses (`tasks::import_mysql::writer`).
 //!
 //! - **A row that a rule of the target refuses** ([`RowRefusal`]): a
-//!   `NOT NULL`, CHECK, unique or foreign-key rule of the database, or a
-//!   field rule of `src/domain/` that the import keeps ([`TargetRule`]).
+//!   `NOT NULL`, CHECK, unique or foreign-key rule of the database, a field
+//!   rule of `src/domain/` that the import keeps, or the documented form of
+//!   a legacy value that the import copies ([`TargetRule`]).
 //!   `apply` stops at the first; a dry run leaves the row out, lists it and
 //!   fails at its end (ADR 0047 §2). A field rule's refusal is collected like
 //!   a constraint's, because D49, which that ADR records, has a dry run "list
@@ -17,22 +18,26 @@
 //!   flag.
 //! - **The next id** of a table's identity sequence ([`next_id`], §5.1).
 //! - **The activity entry** of a table ([`import_entry_details`], §5.4).
-//! - **The checks V1, V2 and V3** of a table ([`verify_table`], §10).
-//! - **The table's part of the run report** ([`TableReport`], §11.3).
+//! - **The checks V1, V2 and V3** of an entity table ([`verify_table`], §10),
+//!   and V1 of a join table ([`verify_links`]), which has no id.
+//! - **The table's part of the run report** ([`TableReport`], §11.3), with
+//!   V7 for a table whose rows name files ([`super::files`]) and V4 for a
+//!   table whose step compares column digests ([`super::digests`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    num::NonZeroU32,
 };
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
 use super::{
-    defects::DefectId, options::format_instant, resolutions::FileDigest,
-    source_tables::SourceTable, values::RowKey,
+    defects::DefectId, digests::TableDigests, files::TableFiles, options::format_instant,
+    resolutions::FileDigest, source_tables::SourceTable, values::RowKey,
 };
-use crate::domain::input::FieldError;
+use crate::domain::input::{FieldError, char_count, trim};
 
 /// How many ids a failed check names; the rest are counted.
 const SHOWN_IDS: usize = 10;
@@ -64,6 +69,19 @@ pub enum TargetRule {
     /// constraint repeats (data-migration.md §4.3: the importer calls the
     /// domain validators on every row).
     Field(FieldError),
+    /// The form that data-migration.md §6 documents for a legacy value that
+    /// is copied verbatim, which no admin save writes and no constraint
+    /// checks, such as a legacy preview token (§6.1). A value of another form
+    /// is no value the rules were written for, so the row is refused like
+    /// one that a field rule refuses, and the message names the form, never
+    /// the value.
+    LegacyForm {
+        /// The target column.
+        column: &'static str,
+        /// The documented form, as the end of a sentence that starts with
+        /// "is not": `80 ASCII letters and digits`.
+        form: &'static str,
+    },
 }
 
 impl TargetRule {
@@ -119,7 +137,8 @@ impl TargetRule {
 
 impl fmt::Display for TargetRule {
     /// `CHECK labels_color_format`, `NOT NULL name`, `field rule: name is
-    /// required, ...`.
+    /// required, ...`, `legacy form rule: preview_token is not 80 ASCII
+    /// letters and digits`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotNull { column } => write!(f, "NOT NULL {column}"),
@@ -127,6 +146,9 @@ impl fmt::Display for TargetRule {
             Self::Unique { constraint } => write!(f, "UNIQUE {constraint}"),
             Self::ForeignKey { constraint } => write!(f, "FOREIGN KEY {constraint}"),
             Self::Field(error) => write!(f, "field rule: {error}"),
+            Self::LegacyForm { column, form } => {
+                write!(f, "legacy form rule: {column} is not {form}")
+            }
         }
     }
 }
@@ -139,7 +161,7 @@ impl fmt::Display for TargetRule {
 pub struct RowRefusal {
     /// The target table.
     pub table: &'static str,
-    /// The row's key, the same in the source and in the target.
+    /// The key of the legacy row. An entity row keeps it as its id.
     pub key: RowKey,
     /// The rule.
     pub rule: TargetRule,
@@ -171,6 +193,23 @@ pub enum Exemption {
         /// The most characters a save accepts.
         max: usize,
     },
+    /// A gallery entry is no image: an upload takes images only (ADR 0015
+    /// §6), but the legacy non-image entries stay and are still served
+    /// (§6.1, parity POS-F02). The next save keeps them.
+    ImagesOnly {
+        /// The entry's place in the imported gallery, counted from 1. Its
+        /// name is not shown: §11.3 shows no stored value.
+        position: usize,
+    },
+    /// A draft without a date. Every save sets one (ADR 0018 §1.3), so the
+    /// next save of the draft asks for it (parity POS-H14). A published post
+    /// without one is the CHECK `posts_published_has_date`'s to refuse.
+    DateRequired,
+    /// A draft without an index image. A save may replace the image and
+    /// never clear it, so the next save of the draft asks for one (parity
+    /// POS-H13). A published post without one is the CHECK
+    /// `posts_published_has_index_image`'s to refuse (D3).
+    IndexImageRequired,
 }
 
 impl Exemption {
@@ -179,16 +218,27 @@ impl Exemption {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LengthLimit { .. } => "length_limit",
+            Self::ImagesOnly { .. } => "images_only",
+            Self::DateRequired => "date_required",
+            Self::IndexImageRequired => "index_image_required",
         }
     }
 }
 
 impl fmt::Display for Exemption {
-    /// `65 characters, over the limit of 64`.
+    /// `65 characters, over the limit of 64`, `entry 3 is no JPEG, PNG, GIF
+    /// or WebP image`, and so on.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LengthLimit { chars, max } => {
                 write!(f, "{chars} characters, over the limit of {max}")
+            }
+            Self::ImagesOnly { position } => {
+                write!(f, "entry {position} is no JPEG, PNG, GIF or WebP image")
+            }
+            Self::DateRequired => f.write_str("a draft without a date; its next save sets one"),
+            Self::IndexImageRequired => {
+                f.write_str("a draft without an index image; its next save sets one")
             }
         }
     }
@@ -204,6 +254,31 @@ pub struct ExemptedRow {
     pub field: &'static str,
     /// The exemption.
     pub exemption: Exemption,
+}
+
+impl ExemptedRow {
+    /// The length exemption of row `id` for `text`, or `None` when the text
+    /// is within the limit.
+    ///
+    /// - `id`: the row.
+    /// - `field`: the field that holds the text.
+    /// - `text`: the legacy text. It is counted once trimmed, as a save
+    ///   counts it, although it is imported verbatim.
+    /// - `max`: the most characters a save accepts.
+    #[must_use]
+    pub fn over_length(
+        id: NonZeroU32,
+        field: &'static str,
+        text: &str,
+        max: usize,
+    ) -> Option<Self> {
+        let chars = char_count(trim(text));
+        (chars > max).then(|| Self {
+            key: RowKey::id(id.get().into()),
+            field,
+            exemption: Exemption::LengthLimit { chars, max },
+        })
+    }
 }
 
 /// The ids of a table's rows that each resolution changed, by defect, for
@@ -309,11 +384,26 @@ pub struct TableChecks {
     pub v3: CheckOutcome,
 }
 
+/// The kind of a target table, which decides what its report holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableKind {
+    /// An entity table: its rows keep their ids.
+    Entity,
+    /// A join table. It has no id (data-migration.md §5.1), so no sequence
+    /// and no V2 and V3.
+    Join {
+        /// How many legacy rows a rule of data-migration.md §6 leaves out.
+        dropped: usize,
+    },
+}
+
 /// What the import did with one target table, for the run report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableReport {
     /// The target table.
     pub table: &'static str,
+    /// Whether it is an entity table or a join table.
+    pub kind: TableKind,
     /// The legacy table it comes from.
     pub source: SourceTable,
     /// How many rows the legacy table has.
@@ -321,7 +411,8 @@ pub struct TableReport {
     /// How many rows the import wrote; 0 when it stopped before the table
     /// was written.
     pub rows: usize,
-    /// The ids of the legacy rows that a resolution drops (D6, D8).
+    /// The ids of the legacy rows that a resolution drops (D6, D8); empty for
+    /// a join table, which counts them ([`TableKind::Join`]).
     pub dropped: BTreeSet<i64>,
     /// The dropped rows that a resolution merges into another row (D8), each
     /// with the id of the row that is kept instead.
@@ -337,10 +428,16 @@ pub struct TableReport {
     pub next_id: Option<i64>,
     /// The table's checks.
     pub checks: TableChecks,
+    /// V7, the files that the written rows name, or `None` for a table whose
+    /// rows name none.
+    pub files: Option<TableFiles>,
+    /// V4, the column digests, or `None` for a table whose step compares
+    /// none yet ([`super::digests`]).
+    pub digests: Option<TableDigests>,
 }
 
 impl TableReport {
-    /// The report of a table that nothing is written into yet.
+    /// The report of an entity table that nothing is written into yet.
     ///
     /// - `table`: the target table.
     /// - `source`: the legacy table.
@@ -349,6 +446,7 @@ impl TableReport {
     pub const fn new(table: &'static str, source: SourceTable, source_rows: usize) -> Self {
         Self {
             table,
+            kind: TableKind::Entity,
             source,
             source_rows,
             rows: 0,
@@ -362,6 +460,35 @@ impl TableReport {
                 v2: CheckOutcome::NotRun,
                 v3: CheckOutcome::NotRun,
             },
+            files: None,
+            digests: None,
+        }
+    }
+
+    /// The report of a join table that nothing is written into yet.
+    ///
+    /// - `table`: the target table.
+    /// - `source`: the legacy table.
+    /// - `source_rows`: how many rows the legacy table has.
+    /// - `dropped`: how many of them a rule leaves out.
+    #[must_use]
+    pub const fn join(
+        table: &'static str,
+        source: SourceTable,
+        source_rows: usize,
+        dropped: usize,
+    ) -> Self {
+        let mut report = Self::new(table, source, source_rows);
+        report.kind = TableKind::Join { dropped };
+        report
+    }
+
+    /// How many legacy rows were dropped.
+    #[must_use]
+    pub fn dropped_rows(&self) -> usize {
+        match self.kind {
+            TableKind::Entity => self.dropped.len(),
+            TableKind::Join { dropped } => dropped,
         }
     }
 }
@@ -478,6 +605,38 @@ pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationF
     }
 }
 
+/// Runs V1 of data-migration.md §10 on one join table: it has the rows of its
+/// legacy table, without those that a rule drops and those that a dry run
+/// left out ([`verify_table`]).
+///
+/// - `report`: the table's report, with its counts and refused rows.
+/// - `target_rows`: how many rows were read back from the table.
+///
+/// # Errors
+///
+/// [`VerificationFailure`] when the counts differ.
+pub fn verify_links(
+    report: &TableReport,
+    target_rows: usize,
+) -> Result<TableChecks, VerificationFailure> {
+    let (dropped, refused) = (report.dropped_rows(), report.refused.len());
+    let checks = |v1| TableChecks {
+        v1,
+        ..TableChecks::default()
+    };
+    if target_rows + dropped + refused == report.source_rows {
+        return Ok(checks(CheckOutcome::Passed));
+    }
+    Err(VerificationFailure {
+        checks: checks(CheckOutcome::Failed),
+        failures: vec![format!(
+            "V1 failed for `{}`: it has {target_rows} rows, but its legacy table has {}, of which \
+             {dropped} are dropped and {refused} refused",
+            report.table, report.source_rows
+        )],
+    })
+}
+
 /// The first [`SHOWN_IDS`] of `ids` and a count of the rest, or `none`.
 fn first_ids<'a>(ids: impl Iterator<Item = &'a i64>) -> String {
     let ids: Vec<String> = ids.map(ToString::to_string).collect();
@@ -504,6 +663,37 @@ mod tests {
 
     fn ids(ids: &[i64]) -> BTreeSet<i64> {
         ids.iter().copied().collect()
+    }
+
+    #[test]
+    fn v1_of_a_join_table_counts_the_dropped_and_the_refused_rows() {
+        let source = SourceTable::from_name("model_has_roles").expect("allow-listed");
+        let mut report = TableReport::join("user_roles", source, 44, 1);
+        assert_eq!(report.dropped_rows(), 1);
+        report.refused = vec![RowRefusal {
+            table: "user_roles",
+            key: RowKey::new(vec![("role_id", 1), ("model_id", 5)]),
+            rule: TargetRule::ForeignKey {
+                constraint: "user_roles_user_id_fkey".to_owned(),
+            },
+        }];
+        let checks = |v1| TableChecks {
+            v1,
+            ..TableChecks::default()
+        };
+        assert_eq!(verify_links(&report, 42), Ok(checks(CheckOutcome::Passed)));
+        for target_rows in [0, 41, 43] {
+            let failure = verify_links(&report, target_rows).expect_err("another count");
+            assert_eq!(failure.checks, checks(CheckOutcome::Failed));
+            assert_eq!(
+                failure.to_string(),
+                format!(
+                    "refusing to import: V1 failed for `user_roles`: it has {target_rows} rows, \
+                     but its legacy table has 44, of which 1 are dropped and 1 refused \
+                     (data-migration.md §10)"
+                )
+            );
+        }
     }
 
     #[test]
@@ -568,6 +758,20 @@ mod tests {
              admin before the final dump, or the importer gets a rule or a resolution entry for it \
              (§8). Never edit the legacy database (ADR 0017 §4)"
         );
+        // The form is named, never the value.
+        let refusal = RowRefusal {
+            table: "posts",
+            key: RowKey::id(92),
+            rule: TargetRule::LegacyForm {
+                column: "preview_token",
+                form: "80 ASCII letters and digits",
+            },
+        };
+        assert_eq!(
+            refusal.to_string(),
+            "`posts` id 92 is refused by legacy form rule: preview_token is not 80 ASCII letters \
+             and digits"
+        );
     }
 
     #[test]
@@ -575,6 +779,30 @@ mod tests {
         let exemption = Exemption::LengthLimit { chars: 65, max: 64 };
         assert_eq!(exemption.as_str(), "length_limit");
         assert_eq!(exemption.to_string(), "65 characters, over the limit of 64");
+    }
+
+    #[test]
+    fn the_post_exemptions_have_names_and_show_no_stored_value() {
+        for (exemption, name, detail) in [
+            (
+                Exemption::ImagesOnly { position: 3 },
+                "images_only",
+                "entry 3 is no JPEG, PNG, GIF or WebP image",
+            ),
+            (
+                Exemption::DateRequired,
+                "date_required",
+                "a draft without a date; its next save sets one",
+            ),
+            (
+                Exemption::IndexImageRequired,
+                "index_image_required",
+                "a draft without an index image; its next save sets one",
+            ),
+        ] {
+            assert_eq!(exemption.as_str(), name);
+            assert_eq!(exemption.to_string(), detail);
+        }
     }
 
     #[test]
@@ -709,6 +937,22 @@ mod tests {
     }
 
     proptest! {
+        /// A text is exempted exactly when a save would refuse it for its
+        /// length.
+        #[test]
+        fn a_text_is_exempted_exactly_above_its_limit(text in "[ őa😀]{0,12}", max in 0usize..12) {
+            let id = NonZeroU32::new(9).expect("an id");
+            let chars = text.trim().chars().count();
+            prop_assert_eq!(
+                ExemptedRow::over_length(id, "name", &text, max),
+                (chars > max).then(|| ExemptedRow {
+                    key: RowKey::id(9),
+                    field: "name",
+                    exemption: Exemption::LengthLimit { chars, max },
+                })
+            );
+        }
+
         /// The formula of data-migration.md §5.1, in arithmetic that cannot
         /// overflow.
         #[test]
@@ -754,6 +998,47 @@ mod tests {
                 next_id,
             });
             prop_assert_eq!(result.is_ok(), change.is_none());
+        }
+
+        /// V1 of a join table passes exactly when the target holds every
+        /// legacy row that no rule dropped and no dry run refused, and its
+        /// outcome says so either way.
+        #[test]
+        fn v1_of_a_join_table_passes_exactly_on_the_expected_count(
+            kept in 0usize..40,
+            dropped in 0usize..5,
+            refused in 0usize..5,
+            other in proptest::option::of(0usize..50),
+        ) {
+            let source = SourceTable::from_name("model_has_roles").expect("allow-listed");
+            let source_rows = kept + dropped + refused;
+            let mut report = TableReport::join("user_roles", source, source_rows, dropped);
+            report.refused = (0..refused)
+                .map(|at| RowRefusal {
+                    table: "user_roles",
+                    key: RowKey::new(vec![
+                        ("role_id", 1),
+                        ("model_id", i64::try_from(at).expect("small")),
+                    ]),
+                    rule: TargetRule::ForeignKey {
+                        constraint: "user_roles_user_id_fkey".to_owned(),
+                    },
+                })
+                .collect();
+            let target_rows = other.unwrap_or(kept);
+            let result = verify_links(&report, target_rows);
+            prop_assert_eq!(result.is_ok(), target_rows == kept);
+            let checks = match &result {
+                Ok(checks) => *checks,
+                Err(failure) => failure.checks,
+            };
+            let outcome = if target_rows == kept {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Failed
+            };
+            // A join table has no id, so V2 and V3 never run.
+            prop_assert_eq!(checks, TableChecks { v1: outcome, ..TableChecks::default() });
         }
     }
 }

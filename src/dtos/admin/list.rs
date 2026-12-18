@@ -34,8 +34,10 @@ pub struct ListResponse<T> {
 }
 
 impl<T> ListResponse<T> {
-    /// The answer of a fixed list, whose few rows the code defines (the roles,
-    /// the permissions): every row on one page.
+    /// The answer of a list that is not paged: every row on one page. For the
+    /// fixed lists, whose few rows the code defines (the roles, the
+    /// permissions), one folder of the media library, and the actors of the
+    /// activity log.
     ///
     /// - `data`: the rows of the whole list, in its order.
     #[must_use]
@@ -72,7 +74,10 @@ pub fn list_query_error_envelope(error: &ListQueryError) -> ErrorEnvelope {
             | FilterError::Permission
             | FilterError::True
             | FilterError::Day
-            | FilterError::Flag,
+            | FilterError::Flag
+            | FilterError::Actor
+            | FilterError::Action
+            | FilterError::TypeName,
         ) => ErrorCode::InvalidFilter,
         ListQueryError::Filter(_, FilterError::Term(SearchTermError::TooLong)) => {
             ErrorCode::SearchTermTooLong
@@ -171,6 +176,21 @@ mod tests {
                 ListQueryError::Filter("published", FilterError::Flag),
                 "invalid_filter",
                 "published",
+            ),
+            (
+                ListQueryError::Filter("actor", FilterError::Actor),
+                "invalid_filter",
+                "actor",
+            ),
+            (
+                ListQueryError::Filter("action", FilterError::Action),
+                "invalid_filter",
+                "action",
+            ),
+            (
+                ListQueryError::Filter("entity_type", FilterError::TypeName),
+                "invalid_filter",
+                "entity_type",
             ),
             (
                 ListQueryError::Filter("q", FilterError::Term(SearchTermError::TooLong)),

@@ -1,0 +1,119 @@
+/**
+ * „Másolat készítése” of a page (Clone; parity PAGE-01; ADR 0018 §2.4): a
+ * button on each row of the „Oldalak” list, as backend1's Clone was, that
+ * copies the stored page and opens the copy's edit form at once.
+ *
+ * The server makes the copy from the stored page: its title, internal note,
+ * content and SEO description, hidden, with the source's slug and the first
+ * free number (`domain::slug::clone_slug`). So the button sends no values and
+ * asks nothing first: a copy changes no page that exists, and the editor
+ * lands on it, where the notice says that it is hidden and under which
+ * URL-név.
+ *
+ * A copy is a create (ADR 0007 §4), so the button shows only to an account
+ * that the access map offers `create` on the pages, as the server lets in
+ * only `edit pages`. A refusal, such as `404 not_found` for a page that was
+ * moved to the trash meanwhile, or `409 page.clone_slug_taken`, is a
+ * notification in Hungarian, and the list stays.
+ */
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { Copy } from "lucide-react"
+import {
+  useDataProvider,
+  useNotify,
+  useRecordContext,
+  useRedirect,
+  type Identifier,
+} from "ra-core"
+
+import { ResourceAccessGate } from "@/auth/access-buttons"
+import type { PageResponse } from "@/bindings/PageResponse"
+import { Button } from "@/components/ui/button"
+import type { AdminDataProvider } from "@/data-provider/data-provider"
+import { useT, type MessageKey } from "@/i18n/keys"
+import { useNotifyRejection } from "@/resources/notify-rejection"
+
+import { PAGES_RESOURCE } from "./page-handlers"
+
+/** The button's label, ra-core's own name of the action. */
+const CLONE = "ra.action.clone" satisfies MessageKey
+
+/** The notice after a copy, with the copy's slug. */
+const CLONED = "resources.pages.cloned" satisfies MessageKey
+
+/**
+ * The button itself, for an account that may create pages.
+ *
+ * @param props.page - the stored page of the row.
+ * @returns the button, disabled while its copy is on its way.
+ */
+function CloneButton({ page }: { readonly page: PageResponse }) {
+  const t = useT()
+  const dataProvider = useDataProvider<AdminDataProvider>()
+  const queryClient = useQueryClient()
+  const notify = useNotify()
+  const notifyRejection = useNotifyRejection()
+  const redirect = useRedirect()
+  const { mutate: copy, isPending } = useMutation({
+    // Never held back until the network returns: it would be sent then,
+    // whoever is signed in (`admin/CLAUDE.md`, "One sign-out").
+    networkMode: "always",
+    gcTime: 0,
+    mutationFn: async (id: Identifier) => {
+      const { data } = await dataProvider.clone(PAGES_RESOURCE, { id })
+      return data
+    },
+    onSuccess: (copied) => {
+      // The list holds one more page; the history panels are the copy's own.
+      void queryClient.invalidateQueries({
+        queryKey: [PAGES_RESOURCE, "getList"],
+      })
+      notify(CLONED, {
+        type: "success",
+        messageArgs: { slug: String(copied.slug) },
+      })
+    },
+    onError: notifyRejection,
+  })
+
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      disabled={isPending}
+      onClick={() => {
+        // The copy's edit form opens only while the list is on screen: the
+        // callbacks of `mutate` are dropped once the button unmounts, so an
+        // editor who went elsewhere meanwhile stays there (the notice still
+        // says that the copy was made).
+        copy(page.id, {
+          onSuccess: (copied) => {
+            redirect("edit", PAGES_RESOURCE, copied.id)
+          },
+        })
+      }}
+    >
+      <Copy aria-hidden />
+      {t(CLONE)}
+    </Button>
+  )
+}
+
+/**
+ * „Másolat készítése” for the page of the surrounding record context.
+ *
+ * @returns the button for an account that may create pages; nothing while
+ *   the access question is open, when the answer is no, and before the page
+ *   is read.
+ */
+export function ClonePageButton() {
+  const page = useRecordContext<PageResponse>()
+  if (page === undefined) {
+    return null
+  }
+  return (
+    <ResourceAccessGate action="create" resource={PAGES_RESOURCE}>
+      <CloneButton page={page} />
+    </ResourceAccessGate>
+  )
+}

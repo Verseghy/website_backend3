@@ -4,9 +4,9 @@
 # "Generate, then edit").
 #
 # Why it exists
-#   loco-gen 1.2.0 edits existing files through rrgen 0.6.0: it inserts one
+#   loco-gen 1.4.0 edits existing files through its own rrgen: it inserts one
 #   line before or after the FIRST line of the file that matches an anchor
-#   regex (rrgen src/lib.rs, `apply_injection`). Three things break that
+#   regex (loco-gen src/rrgen.rs, `apply_injection`). Three things break that
 #   silently, and the breakage only shows when someone generates the first
 #   worker, task or migration of a slice:
 #     - prose that repeats an anchor text above the real anchor (the injected
@@ -15,15 +15,15 @@
 #       injected line separates it from its item, and `missing_docs` fails);
 #     - a name the injected line uses but the file does not import (the
 #       `BackgroundWorker` trait for `Worker::build`, the `tasks` module).
-#   The one generator that edits Cargo.toml, `cargo loco generate deployment
-#   lambda`, adds `lambda_http` after the first line matching
+#   The one generator that adds a requirement to Cargo.toml, `cargo loco
+#   generate deployment lambda`, adds `lambda_http` after the first line matching
 #   `\[dependencies\]`. Prose that names that table above the real header
 #   (the comments of [workspace.dependencies], for example) would turn the
 #   line into a workspace entry that no crate uses. Where it lands correctly,
 #   it is still a requirement in a member table, which
 #   scripts/ci/check-workspace-deps.sh reports with the fix
 #   (.claude/skills/backend3/SKILL.md, "Add a Rust dependency").
-#   This test simulates each injection of the loco-gen 1.2.0 templates on a
+#   This test simulates each injection of the loco-gen 1.4.0 templates on a
 #   copy of the real file and checks where the line lands. The anchors are
 #   copied from those templates (`templates/controller/api/controller.t`,
 #   `worker/worker.t`, `task/task.t`, `migration/*.t`,

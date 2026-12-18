@@ -1,7 +1,9 @@
 /**
  * The „Felhasználók” list (parity RBAC-02, NEW-10; SHR-02, SHR-03, SHR-04,
- * SHR-05): the live accounts with their roles, extra permissions, state and
- * last sign-in.
+ * SHR-05; NEW-05): the live accounts with their roles, extra permissions,
+ * state and last sign-in, and, with „Lomtár”, the accounts in the trash, with
+ * when and by whom each was deleted. An anonymised account is in neither
+ * (ADR 0006 §7).
  *
  * The search box covers the name and the e-mail address. The filter button
  * adds the others (`domain::users::LIST` says what each matches): a role, an
@@ -11,8 +13,17 @@
  *
  * A row opens the account's page; so does its name, a link that the keyboard
  * reaches. A name or e-mail address longer than 40 characters is cut
- * (SHR-05); the account's page shows it whole. The editor, the deactivation
- * and the trash come with their own slices.
+ * (SHR-05); the account's page shows it whole, and leads to its form. „Új”
+ * opens the form of a new account.
+ *
+ * Each live row has „Deaktiválás” or „Aktiválás” (`AccountStateButtons.tsx`)
+ * and „Törlés”, and the selected rows can be deactivated or deleted together;
+ * a row of the trash has „Visszaállítás”, which brings the account back as
+ * active or deactivated as it was, and, for the `admin` role, „Végleges
+ * törlés”, which anonymises it (ADR 0011 §6): its question says what stays
+ * and what goes (`ACCOUNT_PURGE`), and the account leaves both lists for
+ * good. The table is the trash's (`TrashDataTable`), whose selection is of
+ * the page on screen and of this tab.
  */
 import { LinkBase, useCreatePath, type SortPayload } from "ra-core"
 import type { MouseEvent } from "react"
@@ -23,14 +34,25 @@ import type { Role } from "@/bindings/Role"
 import type { UserResponse } from "@/bindings/UserResponse"
 import { DataTable, SearchInput, SelectInput } from "@/components/admin"
 import { Badge } from "@/components/ui/badge"
-import { SEARCH_PARAM } from "@/data-provider/list-contract"
+import { SEARCH_PARAM, TRASH_PARAM } from "@/data-provider/list-contract"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { PermissionBadges, RoleBadges } from "@/resources/authz-badges"
 import { DateInput } from "@/resources/DateInput"
 import { ResourceList } from "@/resources/ResourceList"
+import { TrashDataTable } from "@/resources/trash/TrashDataTable"
+import { TrashFilter } from "@/resources/trash/TrashFilter"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
-import { LastLogin, UserStatusBadge } from "./user-fields"
+import {
+  AccountStateButton,
+  DeactivateSelectedButton,
+} from "./AccountStateButtons"
+import {
+  ACCOUNT_DELETE,
+  ACCOUNT_PURGE,
+  LastLogin,
+  UserStatusBadge,
+} from "./user-fields"
 import { USERS_RESOURCE, USER_FILTERS } from "./user-handlers"
 
 /**
@@ -78,9 +100,13 @@ function NeverSignedInFilter({
   )
 }
 
-/** The accounts' filters: the search box, and those the button adds. */
+/**
+ * The accounts' filters: the search box and „Lomtár”, and those the button
+ * adds, which the server applies to the trash too.
+ */
 const USER_LIST_FILTERS = [
   <SearchInput key={SEARCH_PARAM} source={SEARCH_PARAM} alwaysOn />,
+  <TrashFilter key={TRASH_PARAM} source={TRASH_PARAM} alwaysOn />,
   <SelectInput
     key={USER_FILTERS.role}
     source={USER_FILTERS.role}
@@ -127,6 +153,16 @@ function UserNameLink({ user }: { readonly user: UserResponse }) {
 }
 
 /**
+ * „Deaktiválás” of the selected rows, for the trash's table.
+ *
+ * @param selected - the selected accounts.
+ * @returns the button.
+ */
+function deactivateSelected(selected: readonly UserResponse[]) {
+  return <DeactivateSelectedButton users={selected} />
+}
+
+/**
  * The list screen of the `users` resource.
  *
  * @returns the list page.
@@ -137,7 +173,12 @@ export function UserList() {
       sort={USER_LIST_SORT}
       filters={USER_LIST_FILTERS}
     >
-      <DataTable<UserResponse> bulkActionButtons={false}>
+      <TrashDataTable<UserResponse>
+        rowButtons={<AccountStateButton />}
+        bulkButtons={deactivateSelected}
+        deleteConsequence={ACCOUNT_DELETE}
+        purgeConsequence={ACCOUNT_PURGE}
+      >
         <DataTable.Col<UserResponse>
           source="name"
           render={(user) => <UserNameLink user={user} />}
@@ -166,7 +207,7 @@ export function UserList() {
           source="last_login_at"
           render={(user) => <LastLogin user={user} />}
         />
-      </DataTable>
+      </TrashDataTable>
     </ResourceList>
   )
 }

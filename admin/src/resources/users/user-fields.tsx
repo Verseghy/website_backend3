@@ -1,11 +1,30 @@
 /**
  * An account's state and last sign-in as the list and the account's page show
- * them (parity RBAC-02, NEW-10).
+ * them (parity RBAC-02, NEW-10), and what the questions of an account's
+ * delete and permanent delete say will happen.
  */
 import type { UserResponse } from "@/bindings/UserResponse"
 import { Badge } from "@/components/ui/badge"
 import { formatInstant } from "@/i18n/dates"
-import { useT } from "@/i18n/keys"
+import { useT, type MessageKey } from "@/i18n/keys"
+import type { DeleteConsequence } from "@/resources/trash/TrashButtons"
+
+/**
+ * What „Törlés” of accounts does: the move to the trash, and the end of their
+ * sessions, as a deactivation (ADR 0006 §7, ADR 0011 §3).
+ */
+export const ACCOUNT_DELETE: DeleteConsequence = {
+  one: "trash.delete.account_consequence",
+  many: "trash.delete.account_consequence_many",
+}
+
+/**
+ * What „Végleges törlés” of an account does: its anonymisation (ADR 0011 §6).
+ * The account stays as „Törölt felhasználó #<id>”, so that its work keeps
+ * its author, without its address, credentials, roles, grants and earlier
+ * versions. The question gives the record's `id`.
+ */
+export const ACCOUNT_PURGE: MessageKey = "trash.purge.account_consequence"
 
 /**
  * Shows whether an account is active, deactivated or in the trash, in words

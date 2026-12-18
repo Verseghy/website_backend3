@@ -6,6 +6,10 @@
  *   one, which a slow or loaded machine exceeds while it renders a page. The
  *   waits after a sign-out (`AFTER_SIGN_OUT`) are as long.
  * - Unmounts rendered trees after each test.
+ * - Forgets the notes of the own saves (`forgetOwnSaves`, ADR 0064) before
+ *   each test: they are the page's, and each test is a page of its own,
+ *   whose fake API counts its versions from the start again. A note of an
+ *   earlier test would base a save on a version of that test.
  * - Fails any test that writes to `console.error` without expecting it. The
  *   i18n provider reports a missing Hungarian key through `console.error`
  *   (ADR 0021 §3), so a screen that would show English fails its test. React
@@ -17,6 +21,8 @@
 import "@testing-library/jest-dom/vitest"
 import { cleanup, configure } from "@testing-library/react"
 import { afterEach, beforeEach, vi } from "vitest"
+
+import { forgetOwnSaves } from "@/data-provider/stale-save"
 
 configure({ asyncUtilTimeout: 5_000 })
 
@@ -49,11 +55,21 @@ if (hasWindow && typeof window.ResizeObserver !== "function") {
 // the list screens' tests do, so it gets an inert stand-in: nothing scrolls.
 if (hasWindow) {
   window.scrollTo = () => {}
+  // jsdom has no `scrollIntoView`, which the history panel calls.
+  Element.prototype.scrollIntoView = () => {}
+}
+
+// jsdom has no object URLs, which the image input shows a chosen file with.
+// A `node` file keeps Node's own.
+if (hasWindow) {
+  URL.createObjectURL = () => "blob:proba"
+  URL.revokeObjectURL = () => {}
 }
 
 let unexpected: unknown[][] = []
 
 beforeEach(() => {
+  forgetOwnSaves()
   unexpected = []
   vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
     unexpected.push(args)

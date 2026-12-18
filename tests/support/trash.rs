@@ -27,17 +27,25 @@
 //! **Over HTTP** ([`assert_trash_routes`]): who may call the three routes,
 //! what they answer, that a trashed record is gone from the list and the
 //! record route and, for a resource with a purge, is in the list of the
-//! trash, and that the entries carry the request's id. The accounts'
-//! record route is the one exception: it still answers a trashed account
-//! (ADR 0006 §7; recipe 11 step 4), so [`assert_delete_and_restore_routes`]
-//! takes the status that the record route answers for a trashed record,
-//! `404` for every other resource and `200` for the users.
+//! trash, and that the entries carry the request's id. While the record is in
+//! the trash, the global trash lists it under its entry's label, so the
+//! resource has joined its registry (`controllers::admin::trash::REGISTRY`),
+//! and refuses its restore to an account that holds every permission but the
+//! resource's own; for the users, that is the account of ADR 0007 §5's test.
+//! The accounts' record route is the one exception: it still answers a trashed
+//! account (ADR 0006 §7; recipe 11 step 4), so
+//! [`assert_delete_and_restore_routes`] takes the status that the record route
+//! answers for a trashed record, `404` for every other resource and `200` for
+//! the users. The record then goes into the trash and back once more through
+//! the bulk routes of the resource's list (ADR 0056), which ask for the same
+//! permission.
 //!
-//! **Without a purge**: users are anonymised instead, and their row stays
-//! (ADR 0011 §6). They implement only [`TrashEntity`] and run the first part
-//! of each helper, [`assert_delete_and_restore`] and
-//! [`assert_delete_and_restore_routes`]; their anonymisation has checks of
-//! its own.
+//! **A purge that keeps the row**: the users' permanent delete anonymises
+//! them, and their row stays (ADR 0011 §6). They implement only
+//! [`TrashEntity`] and run the first part of each helper,
+//! [`assert_delete_and_restore`] and [`assert_delete_and_restore_routes`];
+//! their anonymisation has checks of its own (`tests/models/users_anonymise.rs`,
+//! `tests/requests/admin_users_anonymise.rs`).
 
 use std::future::Future;
 
@@ -49,7 +57,7 @@ use axum_test::{TestResponse, TestServer};
 use backend3::{
     domain::{
         activity::{Action, Actor},
-        authz::{Permission, Role},
+        authz::{AccessAction, Permission, RESOURCE_ACCESS, Requirement, Role},
         revision::RevisionSnapshot,
         session::SessionScope,
         session_cookie::SESSION_COOKIE_NAME,
@@ -72,6 +80,9 @@ use super::{
     admin_probe::{account_with, session_token},
     safety_net::{SafetyNetEntity, assert_create, assert_refused_entry_fails, assert_update},
 };
+
+/// The list of the global trash; its bulk steps are below it.
+pub const GLOBAL_TRASH: &str = "/api/admin/trash";
 
 /// An entity with a trash under test: how to take each step with one of its
 /// records through the entity's own methods, addressed by the id alone, so
@@ -156,7 +167,7 @@ pub async fn assert_delete_and_restore<E: TrashEntity>(
     // Another record, whose row and revisions no step may touch.
     assert_create(db, entity, author).await;
     let id = assert_create(db, entity, author).await;
-    assert_update(db, entity, author, id).await;
+    assert_update(db, entity, author, id, None).await;
     let delete = async |txn: &DatabaseTransaction| entity.move_to_trash(txn, actor, id).await;
     let restore = async |txn: &DatabaseTransaction| entity.restore(txn, actor, id).await;
 
@@ -484,6 +495,47 @@ pub async fn call(
     request.await
 }
 
+/// `POST` of `body` as JSON to one of the global trash's bulk routes, with a
+/// full session of `user`, from the admin origin.
+///
+/// - `server`, `ctx`: the test server and its context.
+/// - `step`: `restore` or `purge`.
+/// - `user`: the signed-in account.
+/// - `body`: the body.
+pub async fn bulk_step(
+    server: &TestServer,
+    ctx: &AppContext,
+    step: &str,
+    user: &User,
+    body: &Value,
+) -> TestResponse {
+    post_json(server, ctx, &format!("{GLOBAL_TRASH}/{step}"), user, body).await
+}
+
+/// `POST path` of `body` as JSON, with a full session of `user`, from the
+/// admin origin: a bulk step of the global trash, or of one resource
+/// (ADR 0056).
+///
+/// - `server`, `ctx`: the test server and its context.
+/// - `path`: the route, such as `/api/admin/labels/delete`.
+/// - `user`: the signed-in account.
+/// - `body`: the body.
+pub async fn post_json(
+    server: &TestServer,
+    ctx: &AppContext,
+    path: &str,
+    user: &User,
+    body: &Value,
+) -> TestResponse {
+    let token = session_token(ctx, user, SessionScope::Admin);
+    server
+        .post(path)
+        .add_header(ORIGIN, ADMIN_ORIGIN)
+        .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
+        .json(body)
+        .await
+}
+
 /// Runs a live record through the three trash routes of its resource and
 /// checks the HTTP part of the module documentation:
 /// [`assert_delete_and_restore_routes`], and then the purge. The record is
@@ -642,8 +694,11 @@ pub async fn assert_delete_and_restore_routes<S: RevisionSnapshot>(
         .expect(Method::DELETE, &record, Some(editor), StatusCode::OK)
         .await;
     assert_eq!(deleted.json::<Value>()["id"], json!(id));
-    assert_last_entry::<S>(ctx, id, Action::Delete, editor, &deleted).await;
+    let entry = assert_last_entry::<S>(ctx, id, Action::Delete, editor, &deleted).await;
     assert!(!listed().await, "{record} is not listed from the trash");
+    calls
+        .in_global_trash(S::ENTITY_TYPE, editor, id, entry.label)
+        .await;
     calls
         .refused(&[
             (Method::GET, &record, Some(editor), trashed_record),
@@ -661,6 +716,37 @@ pub async fn assert_delete_and_restore_routes<S: RevisionSnapshot>(
     calls
         .expect(Method::GET, &record, Some(editor), StatusCode::OK)
         .await;
+
+    // The same two steps for the selected rows of the list (ADR 0056).
+    let name = resource.rsplit('/').next().expect("a path");
+    for (step, action) in [("delete", Action::Delete), ("restore", Action::Restore)] {
+        let path = format!("{resource}/{step}");
+        calls
+            .refused(&[
+                (Method::POST, &path, None, StatusCode::UNAUTHORIZED),
+                (Method::POST, &path, Some(&nobody), forbidden),
+            ])
+            .await;
+        let before = entry_count(ctx).await;
+        // Named twice: the record is on the other side by the second time.
+        let body = json!({"ids": [id, id]});
+        let answer = post_json(server, ctx, &path, editor, &body).await;
+        assert_eq!(answer.status_code(), StatusCode::OK, "{path}");
+        let results = answer.json::<Value>()["results"].clone();
+        assert_eq!(
+            results[0],
+            json!({"resource": name, "id": id, "refusal": null}),
+            "{path}"
+        );
+        assert_eq!(
+            (&results[1]["id"], &results[1]["refusal"]["error"]),
+            (&json!(id), &json!("not_found")),
+            "{path}"
+        );
+        assert_eq!(entry_count(ctx).await, before + 1, "{path}");
+        assert_last_entry::<S>(ctx, id, action, editor, &answer).await;
+        assert_eq!(listed().await, action == Action::Restore, "{path}");
+    }
 }
 
 /// Sends the requests of the two route helpers.
@@ -699,6 +785,64 @@ impl Calls<'_> {
         );
     }
 
+    /// Checks that the global trash (ADR 0011 §6, §8) lists record `id` of the
+    /// resource `name`, which `editor` just deleted, under `label`, the label
+    /// of its `delete` entry, and refuses its restore to an account that holds
+    /// every permission but the resource's own.
+    ///
+    /// `name` is the type's `ENTITY_TYPE`, which the access row and the
+    /// registry must both use: the activity log links to the record and to its
+    /// trash entry by it. It is not the last part of the routes' path, which
+    /// may be spelled otherwise (`/menu-items`).
+    ///
+    /// Which permission that is comes from the resource's access row, not from
+    /// the type's `restore_requires`, which is what this tests.
+    async fn in_global_trash(&self, name: &str, editor: &User, id: i64, label: Option<String>) {
+        let (server, ctx) = (self.server, self.ctx);
+        let own = RESOURCE_ACCESS
+            .iter()
+            .filter(|row| row.resource == name)
+            .flat_map(|row| row.rules)
+            .find(|rule| rule.action == AccessAction::Restore)
+            .expect(
+                "the access row named by the type's ENTITY_TYPE has `restore` (recipe 10 step 6, \
+                 recipe 13 step 4)",
+            )
+            .requires;
+        let (own, others): (Vec<_>, Vec<_>) = Permission::ALL
+            .into_iter()
+            .partition(|permission| own.contains(&Requirement::Permission(*permission)));
+        assert!(!own.is_empty(), "{name}: `restore` asks for a permission");
+        let viewer = account_with(ctx, "lomtar-naplo@example.test", &[], &others, |_| {}).await;
+        // The latest deletion comes first.
+        let listed = self
+            .expect(Method::GET, GLOBAL_TRASH, Some(&viewer), StatusCode::OK)
+            .await
+            .json::<Value>();
+        let row = &listed["data"][0];
+        assert_eq!(
+            (&row["resource"], &row["id"], &row["label"]),
+            (&json!(name), &json!(id), &json!(label)),
+            "the first row of the global trash is the deleted record: add its type to \
+             controllers::admin::trash::REGISTRY, with a label_expr that gives its entry_label"
+        );
+        assert_eq!(
+            row["deleted"]["by"],
+            json!({"kind": "user", "name": editor.name, "active": true})
+        );
+
+        let before = entry_count(ctx).await;
+        let body = json!({"records": [{"resource": name, "id": id}]});
+        let answer = bulk_step(server, ctx, "restore", &viewer, &body).await;
+        assert_eq!(answer.status_code(), StatusCode::OK);
+        assert_eq!(
+            answer.json::<Value>()["results"][0]["refusal"]["error"],
+            json!("forbidden"),
+            "a restore of {name} needs {own:?} too (ADR 0007 §5, ADR 0011 §6)"
+        );
+        assert_eq!(entry_count(ctx).await, before, "a refusal writes no entry");
+    }
+
     /// Checks that each of `routes`, a method and what follows the id in its
     /// path, answers `404` to `user`, who may call it, for an id that names
     /// no record of `resource` or that cannot name one.
@@ -722,14 +866,14 @@ async fn entry_count(ctx: &AppContext) -> u64 {
 }
 
 /// Checks that the latest entry about record `id` is `action` by `user`, in
-/// the request that `response` answered.
+/// the request that `response` answered, and returns it.
 async fn assert_last_entry<S: RevisionSnapshot>(
     ctx: &AppContext,
     id: i64,
     action: Action,
     user: &User,
     response: &TestResponse,
-) {
+) -> activity_log::Model {
     let entry = activity_log::Entity::find()
         .filter(activity_log::Column::EntityType.eq(S::ENTITY_TYPE))
         .filter(activity_log::Column::EntityId.eq(id))
@@ -746,4 +890,5 @@ async fn assert_last_entry<S: RevisionSnapshot>(
         request_id.to_str().ok(),
         "the {action} entry carries the request's id (ADR 0011 §5)"
     );
+    entry
 }

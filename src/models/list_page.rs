@@ -25,7 +25,10 @@
 //!   for a collation, so [`order_expr`] writes it with `Expr::cust_with_expr`
 //!   around the typed column. The collation name is a constant of the
 //!   domain module (`Collation::sql_name`) and the column comes from the
-//!   spec, never from the request.
+//!   spec, never from the request. A sort that leaves a prefix out
+//!   (`Collation::HungarianWithoutPrefix`, the colleagues' `Dr. `) wraps the
+//!   column in `regexp_replace` first, with the domain's escaped pattern as
+//!   a bound value.
 //! - **A filter by role or extra grant is a subquery.** `<id> IN (SELECT
 //!   user_id FROM user_roles ...)` lets a row match once however many roles
 //!   its account holds; a join would repeat rows and change the total.
@@ -40,14 +43,16 @@ use std::str::FromStr;
 
 use loco_rs::prelude::*;
 use sea_orm::{
-    AccessMode, Condition, DatabaseConnection, ExprTrait, FromQueryResult, IntoSimpleExpr,
-    IsolationLevel, Order, PaginatorTrait, QueryOrder, QuerySelect, QueryTrait, Select,
-    TransactionTrait,
+    AccessMode, Condition, DatabaseConnection, DatabaseTransaction, ExprTrait, FromQueryResult,
+    IntoSimpleExpr, IsolationLevel, Order, PaginatorTrait, QueryOrder, QuerySelect, QueryTrait,
+    Select, TransactionTrait,
     sea_query::{Alias, Expr, NullOrdering},
 };
 
 use super::{search, user_permissions, user_roles};
-use crate::domain::list_query::{Collation, Direction, FilterValue, ListQuery, OrderTerm};
+use crate::domain::list_query::{
+    ACTOR_COLUMNS, Collation, Direction, Filter, FilterValue, ListQuery, OrderTerm, prefix_pattern,
+};
 
 /// One page of a list: its rows, and how many rows the whole list has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,12 +120,7 @@ where
         .offset(query.offset())
         .limit(query.limit());
 
-    let txn = db
-        .begin_with_config(
-            Some(IsolationLevel::RepeatableRead),
-            Some(AccessMode::ReadOnly),
-        )
-        .await?;
+    let txn = begin_snapshot(db).await?;
     let total = filtered.count(&txn).await?;
     let rows = window.into_model::<R>().all(&txn).await?;
     // A read-only transaction has nothing to keep; committing ends it
@@ -129,43 +129,86 @@ where
     Ok(Page { rows, total })
 }
 
-/// `select` with every filter of `query`: the rows must match all of them,
-/// each in at least one of the filter's columns.
+/// Begins the read-only `REPEATABLE READ` transaction in which a list reads
+/// its total and its page (the module documentation says why).
+///
+/// - `db`: the pool.
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the transaction cannot begin.
+pub(super) async fn begin_snapshot(db: &DatabaseConnection) -> ModelResult<DatabaseTransaction> {
+    let txn = db
+        .begin_with_config(
+            Some(IsolationLevel::RepeatableRead),
+            Some(AccessMode::ReadOnly),
+        )
+        .await?;
+    Ok(txn)
+}
+
+/// `select` with every filter of `query`: the rows must match all of them.
 ///
 /// - `select`: the entity's narrowed select.
 /// - `query`: the checked request.
 fn filter<E: EntityTrait>(select: Select<E>, query: &ListQuery) -> ModelResult<Select<E>> {
-    let mut select = select;
-    for filter in &query.filters {
-        let mut any_column = Condition::any();
-        for name in filter.key.kind.columns() {
-            let column = column_expr::<E>(name)?;
-            any_column = any_column.add(match &filter.value {
-                FilterValue::Ids(ids) => column.is_in(ids.iter().copied()),
-                FilterValue::Search(term) => search::contains(column, term),
-                FilterValue::Role(role) => column.in_subquery(
-                    user_roles::Entity::find()
-                        .select_only()
-                        .column(user_roles::Column::UserId)
-                        .filter(user_roles::Column::RoleId.eq(role.id()))
-                        .into_query(),
-                ),
-                FilterValue::ExtraPermission(permission) => column.in_subquery(
-                    user_permissions::Entity::find()
-                        .select_only()
-                        .column(user_permissions::Column::UserId)
-                        .filter(user_permissions::Column::Permission.eq(permission.name()))
-                        .into_query(),
-                ),
-                FilterValue::IsNull => column.is_null(),
-                FilterValue::Trashed => column.is_not_null(),
-                FilterValue::Before(start) => column.lt(*start),
-                FilterValue::Flag(flag) => column.eq(*flag),
-            });
-        }
-        select = select.filter(any_column);
+    query.filters.iter().try_fold(select, |select, filter| {
+        Ok(select.filter(condition(filter, column_expr::<E>)?))
+    })
+}
+
+/// What one filter asks of a row, in at least one of the filter's columns.
+///
+/// - `filter`: the checked filter.
+/// - `column_of`: the expression of a column that the spec names.
+///
+/// # Errors
+///
+/// What `column_of` answers for a column that it does not have.
+pub(super) fn condition(
+    filter: &Filter,
+    column_of: impl Fn(&str) -> ModelResult<Expr>,
+) -> ModelResult<Condition> {
+    let columns = match &filter.value {
+        // One column of the two: the importer's and the system's entries have
+        // no account, and an account's are found through the index on its id.
+        FilterValue::Actor(actor) => &ACTOR_COLUMNS[usize::from(actor.user_id().is_none())..][..1],
+        _ => filter.key.kind.columns(),
+    };
+    let mut any_column = Condition::any();
+    for name in columns {
+        let column = column_of(name)?;
+        any_column = any_column.add(match &filter.value {
+            FilterValue::Ids(ids) => column.is_in(ids.iter().copied()),
+            FilterValue::Search(term) => search::contains(column, term),
+            FilterValue::Role(role) => column.in_subquery(
+                user_roles::Entity::find()
+                    .select_only()
+                    .column(user_roles::Column::UserId)
+                    .filter(user_roles::Column::RoleId.eq(role.id()))
+                    .into_query(),
+            ),
+            FilterValue::ExtraPermission(permission) => column.in_subquery(
+                user_permissions::Entity::find()
+                    .select_only()
+                    .column(user_permissions::Column::UserId)
+                    .filter(user_permissions::Column::Permission.eq(permission.name()))
+                    .into_query(),
+            ),
+            FilterValue::IsNull => column.is_null(),
+            FilterValue::Trashed => column.is_not_null(),
+            FilterValue::Before(end) => column.lt(*end),
+            FilterValue::From(start) => column.gte(*start),
+            FilterValue::Actor(actor) => match actor.user_id() {
+                Some(id) => column.eq(id),
+                None => column.eq(actor.kind()),
+            },
+            FilterValue::Action(action) => column.eq(action.as_str()),
+            FilterValue::TypeName(name) => column.eq(name.as_str()),
+            FilterValue::Flag(flag) => column.eq(*flag),
+        });
     }
-    Ok(select)
+    Ok(any_column)
 }
 
 /// `select` in the order of `query`, its `ORDER BY` terms one after the other.
@@ -192,12 +235,16 @@ const fn nulls(term: &OrderTerm) -> Option<NullOrdering> {
     match (term.collation, term.direction) {
         (Collation::NullSmallest, Direction::Asc) => Some(NullOrdering::First),
         (Collation::NullSmallest, Direction::Desc) => Some(NullOrdering::Last),
-        (Collation::Default | Collation::Hungarian, _) => None,
+        (Collation::Default | Collation::Hungarian | Collation::HungarianWithoutPrefix(_), _) => {
+            None
+        }
     }
 }
 
 /// The expression one `ORDER BY` term sorts on: the column, table-qualified,
-/// with `COLLATE hu_icu` for a text field (ADR 0020 §4).
+/// with `COLLATE hu_icu` for a text field (ADR 0020 §4), and, for a field
+/// whose order leaves a prefix out, the column without that prefix,
+/// `regexp_replace(<column>, '^<prefix>', '') COLLATE hu_icu`.
 ///
 /// - `term`: the term, from [`ListQuery::order`].
 ///
@@ -206,17 +253,27 @@ const fn nulls(term: &OrderTerm) -> Option<NullOrdering> {
 /// [`ModelError::Message`] when the entity has no column of the term's name.
 pub fn order_expr<E: EntityTrait>(term: &OrderTerm) -> ModelResult<Expr> {
     let column = column_expr::<E>(term.column)?;
-    Ok(match term.collation.sql_name() {
+    // `$1` and `$2` are sea-query's placeholders for the expressions. The
+    // pattern is a bound value, escaped by the domain so that the prefix
+    // matches letter for letter; the third argument, the replacement, is the
+    // empty text. Without a flag, `regexp_replace` is case-sensitive.
+    let compared = match term.collation.ignored_prefix() {
         None => column,
-        // `$1` is sea-query's placeholder for the expression; the collation
-        // name is the domain's constant, an identifier that needs no
-        // quoting.
-        Some(collation) => Expr::cust_with_expr(format!("$1 COLLATE {collation}"), column),
+        Some(prefix) => Expr::cust_with_exprs(
+            "regexp_replace($1, $2, '')",
+            [column, Expr::val(prefix_pattern(prefix))],
+        ),
+    };
+    Ok(match term.collation.sql_name() {
+        None => compared,
+        // The collation name is the domain's constant, an identifier that
+        // needs no quoting.
+        Some(collation) => Expr::cust_with_expr(format!("$1 COLLATE {collation}"), compared),
     })
 }
 
 /// sea-orm's order for a direction of the list contract.
-const fn order(direction: Direction) -> Order {
+pub(super) const fn order(direction: Direction) -> Order {
     match direction {
         Direction::Asc => Order::Asc,
         Direction::Desc => Order::Desc,
@@ -259,10 +316,11 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
+            history::LOG,
             labels::LIST,
             list_query::{FilterKey, ListSpec, SortKey, TIE_BREAK, parse},
         },
-        models::_entities::labels,
+        models::_entities::{activity_log, labels},
     };
 
     /// A list over the labels' table with a sort and a filter of each kind
@@ -313,6 +371,44 @@ mod tests {
                 r#"ORDER BY "labels"."name" COLLATE hu_icu DESC, "labels"."id" DESC LIMIT 10 OFFSET 20"#
             ),
             "{sql}"
+        );
+    }
+
+    #[test]
+    fn a_sort_that_leaves_a_prefix_out_replaces_it_before_the_collation() {
+        // ADR 0020 §4, the colleagues' name order, over the labels' table.
+        // The pattern is a bound value, shown inline by `to_string`, where
+        // sea-query doubles nothing but quotes; PostgreSQL gets it as a
+        // parameter. Both directions keep the tie-break descending.
+        const WITHOUT_DR: ListSpec = ListSpec {
+            sort_keys: &[
+                SortKey::text_without_prefix("name", "name", "Dr. "),
+                SortKey::plain("id", "id"),
+            ],
+            default_sort: "name",
+            ..LIST
+        };
+        for (raw, direction) in [("", "ASC"), ("sort=name&order=DESC", "DESC")] {
+            let sql = sql_of(&WITHOUT_DR, raw);
+            let expected = format!(
+                r#"ORDER BY regexp_replace("labels"."name", E'^Dr\\. ', '') COLLATE hu_icu {direction}, "labels"."id" DESC LIMIT 25 OFFSET 0"#
+            );
+            assert!(sql.ends_with(&expected), "{sql}");
+        }
+        let query = parse(&WITHOUT_DR, None).expect("the default");
+        let bound = sort(labels::Entity::find(), &query)
+            .expect("sort columns")
+            .build(DbBackend::Postgres);
+        assert!(
+            bound
+                .sql
+                .contains(r#"regexp_replace("labels"."name", $1, '')"#),
+            "{}",
+            bound.sql
+        );
+        assert_eq!(
+            bound.values.map(|values| values.0),
+            Some(vec![sea_orm::Value::from(r"^Dr\. ")])
         );
     }
 
@@ -407,6 +503,41 @@ mod tests {
             ),
             "{sql}"
         );
+    }
+
+    #[test]
+    fn the_log_s_filters_are_plain_comparisons_of_one_column_each() {
+        // Over the log's own table, which has the columns of an actor.
+        let sql_of_log = |raw: &str| {
+            let query = parse(&LOG, Some(raw)).expect("a valid query");
+            filter(activity_log::Entity::find(), &query)
+                .expect("filters")
+                .build(DbBackend::Postgres)
+                .to_string()
+        };
+        for (raw, condition) in [
+            ("actor=7", r#""activity_log"."actor_id" = 7"#),
+            ("actor=system", r#""activity_log"."actor_kind" = 'system'"#),
+            ("actor=import", r#""activity_log"."actor_kind" = 'import'"#),
+            (
+                "action=totp_reset",
+                r#""activity_log"."action" = 'totp_reset'"#,
+            ),
+            (
+                "entity_type=labels&entity_id=7",
+                r#""activity_log"."entity_type" = 'labels' AND "activity_log"."entity_id" IN (7)"#,
+            ),
+        ] {
+            let sql = sql_of_log(raw);
+            assert!(sql.ends_with(&format!("WHERE {condition}")), "{sql}");
+        }
+        let sql = sql_of_log("occurred_from=2026-07-15&occurred_until=2026-07-15");
+        for bound in [
+            r#"WHERE "activity_log"."occurred_at" >= '2026-07-14 22:00:00"#,
+            r#"AND "activity_log"."occurred_at" < '2026-07-15 22:00:00"#,
+        ] {
+            assert!(sql.contains(bound), "{sql}");
+        }
     }
 
     #[test]

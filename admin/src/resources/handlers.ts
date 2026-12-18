@@ -15,11 +15,29 @@
 import type { ResourceHandlers } from "@/data-provider/data-provider"
 
 import {
+  ACTIVITY_RESOURCE,
+  createActivityHandlers,
+} from "./activity/activity-handlers"
+import {
   AUTHORS_RESOURCE,
   createAuthorHandlers,
 } from "./authors/author-handlers"
+import {
+  CANTEEN_DAYS_RESOURCE,
+  createCanteenDayHandlers,
+} from "./canteen-days/canteen-day-handlers"
+import {
+  COLLEAGUES_RESOURCE,
+  createColleagueHandlers,
+} from "./colleagues/colleague-handlers"
+import { DISHES_RESOURCE, createDishHandlers } from "./dishes/dish-handlers"
 import { LABELS_RESOURCE, createLabelHandlers } from "./labels/label-handlers"
 import { MEDIA_RESOURCE, createMediaHandlers } from "./media/media-handlers"
+import {
+  MENU_ITEMS_RESOURCE,
+  createMenuItemHandlers,
+} from "./menu-items/menu-item-handlers"
+import { EVENTS_RESOURCE, createEventHandlers } from "./events/event-handlers"
 import { PAGES_RESOURCE, createPageHandlers } from "./pages/page-handlers"
 import {
   PERMISSIONS_RESOURCE,
@@ -27,6 +45,10 @@ import {
 } from "./permissions/permission-handlers"
 import { POSTS_RESOURCE, createPostHandlers } from "./posts/post-handlers"
 import { ROLES_RESOURCE, createRoleHandlers } from "./roles/role-handlers"
+import {
+  TRASH_RESOURCE,
+  createGlobalTrashHandlers,
+} from "./trash/global-trash-handlers"
 import { USERS_RESOURCE, createUserHandlers } from "./users/user-handlers"
 
 /**
@@ -42,9 +64,16 @@ export function createResourceHandlers(): Readonly<
     [LABELS_RESOURCE]: createLabelHandlers(),
     [AUTHORS_RESOURCE]: createAuthorHandlers(),
     [PAGES_RESOURCE]: createPageHandlers(),
+    [MENU_ITEMS_RESOURCE]: createMenuItemHandlers(),
+    [COLLEAGUES_RESOURCE]: createColleagueHandlers(),
+    [EVENTS_RESOURCE]: createEventHandlers(),
+    [DISHES_RESOURCE]: createDishHandlers(),
+    [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
     [USERS_RESOURCE]: createUserHandlers(),
     [MEDIA_RESOURCE]: createMediaHandlers(),
+    [TRASH_RESOURCE]: createGlobalTrashHandlers(),
+    [ACTIVITY_RESOURCE]: createActivityHandlers(),
   }
 }

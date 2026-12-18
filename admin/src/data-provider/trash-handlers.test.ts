@@ -7,7 +7,12 @@ import { parseLabel } from "@/resources/labels/label-handlers"
 import { DataProviderConfigError, createDataProvider } from "./data-provider"
 import { createTrashHandlers, parseDeletion } from "./trash-handlers"
 
-const LABEL = { id: 7, name: "Ünnepség", color: "#1E88E5" }
+const LABEL = {
+  id: 7,
+  name: "Ünnepség",
+  color: "#1E88E5",
+  version: "2026-11-30T08:00:00.000001Z",
+}
 
 /**
  * The real provider with the trash of `/labels` over one canned answer.
@@ -106,6 +111,39 @@ describe("createTrashHandlers", () => {
       await expect(step()).rejects.toMatchObject({ status: 404 })
     }
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it("sends the ids of several records, and returns what became of each", async () => {
+    const refusal = {
+      error: "not_found",
+      description: "d",
+      field: null,
+      params: {},
+    }
+    const data = [
+      { resource: "labels", id: 8, refusal },
+      { resource: "labels", id: 7, refusal: null },
+    ]
+    const { provider: labels, fetch } = answering({ results: data })
+    const records = data.map(({ resource, id }) => ({ resource, id }))
+    for (const [method, route] of [
+      ["trashMany", "delete"],
+      ["restoreMany", "restore"],
+    ] as const) {
+      await expect(labels[method]("labels", { records })).resolves.toEqual({
+        data,
+      })
+      const [url, init] = fetch.mock.calls.at(-1)!
+      expect([init?.method, url]).toEqual([
+        "POST",
+        `/api/admin/labels/${route}`,
+      ])
+      expect(JSON.parse(String(init?.body))).toEqual({ ids: [8, 7] })
+      // An answer about other records does not say what became of these.
+      await expect(
+        labels[method]("labels", { records: records.toReversed() })
+      ).rejects.toThrow("ra.notification.http_error")
+    }
   })
 
   it("refuses a path that could leave the admin's origin", () => {

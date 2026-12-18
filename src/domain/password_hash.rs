@@ -110,10 +110,10 @@ pub fn classify(stored: &str) -> PasswordHashKind {
 ///
 /// `true` exactly when the setting is on and the password is shorter than
 /// [`MIN_PASSWORD_CHARS`] by [`password_length`]. Such a sign-in yields
-/// only a `password_change` session (ADR 0006 §6); until that session
-/// exists, the sign-in refuses it as it refuses every account that must
-/// change its password, and keeps the bcrypt hash, so the rule still sees a
-/// legacy password at the next sign-in (`users::Model::authenticate`).
+/// only a `password_change` session (ADR 0006 §6,
+/// [`super::password_step`]), and stores the rehash of the password with
+/// `must_change_password`, because the next sign-in no longer sees a legacy
+/// hash (`users::ActiveModel::require_password_change`).
 #[must_use]
 pub fn legacy_password_must_change(password: &str, force_change_short: bool) -> bool {
     force_change_short && password_length(password) < MIN_PASSWORD_CHARS

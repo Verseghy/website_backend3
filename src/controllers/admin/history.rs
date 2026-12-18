@@ -14,10 +14,11 @@
 //! The two lists follow the shared admin list contract (recipe 11) and take
 //! no filter. Each answers `404 not_found` for an id or a number that can
 //! name nothing, for a record that is missing or in the trash, and for a
-//! revision that the record does not have. The labels' record route answers
-//! a trashed label the same way. The users' still answers a trashed account,
-//! and the site settings have no trash, so neither fits [`Trashable`]'s check
-//! as it is: recipe 14 leaves their rule to the slices that add them.
+//! revision that the record does not have. A trashed account answers the same,
+//! although its record route still shows it: only the edit page has the panel,
+//! and an account in the trash has none. The site settings have no trash, so
+//! they do not fit [`Trashable`]'s check as it is: recipe 14 leaves their rule
+//! to the slice that adds them.
 //!
 //! Who may call them: the accounts that the resource's `list` is offered to
 //! (ADR 0007 §4, „Előzmények”), so never a picker's permission (research:
@@ -37,6 +38,7 @@ use loco_rs::prelude::*;
 
 use super::{envelope_response, error_response};
 use crate::{
+    controllers::error::HandlerResult,
     domain::{history as rules, list_query, revision::RevisionSnapshot, v1_params},
     dtos::admin::{
         error::ErrorCode,
@@ -78,7 +80,7 @@ fn revision_response(revision: HistoryRevision) -> RevisionResponse {
 /// The wire form of a listed activity entry.
 ///
 /// - `entry`: the entry as read.
-fn entry_response(entry: HistoryEntry) -> ActivityEntryResponse {
+pub(super) fn entry_response(entry: HistoryEntry) -> ActivityEntryResponse {
     ActivityEntryResponse {
         id: entry.id,
         occurred_at: entry.occurred_at.to_utc(),
@@ -109,7 +111,7 @@ pub async fn revisions<E: Trashable>(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
     RawQuery(raw): RawQuery,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
@@ -121,10 +123,10 @@ pub async fn revisions<E: Trashable>(
         return Ok(error_response(ErrorCode::NotFound));
     }
     let page = history::revisions_page(&ctx.db, E::Snapshot::ENTITY_TYPE, id, &query).await?;
-    format::json(ListResponse {
+    Ok(format::json(ListResponse {
         data: page.rows.into_iter().map(revision_response).collect(),
         total: page.total,
-    })
+    })?)
 }
 
 /// `GET /api/admin/<resource>/{id}/revisions/{no}`: the fields that a live
@@ -146,7 +148,7 @@ pub async fn revisions<E: Trashable>(
 pub async fn revision<E: Trashable>(
     State(ctx): State<AppContext>,
     path: std::result::Result<Path<(String, String)>, PathRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let named = path
         .ok()
         .and_then(|Path((id, no))| Some((v1_params::id(&id).ok()?, rules::revision_no(&no)?)));
@@ -157,16 +159,17 @@ pub async fn revision<E: Trashable>(
         return Ok(error_response(ErrorCode::NotFound));
     }
     match history::snapshot_fields::<E::Snapshot>(&ctx.db, id, revision_no).await {
-        Ok(fields) => format::json(RevisionFieldsResponse {
+        Ok(fields) => Ok(format::json(RevisionFieldsResponse {
             revision_no,
             fields: fields
                 .into_iter()
-                .map(|(name, value)| RevisionFieldResponse {
-                    name: name.to_owned(),
-                    value,
+                .map(|field| RevisionFieldResponse {
+                    name: field.name.to_owned(),
+                    value: field.value,
+                    purged_ids: field.purged_ids,
                 })
                 .collect(),
-        }),
+        })?),
         Err(ModelError::EntityNotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(error) => Err(error.into()),
     }
@@ -190,7 +193,7 @@ pub async fn activity<E: Trashable>(
     State(ctx): State<AppContext>,
     id: std::result::Result<Path<String>, PathRejection>,
     RawQuery(raw): RawQuery,
-) -> Result<Response> {
+) -> HandlerResult {
     let Some(id) = id.ok().and_then(|Path(id)| v1_params::id(&id).ok()) else {
         return Ok(error_response(ErrorCode::NotFound));
     };
@@ -202,8 +205,8 @@ pub async fn activity<E: Trashable>(
         return Ok(error_response(ErrorCode::NotFound));
     }
     let page = history::activity_page(&ctx.db, E::Snapshot::ENTITY_TYPE, id, &query).await?;
-    format::json(ListResponse {
+    Ok(format::json(ListResponse {
         data: page.rows.into_iter().map(entry_response).collect(),
         total: page.total,
-    })
+    })?)
 }

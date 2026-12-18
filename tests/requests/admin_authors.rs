@@ -6,9 +6,11 @@
 //! answers: live authors only, by name in the Hungarian alphabet, as
 //! `{data, total}`, searched by name and description, with the image as a
 //! root-relative `/storage` address. The record route answers a live author,
-//! and `404` for anything else. Every account and author is invented.
+//! and `404` for anything else. Every account and author is invented. The
+//! writes are `admin_authors_write.rs`'s, and the trash is
+//! `admin_authors_trash.rs`'s.
 
-use axum::http::{Method, StatusCode, header::COOKIE};
+use axum::http::{StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
 use backend3::{
     domain::{
@@ -23,8 +25,8 @@ use sea_orm::ConnectionTrait;
 use serde_json::{Value, json};
 
 use crate::support::{
-    ADMIN_ORIGIN,
     admin_probe::{account_with, session_token},
+    stale_save::unversioned,
     with_server,
 };
 
@@ -143,7 +145,9 @@ async fn edit_authors_or_edit_posts_may_read_authors_and_nobody_else() {
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
             let offered = if screens {
-                json!(["list", "show"])
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "history",
+                ])
             } else {
                 Value::Null
             };
@@ -179,7 +183,7 @@ async fn the_list_answers_live_authors_in_hungarian_order_with_their_fields() {
         // Exactly the author DTO. A stored image that names no file below
         // the media root is no image.
         assert_eq!(
-            response.json::<Value>()["data"],
+            unversioned(response.json::<Value>()["data"].clone()),
             json!([
                 {"id": 3, "name": "Ábra", "description": null, "image": null},
                 {
@@ -280,7 +284,7 @@ async fn the_record_route_answers_a_live_author_and_404_for_anything_else() {
         assert_eq!(response.status_code(), StatusCode::OK);
         assert_eq!(response.header("cache-control"), "no-store");
         assert_eq!(
-            response.json::<Value>(),
+            unversioned(response.json::<Value>()),
             json!({"id": 5, "name": "Alma szakkör", "description": "Diákok", "image": null})
         );
         for id in ["6", "7", "0", "-5", "abc", "9007199254740992", "%FF"] {
@@ -289,30 +293,6 @@ async fn the_record_route_answers_a_live_author_and_404_for_anything_else() {
                 StatusCode::NOT_FOUND,
                 "not_found",
                 &Value::Null,
-            );
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn authors_have_no_write_route_yet() {
-    with_server(|server, ctx| async move {
-        let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
-        for (method, path) in [
-            (Method::POST, LIST.to_owned()),
-            (Method::PUT, format!("{LIST}/1")),
-            (Method::DELETE, format!("{LIST}/1")),
-        ] {
-            let response = server
-                .method(method.clone(), &path)
-                .add_header(COOKIE, format!("{SESSION_COOKIE_NAME}={token}"))
-                .add_header("origin", ADMIN_ORIGIN)
-                .await;
-            assert_eq!(
-                response.status_code(),
-                StatusCode::METHOD_NOT_ALLOWED,
-                "{method} {path}"
             );
         }
     })

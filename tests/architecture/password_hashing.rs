@@ -33,7 +33,13 @@ const HASHING_FUNCTIONS: &[&str] = &[
     "verify_dummy_legacy_password",
     "verify_both_dummies",
     "check_sign_in",
+    "check_current_password",
     "check_own_password",
+    "hash_recovery_code",
+    "verify_recovery_code",
+    "find_open_recovery_code",
+    "check_password_for_new_codes",
+    "check_password_and_recovery_code",
 ];
 
 /// The crates whose functions hash.
@@ -160,6 +166,13 @@ fn hashing_lint_flags_hashing_outside_a_run() {
         (
             users,
             "async fn f() { hashing.run(g).await; hash_password(p) }",
+            "hash_password",
+        ),
+        // A sign-in's step in the database (`SignInConnections::step`) hashes
+        // nothing, which is why it is not called `run`.
+        (
+            handler,
+            "async fn f() { connections.step(async move { users::hash_password(p) }).await }",
             "hash_password",
         ),
         // A new helper that async code could call without this check seeing

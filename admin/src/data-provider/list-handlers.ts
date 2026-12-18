@@ -245,11 +245,13 @@ function chunks(ids: readonly number[]): number[][] {
 /**
  * Checks the options and throws an actionable error for the first problem.
  *
- * @param options - the options passed to either factory.
+ * @param options - the options passed to either factory, or to another
+ *   factory that reads a resource's rows, such as `createTreeHandlers` of
+ *   `./tree-handlers.ts`.
  * @throws {DataProviderConfigError} when `path` is not a root-relative
  *   path, or `parseRow` is not a function.
  */
-function validateOptions<Row>(options: ListHandlersOptions<Row>): void {
+export function validateOptions<Row>(options: ListHandlersOptions<Row>): void {
   // The same rule as the API base path's: the resource path is appended to
   // it, so it must not be able to leave the admin's origin either.
   const problem = basePathProblem("path", options.path)

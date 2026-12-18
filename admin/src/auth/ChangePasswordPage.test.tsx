@@ -31,6 +31,8 @@ const ME: MeResponse = {
   roles: [],
   permissions: [],
   is_admin: false,
+  totp_enabled: false,
+  version: "2026-12-09T08:00:00.000001Z",
   access: {},
 }
 
@@ -126,6 +128,9 @@ describe("ChangePasswordPage", () => {
       )
     ).toBeInTheDocument()
     expect(router.state.location.pathname).toBe("/admin/change-password")
+    for (const label of [CURRENT, NEW, REPEAT]) {
+      expect(screen.getByLabelText(label)).toBeRequired()
+    }
 
     await submit("régi jelszó", "új jelszó 2027")
     expect(

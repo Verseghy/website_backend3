@@ -117,7 +117,7 @@ pub enum ActionGroup {
 macro_rules! actions {
     ($($group:ident { $($variant:ident => $name:literal, $doc:literal;)+ })+) => {
         /// What an entry records: every action of ADR 0011 §5, as amended by
-        /// ADR 0050, stored as `action`.
+        /// ADR 0050 and ADR 0053, stored as `action`.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Action {
             $($(#[doc = $doc] $variant,)+)+
@@ -168,11 +168,11 @@ actions! {
         Logout => "logout", "A user signed out.";
         PasswordChanged => "password_changed", "A password was changed.";
         ResetLinkIssued => "reset_link_issued", "An admin issued a password reset link.";
-        TemporaryPasswordIssued => "temporary_password_issued", "An admin issued a temporary password.";
+        TemporaryPasswordIssued => "temporary_password_issued", "An admin, or the system for the account-creation task, issued a temporary password.";
         TotpEnabled => "totp_enabled", "Two-factor sign-in was turned on.";
         TotpDisabled => "totp_disabled", "Two-factor sign-in was turned off.";
         TotpReset => "totp_reset", "An admin reset an account's two-factor sign-in.";
-        RecoveryCodeUsed => "recovery_code_used", "A recovery code was used to sign in.";
+        RecoveryCodeUsed => "recovery_code_used", "A recovery code was used in place of the authenticator app's code.";
         RecoveryCodesRegenerated => "recovery_codes_regenerated", "A new set of recovery codes replaced the old one.";
         AccountLocked => "account_locked", "Failed sign-ins locked a known account (ADR 0050).";
         AccountUnlocked => "account_unlocked", "An admin cleared an account's sign-in lock.";
@@ -182,6 +182,7 @@ actions! {
         GrantsChanged => "grants_changed", "An account's extra grants were changed.";
     }
     Media {
+        MediaFolderCreate => "media_folder_create", "A folder was created in the media library (ADR 0053).";
         MediaUpload => "media_upload", "A file was uploaded to the media library.";
         MediaRename => "media_rename", "A media file was renamed.";
         MediaMove => "media_move", "A media file was moved to another folder.";
@@ -226,7 +227,7 @@ pub const PEOPLE_ENTITY_TYPES: [&str; 3] = ["users", "authors", "colleagues"];
 
 /// The longest request id an entry takes, in characters: the limit of the
 /// request id that Loco's `request_id` middleware hands to handlers
-/// (loco-rs 1.2.0 `src/controller/middleware/request_id.rs`, `MAX_LEN`).
+/// (loco-rs 1.4.0 `src/controller/middleware/request_id.rs`, `MAX_LEN`).
 pub const MAX_REQUEST_ID_CHARS: usize = 255;
 
 /// What [`check_entry`] needs to know about an entry: its parts as plain
@@ -466,17 +467,18 @@ pub fn changed_fields_details(names: &[String]) -> Map<String, Value> {
 
 /// The `details` of a media operation: `{"old_path": ..., "new_path": ...,
 /// "size": ...}` (ADR 0011 §5). An upload that replaced a file has the same
-/// path twice, and any other upload has no old one.
+/// path twice; any other upload and a new folder have no old one.
 ///
 /// - `old_path`: where the file was, below `media.root`; `None` (`null`) for
-///   a new file.
+///   a new file or folder.
 /// - `new_path`: where it is now; `None` for a file that is gone.
-/// - `size`: its size in bytes.
+/// - `size`: its size in bytes; `None` for a folder, which has none
+///   (ADR 0053).
 #[must_use]
 pub fn media_details(
     old_path: Option<&str>,
     new_path: Option<&str>,
-    size: u64,
+    size: Option<u64>,
 ) -> Map<String, Value> {
     [
         ("old_path", Value::from(old_path)),
@@ -486,6 +488,20 @@ pub fn media_details(
     .map(|(key, value)| (key.to_owned(), value))
     .into_iter()
     .collect()
+}
+
+/// Where the file of a media entry was and is now, below `media.root`, as
+/// [`media_details`] stored it; both `None` for every other action.
+///
+/// - `action`: the entry's action.
+/// - `details`: its stored `details`.
+#[must_use]
+pub fn media_paths(action: Action, details: Option<&Value>) -> (Option<&str>, Option<&str>) {
+    let path = |key| match action.group() {
+        ActionGroup::Media => details?.get(key)?.as_str(),
+        ActionGroup::Content | ActionGroup::Account => None,
+    };
+    (path("old_path"), path("new_path"))
 }
 
 #[cfg(test)]
@@ -500,16 +516,41 @@ mod tests {
     #[test]
     fn media_details_hold_the_paths_and_the_size() {
         assert_eq!(
-            Value::Object(media_details(None, Some("uploads/a.pdf"), 12)),
+            Value::Object(media_details(None, Some("uploads/a.pdf"), Some(12))),
             json!({"old_path": null, "new_path": "uploads/a.pdf", "size": 12})
         );
         assert_eq!(
-            Value::Object(media_details(Some("uploads/a.pdf"), None, 0)),
+            Value::Object(media_details(Some("uploads/a.pdf"), None, Some(0))),
             json!({"old_path": "uploads/a.pdf", "new_path": null, "size": 0})
+        );
+        assert_eq!(
+            Value::Object(media_details(None, Some("uploads/a"), None)),
+            json!({"old_path": null, "new_path": "uploads/a", "size": null})
         );
     }
 
-    /// ADR 0011 §5's action table, as amended by ADR 0050, group by group.
+    #[test]
+    fn only_a_media_entry_has_paths() {
+        let moved = Value::Object(media_details(Some("uploads/a"), Some("uploads/b"), Some(1)));
+        let new = Value::Object(media_details(None, Some("uploads/b"), None));
+        for action in Action::ALL {
+            let (both, one) = match action.group() {
+                ActionGroup::Media => (
+                    (Some("uploads/a"), Some("uploads/b")),
+                    (None, Some("uploads/b")),
+                ),
+                ActionGroup::Content | ActionGroup::Account => ((None, None), (None, None)),
+            };
+            assert_eq!(media_paths(*action, Some(&moved)), both, "{action:?}");
+            assert_eq!(media_paths(*action, Some(&new)), one, "{action:?}");
+            for details in [None, Some(&json!({})), Some(&json!({"new_path": 7}))] {
+                assert_eq!(media_paths(*action, details), (None, None), "{action:?}");
+            }
+        }
+    }
+
+    /// ADR 0011 §5's action table, as amended by ADR 0050 and ADR 0053,
+    /// group by group.
     const CONTENT: &[&str] = &[
         "create",
         "update",
@@ -543,6 +584,7 @@ mod tests {
         "grants_changed",
     ];
     const MEDIA: &[&str] = &[
+        "media_folder_create",
         "media_upload",
         "media_rename",
         "media_move",
@@ -1008,7 +1050,7 @@ mod tests {
         fn media_details_keep_every_path_and_size(
             old in proptest::option::of("\\PC{0,20}"),
             new in proptest::option::of("\\PC{0,20}"),
-            size in any::<u64>(),
+            size in any::<Option<u64>>(),
         ) {
             prop_assert_eq!(
                 Value::Object(media_details(old.as_deref(), new.as_deref(), size)),

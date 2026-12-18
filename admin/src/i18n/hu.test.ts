@@ -54,21 +54,56 @@ const UPLOAD_REFUSAL_PARAMS = {
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 /**
- * The `params` of each refusal of a create, an update or a restore (the
- * write contract and the trash convention), as src/dtos/admin/error.rs
- * documents them and src/dtos/admin/write.rs, src/dtos/admin/labels.rs and,
- * for the password rule, src/dtos/admin/auth.rs send them; the Rust tests of
- * those modules, tests/requests/admin_labels_write.rs,
- * tests/requests/admin_labels_trash.rs and
- * tests/requests/auth_change_password.rs pin the same names.
+ * The `params` of each refusal of a create, an update or a step of the trash
+ * (the write contract and the trash convention), as src/dtos/admin/error.rs
+ * documents them and src/dtos/admin/write.rs, src/dtos/admin/labels.rs,
+ * src/dtos/admin/authors.rs, src/dtos/admin/posts.rs, src/dtos/admin/account.rs,
+ * src/dtos/admin/users.rs and, for the password rule, src/dtos/admin/auth.rs
+ * send them, and src/controllers/admin/credentials.rs for a reset link; the
+ * Rust tests of those modules, tests/requests/admin_labels_write.rs,
+ * tests/requests/admin_labels_trash.rs, tests/requests/admin_authors_trash.rs,
+ * tests/requests/admin_posts_trash.rs, tests/requests/admin_pages_trash.rs,
+ * tests/requests/account.rs, tests/requests/auth_change_password.rs,
+ * tests/requests/auth_password_step.rs and
+ * tests/requests/auth_reset_password.rs pin the same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
   field_too_long: ["max"],
+  field_too_short: ["min"],
   field_invalid_character: [],
   field_invalid_color: [],
+  field_invalid_day: ["max_year"],
+  field_invalid_time: [],
+  field_invalid_email: [],
+  field_unknown_image: [],
+  field_unavailable_record: [],
+  invalid_revert_of: [],
+  record_changed: [],
   "label.name_taken": ["name"],
   "label.restore_name_taken": ["name"],
+  "author.has_live_posts": ["count", "posts"],
+  "author.has_posts": ["count", "posts"],
+  "post.date_required": [],
+  "post.published_locked": [],
+  "post.featured_requires_publish": [],
+  "post.author_required": [],
+  "post.index_image_required": [],
+  "post.not_draft": [],
+  "post.restore_author_trashed": ["author"],
+  "page.slug_invalid": [],
+  "page.slug_taken": ["slug"],
+  "page.clone_slug_taken": ["slug"],
+  "page.has_live_menu_items": ["count", "items"],
+  "page.has_menu_items": ["count", "items"],
+  "page.restore_slug_taken": ["slug", "title"],
+  "menu.kind_mismatch": [],
+  "menu.internal_link_invalid": [],
+  "menu.external_link_invalid": [],
+  "menu.cycle": [],
+  "menu.max_depth": [],
+  "menu.parent_change_unsupported": [],
+  "event.ends_before_start": [],
   "media.invalid_path": [],
   "media.invalid_name": [],
   "media.name_too_long": ["max"],
@@ -77,6 +112,22 @@ const WRITE_REFUSAL_PARAMS = {
   "media.file_exists": ["name"],
   "password.too_short": ["min"],
   "password.too_long": ["max"],
+  "password.unchanged": [],
+  "reset.invalid_or_expired": [],
+  "user.email_taken": ["email"],
+  "user.own_email": [],
+  "user.own_grants": [],
+  "user.admin_role": [],
+  "user.grant_not_held": [],
+  "user.last_admin": [],
+  "user.admin_account": [],
+  "user.own_credential": [],
+  "user.more_rights": [],
+  "user.own_state": [],
+  "user.own_unlock": [],
+  "user.admin_unlock": [],
+  "user.more_rights_unlock": [],
+  "user.own_totp_reset": [],
 } satisfies Partial<Record<ErrorCode, string[]>>
 
 describe("hu.ts", () => {
@@ -232,9 +283,17 @@ describe("hu.ts", () => {
       content_not_normalisable: ["passes"],
       unauthorized: [],
       forbidden: [],
+      password_change_required: [],
       origin_mismatch: [],
       too_many_attempts: [],
       server_busy: [],
+      // Two-factor sign-in's refusals send none (src/dtos/admin/two_factor.rs).
+      "totp.already_enabled": [],
+      "totp.not_enabled": [],
+      "totp.not_started": [],
+      "totp.code_malformed": [],
+      "totp.recovery_code_malformed": [],
+      "totp.code_wrong": [],
       ...UPLOAD_REFUSAL_PARAMS,
       // The list contract's refusals name their parameter in `field` and
       // send no params (src/dtos/admin/list.rs).
@@ -311,6 +370,21 @@ describe("hu.ts", () => {
     }
     expect(hu.errors.image_too_many_pixels).toContain("kicsinyítsd le")
     expect(hu.errors.image_animation_too_large).toContain("kicsinyítsd le")
+  })
+
+  it("keeps the ADR 0011 §8 delete question verbatim, also in an account's", () => {
+    // An account's question adds the end of its sessions after the ADR's
+    // sentence (ADR 0006 §7), and never replaces it.
+    const sentence = "Az elem a lomtárba kerül, onnan visszaállítható."
+    expect(hu.trash.delete.consequence).toBe(sentence)
+    expect(hu.trash.delete.account_consequence.startsWith(`${sentence} `)).toBe(
+      true
+    )
+    expect(
+      hu.trash.delete.account_consequence_many.startsWith(
+        `${hu.trash.delete.consequence_many} `
+      )
+    ).toBe(true)
   })
 
   it("keeps the ADR 0004 §5 update prompt verbatim", () => {

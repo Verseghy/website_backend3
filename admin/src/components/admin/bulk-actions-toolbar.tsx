@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useListContext, Translate } from "ra-core";
+import { useListContext, useTranslate, Translate } from "ra-core";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { CanAccessBulkDeleteButton } from "@/auth/access-buttons";
@@ -52,6 +52,7 @@ export const BulkActionsToolbar = ({
 }: {
   children?: ReactNode;
 }) => {
+  const translate = useTranslate();
   const { selectedIds, onUnselectItems } = useListContext();
   if (!selectedIds?.length) {
     return null;
@@ -66,6 +67,7 @@ export const BulkActionsToolbar = ({
         <Button
           variant="ghost"
           className="has-[>svg]:px-0"
+          aria-label={translate("ra.action.unselect")}
           onClick={handleUnselectAll}
         >
           <X />

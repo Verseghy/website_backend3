@@ -1,12 +1,15 @@
 /**
- * The data provider's methods for a record's history, „Előzmények”
- * (ADR 0011 §8): their names and types. ra-core has none, so these are
- * backend3's own. `./history-handlers.ts` implements them; they are apart
- * because `./data-provider.ts`, which that module needs, lists them.
+ * The data provider's methods for a record's history, „Előzmények”, and for
+ * the activity log of all records (ADR 0011 §8): their names and types.
+ * ra-core has none, so these are backend3's own. `./history-handlers.ts`
+ * implements the history's and
+ * `src/resources/activity/activity-handlers.ts` the log's; they are apart
+ * because `./data-provider.ts`, which those modules need, lists them.
  */
 import type { Identifier } from "ra-core"
 
 import type { ActivityEntryResponse } from "@/bindings/ActivityEntryResponse"
+import type { LogActorResponse } from "@/bindings/LogActorResponse"
 import type { RevisionFieldsResponse } from "@/bindings/RevisionFieldsResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
 
@@ -18,6 +21,9 @@ export const HISTORY_METHODS = [
   "getRevisionFields",
   "getActivity",
 ] as const
+
+/** The names of the methods that only the activity log has. */
+export const ACTIVITY_LOG_METHODS = ["getActors"] as const
 
 /** What the two lists of a history take. */
 export interface HistoryPageParams {
@@ -59,4 +65,19 @@ export interface HistoryMethods {
     resource: string,
     params: HistoryPageParams
   ) => Promise<ListPage<ActivityEntryResponse>>
+}
+
+/** What {@link ActivityLogMethods.getActors} takes. */
+export interface LogActorsParams {
+  /** Ends the request, and its wait for the sign-in. */
+  readonly signal?: AbortSignal
+}
+
+/** The methods of the activity log; its entries are ra-core's `getList`. */
+export interface ActivityLogMethods {
+  /** Every account that the log names as an actor, by name. */
+  getActors: (
+    resource: string,
+    params: LogActorsParams
+  ) => Promise<ListPage<LogActorResponse>>
 }

@@ -2,10 +2,13 @@
 //! (data-migration.md §12).
 //!
 //! The compose source's `verseghy` holds no rows, and its account `loco` may
-//! only read it, as the cut-over's account may. A test that needs legacy rows
-//! runs in [`with_legacy_rows`]: it makes a database `verseghy_test_<random>`
-//! in the same server, loads `tests/fixtures/legacy/schema.sql` and the
-//! test's own SQL into it, and drops it at the end. So each test writes the
+//! only read it, as the cut-over's account may. The import refuses such a
+//! source, because it has no roles (data-migration.md §6.13). So a test whose
+//! run goes through, or that needs legacy rows, runs in [`with_legacy_rows`]:
+//! it makes a database `verseghy_test_<random>` in the same server, loads
+//! `tests/fixtures/legacy/schema.sql`, the roles and permissions of
+//! `access.sql` beside it and the test's own SQL into it, and drops it at the
+//! end. So each test writes the
 //! rows it is about next to its assertions, tests with different rows run in
 //! parallel, and a new row never needs a new container.
 //!
@@ -53,7 +56,8 @@ async fn execute(pool: &MySqlPool, statements: &str) -> Result<(), sqlx::Error> 
 /// Runs `test` with the URL of a new legacy database that holds `rows`, and
 /// drops the database afterwards, also when `test` panics.
 ///
-/// - `rows`: SQL statements that fill the empty legacy tables.
+/// - `rows`: SQL statements that fill the legacy tables, which are empty but
+///   for the roles and permissions; may be empty.
 /// - `test`: the test, which receives the database's URL, the value of
 ///   `settings.import.source_database_url`.
 pub(crate) async fn with_legacy_rows<F, Fut, T>(rows: &str, test: F) -> T
@@ -81,10 +85,15 @@ where
     let url = format!("{ROWS_ACCOUNT_URL}/{name}");
     let outcome = AssertUnwindSafe(async {
         let database = one_connection(&url);
-        let schema = fs::read_to_string(repository_root().join("tests/fixtures/legacy/schema.sql"))
-            .expect("the legacy schema");
-        execute(&database, &schema).await.expect("the legacy DDL");
-        execute(&database, rows).await.expect("the synthetic rows");
+        let fixtures = repository_root().join("tests/fixtures/legacy");
+        for file in ["schema.sql", "access.sql"] {
+            let statements = fs::read_to_string(fixtures.join(file)).expect(file);
+            execute(&database, &statements).await.expect(file);
+        }
+        // MySQL refuses an empty statement.
+        if !rows.is_empty() {
+            execute(&database, rows).await.expect("the synthetic rows");
+        }
         database.close().await;
         test(url.clone()).await
     })

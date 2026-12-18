@@ -119,7 +119,7 @@ jobs:
         with:
           shared-key: debug
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@0.9.149
           # Only the checksummed release binary; never build from source or
@@ -358,8 +358,8 @@ jobs:
     name: Admin test
     runs-on: ubuntu-24.04
     # The browser install (with its system packages) and the three-engine
-    # paste run come after the unit tests; the margin keeps a slow mirror
-    # from failing the job.
+    # paste run come after the unit tests. On a runner with slow Ubuntu mirrors
+    # the install may take 9 minutes more (scripts/ci/install-browsers.sh).
     timeout-minutes: 30
     defaults:
       run:
@@ -380,7 +380,7 @@ jobs:
         # (editor.md §13.5): Vitest's browser mode drives Playwright's
         # browsers, the same three that the E2E job installs for
         # admin/e2e/storage.spec.ts.
-        run: npx playwright install --with-deps chromium firefox webkit
+        run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
       - name: The paste tests in Chromium, Firefox and WebKit
         # vitest.browser.config.ts: the paste filter's tests, the
         # degrade-safely suite among them, and the paste extension's tests,
@@ -464,7 +464,7 @@ jobs:
         # fills in the schema on boot. This step only proves the database is
         # there and creates it inside the Postgres container if a future
         # compose.yaml stops doing so. Never `backend3-cli db create`:
-        # loco-rs 1.2.0 connects to the configured database while building
+        # loco-rs 1.4.0 connects to the configured database while building
         # the app context, before it dispatches `db create`, so that command
         # fails with "database ... does not exist".
         run: |
@@ -516,7 +516,7 @@ jobs:
         # Admin test job installs the same three for the paste tests
         # (editor.md §13.5).
         working-directory: admin
-        run: npx playwright install --with-deps chromium firefox webkit
+        run: bash ../scripts/ci/install-browsers.sh chromium firefox webkit
       - name: Playwright
         working-directory: admin
         run: npm run e2e

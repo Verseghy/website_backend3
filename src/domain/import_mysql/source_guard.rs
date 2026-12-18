@@ -37,7 +37,10 @@ use super::source::{SOURCE_DATABASE_URL_ENV, SOURCE_DATABASE_URL_KEY};
 
 /// The source that compose.yaml starts (profile `import`), as the refusal
 /// suggests it. Its user and password are the compose services' throwaway
-/// `loco`/`loco`, which protect nothing.
+/// `loco`/`loco`, which protect nothing. Its database, `verseghy`, stays
+/// empty, so the import refuses it for want of the legacy roles
+/// (data-migration.md §6.13); a run that goes through names a
+/// `verseghy_test_` database of the same server, as the refusal says.
 pub const COMPOSE_SOURCE_URL: &str = "mysql://loco:loco@127.0.0.1:3306/verseghy";
 
 /// Why the guard refused the source. The message names the environment,
@@ -49,8 +52,10 @@ pub const COMPOSE_SOURCE_URL: &str = "mysql://loco:loco@127.0.0.1:3306/verseghy"
      development and e2e environments the import reads only a local throwaway source: the host \
      localhost, 127.0.0.1 or ::1, or a Unix socket named by the URL's socket parameter, for \
      example the MySQL that compose.yaml starts (podman-compose --profile import up -d mysql) at \
-     {COMPOSE_SOURCE_URL}. A container-network name such as mysql is not local; run the import on \
-     the host against the published port. Staging and production imports are operator runs \
+     {COMPOSE_SOURCE_URL}; the import goes through only on a verseghy_test_ database of that \
+     server that holds the legacy roles (AGENTS.md, Commands), because the empty verseghy has \
+     none. A container-network name such as mysql is not local; run the import on the host \
+     against the published port. Staging and production imports are operator runs \
      (data-migration.md §3.3, ADR 0024 §4). The value is not shown, because it holds the password"
 )]
 pub struct NonLocalSource {
@@ -182,6 +187,7 @@ mod tests {
             "localhost, 127.0.0.1 or ::1",
             "socket parameter",
             COMPOSE_SOURCE_URL,
+            "verseghy_test_ database",
             "operator runs",
             "The value is not shown",
         ] {

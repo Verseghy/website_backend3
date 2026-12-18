@@ -1,0 +1,52 @@
+/**
+ * What ra-core has cached of records that a trash step moved (parity NEW-05;
+ * ADR 0011 §3, §6). Every step, on one record or on several, goes through
+ * here, so that no list shows a record on the wrong side: the lists on screen
+ * are read again, and the cached ones are dropped, so that a page that is
+ * opened next does not first show the old rows. The global trash lists the
+ * records of every type, so it counts as a list of each resource.
+ */
+import type { QueryClient } from "@tanstack/react-query"
+
+import { TRASH_RESOURCE } from "./global-trash-handlers"
+
+/** The ra-core reads that list the records of a resource. */
+const LIST_READS = ["getList", "getMany", "getManyReference"]
+
+/**
+ * Reads the lists of some resources, and of the global trash, again.
+ *
+ * @param queryClient - ra-core's query client.
+ * @param resources - the ra-core resources whose records may have moved.
+ */
+export function readListsAgain(
+  queryClient: QueryClient,
+  resources: readonly string[]
+): void {
+  for (const resource of new Set([...resources, TRASH_RESOURCE])) {
+    for (const read of LIST_READS) {
+      const queryKey = [resource, read]
+      queryClient.removeQueries({ queryKey, type: "inactive" })
+      void queryClient.invalidateQueries({ queryKey })
+    }
+  }
+}
+
+/**
+ * Drops the cached copy of a record that no page shows: ra-core would open
+ * the record's form from it.
+ *
+ * @param queryClient - ra-core's query client.
+ * @param resource - the ra-core resource.
+ * @param id - the record's id.
+ */
+export function dropUnusedCopy(
+  queryClient: QueryClient,
+  resource: string,
+  id: string
+): void {
+  queryClient.removeQueries({
+    queryKey: [resource, "getOne", { id }],
+    type: "inactive",
+  })
+}

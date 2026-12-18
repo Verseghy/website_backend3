@@ -88,6 +88,15 @@ mod tests {
             weak_etag(b"abc"),
             r#"W/"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad""#
         );
+        // Two blocks, and 15,626 blocks.
+        assert_eq!(
+            weak_etag(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            r#"W/"248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1""#
+        );
+        assert_eq!(
+            weak_etag(&vec![b'a'; 1_000_000]),
+            r#"W/"cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0""#
+        );
     }
 
     #[test]

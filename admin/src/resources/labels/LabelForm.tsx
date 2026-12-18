@@ -10,6 +10,9 @@
  * which the server counts in characters and ra-core's `maxLength` in
  * UTF-16 units, the colour's form, and the name that another label has
  * (`409 label.name_taken`).
+ *
+ * The edit page's „Törlés” asks first and says how many live posts use the
+ * label (`LABEL_DELETE`, parity LBL-04).
  */
 import { required } from "ra-core"
 
@@ -20,6 +23,9 @@ import {
   ResourceEdit,
   ResourceForm,
 } from "@/resources/ResourceForms"
+import { MoveToTrashButton } from "@/resources/trash/TrashButtons"
+
+import { LABEL_DELETE } from "./LabelUsage"
 
 /** One validator for every render, so react-hook-form sees no new rule. */
 const REQUIRED = required()
@@ -64,7 +70,9 @@ export function LabelCreate() {
  */
 export function LabelEdit() {
   return (
-    <ResourceEdit>
+    <ResourceEdit
+      actions={<MoveToTrashButton leadsToList consequence={LABEL_DELETE} />}
+    >
       <LabelForm />
     </ResourceEdit>
   )

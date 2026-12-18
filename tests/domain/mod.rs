@@ -3,7 +3,8 @@
 //! The pure modules carry their unit tests and proptests in-module, but they
 //! may not read files (ADR 0008, rule 1). Tests that run them over a corpus
 //! of real files, such as sample images or the access case table that the
-//! admin's tests share (`authz_cases`), live here instead.
+//! admin's tests share (`authz_cases`, and `menu_move_cases`, the moves of a
+//! tree), live here instead.
 
 mod authz_cases;
 mod image_optimise;
@@ -16,3 +17,4 @@ mod import_source_tables;
 mod import_target_tables;
 mod library_types;
 mod list_contract;
+mod menu_move_cases;

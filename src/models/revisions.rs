@@ -68,10 +68,11 @@ pub use super::_entities::revisions::{self, ActiveModel, Column, Entity, Model};
 use super::activity_log::{self, EntityRef, Entry};
 use crate::domain::{
     activity::Actor,
+    input::FieldError,
     revision::{
-        Reason, RevisionError, RevisionSnapshot, SnapshotObject, UnknownReason, UpcastError,
-        check_revision, check_snapshot_type, comparable_snapshot, next_revision_no, read_snapshot,
-        save_entry_details, snapshot_object,
+        Reason, RevisionError, RevisionSnapshot, SnapshotObject, UnknownReason, UnknownRevertOf,
+        UpcastError, check_revert_of, check_revision, check_snapshot_type, comparable_snapshot,
+        next_revision_no, read_snapshot, save_entry_details, snapshot_object,
     },
 };
 
@@ -130,10 +131,14 @@ pub enum ReadSnapshotError {
 /// - `request_id`: Loco's request id, to group a request's writes; `None`
 ///   outside a request.
 ///
-/// Use it on its own for an importer's revision, which the importer's one
-/// entry per table records (ADR 0011 §5; [`append_imported`] writes the
-/// `import` revisions of a whole table). A save that the activity log
-/// records per record goes through [`record_save`] instead.
+/// It writes a bare revision, with no activity entry, and nothing in the
+/// application calls it. Every save goes through [`record_save`] instead,
+/// also one whose action has an entry of its own, such as a post's
+/// publishing or an account's roles or state: that entry comes beside the
+/// save's and never in its place (research: DECISIONS R49 (D210)). The
+/// importer writes its `import` revisions with [`append_imported`], the bulk
+/// form, and records them with one entry per table (ADR 0011 §5). Only the
+/// tests call `append` directly, to set up a revision without an entry.
 ///
 /// # Errors
 ///
@@ -258,8 +263,13 @@ pub async fn append_imported<S: RevisionSnapshot>(
 pub struct Save<'a, S> {
     /// The saved record's id, in the table that `S::ENTITY_TYPE` names.
     pub entity_id: i64,
-    /// Why: [`Reason::Create`], [`Reason::Update`] or [`Reason::Revert`].
+    /// Why: [`Reason::Create`], or [`Reason::of_edit`] for a save of an
+    /// existing record.
     pub reason: Reason,
+    /// The number of the revision that a [`Reason::Revert`] was loaded from,
+    /// as the request gave it: [`record_save`] checks it. `None` for every
+    /// other reason.
+    pub revert_of: Option<i32>,
     /// The record after the write, as its snapshot type.
     pub snapshot: &'a S,
     /// The record's display label for the activity entry (its title or
@@ -269,8 +279,8 @@ pub struct Save<'a, S> {
     pub label: Option<String>,
     /// Facts about the save beyond its changed field names, as a JSON
     /// object, for example the source page of a clone (ADR 0011 §5). Never
-    /// under the key `changed_fields`, which the entry's changed field names
-    /// take.
+    /// under the keys `changed_fields` and `revert_of`, which the save's own
+    /// details take.
     pub details: Option<Map<String, Value>>,
     /// Loco's request id, written on both the revision and the entry; `None`
     /// outside a request.
@@ -278,8 +288,8 @@ pub struct Save<'a, S> {
 }
 
 impl<'a, S> Save<'a, S> {
-    /// A save of `reason` of record `entity_id`, with no label, no extra
-    /// details and no request id.
+    /// A save of `reason` of record `entity_id`, with no `revert_of`, no
+    /// label, no extra details and no request id.
     ///
     /// - `entity_id`: the saved record's id.
     /// - `reason`: why it was saved.
@@ -289,6 +299,7 @@ impl<'a, S> Save<'a, S> {
         Self {
             entity_id,
             reason,
+            revert_of: None,
             snapshot,
             label: None,
             details: None,
@@ -322,7 +333,13 @@ pub struct Saved {
 /// details. An `update` or `revert` entry holds the names of the fields that
 /// changed since the record's latest revision, read in the current shape
 /// ([`comparable_snapshot`]), beside the extra details: the names, never the
-/// values ([`save_entry_details`]).
+/// values ([`save_entry_details`]). A `revert` entry also holds the number of
+/// the revision that was loaded.
+///
+/// **A revert is checked here**, against the latest revision that the save
+/// reads anyway ([`check_revert_of`]), so no entity's write method can forget
+/// it. The record is written by then, so a refusal rolls the save back like
+/// any other error; [`unknown_revert_of`] recognises it.
 ///
 /// When the entry cannot be written, the error is returned and `txn` is
 /// left with the revision and the record's write in it: the caller rolls it
@@ -349,8 +366,12 @@ pub struct Saved {
 ///
 /// - every error of [`append`];
 /// - [`ModelError::Any`] holding a [`RevisionError::NotASave`] for an
-///   import reason, or [`RevisionError::ReservedDetailKey`] for extra
-///   details under `changed_fields`;
+///   import reason, a [`RevisionError::RevertOfMismatch`] for a `revert`
+///   without `revert_of` or another save with one, or a
+///   [`RevisionError::ReservedDetailKey`] for extra details under
+///   `changed_fields` or `revert_of`;
+/// - [`ModelError::Any`] holding an [`UnknownRevertOf`] for a revision that
+///   the record does not have;
 /// - [`ModelError::Any`] holding an [`UpcastError`] when the latest earlier
 ///   revision cannot be upcast (above);
 /// - every error of [`activity_log::record`], for example a label on an
@@ -363,6 +384,7 @@ pub async fn record_save<S: RevisionSnapshot>(
     let Save {
         entity_id,
         reason,
+        revert_of,
         snapshot,
         label,
         details,
@@ -379,6 +401,13 @@ pub async fn record_save<S: RevisionSnapshot>(
         .order_by_desc(Column::RevisionNo)
         .one(txn)
         .await?;
+    if let Some(revert_of) = revert_of {
+        check_revert_of(
+            revert_of,
+            latest.as_ref().map(|previous| previous.revision_no),
+        )
+        .map_err(ModelError::wrap)?;
+    }
     let before = latest
         .as_ref()
         .map(|previous| {
@@ -386,8 +415,8 @@ pub async fn record_save<S: RevisionSnapshot>(
         })
         .transpose()
         .map_err(ModelError::wrap)?;
-    let details =
-        save_entry_details(reason, before.as_ref(), &after, details).map_err(ModelError::wrap)?;
+    let details = save_entry_details(reason, revert_of, before.as_ref(), &after, details)
+        .map_err(ModelError::wrap)?;
     let latest = latest
         .map(|previous| Ok::<_, ModelError>((previous.revision_no, stored_reason(&previous)?)))
         .transpose()?;
@@ -415,6 +444,38 @@ pub async fn record_save<S: RevisionSnapshot>(
     )
     .await?;
     Ok(Saved { revision, entry })
+}
+
+/// The refusal of a save whose `revert_of` names no revision of its record,
+/// which the write contract answers with a `422`
+/// (`dtos::admin::write::revert_of_envelope`).
+///
+/// - `error`: the error of a write method that ended in [`record_save`].
+///
+/// `None` for every other error.
+#[must_use]
+pub fn unknown_revert_of(error: &ModelError) -> Option<UnknownRevertOf> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref().copied(),
+        _ => None,
+    }
+}
+
+/// The field of a save that only the model could refuse, because the rule
+/// asks the database: an image that the record never had
+/// (`super::owned_files::kept_image`), or a record that is not a live one
+/// (`super::posts`). The write contract answers it with a `422`
+/// (`dtos::admin::write::field_error_envelope`).
+///
+/// - `error`: the error of a write method.
+///
+/// `None` for every other error.
+#[must_use]
+pub fn refused_field(error: &ModelError) -> Option<FieldError> {
+    match error {
+        ModelError::Any(source) => source.downcast_ref().copied(),
+        _ => None,
+    }
 }
 
 /// Deletes every revision of record `entity_id` in the table of `S`, as
@@ -617,8 +678,7 @@ impl Model {
     }
 
     /// The snapshot as the current snapshot type `S`, upcast from the
-    /// version it was stored with ([`read_snapshot`]): what the history's
-    /// revert loads into the edit form (ADR 0011 §4, "Revert").
+    /// version it was stored with ([`read_snapshot`]).
     ///
     /// # Errors
     ///

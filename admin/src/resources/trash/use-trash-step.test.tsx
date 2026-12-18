@@ -93,6 +93,7 @@ describe("useTrashStep", () => {
       ["labels", "getMany", { ids: ["2"] }],
       ["labels", "getManyReference", { id: 1 }],
       ["labels", "getOne", { id: "2" }],
+      ["trash", "getList", { filter: {} }],
     ]
     const kept = [
       ["labels", "getOne", { id: "1" }],

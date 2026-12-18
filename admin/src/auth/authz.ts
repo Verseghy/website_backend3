@@ -13,7 +13,9 @@
  * generated unions. The Rust enums are the contract (ADR 0005); when one of
  * them gains or loses a value, the regenerated binding makes its record
  * incomplete or adds an unknown key, and `npm run typecheck` fails here
- * until the record follows. The identifiers stay in English exactly as the
+ * until the record follows. {@link ROLE_PERMISSIONS}, what each role gives, is
+ * held to the server's constant by the access case table
+ * (`./authz-cases.test.ts`). The identifiers stay in English exactly as the
  * server sends them (ADR 0021 §6); their Hungarian labels are `enums.role`
  * and `enums.permission` of `hu.ts`.
  *
@@ -51,6 +53,24 @@ export const KNOWN_PERMISSIONS: Readonly<Record<Permission, true>> = {
   "edit banners": true,
   "edit site settings": true,
   "edit diaktoll": true,
+}
+
+/**
+ * What each role gives, each list in the order of ADR 0007 §1: the copy of the
+ * server's `ROLE_PERMISSIONS` (`src/domain/authz.rs`) that the rule for giving
+ * a role reads (`./access.ts`).
+ */
+export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
+  writer: ["edit posts", "edit labels", "edit authors", "manage media"],
+  secretary: ["edit events", "edit canteens", "edit colleagues"],
+  supervisor: [
+    "edit posts",
+    "publish posts",
+    "edit labels",
+    "edit authors",
+    "manage media",
+  ],
+  admin: Object.keys(KNOWN_PERMISSIONS) as Permission[],
 }
 
 /**

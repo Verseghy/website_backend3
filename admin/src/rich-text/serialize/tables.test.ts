@@ -51,7 +51,10 @@ const EXPECTED: Readonly<Record<keyof typeof TABLE_INPUTS, string>> = {
   "dropped-declarations": table("<tr><td><strong>a</strong></td></tr>"),
   "table-first-in-list-item": `<ul><li></li></ul>${table("<tr><td>a</td></tr>")}`,
   "colliding-spans": table(
-    `<tr><td></td><td></td><td></td><td></td></tr><tr><td></td><td>${table("<tr><td>A</td></tr>")}</td><td rowspan="2">A</td><td></td></tr><tr><td></td><td></td><td></td></tr>`
+    `<tr><td></td><td></td></tr><tr><td>${table("<tr><td>A</td></tr>")}</td><td rowspan="2">A</td></tr><tr><td></td></tr>`
+  ),
+  "colliding-rows": table(
+    '<tr><td>é</td><td rowspan="5">0</td><td></td></tr><tr><td></td><td></td></tr><tr><td>.</td><td>ű</td></tr><tr><td rowspan="2">,</td><td></td></tr><tr><td></td></tr>'
   ),
   "empty-table": "<p>a</p>",
   "span-past-the-grid": table(
@@ -63,12 +66,10 @@ const EXPECTED: Readonly<Record<keyof typeof TABLE_INPUTS, string>> = {
   "wide-colspan-between-cells": table(
     "<tr><td>a</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td></td></tr>"
   ),
-  // c keeps two columns (unanchoredSpans); prosemirror-tables 1.8.5 then
-  // narrows it where it collides with b, adds cells both for the lost span
-  // and for the short rows, and puts some at the start of a row, as its
-  // padding rule does, so the cells move on and the table is four wide.
+  // c ends where b's rowspan starts (collidingSpans), which leaves no row
+  // short.
   "wide-colliding-colspan": table(
-    '<tr><td></td><td>a</td><td rowspan="2">b</td><td></td></tr><tr><td></td><td></td><td>c</td></tr>'
+    '<tr><td>a</td><td rowspan="2">b</td></tr><tr><td>c</td></tr>'
   ),
   "hints-under-unstorable-styles": table(
     "<tr><td>a</td><td>b</td><td>c</td><td>d</td></tr>"

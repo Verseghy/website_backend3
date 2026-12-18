@@ -43,11 +43,40 @@ ADR 0005 (bindings) before changing anything here.
   Beside ra-core's methods the provider has backend3's own (ADR 0011 §8),
   so far a record's history, `getRevisions`, `getRevisionFields` and
   `getActivity` (`src/data-provider/history-methods.ts`), registered with
-  `createHistoryHandlers`, and the trash's `restore` and `purge`
+  `createHistoryHandlers`, the trash's `restore` and `purge`
   (`src/data-provider/trash-methods.ts`), registered with ra-core's `delete`
-  by `createTrashHandlers`. They are called through
+  by `createTrashHandlers`, the trash steps of several records, which
+  answer what became of each: `trashMany` and `restoreMany` of a resource,
+  from the same call, and `restoreMany` and `purgeMany` of the global trash,
+  the activity log's `getActors`, the accounts its filter offers,
+  `getDefaults`, what only the server can fill into a form
+  (`src/data-provider/defaults-methods.ts`), `issueResetLink` and
+  `issueTemporaryPassword`, whose answers hold a credential and are never
+  cached (`src/data-provider/credential-methods.ts`), `activate`,
+  `deactivate` and `deactivateMany` of the accounts
+  (`src/data-provider/account-state-methods.ts`), `resetTwoFactor`, the reset
+  of another account's two-factor sign-in
+  (`src/data-provider/two-factor-reset-methods.ts`), `getPostLink` and
+  `regeneratePreviewToken`, a post's address on the public website and a
+  draft's new preview link, which the post form keeps only while it is open,
+  because whoever has a draft's link reads the draft
+  (`src/data-provider/post-link-methods.ts`), `clone`, the copy of a page,
+  which answers the new record (`src/data-provider/clone-methods.ts`),
+  `getLabelUsage` and `getLabelUsageOfMany`, how many live posts use a
+  label, or at least one of several, which the question of a delete reads
+  when it opens (`src/data-provider/label-usage-methods.ts`),
+  `getPageMenuItems`, the live menu items that link a page and those under
+  them, which the page form reads when „Közzétéve” of a published page is
+  switched off, so that its warning names every item that leaves the menu
+  (`src/data-provider/page-menu-items-methods.ts`),
+  `getSignInLock` and `unlock`, an account's sign-in lock, which no answer of
+  its record holds, and „Zárolás feloldása”
+  (`src/data-provider/sign-in-lock-methods.ts`), and `getTree`, a
+  resource's whole tree, and `moveInTree`, the move of a record among its
+  siblings, which answers the whole tree (`src/data-provider/tree-methods.ts`),
+  registered with `createTreeHandlers`. They are called through
   `useDataProvider<AdminDataProvider>()`, the trash's only by `useTrashStep`
-  of `src/resources/trash/`.
+  and `useBulkTrashStep` of `src/resources/trash/`.
   `src/resources/resource-coverage.test.tsx` (ADR 0021 §7, "Resource
   coverage") fails on a `<Resource>` without its handlers or without
   `resources.<name>.name` in both forms in `hu.ts`.
@@ -62,24 +91,71 @@ ADR 0005 (bindings) before changing anything here.
   `alwaysOn` (parity SHR-04); the server does the matching, so a screen
   never filters or folds accents itself. The kit's `FilterForm` renders
   `src/resources/ListFilterForm.tsx` around ra-core's `FilterLiveForm`, which
-  on its own can send a removed filter again, or lead back to a list that was
-  just left; never use `FilterLiveForm` directly. One case remains: an edit
-  whose half-second wait ends in the milliseconds between a change of the
-  address (the filter menu, a saved query, the Back button, an opened row) and
-  the next render is still sent over the old filters.
+  on its own can send a removed filter again, lead back to a list that was
+  just left, or undo a sort clicked just before it sends and be undone by one
+  clicked just after; never use `FilterLiveForm` directly. Its module
+  documentation says what remains.
   A text column shows its value through `TruncatedTextField`
   (`<DataTable.Col source="name" field={TruncatedTextField} />`), which
   cuts it to 40 characters; the edit page shows it whole (parity SHR-05).
+  A hierarchy is shown as a tree instead (ADR 0018 §3.4): the generic,
+  clean-room screen `TreeWithDetails` of `src/components/tree/`, which reads
+  the rows with `getTree`, nests them in its `Tree`, shows the create and
+  edit forms in a details pane beside it, offers the new top-level and
+  new child buttons behind the `create` access gate, and „Fel” and „Le” on
+  the selected node behind the `edit` gate (`MoveButtons.tsx`): the move
+  shows at once, the server's tree replaces it, and a refused one is put
+  back with its message. Its pure moves (`tree-moves.ts`) are the server's
+  `domain::tree::plan_move`, held together by
+  `../tests/fixtures/menu_move_cases.json`, which both test suites run.
+  The resource's screen passes only its texts, the depth cap, its forms and
+  what a node shows beside its name: so far the menu items'
+  `src/resources/menu-items/MenuTree.tsx`. Its `<Resource>` has only `list`,
+  with `hasCreate` and `hasEdit`: the screen routes `create/*` and `:id/*`
+  to its pane itself, and ra-core's own routes for them would hide the tree.
 - **Trash.** A resource with a trash gets its screens from
   `src/resources/trash/` (parity NEW-05, SHR-12; ADR 0011 §8): `TrashFilter`,
   the „Lomtár” button of the list's `filters`; `TrashDataTable` instead of the
-  kit's `DataTable`, with the buttons of a live or a trashed row; and
-  `MoveToTrashButton`, „Törlés”, which `ResourceEdit` shows by default. „Törlés”
-  and „Végleges törlés” ask first, each with its own question, and the notice
-  of a delete offers „Visszavonás”. Never delete with the kit's button: it
-  asks nothing. `TrashFilter` shows only to an account that may restore, as
+  kit's `DataTable`, with the buttons of a live or a trashed row, and tick
+  boxes on live rows with „Törlés” for the selected ones (ADR 0056), after the
+  resource's own buttons for them (`bulkButtons`); and `MoveToTrashButton`,
+  „Törlés”, which `ResourceEdit` shows by default. „Törlés” and „Végleges
+  törlés” ask first, each with its own question, which a resource whose delete
+  does more extends (`DeleteConsequence`: an account's sessions end; for
+  labels, how many live posts use the label, or at least one of the selected
+  ones, which its `Details` and `DetailsMany` read when the question opens,
+  parity LBL-04), and the notice of a delete offers
+  „Visszavonás”. A step refused with a `409` says
+  what is in the way, in a notice at the top that stays until it is closed
+  (`refusal-notice.tsx`). Never delete with the kit's button: it asks
+  nothing. `TrashFilter` shows only to an account that may restore, as
   the server lists the trash only to it. Recipe 13 of the project skill has
-  the steps.
+  the steps. The „Lomtár” screen lists the trash of every type
+  (`GlobalTrashList`). Its rows are not the resources' records, so its buttons
+  ask `canAccess` about the row's resource, without a record.
+- **Activity log.** „Tevékenységnapló” (`src/resources/activity/`, parity
+  NEW-07) lists what was done to the records of every type. Its links lead to
+  the record, its trash entry or the entry of its permanent delete, and, with
+  `?revision=<number>` on the edit page's address
+  (`src/resources/history/linked-revision.ts`), to what a revision changed. A
+  link to a list with filters set is made with `filterSearch` of
+  `src/resources/list-link.ts`, which also keeps their fields in view when
+  they are emptied. The log and the „Lomtár” screen pass
+  `storeKey={false}`, so that the filters of a link are gone on the next visit.
+- **Bulk actions.** A table with them passes its own `bulkActionButtons` (the
+  kit's default has an export and a „select all” of the whole list), and acts
+  on the rows that `usePageSelection` of `src/resources/use-page-selection.ts`
+  returns: only rows of the page on screen, none after another page, order or
+  filter. Its selection stays out of the browser's store, which all tabs
+  share: the table stands in a `LocalSelection` (`TrashDataTable` does), or
+  the list passes `storeKey={false}`, which also makes it forget its page and
+  search. Every other table passes `bulkActionButtons={false}`. A bulk request
+  answers `200` with one result per record, so a record refused with a code
+  that its own route answers as a `403` (`forbidden`, a guard of an account
+  such as `user.admin_account`, or the writer lock on a published post,
+  `post.published_locked`: `FORBIDDING_CODES`) reaches
+  `checkError`, which reads `/auth/me` again, only if the caller passes it on
+  (`useBulkTrashStep`, which also deactivates the selected accounts).
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the
@@ -88,21 +164,89 @@ ADR 0005 (bindings) before changing anything here.
   the server has answered. `ResourceEdit` shows „Törlés” (Trash, above) to an
   account that may delete the record, unless the screen passes its own
   `actions`.
-  What the editor typed stays when the record is read again. Under the form
-  it shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
+  What the editor typed stays when the record is read again, and no save
+  calls back an editor who has left the page.
+  Every save of an existing record is based on the version of the record
+  that the form was filled with (ADR 0064): `ResourceEdit` puts its
+  `StaleSaveScope` (`src/resources/stale-save/`) around the form, which
+  passes that version to the save in its data (`withSaveBasis`, never its
+  `meta`, which ra-core keys the saved record's cache by), and
+  `createWriteHandlers` sends it. A new reading of the record moves it only
+  while the form holds no typed value, which `dirtyFields` tell
+  (`typed-values.ts`: such a reading sets `isDirty` to `false`). A save
+  that the server refuses because someone saved the record meanwhile
+  (`409 record_changed`) keeps every typed value, and
+  `ResourceForm` shows the notice with „Újabb változat betöltése”, which
+  puts the stored version into the form, and „Mentés így is”, which repeats
+  the save with `overwrite`. A save that is several requests (uploads, then
+  the texts) and the page's own state steps note each version that they
+  stored (`noteOwnSave` of `src/data-provider/stale-save.ts`), so that the
+  page's next request is never refused for what the page saved itself; the
+  notes are the page's, in memory, and a sign-in on the sign-in page forgets
+  them (`forgetOwnSaves`, One sign-out, below). A request that the write
+  handlers do not send states the version itself (`ownVersion`) and notes its
+  answer, unless it moves no version, as „Zárolás feloldása”
+  (`src/resources/users/SignInLock.tsx`). „Fiókom” shows the same notice
+  (`StaleSaveAlert`). Under the form `ResourceEdit`
+  shows the „Előzmények” panel (`src/resources/history/HistoryPanel.tsx`)
   to an account that is offered the resource's `history`; recipe 14 of the
-  project skill has the steps.
+  project skill has the steps. Its „Visszaállítás erre a változatra” only
+  fills the form; the loaded revision's number is a value of the form
+  (`src/data-provider/loaded-revision.ts`), which `createWriteHandlers` sends
+  as `revert_of` with the next save. It fills every field of the revision
+  but those that the form lists in `keepOnRevert` of `ResourceForm`, each
+  with its input's `label` when that is not the field's own: the post form
+  keeps `published` and `featured`, which say who sees the post, so that a
+  restore never takes a post off the website (ADR 0063; research: DECISIONS
+  R49 (D209)), and the page form keeps `published` (ADR 0073; research:
+  DECISIONS R51 (D223)). Such a field keeps what the form holds, „Betöltés
+  visszavonása” leaves it alone, and the notice above the form names those
+  whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
-  access gates. A colour is a `ColorInput`. Every field the server requires
-  has `required()`, which shows the marker (SHR-07); the other rules are the
-  server's, whose refusal appears at its input in Hungarian through
-  `createWriteHandlers` of `src/data-provider/write-handlers.ts`, or as a
-  notification when the form has no input for it. Recipe 12 of the project
-  skill (the write contract) has the steps;
-  `src/resources/resource-forms-usage.test.ts` fails on a screen that
+  access gates. A colour is a `ColorInput`. A field that names other records
+  by id is a `RecordPicker` (`src/resources/RecordPicker.tsx`), not the kit's
+  autocomplete inputs, which hide an id whose record is in the trash. An
+  account's roles and extra permissions are the checklists of
+  `src/resources/users/GrantInputs.tsx`, which lock what the signed-in
+  account may not give or take away (ADR 0007 §6). A long
+  form puts its inputs into the tabs of `src/resources/FormTabs.tsx`, whose
+  closed panels stay mounted, so every save sends all of them, and a refused
+  save opens the tab of the refused input. A help text is the `helperText` of
+  an input, a `resources.<resource>.help.*` key. A record's own image is an
+  `ImageInput` (`src/resources/ImageInput.tsx`), never the kit's: it shows,
+  replaces and clears the image, and refuses a wrong type or size at once.
+  The form holds the chosen `File` until the save, when `createWriteHandlers`
+  (`imageField`) uploads it and then sends the rest. The upload needs the
+  record's id, so a create page's save creates the record first and then
+  uploads (research: DECISIONS R47 (D205)). When only the upload fails, the
+  create rejects with `SavedWithoutImageError`, and `ResourceCreate` says so
+  and goes on to the new record's edit page; nothing may send that create
+  again, because the record exists. An image that the create requires
+  (POS-H13, a post's) has `validate={required()}`, which takes the removal
+  away, and `createsWithImage` in the handlers, which sends the record and the
+  file in one request. A list of images (POS-F02, a post's gallery) is a
+  `GalleryInput` (`src/resources/GalleryInput.tsx`) with `galleryField` in the
+  handlers: every new file is a request of its own, in the list's order, and a
+  refused one is shown at its place in the list. Each upload is a save of its
+  own on the server, so a file that a later refusal leaves in the form is in
+  the record already: `src/data-provider/stored-files.ts` notes it, the next
+  save sends its address, and both inputs say that it is saved, which
+  „Mégse” does not undo. Every field the server
+  requires has `required()`, which shows the marker (SHR-07), and
+  `aria-required`; outside ra-core's forms, in a dialog, its label is a
+  `RequiredLabel` (`src/resources/RequiredLabel.tsx`). The button of an
+  `ImageInput` or a `RecordPicker` takes no `aria-required`, so its help text
+  says that it is required. The other rules are the server's, whose refusal
+  appears at its input in Hungarian through `createWriteHandlers` of
+  `src/data-provider/write-handlers.ts`, or as a notification when the form has
+  no input for it. Recipe 12 of the project skill (the write contract) has the
+  steps; `src/resources/resource-forms-usage.test.ts` fails on a screen that
   imports the kit's `Create` or `Edit`.
-- **Dates.** A date input is `DateInput` of `src/resources/DateInput.tsx`,
+- **Dates.** Today is the server's Budapest day (ADR 0018 §1.3, ADR 0010
+  point 7), which `getDefaults` reads when the post form opens, never the
+  browser's clock: a PC may have a wrong one, or another zone.
+  A date input is `DateInput` of `src/resources/DateInput.tsx`,
   never the kit's `DateInput` or `DateTimeInput`: those are the browser's own
   inputs, which show a day in the browser's language, not as
   `2026. 10. 24.` (ADR 0021 §5). `src/resources/DateInput.test.tsx` fails on
@@ -112,7 +256,21 @@ ADR 0005 (bindings) before changing anything here.
   back the other filters. Its calendar popup is still the browser's: the
   popup's language and its first weekday follow the browser, not §5's Monday.
   A day or an instant that a screen shows goes through
-  `formatDay` or `formatInstant` of `src/i18n/dates.ts`.
+  `formatDay` or `formatInstant` of `src/i18n/dates.ts`, and an event's
+  start or end, which the server sends as a Budapest wall time
+  (`EventWallTime`, ADR 0010), through `formatWallTime`, which converts
+  nothing: never read a wall time as a `Date`, which would put it in the
+  browser's time zone. A form edits one with `WallTimeInput` of
+  `src/resources/WallTimeInput.tsx`, never the kit's `DateTimeInput`, whose
+  browser input shows the browser's language and clock (`10/24/2026, 2:05 PM`)
+  and turns the value into an instant in the browser's zone: it shows and
+  reads `2026. 10. 24. 14:05` on the 24-hour clock, with the seconds only
+  when they are not zero (`formatWallTimeInput`, so a legacy second survives
+  a save), holds `YYYY-MM-DD HH:MM:SS` or nothing, and gives a day picked in
+  the calendar the time that the field holds, or its `pickedTime` (00:00 for
+  a start, 23:59 for an end: a whole-day event, parity EVT-03). Whether
+  Budapest's clocks show a time is the server's question
+  (`field_invalid_time`).
 - **TypeScript config.** Keep `verbatimModuleSyntax: true`; the kit's advice
   to set it to `false` does not apply (the copied files use `import type`, and
   `npm run typecheck` passes with it on).
@@ -172,10 +330,10 @@ ADR 0005 (bindings) before changing anything here.
   editor, screen, enum or error namespace; `app.*` is only the shell that no
   screen owns (title, footer, about page, update prompt, data-provider
   notice) and, under `app.form`, the controls that every resource form shares
-  (the save buttons, the colour picker's label); ADR 0030 §3 and ADR 0048
-  have the details. A new top-level namespace needs an amending ADR and an
-  entry in `NAMESPACES` of `src/i18n/key-usage.test.ts`, which a test there
-  checks (ADR 0030 §4).
+  (the save buttons, the colour picker's label, the record picker); ADR 0030
+  §3 and ADR 0048 have the details. A new top-level namespace needs an
+  amending ADR and an entry in `NAMESPACES` of `src/i18n/key-usage.test.ts`,
+  which a test there checks (ADR 0030 §4).
 - **Authentication (ADR 0006).** The auth provider in
   `src/auth/auth-provider.ts` is the only code that talks to
   `/api/admin/auth`. The session is an `HttpOnly` cookie, so the admin never
@@ -186,11 +344,21 @@ ADR 0005 (bindings) before changing anything here.
   API type has one (ADR 0005), and `src/auth/scripts-sign-in.test.ts` fails
   on a source that names the path or imports them.
   `checkError` signs out on `401` only, never on `403`. Every page needs a
-  session (`requireAuth` in `src/App.tsx`); the only page without one is the
-  Hungarian sign-in screen `src/auth/SignInPage.tsx`, which replaces the
-  kit's login page and carries the source link. A refused request's message
-  comes from its error envelope through `src/api/error-envelope.ts`
-  (`errors.<code>`, or the server's text for an unknown code, ADR 0021 §4).
+  session (`requireAuth` in `src/App.tsx`), except two, which both carry the
+  source link: the Hungarian sign-in screen `src/auth/SignInPage.tsx`, which
+  replaces the kit's login page, and the page of a one-time reset link,
+  `src/auth/ResetPasswordPage.tsx` (below). With two-factor sign-in on, the
+  right password is answered with the `totp` step: the provider's `login`
+  rejects with `TotpStepRequired`, because ra-core's `useLogin` navigates
+  whenever `login` resolves, and the screen then asks for the code, which
+  `login({ code })` posts to `/auth/totp` (ADR 0006 §4), or one of the
+  account's recovery codes in its place (`login({ recovery_code })`, §6,
+  „Helyreállító kódot használok”). A code step whose
+  time ran out, or whose account changed since the password, goes back to
+  the password with the address kept (`SignInError.restart`). A refused
+  request's message comes from its error envelope through
+  `src/api/error-envelope.ts` (`errors.<code>`, or the server's text for
+  an unknown code, ADR 0021 §4).
   A data-provider handler rejects a refused answer with `refusalError`
   from there, an ra-core `HttpError` whose message ra-core's notification
   shows in Hungarian: a list the account may not see shows
@@ -209,10 +377,46 @@ ADR 0005 (bindings) before changing anything here.
   (ADR 0006 §6), which sends the change with the auth provider's
   `changePassword`. The answer's new cookie keeps this browser signed in and
   every other session ends. Its length limits (`PASSWORD_LIMITS`) compile
-  only with the numbers of the generated `PasswordLimits`. A form that sets
-  a password is react-hook-form's own `useForm`, as there, never ra-core's
-  `Form` or a `ResourceForm`: those fill their inputs from the location
-  (`?source=`, `state.record`), and a link must not choose a password.
+  only with the numbers of the generated `PasswordLimits`.
+  An account that must change its password first (ADR 0006 §4) signs in with
+  the step `change_password`, to a session with the scope `password_change`
+  that can do nothing else. The guard of `src/auth/ForcedPasswordChange.tsx`,
+  around the layout, then shows the forced „Jelszó módosítása” at every
+  address, as long as the auth provider's `passwordChangeDue` says so, and
+  afterwards the page that was asked for. A page outside the layout
+  (`CustomRoutes noLayout`) escapes it, so only the reset page is one.
+  „Jelszó visszaállítása” (`/admin/jelszo-visszaallitas#token=...`, ADR 0006
+  §5) sets a new password with a one-time link, without a session, through the
+  auth provider's `resetPassword`. The token is the credential: the page reads
+  it from the fragment, which browsers never send, and posts it in the body.
+  Never put it into a query, a path, a notification or storage.
+  „Fiókom” opens `src/auth/AccountPage.tsx` (ADR 0006 §7), which saves the own
+  name and e-mail address with the auth provider's `updateAccount` and links
+  to the password change. A new address needs the current password. The
+  provider keeps the saved account, so the in-place sign-in below uses the new
+  address, and the page then asks ra-core for the identity again, which the
+  user menu shows too. Below it, „Kétlépcsős azonosítás”
+  (`src/auth/TwoFactorSection.tsx`, ADR 0006 §6) turns two-factor sign-in on
+  with the provider's `startTotp` and `confirmTotp`, and off with
+  `disableTotp`; both of the last two take the password and a code
+  (ADR 0069 for turning it on), the turn-off also a recovery code in place
+  of the code, and a wrong password keeps the shown secret for another try.
+  `confirmTotp` answers the first recovery codes, and
+  `regenerateRecoveryCodes` a new set for the password and a code; the page
+  shows each set once, until the user says it is saved, and keeps it in that
+  component's state only, as the secret. The new secret is shown once, as
+  text and as
+  qrcode.react's `QRCodeSVG`, an inline `<svg>`: never draw it as an image
+  with a `data:` address, which the admin CSP refuses.
+  The secret stays in that component's state, never in ra-core's store or
+  cache. The menu's avatar is the initials of the name
+  (`src/layout/initials.ts`), never an image from another site (ADR 0023 §6).
+  A form with
+  a password input is never ra-core's `Form` or a `ResourceForm`: those
+  fill their inputs from the location (`?source=`, `state.record`), and a
+  link must not choose a password. Use react-hook-form's own `useForm`, as
+  there and on the sign-in page, or plain React state, as in the
+  session-expiry dialog.
   The signed-in pages keep the session alive (ADR 0006 §1): the layout
   mounts `src/auth/SessionKeepAlive.tsx`, whose tracker
   (`src/auth/activity-refresh.ts`) calls the auth provider's
@@ -280,33 +484,39 @@ ADR 0005 (bindings) before changing anything here.
   `getIdentity` and `canAccess` never wait; a `401` that waits keeps the
   provider's access answer, so `canAccess` goes on answering the open
   page's questions, and a resumed session replaces it with the answer that
-  `resumeSession` read. `/auth/login` answers only the `done` step
-  so far: a `change_password` or `totp` step is a failed sign-in in the
-  dialog as on the sign-in screen, until the slices that add those steps
-  handle them in both.
+  `resumeSession` read. A `change_password` step in the dialog is a
+  `restart` (rule b). For an account with two-factor sign-in on (the
+  `totp_enabled` of the kept `/auth/me` answer, `SessionAccount.totpEnabled`)
+  the dialog also asks for the authenticator app's code, and
+  `resumeSession` posts it to `/auth/totp` when `/auth/login` answers the
+  `totp` step, before it reads `/auth/me`, all under the one
+  `RESUME_TIMEOUT_MS` signal (ADR 0006 §4). Without a code that step is
+  `TotpStepRequired`, and the dialog then shows the code input.
 - **One sign-out.** A sign-out, the user's own or after a session that
   ended, is one navigation to the sign-in page, with no further `/auth/me`
   and no notification from the page being left, and nothing of the old
   account cached behind it (ADR 0006 §2). `src/auth/sign-out-flows.test.tsx`
-  counts these for every such way out; a slice that adds one (the forced
-  password change, say) adds its test there. Five rules keep it so:
-  - The navigation to the sign-in page, and only that one, is rendered
-    before ra-core clears its caches: the router provider of
-    `src/auth/sign-in-navigation.ts` gives it react-router's `flushSync`.
-    As the React transition that react-router makes of every navigation, it
-    came after the clear, and the old page signed out again and again. It
-    works only while `AdminApp` builds the provider in the data route's own
-    element, the route of `src/router.tsx` has no loader, middleware or lazy
-    part, and the sign-in page is not lazy. Never put
-    `useTransitions={false}` on `<RouterProvider>` instead: it blanks the
-    content area while a lazy page loads.
+  counts these for every such way out, those of the forced password change
+  included; a slice that adds one adds its test there. Five rules keep it so:
+  - The navigation to the sign-in page is rendered before ra-core clears its
+    caches: the router provider of `src/auth/sign-in-navigation.ts` gives it
+    react-router's `flushSync`. As the React transition that react-router
+    makes of every navigation, it came after the clear, and the old page
+    signed out again and again. It works only while `AdminApp` builds the
+    provider in the data route's own element, the route of `src/router.tsx`
+    has no loader, middleware or lazy part, and the sign-in page is not lazy.
+    Never put `useTransitions={false}` on `<RouterProvider>` instead: it
+    blanks the content area while a lazy page loads. Only `ListFilterForm`
+    (List screens, above) uses `flushSync` as well, for an address of the
+    list that is on screen.
   - A page that was left gets no more answers: a data-provider call or a
     session check that began before a sign-out, or before a sign-in on the
     sign-in page (below), never settles after it (`answerUnlessLeft` of
     `src/auth/session-expiry.ts`). Its `401` would sign out again, or sign
     out the next user, and its `200` would put the old account's record back
     into the cache. So nothing may wait for such a call to finish before a
-    sign-out can go on.
+    sign-out can go on. A `401` for a page that the forced password change
+    has replaced gets no answer either (`checkError`).
   - Only a `401` ends a session. A session check that fails in any other way
     (a `503` while backend3 restarts, no network) keeps the open page and its
     form. Only a visit whose first check fails so goes to the sign-in page,
@@ -314,10 +524,10 @@ ADR 0005 (bindings) before changing anything here.
   - Every write is `pessimistic`, delete and bulk-delete buttons included;
     `ResourceCreate` and `ResourceEdit` set the mode for every form,
     `CanAccessDeleteButton` and `CanAccessBulkDeleteButton` for the kit's
-    deletes, and `useTrashStep` waits for the server by itself. ra-core's
-    default for an edit or a delete is `undoable`, and an undoable write is
-    sent only when its notification closes. After a sign-out that can be
-    under the next user's session. The
+    deletes, and `useTrashStep` and `useBulkTrashStep` wait for the server
+    by themselves. ra-core's default for an edit or a delete is `undoable`,
+    and an undoable write is sent only when its notification closes. After a
+    sign-out that can be under the next user's session. The
     `local/no-undoable-writes` lint rule fails a write that is undoable by
     default and does not set `mutationMode="pessimistic"`, and any other
     `mutationMode`.
@@ -340,9 +550,30 @@ ADR 0005 (bindings) before changing anything here.
   ra-core's store and query cache are emptied, and the open notices close. A
   slice that keeps an account's data anywhere else (a module variable, its own
   localStorage key) empties that in the same place. The in-place sign-in of
-  the session-expiry dialog, for the same account, empties nothing. The
-  sign-in page does not send a visitor with a live session away: that would
-  ask `/auth/me` on every visit to it, and log its `401`.
+  the session-expiry dialog, for the same account, empties nothing and keeps
+  its page.
+
+  Once a session was open, the next sign-in on that page starts at the
+  dashboard, also after Back ("Start at the dashboard here too", the
+  maintainer's answer of 2026-12-08; research: DECISIONS R43 (D193)). A
+  link opened while signed out leads to its page, also after a reload of
+  the sign-in page. ra-core keeps the asked page in the state of the sign-in
+  page's history entry, which outlives a reload, so `SignInPage.tsx` takes it
+  out of the entry: when a sign-in succeeds, and whenever the page is shown
+  after `authProvider.hadSession()` became true in this page load. An
+  accepted sign-in whose first `/auth/me` fails is no open session yet: the
+  next one still opens the link's page.
+
+  `hadSession()` knows only its own page load, which leaves two limits. A
+  reload of any other page after the session ended counts as a link opened
+  while signed out. And a sign-in page at which nobody signed in, left for
+  another link in the same tab, still leads to its own page when somebody
+  signs in at that link and then goes back to it. Do not close them by
+  noting in `sessionStorage` that a session was open: a link opened in the
+  same tab after a sign-out would lose its page.
+
+  The sign-in page does not send a visitor with a live session away: that
+  would ask `/auth/me` on every visit to it, and log its `401`.
 - **Access (ADR 0007 §7).** `authProvider.canAccess` answers from the
   access map of the last `/auth/me` answer, which the provider keeps, and
   never asks the server per question: `decideAccess` in
@@ -366,20 +597,42 @@ ADR 0005 (bindings) before changing anything here.
   cases with a record to `../tests/fixtures/authz_cases.json`, which
   `src/auth/authz-cases.test.ts` and the Rust test
   `tests/domain/authz_cases.rs` both run; a rule that reads a field that
-  can change also invalidates the cached answers after a save, since
-  ra-core keys them by the record's id only.
+  can change also invalidates the cached answers once the changed record is
+  rendered, since ra-core keys them by the record's id only
+  (`useAccessOfShownState` of the post form). ra-core's page components ask
+  without a record, so a form that such a rule may lock asks `useCanAccess`
+  with it. A save that such a rule refuses makes the page read the record
+  again (`useReadAgainWhenLocked` of the post form), or the form would go on
+  sending the old values; so does an action that such a rule refuses because
+  the record changed (`useReadAgainWhenStale` of `CredentialButtons.tsx`,
+  the unlock of `SignInLock.tsx` after `user.admin_unlock`,
+  `user.more_rights_unlock` or `not_found`, and the reset of
+  `TwoFactorReset.tsx`), or its button would stay offered. A switch that the
+  account may not change gets
+  `readOnly`, never `disabled`: react-hook-form leaves a disabled input out
+  of the save. A question with more in its record than the stored fields
+  (`toggled`, `credential`, `unlock` or `totp_reset` of a user) is a
+  `useQuery` of its own under `CAN_ACCESS_QUERY_KEY`, as in `GrantInputs.tsx`,
+  `CredentialButtons.tsx`, `AccountStateButtons.tsx`, `SignInLock.tsx` and
+  `TwoFactorReset.tsx` of `src/resources/users/`. A question about a
+  credential, an unlock or a two-factor reset carries the account's `roles`
+  and `extra_permissions`: the three rules ask whether the signed-in account
+  holds every permission of the account (`holdsEveryPermissionOf` of
+  `src/auth/access.ts`, ADR 0062, ADR 0071, ADR 0078), with one comparison
+  that they share, as the server's rules do.
   No kit button asks `canAccess`, so the create, edit and bulk-delete
   buttons are the wrappers of `src/auth/access-buttons.tsx`
   (`CanAccessCreateButton`, `CanAccessEditButton`,
   `CanAccessBulkDeleteButton`), and a restore or permanent-delete button
   goes inside `CanAccessRestoreButton` or `CanAccessPurgeButton`. A screen's
-  delete button is `MoveToTrashButton` (Trash, above), which has its gate
-  inside; `CanAccessDeleteButton`, which deletes without asking, is only for
-  the kit's own pages. Each renders only on a yes: not while the
-  question is open, not when it failed. An action on a record asks about
-  that record, so its record-level rule decides; a bulk delete asks about
-  every selected record the list has loaded. The kit's own pages use them
-  too (`src/components/admin/LOCAL_CHANGES.md`), and the
+  delete button is `MoveToTrashButton`, and `DeleteSelectedButton` for
+  selected rows (Trash, above), which have their gates inside;
+  `CanAccessDeleteButton` and `CanAccessBulkDeleteButton`, which delete
+  without asking, are only for the kit's own pages. Each renders only on a
+  yes: not while the question is open, not when it failed. An action on a
+  record asks about that record, so its record-level rule decides; a bulk
+  delete asks about every selected record the list has loaded. The kit's own
+  pages use them too (`src/components/admin/LOCAL_CHANGES.md`), and the
   `local/no-ungated-buttons` lint rule fails an import of the kit's four
   buttons anywhere but that module and tests.
 - **Clean room (ADR 0011 §8, ADR 0018 §3.4).** Never install an
@@ -507,13 +760,23 @@ more answers goes in Playwright's `[value, options]` form,
 takes any array whose second item is an object for that form, and would read
 only the first answer (`e2e/session-expiry.spec.ts`). The path may be a
 regular expression, for a record whose id the test learns only when it runs.
+A test whose `afterEach` moves the records it wrote out of the live ones, or
+deletes them, ends only once its page reads none of them any more: a read
+sent after that cleanup answers `404`, rightly, and the guard fails the test.
+So a create that opens the edit page waits for that page's read of the new
+record (`save` of `e2e/event-forms.spec.ts`), and a test that ends with the
+history panel open waits until the panel shows the revision of its last save
+(`expectNewestInHistory` of `e2e/history.ts`).
 A test that writes a label names it with `writtenLabelName` of
 `e2e/written-labels.ts`, so that the label list's tests, which run beside
 it, still hold. A test that signs
 out or changes the password ends the seed account's sessions, which the other
-tests share in parallel, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
+tests share in parallel, and one that changes the account's address stops their
+sign-ins, so it goes into `e2e/sign-out.spec.ts`: `playwright.config.ts` runs
 that file in its own `sign-out` project, after every other admin test has passed,
-one test at a time. `e2e/storage.spec.ts` opens files under `/storage` in all
+one test at a time. Its forced password change sets the account's
+`must_change_password` with `psql`, which must be on the PATH.
+`e2e/storage.spec.ts` opens files under `/storage` in all
 three engines, so it needs
 `npx playwright install --with-deps chromium firefox webkit`, and it does not
 use that guard: the scripts a sandboxed file tries to run are reported as

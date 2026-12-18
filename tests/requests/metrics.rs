@@ -175,7 +175,12 @@ fn shape(exposition: &str) -> String {
 /// `db_client_connections`, `loco_queue_jobs`,
 /// `loco_queue_oldest_queued_job_age_seconds`, `process_cpu_seconds_total`
 /// and `process_resident_memory_bytes`. That answer does not cover a family
-/// a later slice adds.
+/// a later slice adds. The `backend3_` prefix of the sign-in families is the
+/// answer of 2026-12-08 (research: DECISIONS R43 (D195)), and a new family
+/// that only backend3 has takes it too (`AGENTS.md`, "Metrics"). The three
+/// `media_` upload families came between the two answers, with the media
+/// library's upload: the first does not cover them, and the second did not
+/// rename them, so they keep the names that slice gave them.
 #[tokio::test]
 async fn the_exposed_metric_families_match_the_snapshot() {
     with_server(|request, ctx| async move {
@@ -200,15 +205,20 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              image, without the wait for its turn.\n\
              # TYPE media_image_optimisation_seconds histogram\n\
              # UNIT media_image_optimisation_seconds seconds\n\
-             # HELP login_failures Failed password checks that the sign-in throttle counted, \
-             with or without an account.\n\
-             # TYPE login_failures counter\n\
-             # HELP login_locks Locks that failed password checks started, by target: account \
-             (an e-mail address, with or without an account) or address (a client address, or an \
-             IPv6 /64 network).\n\
-             # TYPE login_locks counter\n\
-             # HELP login_throttled Attempts that the sign-in throttle refused with 429.\n\
-             # TYPE login_throttled counter\n\
+             # HELP backend3_login_failures Failed checks of a password, a two-factor code or a \
+             reset link that the sign-in throttle counted, with or without an account.\n\
+             # TYPE backend3_login_failures counter\n\
+             # HELP backend3_login_locks Locks that failed checks of a password, a two-factor \
+             code or a reset link started, by target: account (an e-mail address, with or \
+             without an account, or a reset link) or address (a client address, or an IPv6 /64 \
+             network).\n\
+             # TYPE backend3_login_locks counter\n\
+             # HELP backend3_login_throttled Attempts that the sign-in throttle refused with \
+             429.\n\
+             # TYPE backend3_login_throttled counter\n\
+             # HELP backend3_log_lines_dropped Log lines that were not written, because too many \
+             were waiting or the write failed.\n\
+             # TYPE backend3_log_lines_dropped counter\n\
              # HELP db_client_connections Connections of the application's database pool, by \
              state: used (checked out) or idle.\n\
              # TYPE db_client_connections gauge\n\
@@ -226,15 +236,16 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              # TYPE process_resident_memory_bytes gauge\n\
              # UNIT process_resident_memory_bytes bytes\n\
              # EOF\n\
+             backend3_log_lines_dropped_total{}\n\
+             backend3_login_failures_total{}\n\
+             backend3_login_locks_total{target}\n\
+             backend3_login_throttled_total{}\n\
              db_client_connections{state}\n\
              http_server_request_duration_seconds_bucket{le,method,route,status}\n\
              http_server_request_duration_seconds_count{method,route,status}\n\
              http_server_request_duration_seconds_sum{method,route,status}\n\
              loco_queue_jobs{state}\n\
              loco_queue_oldest_queued_job_age_seconds{}\n\
-             login_failures_total{}\n\
-             login_locks_total{target}\n\
-             login_throttled_total{}\n\
              media_image_optimisation_seconds_bucket{le}\n\
              media_image_optimisation_seconds_count{}\n\
              media_image_optimisation_seconds_sum{}\n\
@@ -243,6 +254,77 @@ async fn the_exposed_metric_families_match_the_snapshot() {
              process_cpu_seconds_total{}\n\
              process_resident_memory_bytes{}"
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_exposition_has_the_whole_minimum_set_of_adr_0023() {
+    // ADR 0023 §9, "The minimum metric set" (PLT-24), item by item. The
+    // snapshot above pins the names; this says which of them the ADR needs,
+    // each from the first scrape on, before any sign-in, job or upload.
+    with_server(|request, ctx| async move {
+        create_queue_table(&ctx).await;
+        request.get("/_ping").await.assert_status_ok();
+        let exposition = scrape_now(&ctx).await;
+        for (item, series) in [
+            (
+                "HTTP requests by route template, method and status, with a latency histogram",
+                &[
+                    r#"http_server_request_duration_seconds_count{method="GET",route="/_ping",status="200"}"#,
+                    r#"http_server_request_duration_seconds_bucket{le="+Inf",method="GET",route="/_ping",status="200"}"#,
+                ][..],
+            ),
+            (
+                "the database pool, in use and idle",
+                &[
+                    r#"db_client_connections{state="used"}"#,
+                    r#"db_client_connections{state="idle"}"#,
+                ],
+            ),
+            (
+                "login failures, locks and 429 responses",
+                &[
+                    "backend3_login_failures_total",
+                    r#"backend3_login_locks_total{target="account"}"#,
+                    r#"backend3_login_locks_total{target="address"}"#,
+                    "backend3_login_throttled_total",
+                ],
+            ),
+            (
+                "queue jobs by state, and the age of the oldest queued job",
+                &[
+                    r#"loco_queue_jobs{state="queued"}"#,
+                    r#"loco_queue_jobs{state="processing"}"#,
+                    r#"loco_queue_jobs{state="failed"}"#,
+                    "loco_queue_oldest_queued_job_age_seconds",
+                ],
+            ),
+            (
+                "uploads: count, bytes, optimisation time and outcome",
+                &[
+                    r#"media_uploads_total{outcome="stored"}"#,
+                    r#"media_uploads_total{outcome="refused"}"#,
+                    r#"media_uploads_total{outcome="no_space"}"#,
+                    r#"media_uploads_total{outcome="failed"}"#,
+                    r#"media_upload_bytes_total{stage="received"}"#,
+                    r#"media_upload_bytes_total{stage="stored"}"#,
+                    "media_image_optimisation_seconds_count",
+                    "media_image_optimisation_seconds_sum",
+                ],
+            ),
+            (
+                "process CPU and resident memory",
+                &["process_cpu_seconds_total", "process_resident_memory_bytes"],
+            ),
+        ] {
+            for series in series {
+                assert!(
+                    sample(&exposition, series).is_some(),
+                    "{item}: no {series} in\n{exposition}"
+                );
+            }
+        }
     })
     .await;
 }

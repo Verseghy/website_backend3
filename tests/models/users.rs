@@ -22,11 +22,11 @@ use backend3::{
         email_address::MAX_CHARS,
         password_hash::{DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH},
         seed::SeedAccount,
-        session::AccountState,
+        session::{AccountState, SessionScope},
         totp::TotpSecret,
         totp_secret::{self, DecryptError},
     },
-    models::users::{self, ActiveModel, Model, SeedOutcome},
+    models::users::{self, ActiveModel, Model, PasswordChangeCheck, SeedOutcome},
     settings::Settings,
 };
 use chrono::DateTime;
@@ -38,13 +38,12 @@ use loco_rs::{
         ActiveModelTrait, ActiveValue, Authenticable, DateTimeWithTimeZone, IntoActiveModel, Uuid,
     },
 };
-use rustix::time::{ClockId, clock_gettime};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, PaginatorTrait, Statement,
 };
 use serde_json::json;
 
-use crate::support::{hashing, with_app};
+use crate::support::{authenticate, hashing, hashing_cost::assert_same_hashing_cost, with_app};
 
 /// The password of the hashing tests.
 const PASSWORD: &str = "any password";
@@ -70,7 +69,7 @@ fn timed(check: impl FnOnce() -> bool) -> (bool, Duration) {
     (result, start.elapsed())
 }
 
-/// A fixed instant for the timestamp columns.
+/// A fixed instant for the timestamp columns and the password checks.
 fn instant() -> DateTimeWithTimeZone {
     DateTimeWithTimeZone::parse_from_rfc3339("2026-10-25T08:00:00+00:00").expect("RFC 3339")
 }
@@ -409,15 +408,14 @@ async fn seed_account_creates_an_active_account_that_signs_in() {
         // A fresh Argon2id hash, with the hasher's default cost.
         let hash = created.password_hash.as_deref().expect("hash");
         assert_eq!(phc_head(hash), ["", "argon2id", "v=19", "m=19456,t=2,p=1"]);
-        let signed_in = Model::authenticate(
+        let signed_in = authenticate(
             &ctx.db,
-            &hashing(),
             "mag.proba@EXAMPLE.test",
             SEED.password,
             true,
+            instant(),
         )
-        .await
-        .expect("authenticate");
+        .await;
         assert_eq!(signed_in.accepted().map(|user| user.id), Some(created.id));
         // Its roles, and no extra grant.
         assert_eq!(
@@ -552,74 +550,6 @@ async fn truncate_never_empties_the_accounts() {
     .await;
 }
 
-/// An [`Instant`] of another clock: the CPU time that this process has used,
-/// on all of its threads. The clock stands still while the process waits for
-/// a CPU, so other work on the machine hardly changes what a computation costs
-/// by it. `cargo nextest` runs each test in a process of its own, so no other
-/// test adds to it.
-struct CpuInstant(Duration);
-
-impl CpuInstant {
-    /// The CPU time used so far.
-    fn now() -> Self {
-        let used = clock_gettime(ClockId::ProcessCPUTime);
-        Self(used.try_into().expect("CPU time is never negative"))
-    }
-
-    /// The CPU time used since this instant.
-    fn elapsed(&self) -> Duration {
-        let used = Self::now().0.checked_sub(self.0);
-        used.expect("CPU time never goes back")
-    }
-}
-
-/// Asserts that every one of `paths` costs the same, up to half of one hash.
-///
-/// - `paths`: the paths to compare.
-/// - `run`: takes one of them once.
-///
-/// A path that skipped a bcrypt or an Argon2id hash which the others compute
-/// would be cheaper by at least the cheaper of the two, so the dearest path may
-/// cost at most half of that more than the cheapest. The cost is CPU time,
-/// because the time that passes depends on how busy the machine is. A hash is
-/// computation, so it shows a skipped one; it does not show a path that only
-/// waits longer, for example for the database.
-///
-/// What counts is the cheapest run of each path: what load still does to a run
-/// (a shared cache, a busy sibling of the CPU core) only ever makes it dearer.
-async fn assert_same_hashing_cost<P: Copy>(paths: &[P], run: impl AsyncFn(P)) {
-    let mut fastest = vec![Duration::MAX; paths.len()];
-    let mut cheaper_check = Duration::MAX;
-    // Even in CPU time, a busy machine can make every run of one path dearer
-    // in the first rounds, which can hide a skipped check as well as look like
-    // one. So no result counts before the fifth; a path that skips a check
-    // stays apart in all the later ones.
-    for round in 1..=30 {
-        for (path, fastest) in paths.iter().zip(&mut fastest) {
-            let start = CpuInstant::now();
-            run(*path).await;
-            *fastest = start.elapsed().min(*fastest);
-        }
-        for dummy in [
-            users::verify_dummy_password,
-            users::verify_dummy_legacy_password,
-        ] {
-            let start = CpuInstant::now();
-            dummy(PASSWORD);
-            cheaper_check = cheaper_check.min(start.elapsed());
-        }
-        let spread = fastest
-            .iter()
-            .max()
-            .expect("paths")
-            .abs_diff(*fastest.iter().min().expect("paths"));
-        if round >= 5 && spread < cheaper_check / 2 {
-            return;
-        }
-    }
-    panic!("the paths differ by more than half of {cheaper_check:?}: {fastest:?}");
-}
-
 #[tokio::test]
 async fn no_failed_sign_in_costs_much_more_than_another() {
     // Research: DECISIONS R39 (D171): every failure verifies one bcrypt and
@@ -632,7 +562,7 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
         let legacy = bcrypt::hash_with_result(PASSWORD, 10)
             .expect("bcrypt hash")
             .format_for_version(bcrypt::Version::TwoY);
-        let accounts: [(&str, Option<&str>, Change); 5] = [
+        let accounts: [(&str, Option<&str>, Change); 9] = [
             ("uj@example.test", Some(&argon2id), |_| {}),
             // PASSWORD has twelve characters, so only `active` refuses it.
             ("regi@example.test", Some(&legacy), |_| {}),
@@ -642,6 +572,24 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
             }),
             ("inaktiv-regi@example.test", Some(&legacy), |new| {
                 new.active = ActiveValue::Set(false);
+            }),
+            // A temporary password that has just expired.
+            ("lejart@example.test", Some(&argon2id), |new| {
+                new.temp_password_expires_at = ActiveValue::Set(Some(instant()));
+            }),
+            // No failure, unless others lock the address or change the
+            // account meanwhile, which must not show either.
+            ("csere-regi@example.test", Some(&legacy), |new| {
+                new.must_change_password = ActiveValue::Set(true);
+            }),
+            // Two-factor on: a wrong password, and a right one whose
+            // temporary password has expired, fail before any code.
+            ("ketlepcsos-regi@example.test", Some(&legacy), |new| {
+                new.totp_enabled_at = ActiveValue::Set(Some(instant()));
+            }),
+            ("ketlepcsos-lejart@example.test", Some(&argon2id), |new| {
+                new.totp_enabled_at = ActiveValue::Set(Some(instant()));
+                new.temp_password_expires_at = ActiveValue::Set(Some(instant()));
             }),
         ];
         for (email, hash, change) in accounts {
@@ -657,13 +605,16 @@ async fn no_failed_sign_in_costs_much_more_than_another() {
             ("fuggo@example.test", PASSWORD),
             ("inaktiv@example.test", PASSWORD),
             ("inaktiv-regi@example.test", PASSWORD),
+            ("lejart@example.test", PASSWORD),
+            ("csere-regi@example.test", PASSWORD),
+            ("ketlepcsos-regi@example.test", "wrong password"),
+            ("ketlepcsos-lejart@example.test", PASSWORD),
             ("nincs@example.test", PASSWORD),
             ("uj\0@example.test", PASSWORD),
         ];
-        let hashing = hashing();
         assert_same_hashing_cost(&paths, async |(email, password)| {
-            let outcome = Model::authenticate(&ctx.db, &hashing, email, password, true).await;
-            assert_eq!(outcome.expect("query").accepted(), None, "{email:?}");
+            let outcome = authenticate(&ctx.db, email, password, true, instant()).await;
+            assert_eq!(outcome.accepted(), None, "{email:?}");
         })
         .await;
     })
@@ -675,7 +626,8 @@ async fn a_right_current_password_costs_what_a_wrong_one_costs() {
     // The own password change can still be refused after its hashing, when
     // others locked the address meanwhile, and the time of that answer must
     // not tell that the current password was right: every path computes one
-    // bcrypt and two Argon2id hashes (`Model::check_password_change`).
+    // bcrypt and two Argon2id hashes (`Model::check_password_change`). A forced
+    // change to another password is one of them.
     with_app(|_router, ctx| async move {
         let argon2id = users::hash_password(PASSWORD).expect("hash");
         // The shape of every imported hash ($2y$, cost 10), made here.
@@ -691,18 +643,57 @@ async fn a_right_current_password_costs_what_a_wrong_one_costs() {
         })
         .await;
         let paths = [
+            (&current, PASSWORD, false),
             (&current, PASSWORD, true),
             (&current, "wrong password", false),
-            (&imported, PASSWORD, true),
+            (&current, "wrong password", true),
+            (&imported, PASSWORD, false),
             (&imported, "wrong password", false),
         ];
         let hashing = hashing();
-        assert_same_hashing_cost(&paths, async |(user, password, right)| {
+        assert_same_hashing_cost(&paths, async |(user, password, must_differ)| {
+            let new = "new password".to_owned();
             let checked = user
-                .check_password_change(&hashing, password.to_owned(), "new password".to_owned())
+                .check_password_change(&hashing, password.to_owned(), new, must_differ)
                 .await;
-            let new_hash = checked.expect("hashed").expect("a free permit");
-            assert_eq!(new_hash.is_some(), right, "{:?}, {password}", user.email);
+            let checked = checked.expect("hashed").expect("a free permit");
+            let right = matches!(checked, PasswordChangeCheck::Accepted { .. });
+            assert_eq!(right, password == PASSWORD, "{:?}, {password}", user.email);
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_same_password_again_costs_the_check_of_the_current_one_only() {
+    // A forced change stores no hash of it, so it makes none, whether the
+    // current password is right or wrong: its time tells neither
+    // (`Model::check_password_change`, ADR 0061 §1).
+    with_app(|_router, ctx| async move {
+        let user = insert(&ctx.db, "uj@example.test", |new| {
+            new.password_hash =
+                ActiveValue::Set(Some(users::hash_password(PASSWORD).expect("hash")));
+        })
+        .await;
+        let paths = [
+            (PASSWORD, None),
+            (PASSWORD, Some(PasswordChangeCheck::Unchanged)),
+            ("wrong password", Some(PasswordChangeCheck::WrongCurrent)),
+        ];
+        let paths: Vec<_> = paths.iter().collect();
+        let hashing = hashing();
+        assert_same_hashing_cost(&paths, async |(password, expected)| {
+            let current = (*password).to_owned();
+            let Some(expected) = expected else {
+                let confirmed = user.confirm_password(&hashing, current).await;
+                assert_eq!(confirmed.expect("hashed"), Ok(true));
+                return;
+            };
+            let checked = user
+                .check_password_change(&hashing, current.clone(), current, true)
+                .await;
+            assert_eq!(checked.expect("hashed").as_ref(), Ok(expected));
         })
         .await;
     })
@@ -725,7 +716,7 @@ async fn the_session_token_carries_the_adr_claims() {
         // Sub-second parts are dropped: `auth_time` is a NumericDate.
         let auth_time = DateTime::from_timestamp(1_790_000_000, 999_000_000).expect("in range");
         let token = user
-            .generate_session_token(&secret, 7200, auth_time)
+            .generate_session_token(SessionScope::Admin, &secret, 7200, auth_time)
             .expect("signed");
         let claims = JWT::new(&secret).validate(&token).expect("valid").claims;
         assert_eq!(claims.pid, user.pid.to_string());
@@ -734,7 +725,7 @@ async fn the_session_token_carries_the_adr_claims() {
             json!({ "tv": 3, "scope": "admin", "auth_time": 1_790_000_000 })
         );
         assert!(matches!(
-            user.generate_session_token("not base64!", 7200, auth_time),
+            user.generate_session_token(SessionScope::Admin, "not base64!", 7200, auth_time),
             Err(ModelError::Jwt(_))
         ));
     })

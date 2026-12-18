@@ -4,20 +4,22 @@
 //! The admin UI receives an account's roles, effective permissions and access
 //! map in `/auth/me` ([`super::auth::MeResponse`]), the four roles in
 //! `GET /api/admin/roles` ([`RoleResponse`]), the sixteen permissions in
-//! `GET /api/admin/permissions` ([`PermissionResponse`]), and later the user
-//! editor's values. The values are the identifiers of `crate::domain::authz`,
+//! `GET /api/admin/permissions` ([`PermissionResponse`]), and an account's
+//! roles and extra grants in the user editor, which also sends them back
+//! (`super::users`). The values are the identifiers of `crate::domain::authz`,
 //! in English exactly as stored (`edit posts`, `writer`) or as ra-core names
 //! them (`list`), because identifiers stay in English and the admin shows
 //! Hungarian labels for them (ADR 0021 §6).
 //!
 //! Domain types never derive ts-rs (ADR 0008 rule 6), so these enums mirror
-//! the domain's and convert from them with an exhaustive `match`: a new
-//! domain variant does not compile until it has its wire variant, and the
-//! tests below hold every wire spelling equal to the domain's identifier.
+//! the domain's and convert from them, and back where the admin sends them,
+//! with an exhaustive `match`: a new domain variant does not compile until it
+//! has its wire variant, and the tests below hold every wire spelling equal to
+//! the domain's identifier.
 //! The admin's runtime check of these values (`admin/src/auth/authz.ts`)
 //! is typed against the generated unions in the same way.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::domain::authz;
@@ -25,7 +27,7 @@ use crate::domain::authz;
 /// A permission identifier (ADR 0007 §1), as `user_permissions` stores it.
 // The doc comments here are exported into the TypeScript binding. Each
 // variant names its spelling: `rename_all` cannot write the spaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub enum Permission {
     /// Posts.
@@ -104,8 +106,34 @@ impl From<authz::Permission> for Permission {
     }
 }
 
+impl From<Permission> for authz::Permission {
+    /// The domain permission that a request names.
+    ///
+    /// - `permission`: the wire value.
+    fn from(permission: Permission) -> Self {
+        match permission {
+            Permission::EditPosts => Self::EditPosts,
+            Permission::PublishPosts => Self::PublishPosts,
+            Permission::EditLabels => Self::EditLabels,
+            Permission::EditAuthors => Self::EditAuthors,
+            Permission::EditEvents => Self::EditEvents,
+            Permission::EditCanteens => Self::EditCanteens,
+            Permission::EditColleagues => Self::EditColleagues,
+            Permission::EditUsers => Self::EditUsers,
+            Permission::EditPages => Self::EditPages,
+            Permission::EditMenu => Self::EditMenu,
+            Permission::ManageMedia => Self::ManageMedia,
+            Permission::ViewLogs => Self::ViewLogs,
+            Permission::EditNotices => Self::EditNotices,
+            Permission::EditBanners => Self::EditBanners,
+            Permission::EditSiteSettings => Self::EditSiteSettings,
+            Permission::EditDiaktoll => Self::EditDiaktoll,
+        }
+    }
+}
+
 /// A role (ADR 0007 §2), by its name in `roles`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "../admin/src/bindings/")]
 pub enum Role {
@@ -129,6 +157,20 @@ impl From<authz::Role> for Role {
             authz::Role::Secretary => Self::Secretary,
             authz::Role::Supervisor => Self::Supervisor,
             authz::Role::Admin => Self::Admin,
+        }
+    }
+}
+
+impl From<Role> for authz::Role {
+    /// The domain role that a request names.
+    ///
+    /// - `role`: the wire value.
+    fn from(role: Role) -> Self {
+        match role {
+            Role::Writer => Self::Writer,
+            Role::Secretary => Self::Secretary,
+            Role::Supervisor => Self::Supervisor,
+            Role::Admin => Self::Admin,
         }
     }
 }
@@ -264,24 +306,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_permission_is_sent_as_its_stored_identifier() {
+    fn every_permission_is_sent_and_read_as_its_stored_identifier() {
         for permission in authz::Permission::ALL {
+            let name = json!(permission.name());
             assert_eq!(
                 serde_json::to_value(Permission::from(permission)).expect("serializes"),
-                json!(permission.name()),
-                "{permission}"
+                name
             );
+            let read: Permission = serde_json::from_value(name).expect("a known name");
+            assert_eq!(authz::Permission::from(read), permission);
         }
     }
 
     #[test]
-    fn every_role_is_sent_as_its_stored_name() {
+    fn every_role_is_sent_and_read_as_its_stored_name() {
         for role in authz::Role::ALL {
+            let name = json!(role.name());
             assert_eq!(
                 serde_json::to_value(Role::from(role)).expect("serializes"),
-                json!(role.name()),
-                "{role}"
+                name
             );
+            let read: Role = serde_json::from_value(name).expect("a known name");
+            assert_eq!(authz::Role::from(read), role);
         }
     }
 

@@ -1,6 +1,6 @@
 //! Every row of the `/admin` routing table of ADR 0004 §3, against the
-//! fixture in `tests/fixtures/admin-dist/`, plus HEAD, 405, compression and
-//! path traversal.
+//! fixture in `tests/fixtures/admin-dist/`, plus HEAD, 405, the compressed
+//! copies (ADR 0055) and path traversal.
 
 use axum::{
     body::{Body, to_bytes},
@@ -298,18 +298,270 @@ async fn other_methods_get_405_without_cache_control() {
     .await;
 }
 
+/// What a browser sends over HTTPS.
+const BROWSER: &str = "gzip, deflate, br, zstd";
+
+/// An asset of the fixture with a gzip copy only.
+const GZIP_ONLY: &str = "assets/gzip-only-C3dEf4Gh.js";
+
+/// An asset of the fixture without copies.
+const PLAIN: &str = "assets/plain-D5eFg6Hi.css";
+
+/// Checks an answer with a file of the fixture: its encoding, the headers
+/// that go with it, and that the body is the file once it is decoded.
+fn assert_sends(
+    response: &axum_test::TestResponse,
+    file: &str,
+    encoding: Option<&str>,
+    context: &str,
+) {
+    assert_eq!(response.status_code(), StatusCode::OK, "{context}");
+    let sent = header(response, "content-encoding");
+    assert_eq!(sent.as_deref(), encoding, "{context}");
+
+    let body = response.as_bytes();
+    let decoded = match encoding {
+        Some("br") => {
+            let mut decoded = Vec::new();
+            brotli_decompressor::BrotliDecompress(&mut body.as_ref(), &mut decoded)
+                .expect("a Brotli stream");
+            decoded
+        }
+        // zlib's gzip is ten bytes of header, a deflate stream and eight
+        // bytes of trailer.
+        Some("gzip") => miniz_oxide::inflate::decompress_to_vec(&body[10..body.len() - 8])
+            .expect("a deflate stream"),
+        _ => body.to_vec(),
+    };
+    assert_eq!(decoded, fixture(file), "{context}");
+
+    // A length, so nothing was compressed on the way out.
+    let length = body.len().to_string();
+    assert_eq!(
+        header(response, "content-length"),
+        Some(length),
+        "{context}"
+    );
+    let vary: Vec<_> = response.headers().get_all("vary").iter().collect();
+    assert_eq!(vary, ["accept-encoding"], "{context}");
+    let ranges = header(response, "accept-ranges");
+    let offered = encoding.is_none().then_some("bytes");
+    assert_eq!(ranges.as_deref(), offered, "{context}");
+}
+
 #[tokio::test]
-async fn responses_are_compressed_by_the_loco_stack() {
+async fn a_file_is_sent_as_the_copy_that_the_client_accepts() {
     with_server(|request, _ctx| async move {
+        let asset = format!("/admin/{FIXTURE_ASSET}");
+        for (accept, encoding) in [
+            (BROWSER, Some("br")),
+            ("br", Some("br")),
+            ("gzip", Some("gzip")),
+            ("gzip, br;q=0.5", Some("gzip")),
+            ("gzip, br;q=0", Some("gzip")),
+            ("identity;q=0.5, br", Some("br")),
+            ("identity, gzip", Some("gzip")),
+            // The client accepts a copy but would rather have the plain file.
+            ("identity, gzip;q=0.5", None),
+            ("br;q=0.8, identity;q=0.9, gzip;q=0.8", None),
+            // Nothing that the build wrote: the plain file, and no encoding
+            // that the server would have to compute.
+            ("gzip;q=0, br;q=0", None),
+            ("identity", None),
+            ("zstd", None),
+            ("deflate", None),
+            ("compress", None),
+            ("*", None),
+            ("", None),
+        ] {
+            for (path, file, content_type, cache) in [
+                (
+                    asset.as_str(),
+                    FIXTURE_ASSET,
+                    "text/javascript; charset=utf-8",
+                    IMMUTABLE,
+                ),
+                (
+                    "/admin/posts/1",
+                    "index.html",
+                    "text/html; charset=utf-8",
+                    "no-cache",
+                ),
+            ] {
+                let context = format!("{path} for {accept:?}");
+                let response = request
+                    .get(path)
+                    .add_header("accept-encoding", accept)
+                    .await;
+                assert_sends(&response, file, encoding, &context);
+                assert_eq!(
+                    header(&response, "content-type").as_deref(),
+                    Some(content_type),
+                    "{context}"
+                );
+                assert_eq!(
+                    header(&response, "cache-control").as_deref(),
+                    Some(cache),
+                    "{context}"
+                );
+
+                let head = request
+                    .method(Method::HEAD, path)
+                    .add_header("accept-encoding", accept)
+                    .await;
+                assert!(head.as_bytes().is_empty(), "{context}");
+                for name in [
+                    "content-encoding",
+                    "content-length",
+                    "content-type",
+                    "cache-control",
+                    "vary",
+                    "accept-ranges",
+                    "last-modified",
+                ] {
+                    assert_eq!(
+                        header(&head, name),
+                        header(&response, name),
+                        "{name} of HEAD {context}"
+                    );
+                }
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_missing_copy_falls_back_to_the_next_one_and_the_plain_file() {
+    with_server(|request, _ctx| async move {
+        for (file, accept, encoding) in [
+            (GZIP_ONLY, BROWSER, Some("gzip")),
+            (GZIP_ONLY, "br", None),
+            (PLAIN, BROWSER, None),
+            (PLAIN, "gzip", None),
+            ("favicon.svg", BROWSER, None),
+        ] {
+            let response = request
+                .get(&format!("/admin/{file}"))
+                .add_header("accept-encoding", accept)
+                .await;
+            assert_sends(&response, file, encoding, &format!("{file} for {accept}"));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_compressed_copy_is_revalidated_like_the_plain_file() {
+    with_server(|request, _ctx| async move {
+        let path = format!("/admin/{FIXTURE_ASSET}");
         let response = request
-            .get("/admin/posts/1")
-            .add_header("accept-encoding", "gzip")
+            .get(&path)
+            .add_header("accept-encoding", BROWSER)
             .await;
-        assert_eq!(response.status_code(), StatusCode::OK);
+        let last_modified = header(&response, "last-modified").expect("Last-Modified");
+        let revalidated = request
+            .get(&path)
+            .add_header("accept-encoding", BROWSER)
+            .add_header("if-modified-since", last_modified.as_str())
+            .await;
+        assert_eq!(revalidated.status_code(), StatusCode::NOT_MODIFIED);
+        for (name, value) in [
+            ("cache-control", Some(IMMUTABLE)),
+            ("vary", Some("accept-encoding")),
+            ("content-encoding", None),
+        ] {
+            assert_eq!(header(&revalidated, name).as_deref(), value, "{name}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_range_is_cut_from_the_plain_file() {
+    with_server(|request, _ctx| async move {
+        let path = format!("/admin/{FIXTURE_ASSET}");
+        let file = fixture(FIXTURE_ASSET);
+        let ranged = request
+            .get(&path)
+            .add_header("accept-encoding", BROWSER)
+            .add_header("range", "bytes=0-9")
+            .await;
+        assert_eq!(ranged.status_code(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(ranged.as_bytes().as_ref(), &file[..10]);
+        let content_range = format!("bytes 0-9/{}", file.len());
+        for (name, value) in [
+            ("content-range", Some(content_range.as_str())),
+            ("content-encoding", None),
+            ("cache-control", Some(IMMUTABLE)),
+            ("vary", Some("accept-encoding")),
+        ] {
+            assert_eq!(header(&ranged, name).as_deref(), value, "{name}");
+        }
+
+        // A browser continues an interrupted download with If-Range. It may
+        // hold a part of any copy, so it gets a whole one.
+        let plain = request.get(&path).await;
+        let last_modified = header(&plain, "last-modified").expect("Last-Modified");
+        let resumed = request
+            .get(&path)
+            .add_header("accept-encoding", BROWSER)
+            .add_header("range", "bytes=10-")
+            .add_header("if-range", last_modified.as_str())
+            .await;
+        assert_sends(&resumed, FIXTURE_ASSET, Some("br"), "If-Range");
+
+        let unsatisfiable = request
+            .get(&path)
+            .add_header("accept-encoding", BROWSER)
+            .add_header("range", "bytes=100000-")
+            .await;
         assert_eq!(
-            header(&response, "content-encoding").as_deref(),
-            Some("gzip")
+            unsatisfiable.status_code(),
+            StatusCode::RANGE_NOT_SATISFIABLE
         );
+        assert_eq!(
+            header(&unsatisfiable, "cache-control").as_deref(),
+            Some("no-store")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_missing_file_is_a_404_whatever_the_client_accepts() {
+    with_server(|request, _ctx| async move {
+        let longest_name = "a".repeat(255);
+        for path in [
+            "/admin/assets/index-00000000.js".to_owned(),
+            // Names that differ from a file of the build by an extension.
+            format!("/admin/{FIXTURE_ASSET}.map"),
+            "/admin/assets.js".to_owned(),
+            // The copies are encodings, not files of their own.
+            format!("/admin/{FIXTURE_ASSET}.br"),
+            format!("/admin/{FIXTURE_ASSET}.gz"),
+            "/admin/index.html.gz".to_owned(),
+            // Names that leave a copy's suffix no room, or no file could have.
+            format!("/admin/assets/{longest_name}"),
+            format!("/admin/assets/{longest_name}a"),
+            // A path longer than the 4,095 bytes that Linux looks up.
+            format!("/admin/assets/{}x.js", "a/".repeat(2200)),
+        ] {
+            for accept in [BROWSER, "br, identity;q=0.5", "identity", ""] {
+                let response = request
+                    .get(&path)
+                    .add_header("accept-encoding", accept)
+                    .await;
+                let context = format!("{path} for {accept:?}");
+                assert_eq!(response.status_code(), StatusCode::NOT_FOUND, "{context}");
+                assert_eq!(response.text(), "Not Found\n", "{context}");
+                assert_eq!(
+                    header(&response, "cache-control").as_deref(),
+                    Some("no-store"),
+                    "{context}"
+                );
+            }
+        }
     })
     .await;
 }

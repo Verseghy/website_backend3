@@ -52,15 +52,28 @@
 //! `tests/fixtures/authz_cases.json`, the case table that the Rust test
 //! (`tests/domain/authz_cases.rs`) and the admin's Vitest test run alike.
 //!
-//! The record-level rules of ADR 0007 §5 (published posts, the user guards
-//! of §6) join this module with the slices that need them.
+//! The record-level rules of ADR 0007 §5 are functions of this module too:
+//! the writer lock of published posts ([`may_edit_post`],
+//! [`check_post_save`]), and the guards of §6 on an account: on its roles and
+//! extra grants ([`check_grant_change`]), on whether it is active
+//! ([`check_state_change`]), on issuing a credential for it
+//! ([`check_credential_issue`], with ADR 0062's rule that a credential
+//! reaches no account with more rights than its issuer), which
+//! [`credential_still_stands`] asks again when the credential is used (when
+//! a reset link is redeemed, and when a temporary password signs in: ADR 0062
+//! §2, ADR 0070 §2), on clearing its sign-in lock ([`check_unlock`], with
+//! the same rule for one's own account and for an account with more rights,
+//! ADR 0071), and on resetting its two-factor sign-in
+//! ([`check_two_factor_reset`]). All three compare two accounts' rights with
+//! [`AccountGrants::holds_every_permission_of`]. The guards on its delete
+//! join them with the slice that needs them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
 };
 
-use super::session::SessionScope;
+use super::{posts::PostFlags, session::SessionScope};
 
 /// A permission of ADR 0007 §1.
 ///
@@ -434,6 +447,24 @@ impl AccountGrants {
     pub fn is_admin(&self) -> bool {
         is_admin(self.roles.iter().copied())
     }
+
+    /// Whether this account holds every effective permission of `other`,
+    /// from its roles and its extra grants together (ADR 0062 §2): whether
+    /// `other` has no more rights than this account.
+    ///
+    /// - `other`: the account whose permissions are compared, as stored.
+    ///
+    /// Where a permission comes from does not matter: a role's permissions
+    /// held as extra grants count like the role. The `admin` role is no
+    /// permission (ADR 0007 §2), so this never asks about it; the rules that
+    /// call it ask about the role first. It is the one comparison of rights
+    /// between two accounts, which [`check_credential_issue`] and
+    /// [`check_unlock`] share (ADR 0071 §2), and [`check_two_factor_reset`]
+    /// with them, so the three cannot drift apart.
+    #[must_use]
+    pub fn holds_every_permission_of(&self, other: &Self) -> bool {
+        other.effective().is_subset(&self.effective())
+    }
 }
 
 /// What an admin API route asks of the account that calls it (ADR 0007 §4,
@@ -718,24 +749,68 @@ pub struct ResourceAccess {
 /// - `roles` and `permissions`: `list` only, for `edit users`. Both lists are
 ///   read-only, because roles and permissions are defined in this module
 ///   (ADR 0007 §3), and neither has a record page.
-/// - `authors`: `list` and `show`, for `edit authors`. Their routes also let
-///   in `edit posts` for the post form's author picker, which is no screen,
-///   as for the labels (D153). The writes, the trash and the history add
-///   their actions with their routes.
-/// - `users`: `list` and `show`, for `edit users`. The editor, the
-///   deactivation and the trash add their actions with their routes.
+/// - `authors`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit authors`, and `purge`, for the `admin` role. The
+///   list and record routes also let in `edit posts` for the post form's
+///   author picker, which is no screen, as for the labels (D153).
+/// - `users`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit users`, and `purge`, the permanent delete that
+///   anonymises an account (ADR 0011 §6), for the `admin` role. Deactivating
+///   an account and activating it come with `edit`: whose account is a record
+///   rule, [`check_state_change`], which the steps of the trash ask too. So
+///   does clearing its sign-in lock, whose record rule is [`check_unlock`],
+///   and so does resetting its two-factor sign-in, whose record rule is
+///   [`check_two_factor_reset`].
 /// - `media`: the media library, all of it for `manage media` (ADR 0015 §5):
 ///   `list` browses the folders and `create` makes one. Uploads, renames and
 ///   the trash add their actions with their routes.
-/// - `posts`: `list` and `show`, for `edit posts`. The writes, publishing,
-///   the trash and the history add their actions with their routes.
-/// - `pages`: `list` and `show`, for `edit pages`. Their routes also let in
+/// - `posts`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit posts`, `publish`, for `edit posts` and `publish
+///   posts`: to set or clear `published` and `featured`, which the create
+///   and the update do (ADR 0018 §1.2), and `purge`, for the `admin` role.
+///   Which post an account may edit, move to the trash or restore is a
+///   record rule, [`may_edit_post`].
+/// - `pages`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit pages` (ADR 0018 §2.5), and `purge`, for the
+///   `admin` role (ADR 0011 §6). The routes of `list` and `show` also let in
 ///   `edit menu` for the menu form's page picker, which is no screen, as for
-///   the labels (D153). The writes, Clone, the trash and the history add
-///   their actions with their routes.
+///   the labels (D153). The copy of a page (Clone, ADR 0018 §2.4) is a
+///   `create` (ADR 0007 §4) and needs no action of its own, and the read of
+///   the menu items that link a page, which the page form's warning names
+///   before the page is hidden, is part of `edit`.
+/// - `menu_items`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   menu` (ADR 0018 §3.3: "Every menu operation requires `edit menu`"), the
+///   „Információk menü” screen. The tree, the moves and the trash add their
+///   actions with their routes.
+/// - `colleagues`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   colleagues`, the secretary's permission (ADR 0007 §4), the
+///   „Munkatársak” screen. The image upload and the trash come with their
+///   own slices.
+/// - `events`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   events`, the secretary's permission (ADR 0007 §4), the „Események”
+///   screen. The trash adds its actions with its routes.
+/// - `dishes`: `list`, `show`, `create`, `edit` and `history`, for `edit
+///   canteens` („Menza szerkesztése”), which covers the dishes and the
+///   canteen days (ADR 0007 §4), the „Ételek” screen. The trash adds its
+///   actions with its routes.
+/// - `canteen_days`: `list` and `show`, for `edit canteens`, the
+///   „Menzanapok” screen, under the table's name while its routes are under
+///   `/canteen-days`. The single-day form, the week editor, the trash and the
+///   history add their actions with their routes.
+/// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
+///   `view logs`, and `purge` for the `admin` role. A record's restore also
+///   needs the `restore` of its own resource, so the screen asks about both.
+/// - `activity`: `list` only, the activity log of all records, for `view
+///   logs`. One record's entries are part of its resource's `history`.
+///
+/// A type of record has one name everywhere: its ra-core resource name is its
+/// table's name, the `entity_type` of its revisions and activity entries (ADR
+/// 0011 §4), such as `menu_items`, also where its routes are under
+/// `/menu-items`. The activity log and the global trash find a record's pages,
+/// labels and access row by it.
 ///
 /// The tests of this module hold every row to the shape of ADR 0007 §4:
-/// unique resource names, each
+/// unique resource names in `snake_case`, each
 /// action once with at least one requirement and never
 /// [`Requirement::Public`], `purge` only with the `admin` role, and
 /// `history` with exactly the requirements of `list`.
@@ -807,6 +882,27 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditAuthors)],
             ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditAuthors)],
+            ),
         ],
     },
     ResourceAccess {
@@ -818,6 +914,29 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ),
             ActionRule::new(
                 AccessAction::Show,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditUsers)],
+            ),
+            // An account's permanent delete is its anonymisation (ADR 0011
+            // §6), for the `admin` role as every other purge.
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
+                AccessAction::History,
                 &[Requirement::Permission(Permission::EditUsers)],
             ),
         ],
@@ -846,6 +965,37 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditPosts)],
             ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            // A published post also asks for `publish posts`: `may_edit_post`.
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            // As for `edit`, the writer lock: `may_edit_post`.
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            ActionRule::new(
+                AccessAction::Publish,
+                &[
+                    Requirement::Permission(Permission::EditPosts),
+                    Requirement::Permission(Permission::PublishPosts),
+                ],
+            ),
+            // As for `edit`, the writer lock: `may_edit_post`.
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditPosts)],
+            ),
         ],
     },
     ResourceAccess {
@@ -859,9 +1009,649 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditPages)],
             ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditPages)],
+            ),
         ],
     },
+    ResourceAccess {
+        resource: "menu_items",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditMenu)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "colleagues",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditColleagues)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "events",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditEvents)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditEvents)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditEvents)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditEvents)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditEvents)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "dishes",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "canteen_days",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "trash",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::ViewLogs)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::ViewLogs)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+        ],
+    },
+    ResourceAccess {
+        resource: "activity",
+        rules: &[ActionRule::new(
+            AccessAction::List,
+            &[Requirement::Permission(Permission::ViewLogs)],
+        )],
+    },
 ];
+
+/// The record-level rule of a post edit, and of its move to the trash and
+/// its restore (ADR 0007 §5, ADR 0018 §1.2): whether an account that may
+/// edit posts may edit this one.
+///
+/// - `published`: whether the post is published, as stored; for a post in
+///   the trash, whether it was published when it was deleted, which a
+///   restore brings back.
+/// - `grants`: the account's roles and extra grants.
+///
+/// A draft may be edited, trashed and restored by every such account, a
+/// published post only with `publish posts`: the writer lock covers every
+/// write path (ADR 0018 §1.2, "Removing published posts"). The admin's
+/// `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule; the case
+/// table (`tests/fixtures/authz_cases.json`) holds the two together. A save
+/// asks [`check_post_save`], which also looks at what it would store.
+#[must_use]
+pub fn may_edit_post(published: bool, grants: &AccountGrants) -> bool {
+    !published || Requirement::Permission(Permission::PublishPosts).is_met_by(grants)
+}
+
+/// Why [`check_post_save`] refused a post save: a `403` each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum PostSaveRefusal {
+    /// The post is published, or the save would publish it.
+    #[error("publishing a post and saving a published one need `publish posts`")]
+    PublishedLocked,
+    /// The save would change whether the post is featured.
+    #[error("featuring a post, or no longer featuring it, needs `publish posts`")]
+    FeaturedRequiresPublish,
+}
+
+/// The record-level rule of a post save, the writer lock (ADR 0007 §5, ADR
+/// 0018 §1.2): whether an account that may edit posts may store `submitted`
+/// over `stored`.
+///
+/// - `grants`: the account's roles and extra grants.
+/// - `stored`: the post's flags as stored; those of a new draft
+///   ([`PostFlags::default`]) for a create.
+/// - `submitted`: the flags that the save would store.
+///
+/// With `publish posts` every save may. Without it, neither side may be
+/// published, so a writer can neither publish a post nor touch or unpublish a
+/// published one, and `featured` must stay as it is. The admin always sends
+/// both flags, so an unchanged one needs no permission.
+///
+/// # Errors
+///
+/// The [`PostSaveRefusal`], the one about `published` first.
+pub fn check_post_save(
+    grants: &AccountGrants,
+    stored: PostFlags,
+    submitted: PostFlags,
+) -> Result<(), PostSaveRefusal> {
+    if !may_edit_post(stored.published || submitted.published, grants) {
+        return Err(PostSaveRefusal::PublishedLocked);
+    }
+    if stored.featured != submitted.featured
+        && !Requirement::Permission(Permission::PublishPosts).is_met_by(grants)
+    {
+        return Err(PostSaveRefusal::FeaturedRequiresPublish);
+    }
+    Ok(())
+}
+
+/// A change of an account's roles and extra grants, as the user editor asks
+/// for it: what [`check_grant_change`] decides.
+#[derive(Debug, Clone, Copy)]
+pub struct GrantChange<'a> {
+    /// What the account that makes the change holds.
+    pub actor: &'a AccountGrants,
+    /// Whether it changes itself.
+    pub own_account: bool,
+    /// What the changed account holds, as stored.
+    pub stored: &'a AccountGrants,
+    /// What it would hold.
+    pub new: &'a AccountGrants,
+}
+
+impl GrantChange<'_> {
+    /// Whether the change takes the `admin` role from the account: only then
+    /// does the last admin matter ([`GrantGuard::LastAdmin`]).
+    #[must_use]
+    pub fn removes_admin_role(&self) -> bool {
+        self.stored.is_admin() && !self.new.is_admin()
+    }
+}
+
+/// A guard of ADR 0007 §6 on an account's roles and extra grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantGuard {
+    /// Nobody changes their own roles or extra grants.
+    OwnAccount,
+    /// Only a holder of the `admin` role assigns or removes that role, or
+    /// changes another role of an account that holds it (§2, "role changes
+    /// to, accounts that hold the `admin` role"; research: DECISIONS R49
+    /// (D213)).
+    AdminRole,
+    /// An added role or extra grant gives a permission that the actor does
+    /// not hold.
+    NotHeld,
+    /// The last active, live holder of the `admin` role keeps it. The stored
+    /// accounts decide it, so the caller does
+    /// (`models::users::Model::is_last_admin`), after
+    /// [`check_grant_change`] has passed.
+    LastAdmin,
+}
+
+/// Which of an account's two lists a [`GrantGuard`] refused a change of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantList {
+    /// The roles.
+    Roles,
+    /// The extra grants.
+    Extra,
+}
+
+/// Why an account's roles or extra grants may not be changed as asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrantRefusal {
+    /// The guard that refused it.
+    pub guard: GrantGuard,
+    /// The list that the editor has to put back.
+    pub list: GrantList,
+}
+
+/// The guards of ADR 0007 §6 on a change of an account's roles and extra
+/// grants, but for the last admin's ([`GrantGuard::LastAdmin`]).
+///
+/// - `change`: who changes what.
+///
+/// Only a difference is looked at, so a save that sends both lists back as
+/// they are passes, whatever they hold: an editor without `edit posts` still
+/// renames a writer. Taking another account's role or grant away asks for
+/// nothing but the admin-role guard, because nobody gains a permission by it,
+/// so access is taken away without waiting for an admin, also a permission
+/// that the actor does not hold ("Yes, as built", research: DECISIONS R49
+/// (D214)).
+///
+/// Any change of the roles of an account that holds the `admin` role, or
+/// will, is an admin's, the other roles' included ([`GrantGuard::AdminRole`]):
+/// ADR 0007 §6 names only assigning and removing the `admin` role, §2 "role
+/// changes to" such an account, and the maintainer chose the wider reading
+/// ("No, only an admin", research: DECISIONS R49 (D213)). Its extra grants
+/// are not guarded so: an admin holds every permission anyway, and only a
+/// held one is given.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule
+/// for one role or one permission at a time, which comes to the same: a change
+/// passes exactly when each of its differences passes alone. The case table
+/// (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The first refusal, in the order of [`GrantGuard`], the roles before the
+/// extra grants.
+pub fn check_grant_change(change: GrantChange<'_>) -> Result<(), GrantRefusal> {
+    let GrantChange {
+        actor,
+        own_account,
+        stored,
+        new,
+    } = change;
+    let refused = |guard, list| Err(GrantRefusal { guard, list });
+    let roles_differ = stored.roles != new.roles;
+    if own_account && roles_differ {
+        return refused(GrantGuard::OwnAccount, GrantList::Roles);
+    }
+    if own_account && stored.extra != new.extra {
+        return refused(GrantGuard::OwnAccount, GrantList::Extra);
+    }
+    if roles_differ && (stored.is_admin() || new.is_admin()) && !actor.is_admin() {
+        return refused(GrantGuard::AdminRole, GrantList::Roles);
+    }
+    let held = actor.effective();
+    let mut given = new.roles.difference(&stored.roles);
+    if given.any(|role| !role.permissions().iter().all(|given| held.contains(given))) {
+        return refused(GrantGuard::NotHeld, GrantList::Roles);
+    }
+    if !new
+        .extra
+        .difference(&stored.extra)
+        .all(|given| held.contains(given))
+    {
+        return refused(GrantGuard::NotHeld, GrantList::Extra);
+    }
+    Ok(())
+}
+
+/// Why an account may not issue a credential for another one
+/// ([`check_credential_issue`]). Each has its own error code (ADR 0007 §6,
+/// ADR 0062).
+///
+/// The variants are declared in the order in which the rule asks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialGuard {
+    /// The account is the issuer's own (ADR 0062 §1).
+    OwnAccount,
+    /// The account has the `admin` role, and the issuer does not (ADR 0007
+    /// §6).
+    AdminAccount,
+    /// The account holds a permission, through a role or an extra grant, that
+    /// the issuer does not hold (ADR 0062 §2).
+    MoreRights,
+}
+
+/// The record-level rule of issuing a credential, a reset link or a temporary
+/// password, for an account: whether an account with `edit users` may issue
+/// one for this account (ADR 0006 §5, ADR 0007 §6, ADR 0062).
+///
+/// - `issuer`: the roles and grants of the account that issues it.
+/// - `own_account`: whether the issuer's own account gets it. It may not
+///   (ADR 0062 §1): a change of one's own password takes the current one
+///   (ADR 0006 §6), which a credential of one's own would get around.
+/// - `target`: the roles and grants of the account that gets it, as stored.
+///
+/// Whoever issues a credential sees it and could sign in with it, so it
+/// reaches only an account whose every effective permission, from its roles
+/// and its extra grants, the issuer holds too (ADR 0062 §2,
+/// [`AccountGrants::holds_every_permission_of`]): the same bound as giving a
+/// role or a grant ([`check_grant_change`]). The `admin` role is
+/// asked about on its own, before that, because it unlocks what no
+/// permission gives (ADR 0007 §2): an account with every permission as extra
+/// grants still issues none for an admin.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
+/// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+/// The redemption of a reset link and a sign-in with a temporary password
+/// ask it again, through [`credential_still_stands`], with the grants of both
+/// accounts at that time (ADR 0062 §2, ADR 0070 §2).
+///
+/// # Errors
+///
+/// The [`CredentialGuard`] that refuses it, the first in declaration order:
+/// the own account, then the `admin` role, then the permissions.
+pub fn check_credential_issue(
+    issuer: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> Result<(), CredentialGuard> {
+    if own_account {
+        Err(CredentialGuard::OwnAccount)
+    } else if target.is_admin() && !issuer.is_admin() {
+        Err(CredentialGuard::AdminAccount)
+    } else if !issuer.holds_every_permission_of(target) {
+        Err(CredentialGuard::MoreRights)
+    } else {
+        Ok(())
+    }
+}
+
+/// A guard of ADR 0007 §6 on whether an account is active or in the trash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateGuard {
+    /// Nobody deactivates or deletes their own account.
+    OwnAccount,
+    /// Only a holder of the `admin` role deactivates or deletes an account
+    /// that holds it, or activates or restores it again.
+    AdminAccount,
+    /// The last active, live holder of the `admin` role stays active and out
+    /// of the trash. The stored accounts decide it, so the caller does
+    /// (`models::users::Model::is_last_admin`), after [`check_state_change`]
+    /// has passed.
+    LastAdmin,
+}
+
+/// The guards of ADR 0007 §6 on deactivating an account and on moving it to
+/// the trash, and on activating or restoring it again, but for the last
+/// admin's ([`StateGuard::LastAdmin`]).
+///
+/// - `actor`: what the account that makes the change holds.
+/// - `own_account`: whether it changes itself.
+/// - `target`: what the changed account holds, as stored.
+///
+/// The activation asks for the same, because the account actions on an admin
+/// are an admin's (ADR 0007 §2): otherwise any `edit users` holder could bring
+/// back an admin that an admin had shut out. ADR 0007 §6 names only the
+/// deactivation and the delete, and the maintainer confirmed the activation
+/// too ("No, only an admin", research: DECISIONS R49 (D213)). A restore brings
+/// an admin back as the activation does, so it asks for the same. An own
+/// account that could be activated or restored has no session to ask with.
+///
+/// The permanent delete of an account, its anonymisation (ADR 0011 §6), asks
+/// the same, as the restore does, under the account's row lock. There the
+/// guards are a defence only: its route needs the `admin` role, so
+/// [`StateGuard::AdminAccount`] never refuses it, and the session check
+/// refuses an account in the trash, so [`StateGuard::OwnAccount`] refuses it
+/// only when another admin moves the actor's own account to the trash after
+/// the actor's request was let in (ADR 0007 §6, "No self-changes").
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
+/// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The [`StateGuard`] that refuses it, the own account's first.
+pub fn check_state_change(
+    actor: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> Result<(), StateGuard> {
+    if own_account {
+        Err(StateGuard::OwnAccount)
+    } else if target.is_admin() && !actor.is_admin() {
+        Err(StateGuard::AdminAccount)
+    } else {
+        Ok(())
+    }
+}
+
+/// Why an account may not clear a sign-in lock ([`check_unlock`]). Each guard
+/// has its own error code (ADR 0007 §6: "Each guard has its own error
+/// message").
+///
+/// The variants are declared in the order in which the rule asks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnlockGuard {
+    /// The lock is the account's own: it is cleared by another account
+    /// manager, or runs out (ADR 0071 §1).
+    OwnAccount,
+    /// The account has the `admin` role, and the account that clears its lock
+    /// does not (ADR 0006 §5, ADR 0007 §6).
+    AdminAccount,
+    /// The account holds a permission, through a role or an extra grant, that
+    /// the account that clears its lock does not hold (ADR 0071 §2).
+    MoreRights,
+}
+
+/// The record-level rule of „Zárolás feloldása”: whether an account with `edit
+/// users` may clear the sign-in lock that failed sign-ins put on this
+/// account's e-mail address (ADR 0006 §5, ADR 0023 §3, ADR 0071).
+///
+/// - `actor`: the roles and grants of the account that clears it.
+/// - `own_account`: whether the lock is the actor's own. It may not clear it.
+/// - `target`: the roles and grants of the locked account, as stored.
+///
+/// Nobody clears their own lock, an admin included (ADR 0071 §1): the checks
+/// of the current password on one's own account page count on the same lock
+/// as the sign-in (ADR 0023 §3, ADR 0065), so that whoever reaches an open
+/// session learns no more about the password than a sign-in would. ADR 0071
+/// §1 extends ADR 0007 §6's "No self-changes" row to the unlock, as ADR 0062
+/// §1 extends it to credentials.
+///
+/// Only the `admin` role clears an admin's lock (ADR 0007 §6): every permission
+/// as an extra grant is still not the role (§2). Whether the account is live is
+/// the caller's check, which answers `404` first.
+///
+/// Last, the lock of an account with more rights than the actor stays
+/// (ADR 0071 §2): the actor must hold every effective permission of the
+/// account, from its roles and its extra grants, with the comparison of the
+/// credentials ([`AccountGrants::holds_every_permission_of`], ADR 0062 §2).
+/// The lock is part of what protects the account's password, so an account
+/// manager lifts it for exactly the accounts for which they may issue a
+/// credential: the guards and their order are [`check_credential_issue`]'s,
+/// each with a refusal of its own that names the unlock.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
+/// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The [`UnlockGuard`] that refuses it, the first in declaration order:
+/// [`UnlockGuard::OwnAccount`] for the actor's own lock,
+/// [`UnlockGuard::AdminAccount`] for an account with the `admin` role when
+/// `actor` does not hold it, and [`UnlockGuard::MoreRights`] for an account
+/// with a permission that `actor` lacks.
+pub fn check_unlock(
+    actor: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> Result<(), UnlockGuard> {
+    if own_account {
+        Err(UnlockGuard::OwnAccount)
+    } else if target.is_admin() && !actor.is_admin() {
+        Err(UnlockGuard::AdminAccount)
+    } else if !actor.holds_every_permission_of(target) {
+        Err(UnlockGuard::MoreRights)
+    } else {
+        Ok(())
+    }
+}
+
+/// Why an account may not reset another account's two-factor sign-in
+/// ([`check_two_factor_reset`]). Each has its own error code (ADR 0007 §6:
+/// "Each guard has its own error message").
+///
+/// The variants are declared in the order in which the rule asks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TwoFactorResetGuard {
+    /// The two-factor sign-in is the actor's own. It is turned off on the own
+    /// account page, with the password and a code (ADR 0006 §6, ADR 0078
+    /// §1).
+    OwnAccount,
+    /// The account has the `admin` role, and the actor does not (ADR 0006 §5,
+    /// ADR 0007 §6).
+    AdminAccount,
+    /// The account holds a permission, through a role or an extra grant, that
+    /// the actor does not hold: ADR 0062 §2's comparison, which ADR 0078 §1
+    /// applies to a reset.
+    MoreRights,
+}
+
+/// The record-level rule of „Kétlépcsős azonosítás alaphelyzetbe állítása”:
+/// whether an account with `edit users` may reset another account's
+/// two-factor sign-in, which clears its secret and its recovery codes (ADR
+/// 0006 §6, "Lost device and lost codes").
+///
+/// - `actor`: the roles and grants of the account that resets it.
+/// - `own_account`: whether the two-factor sign-in is the actor's own.
+/// - `target`: the roles and grants of the account whose two-factor sign-in
+///   is reset, as stored.
+///
+/// Its three guards, asked in this order (ADR 0078 §1):
+///
+/// 1. Not one's own. One's own two-factor sign-in is turned off on the own
+///    account page, with the current password and a current code or a
+///    recovery code (ADR 0006 §6, "Turning it off"), and a reset of one's own
+///    would get around both checks, for example at an unlocked computer.
+///    Nobody issues a credential for their own account (ADR 0062 §1), for
+///    the same reason.
+/// 2. An admin's only with the `admin` role (ADR 0006 §5, ADR 0007 §6): every
+///    permission as an extra grant is still not the role (ADR 0007 §2).
+/// 3. Only for an account none of whose effective permissions, from its roles
+///    and its extra grants, the actor lacks: the comparison of ADR 0062 §2,
+///    [`AccountGrants::holds_every_permission_of`], as in
+///    [`check_credential_issue`] and [`check_unlock`]. A reset shows the
+///    actor nothing with which to sign in, but it removes the account's
+///    second factor, so that its password, guessed or stolen, signs in alone
+///    afterwards: it helps a password guess at least as much as clearing a
+///    sign-in lock does, which the maintainer put under the same comparison
+///    ("Yes, the same rule as for reset links", research: DECISIONS R53
+///    (D235); ADR 0071 §2).
+///
+/// Whether the account is live, and whether its two-factor sign-in is on,
+/// are the caller's checks.
+///
+/// The admin's `RECORD_RULES` (`admin/src/auth/access.ts`) mirrors this rule;
+/// the case table (`tests/fixtures/authz_cases.json`) holds the two together.
+///
+/// # Errors
+///
+/// The [`TwoFactorResetGuard`] that refuses it, the first in declaration
+/// order: the own account, then the `admin` role, then the permissions.
+pub fn check_two_factor_reset(
+    actor: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> Result<(), TwoFactorResetGuard> {
+    if own_account {
+        Err(TwoFactorResetGuard::OwnAccount)
+    } else if target.is_admin() && !actor.is_admin() {
+        Err(TwoFactorResetGuard::AdminAccount)
+    } else if !actor.holds_every_permission_of(target) {
+        Err(TwoFactorResetGuard::MoreRights)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether a credential that an account issued may still be used: whether
+/// that account could issue it again now (ADR 0062 §2, as ADR 0070 §2 amends
+/// it). The redemption of a reset link asks it, and so does a sign-in with a
+/// temporary password, at its password step.
+///
+/// - `issuer`: the roles and grants that the issuer holds now. The caller has
+///   checked that the issuer is live and active.
+/// - `own_account`: whether the credential is for the issuer's own account.
+/// - `target`: the roles and grants that the account of the credential holds
+///   now.
+///
+/// The issue asked for `edit users` and [`check_credential_issue`]. Both are
+/// asked again when the credential is used, because it works for a day (a
+/// reset link) or for three (a temporary password): an account that became
+/// an admin meanwhile or gained a permission that the issuer lacks, or an
+/// issuer who is no longer one, would otherwise turn it into a way around
+/// ADR 0007 §6 and ADR 0062 §2.
+#[must_use]
+pub fn credential_still_stands(
+    issuer: &AccountGrants,
+    own_account: bool,
+    target: &AccountGrants,
+) -> bool {
+    Requirement::Permission(Permission::EditUsers).is_met_by(issuer)
+        && check_credential_issue(issuer, own_account, target).is_ok()
+}
 
 /// An account's access map: for each resource, the actions the account may
 /// take, in [`AccessAction`] order (ADR 0007 §7).
@@ -1190,6 +1980,508 @@ mod tests {
         }
     }
 
+    /// What [`check_grant_change`] says about a change of another account.
+    fn change_of_another(
+        actor: &AccountGrants,
+        stored: &AccountGrants,
+        new: &AccountGrants,
+    ) -> Result<(), GrantRefusal> {
+        check_grant_change(GrantChange {
+            actor,
+            own_account: false,
+            stored,
+            new,
+        })
+    }
+
+    /// The refusal of `list` by `guard`.
+    const fn refused(guard: GrantGuard, list: GrantList) -> Result<(), GrantRefusal> {
+        Err(GrantRefusal { guard, list })
+    }
+
+    #[test]
+    fn nobody_changes_their_own_roles_or_grants() {
+        let stored = account(&[Role::Admin], &[Permission::ViewLogs]);
+        let own = |new: &AccountGrants| {
+            check_grant_change(GrantChange {
+                actor: &stored,
+                own_account: true,
+                stored: &stored,
+                new,
+            })
+        };
+        assert_eq!(own(&stored), Ok(()));
+        // Neither given nor taken away, the admin role's holder included.
+        let (roles, extra) = (
+            refused(GrantGuard::OwnAccount, GrantList::Roles),
+            refused(GrantGuard::OwnAccount, GrantList::Extra),
+        );
+        let logs = &[Permission::ViewLogs];
+        assert_eq!(own(&account(&[], logs)), roles);
+        assert_eq!(own(&account(&[Role::Admin, Role::Writer], logs)), roles);
+        assert_eq!(own(&account(&[Role::Writer], &[])), roles);
+        assert_eq!(own(&account(&[Role::Admin], &[])), extra);
+        assert_eq!(
+            own(&account(
+                &[Role::Admin],
+                &[Permission::ViewLogs, Permission::EditMenu]
+            )),
+            extra
+        );
+    }
+
+    #[test]
+    fn only_an_admin_gives_or_takes_the_admin_role() {
+        let nothing = AccountGrants::default();
+        let admin = account(&[Role::Admin], &[]);
+        let writing_admin = account(&[Role::Admin, Role::Writer], &[]);
+        // Every permission as an extra grant is still not the role.
+        let everything = account(&[], &Permission::ALL);
+        for (stored, new) in [
+            (&nothing, &admin),
+            (&admin, &nothing),
+            (&admin, &writing_admin),
+            (&writing_admin, &admin),
+        ] {
+            assert_eq!(change_of_another(&admin, stored, new), Ok(()));
+            assert_eq!(
+                change_of_another(&everything, stored, new),
+                refused(GrantGuard::AdminRole, GrantList::Roles),
+                "{stored:?} {new:?}"
+            );
+        }
+        // ADR 0007 §2 and §6 keep an admin's roles, not its extra grants.
+        let with_logs = account(&[Role::Admin], &[Permission::ViewLogs]);
+        assert_eq!(change_of_another(&everything, &admin, &with_logs), Ok(()));
+        assert_eq!(change_of_another(&everything, &with_logs, &admin), Ok(()));
+    }
+
+    #[test]
+    fn each_role_is_given_only_by_who_holds_all_of_it() {
+        // Every actor with one role or with one role's permissions as extra
+        // grants, against every role but `admin`, which the test above has.
+        let not_held = refused(GrantGuard::NotHeld, GrantList::Roles);
+        for actor_role in Role::ALL {
+            for role in [Role::Writer, Role::Secretary, Role::Supervisor] {
+                let expected = if actor_role == Role::Admin
+                    || actor_role == role
+                    || (actor_role == Role::Supervisor && role == Role::Writer)
+                {
+                    Ok(())
+                } else {
+                    not_held
+                };
+                let given = account(&[role], &[]);
+                for actor in [
+                    account(&[actor_role], &[]),
+                    account(&[], actor_role.permissions()),
+                ] {
+                    assert_eq!(
+                        change_of_another(&actor, &AccountGrants::default(), &given),
+                        expected,
+                        "{actor:?} {role}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_extra_grant_is_given_only_by_who_holds_it_and_taken_by_every_editor() {
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        let nothing = AccountGrants::default();
+        for permission in Permission::ALL {
+            let given = account(&[], &[permission]);
+            let expected = if editor.effective().contains(&permission) {
+                Ok(())
+            } else {
+                refused(GrantGuard::NotHeld, GrantList::Extra)
+            };
+            assert_eq!(
+                change_of_another(&editor, &nothing, &given),
+                expected,
+                "{permission}"
+            );
+            assert_eq!(change_of_another(&editor, &given, &nothing), Ok(()));
+        }
+        // A role that the actor does not hold may be taken away too, and is
+        // named first when both lists are refused.
+        let secretary = account(&[Role::Secretary], &[]);
+        assert_eq!(change_of_another(&editor, &secretary, &nothing), Ok(()));
+        assert_eq!(
+            change_of_another(
+                &editor,
+                &nothing,
+                &account(&[Role::Secretary], &[Permission::ViewLogs])
+            ),
+            refused(GrantGuard::NotHeld, GrantList::Roles)
+        );
+    }
+
+    #[test]
+    fn only_a_change_that_takes_the_admin_role_asks_about_the_last_admin() {
+        let admin = account(&[Role::Admin, Role::Writer], &[]);
+        let writer = account(&[Role::Writer], &Permission::ALL);
+        for (stored, new, removes) in [
+            (&admin, &writer, true),
+            (&admin, &admin, false),
+            (&writer, &admin, false),
+            (&writer, &writer, false),
+        ] {
+            let change = GrantChange {
+                actor: &admin,
+                own_account: false,
+                stored,
+                new,
+            };
+            assert_eq!(change.removes_admin_role(), removes, "{stored:?} {new:?}");
+        }
+    }
+
+    #[test]
+    fn an_account_s_state_is_changed_by_others_and_an_admin_s_by_admins() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        // Every permission as an extra grant is still not the role.
+        let everything = account(&[], &Permission::ALL);
+        for (actor, target, expected) in [
+            (&admin, &admin, Ok(())),
+            (&admin, &editor, Ok(())),
+            (&editor, &editor, Ok(())),
+            (&editor, &everything, Ok(())),
+            (&editor, &admin, Err(StateGuard::AdminAccount)),
+            (&everything, &admin, Err(StateGuard::AdminAccount)),
+        ] {
+            assert_eq!(
+                check_state_change(actor, false, target),
+                expected,
+                "{actor:?} {target:?}"
+            );
+            assert_eq!(
+                check_state_change(actor, true, target),
+                Err(StateGuard::OwnAccount)
+            );
+        }
+    }
+
+    #[test]
+    fn an_admin_s_lock_is_cleared_by_admins_and_any_other_by_whoever_holds_its_rights() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        // Every permission as an extra grant is still not the role.
+        let everything = account(&[], &Permission::ALL);
+        let nothing = account(&[], &[]);
+        for (actor, target, expected) in [
+            (&admin, &admin, Ok(())),
+            (&admin, &editor, Ok(())),
+            (&admin, &everything, Ok(())),
+            (&admin, &nothing, Ok(())),
+            (&editor, &editor, Ok(())),
+            (&editor, &nothing, Ok(())),
+            (&everything, &everything, Ok(())),
+            (&everything, &editor, Ok(())),
+            (&editor, &everything, Err(UnlockGuard::MoreRights)),
+            (&nothing, &editor, Err(UnlockGuard::MoreRights)),
+            // The role's guard answers first, also for an actor who lacks
+            // the admin's permissions too.
+            (&editor, &admin, Err(UnlockGuard::AdminAccount)),
+            (&everything, &admin, Err(UnlockGuard::AdminAccount)),
+            (&nothing, &admin, Err(UnlockGuard::AdminAccount)),
+        ] {
+            assert_eq!(
+                check_unlock(actor, false, target),
+                expected,
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lock_needs_every_permission_of_the_account_from_wherever_it_comes() {
+        let manager = |extra: &[Permission]| {
+            let mut extra = extra.to_vec();
+            extra.push(Permission::EditUsers);
+            account(&[], &extra)
+        };
+        let writer = account(&[Role::Writer], &[]);
+        let unlock =
+            |actor: &AccountGrants, target: &AccountGrants| check_unlock(actor, false, target);
+        // A role of the account is covered by the actor's role or grants.
+        assert_eq!(
+            unlock(&manager(Role::Writer.permissions()), &writer),
+            Ok(())
+        );
+        let supervisor = account(
+            &[Role::Supervisor, Role::Secretary],
+            &[Permission::EditUsers],
+        );
+        assert_eq!(unlock(&supervisor, &writer), Ok(()));
+        // One permission of the role that the actor lacks is enough to refuse.
+        let without_media = manager(&[
+            Permission::EditPosts,
+            Permission::EditLabels,
+            Permission::EditAuthors,
+        ]);
+        assert_eq!(
+            unlock(&without_media, &writer),
+            Err(UnlockGuard::MoreRights)
+        );
+        // An extra grant of the account counts like a role's permission.
+        let logs = account(&[], &[Permission::ViewLogs]);
+        assert_eq!(unlock(&manager(&[]), &logs), Err(UnlockGuard::MoreRights));
+        assert_eq!(unlock(&manager(&[Permission::ViewLogs]), &logs), Ok(()));
+        // As much as the actor, or less: `edit users` of the account is a
+        // permission like the others.
+        assert_eq!(unlock(&manager(&[]), &manager(&[])), Ok(()));
+        assert_eq!(unlock(&manager(&[]), &account(&[], &[])), Ok(()));
+    }
+
+    #[test]
+    fn the_unlock_guards_are_asked_in_their_order() {
+        let admin = account(&[Role::Admin], &[]);
+        let manager = account(&[], &[Permission::EditUsers]);
+        // One's own lock first, whatever the grants say; then the role,
+        // before the permissions that the admin also has more of.
+        assert_eq!(
+            check_unlock(&manager, true, &admin),
+            Err(UnlockGuard::OwnAccount)
+        );
+        assert_eq!(
+            check_unlock(&manager, false, &admin),
+            Err(UnlockGuard::AdminAccount)
+        );
+        let writer = account(&[Role::Writer], &[]);
+        assert_eq!(
+            check_unlock(&manager, true, &writer),
+            Err(UnlockGuard::OwnAccount)
+        );
+        assert_eq!(
+            check_unlock(&manager, false, &writer),
+            Err(UnlockGuard::MoreRights)
+        );
+    }
+
+    #[test]
+    fn holding_every_permission_of_an_account_reads_roles_and_grants_alike() {
+        let writer = account(&[Role::Writer], &[]);
+        let as_grants = account(&[], Role::Writer.permissions());
+        let nothing = account(&[], &[]);
+        let admin = account(&[Role::Admin], &[]);
+        let everything = account(&[], &Permission::ALL);
+        for (holder, other, expected) in [
+            // A role and its permissions as extra grants are the same rights.
+            (&writer, &as_grants, true),
+            (&as_grants, &writer, true),
+            // Everybody holds what an account with nothing has.
+            (&nothing, &nothing, true),
+            (&writer, &nothing, true),
+            (&nothing, &writer, false),
+            // The admin role is no permission: every permission as an extra
+            // grant holds an admin's permissions, and the rules ask about the
+            // role on their own.
+            (&everything, &admin, true),
+            (&admin, &everything, true),
+            (&writer, &everything, false),
+        ] {
+            assert_eq!(
+                holder.holds_every_permission_of(other),
+                expected,
+                "{holder:?} {other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nobody_clears_their_own_lock_and_that_refusal_comes_first() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        let everything = account(&[], &Permission::ALL);
+        // An admin's own lock too, and before the admin guard would answer.
+        for (actor, target) in [
+            (&admin, &admin),
+            (&editor, &editor),
+            (&everything, &everything),
+            (&editor, &admin),
+        ] {
+            assert_eq!(
+                check_unlock(actor, true, target),
+                Err(UnlockGuard::OwnAccount),
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    proptest! {
+        /// ADR 0007 §6 and ADR 0071 read from their words, in their order:
+        /// one's own lock never, an admin's only with the role, and any other
+        /// account's only when none of its permissions, from its roles and
+        /// its extra grants, is one that the actor lacks (the route has asked
+        /// for `edit users`).
+        #[test]
+        fn a_lock_is_refused_by_the_first_guard_whose_words_hold(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let held = actor.effective();
+            let lacks_one = target.effective().iter().any(|permission| !held.contains(permission));
+            let expected = if own_account {
+                Err(UnlockGuard::OwnAccount)
+            } else if target_roles.contains(&Role::Admin)
+                && !actor_roles.contains(&Role::Admin)
+            {
+                Err(UnlockGuard::AdminAccount)
+            } else if lacks_one {
+                Err(UnlockGuard::MoreRights)
+            } else {
+                Ok(())
+            };
+            prop_assert_eq!(check_unlock(&actor, own_account, &target), expected);
+            // One's own lock stays whatever anybody holds.
+            prop_assert_eq!(
+                check_unlock(&actor, true, &target),
+                Err(UnlockGuard::OwnAccount)
+            );
+            // Every permission as an extra grant never stands in for the role,
+            // and the role clears every other account's lock.
+            let granted = account(&[], &Permission::ALL);
+            prop_assert_eq!(
+                check_unlock(&granted, false, &target).is_ok(),
+                !target_roles.contains(&Role::Admin)
+            );
+            let admin = account(&[Role::Admin], &actor_extra);
+            prop_assert_eq!(check_unlock(&admin, false, &target), Ok(()));
+        }
+
+        /// ADR 0071 §2: a lock is cleared for exactly the accounts for which
+        /// a credential may be issued, and each refusal answers for the same
+        /// guard, so the two rules cannot drift apart.
+        #[test]
+        fn a_lock_is_cleared_exactly_where_a_credential_may_be_issued(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let credential = check_credential_issue(&actor, own_account, &target);
+            let expected = credential.map_err(|guard| match guard {
+                CredentialGuard::OwnAccount => UnlockGuard::OwnAccount,
+                CredentialGuard::AdminAccount => UnlockGuard::AdminAccount,
+                CredentialGuard::MoreRights => UnlockGuard::MoreRights,
+            });
+            prop_assert_eq!(check_unlock(&actor, own_account, &target), expected);
+        }
+
+        /// A role or a grant more for the actor never refuses an unlock that
+        /// was allowed; one more for the account never allows one that was
+        /// refused.
+        #[test]
+        fn more_for_the_actor_never_refuses_and_more_for_the_account_never_allows_an_unlock(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            added_role in role(),
+            added_permission in permission(),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let allowed = check_unlock(&actor, false, &target).is_ok();
+            for (role, permission) in [(Some(added_role), None), (None, Some(added_permission))] {
+                let more = with(&actor, role, permission);
+                if allowed {
+                    prop_assert!(check_unlock(&more, false, &target).is_ok(), "{more:?}");
+                }
+                let more = with(&target, role, permission);
+                if !allowed {
+                    prop_assert!(check_unlock(&actor, false, &more).is_err(), "{more:?}");
+                }
+            }
+        }
+
+        /// The comparison is the subset of the effective permissions,
+        /// whatever gives them, and every account holds its own and those of
+        /// any account with fewer roles and grants.
+        #[test]
+        fn holding_every_permission_is_the_subset_of_the_effective_permissions(
+            (roles, extra) in (roles(), grants()),
+            (other_roles, other_extra) in (roles(), grants()),
+        ) {
+            let holder = account(&roles, &extra);
+            let other = account(&other_roles, &other_extra);
+            prop_assert_eq!(
+                holder.holds_every_permission_of(&other),
+                other.effective().is_subset(&holder.effective())
+            );
+            prop_assert!(holder.holds_every_permission_of(&holder));
+            let both = AccountGrants {
+                roles: &holder.roles | &other.roles,
+                extra: &holder.extra | &other.extra,
+            };
+            prop_assert!(both.holds_every_permission_of(&holder));
+            prop_assert!(both.holds_every_permission_of(&other));
+            // A role's permissions held as extra grants count like the role.
+            let as_grants = account(&[], &Vec::from_iter(holder.effective()));
+            prop_assert!(as_grants.holds_every_permission_of(&holder));
+            prop_assert!(holder.holds_every_permission_of(&as_grants));
+        }
+    }
+
+    proptest! {
+        /// The admin asks about one role or permission at a time
+        /// (`RECORD_RULES`), and the server about the whole change.
+        #[test]
+        fn a_change_passes_exactly_when_each_of_its_differences_does(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (stored_roles, stored_extra) in (roles(), grants()),
+            (new_roles, new_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let stored = account(&stored_roles, &stored_extra);
+            let new = account(&new_roles, &new_extra);
+            let check = |new: &AccountGrants| {
+                check_grant_change(GrantChange {
+                    actor: &actor,
+                    own_account,
+                    stored: &stored,
+                    new,
+                })
+            };
+            let roles = stored.roles.symmetric_difference(&new.roles).map(|role| AccountGrants {
+                roles: &stored.roles ^ &BTreeSet::from([*role]),
+                ..stored.clone()
+            });
+            let extra = stored.extra.symmetric_difference(&new.extra).map(|grant| AccountGrants {
+                extra: &stored.extra ^ &BTreeSet::from([*grant]),
+                ..stored.clone()
+            });
+            let alone = roles.chain(extra).all(|one| check(&one).is_ok());
+            prop_assert_eq!(check(&new).is_ok(), alone);
+        }
+
+        /// ADR 0007 §6: no sequence of saves by an editor without the `admin`
+        /// role gives anybody more than the editor holds.
+        #[test]
+        fn a_non_admin_gives_no_permission_beyond_their_own(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (stored_roles, stored_extra) in (roles(), grants()),
+            (new_roles, new_extra) in (roles(), grants()),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let stored = account(&stored_roles, &stored_extra);
+            let new = account(&new_roles, &new_extra);
+            if change_of_another(&actor, &stored, &new).is_ok() {
+                let allowed = &actor.effective() | &stored.effective();
+                prop_assert!(new.effective().is_subset(&allowed));
+                prop_assert!(actor.is_admin() || new.is_admin() == stored.is_admin());
+            }
+            // And what stays as it is may always be saved.
+            prop_assert_eq!(change_of_another(&actor, &stored, &stored), Ok(()));
+        }
+    }
+
     #[test]
     fn only_public_lets_a_request_in_without_a_session() {
         assert!(!Requirement::Public.needs_session());
@@ -1287,73 +2579,405 @@ mod tests {
     }
 
     #[test]
-    fn the_posts_row_offers_the_screens_to_edit_posts_only() {
-        // ADR 0007 §4: `publish posts` alone opens no post screen.
+    fn the_posts_row_offers_the_screens_to_edit_posts_and_publish_with_publish_posts_too() {
+        // ADR 0007 §4: `publish posts` alone opens no post screen. The trash's
+        // delete and restore come with `edit posts`, and the writer lock on a
+        // published post is a record rule (`may_edit_post`); the permanent
+        // delete is the `admin` role's (ADR 0007 §2).
+        let writer = [
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ]
+        .as_slice();
+        let publisher = [
+            "list", "show", "create", "edit", "delete", "publish", "restore", "history",
+        ]
+        .as_slice();
+        let admin = [
+            "list", "show", "create", "edit", "delete", "publish", "restore", "purge", "history",
+        ]
+        .as_slice();
+        let both = [Permission::EditPosts, Permission::PublishPosts];
         for (grants, expected) in [
-            (account(&[Role::Writer], &[]), true),
-            (account(&[Role::Admin], &[]), true),
-            (account(&[], &[Permission::EditPosts]), true),
+            (account(&[Role::Writer], &[]), writer),
+            (account(&[], &[Permission::EditPosts]), writer),
+            (
+                account(&[Role::Writer], &[Permission::PublishPosts]),
+                publisher,
+            ),
+            (account(&[Role::Supervisor], &[]), publisher),
+            (account(&[Role::Admin], &[]), admin),
+            (account(&[], &both), publisher),
+            (account(&[], &Permission::ALL), publisher),
             (
                 account(&[], &[Permission::PublishPosts, Permission::EditAuthors]),
-                false,
+                &[],
             ),
-            (account(&[Role::Secretary], &[]), false),
-            (AccountGrants::default(), false),
+            (account(&[Role::Secretary], &[]), &[]),
+            (AccountGrants::default(), &[]),
+        ] {
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("posts")
+                .into_iter()
+                .flatten()
+                .map(|action| action.name())
+                .collect();
+            assert_eq!(offered, expected, "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn a_published_post_is_edited_with_publish_posts_only() {
+        let writer = account(&[Role::Writer], &[]);
+        assert!(may_edit_post(false, &writer));
+        assert!(!may_edit_post(true, &writer));
+        for publisher in [
+            account(&[Role::Supervisor], &[]),
+            account(&[Role::Admin], &[]),
+            account(&[Role::Writer], &[Permission::PublishPosts]),
+        ] {
+            assert!(may_edit_post(false, &publisher), "{publisher:?}");
+            assert!(may_edit_post(true, &publisher), "{publisher:?}");
+        }
+    }
+
+    #[test]
+    fn a_credential_is_issued_for_others_and_for_admins_by_admins() {
+        let admin = account(&[Role::Admin], &[]);
+        // Every permission at once is still not the role.
+        let all_permissions = account(&[], &Permission::ALL);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        for (issuer, target, expected) in [
+            (&admin, &admin, Ok(())),
+            (&admin, &editor, Ok(())),
+            (&admin, &all_permissions, Ok(())),
+            (&editor, &editor, Ok(())),
+            (&all_permissions, &editor, Ok(())),
+            (&editor, &all_permissions, Err(CredentialGuard::MoreRights)),
+            // The role's guard answers first, also for an issuer who lacks
+            // the admin's permissions too.
+            (&editor, &admin, Err(CredentialGuard::AdminAccount)),
+            (&all_permissions, &admin, Err(CredentialGuard::AdminAccount)),
         ] {
             assert_eq!(
-                access_map(RESOURCE_ACCESS, &grants).get("posts"),
-                expected
-                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
-                    .as_ref(),
-                "{grants:?}"
+                check_credential_issue(issuer, false, target),
+                expected,
+                "{issuer:?} for {target:?}"
+            );
+            assert_eq!(
+                check_credential_issue(issuer, true, target),
+                Err(CredentialGuard::OwnAccount)
             );
         }
     }
 
     #[test]
-    fn the_pages_row_offers_the_screens_to_edit_pages_only() {
+    fn a_credential_needs_every_permission_of_the_account_from_wherever_it_comes() {
+        let manager = |extra: &[Permission]| {
+            let mut extra = extra.to_vec();
+            extra.push(Permission::EditUsers);
+            account(&[], &extra)
+        };
+        let writer = account(&[Role::Writer], &[]);
+        let issue = |issuer: &AccountGrants, target: &AccountGrants| {
+            check_credential_issue(issuer, false, target)
+        };
+        // A role of the account is covered by the issuer's role or grants.
+        assert_eq!(issue(&manager(Role::Writer.permissions()), &writer), Ok(()));
+        let supervisor = account(
+            &[Role::Supervisor, Role::Secretary],
+            &[Permission::EditUsers],
+        );
+        assert_eq!(issue(&supervisor, &writer), Ok(()));
+        // One permission of the role that the issuer lacks is enough to refuse.
+        let without_media = manager(&[
+            Permission::EditPosts,
+            Permission::EditLabels,
+            Permission::EditAuthors,
+        ]);
+        assert_eq!(
+            issue(&without_media, &writer),
+            Err(CredentialGuard::MoreRights)
+        );
+        // An extra grant of the account counts like a role's permission.
+        let logs = account(&[], &[Permission::ViewLogs]);
+        assert_eq!(
+            issue(&manager(&[]), &logs),
+            Err(CredentialGuard::MoreRights)
+        );
+        assert_eq!(issue(&manager(&[Permission::ViewLogs]), &logs), Ok(()));
+        // `edit users` of the account is a permission like the others.
+        assert_eq!(issue(&manager(&[]), &manager(&[])), Ok(()));
+        // An account with nothing gets one from every account manager.
+        assert_eq!(issue(&manager(&[]), &account(&[], &[])), Ok(()));
+    }
+
+    #[test]
+    fn the_credential_guards_are_asked_in_their_order() {
+        let admin = account(&[Role::Admin], &[]);
+        let manager = account(&[], &[Permission::EditUsers]);
+        // The own account first, whatever the grants say: its message tells
+        // what to do instead.
+        assert_eq!(
+            check_credential_issue(&manager, true, &admin),
+            Err(CredentialGuard::OwnAccount)
+        );
+        assert_eq!(
+            check_credential_issue(&manager, false, &admin),
+            Err(CredentialGuard::AdminAccount)
+        );
+    }
+
+    #[test]
+    fn a_credential_stands_while_its_issuer_could_issue_it_again() {
+        let admin = account(&[Role::Admin], &[]);
+        let editor = account(&[Role::Writer], &[Permission::EditUsers]);
+        let writer = account(&[Role::Writer], &[]);
+        let writer_with_logs = account(&[Role::Writer], &[Permission::ViewLogs]);
+        for (issuer, target, expected) in [
+            (&admin, &admin, true),
+            (&admin, &writer, true),
+            (&admin, &writer_with_logs, true),
+            (&editor, &writer, true),
+            // The account became an admin, or its issuer is none any more.
+            (&editor, &admin, false),
+            // The account gained a permission that the issuer lacks
+            // (ADR 0062 §2).
+            (&editor, &writer_with_logs, false),
+            // The issuer lost `edit users`.
+            (&writer, &writer, false),
+            (&writer, &admin, false),
+        ] {
+            assert_eq!(
+                credential_still_stands(issuer, false, target),
+                expected,
+                "{issuer:?} for {target:?}"
+            );
+            assert!(!credential_still_stands(issuer, true, target));
+        }
+    }
+
+    #[test]
+    fn the_writer_lock_decides_every_pair_of_stored_and_submitted_flags() {
+        let locked = Err(PostSaveRefusal::PublishedLocked);
+        let featured = Err(PostSaveRefusal::FeaturedRequiresPublish);
+        let flags = |published, featured| PostFlags {
+            featured,
+            published,
+        };
+        // Stored and submitted (published, featured), and a writer's answer.
+        for (stored, submitted, writer_s) in [
+            ((false, false), (false, false), Ok(())),
+            ((false, false), (false, true), featured),
+            ((false, false), (true, false), locked),
+            ((false, false), (true, true), locked),
+            ((false, true), (false, false), featured),
+            ((false, true), (false, true), Ok(())),
+            ((false, true), (true, false), locked),
+            ((false, true), (true, true), locked),
+            ((true, false), (false, false), locked),
+            ((true, false), (false, true), locked),
+            ((true, false), (true, false), locked),
+            ((true, false), (true, true), locked),
+            ((true, true), (false, false), locked),
+            ((true, true), (false, true), locked),
+            ((true, true), (true, false), locked),
+            ((true, true), (true, true), locked),
+        ] {
+            let stored = flags(stored.0, stored.1);
+            let submitted = flags(submitted.0, submitted.1);
+            for (grants, expected) in [
+                (account(&[Role::Writer], &[]), writer_s),
+                (account(&[], &[Permission::EditPosts]), writer_s),
+                (
+                    account(&[Role::Writer], &[Permission::PublishPosts]),
+                    Ok(()),
+                ),
+                (account(&[Role::Supervisor], &[]), Ok(())),
+                (account(&[Role::Admin], &[]), Ok(())),
+            ] {
+                assert_eq!(
+                    check_post_save(&grants, stored, submitted),
+                    expected,
+                    "{stored:?} -> {submitted:?}, {grants:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_pages_row_offers_the_screens_to_edit_pages_and_the_purge_to_admins() {
         // ADR 0007 §4; `edit menu` reads pages only through the menu form's
-        // picker, which is no screen (D153).
+        // picker, which is no screen (D153). The permanent delete asks for
+        // the `admin` role, which no permission stands in for (§2, ADR 0011
+        // §6).
+        let editor = [
+            AccessAction::List,
+            AccessAction::Show,
+            AccessAction::Create,
+            AccessAction::Edit,
+            AccessAction::Delete,
+            AccessAction::Restore,
+            AccessAction::History,
+        ];
+        let with_purge = || BTreeSet::from_iter(editor.into_iter().chain([AccessAction::Purge]));
         for (grants, expected) in [
-            (account(&[Role::Admin], &[]), true),
-            (account(&[], &[Permission::EditPages]), true),
-            (account(&[Role::Supervisor], &[Permission::EditMenu]), false),
-            (account(&[Role::Writer], &[]), false),
-            (AccountGrants::default(), false),
+            (account(&[Role::Admin], &[]), Some(with_purge())),
+            (
+                account(&[], &[Permission::EditPages]),
+                Some(BTreeSet::from(editor)),
+            ),
+            (account(&[], &Permission::ALL), Some(BTreeSet::from(editor))),
+            (account(&[Role::Supervisor], &[Permission::EditMenu]), None),
+            (account(&[Role::Writer], &[]), None),
+            (AccountGrants::default(), None),
         ] {
             assert_eq!(
                 access_map(RESOURCE_ACCESS, &grants).get("pages"),
-                expected
-                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
-                    .as_ref(),
+                expected.as_ref(),
                 "{grants:?}"
             );
         }
     }
 
     #[test]
-    fn the_authors_row_offers_the_screens_to_edit_authors_only() {
-        // ADR 0007 §4; `edit posts` reads authors only through the post
-        // form's picker, which is no screen (D153).
+    fn the_colleagues_row_offers_the_list_the_forms_and_the_history_to_edit_colleagues_only() {
+        // ADR 0007 §2, §4: the secretary and the admin hold `edit
+        // colleagues`; the writer and the supervisor do not.
+        let editor: &[&str] = &["list", "show", "create", "edit", "history"];
         for (grants, expected) in [
-            (account(&[Role::Writer], &[]), true),
-            (account(&[Role::Supervisor], &[]), true),
-            (account(&[Role::Admin], &[]), true),
-            (account(&[], &[Permission::EditAuthors]), true),
+            (account(&[Role::Secretary], &[]), editor),
+            (account(&[Role::Admin], &[]), editor),
+            (account(&[], &[Permission::EditColleagues]), editor),
+            (account(&[], &Permission::ALL), editor),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (
+                account(&[], &[Permission::EditEvents, Permission::EditCanteens]),
+                &[],
+            ),
+            (AccountGrants::default(), &[]),
+        ] {
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("colleagues")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_events_row_offers_the_list_the_forms_and_the_history_to_edit_events_only() {
+        // ADR 0007 §2, §4: the secretary and the admin hold `edit events`;
+        // the writer and the supervisor do not. The trash comes with its own
+        // slice.
+        let reader: &[&str] = &["list", "show", "create", "edit", "history"];
+        for (grants, expected) in [
+            (account(&[Role::Secretary], &[]), reader),
+            (account(&[Role::Admin], &[]), reader),
+            (account(&[], &[Permission::EditEvents]), reader),
+            (account(&[], &Permission::ALL), reader),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (
+                account(&[], &[Permission::EditColleagues, Permission::EditCanteens]),
+                &[],
+            ),
+            (AccountGrants::default(), &[]),
+        ] {
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("events")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_canteen_days_row_offers_the_list_and_the_record_to_edit_canteens_only() {
+        // ADR 0007 §2, §4: the secretary and the admin hold `edit canteens`,
+        // which covers the dishes and the canteen days; the writer and the
+        // supervisor do not. The row is under the table's name.
+        let reader: &[&str] = &["list", "show"];
+        for (grants, expected) in [
+            (account(&[Role::Secretary], &[]), reader),
+            (account(&[Role::Admin], &[]), reader),
+            (account(&[], &[Permission::EditCanteens]), reader),
+            (account(&[], &Permission::ALL), reader),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (
+                account(&[], &[Permission::EditEvents, Permission::EditColleagues]),
+                &[],
+            ),
+            (AccountGrants::default(), &[]),
+        ] {
+            let map = access_map(RESOURCE_ACCESS, &grants);
+            let offered: Vec<&str> = map
+                .get("canteen_days")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+            assert!(!map.contains_key("canteen-days"), "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_authors_row_offers_purge_to_the_admin_role_and_the_rest_to_edit_authors_only() {
+        // ADR 0007 §2, §4; `edit posts` reads authors only through the post
+        // form's picker, which is no screen (D153).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
+        for (grants, expected) in [
+            (account(&[Role::Writer], &[]), editor),
+            (account(&[Role::Supervisor], &[]), editor),
+            (account(&[], &[Permission::EditAuthors]), editor),
+            (account(&[], &Permission::ALL), editor),
+            (account(&[Role::Admin], &[]), admin),
             (
                 account(&[], &[Permission::EditPosts, Permission::EditLabels]),
-                false,
+                &[],
             ),
-            (account(&[Role::Secretary], &[]), false),
-            (AccountGrants::default(), false),
+            (account(&[Role::Secretary], &[]), &[]),
+            (AccountGrants::default(), &[]),
         ] {
-            assert_eq!(
-                access_map(RESOURCE_ACCESS, &grants).get("authors"),
-                expected
-                    .then(|| BTreeSet::from([AccessAction::List, AccessAction::Show]))
-                    .as_ref(),
-                "{grants:?}"
-            );
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("authors")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_users_row_offers_purge_to_the_admin_role_and_the_rest_to_edit_users_only() {
+        // ADR 0007 §2, §4, §5; the purge is the anonymisation (ADR 0011 §6).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
+        let everything_else: Vec<Permission> = Permission::ALL
+            .into_iter()
+            .filter(|permission| *permission != Permission::EditUsers)
+            .collect();
+        for (grants, expected) in [
+            (account(&[], &[Permission::EditUsers]), editor),
+            (account(&[], &Permission::ALL), editor),
+            (account(&[Role::Admin], &[]), admin),
+            (account(&[], &everything_else), &[]),
+            (account(&[Role::Supervisor, Role::Secretary], &[]), &[]),
+            (AccountGrants::default(), &[]),
+        ] {
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("users")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
         }
     }
 
@@ -1483,6 +3107,26 @@ mod tests {
     }
 
     proptest! {
+        /// A credential that its issuer could not issue now never stands: it
+        /// stands only for an issuer with `edit users`, for an account with
+        /// no more rights than the issuer (ADR 0062 §2), and where the issue
+        /// would pass.
+        #[test]
+        fn a_credential_stands_only_where_the_issue_would_pass(
+            (issuer_roles, issuer_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+        ) {
+            let issuer = account(&issuer_roles, &issuer_extra);
+            let target = account(&target_roles, &target_extra);
+            if credential_still_stands(&issuer, own_account, &target) {
+                prop_assert!(issuer.effective().contains(&Permission::EditUsers));
+                // ADR 0062 §2: the account has no more rights than the issuer.
+                prop_assert!(target.effective().is_subset(&issuer.effective()));
+                prop_assert_eq!(check_credential_issue(&issuer, own_account, &target), Ok(()));
+            }
+        }
+
         #[test]
         fn the_admin_role_holds_every_permission(roles in roles(), grants in grants()) {
             let mut roles = roles;
@@ -1515,6 +3159,27 @@ mod tests {
             // And it adds what it confers.
             prop_assert!(added_role.permissions().iter().all(|p| with_role.contains(p)));
             prop_assert!(with_grant.contains(&added_grant));
+        }
+
+        #[test]
+        fn only_publish_posts_opens_the_writer_lock(
+            roles in roles(),
+            grants in grants(),
+            (stored_published, stored_featured) in any::<(bool, bool)>(),
+            (published, featured) in any::<(bool, bool)>(),
+        ) {
+            let account = account(&roles, &grants);
+            let may_publish = account.effective().contains(&Permission::PublishPosts);
+            let stored = PostFlags {
+                featured: stored_featured,
+                published: stored_published,
+            };
+            let unlocked = !stored_published && !published && stored_featured == featured;
+            prop_assert_eq!(
+                check_post_save(&account, stored, PostFlags { featured, published }).is_ok(),
+                may_publish || unlocked
+            );
+            prop_assert_eq!(may_edit_post(published, &account), may_publish || !published);
         }
 
         #[test]
@@ -1691,6 +3356,263 @@ mod tests {
         }
     }
 
+    /// `grants` with `role` and `permission` added.
+    fn with(
+        grants: &AccountGrants,
+        role: Option<Role>,
+        permission: Option<Permission>,
+    ) -> AccountGrants {
+        let mut more = grants.clone();
+        more.roles.extend(role);
+        more.extra.extend(permission);
+        more
+    }
+
+    // The credential guards (ADR 0007 §6, ADR 0062).
+    proptest! {
+        /// ADR 0062 read from its words: not for one's own account, for an
+        /// admin's only with the role, and otherwise for an account none of
+        /// whose permissions the issuer lacks.
+        #[test]
+        fn a_credential_is_refused_by_the_first_guard_whose_words_hold(
+            (issuer_roles, issuer_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let issuer = account(&issuer_roles, &issuer_extra);
+            let target = account(&target_roles, &target_extra);
+            let held = issuer.effective();
+            let lacks_one = target.effective().iter().any(|permission| !held.contains(permission));
+            let expected = if target.is_admin() && !issuer.is_admin() {
+                Err(CredentialGuard::AdminAccount)
+            } else if lacks_one {
+                Err(CredentialGuard::MoreRights)
+            } else {
+                Ok(())
+            };
+            prop_assert_eq!(check_credential_issue(&issuer, false, &target), expected);
+            prop_assert_eq!(
+                check_credential_issue(&issuer, true, &target),
+                Err(CredentialGuard::OwnAccount)
+            );
+        }
+
+        /// The account itself, one with more roles or grants, and an admin
+        /// issue a credential for any other account that holds what it holds.
+        #[test]
+        fn whoever_holds_at_least_as_much_issues_one(
+            (roles, extra) in (roles(), grants()),
+            (more_roles, more_extra) in (roles(), grants()),
+        ) {
+            let target = account(&roles, &extra);
+            let more = account(&more_roles, &more_extra);
+            let issuer = AccountGrants {
+                roles: &target.roles | &more.roles,
+                extra: &target.extra | &more.extra,
+            };
+            let promoted = with(&issuer, Some(Role::Admin), None);
+            let admin = account(&[Role::Admin], &[]);
+            for issuer in [&target, &issuer, &promoted, &admin] {
+                prop_assert_eq!(check_credential_issue(issuer, false, &target), Ok(()));
+            }
+        }
+
+        /// A role or a grant more for the issuer never refuses a credential
+        /// that was allowed; one more for the account never allows one that
+        /// was refused.
+        #[test]
+        fn more_for_the_issuer_never_refuses_and_more_for_the_account_never_allows(
+            (issuer_roles, issuer_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            added_role in role(),
+            added_permission in permission(),
+        ) {
+            let issuer = account(&issuer_roles, &issuer_extra);
+            let target = account(&target_roles, &target_extra);
+            let allowed = check_credential_issue(&issuer, false, &target).is_ok();
+            for (role, permission) in [(Some(added_role), None), (None, Some(added_permission))] {
+                let more = with(&issuer, role, permission);
+                if allowed {
+                    prop_assert!(check_credential_issue(&more, false, &target).is_ok(), "{more:?}");
+                }
+                let more = with(&target, role, permission);
+                if !allowed {
+                    prop_assert!(check_credential_issue(&issuer, false, &more).is_err(), "{more:?}");
+                }
+            }
+        }
+
+        /// ADR 0062 §2's reason: a credential reaches exactly the accounts
+        /// whose roles and extra grants its issuer could have given to an
+        /// account with nothing (ADR 0007 §6), so whoever signs in with it
+        /// can do nothing that the issuer could not have let others do.
+        #[test]
+        fn a_credential_reaches_exactly_what_its_issuer_could_give(
+            (issuer_roles, issuer_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let issuer = account(&issuer_roles, &issuer_extra);
+            let target = account(&target_roles, &target_extra);
+            let could_give = check_grant_change(GrantChange {
+                actor: &issuer,
+                own_account: false,
+                stored: &AccountGrants::default(),
+                new: &target,
+            });
+            prop_assert_eq!(
+                check_credential_issue(&issuer, false, &target).is_ok(),
+                could_give.is_ok()
+            );
+        }
+    }
+
+    // The guards of a two-factor reset (ADR 0006 §6, ADR 0078 §1): the own
+    // account, the admin guard of ADR 0006 §5 and ADR 0007 §6, and ADR 0062
+    // §2's comparison.
+
+    #[test]
+    fn a_reset_reaches_admins_by_admins_and_others_by_whoever_holds_their_permissions() {
+        let admin = account(&[Role::Admin], &[]);
+        let manager = account(&[], &[Permission::EditUsers]);
+        // Every permission as an extra grant is still not the role.
+        let everything = account(&[], &Permission::ALL);
+        let supervisor = account(&[Role::Supervisor], &[Permission::ViewLogs]);
+        let writer_manager = account(&[Role::Writer], &[Permission::EditUsers]);
+        let nothing = account(&[], &[]);
+        for (actor, target, expected) in [
+            (&admin, &admin, Ok(())),
+            (&admin, &manager, Ok(())),
+            (&admin, &everything, Ok(())),
+            (&admin, &supervisor, Ok(())),
+            (&manager, &manager, Ok(())),
+            (&manager, &nothing, Ok(())),
+            (&everything, &supervisor, Ok(())),
+            (&writer_manager, &account(&[Role::Writer], &[]), Ok(())),
+            // A permission that the actor lacks refuses it, from a role or
+            // an extra grant (ADR 0062 §2).
+            (&manager, &supervisor, Err(TwoFactorResetGuard::MoreRights)),
+            (&manager, &everything, Err(TwoFactorResetGuard::MoreRights)),
+            (
+                &manager,
+                &account(&[], &[Permission::ViewLogs]),
+                Err(TwoFactorResetGuard::MoreRights),
+            ),
+            (
+                &writer_manager,
+                &supervisor,
+                Err(TwoFactorResetGuard::MoreRights),
+            ),
+            // The role's guard answers first, also for an actor who lacks the
+            // admin's permissions too.
+            (&manager, &admin, Err(TwoFactorResetGuard::AdminAccount)),
+            (&everything, &admin, Err(TwoFactorResetGuard::AdminAccount)),
+            (&supervisor, &admin, Err(TwoFactorResetGuard::AdminAccount)),
+        ] {
+            assert_eq!(
+                check_two_factor_reset(actor, false, target),
+                expected,
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nobody_resets_their_own_two_factor_sign_in_an_admin_included() {
+        let admin = account(&[Role::Admin], &[]);
+        let manager = account(&[], &[Permission::EditUsers]);
+        let supervisor = account(&[Role::Supervisor], &[]);
+        // One's own first, also before the role's guard and the comparison:
+        // its message says what to do instead.
+        for (actor, target) in [
+            (&admin, &admin),
+            (&manager, &manager),
+            (&manager, &admin),
+            (&manager, &supervisor),
+        ] {
+            assert_eq!(
+                check_two_factor_reset(actor, true, target),
+                Err(TwoFactorResetGuard::OwnAccount),
+                "{actor:?} {target:?}"
+            );
+        }
+    }
+
+    proptest! {
+        /// A reset is refused exactly where a credential is, and for the same
+        /// reason, but for the code of one's own account: the comparison of
+        /// ADR 0062 §2 guards it as the maintainer had it guard clearing a
+        /// sign-in lock (research: DECISIONS R53 (D235)).
+        #[test]
+        fn a_reset_is_refused_where_a_credential_is_and_for_the_same_reason(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            own_account in any::<bool>(),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let expected = check_credential_issue(&actor, own_account, &target).map_err(|guard| {
+                match guard {
+                    CredentialGuard::OwnAccount => TwoFactorResetGuard::OwnAccount,
+                    CredentialGuard::AdminAccount => TwoFactorResetGuard::AdminAccount,
+                    CredentialGuard::MoreRights => TwoFactorResetGuard::MoreRights,
+                }
+            });
+            prop_assert_eq!(check_two_factor_reset(&actor, own_account, &target), expected);
+        }
+
+        /// One's own is refused whatever either account holds, and another
+        /// account's two-factor sign-in is reset exactly when its roles and
+        /// extra grants are what the actor could have given to an account
+        /// with nothing (ADR 0007 §6): a reset helps nobody into more rights
+        /// than its actor could give.
+        #[test]
+        fn a_reset_reaches_exactly_what_its_actor_could_give(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            prop_assert_eq!(
+                check_two_factor_reset(&actor, true, &target),
+                Err(TwoFactorResetGuard::OwnAccount)
+            );
+            let could_give = check_grant_change(GrantChange {
+                actor: &actor,
+                own_account: false,
+                stored: &AccountGrants::default(),
+                new: &target,
+            });
+            prop_assert_eq!(
+                check_two_factor_reset(&actor, false, &target).is_ok(),
+                could_give.is_ok()
+            );
+        }
+
+        /// A role or a grant more for the actor never refuses a reset that
+        /// was allowed; one more for the account never allows one that was
+        /// refused.
+        #[test]
+        fn more_for_the_actor_never_refuses_a_reset_and_more_for_the_account_never_allows_one(
+            (actor_roles, actor_extra) in (roles(), grants()),
+            (target_roles, target_extra) in (roles(), grants()),
+            added_role in role(),
+            added_permission in permission(),
+        ) {
+            let actor = account(&actor_roles, &actor_extra);
+            let target = account(&target_roles, &target_extra);
+            let allowed = check_two_factor_reset(&actor, false, &target).is_ok();
+            for (role, permission) in [(Some(added_role), None), (None, Some(added_permission))] {
+                let more = with(&actor, role, permission);
+                if allowed {
+                    prop_assert!(check_two_factor_reset(&more, false, &target).is_ok(), "{more:?}");
+                }
+                let more = with(&target, role, permission);
+                if !allowed {
+                    prop_assert!(check_two_factor_reset(&actor, false, &more).is_err(), "{more:?}");
+                }
+            }
+        }
+    }
+
     // The access table and the access map (ADR 0007 §4, §7).
 
     #[test]
@@ -1728,7 +3650,7 @@ mod tests {
     /// slice owns them.
     const PROBE_TABLE: &[ResourceAccess] = &[
         ResourceAccess {
-            resource: "probe-posts",
+            resource: "probe_posts",
             rules: &[
                 ActionRule::new(AccessAction::List, &[EDIT_POSTS]),
                 ActionRule::new(AccessAction::Show, &[EDIT_POSTS]),
@@ -1749,7 +3671,7 @@ mod tests {
             ],
         },
         ResourceAccess {
-            resource: "probe-account",
+            resource: "probe_account",
             rules: &[ActionRule::new(
                 AccessAction::Show,
                 &[Requirement::AnyActiveUser],
@@ -1757,13 +3679,12 @@ mod tests {
         },
     ];
 
-    /// Whether `name` is an ra-core resource name the table accepts.
+    /// Whether `name` is an ra-core resource name the table accepts: one that
+    /// can be a table's name, so never with a hyphen ([`RESOURCE_ACCESS`]).
     fn is_resource_name(name: &str) -> bool {
         let mut chars = name.chars();
         chars.next().is_some_and(|first| first.is_ascii_lowercase())
-            && chars.all(|rest| {
-                rest.is_ascii_lowercase() || rest.is_ascii_digit() || rest == '-' || rest == '_'
-            })
+            && chars.all(|rest| rest.is_ascii_lowercase() || rest.is_ascii_digit() || rest == '_')
     }
 
     /// What is wrong with `table` against ADR 0007 §4, one line per defect;
@@ -1778,8 +3699,8 @@ mod tests {
             }
             if !is_resource_name(resource) {
                 problems.push(format!(
-                    "{resource:?}: not an ra-core resource name (lower-case letters, digits, - \
-                     and _, starting with a letter)"
+                    "{resource:?}: not an ra-core resource name (the table's name: lower-case \
+                     letters, digits and _, starting with a letter)"
                 ));
             }
             if row.rules.is_empty() {
@@ -1846,12 +3767,16 @@ mod tests {
         const HISTORY_ASKING_MORE: ActionRule =
             ActionRule::new(AccessAction::History, &[EDIT_POSTS, PUBLISH_POSTS]);
         const HISTORY: ActionRule = ActionRule::new(AccessAction::History, &[EDIT_POSTS]);
-        let defects: [(&[ResourceAccess], &str); 11] = [
+        let defects: [(&[ResourceAccess], &str); 12] = [
             (&[row("twice", &[LIST]), row("twice", &[LIST])], "two rows"),
             (&[row("Labels", &[LIST])], "not an ra-core resource name"),
             (&[row("", &[LIST])], "not an ra-core resource name"),
             (&[row("1labels", &[LIST])], "not an ra-core resource name"),
             (&[row("lab els", &[LIST])], "not an ra-core resource name"),
+            (
+                &[row("menu-items", &[LIST])],
+                "not an ra-core resource name",
+            ),
             (&[row("none", &[])], "offers no action"),
             (&[row("repeat", &[LIST, LIST])], "listed twice"),
             (&[row("empty", &[SHOW_FOR_NOBODY])], "no requirement"),
@@ -1882,7 +3807,7 @@ mod tests {
             "{problems:?}"
         );
         // And the names the table accepts.
-        for name in ["labels", "canteen-days", "canteen_days", "a1"] {
+        for name in ["labels", "canteen_days", "a1"] {
             assert!(is_resource_name(name), "{name}");
         }
     }
@@ -1924,9 +3849,9 @@ mod tests {
         assert_eq!(
             probe_map(&account(&[Role::Writer], &[])),
             [
-                ("probe-account", vec!["show"]),
+                ("probe_account", vec!["show"]),
                 (
-                    "probe-posts",
+                    "probe_posts",
                     vec![
                         "list", "show", "create", "edit", "delete", "restore", "history"
                     ]
@@ -1937,7 +3862,7 @@ mod tests {
         assert_eq!(
             probe_map(&account(&[Role::Supervisor], &[]))[1],
             (
-                "probe-posts",
+                "probe_posts",
                 vec![
                     "list", "show", "create", "edit", "delete", "publish", "restore", "history"
                 ]
@@ -1947,7 +3872,7 @@ mod tests {
         assert_eq!(
             probe_map(&account(&[Role::Secretary], &[])),
             [
-                ("probe-account", vec!["show"]),
+                ("probe_account", vec!["show"]),
                 ("probe_events", vec!["list", "edit"]),
             ]
         );
@@ -1960,13 +3885,13 @@ mod tests {
         // Every permission as an extra grant: everything but purge, which
         // only the admin role gives (ADR 0007 §2).
         let granted = access_map(PROBE_TABLE, &account(&[], &Permission::ALL));
-        assert!(!granted["probe-posts"].contains(&AccessAction::Purge));
-        assert_eq!(granted["probe-posts"].len(), 8);
+        assert!(!granted["probe_posts"].contains(&AccessAction::Purge));
+        assert_eq!(granted["probe_posts"].len(), 8);
         // No role and no grant: only what any active user may do. A
         // resource without an allowed action is left out.
         assert_eq!(
             probe_map(&AccountGrants::default()),
-            [("probe-account", vec!["show"])]
+            [("probe_account", vec!["show"])]
         );
         assert_eq!(
             access_map(&PROBE_TABLE[..2], &AccountGrants::default()),

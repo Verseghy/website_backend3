@@ -35,6 +35,14 @@
 //! token and the new token's lifetime as `Max-Age`. [`names_session_cookie`]
 //! tells whether an answer already sets, replaces or deletes it, so that the
 //! passive refresh never adds a second one beside a handler's own.
+//!
+//! The two-factor step of the sign-in (ADR 0006 §4) carries its `mfa` token
+//! in a second cookie, [`MFA_COOKIE_NAME`], with the same attributes and
+//! `Max-Age=300` ([`mfa_cookie`], [`MFA_LIFETIME_SECS`]). The TOTP step
+//! deletes it with [`cleared_mfa_cookie`] when it sets the session cookie.
+//! All four builders format one name and attribute list
+//! ([`COOKIE_ATTRIBUTES`]), so a deleting value always names the cookie that
+//! was set.
 
 /// The name of the admin session cookie (ADR 0006 §1). `auth.jwt.location`
 /// in every `config/<env>.yaml` reads the token from this cookie first.
@@ -49,13 +57,18 @@ pub const SESSION_COOKIE_NAME: &str = "__Host-admin_session";
 /// covered as soon as it exists.
 pub const MFA_COOKIE_NAME: &str = "__Host-admin_mfa";
 
-/// The `Set-Cookie` attributes of the session cookie except `Max-Age`, the
-/// one attribute that setting and clearing write differently. Both
-/// [`session_cookie`] and [`cleared_session_cookie`] format it in, so they
-/// cannot drift apart.
+/// How long the `mfa` token of the password step lasts, and the cookie that
+/// carries it: 300 seconds, five minutes to type the code (ADR 0006 §4). The
+/// password step signs the token with this lifetime and writes it as the
+/// cookie's `Max-Age`, so the two expire together.
+pub const MFA_LIFETIME_SECS: u64 = 300;
+
+/// The `Set-Cookie` attributes of both cookies except `Max-Age`, the one
+/// attribute that setting and clearing write differently. Every builder of
+/// this module formats it in, so they cannot drift apart.
 const COOKIE_ATTRIBUTES: &str = "HttpOnly; Secure; SameSite=Strict; Path=/";
 
-/// Why a session cookie could not be built.
+/// Why a session cookie, or the `mfa` cookie, could not be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SessionCookieError {
     /// The token is the empty string.
@@ -101,6 +114,35 @@ fn is_cookie_octet(character: char) -> bool {
 /// cookie value cannot carry, and [`SessionCookieError::ZeroMaxAge`] for a
 /// `max_age_secs` of 0.
 pub fn session_cookie(token: &str, max_age_secs: u64) -> Result<String, SessionCookieError> {
+    token_cookie(SESSION_COOKIE_NAME, token, max_age_secs)
+}
+
+/// Builds the `Set-Cookie` header value that carries the `mfa` token of the
+/// password step to the TOTP step: `__Host-admin_mfa=<token>; HttpOnly;
+/// Secure; SameSite=Strict; Path=/; Max-Age=300` (ADR 0006 §4, "The TOTP
+/// step reads its own cookie").
+///
+/// - `token`: the signed `mfa` JWT, whose lifetime is [`MFA_LIFETIME_SECS`].
+///
+/// The `Max-Age` is fixed: ADR 0006 §4 gives the cookie the session
+/// cookie's attributes with `Max-Age=300`.
+///
+/// # Errors
+///
+/// [`SessionCookieError::EmptyToken`] and
+/// [`SessionCookieError::InvalidCharacter`], as for [`session_cookie`].
+pub fn mfa_cookie(token: &str) -> Result<String, SessionCookieError> {
+    token_cookie(MFA_COOKIE_NAME, token, MFA_LIFETIME_SECS)
+}
+
+/// The value of [`session_cookie`] and [`mfa_cookie`]: `name=<token>` with
+/// [`COOKIE_ATTRIBUTES`] and `Max-Age=<max_age_secs>`, after the checks that
+/// both document.
+///
+/// - `name`: [`SESSION_COOKIE_NAME`] or [`MFA_COOKIE_NAME`].
+/// - `token`: the signed JWT.
+/// - `max_age_secs`: how long the browser keeps the cookie, in seconds.
+fn token_cookie(name: &str, token: &str, max_age_secs: u64) -> Result<String, SessionCookieError> {
     if token.is_empty() {
         return Err(SessionCookieError::EmptyToken);
     }
@@ -117,7 +159,7 @@ pub fn session_cookie(token: &str, max_age_secs: u64) -> Result<String, SessionC
         return Err(SessionCookieError::ZeroMaxAge);
     }
     Ok(format!(
-        "{SESSION_COOKIE_NAME}={token}; {COOKIE_ATTRIBUTES}; Max-Age={max_age_secs}"
+        "{name}={token}; {COOKIE_ATTRIBUTES}; Max-Age={max_age_secs}"
     ))
 }
 
@@ -140,6 +182,18 @@ pub fn session_cookie(token: &str, max_age_secs: u64) -> Result<String, SessionC
 #[must_use]
 pub fn cleared_session_cookie() -> String {
     format!("{SESSION_COOKIE_NAME}=; {COOKIE_ATTRIBUTES}; Max-Age=0")
+}
+
+/// Builds the `Set-Cookie` header value that deletes the `mfa` cookie:
+/// `__Host-admin_mfa=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`
+/// (ADR 0006 §4: the TOTP step clears it when it sets the session cookie).
+///
+/// It names the cookie that [`mfa_cookie`] sets, with the same attributes, for
+/// the reasons that [`cleared_session_cookie`] gives. It takes no argument
+/// and cannot fail.
+#[must_use]
+pub fn cleared_mfa_cookie() -> String {
+    format!("{MFA_COOKIE_NAME}=; {COOKIE_ATTRIBUTES}; Max-Age=0")
 }
 
 /// Whether a `Set-Cookie` header value sets, replaces or deletes the session
@@ -312,6 +366,69 @@ mod tests {
     }
 
     #[test]
+    fn the_mfa_cookie_has_the_session_cookie_s_attributes_and_five_minutes() {
+        // ADR 0006 §4: "the same attributes as the session cookie, with
+        // Max-Age=300".
+        assert_eq!(MFA_LIFETIME_SECS, 5 * 60);
+        assert_eq!(
+            mfa_cookie("aaa.bbb.ccc"),
+            Ok(
+                "__Host-admin_mfa=aaa.bbb.ccc; HttpOnly; Secure; SameSite=Strict; Path=/; \
+                 Max-Age=300"
+                    .to_owned()
+            )
+        );
+        let mfa = mfa_cookie("aaa.bbb.ccc").expect("valid");
+        let session = session_cookie("aaa.bbb.ccc", MFA_LIFETIME_SECS).expect("valid");
+        let (mfa_name, mfa_attributes) = name_and_attributes(&mfa).expect("mfa");
+        let (session_name, session_attributes) = name_and_attributes(&session).expect("session");
+        assert_eq!(
+            (mfa_name, session_name),
+            (MFA_COOKIE_NAME, SESSION_COOKIE_NAME)
+        );
+        assert_eq!(mfa_attributes, session_attributes);
+    }
+
+    #[test]
+    fn the_mfa_cookie_refuses_what_the_session_cookie_refuses() {
+        assert_eq!(mfa_cookie(""), Err(SessionCookieError::EmptyToken));
+        assert_eq!(
+            mfa_cookie("a;b"),
+            Err(SessionCookieError::InvalidCharacter {
+                character: ';',
+                position: 1
+            })
+        );
+    }
+
+    #[test]
+    fn the_cleared_mfa_cookie_names_the_cookie_that_the_password_step_sets() {
+        assert_eq!(
+            cleared_mfa_cookie(),
+            "__Host-admin_mfa=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"
+        );
+        let set = mfa_cookie("aaa.bbb.ccc").expect("valid");
+        let cleared = cleared_mfa_cookie();
+        let (set_name, mut set_attributes) = name_and_attributes(&set).expect("set");
+        let (cleared_name, mut cleared_attributes) =
+            name_and_attributes(&cleared).expect("cleared");
+        assert_eq!(set_name, cleared_name);
+        assert_eq!(set_attributes.pop(), Some("Max-Age=300"));
+        assert_eq!(cleared_attributes.pop(), Some("Max-Age=0"));
+        assert_eq!(set_attributes, cleared_attributes);
+    }
+
+    #[test]
+    fn the_mfa_cookies_never_count_as_the_session_cookie() {
+        // The passive refresh asks `names_session_cookie` whether a handler
+        // set the session cookie itself; the `mfa` cookie is another cookie.
+        assert!(!names_session_cookie(
+            mfa_cookie("aaa.bbb.ccc").expect("valid").as_bytes()
+        ));
+        assert!(!names_session_cookie(cleared_mfa_cookie().as_bytes()));
+    }
+
+    #[test]
     fn name_and_attributes_reads_the_values_this_module_writes() {
         assert_eq!(
             name_and_attributes("n=v; A; B=1"),
@@ -442,12 +559,31 @@ mod tests {
         }
 
         #[test]
-        fn every_cookie_this_module_writes_names_the_session_cookie(
+        fn every_session_cookie_this_module_writes_names_the_session_cookie(
             token in JWT_LIKE,
             max_age in 1..=u64::MAX,
         ) {
             let set = session_cookie(&token, max_age).expect("valid");
             prop_assert!(names_session_cookie(set.as_bytes()));
+        }
+
+        #[test]
+        fn an_mfa_cookie_is_the_session_cookie_s_value_under_the_mfa_name(
+            token in prop_oneof![JWT_LIKE, any::<String>()],
+        ) {
+            // The same checks and the same attributes: only the name and the
+            // fixed `Max-Age` differ, and it never names the session cookie.
+            let session = session_cookie(&token, MFA_LIFETIME_SECS);
+            let mfa = mfa_cookie(&token);
+            match (mfa, session) {
+                (Ok(mfa), Ok(session)) => {
+                    let renamed = session.replacen(SESSION_COOKIE_NAME, MFA_COOKIE_NAME, 1);
+                    prop_assert_eq!(&mfa, &renamed);
+                    prop_assert!(!names_session_cookie(mfa.as_bytes()));
+                }
+                (Err(mfa), Err(session)) => prop_assert_eq!(mfa, session),
+                (mfa, session) => prop_assert!(false, "{token:?}: {mfa:?} but {session:?}"),
+            }
         }
     }
 }

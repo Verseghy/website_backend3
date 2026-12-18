@@ -1,6 +1,7 @@
 //! The development, test and E2E seed: the one invented account and the
-//! invented labels, authors, posts and pages that `cargo loco db seed`
-//! creates, and the environments in which seeding may run at all.
+//! invented labels, authors, posts, pages, colleagues, events and canteen days
+//! that `cargo loco db seed` creates, and the environments in which seeding may
+//! run at all.
 //!
 //! Why it exists: the E2E suite signs in through the admin's sign-in screen,
 //! and a developer who runs `cargo loco start` beside the Vite dev server
@@ -17,8 +18,10 @@
 //! ([`super::labels::LabelInput::check`]), so the admin can edit a seeded
 //! label like any other. The invented authors of [`SEED_AUTHORS`] come the
 //! same way, for the author list's tests (parity AUT-01), and so do the
-//! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03) and pages of
-//! [`SEED_PAGES`] (PAGE-01).
+//! invented posts of [`SEED_POSTS`] (parity POS-L01 to POS-L03), pages of
+//! [`SEED_PAGES`] (PAGE-01), colleagues of [`SEED_COLLEAGUES`] (COL-01),
+//! events of [`SEED_EVENTS`] (EVT-01) and canteen days of
+//! [`SEED_CANTEEN_DAYS`] with the dishes they name (CAN-01).
 //!
 //! The account is invented. Its name and address belong to no person
 //! (`example.org` is reserved for examples, RFC 2606), and its password,
@@ -43,9 +46,12 @@
 //! loads; [`check_environment`] is the second wall, which `Hooks::seed` runs
 //! on every call, whatever started it and whatever the environment is called.
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 
-use super::{authz::Role, database_target::LOCAL_ONLY_ENVIRONMENTS};
+use super::{
+    authz::Role, colleagues::ColleagueCategory, database_target::LOCAL_ONLY_ENVIRONMENTS,
+    dishes::DishCourse,
+};
 
 /// The environments in which `Hooks::seed` runs: exactly those whose
 /// database must be local ([`LOCAL_ONLY_ENVIRONMENTS`]). Seeding is tied to
@@ -353,6 +359,336 @@ pub const SEED_PAGES: &[SeedPage] = &[
     page("Cukros próbaoldal", None, true),
 ];
 
+/// A colleague that the seed creates (`colleagues`, parity COL-01). Its
+/// subjects, roles and awards stay empty: the list does not show them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedColleague {
+    /// The name, `colleagues.name`, a `Dr. ` prefix included.
+    pub name: &'static str,
+    /// The jobs, `colleagues.jobs`; `None` for none.
+    pub jobs: Option<&'static str>,
+    /// The stored image value, `colleagues.image`: a file name in
+    /// `colleagues_images/`; `None` for none. The seed writes no file.
+    pub image: Option<&'static str>,
+    /// The heading of the public page, `colleagues.category`.
+    pub category: ColleagueCategory,
+}
+
+/// One entry of [`SEED_COLLEAGUES`].
+///
+/// - `name`: the name.
+/// - `jobs`: the jobs, if any.
+/// - `image`: the stored image value, if any.
+/// - `category`: the heading.
+const fn colleague(
+    name: &'static str,
+    jobs: Option<&'static str>,
+    image: Option<&'static str>,
+    category: ColleagueCategory,
+) -> SeedColleague {
+    SeedColleague {
+        name,
+        jobs,
+        image,
+        category,
+    }
+}
+
+/// The invented colleagues of the development, test and E2E seed, in the
+/// order the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite sorts and searches the colleague list over them
+/// (`admin/e2e/colleagues.spec.ts`; `admin/e2e/seed-colleagues.ts` holds the
+/// same values, and `tests/seed/mod.rs` checks that the two agree). Their
+/// names are in neither the Hungarian nor the byte order. Two start with the
+/// exact `Dr. ` that the name order leaves out (ADR 0020 §4), one of them
+/// under the last letter, so that it comes last only once the prefix is left
+/// out, and one with `dr. `, which the order keeps. Two jobs share a word
+/// with an accent for the search, one colleague has no jobs, each category
+/// has a colleague, and one has an image. The E2E test writes that image's
+/// file itself; anywhere else the list shows it as a missing image.
+///
+/// Every name is invented: a word of ADR 0020's ten and `Próba`, which
+/// belongs to no person.
+pub const SEED_COLLEAGUES: &[SeedColleague] = &[
+    colleague(
+        "Zúgó Próba",
+        Some("Portás"),
+        None,
+        ColleagueCategory::Maintenance,
+    ),
+    colleague(
+        "Dr. Csiga Próba",
+        Some("Igazgató"),
+        Some(SEED_COLLEAGUE_IMAGE),
+        ColleagueCategory::Management,
+    ),
+    colleague(
+        "Őz Próba",
+        Some("Óraadó tanár"),
+        None,
+        ColleagueCategory::Lecturers,
+    ),
+    colleague(
+        "dr. Olló Próba",
+        Some("Igazgatóhelyettes"),
+        None,
+        ColleagueCategory::Management,
+    ),
+    colleague("Ábra Próba", None, None, ColleagueCategory::Administration),
+    colleague(
+        "Dr. Zsák Próba",
+        Some("Matematikatanár"),
+        None,
+        ColleagueCategory::Teachers,
+    ),
+    colleague(
+        "Cukor Próba",
+        Some("Fizikatanár"),
+        None,
+        ColleagueCategory::Teachers,
+    ),
+];
+
+/// The stored image value of the one seed colleague with an image, in the
+/// shape an upload stores (`media_rules::is_entity_image_name`), which the
+/// E2E test writes into `colleagues_images/`.
+pub const SEED_COLLEAGUE_IMAGE: &str = "00112233445566778899aabbccddeeff.png";
+
+/// An event that the seed creates (`events`, parity EVT-01). Its start and
+/// end are Europe/Budapest wall times, which the seed converts to the stored
+/// instants through `budapest::wall_to_instant`, as every event write does
+/// (ADR 0010 point 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedEvent {
+    /// The title, `events.title`.
+    pub title: &'static str,
+    /// The description, `events.description`; `None` for none.
+    pub description: Option<&'static str>,
+    /// The colour, `events.color`, `#rrggbb`.
+    pub color: &'static str,
+    /// The start, `events.starts_at`, as a Budapest wall time.
+    pub starts_at: NaiveDateTime,
+    /// The end, `events.ends_at`, as a Budapest wall time.
+    pub ends_at: NaiveDateTime,
+}
+
+/// A wall time of [`SEED_EVENTS`], from plain numbers.
+///
+/// - `year`, `month`, `day`, `hour`, `minute`, `second`: its parts.
+///
+/// # Panics
+///
+/// For parts that name no date and time. It only ever runs while the
+/// compiler evaluates [`SEED_EVENTS`], so a wrong literal fails the build.
+const fn wall(
+    (year, month, day, hour, minute, second): (i32, u32, u32, u32, u32, u32),
+) -> NaiveDateTime {
+    match NaiveDate::from_ymd_opt(year, month, day) {
+        Some(date) => match date.and_hms_opt(hour, minute, second) {
+            Some(wall) => wall,
+            None => panic!("a seed event's time of day is not a time"),
+        },
+        None => panic!("a seed event's day is not in the calendar"),
+    }
+}
+
+/// One entry of [`SEED_EVENTS`], with its wall times as plain numbers.
+///
+/// - `title`: the title.
+/// - `description`: the description, if any.
+/// - `color`: the colour.
+/// - `starts_at`: the start's year, month, day, hour, minute and second.
+/// - `ends_at`: the end's, in the same order.
+const fn event(
+    title: &'static str,
+    description: Option<&'static str>,
+    color: &'static str,
+    starts_at: (i32, u32, u32, u32, u32, u32),
+    ends_at: (i32, u32, u32, u32, u32, u32),
+) -> SeedEvent {
+    SeedEvent {
+        title,
+        description,
+        color,
+        starts_at: wall(starts_at),
+        ends_at: wall(ends_at),
+    }
+}
+
+/// The invented events of the development, test and E2E seed, in the order
+/// the seed writes them, so their ids grow down the list.
+///
+/// The E2E suite sorts and searches the event list over them
+/// (`admin/e2e/events.spec.ts`; `admin/e2e/seed-events.ts` holds the same
+/// values, and `tests/seed/mod.rs` checks that the two agree). Their starts
+/// are in no order, two events start at the same instant, so that only the
+/// id orders them (SHR-03), and their titles are in neither the Hungarian
+/// nor the byte order (ADR 0020 §4). Some start in summer time and some in
+/// winter time, so a list that showed a wall time an hour off would show
+/// it; one is a whole-day event, 00:00 to 23:59 (parity EVT-03), and has no
+/// description; one lasts three days; and two descriptions share a word
+/// with accents for the search.
+///
+/// Every title and description is invented.
+pub const SEED_EVENTS: &[SeedEvent] = &[
+    event(
+        "Csillagászati próbaest",
+        Some("Távcsöves bemutató az udvaron"),
+        "#1E88E5",
+        (2026, 10, 24, 19, 0, 0),
+        (2026, 10, 24, 21, 30, 0),
+    ),
+    event(
+        "Zsákbamacska próbavásár",
+        Some("Jótékonysági vásár az aulában"),
+        "#E53935",
+        (2027, 2, 15, 8, 0, 0),
+        (2027, 2, 15, 12, 0, 0),
+    ),
+    event(
+        "Őszi próbatúra",
+        Some("Háromnapos kirándulás"),
+        "#FDD835",
+        (2026, 10, 24, 19, 0, 0),
+        (2026, 10, 26, 18, 0, 0),
+    ),
+    event(
+        "Cukrászati próbanap",
+        None,
+        "#43A047",
+        (2026, 12, 1, 0, 0, 0),
+        (2026, 12, 1, 23, 59, 0),
+    ),
+    event(
+        "Ábra-próbaverseny",
+        Some("Rajzverseny az aulában"),
+        "#8E24AA",
+        (2026, 7, 1, 8, 0, 0),
+        (2026, 7, 1, 12, 0, 0),
+    ),
+    event(
+        "Zúgó próbakoncert",
+        Some("A kórus téli koncertje"),
+        "#00897B",
+        (2026, 12, 18, 17, 0, 0),
+        (2026, 12, 18, 19, 0, 0),
+    ),
+];
+
+/// A dish of a seed canteen day (`dishes`, parity DSH-01, DSH-02): its name
+/// and its course. The seed creates it unless a live dish already has the
+/// name and the course, and then uses that one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedDish {
+    /// The name, `dishes.name`.
+    pub name: &'static str,
+    /// The course, `dishes.course`.
+    pub course: DishCourse,
+}
+
+/// A canteen day that the seed creates (`canteen_days`, parity CAN-01). Its
+/// date is a calendar day, which the seed stores as the instant of its
+/// Europe/Budapest midnight through `budapest::date_to_stored_midnight`, as
+/// every write of a day does (ADR 0010 point 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeedCanteenDay {
+    /// The day, `canteen_days.date`.
+    pub date: NaiveDate,
+    /// The day's dishes, in the order of its slots
+    /// (`canteen_day_dishes.position` 0, 1, 2; ADR 0018 §4.1).
+    pub dishes: &'static [SeedDish],
+}
+
+/// A dish of [`SEED_CANTEEN_DAYS`].
+///
+/// - `name`: its name.
+/// - `course`: its course.
+const fn dish(name: &'static str, course: DishCourse) -> SeedDish {
+    SeedDish { name, course }
+}
+
+/// One entry of [`SEED_CANTEEN_DAYS`], with its date as plain numbers.
+///
+/// - `(year, month, day)`: the calendar day.
+/// - `dishes`: its dishes, in slot order.
+///
+/// # Panics
+///
+/// For numbers that name no day. It only ever runs while the compiler
+/// evaluates [`SEED_CANTEEN_DAYS`], so a wrong literal fails the build.
+const fn canteen_day(
+    (year, month, day): (i32, u32, u32),
+    dishes: &'static [SeedDish],
+) -> SeedCanteenDay {
+    match NaiveDate::from_ymd_opt(year, month, day) {
+        Some(date) => SeedCanteenDay { date, dishes },
+        None => panic!("a seed canteen day is not in the calendar"),
+    }
+}
+
+/// The invented canteen days of the development, test and E2E seed, in the
+/// order the seed writes them, so their ids grow down the list, with the
+/// invented dishes they name.
+///
+/// The E2E suite lists them (`admin/e2e/canteen-days.spec.ts`;
+/// `admin/e2e/seed-canteen-days.ts` holds the same values, and
+/// `tests/seed/mod.rs` checks that the two agree). Their dates are in
+/// neither the date order nor its reverse, so only the server's sort by date
+/// orders them. Some are in summer time and some in winter time, so a list
+/// that took the day of the stored instant in another zone than Budapest's
+/// would show some a day early. One is a Saturday, a school day that the
+/// single-day form keeps (ADR 0018 §4.5), and one has two main dishes, whose
+/// slots put a soup between them, so the list's grouping by course has to
+/// keep their slot order (ADR 0018 §4.1). The later of the two is a dish
+/// that an earlier day of the list created, so its id is the lower one: a
+/// list that ordered them by id would show them the other way round. One day
+/// has only two dishes. Two dishes are on two days each, as the canteen
+/// reuses its dishes.
+///
+/// Every dish is invented for the seed, a plausible school menu.
+pub const SEED_CANTEEN_DAYS: &[SeedCanteenDay] = &[
+    canteen_day(
+        (2026, 9, 1),
+        &[
+            dish("Gulyásleves", DishCourse::Soup),
+            dish("Lencsefőzelék", DishCourse::MainDish),
+            dish("Palacsinta", DishCourse::Dessert),
+        ],
+    ),
+    canteen_day(
+        (2026, 12, 14),
+        &[
+            dish("Rakott krumpli", DishCourse::MainDish),
+            dish("Zöldborsóleves", DishCourse::Soup),
+            dish("Lencsefőzelék", DishCourse::MainDish),
+        ],
+    ),
+    canteen_day(
+        (2027, 1, 4),
+        &[
+            dish("Paprikás csirke", DishCourse::MainDish),
+            dish("Gulyásleves", DishCourse::Soup),
+            dish("Somlói galuska", DishCourse::Dessert),
+        ],
+    ),
+    canteen_day(
+        (2026, 10, 24),
+        &[
+            dish("Húsleves", DishCourse::Soup),
+            dish("Túrós csusza", DishCourse::MainDish),
+        ],
+    ),
+    canteen_day(
+        (2026, 3, 30),
+        &[
+            dish("Bableves", DishCourse::Soup),
+            dish("Mákos tészta", DishCourse::MainDish),
+            dish("Gyümölcsjoghurt", DishCourse::Dessert),
+        ],
+    ),
+];
+
 /// Why `Hooks::seed` refused to run. The `Display` text is the message the
 /// operator or developer sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -628,6 +964,187 @@ mod tests {
         assert_eq!(slugs.len(), titles.len() - 1);
         assert!(SEED_PAGES.iter().any(|page| page.published));
         assert!(SEED_PAGES.iter().any(|page| !page.published));
+    }
+
+    #[test]
+    fn the_seed_colleagues_fit_the_colleague_lists_tests() {
+        use crate::domain::colleagues::NAME_ORDER_PREFIX;
+        let mut names = std::collections::BTreeSet::new();
+        for colleague in SEED_COLLEAGUES {
+            assert_eq!(colleague.name.trim(), colleague.name, "{colleague:?}");
+            assert!(names.insert(colleague.name), "{colleague:?}");
+        }
+        // Two with the prefix that the order leaves out, one of them under
+        // the last letter, and one with the lower-case `dr. ` that it keeps.
+        let prefixed: Vec<&str> = SEED_COLLEAGUES
+            .iter()
+            .filter_map(|colleague| colleague.name.strip_prefix(NAME_ORDER_PREFIX))
+            .collect();
+        assert_eq!(prefixed.len(), 2, "{prefixed:?}");
+        assert!(prefixed.iter().any(|name| name.starts_with("Zs")));
+        assert_eq!(
+            SEED_COLLEAGUES
+                .iter()
+                .filter(|colleague| colleague.name.starts_with("dr. "))
+                .count(),
+            1
+        );
+        // Every heading, a colleague without jobs, and two jobs that share
+        // the accented word the search finds without its accent.
+        for category in ColleagueCategory::ALL {
+            assert!(
+                SEED_COLLEAGUES
+                    .iter()
+                    .any(|colleague| colleague.category == category),
+                "{category:?}"
+            );
+        }
+        assert!(
+            SEED_COLLEAGUES
+                .iter()
+                .any(|colleague| colleague.jobs.is_none())
+        );
+        assert_eq!(
+            SEED_COLLEAGUES
+                .iter()
+                .filter(|colleague| colleague.jobs.is_some_and(|jobs| jobs.contains("Igazgató")))
+                .count(),
+            2
+        );
+        let images: Vec<&str> = SEED_COLLEAGUES
+            .iter()
+            .filter_map(|colleague| colleague.image)
+            .collect();
+        assert_eq!(images, [SEED_COLLEAGUE_IMAGE]);
+        assert!(crate::domain::media_rules::is_entity_image_name(
+            SEED_COLLEAGUE_IMAGE
+        ));
+    }
+
+    #[test]
+    fn the_seed_events_are_storable_and_fit_the_event_lists_tests() {
+        use chrono::{NaiveTime, Offset, TimeZone};
+
+        use crate::domain::{budapest, input::is_color};
+
+        let mut titles = std::collections::BTreeSet::new();
+        let mut starts = std::collections::BTreeSet::new();
+        let mut offsets = std::collections::BTreeSet::new();
+        for event in SEED_EVENTS {
+            assert_eq!(event.title.trim(), event.title, "{event:?}");
+            assert!(titles.insert(event.title), "{event:?}");
+            assert!(is_color(event.color), "{event:?}");
+            // The checks of the `events` table: both wall times have an
+            // instant, and the end is not before the start.
+            let start = budapest::wall_to_instant(event.starts_at).expect("a start");
+            let end = budapest::wall_to_instant(event.ends_at).expect("an end");
+            assert!(end >= start, "{event:?}");
+            starts.insert(start);
+            offsets.insert(
+                budapest::ZONE
+                    .offset_from_utc_datetime(&start.naive_utc())
+                    .fix()
+                    .local_minus_utc(),
+            );
+        }
+        // Two share a start; summer time and winter time are both there.
+        assert_eq!(starts.len(), SEED_EVENTS.len() - 1);
+        assert_eq!(offsets, [3600, 7200].into());
+        // A whole-day event, 00:00 to 23:59 of one day, without a
+        // description (EVT-03).
+        let midnight = NaiveTime::MIN;
+        let last_minute = NaiveTime::from_hms_opt(23, 59, 0).expect("23:59");
+        assert!(SEED_EVENTS.iter().any(|event| {
+            event.starts_at.time() == midnight
+                && event.ends_at == event.starts_at.date().and_time(last_minute)
+                && event.description.is_none()
+        }));
+        // Two descriptions share the word the search finds without accents.
+        assert_eq!(
+            SEED_EVENTS
+                .iter()
+                .filter(|event| event
+                    .description
+                    .is_some_and(|text| text.contains("aulában")))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn the_seed_canteen_days_are_storable_and_fit_the_canteen_lists_tests() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use chrono::{Datelike, Offset, TimeZone, Weekday};
+
+        use crate::domain::{budapest, dishes::DishInput};
+
+        let mut dates = BTreeSet::new();
+        let mut offsets = BTreeSet::new();
+        let mut courses_of_name = BTreeMap::new();
+        for day in SEED_CANTEEN_DAYS {
+            // One live day per date (ADR 0018 §4.1), each with a midnight
+            // that backend3 stores.
+            assert!(dates.insert(day.date), "{day:?}");
+            let midnight = budapest::date_to_stored_midnight(day.date).expect("storable");
+            offsets.insert(
+                budapest::ZONE
+                    .offset_from_utc_datetime(&midnight.naive_utc())
+                    .fix()
+                    .local_minus_utc(),
+            );
+            // 2 or 3 dishes (CAN-02), each at most once a day (the join
+            // table's primary key), and each a dish the dish form would save.
+            assert!((2..=3).contains(&day.dishes.len()), "{day:?}");
+            let names: BTreeSet<_> = day.dishes.iter().map(|dish| dish.name).collect();
+            assert_eq!(names.len(), day.dishes.len(), "{day:?}");
+            for dish in day.dishes {
+                DishInput::check(dish.name, Some(dish.course)).expect("a valid dish");
+                // A name names one dish of the seed: one course.
+                assert_eq!(
+                    *courses_of_name.entry(dish.name).or_insert(dish.course),
+                    dish.course,
+                    "{dish:?}"
+                );
+            }
+        }
+        // Neither in date order nor in its reverse.
+        let written: Vec<_> = SEED_CANTEEN_DAYS.iter().map(|day| day.date).collect();
+        let mut ordered = written.clone();
+        ordered.sort_unstable();
+        assert_ne!(written, ordered);
+        ordered.reverse();
+        assert_ne!(written, ordered);
+        // Summer time and winter time are both there, and so is a Saturday.
+        assert_eq!(offsets, [3600, 7200].into());
+        assert!(
+            SEED_CANTEEN_DAYS
+                .iter()
+                .any(|day| day.date.weekday() == Weekday::Sat)
+        );
+        // A day with two main dishes on either side of its soup, a day with
+        // two dishes, and a dish on two days.
+        let (index, two_mains) = SEED_CANTEEN_DAYS
+            .iter()
+            .enumerate()
+            .find(|(_, day)| {
+                let courses: Vec<_> = day.dishes.iter().map(|dish| dish.course).collect();
+                courses == [DishCourse::MainDish, DishCourse::Soup, DishCourse::MainDish]
+            })
+            .expect("a day with two main dishes");
+        // The seed creates a day's missing dishes in slot order, day by day,
+        // so the later main dish has the lower id only when an earlier day
+        // created it and the earlier one is new: then neither the list's E2E
+        // test nor the seed's own can pass with the dishes ordered by id.
+        let earlier: Vec<_> = SEED_CANTEEN_DAYS[..index]
+            .iter()
+            .flat_map(|day| day.dishes)
+            .collect();
+        assert!(earlier.contains(&&two_mains.dishes[2]), "{two_mains:?}");
+        assert!(!earlier.contains(&&two_mains.dishes[0]), "{two_mains:?}");
+        assert!(SEED_CANTEEN_DAYS.iter().any(|day| day.dishes.len() == 2));
+        let uses = SEED_CANTEEN_DAYS.iter().flat_map(|day| day.dishes).count();
+        assert!(courses_of_name.len() < uses);
     }
 
     proptest! {

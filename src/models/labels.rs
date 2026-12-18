@@ -21,7 +21,8 @@
 //! save can set the name and the colour and nothing else (parity SHR-10).
 //! Each writes the row, then the label's next revision
 //! ([`LabelRevision`], built from the stored row) and the `create` or
-//! `update` entry that names it and, for an update, its changed fields,
+//! `update` entry (`revert` for an edit that was loaded from an earlier
+//! revision) that names it and, for an edit, its changed fields,
 //! through `revisions::record_save`, in the caller's transaction (ADR 0011
 //! §4, §5, §7): a failure of any part fails the save, and the caller's
 //! rollback leaves nothing behind.
@@ -32,6 +33,20 @@
 //! its name. Labels are tags, so nothing refuses a label's delete (ADR 0011
 //! §3), and a label owns no file. A restore takes the name back, so the
 //! live-name index below may refuse it like a save.
+//!
+//! **The label's posts** (parity LBL-04; ADR 0011 §3, §6). The delete and the
+//! restore change the label's row only: its links to posts
+//! (`super::post_labels`) stay as they are, so a restore brings every one of
+//! them back. Only the purge removes them, through the foreign key's `ON
+//! DELETE CASCADE` (the migration `m20261207_200000_posts`), in the purge's
+//! statement; the posts themselves, their `updated_at` and their revisions
+//! stay as they are, because ADR 0011 §6 lists what a label's purge deletes and
+//! nothing else. While the label is in the trash, a public read leaves it out
+//! of every post's labels: such a read takes a post's labels only through
+//! [`Model::find_live_of_posts`]. The question of the admin's delete warns with
+//! [`Model::live_post_count`], the number of live posts that carry the label,
+//! and that of a delete of several selected labels with
+//! [`Model::live_post_count_of_any`], those that carry at least one of them.
 //!
 //! **The audit columns** (ADR 0011 §2): `created_by` and `updated_by` are
 //! the actor's user id, NULL for the system; the instants are PostgreSQL's
@@ -59,15 +74,20 @@
 //! `Cargo.toml`): a label goes out only through
 //! `crate::dtos::admin::labels::LabelResponse`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use loco_rs::prelude::*;
 use sea_orm::{
-    DatabaseConnection, DatabaseTransaction, Select, TransactionSession, sea_query::Func,
+    DatabaseConnection, DatabaseTransaction, DbBackend, IntoSimpleExpr, Select, Statement,
+    TransactionSession, sea_query::Func,
 };
 
 pub use super::_entities::labels::{ActiveModel, Column, Entity, Model};
 use super::{
     list_page::{self, Page},
+    post_labels,
     revisions::{self, Save},
+    stale_save::Versioned,
     trash::{self, Deletion, Trashable},
     unique_index,
 };
@@ -87,6 +107,20 @@ pub type Labels = Entity;
 /// `deleted_at IS NULL` (the migration `m20261115_090000_labels`). Its
 /// refusal of a write is the `409` of a label save or restore.
 pub const LIVE_NAME_INDEX: &str = "labels_live_lower_name_key";
+
+/// The number of live posts, drafts included, that carry the label of the row
+/// in a select of `labels`: a correlated subquery over `post_labels` that
+/// leaves the posts in the trash out (`posts.deleted_at IS NULL`, ADR 0011
+/// §3). Zero for a label without such a post, never NULL.
+const LIVE_POST_COUNT_SQL: &str = "(SELECT count(*) FROM post_labels \
+     JOIN posts ON posts.id = post_labels.post_id \
+     WHERE post_labels.label_id = labels.id AND posts.deleted_at IS NULL)";
+
+/// `post_labels.post_id = ANY($1)`: whether a link's post is one of the ids
+/// that `$1` lists, as a `bigint[]`. One array parameter, however many posts,
+/// so a long list never meets PostgreSQL's limit of 65,535 bind parameters,
+/// as an `IN (...)` with one parameter per id would.
+const LINK_OF_POSTS_SQL: &str = "post_labels.post_id = ANY($1)";
 
 /// `lower(name) = lower($1)`: whether a label's name equals `name` but for
 /// case, the comparison of the live labels' unique index on `lower(name)`
@@ -111,6 +145,10 @@ impl Trashable for Entity {
     fn entry_label(record: &Model) -> Option<String> {
         Some(record.name.clone())
     }
+
+    fn label_expr() -> Option<Expr> {
+        Some(Column::Name.into_simple_expr())
+    }
 }
 
 /// Why [`ActiveModel::edit`] refused a label before it wrote anything. A
@@ -123,6 +161,21 @@ pub enum EditLabelError {
          (`into_active_model`)"
     )]
     NoId,
+}
+
+/// Every update of a label states the version that it is based on (ADR 0064).
+impl Versioned for Entity {
+    fn live_rows() -> sea_orm::Select<Self> {
+        Model::find_live()
+    }
+
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn updated_at_column() -> Column {
+        Column::UpdatedAt
+    }
 }
 
 #[async_trait::async_trait]
@@ -222,6 +275,144 @@ impl Model {
             .one(db)
             .await?
             .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// How many live posts, drafts included, carry the live label `id`: the
+    /// number with which the question of the admin's delete warns („Ezt a
+    /// címkét N élő bejegyzés használja.”, ADR 0011 §3).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the label's id.
+    ///
+    /// One statement reads the label and counts its posts, so the number is
+    /// that of the label as the statement found it. A post in the trash keeps
+    /// its link but does not count; it counts again once it is restored.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no live label has the id, so a
+    /// label in the trash reads like a missing one, as for
+    /// [`Self::find_live_by_id`]; a database error otherwise.
+    pub async fn live_post_count<C>(db: &C, id: i64) -> ModelResult<i64>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_live()
+            .select_only()
+            .expr_as(Expr::cust(LIVE_POST_COUNT_SQL), "live_posts")
+            .filter(Column::Id.eq(id))
+            .into_tuple::<i64>()
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// How many live posts, drafts included, carry at least one of the live
+    /// labels `ids`: the number with which the question of a delete of
+    /// several selected labels warns („A kijelölt címkéket N élő bejegyzés
+    /// használja.”, ADR 0011 §3, ADR 0056 §3).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `ids`: the labels, as `crate::domain::labels::usage_ids` read them.
+    ///   An empty set sends no query and counts nothing.
+    ///
+    /// A post that carries several of the labels counts once, because it is
+    /// one post that loses them. An id of a label in the trash, or of none,
+    /// adds nothing and is no error: the delete that the question leads to
+    /// takes each label on its own and refuses those itself (ADR 0056 §2). A
+    /// post in the trash keeps its links but does not count. One statement
+    /// reads it all, so the number is that of one moment.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn live_post_count_of_any<C>(db: &C, ids: &BTreeSet<i64>) -> ModelResult<i64>
+    where
+        C: ConnectionTrait,
+    {
+        /// The number of live posts, drafts included, that carry at least
+        /// one of the live labels whose ids `$1` lists, as a `bigint[]`:
+        /// each post counted once, however many of them it carries. Neither
+        /// a post nor a label in the trash counts (ADR 0011 §3). The ids are
+        /// one array parameter, so their number never meets PostgreSQL's
+        /// limit of 65,535 bind parameters. It stays in this body, because
+        /// the live-row finder lint of `tests/architecture.rs` looks for the
+        /// trash filter in the finder's own body.
+        const LIVE_POST_COUNT_OF_ANY_SQL: &str = "SELECT count(*) FROM posts \
+             WHERE posts.deleted_at IS NULL AND EXISTS (SELECT 1 FROM post_labels \
+             JOIN labels ON labels.id = post_labels.label_id \
+             WHERE post_labels.post_id = posts.id AND labels.deleted_at IS NULL \
+             AND post_labels.label_id = ANY($1))";
+
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<i64> = ids.iter().copied().collect();
+        let row = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                LIVE_POST_COUNT_OF_ANY_SQL,
+                [ids.into()],
+            ))
+            .await?
+            // `count(*)` without `GROUP BY` always answers one row.
+            .ok_or(ModelError::EntityNotFound)?;
+        Ok(row.try_get_by_index::<i64>(0)?)
+    }
+
+    /// The live labels of each of the posts `post_ids`, by post, and each
+    /// post's by label id, descending, as the public API orders them
+    /// (public-api.md §6.1, parity POS-H17): the read through which a public
+    /// answer takes its posts' labels, so that a label in the trash is left
+    /// out of every post's labels while its links stay (ADR 0011 §3, parity
+    /// LBL-04, LBL-05). One query serves a whole page of posts (public-api.md
+    /// §7.1, point 4).
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `post_ids`: the posts, which the caller has read with its own finder
+    ///   of the posts it may show, usually a page: this one does not look at
+    ///   the posts' state. A repeated id counts once; an empty list sends no
+    ///   query. The ids go to the database as one array parameter, so no
+    ///   number of them meets PostgreSQL's limit of bind parameters.
+    ///
+    /// A post without a live label has no entry, so the caller takes an empty
+    /// list for it.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn find_live_of_posts<C>(
+        db: &C,
+        post_ids: &[i64],
+    ) -> ModelResult<BTreeMap<i64, Vec<Self>>>
+    where
+        C: ConnectionTrait,
+    {
+        let mut labels: BTreeMap<i64, Vec<Self>> = BTreeMap::new();
+        if post_ids.is_empty() {
+            return Ok(labels);
+        }
+        let posts: Vec<i64> = post_ids
+            .iter()
+            .copied()
+            .collect::<BTreeSet<i64>>()
+            .into_iter()
+            .collect();
+        // The filter on the link turns the left join into an inner one, so
+        // every row has its link.
+        let rows = Self::find_live()
+            .find_also_related(post_labels::Entity)
+            .filter(Expr::cust_with_values(LINK_OF_POSTS_SQL, [posts]))
+            .order_by_asc(post_labels::Column::PostId)
+            .order_by_desc(Column::Id)
+            .all(db)
+            .await?;
+        for (label, link) in rows {
+            if let Some(link) = link {
+                labels.entry(link.post_id).or_default().push(label);
+            }
+        }
+        Ok(labels)
     }
 
     /// One page of the live labels and their total, as a checked list
@@ -362,7 +553,7 @@ impl Model {
         .insert(txn)
         .await
         .map_err(|error| unique_index::conflict_or_error(error, LIVE_NAME_INDEX))?;
-        record_save(txn, actor, &label, Reason::Create, request_id).await?;
+        record_save(txn, actor, &label, Reason::Create, None, request_id).await?;
         Ok(label)
     }
 
@@ -379,9 +570,10 @@ impl Model {
 
 impl ActiveModel {
     /// Saves `input` over this live label as `actor`: the row, then its
-    /// next revision and the `update` entry with the names of the fields
-    /// that changed since the latest revision, in `txn` (ADR 0011 §7), and
-    /// returns the stored row.
+    /// next revision and the `update` entry (`revert` for a save that was
+    /// loaded from an earlier revision) with the names of the fields that
+    /// changed since the latest revision, in `txn` (ADR 0011 §7), and returns
+    /// the stored row.
     ///
     /// - `self`: the label, from a stored row (`into_active_model`). Only
     ///   its `id` is read: the columns the edit writes come from `input`, so
@@ -391,6 +583,9 @@ impl ActiveModel {
     /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
     ///   [`Actor::System`]. `created_at` and `created_by` stay as they are.
     /// - `input`: the checked name and colour.
+    /// - `revert_of`: the number of the revision that the editor loaded into
+    ///   the form before this save, if any (ADR 0011 §4, "Revert"), as the
+    ///   request gave it.
     /// - `request_id`: Loco's request id, written on the revision and the
     ///   entry; `None` outside a request.
     ///
@@ -409,14 +604,16 @@ impl ActiveModel {
     /// - [`ModelError::EntityAlreadyExists`] when another live label already
     ///   has the name, compared without regard to case ([`LIVE_NAME_INDEX`]);
     ///   `txn` is aborted then, and only a rollback is left to do;
-    /// - every error of `revisions::record_save`, among them a refused
-    ///   activity entry;
+    /// - every error of `revisions::record_save`, among them a `revert_of`
+    ///   that names no revision of the label
+    ///   (`revisions::unknown_revert_of`) and a refused activity entry;
     /// - [`ModelError::DbErr`] when another statement fails.
     pub async fn edit(
         self,
         txn: &DatabaseTransaction,
         actor: Actor,
         input: &LabelInput,
+        revert_of: Option<i32>,
         request_id: Option<String>,
     ) -> ModelResult<Model> {
         let id = match self.id {
@@ -441,13 +638,22 @@ impl ActiveModel {
             .into_iter()
             .next()
             .ok_or(ModelError::EntityNotFound)?;
-        record_save(txn, actor, &label, Reason::Update, request_id).await?;
+        record_save(
+            txn,
+            actor,
+            &label,
+            Reason::of_edit(revert_of),
+            revert_of,
+            request_id,
+        )
+        .await?;
         Ok(label)
     }
 
     /// Moves this live label to the trash as `actor`, with a `delete` entry
     /// ([`trash::move_to_trash`]), and returns the stored row. The name is
-    /// free for another label from then on.
+    /// free for another label from then on. Its links to posts stay, and so
+    /// does every post (ADR 0011 §3).
     ///
     /// - `self`: the label, from a stored row; only its `id` is read.
     /// - `txn`: the delete's transaction; the caller commits it, or rolls it
@@ -503,7 +709,9 @@ impl ActiveModel {
 
     /// Deletes this trashed label for good as `actor`, with its revisions
     /// and a `purge` entry that keeps its name ([`trash::purge`]), and
-    /// returns the row as it was.
+    /// returns the row as it was. Its links to posts go with the row, through
+    /// the foreign key's `ON DELETE CASCADE` (ADR 0011 §6); the posts stay as
+    /// they are.
     ///
     /// - `self`: the label, from a stored row; only its `id` is read.
     /// - `txn`: the **outermost** transaction of the purge, which becomes a
@@ -535,13 +743,15 @@ impl ActiveModel {
 /// - `actor`: who saved it.
 /// - `label`: the stored row after the write; the snapshot is built from
 ///   it, so the revision is the record as the database holds it.
-/// - `reason`: [`Reason::Create`] or [`Reason::Update`].
+/// - `reason`: [`Reason::Create`], or an edit's [`Reason::of_edit`].
+/// - `revert_of`: the revision that a revert was loaded from.
 /// - `request_id`: Loco's request id, if any.
 async fn record_save(
     txn: &DatabaseTransaction,
     actor: Actor,
     label: &Model,
     reason: Reason,
+    revert_of: Option<i32>,
     request_id: Option<String>,
 ) -> ModelResult<()> {
     let snapshot = label.revision_snapshot();
@@ -549,6 +759,7 @@ async fn record_save(
         txn,
         actor,
         Save {
+            revert_of,
             label: Some(label.name.clone()),
             request_id,
             ..Save::new(label.id, reason, &snapshot)

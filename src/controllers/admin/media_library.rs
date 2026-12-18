@@ -45,14 +45,9 @@
 //! All three ask for `manage media` ([`MANAGE`]); the route table checks it
 //! before a handler runs.
 //!
-//! An upload writes a `media_upload` activity entry. A new folder writes none
-//! yet: two ADRs disagree, and the maintainer decided for an entry (research:
-//! DECISIONS R41 (D190)), which needs a migration and comes in its own slice.
-//! ADR 0015 §5 lists "Create folder" among the operations and asks for an
-//! entry for every one ("Audit"). ADR 0011 limits the media library's entries
-//! to "every upload, rename, move, delete, restore and purge" (§1, the media
-//! library row), and its actions (§5), which the database checks, have none
-//! for a new folder. Until then, the handler logs the account and the path.
+//! Every change writes an activity entry (ADR 0015 §5, "Audit"): a new folder
+//! `media_folder_create` (ADR 0053), an upload `media_upload`. A change whose
+//! entry cannot be written is undone and answered with a `500`.
 
 use axum::{
     Extension, Json,
@@ -68,10 +63,11 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use super::{
     envelope_response, error_response, json_rejection_response,
     media::{self, FILE_PART, MediaUploads, media_uploads, upload_error_response},
+    request_id_of,
     session::AdminSession,
 };
 use crate::{
-    controllers::metrics::uploads::UploadOutcome,
+    controllers::{error::HandlerResult, metrics::uploads::UploadOutcome},
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
@@ -171,7 +167,7 @@ fn library(ctx: &AppContext) -> Result<MediaLibrary> {
 /// not mounted), `uploads` is a file or a link, or the file system fails; the
 /// log names the setting.
 #[debug_handler]
-pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Result<Response> {
+pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> HandlerResult {
     let path = match list_query::only_parameter(raw.as_deref(), PATH_PARAMETER) {
         Ok(path) => path,
         Err(error) => return Ok(envelope_response(list_query_error_envelope(&error))),
@@ -188,34 +184,37 @@ pub async fn list(State(ctx): State<AppContext>, RawQuery(raw): RawQuery) -> Res
         };
     let library = library(&ctx)?;
     match media_library::list(&library.media, &folder).await {
-        Ok(entries) => format::json(ListResponse::whole(
+        Ok(entries) => Ok(format::json(ListResponse::whole(
             entries
                 .iter()
                 .map(|entry| library.response(entry))
                 .collect(),
-        )),
+        ))?),
         Err(LibraryError::NotFound) => Ok(error_response(ErrorCode::NotFound)),
-        Err(error) => Err(Error::Message(error.to_string())),
+        Err(error) => Err(Error::Message(error.to_string()).into()),
     }
 }
 
 /// `POST /api/admin/media/folders`: creates a folder and answers `201` with
 /// it.
 ///
-/// - `ctx`: the application context; the handler takes the
+/// - `ctx`: the application context; the handler takes the database and the
 ///   [`MediaLibrary`] from it.
-/// - `session`: the checked admin session, for the log line.
+/// - `session`: the checked admin session, for the activity entry.
+/// - `request_id`: Loco's request id, for the activity entry.
 /// - `body`: the JSON body, or why axum could not read it.
 ///
 /// # Errors
 ///
-/// An internal error (`500`), as for [`list`].
+/// An internal error (`500`), as for [`list`], or when the activity entry
+/// cannot be written.
 #[debug_handler]
 pub async fn create_folder(
     State(ctx): State<AppContext>,
     session: AdminSession,
+    request_id: Option<Extension<LocoRequestId>>,
     body: std::result::Result<Json<MediaFolderRequest>, JsonRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return Ok(json_rejection_response(&rejection)),
@@ -234,20 +233,29 @@ pub async fn create_folder(
         Err(error) => return Ok(envelope_response(new_name_envelope(NAME_FIELD, error))),
     };
     let library = library(&ctx)?;
-    match media_library::create_folder(&library.media, &parent, &name).await {
-        Ok(entry) => {
-            tracing::info!(user_id = session.user.id, path = %entry.path, "media folder created");
-            format::render()
-                .status(StatusCode::CREATED)
-                .json(library.response(&entry))
-        }
+    let created = media_library::create_folder(
+        &ctx.db,
+        Actor::User(session.user.id),
+        request_id_of(request_id),
+        &library.media,
+        &parent,
+        &name,
+    )
+    .await;
+    match created {
+        Ok(entry) => Ok(format::render()
+            .status(StatusCode::CREATED)
+            .json(library.response(&entry))?),
         Err(LibraryError::NotFound) => Ok(error_response(ErrorCode::NotFound)),
         Err(LibraryError::NameTaken) => Ok(envelope_response(name_conflict_envelope(
             ErrorCode::MediaNameTaken,
             NAME_FIELD,
             name.as_str(),
         ))),
-        Err(error) => Err(Error::Message(error.to_string())),
+        // The entry's own error, so that a database failure is logged by its
+        // kind and constraint (`crate::controllers::error`).
+        Err(LibraryError::Entry(error)) => Err(error.into()),
+        Err(error) => Err(Error::Message(error.to_string()).into()),
     }
 }
 
@@ -279,7 +287,7 @@ impl UploadFailure {
                 StoreError::FileExists(_) | StoreError::Library(LibraryError::NameTaken),
                 _,
             ) => UploadOutcome::Conflict,
-            Self::Store(StoreError::Library(_) | StoreError::Entry(_), _) => UploadOutcome::Failed,
+            Self::Store(StoreError::Library(_), _) => UploadOutcome::Failed,
         }
     }
 
@@ -289,7 +297,7 @@ impl UploadFailure {
     ///
     /// An internal error (`500`) for a failure inside backend3 or on the
     /// volume.
-    fn response(self) -> Result<Response> {
+    fn response(self) -> HandlerResult {
         let conflict = |code, name: &str| {
             Ok(envelope_response(name_conflict_envelope(
                 code, FILE_PART, name,
@@ -309,7 +317,9 @@ impl UploadFailure {
             Self::Store(StoreError::Library(LibraryError::NotFound), _) => {
                 Ok(error_response(ErrorCode::NotFound))
             }
-            Self::Store(error, _) => Err(Error::Message(error.to_string())),
+            // As in `create_folder`: the entry's own error, for its log line.
+            Self::Store(StoreError::Library(LibraryError::Entry(error)), _) => Err(error.into()),
+            Self::Store(error, _) => Err(Error::Message(error.to_string()).into()),
         }
     }
 }
@@ -336,12 +346,12 @@ pub async fn upload(
     request_id: Option<Extension<LocoRequestId>>,
     query: std::result::Result<Query<MediaUploadQuery>, QueryRejection>,
     multipart: std::result::Result<Multipart, MultipartRejection>,
-) -> Result<Response> {
+) -> HandlerResult {
     let library = library(&ctx)?;
     let uploads = media_uploads(&ctx)?;
     let uploader = Uploader {
         actor: Actor::User(session.user.id),
-        request_id: request_id.map(|Extension(id)| id.get().to_owned()),
+        request_id: request_id_of(request_id),
     };
     let record = uploads.metrics.start();
     match store_upload(&ctx.db, &uploads, uploader, query, multipart).await {
@@ -356,9 +366,9 @@ pub async fn upload(
             } else {
                 StatusCode::CREATED
             };
-            format::render()
+            Ok(format::render()
                 .status(status)
-                .json(library.response(&stored.entry))
+                .json(library.response(&stored.entry))?)
         }
         Err(failure) => {
             record.end(failure.outcome());

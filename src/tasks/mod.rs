@@ -11,7 +11,12 @@
 //!
 //! `import_mysql`, the legacy import, exists only with the default Cargo
 //! feature `import-mysql` (data-migration.md §3.3).
+//!
+//! `create_account` runs by hand only, never in a `CronJob`. Two runs with
+//! the same address leave what one leaves: the second is refused and writes
+//! nothing.
 
+pub mod create_account;
 #[cfg(feature = "import-mysql")]
 pub mod import_mysql;
 pub mod purge_login_throttle;

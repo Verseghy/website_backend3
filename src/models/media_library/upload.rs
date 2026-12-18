@@ -49,15 +49,14 @@ use std::{
 };
 
 use futures_util::Stream;
-use loco_rs::model::ModelError;
 use rustix::{
     fs::{self as at, AtFlags, Dir, FileType, Mode, RenameFlags},
     io::Errno,
 };
-use sea_orm::{DatabaseConnection, TransactionTrait as _};
+use sea_orm::DatabaseConnection;
 use unicode_normalization::UnicodeNormalization as _;
 
-use super::{Entry, LibraryError, Volume};
+use super::{Entry, LibraryError, Volume, commit_entry};
 use crate::{
     domain::{
         activity::{Action, Actor, media_details},
@@ -160,17 +159,14 @@ pub enum StoreError {
     /// be refused then ([`OnConflict::Refuse`]). Holds the file's name.
     #[error("the folder already has the file {0}")]
     FileExists(String),
-    /// The folder is missing, its entry of this name is no file, or the file
-    /// system failed.
+    /// The folder is missing, its entry of this name is no file, the file
+    /// system failed, or the activity entry could not be written.
     #[error(transparent)]
     Library(#[from] LibraryError),
     /// The image was refused, the volume is nearly full, or a staging step
     /// failed.
     #[error(transparent)]
     Upload(#[from] UploadError),
-    /// The activity entry could not be written; the upload was undone.
-    #[error("the activity entry of the upload could not be written: {0}")]
-    Entry(#[from] ModelError),
 }
 
 /// Streams one uploaded file into the staging directory and checks its type
@@ -385,23 +381,13 @@ pub async fn store_file(
     let path = placement.entry.path.as_str();
     let old_path = placement.replaced.then_some(path);
     let entry = activity_log::Entry {
-        details: Some(media_details(old_path, Some(path), stored_bytes)),
+        details: Some(media_details(old_path, Some(path), Some(stored_bytes))),
         request_id: uploader.request_id,
         ..activity_log::Entry::new(Action::MediaUpload)
     };
     // An error from here on drops the placement, which undoes it, and so
     // does a dropped request until the commit.
-    let txn = db.begin().await.map_err(ModelError::from)?;
-    activity_log::record(&txn, uploader.actor, entry).await?;
-    // The first poll of `commit` sends the COMMIT: the insert above has read
-    // its whole answer, so nothing is left to wait for (sqlx 0.9
-    // `PgConnection::run`). A request that is dropped while it waits for the
-    // answer therefore leaves a committed entry, and the file must stay.
-    placement.kept = true;
-    if let Err(error) = txn.commit().await {
-        placement.kept = false;
-        return Err(ModelError::from(error).into());
-    }
+    commit_entry(db, uploader.actor, entry, &mut placement.kept).await?;
 
     Ok(StoredFile {
         replaced: placement.replaced,

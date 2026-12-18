@@ -31,6 +31,7 @@ pub struct Model {
     pub updated_by: Option<i64>,
     pub deleted_at: Option<DateTimeWithTimeZone>,
     pub deleted_by: Option<i64>,
+    pub temp_password_issued_by: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -41,6 +42,8 @@ pub enum Relation {
     Revisions,
     #[sea_orm(has_many = "super::user_permissions::Entity")]
     UserPermissions,
+    #[sea_orm(has_many = "super::user_recovery_codes::Entity")]
+    UserRecoveryCodes,
     #[sea_orm(has_many = "super::user_roles::Entity")]
     UserRoles,
     #[sea_orm(
@@ -50,10 +53,18 @@ pub enum Relation {
         on_update = "NoAction",
         on_delete = "Restrict"
     )]
-    SelfRef3,
+    SelfRef4,
     #[sea_orm(
         belongs_to = "Entity",
         from = "Column::DeletedBy",
+        to = "Column::Id",
+        on_update = "NoAction",
+        on_delete = "Restrict"
+    )]
+    SelfRef3,
+    #[sea_orm(
+        belongs_to = "Entity",
+        from = "Column::TempPasswordIssuedBy",
         to = "Column::Id",
         on_update = "NoAction",
         on_delete = "Restrict"
@@ -84,6 +95,12 @@ impl Related<super::revisions::Entity> for Entity {
 impl Related<super::user_permissions::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::UserPermissions.def()
+    }
+}
+
+impl Related<super::user_recovery_codes::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::UserRecoveryCodes.def()
     }
 }
 

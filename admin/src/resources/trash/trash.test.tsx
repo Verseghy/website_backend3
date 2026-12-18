@@ -13,7 +13,6 @@ import { toast } from "sonner"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { AccessAction } from "@/bindings/AccessAction"
-import type { LabelResponse } from "@/bindings/LabelResponse"
 import { hu } from "@/i18n/hu"
 import { accessChecksAnswered } from "@/test/access-checks"
 import {
@@ -22,10 +21,11 @@ import {
   LABEL_EDITOR,
   mountLabelsAdmin,
   refusal,
+  type LabelFixture,
 } from "@/test/labels-admin"
 
 /** Two live labels and two in the trash, all invented. */
-const LABELS: readonly LabelResponse[] = [
+const LABELS: readonly LabelFixture[] = [
   { id: 1, name: "Hírek", color: "#1E88E5" },
   { id: 2, name: "Sport", color: "#E53935" },
   { id: 3, name: "Régi ünnep", color: "#43A047", deleted: DELETION },
@@ -237,7 +237,7 @@ describe("„Törlés” in a list", () => {
     expect(screen.queryByRole("button", { name: UNDO })).toBeNull()
   })
 
-  it("says why „Visszavonás” was refused, with the name in the way", async () => {
+  it("says why „Visszavonás” was refused, with the name in the way, until the notice is closed", async () => {
     expectLoggedRejection()
     const { api } = mount("/admin/labels")
     await clickInRow("Sport", DELETE)
@@ -251,9 +251,12 @@ describe("„Törlés” in a list", () => {
         hu.errors["label.restore_name_taken"].replace("%{name}", "SPORT")
       )
     ).toBeInTheDocument()
+    expect(toast.getToasts()).toEqual([
+      expect.objectContaining({ duration: Infinity, position: "top-center" }),
+    ])
   })
 
-  it("says why a delete was refused, and reads the list again", async () => {
+  it("says why a delete was refused, for the usual time, and reads the list again", async () => {
     expectLoggedRejection()
     const { api } = mount("/admin/labels")
     await rowOf("Sport")
@@ -262,6 +265,13 @@ describe("„Törlés” in a list", () => {
     await clickInRow("Sport", DELETE)
     await confirm(DELETE)
     expect(await screen.findByText(hu.errors.not_found)).toBeInTheDocument()
+    // Without a duration of its own the notice closes by itself.
+    expect(toast.getToasts()).toEqual([
+      expect.objectContaining({
+        title: hu.errors.not_found,
+        duration: undefined,
+      }),
+    ])
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(api.listQueries().length).toBeGreaterThan(before)
     expect(screen.queryByRole("button", { name: UNDO })).toBeNull()

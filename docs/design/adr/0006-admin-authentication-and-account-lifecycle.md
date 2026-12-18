@@ -1,6 +1,6 @@
 # 0006. Admin authentication and account lifecycle
 
-- Status: Amended by [0040](0040-local-seed-account-and-every-db-seed-refused-in-production.md) (2026-11-01) and by [0044](0044-cookie-authenticated-admin-writes-need-the-admin-origin.md) (2026-11-15)
+- Status: Amended by [0040](0040-local-seed-account-and-every-db-seed-refused-in-production.md) (2026-11-01), by [0044](0044-cookie-authenticated-admin-writes-need-the-admin-origin.md) (2026-11-15), by [0061](0061-a-different-password-in-a-forced-password-change.md) (2026-12-08), by [0062](0062-credentials-only-for-accounts-with-no-more-rights-than-the-issuer.md) and [0069](0069-the-current-password-to-turn-two-factor-sign-in-on.md) (2026-12-09), by [0070](0070-temporary-passwords-checked-at-sign-in-and-ending-the-lock.md) and [0071](0071-sign-in-locks-cleared-only-for-others-with-no-more-rights.md) (2026-12-10) and by [0078](0078-two-factor-sign-in-reset-only-for-others-with-no-more-rights.md) (2026-12-11)
 - Decision questions: Q5, Q10a, Q10b, Q10c, Q10d, Q10e (10e was added during the design review; it has no entry in the question list)
 
 ## Context
@@ -199,8 +199,11 @@ stateDiagram-v2
 | `last_login_at` (timestamptz, NULL until the first login, [ADR 0010](0010-all-instants-stored-as-timestamptz.md)) | Shown in the users list as "Utolsó belépés", sortable. The list can be filtered by "never signed in" and by "last sign-in before a date". This is how stale accounts, such as last year's student writers, are found and switched off |
 | Authorship and history | Deactivated, trashed and anonymised users keep every `created_by` and `updated_by` reference, every revision they authored and every activity entry. Anonymisation deletes only the revisions of their own user record and clears the IP address of their own sign-in and account entries ([ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §6). Deactivated and trashed users still show their name, marked as inactive |
 | Own account ("Fiókom") | Every active user can change their name, change their e-mail address (with the current password), change their password, and manage two-factor. No permission is needed |
+| Avatar in the user menu (parity AUTH-08) | The initials of the name, made in the browser; no image and no request |
 | Safety guards ([ADR 0007](0007-authorization-four-roles-enforced-on-every-operation.md)) | Nobody can deactivate, delete or change the roles of their own account. The last active holder of the `admin` role cannot be deactivated, deleted or lose that role |
 | Anonymised (`anonymised_at` set) | Permanent delete sets it ([ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §6). The row keeps `deleted_at`, has `active = false`, and cannot be restored. It does not appear in the trash. Two CHECK constraints enforce this shape (below) |
+
+The avatar is the maintainer's answer of 2026-10-25. Asked "Should the user-menu avatar be initials rendered locally, a Gravatar image, or nothing?", the maintainer answered "Initials" (decision-register item D11; research: DECISIONS R9).
 
 **Import ([ADR 0017](0017-legacy-data-import-normalisation-and-defect-resolution.md)).** All 40 accounts are imported with their ids preserved and a new UUID `pid`. Each keeps its bcrypt hash and starts with `active = true`, `last_login_at = NULL`, `token_version = 0` and two-factor off. Roles and the 4 direct permission grants are mapped as described in [ADR 0007](0007-authorization-four-roles-enforced-on-every-operation.md). The importer drops the orphaned role assignment, the `remember_token` column and the `password_resets` table.
 
@@ -321,7 +324,7 @@ Follow-up work and what must be true in code and tests:
 
 ## References
 
-- research: DECISIONS 5, 10a, 10b, 10c, 10d, 10e, 33, 35 and 42 (2026-10-24); DECISIONS R9, decision-register item D07 (answer of 2026-10-25: the four section 8 defaults kept)
+- research: DECISIONS 5, 10a, 10b, 10c, 10d, 10e, 33, 35 and 42 (2026-10-24); DECISIONS R9, decision-register item D07 (answer of 2026-10-25: the four section 8 defaults kept) and item D11 (answer of 2026-10-25: the avatar of section 7)
 - research: DECISIONS R35 (D154, D155, D156), the answers of 2026-11-15 that keep the refresh answers of section 1 as built; research: third decision register D154 to D156 (the questions, their context and the options)
 - research: QUESTIONS Q5, Q10
 - research: SYNTHESIS §3.2 (backend1 authentication), §3.3.2 (role counts), §4.3.8 (auth tables), §6.3.2 (MySQL and hash probe), §6.4 (Loco authentication), §7.4 (iam)

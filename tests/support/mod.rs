@@ -28,6 +28,11 @@
 //!   (ADR 0007 §5).
 //! - [`concurrent`]: a second pool and a wait for a lock, for the model
 //!   tests that run two saves at the same time.
+//! - [`hashing_cost`]: the checks of the password hashing that a path spends,
+//!   in CPU time: that several paths of a few hashes spend the same, and that
+//!   a path of many hashes, counted elsewhere, spends at least half of them.
+//! - [`slow_database`](slow_database::slow_database): a proxy that makes the
+//!   test's database slow to answer.
 //! - [`time_limit()`]: the wall-clock limits of the tests, which a slow
 //!   machine stretches with `TEST_TIME_LIMIT_FACTOR`.
 
@@ -35,6 +40,7 @@ pub mod admin_probe;
 pub mod authz_matrix;
 pub mod concurrent;
 pub mod fixtures;
+pub mod hashing_cost;
 pub mod history;
 pub mod office_files;
 pub mod openapi_schema;
@@ -44,6 +50,8 @@ pub mod public_rules;
 pub mod public_samples;
 pub mod safety_net;
 pub mod session_refresh;
+pub mod slow_database;
+pub mod stale_save;
 mod time_limit;
 pub mod trash;
 
@@ -76,9 +84,13 @@ use backend3::{
         api_path::{ApiFamily, api_family},
         base_url::BaseUrl,
         clock::Clock,
+        migration_locks::MIGRATOR_APPLICATION_NAME,
         task_lock_key::task_lock_key,
     },
-    models::password_hashing::PasswordHashing,
+    models::{
+        password_hashing::PasswordHashing,
+        users::{Model, SignInOutcome},
+    },
     settings::MediaSettings,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -90,7 +102,8 @@ use loco_rs::{
 };
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, Statement,
-    TransactionTrait, prelude::Uuid,
+    TransactionTrait,
+    prelude::{DateTimeWithTimeZone, Uuid},
 };
 use serde_json::{Value, json};
 
@@ -116,7 +129,7 @@ pub fn repository_root() -> PathBuf {
 /// with its templates rendered as Loco renders them.
 ///
 /// `Environment::load` would deep-merge a developer's git-ignored
-/// `config/<environment>.local.yaml` over the committed file (loco-rs 1.2.0
+/// `config/<environment>.local.yaml` over the committed file (loco-rs 1.4.0
 /// `Config::from_folder`, `.gitignore`). A test that checks what the
 /// repository publishes (the throwaway keys of ADR 0034 §2, the settings the
 /// ADRs fix) must not see a personal override, so this copies the committed
@@ -276,13 +289,16 @@ pub fn child_database_url(ctx: &AppContext) -> String {
 /// A child closes its sockets when it exits, and PostgreSQL ends their
 /// sessions a moment later, on its own time. [`with_app`] drops the test's
 /// database when the test ends, and PostgreSQL refuses that while another
-/// session still uses it, so the test waits here first.
+/// session still uses it, so the test waits here first. A child that runs
+/// `db migrate` names its migrator's sessions itself, with its process id
+/// after `MIGRATOR_APPLICATION_NAME` (ADR 0079), so those count too.
 ///
 /// - `ctx`: the test's context.
 pub async fn wait_for_children_to_disconnect(ctx: &AppContext) {
     let sql = format!(
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-         AND application_name = '{CHILD_APPLICATION}'"
+         AND (application_name = '{CHILD_APPLICATION}' \
+         OR starts_with(application_name, '{MIGRATOR_APPLICATION_NAME} '))"
     );
     for _ in 0..500 {
         let row = ctx
@@ -389,9 +405,9 @@ fn run_time_key() -> String {
 /// `test` with the full router and the app context, drops the database
 /// afterwards, also when `test` panics, and returns what `test` returned.
 ///
-/// Loco 1.2.0 drops the per-test database when its boot result is dropped,
+/// Loco 1.4.0 drops the per-test database when its boot result is dropped,
 /// with a plain `DROP DATABASE` that PostgreSQL refuses while the app's pool
-/// still holds connections (loco-rs 1.2.0 `testing/db.rs`, `cleanup_db`).
+/// still holds connections (loco-rs 1.4.0 `testing/db.rs`, `cleanup_db`).
 /// This helper closes the pool first, so the database is always removed.
 pub async fn with_app<F, Fut, T>(test: F) -> T
 where
@@ -458,6 +474,35 @@ pub fn test_server(router: axum::Router) -> TestServer {
 pub fn hashing() -> PasswordHashing {
     let permits = NonZeroUsize::MIN.saturating_add(1);
     PasswordHashing::new(permits, Duration::from_secs(120))
+}
+
+/// Looks `email` up and checks `password` for it, as the sign-ins do, with
+/// [`hashing`]'s permits.
+///
+/// - `db`: the test's database.
+/// - `email`: the address as typed.
+/// - `password`: the password as typed.
+/// - `force_change_short`: `force_change_short_legacy_password`, as
+///   `Model::authenticate` takes it.
+/// - `now`: the instant of the sign-in. A temporary password has expired from
+///   its `temp_password_expires_at` on.
+pub async fn authenticate(
+    db: &DatabaseConnection,
+    email: &str,
+    password: &str,
+    force_change_short: bool,
+    now: DateTimeWithTimeZone,
+) -> SignInOutcome {
+    let account = Model::find_for_sign_in(db, email).await.expect("query");
+    Model::authenticate(
+        account,
+        &hashing(),
+        password,
+        force_change_short,
+        now.to_utc(),
+    )
+    .await
+    .expect("hash")
 }
 
 /// Takes the advisory lock of the task `task_name` on a transaction of its
@@ -597,6 +642,185 @@ pub async fn create_queue_table(ctx: &AppContext) {
     loco_rs::bgworker::pg::initialize_database(ctx.db.get_postgres_connection_pool())
         .await
         .expect("create pg_loco_queue");
+}
+
+/// The shape of `pg_loco_queue` in the database of `db`, one sorted line per
+/// fact: the table's oid, which changes when the table is dropped and made
+/// again, each column with its type, nullability and default, each index's
+/// definition and each constraint's. Empty when the table does not exist.
+///
+/// Two equal shapes mean that nothing changed the table in between, so a
+/// test can tell a set-up that found nothing to do from one that changed
+/// the table or made it anew.
+///
+/// - `db`: a connection to the database.
+pub async fn queue_table_shape(db: &DatabaseConnection) -> Vec<String> {
+    let sql = "SELECT 'table ' || oid::text FROM pg_class \
+         WHERE oid = to_regclass('public.pg_loco_queue') \
+         UNION ALL SELECT 'column ' || column_name || ' ' || data_type || ' ' || is_nullable \
+             || ' ' || coalesce(column_default, '') \
+         FROM information_schema.columns \
+         WHERE table_schema = 'public' AND table_name = 'pg_loco_queue' \
+         UNION ALL SELECT 'index ' || indexdef FROM pg_indexes \
+         WHERE schemaname = 'public' AND tablename = 'pg_loco_queue' \
+         UNION ALL SELECT 'constraint ' || conname || ' ' || pg_get_constraintdef(oid) \
+         FROM pg_constraint WHERE conrelid = to_regclass('public.pg_loco_queue') \
+         ORDER BY 1";
+    db.query_all_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await
+        .expect("read the queue table's shape")
+        .iter()
+        .map(|row| row.try_get_by_index::<String>(0).expect("a line"))
+        .collect()
+}
+
+/// The jobs in `pg_loco_queue`, as `(id, name, status)` sorted by id.
+///
+/// - `db`: a connection to the database, which must hold the table.
+pub async fn queue_jobs(db: &DatabaseConnection) -> Vec<(String, String, String)> {
+    let sql = "SELECT id, name, status FROM pg_loco_queue ORDER BY id";
+    db.query_all_raw(Statement::from_string(DbBackend::Postgres, sql))
+        .await
+        .expect("read the jobs")
+        .iter()
+        .map(|row| {
+            (
+                row.try_get_by_index(0).expect("id"),
+                row.try_get_by_index(1).expect("name"),
+                row.try_get_by_index(2).expect("status"),
+            )
+        })
+        .collect()
+}
+
+/// A lock that a session of the test's database asks for and does not get
+/// yet, as `pg_locks` shows it ([`wait_for_lock_request`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockRequest {
+    /// A lock of this mode on `pg_loco_queue`, such as `AccessExclusiveLock`,
+    /// which the queue's set-up takes, or `AccessShareLock`, a reader's.
+    QueueTable(&'static str),
+    /// An advisory lock, such as the one that keeps two of Loco's set-ups
+    /// of the queue apart.
+    Advisory,
+    /// A lock of mode `mode` on the table `table` of the `public` schema,
+    /// such as the `ShareRowExclusiveLock` on `users` that a migration
+    /// takes to add a foreign key that points at it (ADR 0079).
+    Table {
+        /// The table's name.
+        table: &'static str,
+        /// The lock's mode, as `pg_locks` names it.
+        mode: &'static str,
+    },
+}
+
+/// Waits until a session of the database of `db` waits for `request`, so
+/// that a test can act while the queue's set-up, or a reader behind it,
+/// waits. Fails the test when none does within a minute, stretched by
+/// [`time_limit()`].
+///
+/// Reads only `pg_locks`, `pg_class` and `pg_database`, which take no lock on
+/// `pg_loco_queue` or on another table of the schema, so the wait itself
+/// never queues behind the set-up or a migration.
+///
+/// A request that lasts only for the set-up's bound can end between two
+/// polls. So a caller races this wait with the operation that it watches
+/// (`tokio::select!`), and fails with a message of its own when that
+/// operation ends first, instead of waiting here for a request that is gone.
+///
+/// - `db`: a connection to the test's database, other than the waiting one.
+/// - `request`: the lock that some session waits for.
+pub async fn wait_for_lock_request(db: &DatabaseConnection, request: LockRequest) {
+    let this_database =
+        "database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    let sql = match request {
+        LockRequest::QueueTable(mode) => format!(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'relation' \
+             AND mode = '{mode}' AND {this_database} AND relation = (SELECT oid FROM pg_class \
+             WHERE relname = 'pg_loco_queue' AND relnamespace = 'public'::regnamespace)"
+        ),
+        LockRequest::Advisory => format!(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'advisory' \
+             AND {this_database}"
+        ),
+        LockRequest::Table { table, mode } => format!(
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'relation' \
+             AND mode = '{mode}' AND {this_database} AND relation = (SELECT oid FROM pg_class \
+             WHERE relname = '{table}' AND relnamespace = 'public'::regnamespace)"
+        ),
+    };
+    let deadline = Instant::now() + time_limit(Duration::from_secs(60));
+    loop {
+        let waiting: i64 = db
+            .query_one_raw(Statement::from_string(DbBackend::Postgres, sql.clone()))
+            .await
+            .expect("read pg_locks")
+            .expect("one row")
+            .try_get_by_index(0)
+            .expect("a count");
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no session asked for {request:?} in time"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Runs `test` with the URL of a database of its own, created empty on the
+/// server of `config/test.yaml` (or `DATABASE_URL`), as a database that was
+/// just dropped and created again is: no migration has run and no table
+/// exists, not even the job queue's. Drops the database afterwards, also
+/// when `test` panics, and returns what `test` returned.
+///
+/// Loco makes the database and its name (`_loco_test_...`,
+/// `loco_rs::testing::db::init_test_db_creation`), as for [`with_app`]. The
+/// drop is `DROP DATABASE ... WITH (FORCE)`, which ends the sessions that a
+/// child process or a pool of the test may still hold there, so the test
+/// needs to wait for none of them; PostgreSQL ends only the sessions of this
+/// database.
+///
+/// - `test`: the test body; it gets the database's URL.
+pub async fn with_empty_database<F, Fut, T>(test: F) -> T
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = T>,
+{
+    let config = App::load_config(&loco_rs::environment::Environment::Test)
+        .await
+        .expect("load config/test.yaml");
+    let database = loco_rs::testing::db::init_test_db_creation(&config.database.uri)
+        .expect("name a database of the test's own");
+    database.init_db().await;
+    let url = database.get_connection_str().to_owned();
+    let outcome = AssertUnwindSafe(test(url.clone())).catch_unwind().await;
+    drop_empty_database(&url).await;
+    match outcome {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// Drops the database of `url`, which [`with_empty_database`] created, from
+/// the server's `postgres` database.
+async fn drop_empty_database(url: &str) {
+    let mut root = url::Url::parse(url).expect("the database URL");
+    let name = root.path().trim_start_matches('/').to_owned();
+    assert!(
+        name.starts_with("_loco_test_"),
+        "only a database of the test's own is dropped, not {name:?}"
+    );
+    root.set_path("/postgres");
+    let server = sea_orm::Database::connect(root.as_str())
+        .await
+        .expect("connect to the postgres database");
+    server
+        .execute_unprepared(&format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"))
+        .await
+        .expect("drop the test's database");
+    server.close().await.expect("close the connection");
 }
 
 /// Enqueues one job through Loco's Postgres queue, due `due_in_seconds`

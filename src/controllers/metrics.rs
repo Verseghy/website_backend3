@@ -289,7 +289,7 @@ mod tests {
     use futures_util::FutureExt as _;
     use prometheus_client::{
         encoding::{EncodeMetric, MetricEncoder},
-        metrics::MetricType,
+        metrics::{MetricType, counter::Counter},
     };
     use tower::ServiceExt as _;
 
@@ -319,6 +319,70 @@ mod tests {
         let body = metrics.render().expect("render");
         let series = r#"_count{method="GET",route="/slow",status="499"} 1"#;
         assert!(body.contains(series), "{body}");
+    }
+
+    /// The text of a histogram with labels and of counters with and without
+    /// them, byte for byte: the hub stores a series under its name and labels,
+    /// `le` included, so an update of `prometheus_client` must not change how
+    /// they are written. Each family has one series, because the order of
+    /// several is random.
+    #[test]
+    fn the_text_format_is_pinned() {
+        let metrics = metrics_with(|registry| {
+            registry.register("plain", "No labels", Counter::<u64>::default());
+            let labelled = Family::<[(&str, &str); 1], Counter>::default();
+            labelled.get_or_create(&[("stage", "stored")]).inc_by(70);
+            registry.register_with_unit("labelled", "One label", Unit::Bytes, labelled);
+        });
+        metrics.http().observe(
+            &Method::GET,
+            Some("/api/v1/posts/{id}"),
+            200,
+            Duration::from_millis(250),
+        );
+        let labels = r#"method="GET",route="/api/v1/posts/{id}",status="200""#;
+        let buckets: String = [
+            ("0.005", 0),
+            ("0.01", 0),
+            ("0.025", 0),
+            ("0.05", 0),
+            ("0.1", 0),
+            ("0.25", 1),
+            ("0.5", 1),
+            ("1.0", 1),
+            ("2.5", 1),
+            ("5.0", 1),
+            ("10.0", 1),
+            ("30.0", 1),
+            ("60.0", 1),
+            ("120.0", 1),
+            ("+Inf", 1),
+        ]
+        .map(|(le, count)| {
+            format!("http_server_request_duration_seconds_bucket{{le=\"{le}\",{labels}}} {count}\n")
+        })
+        .concat();
+        assert_eq!(
+            metrics.render().expect("render"),
+            format!(
+                "# HELP http_server_request_duration_seconds Time from receiving an HTTP request \
+                 until its response head was ready (status 499: the connection closed first), by \
+                 method, matched route template and status code.\n\
+                 # TYPE http_server_request_duration_seconds histogram\n\
+                 # UNIT http_server_request_duration_seconds seconds\n\
+                 http_server_request_duration_seconds_sum{{{labels}}} 0.25\n\
+                 http_server_request_duration_seconds_count{{{labels}}} 1\n\
+                 {buckets}\
+                 # HELP plain No labels.\n\
+                 # TYPE plain counter\n\
+                 plain_total 0\n\
+                 # HELP labelled_bytes One label.\n\
+                 # TYPE labelled_bytes counter\n\
+                 # UNIT labelled_bytes bytes\n\
+                 labelled_bytes_total{{stage=\"stored\"}} 70\n\
+                 # EOF\n"
+            )
+        );
     }
 
     /// A metric that cannot be encoded, like a collector whose source fails.

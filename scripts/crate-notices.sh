@@ -605,10 +605,11 @@ main() {
         problem "${rows_name[i]} ${rows_version[i]} has no file $rel, which about.toml's clarification of $name names, so cargo-about ignores the clarification for this version. Find the file that now holds its licence text, read it, and update the clarification."
         explained[$key]=1
       elif ! holds_text "$path"; then
-        # This version ships no licence text there (the chrono-tz 0.9.0
-        # case): cargo-about rejects the clarification for it and gives the
-        # standard text, as for a crate without a licence file. Check 3
-        # still fails if another file the clarification names holds text.
+        # This version ships no licence text there, only an empty file or a
+        # link that packaging flattened into one line: cargo-about rejects the
+        # clarification for it and gives the standard text, as for a crate
+        # without a licence file. Check 3 still fails if another file the
+        # clarification names holds text.
         explained[$key]=1
       else
         actual=$(file_sha256 "$path")

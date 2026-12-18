@@ -7,19 +7,30 @@
  * button beside it lists the drafts only.
  *
  * A row opens the post's page; so does its title, a link that the keyboard
- * reaches. A title or author's name longer than 40 characters is cut
- * (SHR-05); the post's page shows it whole. The forms, publishing and the
- * trash come with their own slices.
+ * reaches. A draft's row has „Szerkesztés”, which opens its form. A title or
+ * author's name longer than 40 characters is cut (SHR-05); the post's page
+ * shows it whole.
+ *
+ * „Törlés”, the selection and the „Lomtár” filter are those of the label list
+ * (POS-H01, NEW-05; ADR 0011 §8, ADR 0056; `src/resources/trash/`). The writer
+ * lock covers them as it covers „Szerkesztés” (ADR 0018 §1.2): a published
+ * post's „Törlés” and „Visszaállítás” show only with `publish posts`, and so
+ * does the selection's „Törlés” while a published post is selected
+ * (`RECORD_RULES`). In the trash, the title is no link: the post's page
+ * answers only a live post.
  */
 import { LinkBase, useCreatePath, type SortPayload } from "ra-core"
 import type { MouseEvent } from "react"
 
+import { CanAccessEditButton } from "@/auth/access-buttons"
 import type { PostResponse } from "@/bindings/PostResponse"
 import { DataTable, SearchInput } from "@/components/admin"
-import { SEARCH_PARAM } from "@/data-provider/list-contract"
+import { SEARCH_PARAM, TRASH_PARAM } from "@/data-provider/list-contract"
 import { LabelColorField } from "@/resources/labels/LabelColorField"
 import { ResourceList } from "@/resources/ResourceList"
 import { ToggleFilter } from "@/resources/ToggleFilter"
+import { TrashDataTable } from "@/resources/trash/TrashDataTable"
+import { TrashFilter } from "@/resources/trash/TrashFilter"
 import { TruncatedTextField } from "@/resources/TruncatedTextField"
 
 import { PostDate, PostFeatured, PostState, PostThumbnail } from "./post-fields"
@@ -42,16 +53,20 @@ const POST_LIST_FILTERS = [
     label="enums.post_state.draft"
     alwaysOn
   />,
+  <TrashFilter key={TRASH_PARAM} source={TRASH_PARAM} alwaysOn />,
 ]
 
 /**
- * A post's title, linking to its page.
+ * A post's title, linking to its page while it is live.
  *
  * @param props.post - the post.
- * @returns the link.
+ * @returns the link, or the bare title of a post in the trash.
  */
-function PostTitleLink({ post }: { readonly post: PostResponse }) {
+function PostTitle({ post }: { readonly post: PostResponse }) {
   const createPath = useCreatePath()
+  if (post.deleted !== undefined) {
+    return <TruncatedTextField source="title" />
+  }
   return (
     <LinkBase
       to={createPath({ resource: POSTS_RESOURCE, type: "show", id: post.id })}
@@ -77,10 +92,12 @@ export function PostList() {
       sort={POST_LIST_SORT}
       filters={POST_LIST_FILTERS}
     >
-      <DataTable<PostResponse> bulkActionButtons={false}>
+      {/* „Szerkesztés” on a published post only with `publish posts`
+          (`RECORD_RULES`). */}
+      <TrashDataTable<PostResponse> rowButtons={<CanAccessEditButton />}>
         <DataTable.Col<PostResponse>
           source="title"
-          render={(post) => <PostTitleLink post={post} />}
+          render={(post) => <PostTitle post={post} />}
         />
         <DataTable.Col<PostResponse> source="color">
           <LabelColorField />
@@ -105,7 +122,7 @@ export function PostList() {
           source="published"
           render={(post) => <PostState post={post} />}
         />
-      </DataTable>
+      </TrashDataTable>
     </ResourceList>
   )
 }

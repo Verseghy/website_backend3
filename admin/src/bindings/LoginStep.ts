@@ -3,7 +3,11 @@
 /**
  * The step the sign-in continues with after a correct password.
  *
- * `done`: the full session cookie is set. ADR 0006 §4 also defines the
- * `totp` and `change_password` steps, which this version never sends.
+ * `done`: the full session cookie is set. `change_password`: the cookie
+ * opens only the forced password change. `totp`: two-factor sign-in is on,
+ * and `POST /api/admin/auth/totp` with the authenticator app's code comes
+ * next; the `__Host-admin_mfa` cookie carries the sign-in there, and no
+ * session cookie is set yet (ADR 0006 §4). The TOTP step answers `done` or
+ * `change_password`, never `totp`.
  */
-export type LoginStep = "done";
+export type LoginStep = "done" | "change_password" | "totp";

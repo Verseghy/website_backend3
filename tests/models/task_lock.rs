@@ -100,7 +100,7 @@ impl Task for ProbeTask {
 }
 
 /// The lock-held test every task copies (recipe 6): Loco's CLI exits 0 when
-/// the task runner returns `Ok` (loco-rs 1.2.0 `cli.rs`). A real task runs
+/// the task runner returns `Ok` (loco-rs 1.4.0 `cli.rs`). A real task runs
 /// through `loco_rs::boot::run_task::<App>`; the probe is not registered in
 /// `App`, so it runs through a registry of its own, on the same `Tasks::run`.
 #[tokio::test]

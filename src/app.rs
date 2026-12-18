@@ -1,7 +1,7 @@
 //! The Loco hooks of backend3: how the application loads its configuration,
 //! builds its router and registers workers and tasks.
 //!
-//! Seven hooks carry project decisions:
+//! Nine hooks carry project decisions:
 //!
 //! - `after_context` registers the app clock, the one source of "now"
 //!   (ADR 0010 point 7). Handlers, workers and tasks read it with [`clock`]
@@ -12,33 +12,47 @@
 //!   handles ([`MediaUploads`]: the media settings and the process's one
 //!   image optimiser permit, ADR 0015 §7), which upload handlers take from
 //!   there, the media library's handle ([`MediaLibrary`]: the media settings
-//!   and the public site address, ADR 0015 §5), the handles of the
-//!   `DeleteOwnedFiles` worker ([`OwnedFiles`]:
+//!   and the public site address, ADR 0015 §5), the post links' handle
+//!   ([`PostLinks`]: the public site address, ADR 0018 §1.5), the handles
+//!   of the `DeleteOwnedFiles` worker ([`OwnedFiles`]:
 //!   the media settings and the file-owner registry, ADR 0011 §6), the
 //!   session limits ([`SessionLimits`]: the absolute limit of ADR 0006 §8),
 //!   which the sliding refresh of the admin session reads, the sign-in
 //!   rules ([`SignInRules`]: the short legacy password rule of ADR 0006 §6,
 //!   §8 and the sign-in throttle of ADR 0023 §3), which the two password
-//!   sign-ins read, the permits under which passwords are hashed
-//!   ([`PasswordHashing`]), and the admin origin (`settings.admin_auth.origin`),
-//!   which the admin route table's guard reads for the `Origin` check of
-//!   cookie-authenticated writes (ADR 0006 §3, ADR 0044). It checks the file-owner registry before
-//!   storing it and refuses to start on a name that is not a plain
-//!   identifier, because the worker writes the names into SQL.
+//!   sign-ins read, what the issued credentials take from the settings
+//!   ([`CredentialSettings`]), what two-factor sign-in takes from them
+//!   ([`TwoFactorSettings`]: the TOTP key of ADR 0006 §6, and the issuer,
+//!   the admin origin's host), the
+//!   permits under which passwords are hashed
+//!   ([`PasswordHashing`]), the places under which the sign-ins use the
+//!   database pool ([`SignInConnections`]), and the admin origin
+//!   (`settings.admin_auth.origin`), which the admin route table's guard reads
+//!   for the `Origin` check of cookie-authenticated writes (ADR 0006 §3,
+//!   ADR 0044). It checks the file-owner registry before storing it and
+//!   refuses to start on a name that is not a plain identifier, because the
+//!   worker writes the names into SQL. On a read-only
+//!   database it also replaces the job queue with one whose set-up writes
+//!   nothing ([`read_only_queue`], ADR 0003).
 //! - `load_config` runs the database-target guard of ADR 0024 §4 (layer 3),
 //!   handing it the `PGHOSTADDR` variable that the PostgreSQL driver reads (ADR 0051),
+//!   refuses a log file, because backend3 logs to stdout only (ADR 0023 §9),
 //!   and validates the typed settings, including that `settings.metrics.port`
 //!   is not `server.port`, and the admin session's `auth.jwt` section
 //!   (ADR 0006 §1). In production it also refuses every public throwaway key
 //!   of the local configurations (ADR 0034 §3). Every Loco entry point calls
 //!   it before it connects anywhere: the test boot helpers, `cargo loco` and
 //!   the `backend3-cli` binary.
+//!   In the process of `db migrate`, which [`bound_migrations`] marks, it
+//!   hands `database.uri` on with the bound on the migrations' lock wait,
+//!   `settings.migrations.lock_timeout_ms`, so that only the pool on which
+//!   Loco applies the migrations gets it ([`with_migrator_uri`], ADR 0079).
 //! - `before_routes` mounts the `/admin` router and the JSON `404` fallback.
-//!   In loco-rs 1.2.0 the router returned here receives Loco's routes and is
+//!   In loco-rs 1.4.0 the router returned here receives Loco's routes and is
 //!   then wrapped by Loco's whole middleware stack, so `/admin` and the
-//!   fallback get the same request id, logging, compression and secure
-//!   headers as the API (`boot::setup_routes`). A router added in
-//!   `after_routes` would get none of them (ADR 0004 §3).
+//!   fallback get the same request id, logging and secure headers as the API
+//!   (`boot::setup_routes`). A router added in `after_routes` would get none
+//!   of them (ADR 0004 §3).
 //! - `routes` adds every `/api/v1` route through one builder,
 //!   `controllers::v1::routes`, which puts the CORS layer on those routes
 //!   only, so `/admin` and `/api/admin` never send CORS headers (ADR 0014),
@@ -50,7 +64,12 @@
 //!   under `/api/v1` carries the CORS header that the `etag` middleware drops
 //!   (public-api.md §9, ADR 0014), and [`RequestLog`] right outside its
 //!   `logger`, so that the log names the client address of every request
-//!   (ADR 0023 §2, §9).
+//!   (ADR 0023 §2, §9). [`Compression`] takes the place of Loco's
+//!   `compression`, and leaves the files of the admin build alone, which the
+//!   build has compressed (ADR 0055).
+//! - `init_logger` sets up Loco's logger with its lines written by
+//!   [`LogWriter`], which queues them while `serve` answers requests, so that
+//!   no request waits for whoever reads the log (ADR 0023 §9).
 //! - `after_routes` wraps Loco's router, middleware stack included, in the
 //!   layer that drops a client's `x-request-id` header, so that Loco makes
 //!   the id of every request itself
@@ -83,14 +102,23 @@
 //! the names the injected lines use are imported below even before anything
 //! uses them.
 
-use std::{future::IntoFuture, net::SocketAddr, num::NonZeroUsize, path::Path, sync::Arc, thread};
+use std::{
+    future::IntoFuture,
+    io,
+    net::SocketAddr,
+    num::NonZeroUsize,
+    path::Path,
+    sync::{Arc, OnceLock},
+    thread,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use axum::{Router as AxumRouter, ServiceExt, extract::Request};
 use chrono::{DateTime, Utc};
 // `cargo loco generate worker` injects
 // `queue.register(crate::workers::<name>::Worker::build(ctx)).await?;` into
-// `connect_workers` (loco-gen 1.2.0, `templates/worker/worker.t`). `build` is
+// `connect_workers` (loco-gen 1.4.0, `templates/worker/worker.t`). `build` is
 // a method of the `BackgroundWorker` trait, so the trait stays in scope here,
 // as in Loco's own `app.rs` template.
 use loco_rs::bgworker::BackgroundWorker;
@@ -99,13 +127,14 @@ use loco_rs::{
     app::{AppContext, Hooks, SharedStore},
     bgworker::Queue,
     boot::{BootResult, ServeParams, StartMode, create_app, shutdown_signal},
-    config::{Config, QueueConfig},
+    config::{Config, Logger, QueueConfig},
     controller::{
         AppRoutes,
         middleware::{self, MiddlewareLayer, MiddlewareStackExt as _},
     },
     db::truncate_table,
     environment::Environment,
+    logger::{init_env_filter, init_layer},
     task::Tasks,
 };
 use migration::Migrator;
@@ -113,9 +142,10 @@ use prometheus_client::registry::Registry;
 use tokio::{net::TcpListener, sync::watch};
 use tower::Layer;
 use tower_http::normalize_path::{NormalizePath, NormalizePathLayer};
+use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
 // `cargo loco generate task` injects `tasks.register(tasks::<name>::<Task>);`
-// above the marker comment in `register_tasks` (loco-gen 1.2.0,
+// above the marker comment in `register_tasks` (loco-gen 1.4.0,
 // `templates/task/task.t`). The path `tasks::...` names this module, not the
 // `tasks` parameter (paths resolve in the type namespace), so it stays in
 // scope, as in Loco's own `app.rs` template.
@@ -124,10 +154,13 @@ use crate::{
     controllers::{
         self,
         admin::{
-            auth::SignInRules, media::MediaUploads, media_library::MediaLibrary,
-            origin::set_admin_origin, password_hashing, session::SessionLimits,
+            auth::SignInRules, credentials::CredentialSettings, media::MediaUploads,
+            media_library::MediaLibrary, origin::set_admin_origin, pages::PageLinks,
+            password_hashing, post_links::PostLinks, session::SessionLimits,
+            two_factor::TwoFactorSettings,
         },
         admin_ui::{self, DistRequirement},
+        compression::Compression,
         metrics::{
             self, HttpMetrics, Metrics, logins::LoginMetrics, runtime::RuntimeMetrics,
             uploads::UploadMetrics,
@@ -139,23 +172,109 @@ use crate::{
     },
     domain::{
         clock::Clock,
+        connection_share::sign_in_places,
         database_target::{self, Connection},
+        migration_locks::migrator_uri,
         seed,
     },
+    log_writer::{DroppedLines, LogWriter},
     models::{
-        authors, labels, login_throttle_accounts, login_throttle_addresses, pages,
+        authors, canteen_day_dishes, canteen_days, colleagues, dishes, events, labels,
+        login_throttle_accounts, login_throttle_addresses, menu_items, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
+        sign_in_connections::SignInConnections,
         users::{self, SeedOutcome},
     },
     settings::{
         METRICS_BINDING_KEY, METRICS_PORT_KEY, MetricsSettings, Settings, check_session_jwt,
     },
-    workers::delete_owned_files::OwnedFiles,
+    workers::{delete_owned_files::OwnedFiles, read_only_queue},
 };
 
 /// The Loco application.
 pub struct App;
+
+/// The log of this process, which [`App::init_logger`] sets up and
+/// [`App::serve`] queues. It is a static like tracing's subscriber, and the
+/// shared store cannot hold it: for `start`, Loco sets up the logger with one
+/// context and serves with another (loco-rs 1.4.0 `src/cli.rs`).
+static LOG: OnceLock<LogWriter> = OnceLock::new();
+
+/// Set in the process that runs `db migrate`, by [`bound_migrations`],
+/// before Loco loads the configuration. While it is set, [`App::load_config`]
+/// hands `database.uri` on as the migrator's URI, which bounds the lock
+/// wait of every migration (ADR 0079).
+///
+/// A static, because nothing else reaches the hook: Loco's CLI calls
+/// `Hooks::load_config` with the environment alone and builds the pool of
+/// `db migrate` from what it returns (loco-rs 1.4.0 `src/cli.rs`,
+/// `src/boot.rs` `create_context`). It is set once and never cleared, so a
+/// process either migrates with the bound or never sees it, and only
+/// `src/bin/main.rs` sets it, through `workers::migration_locks::run`.
+static MIGRATOR: OnceLock<()> = OnceLock::new();
+
+/// Marks this process as the one that runs `db migrate`: from here on,
+/// [`App::load_config`] gives `database.uri` the parameters of
+/// [`with_migrator_uri`], so that every migration that Loco applies on that
+/// pool waits at most `settings.migrations.lock_timeout_ms` for a lock
+/// (ADR 0079). A second call changes nothing.
+///
+/// Only the `db migrate` of `backend3-cli` calls it
+/// (`workers::migration_locks::run`): a server's pool, a task's or a
+/// test's never gets the bound, because `lock_timeout` would end their
+/// statements on an ordinary wait.
+pub fn bound_migrations() {
+    // `set` refuses a second value, which is the same marker.
+    let _ = MIGRATOR.set(());
+}
+
+/// Whether [`bound_migrations`] marked this process.
+fn migrations_bound() -> bool {
+    MIGRATOR.get().is_some()
+}
+
+/// `config` with `database.uri` replaced by the migrator's URI
+/// (`domain::migration_locks::migrator_uri`): the same database, with the
+/// `options` parameter that sets `lock_timeout` to
+/// `settings.migrations.lock_timeout_ms` of `config` itself in every session
+/// of the pool, and, last, the migrator's own `application_name` with
+/// `process_id` in it. Nothing else changes: `queue.uri`, the queue's pool
+/// and every other section stay as loaded (ADR 0079, and ADR 0076's refusal
+/// of a `lock_timeout` in `queue.uri`).
+///
+/// It reads the bound from `config`, not from an argument, so that the
+/// bound of the migrations is always the one that the command's own
+/// configuration gives (`tests/workers/migration_locks.rs` holds that with a
+/// value that no committed configuration has).
+///
+/// - `config`: the loaded and checked configuration.
+/// - `process_id`: the process id of `db migrate`, `std::process::id()`,
+///   for the name of the migrator's sessions
+///   (`domain::migration_locks::migrator_application_name`).
+///
+/// # Errors
+///
+/// - [`Error::Message`] with `Settings::from_section`'s refusal, which names
+///   the key, when the `settings` section is refused.
+/// - [`Error::Message`] when `database.uri` is not a URL, which names the
+///   key and never the URI, because it holds the database password.
+pub fn with_migrator_uri(mut config: Config, process_id: u32) -> Result<Config> {
+    let bound = Settings::from_section(config.settings.as_ref())
+        .map_err(Error::msg)?
+        .migrations
+        .lock_timeout_ms;
+    config.database.uri = migrator_uri(&config.database.uri, bound, process_id)
+        .map_err(Error::msg)?
+        .uri;
+    Ok(config)
+}
+
+/// How long the end of [`App::serve`] waits for the queued log lines, well
+/// within the 30 seconds that the kubelet gives a pod by default. It limits
+/// only this wait: after `serve`, Loco prints a line of its own straight to
+/// stdout (loco-rs 1.4.0 `src/boot.rs`, `shutdown_and_await_queue_worker`).
+const LOG_PATIENCE: Duration = Duration::from_secs(5);
 
 /// The clock of a running backend3: the operating system's. Its `now` is
 /// the only read of the system time in `src/`; `tests/architecture.rs` allows
@@ -312,6 +431,24 @@ pub fn enforce_database_guard(
     database_target::check(&environment.to_string(), &connections, pghostaddr).map_err(Error::msg)
 }
 
+/// Refuses a log file, which [`App::init_logger`] would not write: backend3
+/// logs to stdout only (ADR 0023 §9).
+///
+/// - `logger`: the `logger` section of the configuration.
+fn refuse_log_file(logger: &Logger) -> Result<()> {
+    if logger
+        .file_appender
+        .as_ref()
+        .is_some_and(|file| file.enable)
+    {
+        return Err(Error::string(
+            "Refusing to start: logger.file_appender.enable must be false. backend3 logs to \
+             stdout only (ADR 0023); remove `logger.file_appender`.",
+        ));
+    }
+    Ok(())
+}
+
 /// The bound listener of `settings.metrics`, from [`bind_metrics_listener`].
 ///
 /// A type of its own, so that [`serve_until`] cannot be handed its two
@@ -447,20 +584,28 @@ impl Hooks for App {
     /// registry of this context and registers every metric family on it
     /// (ADR 0023 §9). Loco calls this hook at the end of `create_context`,
     /// where every entry point builds its context (server, workers, tasks,
-    /// CLI and test harness; loco-rs 1.2.0 `src/boot.rs`, `src/cli.rs`), so
+    /// CLI and test harness; loco-rs 1.4.0 `src/boot.rs`, `src/cli.rs`), so
     /// the clock and the registry are there before any other hook,
     /// initializer, route or worker runs. Tasks get a registry as well; an
     /// unused one costs a few allocations. Last, it stores the upload
-    /// handles ([`MediaUploads`]), one optimiser permit per process, and the
-    /// handles of the `DeleteOwnedFiles` worker ([`OwnedFiles`]), whose
-    /// file-owner registry it checks, the session limits that the sliding
-    /// refresh reads ([`SessionLimits`]), the rule of a short legacy
-    /// password and the throttle that the sign-ins read ([`SignInRules`]),
-    /// the sign-in metrics that they record ([`LoginMetrics`]),
-    /// the hashing permits ([`PasswordHashing`]), one set per process, and
-    /// the admin origin of `settings.admin_auth.origin`
-    /// ([`set_admin_origin`]).
+    /// handles ([`MediaUploads`]), one optimiser permit per process, the
+    /// media library's and the post links' handles ([`MediaLibrary`],
+    /// [`PostLinks`]), the handles of the `DeleteOwnedFiles` worker
+    /// ([`OwnedFiles`]), whose file-owner registry it checks, the session
+    /// limits that the sliding refresh reads ([`SessionLimits`]), the rule of
+    /// a short legacy password and the throttle that the sign-ins read
+    /// ([`SignInRules`]),
+    /// the sign-in metrics that they record ([`LoginMetrics`]), what the
+    /// issued credentials take from the settings ([`CredentialSettings`]),
+    /// what two-factor sign-in takes from them ([`TwoFactorSettings`]),
+    /// the hashing permits ([`PasswordHashing`]) and the sign-ins' share of
+    /// the database pool ([`SignInConnections`]), one set of each per process,
+    /// and the admin origin of `settings.admin_auth.origin`
+    /// ([`set_admin_origin`]). On a read-only database it also replaces the
+    /// job queue, whose set-up would end the start there
+    /// ([`read_only_queue::install`]).
     async fn after_context(ctx: AppContext) -> Result<AppContext> {
+        let ctx = read_only_queue::install(ctx).await?;
         set_clock(&ctx, Arc::new(SystemClock));
         let mut registry = Registry::default();
         let http = HttpMetrics::register(&mut registry);
@@ -472,6 +617,9 @@ impl Hooks for App {
         // The sign-in families, which every check of a password records.
         ctx.shared_store
             .insert(LoginMetrics::register(&mut registry));
+        // The log lines that were not written, which `serve` hands to the log.
+        ctx.shared_store
+            .insert(DroppedLines::register(&mut registry));
         // Later families register here, on the same registry, before it is
         // frozen.
         ctx.shared_store
@@ -486,6 +634,12 @@ impl Hooks for App {
         // The media library's volume and the public site address of its
         // copied URLs (ADR 0015 §5).
         ctx.shared_store.insert(MediaLibrary::new(&settings));
+        // The public site address of the posts' preview links and public
+        // addresses (ADR 0018 §1.5).
+        ctx.shared_store.insert(PostLinks::new(&settings));
+        // The public site address of the pages' „Megnyitás a honlapon”
+        // (ADR 0018 §2.5).
+        ctx.shared_store.insert(PageLinks::new(&settings));
         // The handles of the DeleteOwnedFiles worker: the media settings and
         // the file-owner registry, refused here when a name in it is not a
         // plain identifier, because the worker writes the names into SQL.
@@ -497,11 +651,25 @@ impl Hooks for App {
         // The password sign-ins' legacy password rule (ADR 0006 §6, §8) and
         // throttle (ADR 0023 §3).
         ctx.shared_store.insert(SignInRules::new(&settings));
+        // The admin origin of the reset links and the lifetimes of the reset
+        // links and the temporary passwords (ADR 0006 §5, §8).
+        ctx.shared_store.insert(CredentialSettings::new(&settings));
+        // The TOTP key of two-factor sign-in (ADR 0006 §6), and the issuer
+        // that authenticator apps show, the admin origin's host.
+        ctx.shared_store.insert(TwoFactorSettings::new(&settings));
         // The permits under which this process hashes passwords, counted
         // from the CPUs it may use unless the settings say how many.
         ctx.shared_store.insert(PasswordHashing::new(
             settings.password_hashing.permits.count(available_cpus()),
             settings.password_hashing.wait_secs.duration(),
+        ));
+        // The sign-ins' share of the pool that Loco opened from this section.
+        // They wait for a place as long as the pool itself would wait for a
+        // connection.
+        let database = &ctx.config.database;
+        ctx.shared_store.insert(SignInConnections::new(
+            sign_in_places(database.max_connections),
+            Duration::from_millis(database.acquire_timeout.unwrap_or(database.connect_timeout)),
         ));
         // The admin origin, which the route table's guard compares with the
         // `Origin` of every cookie-authenticated write (ADR 0006 §3,
@@ -511,9 +679,9 @@ impl Hooks for App {
     }
 
     /// Loads the configuration and refuses it before anything connects: the
-    /// database guard, the typed settings, the metrics port, the session's
-    /// JWT section (ADR 0006 §1; D92, research: DECISIONS R15), and in
-    /// production the public throwaway keys of the local environments, the
+    /// database guard, a log file, the typed settings, the metrics port, the
+    /// session's JWT section (ADR 0006 §1; D92, research: DECISIONS R15), and
+    /// in production the public throwaway keys of the local environments, the
     /// TOTP key and the JWT secrets (ADR 0034 §3). Every entry point loads
     /// its configuration here.
     async fn load_config(env: &Environment) -> Result<Config> {
@@ -526,6 +694,7 @@ impl Hooks for App {
         )]
         let pghostaddr = std::env::var(database_target::HOSTADDR_VARIABLE).ok();
         enforce_database_guard(env, &config, pghostaddr.as_deref())?;
+        refuse_log_file(&config.logger)?;
         Settings::from_section(config.settings.as_ref())
             .and_then(|settings| {
                 settings.check_server_port(config.server.port)?;
@@ -533,7 +702,35 @@ impl Hooks for App {
                 settings.refuse_published_keys(env, &jwt_secret)
             })
             .map_err(Error::msg)?;
+        // Only in the process of `db migrate` (ADR 0079). After the guard,
+        // which has checked the URI as configured: the bound adds only
+        // `options` and `application_name`, which name no other target
+        // (`domain::database_target` lists the parameters that do).
+        if migrations_bound() {
+            return with_migrator_uri(config, std::process::id());
+        }
         Ok(config)
+    }
+
+    /// Sets up the logger as Loco does (loco-rs 1.4.0 `src/logger.rs`: its
+    /// layer, format, colours and filter, and nothing when `logger.enable` is
+    /// off), with [`LogWriter`] in the place of stdout itself. Only the CLI
+    /// calls it, once. `load_config` has refused the one part that this
+    /// leaves out, a log file.
+    fn init_logger(ctx: &AppContext) -> Result<bool> {
+        let logger = &ctx.config.logger;
+        if logger.enable {
+            let log = LOG.get_or_init(|| LogWriter::new(io::stdout()));
+            tracing_subscriber::registry()
+                .with(init_layer(move || log.clone(), &logger.format, true))
+                .with(init_env_filter::<Self>(
+                    logger.override_filter.as_ref(),
+                    &logger.level,
+                ))
+                .try_init()
+                .map_err(Error::wrap)?;
+        }
+        Ok(true)
     }
 
     async fn boot(
@@ -547,11 +744,12 @@ impl Hooks for App {
     /// Serves the router like Loco's default `serve` (same listener, connect
     /// info and graceful shutdown), with [`trim_trailing_slash`] in front of
     /// it, and `/metrics` on the listener of `settings.metrics`
-    /// ([`serve_until`]).
+    /// ([`serve_until`]). From the first request to the last, the log lines
+    /// are queued ([`LogWriter::queue`]).
     async fn serve(app: AxumRouter, ctx: &AppContext, serve_params: &ServeParams) -> Result<()> {
         let settings = Settings::from_section(ctx.config.settings.as_ref()).map_err(Error::msg)?;
         let metrics = shared_metrics(ctx)?;
-        // Same address format as loco-rs 1.2.0's default implementation.
+        // Same address format as loco-rs 1.4.0's default implementation.
         let http =
             TcpListener::bind(&format!("{}:{}", serve_params.binding, serve_params.port)).await?;
         let metrics_listener = bind_metrics_listener(&settings.metrics).await?;
@@ -567,6 +765,13 @@ impl Hooks for App {
             wait_secs = hashing.wait().as_secs(),
             "hashing passwords off the request threads"
         );
+        // Dropped when this function ends, also by an error or a panic: the
+        // drop blocks this thread, the main one, until the lines are written.
+        let dropped = ctx.shared_store.get::<DroppedLines>().unwrap_or_default();
+        let _log_queue = LOG
+            .get()
+            .map(|log| log.queue(dropped, LOG_PATIENCE))
+            .transpose()?;
         let shutdown_ctx = ctx.clone();
         serve_until(
             http,
@@ -582,13 +787,14 @@ impl Hooks for App {
 
     /// Loco's default middleware stack, configured by `server.middlewares`,
     /// with [`NotModifiedCors`] inserted right after `etag`, [`RequestLog`]
-    /// right after `logger`, and `remote_ip` moved behind `request_id`.
+    /// right after `logger`, `remote_ip` moved behind `request_id`, and
+    /// [`Compression`] in the place of Loco's `compression`.
     ///
     /// Loco applies the stack in order and each entry wraps the router built
     /// so far, so the entry after `etag` is the layer just outside it and
     /// sees the `304` that `etag` answers. Every other entry keeps its place,
     /// so compression, the secure headers and the request id still reach the
-    /// `304` from outside (loco-rs 1.2.0 `controller/app_routes.rs`,
+    /// `304` from outside (loco-rs 1.4.0 `controller/app_routes.rs`,
     /// `controller/middleware/mod.rs`). `tests/requests/public_caching.rs`
     /// checks the order.
     ///
@@ -601,6 +807,8 @@ impl Hooks for App {
         let mut stack = middleware::default_middleware_stack(ctx);
         stack.insert_after("etag", Box::new(NotModifiedCors));
         stack.insert_after("logger", Box::new(RequestLog));
+        let compression = Compression::new(&ctx.config.server.middlewares);
+        stack.replace("compression", Box::new(compression));
         if let Some(at) = stack.iter().position(|layer| layer.name() == "remote_ip") {
             let remote_ip = stack.remove(at);
             stack.insert_after("request_id", remote_ip);
@@ -615,7 +823,7 @@ impl Hooks for App {
     /// request metrics layer ([`metrics::with_http_metrics`]).
     ///
     /// Loco calls this hook with its middleware stack already applied
-    /// (loco-rs 1.2.0 `boot::setup_routes`), so the request id layer sits
+    /// (loco-rs 1.4.0 `boot::setup_routes`), so the request id layer sits
     /// outside Loco's middlewares: the header is gone before Loco's
     /// `request_id` middleware reads it, and Loco makes a UUID v4 for every
     /// request (research: DECISIONS R23 (D119)). The `/storage` routes are
@@ -677,6 +885,7 @@ impl Hooks for App {
         tasks.register(tasks::import_mysql::ImportMysql);
         tasks.register(tasks::rich_text_manifest::RichTextManifest);
         tasks.register(tasks::purge_login_throttle::PurgeLoginThrottle);
+        tasks.register(tasks::create_account::CreateAccount);
         // tasks-inject (do not remove)
     }
 
@@ -693,22 +902,35 @@ impl Hooks for App {
     ///
     /// `user_roles` and `user_permissions` stay with the accounts they
     /// belong to: emptying them alone would strip every kept account of its
-    /// roles and grants, a state no operation produces. `roles` holds the
+    /// roles and grants, a state no operation produces. The
+    /// `password_reset_tokens` and the two-factor `user_recovery_codes` stay
+    /// with them too: without its codes, an account with two-factor on
+    /// would have lost its way back in. `roles` holds the
     /// four rows that only its migration writes, which nothing would put
     /// back (ADR 0007 §3).
     ///
-    /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`
-    /// and `pages`, each before the tables it references. All but the first
-    /// also reference `users` (the audit columns), which this leaves alone. The
-    /// sign-in throttle's `login_throttle_accounts` and
-    /// `login_throttle_addresses` go too: they reference nothing, and without
-    /// their rows every lock is simply over.
+    /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`,
+    /// `menu_items`, `pages`, `colleagues`, `events`, `canteen_day_dishes`,
+    /// `canteen_days` and `dishes`, each before the tables it references: a
+    /// menu item references its page, and its parent in its own table, which
+    /// one `DELETE` empties together (the `RESTRICT` key is checked at the
+    /// end of the statement), and a canteen day's dish link references its
+    /// day and its dish. All but the two join tables also reference `users`
+    /// (the audit columns), which this leaves alone. The sign-in throttle's
+    /// `login_throttle_accounts` and `login_throttle_addresses` go too: they
+    /// reference nothing, and without their rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
         truncate_table(&ctx.db, post_labels::Entity).await?;
         truncate_table(&ctx.db, posts::Entity).await?;
         truncate_table(&ctx.db, labels::Entity).await?;
         truncate_table(&ctx.db, authors::Entity).await?;
+        truncate_table(&ctx.db, menu_items::Entity).await?;
         truncate_table(&ctx.db, pages::Entity).await?;
+        truncate_table(&ctx.db, colleagues::Entity).await?;
+        truncate_table(&ctx.db, events::Entity).await?;
+        truncate_table(&ctx.db, canteen_day_dishes::Entity).await?;
+        truncate_table(&ctx.db, canteen_days::Entity).await?;
+        truncate_table(&ctx.db, dishes::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
         Ok(())
@@ -722,8 +944,14 @@ impl Hooks for App {
     /// ([`labels::Model::seed_labels`]), and in the same way the invented
     /// authors of [`seed::SEED_AUTHORS`] ([`authors::Model::seed_authors`])
     /// and then the posts of [`seed::SEED_POSTS`], which name those authors
-    /// ([`posts::Model::seed_posts`]), and the pages of [`seed::SEED_PAGES`]
-    /// ([`pages::Model::seed_pages`]); the E2E suite lists them all.
+    /// ([`posts::Model::seed_posts`]), the pages of [`seed::SEED_PAGES`]
+    /// ([`pages::Model::seed_pages`]), the colleagues of
+    /// [`seed::SEED_COLLEAGUES`] ([`colleagues::Model::seed_colleagues`]), the
+    /// events of [`seed::SEED_EVENTS`] ([`events::Model::seed_events`]) and
+    /// the canteen days of [`seed::SEED_CANTEEN_DAYS`] whose date no live day
+    /// has yet, with the dishes they name
+    /// ([`canteen_days::Model::seed_canteen_days`]); the E2E suite lists them
+    /// all.
     ///
     /// - `ctx`: the application context; the hook takes the environment and
     ///   the database from it.
@@ -775,6 +1003,25 @@ impl Hooks for App {
             listed = seed::SEED_PAGES.len(),
             "created the seed pages that no live page named yet"
         );
+        let created = colleagues::Model::seed_colleagues(&ctx.db, seed::SEED_COLLEAGUES).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_COLLEAGUES.len(),
+            "created the seed colleagues that no live colleague named yet"
+        );
+        let created = events::Model::seed_events(&ctx.db, seed::SEED_EVENTS).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_EVENTS.len(),
+            "created the seed events that no live event named yet"
+        );
+        let created =
+            canteen_days::Model::seed_canteen_days(&ctx.db, seed::SEED_CANTEEN_DAYS).await?;
+        tracing::info!(
+            created,
+            listed = seed::SEED_CANTEEN_DAYS.len(),
+            "created the seed canteen days whose date no live day had yet"
+        );
         Ok(())
     }
 }
@@ -786,6 +1033,7 @@ mod tests {
         http::{StatusCode, Uri},
         routing::get,
     };
+    use loco_rs::config::LoggerFileAppender;
     use tower::ServiceExt as _;
 
     use super::*;
@@ -798,6 +1046,20 @@ mod tests {
             .to_string();
         assert!(error.contains("App::after_context"), "{error}");
         assert!(error.contains("backend3::app::set_clock"), "{error}");
+    }
+
+    #[test]
+    fn an_enabled_log_file_is_refused_and_names_its_key() {
+        let mut logger = Logger::default();
+        refuse_log_file(&logger).expect("none");
+        logger.file_appender = Some(LoggerFileAppender::default());
+        refuse_log_file(&logger).expect("off");
+        logger.file_appender = Some(LoggerFileAppender {
+            enable: true,
+            ..LoggerFileAppender::default()
+        });
+        let error = refuse_log_file(&logger).expect_err("on").to_string();
+        assert!(error.contains("logger.file_appender.enable"), "{error}");
     }
 
     #[test]

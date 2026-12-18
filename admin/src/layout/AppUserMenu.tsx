@@ -18,10 +18,10 @@
  * lets an item written in the kit's pattern (`useUserMenu().onClose`) close
  * the menu. The changes: the sign-out goes through `useSignOut`, the label
  * adds the account's e-mail address, the trigger has a Hungarian
- * `aria-label`, and the avatar has no image.
+ * `aria-label`, and the avatar shows the initials and has no image.
  *
- * The avatar shows the first letter of the name, as the kit's menu does; the
- * avatar's source is parity item AUTH-08 (ADR 0006).
+ * The avatar shows the initials of the name (`initials.ts`, parity AUTH-08),
+ * where the kit's menu shows its first letter.
  */
 import { Children, useMemo, useState, type ReactNode } from "react"
 import { LogOut } from "lucide-react"
@@ -40,6 +40,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useT } from "@/i18n/keys"
+
+import { initials } from "./initials"
 
 /** The props of {@link AppUserMenu}. */
 export type AppUserMenuProps = {
@@ -86,7 +88,7 @@ export function AppUserMenu({ children }: AppUserMenuProps) {
           }
         >
           <Avatar className="h-8 w-8">
-            <AvatarFallback>{fullName.charAt(0)}</AvatarFallback>
+            <AvatarFallback>{initials(fullName)}</AvatarFallback>
           </Avatar>
         </DropdownMenuTrigger>
         <DropdownMenuContent className="w-56" align="end">

@@ -45,11 +45,17 @@
 //! The third is the table steps' (data-migration.md §10, §11.3): per target
 //! table the row counts, the rows that a rule of the target refuses, the id
 //! its sequence gives next and the outcome of the checks V1, V2 and V3
-//! ([`super::tables`]). The rows exempted from a save-time rule are in the
-//! Rule hits section.
+//! ([`super::tables`]), and for a table whose rows name files the outcome of
+//! V7 with every missing one ([`super::files`]). The rows exempted from a
+//! save-time rule are in the Rule hits section.
+//!
+//! The fourth is the accounts step's (data-migration.md §6.12-§6.15): counts
+//! of accounts, roles and grants, the skipped links of the retired permission
+//! and the outcome of V10 ([`super::accounts`]), never a person.
 //!
 //! A run ends with [`ReportParts::conclude`], which fails a dry run that
-//! collected a problem in either part (ADR 0047).
+//! collected a problem in either part (ADR 0047), and any run whose rows name
+//! a missing file (V7, data-migration.md §10).
 //!
 //! The report is private: it holds draft content and account counts, and
 //! the Markdown starts by saying so (data-migration.md §11.3).
@@ -63,16 +69,20 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 
 use super::{
+    accounts::AccountsPart,
     defects::{
         DefectOutcome, DefectProblems, DefectRecord, DefectsPart, EntryRef, SHOWN_PROBLEMS, id_list,
     },
+    digests::ColumnDigest,
+    files::{MissingFile, TableFiles},
     not_migrated::NOT_MIGRATED_TABLES,
     options::{ImportOptions, format_instant},
     signoff,
     source_session::SourceFacts,
     source_tables::SOURCE_TABLES,
-    tables::{ExemptedRow, RowRefusal, TableReport},
+    tables::{CheckOutcome, ExemptedRow, RowRefusal, TableKind, TableReport},
 };
+use crate::domain::authz::Role;
 
 /// The version of the `summary.json` layout.
 pub const REPORT_FORMAT: u32 = 1;
@@ -109,12 +119,20 @@ pub const TABLES_HOLDS: &str = "Per target table: the rows of its legacy table, 
                                 wrote, the legacy rows that a resolution dropped, with the row \
                                 that each merged one went into, the rows that a rule of the target \
                                 refuses, the id its sequence gives next, and the checks V1 (row \
-                                count), V2 (ids) and V3 (sequence) of data-migration.md §10. A dry \
-                                run goes on without a refused row; apply stops at the first.";
+                                count), V2 (ids), V3 (sequence), V4 (column digests; - for a table \
+                                whose step compares none yet) and V7 (the files that its rows name \
+                                exist under storage_root; - for a table whose rows name none) of \
+                                data-migration.md §10. A join table has no id, so it has - for the \
+                                next id, V2 and V3, and its dropped rows are those that a rule of \
+                                section 6 leaves out. A dry run goes on without a refused row; \
+                                apply stops at the first. A missing file fails both at their end.";
 
 /// The section of [`STEP_SECTIONS`] that also lists the rows exempted from a
 /// save-time rule.
 const RULE_HITS: &str = "Rule hits";
+
+/// The section of [`STEP_SECTIONS`] that the accounts step fills.
+const ACCOUNTS: &str = "Accounts";
 
 /// The sections that the import steps fill, each with what it will hold
 /// (data-migration.md §11.3), in the order the Markdown report shows them,
@@ -134,8 +152,9 @@ pub const STEP_SECTIONS: [(&str, &str); 4] = [
         "Every extracted image: target path, size, SHA-256 and pixel size.",
     ),
     (
-        "Accounts",
-        "Counts only: users, roles per role, grants, users without a role and dropped orphans.",
+        ACCOUNTS,
+        "Counts only: users, roles per role, grants, users without a role, dropped orphans (role \
+         assignments of a deleted user), NULL timestamps that became snapshot_at, and V10.",
     ),
 ];
 
@@ -193,45 +212,69 @@ pub struct ReportParts {
     /// What the table steps wrote, in the order they ran (data-migration.md
     /// §4.3).
     pub tables: Vec<TableReport>,
+    /// What the accounts step imported, as counts, or `None` when the run
+    /// stopped before it had written the accounts.
+    pub accounts: Option<AccountsPart>,
 }
 
 impl ReportParts {
     /// Ends the run's checks, after its last step: marks the defect check
-    /// complete and fails when the run collected a problem, which only a dry
-    /// run can do (ADR 0047).
+    /// complete and fails when the run collected a problem. Only a dry run
+    /// collects defect problems and refused rows, at which `apply` stops (ADR
+    /// 0047); V7's missing files are collected, and fail the run here, in
+    /// both modes.
     ///
     /// # Errors
     ///
     /// [`RunProblems`], which counts the problems and names them: the defect
-    /// problems, and the rows that a rule of the target refuses.
+    /// problems, the rows that a rule of the target refuses, and the missing
+    /// files.
     pub fn conclude(&mut self) -> Result<(), RunProblems> {
         let defects = self.defects.conclude().err();
         let refused: Vec<RowRefusal> = self.refused_rows().cloned().collect();
-        if defects.is_none() && refused.is_empty() {
+        let missing: Vec<MissingFile> = self.missing_files().cloned().collect();
+        if defects.is_none() && refused.is_empty() && missing.is_empty() {
             return Ok(());
         }
-        Err(RunProblems { defects, refused })
+        Err(RunProblems {
+            defects,
+            refused,
+            missing,
+        })
     }
 
     /// Every row that a rule of the target refuses, table by table.
     fn refused_rows(&self) -> impl Iterator<Item = &RowRefusal> {
         self.tables.iter().flat_map(|table| &table.refused)
     }
+
+    /// Every file that a written row names and that V7 did not find, table by
+    /// table.
+    fn missing_files(&self) -> impl Iterator<Item = &MissingFile> {
+        self.tables
+            .iter()
+            .filter_map(|table| table.files.as_ref())
+            .flat_map(|files| &files.missing)
+    }
 }
 
-/// The problems a dry run collected, which fail it at its end (ADR 0047 §2).
+/// The problems a run collected, which fail it at its end: those of a dry run
+/// (ADR 0047 §2), and the missing files of either mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunProblems {
     /// The defect problems, if any.
     pub defects: Option<DefectProblems>,
     /// The rows that a rule of the target refuses, which the run left out.
     pub refused: Vec<RowRefusal>,
+    /// The files that the written rows name and that are not there (V7).
+    pub missing: Vec<MissingFile>,
 }
 
 impl fmt::Display for RunProblems {
     /// The defect problems as [`DefectProblems`] writes them, then the
-    /// refused rows, one line each. Together they name the first 50
-    /// problems (`SHOWN_PROBLEMS`), the defects first; the rest are counted.
+    /// refused rows and the missing files, one line each. Together they name
+    /// the first 50 problems (`SHOWN_PROBLEMS`), in that order; the rest are
+    /// counted.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut shown = SHOWN_PROBLEMS;
         if let Some(defects) = &self.defects {
@@ -239,28 +282,56 @@ impl fmt::Display for RunProblems {
             shown = shown.saturating_sub(defects.lines.len());
         }
         let total = self.refused.len();
-        if total == 0 {
-            return Ok(());
+        if total > 0 {
+            if self.defects.is_some() {
+                f.write_str("\n")?;
+            }
+            write!(
+                f,
+                "a rule of the target refuses {total} row{} (data-migration.md §4.2, §11.1). An \
+                 apply run stops at the first; this dry run went on without {}, and the Tables \
+                 part of the report lists every one:",
+                if total == 1 { "" } else { "s" },
+                if total == 1 { "it" } else { "them" },
+            )?;
+            write_lines(f, &self.refused, &mut shown)?;
         }
-        if self.defects.is_some() {
-            f.write_str("\n")?;
-        }
-        write!(
-            f,
-            "a rule of the target refuses {total} row{} (data-migration.md §4.2, §11.1). An apply \
-             run stops at the first; this dry run went on without {}, and the Tables part of the \
-             report lists every one:",
-            if total == 1 { "" } else { "s" },
-            if total == 1 { "it" } else { "them" },
-        )?;
-        for refusal in self.refused.iter().take(shown) {
-            write!(f, "\n- {refusal}")?;
-        }
-        if total > shown {
-            write!(f, "\n- and {} more", total - shown)?;
+        let total = self.missing.len();
+        if total > 0 {
+            if self.defects.is_some() || !self.refused.is_empty() {
+                f.write_str("\n")?;
+            }
+            write!(
+                f,
+                "V7 failed: {total} file{} that the imported rows name {} not under storage_root \
+                 (data-migration.md §10). Bring that copy of the uploads up to date with the \
+                 source, or the editors fix the row in the current admin before the final dump. \
+                 The Tables part of the report lists every one:",
+                if total == 1 { "" } else { "s" },
+                if total == 1 { "is" } else { "are" },
+            )?;
+            write_lines(f, &self.missing, &mut shown)?;
         }
         Ok(())
     }
+}
+
+/// Writes one line for each of the first `shown` of `problems` and a count of
+/// the rest, and takes the written ones off `shown`.
+fn write_lines(
+    f: &mut fmt::Formatter<'_>,
+    problems: &[impl fmt::Display],
+    shown: &mut usize,
+) -> fmt::Result {
+    let named = problems.len().min(*shown);
+    for problem in &problems[..named] {
+        write!(f, "\n- {problem}")?;
+    }
+    if problems.len() > named {
+        write!(f, "\n- and {} more", problems.len() - named)?;
+    }
+    *shown -= named;
+    Ok(())
 }
 
 impl std::error::Error for RunProblems {}
@@ -279,6 +350,7 @@ struct SummaryJson<'a> {
     source: Option<SourceJson>,
     defects: DefectsJson,
     tables: Vec<TableJson>,
+    accounts: Option<AccountsJson>,
     not_migrated: Vec<NotMigratedJson>,
 }
 
@@ -394,15 +466,98 @@ struct TableJson {
     rows: usize,
     /// The ids of the legacy rows that a resolution dropped.
     dropped: Vec<i64>,
+    /// How many legacy rows were dropped: for a join table, which has no ids,
+    /// the only record of them.
+    dropped_rows: usize,
     /// The dropped rows that a resolution merged into another row.
     merged: Vec<MergedRowJson>,
     refused: Vec<RefusedRowJson>,
     exempted: Vec<ExemptedRowJson>,
     /// The id the table's sequence gives next, or `null` when the run
-    /// stopped before it was set.
+    /// stopped before it was set and for a join table.
     next_id: Option<i64>,
-    /// `passed`, `failed` or `not_run`, by check id.
+    /// `passed`, `failed` or `not_run`, by check id; `V2` and `V3` only for
+    /// an entity table, `V4` only for a table whose step compares column
+    /// digests, and `V7` only for a table whose rows name files.
     checks: BTreeMap<&'static str, &'static str>,
+    /// What V7 looked up, or `null` for a table whose rows name no files.
+    files: Option<FilesJson>,
+    /// What V4 compared, column by column, or `null` for a table whose step
+    /// compares no column digests yet. Empty while V4 has not run.
+    digests: Option<Vec<ColumnDigestJson>>,
+}
+
+/// V4's outcome for one column.
+#[derive(Serialize)]
+struct ColumnDigestJson {
+    column: &'static str,
+    /// Where the expected values come from: `source` or `transform`.
+    source: &'static str,
+    /// How many rows the digests cover.
+    rows: usize,
+    /// How many generated values were left out (data-migration.md §11.2).
+    generated: usize,
+    /// The SHA-256 of the expected values, 64 hex digits.
+    expected: String,
+    /// The SHA-256 of the values read back.
+    found: String,
+    /// `passed` or `failed`.
+    outcome: &'static str,
+    /// The first ids whose values differ.
+    differing: Vec<i64>,
+    /// How many ids differ in all.
+    differing_rows: usize,
+}
+
+impl ColumnDigestJson {
+    fn new(column: &ColumnDigest) -> Self {
+        Self {
+            column: column.column,
+            source: column.source.as_str(),
+            rows: column.rows,
+            generated: column.generated,
+            expected: column.expected.to_string(),
+            found: column.found.to_string(),
+            outcome: column.outcome().as_str(),
+            differing: column.differing.clone(),
+            differing_rows: column.differing_rows,
+        }
+    }
+}
+
+/// What V7 looked up for one table.
+#[derive(Serialize)]
+struct FilesJson {
+    /// How many files the written rows name.
+    checked: usize,
+    missing: Vec<MissingFileJson>,
+}
+
+/// A file that a written row names and that is not there.
+#[derive(Serialize)]
+struct MissingFileJson {
+    /// The row's key, `id 5`.
+    row: String,
+    field: &'static str,
+    /// `names a file that is not in authors_images/`.
+    problem: String,
+}
+
+impl FilesJson {
+    fn new(files: &TableFiles) -> Self {
+        Self {
+            checked: files.checked,
+            missing: files
+                .missing
+                .iter()
+                .map(|file| MissingFileJson {
+                    row: file.key.to_string(),
+                    field: file.owner.column,
+                    problem: file.detail(),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// A dropped row and the row that is kept instead.
@@ -435,12 +590,24 @@ struct ExemptedRowJson {
 
 impl TableJson {
     fn new(report: &TableReport) -> Self {
+        let mut checks = BTreeMap::from([("V1", report.checks.v1.as_str())]);
+        if report.kind == TableKind::Entity {
+            checks.insert("V2", report.checks.v2.as_str());
+            checks.insert("V3", report.checks.v3.as_str());
+        }
+        if let Some(digests) = &report.digests {
+            checks.insert("V4", digests.outcome().as_str());
+        }
+        if let Some(files) = &report.files {
+            checks.insert("V7", files.outcome.as_str());
+        }
         Self {
             table: report.table,
             source_table: report.source.name(),
             source_rows: report.source_rows,
             rows: report.rows,
             dropped: report.dropped.iter().copied().collect(),
+            dropped_rows: report.dropped_rows(),
             merged: report
                 .merged
                 .iter()
@@ -465,13 +632,88 @@ impl TableJson {
                 })
                 .collect(),
             next_id: report.next_id,
-            checks: BTreeMap::from([
-                ("V1", report.checks.v1.as_str()),
-                ("V2", report.checks.v2.as_str()),
-                ("V3", report.checks.v3.as_str()),
-            ]),
+            checks,
+            files: report.files.as_ref().map(FilesJson::new),
+            digests: report
+                .digests
+                .as_ref()
+                .map(|digests| digests.columns.iter().map(ColumnDigestJson::new).collect()),
         }
     }
+}
+
+/// `summary.json`'s `accounts` object: counts, and the names of roles and
+/// permissions.
+#[derive(Serialize)]
+struct AccountsJson {
+    source_users: usize,
+    users: usize,
+    users_without_role: usize,
+    null_timestamps: usize,
+    /// One object per role, in id order.
+    roles: Vec<RoleCountsJson>,
+    source_grants: usize,
+    grants: usize,
+    skipped_role_permissions: Vec<RoleLinkJson>,
+    /// `passed` or `failed`.
+    v10: &'static str,
+}
+
+/// The assignments of one role.
+#[derive(Serialize)]
+struct RoleCountsJson {
+    role: &'static str,
+    source: usize,
+    dropped_orphans: usize,
+    imported: usize,
+}
+
+/// A legacy link that no code mapping has.
+#[derive(Serialize)]
+struct RoleLinkJson {
+    role: &'static str,
+    permission: &'static str,
+}
+
+impl AccountsJson {
+    fn new(part: &AccountsPart) -> Self {
+        Self {
+            source_users: part.source_users,
+            users: part.target.users,
+            users_without_role: part.without_role,
+            null_timestamps: part.null_instants,
+            roles: Role::ALL
+                .into_iter()
+                .map(|role| {
+                    let [source, dropped_orphans, imported] = role_counts(part, role);
+                    RoleCountsJson {
+                        role: role.name(),
+                        source,
+                        dropped_orphans,
+                        imported,
+                    }
+                })
+                .collect(),
+            source_grants: part.source_grants,
+            grants: part.target.grants,
+            skipped_role_permissions: part
+                .skipped_links
+                .iter()
+                .map(|&(role, permission)| RoleLinkJson {
+                    role: role.name(),
+                    permission,
+                })
+                .collect(),
+            v10: part.v10.as_str(),
+        }
+    }
+}
+
+/// The assignments of `role`: in the source, dropped as orphans, and
+/// imported.
+fn role_counts(part: &AccountsPart, role: Role) -> [usize; 3] {
+    [&part.source_roles, &part.orphans, &part.target.roles]
+        .map(|counts| counts.get(&role).copied().unwrap_or_default())
 }
 
 /// One row of `summary.json`'s `not_migrated` list.
@@ -506,10 +748,23 @@ impl RunSummary {
     /// the subject and `proposed` where the source value is kept).
     /// `tables` is the table steps' part, one object per target table in the
     /// order they ran: `table`, `source_table`, the counts `source_rows` and
-    /// `rows`, `dropped` (ids), `merged` (the `id` of a dropped row and the
+    /// `rows`, `dropped` (ids), `dropped_rows` (their number, and all that a
+    /// join table has of them), `merged` (the `id` of a dropped row and the
     /// one it went `into`), `refused` (`row` and `rule`), `exempted` (`row`,
-    /// `field`, `exemption` and `detail`), `next_id` and `checks` (`V1`, `V2`
-    /// and `V3`). Equal summaries give equal bytes.
+    /// `field`, `exemption` and `detail`), `next_id`, `checks` (`V1`, `V2` and
+    /// `V3` for an entity table, only `V1` for a join table, `V4` for a table
+    /// whose step compares column digests, and `V7` for a table whose rows
+    /// name files), `files` (`checked` and `missing`, each with its `row`,
+    /// `field` and `problem`; `null` for the other tables) and `digests` (per
+    /// compared column its `column`, `source`, `rows`, `generated`, the
+    /// SHA-256 digests `expected` and `found`, `outcome`, `differing` and
+    /// `differing_rows`; `null` for the other tables).
+    /// `accounts` is the accounts step's part, `null` when the run stopped
+    /// before it: the counts `source_users`, `users`, `users_without_role`,
+    /// `null_timestamps`, `source_grants` and `grants`, `roles` (per `role`
+    /// the counts `source`, `dropped_orphans` and `imported`),
+    /// `skipped_role_permissions` (`role` and `permission`) and `v10`. Equal
+    /// summaries give equal bytes.
     ///
     /// # Panics
     ///
@@ -533,6 +788,7 @@ impl RunSummary {
             source: self.parts.source.as_ref().map(SourceJson::new),
             defects: DefectsJson::new(&self.parts.defects),
             tables: self.parts.tables.iter().map(TableJson::new).collect(),
+            accounts: self.parts.accounts.as_ref().map(AccountsJson::new),
             not_migrated: NOT_MIGRATED_TABLES
                 .iter()
                 .map(|row| NotMigratedJson {
@@ -586,10 +842,10 @@ impl RunSummary {
         markdown.push_str(&self.defects_section());
         markdown.push_str(&self.tables_section());
         for (title, holds) in STEP_SECTIONS {
-            let reported = if title == RULE_HITS && !self.parts.tables.is_empty() {
-                self.exempted_rows()
-            } else {
-                [NO_STEP_YET, "\n"].concat()
+            let reported = match title {
+                RULE_HITS if !self.parts.tables.is_empty() => self.exempted_rows(),
+                ACCOUNTS => self.accounts(),
+                _ => [NO_STEP_YET, "\n"].concat(),
             };
             markdown.push_str(&["\n## ", title, "\n\n", holds, "\n\n", &reported].concat());
         }
@@ -708,8 +964,9 @@ impl RunSummary {
     }
 
     /// The `## Tables` section of `report.md`: one row per target table, one
-    /// per merged row and one per row that a rule of the target refuses, or a
-    /// line that says no table was written.
+    /// per merged row, one per row that a rule of the target refuses, one per
+    /// missing file and one per column whose V4 digests differ, or a line
+    /// that says no table was written.
     fn tables_section(&self) -> String {
         let mut section = ["\n## Tables\n\n", TABLES_HOLDS, "\n\n"].concat();
         if self.parts.tables.is_empty() {
@@ -718,23 +975,37 @@ impl RunSummary {
             return section;
         }
         section.push_str(
-            "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id | V1 | V2 | V3 |\n\
-             |---|---|---|---|---|---|---|---|---|---|\n",
+            "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id | V1 | V2 | V3 \
+             | V4 | V7 |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n",
         );
         for report in &self.parts.tables {
+            // A join table has no id, so nothing that is about ids.
+            let of_entity = |text: &str| match report.kind {
+                TableKind::Entity => text.to_owned(),
+                TableKind::Join { .. } => "-".to_owned(),
+            };
+            let next_id = report
+                .next_id
+                .map_or_else(|| "not set".to_owned(), |next_id| next_id.to_string());
             section.push_str(&cells_row(&[
                 report.table,
                 report.source.name(),
                 &report.source_rows.to_string(),
                 &report.rows.to_string(),
-                &report.dropped.len().to_string(),
+                &report.dropped_rows().to_string(),
                 &report.refused.len().to_string(),
-                &report
-                    .next_id
-                    .map_or_else(|| "not set".to_owned(), |next_id| next_id.to_string()),
+                &of_entity(&next_id),
                 report.checks.v1.as_str(),
-                report.checks.v2.as_str(),
-                report.checks.v3.as_str(),
+                &of_entity(report.checks.v2.as_str()),
+                &of_entity(report.checks.v3.as_str()),
+                report
+                    .digests
+                    .as_ref()
+                    .map_or("-", |digests| digests.outcome().as_str()),
+                report
+                    .files
+                    .as_ref()
+                    .map_or("-", |files| files.outcome.as_str()),
             ]));
         }
         if self
@@ -764,7 +1035,46 @@ impl RunSummary {
                 ]));
             }
         }
+        if self.parts.missing_files().next().is_some() {
+            section.push_str("\n| Table | Row | Field | Missing file |\n|---|---|---|---|\n");
+            for file in self.parts.missing_files() {
+                section.push_str(&cells_row(&[
+                    file.owner.entity,
+                    &file.key.to_string(),
+                    file.owner.column,
+                    &file.detail(),
+                ]));
+            }
+        }
+        section.push_str(&self.differing_columns());
         section
+    }
+
+    /// The sub-table of the Tables section with one row per column whose V4
+    /// digests differ and its first differing ids, or nothing when no column
+    /// differs.
+    fn differing_columns(&self) -> String {
+        let differing: Vec<(&str, &ColumnDigest)> = self
+            .parts
+            .tables
+            .iter()
+            .flat_map(|report| {
+                report
+                    .digests
+                    .iter()
+                    .flat_map(|digests| digests.columns.iter())
+                    .filter(|column| column.outcome() == CheckOutcome::Failed)
+                    .map(move |column| (report.table, column))
+            })
+            .collect();
+        if differing.is_empty() {
+            return String::new();
+        }
+        let mut text = "\n| Table | Column | V4 differs in |\n|---|---|---|\n".to_owned();
+        for (table, column) in differing {
+            text.push_str(&cells_row(&[table, column.column, &differing_ids(column)]));
+        }
+        text
     }
 
     /// The rows exempted from a save-time rule, for the Rule hits section of
@@ -792,6 +1102,45 @@ impl RunSummary {
                 row.field,
                 &row.exemption.to_string(),
             ]));
+        }
+        text
+    }
+
+    /// The text of the Accounts section: counts, and a table of the role
+    /// assignments, or a line that says the run stopped before them.
+    fn accounts(&self) -> String {
+        let Some(part) = &self.parts.accounts else {
+            return "The run stopped before it had imported the accounts; the error above says \
+                    why.\n"
+                .to_owned();
+        };
+        let skipped: Vec<String> = part
+            .skipped_links
+            .iter()
+            .map(|(role, permission)| format!("`{permission}` of {role}"))
+            .collect();
+        let mut text = format!(
+            "Users: {} in the source, {} imported, {} without a role. NULL timestamps that became \
+             snapshot\\_at: {}. Direct grants: {} in the source, {} imported. Role permissions \
+             skipped because backend3 does not have them: {}. V10: {}.\n\n\
+             | Role | Source | Dropped orphans | Imported |\n|---|---|---|---|\n",
+            part.source_users,
+            part.target.users,
+            part.without_role,
+            part.null_instants,
+            part.source_grants,
+            part.target.grants,
+            if skipped.is_empty() {
+                "none".to_owned()
+            } else {
+                skipped.join(", ")
+            },
+            part.v10.as_str(),
+        );
+        for role in Role::ALL {
+            let counts = role_counts(part, role).map(|count| count.to_string());
+            let [source, orphans, imported] = &counts;
+            text.push_str(&cells_row(&[role.name(), source, orphans, imported]));
         }
         text
     }
@@ -837,6 +1186,21 @@ fn defect_row(record: &DefectRecord) -> String {
             .map_or_else(|| "source value kept".to_owned(), ToString::to_string),
     ];
     cells_row(&cells)
+}
+
+/// The rows in which a V4 column differs: `id 2, id 5`, then the count of
+/// the rest, `id 2, id 5 and 3 more`.
+fn differing_ids(column: &ColumnDigest) -> String {
+    let ids: Vec<String> = column
+        .differing
+        .iter()
+        .map(|id| format!("id {id}"))
+        .collect();
+    let more = column.differing_rows.saturating_sub(column.differing.len());
+    match more {
+        0 => ids.join(", "),
+        more => format!("{} and {more} more", ids.join(", ")),
+    }
 }
 
 /// One row of a Markdown table, every cell escaped.
@@ -920,10 +1284,16 @@ mod tests {
 
     use super::*;
     use crate::domain::import_mysql::{
+        accounts::{
+            AccountCounts, LegacyAccounts, USER_PERMISSIONS, USERS, per_role, testing,
+            verify_accounts,
+        },
         defects::{
             DefectDetector, IndexImage, Instance, NoEntry, Proposal, Subject, Value, Word,
             testing::{Given, any_part},
         },
+        digests::{ColumnSource, TableDigests},
+        files::FileProblem,
         options::{CanteenAuditLocalBefore, Mode},
         resolutions::{FileDigest, N7Accept, PageHidden, PostDateShift, PostIndexImage, parse},
         source_session::{AutoIncrement, SOURCE_TIMESTAMPS, SourceTimestamp},
@@ -931,6 +1301,7 @@ mod tests {
         tables::{CheckOutcome, Exemption, TargetRule},
         values::RowKey,
     };
+    use crate::domain::owned_files::FILE_OWNERS;
     use proptest::prelude::*;
     use std::num::NonZeroU32;
 
@@ -1007,6 +1378,7 @@ mod tests {
             "\"source\"",
             "\"defects\"",
             "\"tables\"",
+            "\"accounts\"",
             "\"not_migrated\"",
         ]
         .iter()
@@ -1174,7 +1546,11 @@ mod tests {
             assert!(at > last, "{title} out of order");
             last = at;
         }
-        assert_eq!(markdown.matches(NO_STEP_YET).count(), STEP_SECTIONS.len());
+        // The Accounts section says itself that the run did not reach it.
+        assert_eq!(
+            markdown.matches(NO_STEP_YET).count(),
+            STEP_SECTIONS.len() - 1
+        );
         for row in NOT_MIGRATED_TABLES {
             let line = format!(
                 "| {} | {} |",
@@ -1233,6 +1609,7 @@ mod tests {
                 "source_rows": 93,
                 "rows": 90,
                 "dropped": [8],
+                "dropped_rows": 1,
                 "merged": [{ "id": 8, "into": 4 }],
                 "refused": [
                     { "row": "id 5", "rule": "CHECK labels_color_format" },
@@ -1246,11 +1623,13 @@ mod tests {
                 }],
                 "next_id": 101,
                 "checks": { "V1": "passed", "V2": "failed", "V3": "not_run" },
+                "files": null,
+                "digests": null,
             }])
         );
         let markdown = run.to_markdown();
         for part in [
-            "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run |\n",
+            "| labels | posts\\_labels | 93 | 90 | 1 | 2 | 101 | passed | failed | not\\_run | - | - |\n",
             "\n\n| Table | Merged row | Kept row |\n|---|---|---|\n| labels | id 8 | id 4 |\n\
              \n| Table | Row | Refused by |\n|---|---|---|\n\
              | labels | id 5 | CHECK labels\\_color\\_format |\n",
@@ -1261,8 +1640,324 @@ mod tests {
         }
         assert_eq!(
             markdown.matches(NO_STEP_YET).count(),
-            STEP_SECTIONS.len() - 1
+            STEP_SECTIONS.len() - 2
         );
+    }
+
+    /// The report of `user_roles`, a join table: one row refused, 2 dropped.
+    fn user_roles_report() -> TableReport {
+        let source = SourceTable::from_name("model_has_roles").expect("allow-listed");
+        let mut report = TableReport::join("user_roles", source, 44, 2);
+        report.rows = 41;
+        report.refused = vec![RowRefusal {
+            table: "user_roles",
+            key: RowKey::new(vec![("role_id", 1), ("model_id", 5)]),
+            rule: TargetRule::ForeignKey {
+                constraint: "user_roles_user_id_fkey".to_owned(),
+            },
+        }];
+        report.checks.v1 = CheckOutcome::Passed;
+        report
+    }
+
+    #[test]
+    fn a_join_table_has_no_ids_and_counts_its_dropped_rows() {
+        let mut run = summary(Outcome::Completed);
+        run.parts.tables = vec![user_roles_report()];
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(
+            json["tables"],
+            serde_json::json!([{
+                "table": "user_roles",
+                "source_table": "model_has_roles",
+                "source_rows": 44,
+                "rows": 41,
+                "dropped": [],
+                "dropped_rows": 2,
+                "merged": [],
+                "refused": [{
+                    "row": "role_id 1, model_id 5",
+                    "rule": "FOREIGN KEY user_roles_user_id_fkey",
+                }],
+                "exempted": [],
+                "next_id": null,
+                "checks": { "V1": "passed" },
+                "files": null,
+                "digests": null,
+            }])
+        );
+        let markdown = run.to_markdown();
+        for part in [
+            "| user\\_roles | model\\_has\\_roles | 44 | 41 | 2 | 1 | - | passed | - | - | - | - |\n",
+            "| user\\_roles | role\\_id 1, model\\_id 5 | FOREIGN KEY user\\_roles\\_user\\_id\\_fkey |\n",
+        ] {
+            assert!(markdown.contains(part), "{part} in {markdown}");
+        }
+    }
+
+    /// The Accounts part of a dry run over three accounts: 5 is a writer and
+    /// a supervisor with a direct grant, 6 has no role and is refused, 7 is a
+    /// writer whose direct grant is refused, and the writer assignment of the
+    /// deleted account 9 is left. The counts differ wherever the report puts
+    /// two side by side (the writer's 3 in the source, 1 dropped and 2
+    /// imported; 3 accounts and 2 imported; 2 grants and 1 imported), so a
+    /// column or a number in the wrong place shows.
+    fn accounts_part() -> AccountsPart {
+        let mut source = LegacyAccounts {
+            users: vec![
+                testing::user(5, "egy@example.test"),
+                testing::user(6, "ketto@example.test"),
+                testing::user(7, "harom@example.test"),
+            ],
+            user_roles: vec![
+                testing::given(1, 5),
+                testing::given(1, 7),
+                testing::given(1, 9),
+                testing::given(3, 5),
+            ],
+            user_permissions: vec![testing::given(2, 5), testing::given(3, 7)],
+            ..testing::no_accounts()
+        };
+        source.users[0].created_at = Some(instant("2021-07-01T10:00:00Z"));
+        let checked = source.check().expect("no rule is broken");
+        let rule = TargetRule::Check {
+            constraint: "a rule".to_owned(),
+        };
+        let refused = [
+            RowRefusal {
+                table: USERS,
+                key: RowKey::id(6),
+                rule: rule.clone(),
+            },
+            RowRefusal {
+                table: USER_PERMISSIONS,
+                key: checked.permissions[1].key.clone(),
+                rule,
+            },
+        ];
+        let target = AccountCounts {
+            users: 2,
+            other_hashes: 0,
+            roles: per_role([Role::Writer, Role::Writer, Role::Supervisor]),
+            grants: 1,
+        };
+        let refused: Vec<&RowRefusal> = refused.iter().collect();
+        let (part, verified) = verify_accounts(&source, &checked, &refused, target);
+        verified.expect("V10");
+        part
+    }
+
+    #[test]
+    fn the_accounts_part_shows_counts_only() {
+        let mut run = summary(Outcome::Completed);
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(json["accounts"], serde_json::Value::Null);
+        assert!(run.to_markdown().contains(
+            "\nThe run stopped before it had imported the accounts; the error above says why.\n"
+        ));
+
+        run.parts.accounts = Some(accounts_part());
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        let role = |role: &str, source: usize, dropped: usize, imported: usize| {
+            serde_json::json!({
+                "role": role, "source": source, "dropped_orphans": dropped, "imported": imported,
+            })
+        };
+        assert_eq!(
+            json["accounts"],
+            serde_json::json!({
+                "source_users": 3,
+                "users": 2,
+                "users_without_role": 1,
+                "null_timestamps": 5,
+                "roles": [
+                    role("writer", 3, 1, 2),
+                    role("secretary", 0, 0, 0),
+                    role("supervisor", 1, 0, 1),
+                    role("admin", 0, 0, 0),
+                ],
+                "source_grants": 2,
+                "grants": 1,
+                "skipped_role_permissions": [
+                    { "role": "secretary", "permission": "edit newsletter" },
+                    { "role": "admin", "permission": "edit newsletter" },
+                ],
+                "v10": "passed",
+            })
+        );
+        let markdown = run.to_markdown();
+        assert!(
+            markdown.contains(
+                "\n\nUsers: 3 in the source, 2 imported, 1 without a role. NULL timestamps that \
+                 became snapshot\\_at: 5. Direct grants: 2 in the source, 1 imported. Role \
+                 permissions skipped because backend3 does not have them: `edit newsletter` of \
+                 secretary, `edit newsletter` of admin. V10: passed.\n\n\
+                 | Role | Source | Dropped orphans | Imported |\n|---|---|---|---|\n\
+                 | writer | 3 | 1 | 2 |\n| secretary | 0 | 0 | 0 |\n| supervisor | 1 | 0 | 1 \
+                 |\n| admin | 0 | 0 | 0 |\n"
+            ),
+            "{markdown}"
+        );
+        for text in [run.to_json(), markdown] {
+            for value in ["example.test", "Elek", "$2y$10"] {
+                assert!(!text.contains(value), "{value} in {text}");
+            }
+        }
+    }
+
+    /// The photo of author `id`, which is not there.
+    fn missing_photo(id: i64) -> MissingFile {
+        MissingFile {
+            key: RowKey::id(id),
+            owner: *FILE_OWNERS
+                .iter()
+                .find(|owner| owner.entity == "authors")
+                .expect("the author's image"),
+            problem: FileProblem::Missing,
+        }
+    }
+
+    /// The report of `authors`: the photos of `missing` are not there.
+    fn authors_report(missing: &[i64]) -> TableReport {
+        let source = SourceTable::from_name("posts_authors").expect("allow-listed");
+        let mut report = TableReport::new("authors", source, 49);
+        let missing = missing.iter().copied().map(missing_photo).collect();
+        report.files = Some(TableFiles::new(40, missing));
+        report
+    }
+
+    #[test]
+    fn the_tables_part_shows_v7_and_every_missing_file() {
+        let mut run = summary(Outcome::Completed);
+        run.parts.tables = vec![authors_report(&[5, 12]), labels_report()];
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        let problem = "names a file that is not in authors_images/";
+        assert_eq!(json["tables"][0]["checks"]["V7"], "failed");
+        assert_eq!(
+            json["tables"][0]["files"],
+            serde_json::json!({
+                "checked": 40,
+                "missing": [
+                    { "row": "id 5", "field": "image", "problem": problem },
+                    { "row": "id 12", "field": "image", "problem": problem },
+                ],
+            })
+        );
+        let markdown = run.to_markdown();
+        for part in [
+            "| authors | posts\\_authors | 49 | 0 | 0 | 0 | not set | not\\_run | not\\_run | \
+             not\\_run | - | failed |\n",
+            "\n| Table | Row | Field | Missing file |\n|---|---|---|---|\n\
+             | authors | id 5 | image | names a file that is not in authors\\_images/ |\n\
+             | authors | id 12 | image | names a file that is not in authors\\_images/ |\n",
+        ] {
+            assert!(markdown.contains(part), "{part} in {markdown}");
+        }
+
+        run.parts.tables = vec![authors_report(&[])];
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(json["tables"][0]["checks"]["V7"], "passed");
+        assert!(!run.to_markdown().contains("Missing file"));
+        assert_eq!(run.parts.conclude(), Ok(()));
+    }
+
+    /// A V4 column of `posts` whose digests are equal, or differ in rows 2,
+    /// 5 and three more.
+    fn column_digest(differs: bool) -> ColumnDigest {
+        let expected = FileDigest([7; 32]);
+        ColumnDigest {
+            column: "images",
+            source: ColumnSource::Transform,
+            rows: 40,
+            generated: 1,
+            expected,
+            found: if differs {
+                FileDigest([8; 32])
+            } else {
+                expected
+            },
+            differing: if differs { vec![2, 5] } else { Vec::new() },
+            differing_rows: if differs { 5 } else { 0 },
+        }
+    }
+
+    #[test]
+    fn the_tables_part_shows_v4_and_every_differing_column() {
+        let mut run = summary(Outcome::Completed);
+        let source = SourceTable::from_name("posts_data").expect("allow-listed");
+        let mut posts = TableReport::new("posts", source, 41);
+        posts.digests = Some(TableDigests {
+            columns: vec![column_digest(false), column_digest(true)],
+        });
+        let mut not_run = TableReport::new("posts", source, 41);
+        not_run.digests = Some(TableDigests::default());
+        run.parts.tables = vec![posts, not_run];
+        let json: serde_json::Value = serde_json::from_str(&run.to_json()).expect("JSON");
+        assert_eq!(json["tables"][0]["checks"]["V4"], "failed");
+        let sevens = "07".repeat(32);
+        assert_eq!(
+            json["tables"][0]["digests"],
+            serde_json::json!([
+                {
+                    "column": "images", "source": "transform", "rows": 40, "generated": 1,
+                    "expected": sevens, "found": sevens, "outcome": "passed",
+                    "differing": [], "differing_rows": 0,
+                },
+                {
+                    "column": "images", "source": "transform", "rows": 40, "generated": 1,
+                    "expected": sevens, "found": "08".repeat(32), "outcome": "failed",
+                    "differing": [2, 5], "differing_rows": 5,
+                },
+            ])
+        );
+        assert_eq!(json["tables"][1]["checks"]["V4"], "not_run");
+        assert_eq!(json["tables"][1]["digests"], serde_json::json!([]));
+        let markdown = run.to_markdown();
+        for part in [
+            "| posts | posts\\_data | 41 | 0 | 0 | 0 | not set | not\\_run | not\\_run | not\\_run \
+             | failed | - |\n",
+            "| posts | posts\\_data | 41 | 0 | 0 | 0 | not set | not\\_run | not\\_run | not\\_run \
+             | not\\_run | - |\n",
+            "\n| Table | Column | V4 differs in |\n|---|---|---|\n\
+             | posts | images | id 2, id 5 and 3 more |\n",
+        ] {
+            assert!(markdown.contains(part), "{part} in {markdown}");
+        }
+        // A column that differs in no more rows than it names has no count.
+        let mut all_named = column_digest(true);
+        all_named.differing_rows = 2;
+        assert_eq!(differing_ids(&all_named), "id 2, id 5");
+    }
+
+    #[test]
+    fn a_missing_file_fails_the_run_at_its_end() {
+        // What an `apply` run can end with: nothing else was collected.
+        let mut missing = ReportParts {
+            tables: vec![authors_report(&[5])],
+            ..ReportParts::default()
+        };
+        let alone = missing.conclude().expect_err("a missing file").to_string();
+        assert_eq!(
+            alone,
+            "V7 failed: 1 file that the imported rows name is not under storage_root \
+             (data-migration.md §10). Bring that copy of the uploads up to date with the source, \
+             or the editors fix the row in the current admin before the final dump. The Tables \
+             part of the report lists every one:\n\
+             - `authors` id 5: `image` names a file that is not in authors_images/"
+        );
+        assert!(missing.defects.is_complete());
+
+        // After the other problems of a dry run.
+        let mut other = ReportParts {
+            defects: dry_run_defects(),
+            tables: vec![labels_report()],
+            ..ReportParts::default()
+        };
+        let mut all = other.clone();
+        all.tables.insert(0, authors_report(&[5]));
+        let other = other.conclude().expect_err("defects, rows").to_string();
+        let all = all.conclude().expect_err("all three kinds").to_string();
+        assert_eq!(all, format!("{other}\n{alone}"));
     }
 
     #[test]
@@ -1316,11 +2011,14 @@ mod tests {
     #[test]
     fn a_run_names_fifty_problems_in_all_and_counts_the_rest() {
         let refusal = labels_report().refused.remove(0);
-        for (defect_lines, refused, shown, more) in [
-            (0, 50, 50, None),
-            (0, 53, 50, Some(3)),
-            (48, 5, 2, Some(3)),
-            (60, 5, 0, Some(5)),
+        for (defect_lines, refused, missing, shown, more) in [
+            (0, 50, 0, (50, 0), None),
+            (0, 53, 0, (50, 0), Some(3)),
+            (48, 5, 0, (2, 0), Some(3)),
+            (60, 5, 0, (0, 0), Some(5)),
+            (0, 0, 50, (0, 50), None),
+            (40, 7, 5, (7, 3), Some(2)),
+            (50, 0, 4, (0, 0), Some(4)),
         ] {
             let problems = RunProblems {
                 defects: (defect_lines > 0).then(|| DefectProblems {
@@ -1329,9 +2027,11 @@ mod tests {
                     lines: vec!["D1 post 12".to_owned(); defect_lines],
                 }),
                 refused: vec![refusal.clone(); refused],
+                missing: vec![missing_photo(5); missing],
             };
             let text = problems.to_string();
-            assert_eq!(text.matches("\n- `labels` id 5").count(), shown, "{text}");
+            let named = |table: &str| text.matches(&format!("\n- `{table}` id 5")).count();
+            assert_eq!((named("labels"), named("authors")), shown, "{text}");
             match more {
                 Some(more) => assert!(text.ends_with(&format!("\n- and {more} more")), "{text}"),
                 None => assert!(!text.contains(" more"), "{text}"),
@@ -1347,24 +2047,45 @@ mod tests {
             proptest::collection::vec(any_text(), 0..3),
             0..3usize,
             proptest::option::of(any::<i64>()),
+            proptest::option::of(proptest::collection::vec(any_text(), 0..3)),
+            any::<bool>(),
+            proptest::option::of(proptest::collection::vec(any::<bool>(), 0..3)),
         )
-            .prop_map(|(merged, constraints, exempted, next_id)| {
-                let mut report = labels_report();
-                // A merged row is a dropped one, as the table writer counts it.
-                report.dropped = merged.keys().copied().collect();
-                report.merged = merged;
-                report.refused = constraints
-                    .into_iter()
-                    .map(|constraint| RowRefusal {
-                        table: "labels",
-                        key: RowKey::id(5),
-                        rule: TargetRule::Unique { constraint },
-                    })
-                    .collect();
-                report.exempted = vec![report.exempted[0].clone(); exempted];
-                report.next_id = next_id;
-                report
-            })
+            .prop_map(
+                |(merged, constraints, exempted, next_id, unreadable, join, digests)| {
+                    let mut report = labels_report();
+                    if join {
+                        report.kind = TableKind::Join { dropped: 3 };
+                    }
+                    // A merged row is a dropped one, as the table writer counts it.
+                    report.dropped = merged.keys().copied().collect();
+                    report.merged = merged;
+                    report.refused = constraints
+                        .into_iter()
+                        .map(|constraint| RowRefusal {
+                            table: "labels",
+                            key: RowKey::id(5),
+                            rule: TargetRule::Unique { constraint },
+                        })
+                        .collect();
+                    report.exempted = vec![report.exempted[0].clone(); exempted];
+                    report.next_id = next_id;
+                    report.files = unreadable.map(|reasons| {
+                        let missing = reasons
+                            .into_iter()
+                            .map(|reason| MissingFile {
+                                problem: FileProblem::Unreadable(reason),
+                                ..missing_photo(5)
+                            })
+                            .collect();
+                        TableFiles::new(7, missing)
+                    });
+                    report.digests = digests.map(|differs| TableDigests {
+                        columns: differs.into_iter().map(column_digest).collect(),
+                    });
+                    report
+                },
+            )
     }
 
     fn id(number: u32) -> NonZeroU32 {
@@ -1610,7 +2331,9 @@ mod tests {
             "{sheet}"
         );
         for row in [
-            "| 14 | /posts/14 | 2020-03-03 |\n",
+            // D1 shows the post's date in the current database beside the
+            // proposed one.
+            "| 14 | /posts/14 | 2020-03-02 | 2020-03-03 |\n",
             "| 70 | /posts/70 | a jelenlegi adatbázisban már javítva, a jóváhagyott módon |\n",
             "| 40 | /posts/40 | változatlanul átvéve |\n",
             "| 5 | - | közzétéve |\n",
@@ -1744,6 +2467,7 @@ mod tests {
                 proptest::option::of(any_source()),
                 any_part(),
                 proptest::collection::vec(any_table(), 0..3),
+                proptest::option::of(Just(accounts_part())),
             ),
         )
             .prop_map(
@@ -1754,7 +2478,7 @@ mod tests {
                     cutoff,
                     (started_at, finished_at),
                     message,
-                    (source, defects, tables),
+                    (source, defects, tables, accounts),
                 )| {
                     RunSummary {
                         options: ImportOptions {
@@ -1773,6 +2497,7 @@ mod tests {
                             source,
                             defects,
                             tables,
+                            accounts,
                         },
                     }
                 },
@@ -1913,7 +2638,7 @@ mod tests {
             prop_assert_eq!(headings, expected);
             prop_assert_eq!(
                 lines.iter().filter(|line| **line == NO_STEP_YET).count(),
-                STEP_SECTIONS.len() - usize::from(!run.parts.tables.is_empty())
+                STEP_SECTIONS.len() - 1 - usize::from(!run.parts.tables.is_empty())
             );
 
             // The error, verbatim, in the only fenced block.
@@ -1945,8 +2670,8 @@ mod tests {
 
             // The wider tables, each there only when it has a row: the
             // Defects table, the target tables, the merged rows, the refused
-            // rows and the exempted rows. Every row is one line with all of
-            // its cells.
+            // rows, the missing files, the exempted rows and the roles. Every
+            // row is one line with all of its cells.
             let tables = &run.parts.tables;
             for (head, rows) in [
                 (
@@ -1955,7 +2680,7 @@ mod tests {
                 ),
                 (
                     "| Table | Legacy table | Source rows | Rows | Dropped | Refused | Next id \
-                     | V1 | V2 | V3 |",
+                     | V1 | V2 | V3 | V4 | V7 |",
                     tables.len(),
                 ),
                 (
@@ -1967,8 +2692,24 @@ mod tests {
                     tables.iter().map(|table| table.refused.len()).sum(),
                 ),
                 (
+                    "| Table | Row | Field | Missing file |",
+                    run.parts.missing_files().count(),
+                ),
+                (
+                    "| Table | Column | V4 differs in |",
+                    tables
+                        .iter()
+                        .flat_map(|table| table.digests.iter().flat_map(|digests| &digests.columns))
+                        .filter(|column| column.outcome() == CheckOutcome::Failed)
+                        .count(),
+                ),
+                (
                     "| Table | Row | Field | Exempted |",
                     tables.iter().map(|table| table.exempted.len()).sum(),
+                ),
+                (
+                    "| Role | Source | Dropped orphans | Imported |",
+                    run.parts.accounts.iter().map(|_| Role::ALL.len()).sum(),
                 ),
             ] {
                 let cells = unescaped_pipes(head) - 1;

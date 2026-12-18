@@ -20,7 +20,7 @@ Before any recipe:
   features to ADRs.
 - Start the local database: `podman-compose up -d postgres`, which creates
   backend3_test, backend3_development and backend3_e2e, then run
-  `cargo loco db migrate` (never `db create`: loco-rs 1.2.0 connects to the
+  `cargo loco db migrate` (never `db create`: loco-rs 1.4.0 connects to the
   configured database before it runs any subcommand, so it fails on a missing
   database).
 
@@ -39,7 +39,12 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
 2. **Schema**: a migration in `migration/src/` (`cargo loco generate migration`
    or `generate model`), following ADR 0009 (naming, `bigint` identity ids,
    `timestamptz`, `CHECK`s, an index on every foreign key) and ADR 0010 for
-   instants. SQL that takes a date, hour, month or year from a
+   instants. `db migrate` runs it in a transaction of its own and gives each
+   of its lock requests at most `settings.migrations.lock_timeout_ms`, then
+   rolls it back (ADR 0079), so do not turn that transaction off with
+   `use_transaction` until a decision on online schema changes allows it
+   (ADR 0079 §5; `tests/workers/migration_locks.rs` is the test to change
+   then). SQL that takes a date, hour, month or year from a
    `timestamptz`, in a migration or a model, names the school's zone (ADR
    0010 points 4 and 10): `(date AT TIME ZONE 'Europe/Budapest')::date`, or
    `date_trunc('month', starts_at, 'Europe/Budapest')`, or a zone bound as a
@@ -127,14 +132,15 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    event's start or end an `EventWallTime`, in both APIs (ADR 0005 §3): build
    one from the stored instant with `CalendarDate::from_midnight` or
    `EventWallTime::from_instant`, whose error is a defect in the stored data
-   (a server error), and turn a received one into an instant with
-   `to_midnight` or `to_instant`, whose error (a spring-gap time, a day
-   without a midnight, a day after `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`:
-   `NonexistentWallTime`, `NoMidnight`, `AfterTzTable`) is a validation error
-   on the field (ADR 0010 point 6, ADR 0041 §2). `to_midnight` refuses every
-   day after that year because backend3 stores none (chrono-tz's table ends
-   there); the public month and grid bounds, which are never stored, use
-   `budapest::date_to_midnight`, which converts every year.
+   (a server error). Turn a received wall time into an instant with
+   `to_instant`, whose error (a spring-gap time, `NonexistentWallTime`) is a
+   validation error on the field (ADR 0010 point 6). An admin write of a day
+   passes `CalendarDate::date` to `domain::input::stored_day` (recipe 12
+   step 1), which refuses a day without a midnight and every day after
+   `budapest::CHRONO_TZ_LAST_CHANGE_YEAR` on the field: backend3 stores none
+   of them (chrono-tz's table ends there, ADR 0041 §2). The public month
+   and grid bounds, which are never stored, use `budapest::date_to_midnight`,
+   which converts every year.
    Never format or parse these forms in a handler. `src/domain/date_text.rs`
    holds the strict text forms, which other pure code may reuse; whether the
    date part of the public keyset cursor reads them, or backend2's
@@ -147,6 +153,21 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    update the shared write contract: recipe 12. Errors use the
    envelope and `ErrorCode` of ADR 0021 section 4
    (`controllers::admin::error_response`).
+   Every handler, admin and public, returns
+   `controllers::error::HandlerResult` (an answer, or `HandlerError`),
+   never Loco's `Result<Response>`, `Result<Json<T>>` or another `Result`
+   with Loco's error. `tests/architecture/handler_results.rs` refuses, in
+   `src/controllers/`, a `Result` of an answer with Loco's error and a
+   `#[debug_handler]` function that returns another `Result`; mark every
+   handler that is not generic with `#[debug_handler]`, so that the scan
+   sees it.
+   `?` turns every error into it, and its answer is Loco's own, but a
+   database failure is logged by its kind, its SQLSTATE and the names of
+   its constraint, table and column, never with the driver's report,
+   which can quote the refused row (ADR 0023 §9, "Logs"; `AGENTS.md`,
+   "Errors in the log"). Code that turns a `loco_rs::Error` into an answer
+   outside a handler, such as the route table's guard, calls
+   `controllers::error::loco_error_response`, never `.into_response()`.
    A handler that reads a JSON body takes `Result<Json<T>, JsonRejection>`
    and answers a refused body with `controllers::admin::json_rejection_response`:
    `422 invalid_body`, or `413 body_too_large` above the request body limit
@@ -156,19 +177,21 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    An upload handler (the media library's, or an entity image field's) is
    marked `.upload()` in the table, so it keeps the 128 MiB of
    `server.middlewares.limit_payload` (ADR 0015 §6). It takes
-   `Result<Multipart, MultipartRejection>` last, reads the one `file` part
-   with `controllers::admin::media::receive_image_part` (the media and image
-   settings of `media_uploads(&ctx)`), stores it with
-   `models::media::store_entity_image` (folder, `random_name_bytes()`, and
-   the same settings and the gate), and answers every error with
-   `upload_error_response`, which maps each refusal to its Hungarian
-   `ErrorCode` and its status (ADR 0021 §4): an upload that would leave less
-   than `media.min_free_bytes` free is `507 insufficient_storage` (research:
-   DECISIONS R24 (D121)). It counts each request in the upload metrics:
-   `media_uploads(&ctx)?.metrics.start()` first, then `stored` or `end` on
-   that record (`AGENTS.md`, "Metrics"). The model writes no row and no activity entry:
-   the handler stores `stored.stored_value` on its entity in its own
-   transaction. That is the legacy rows' shape, the bare `<32 hex>.<ext>`
+   `Result<Multipart, MultipartRejection>` last. An entity's image upload
+   (`controllers::admin::authors::upload_image` is the first; recipe 12
+   step 9 has the rest of the field) reads and stores the one `file` part
+   with `controllers::admin::media::store_image_part` (the folder and
+   `media_uploads(&ctx)?`), and counts and answers what goes wrong with
+   `ImageFailure`. Its `upload_error_response` maps each refusal to its
+   Hungarian `ErrorCode` and its status (ADR 0021 §4): an upload that would
+   leave less than `media.min_free_bytes` free is `507 insufficient_storage`
+   (research: DECISIONS R24 (D121)). It counts each request in the upload
+   metrics: `media_uploads(&ctx)?.metrics.start()` first (a create that brings
+   its image: recipe 12 step 9), then `stored` or `end` on that record
+   (`AGENTS.md`, "Metrics"). `store_image_part` writes no row and no activity
+   entry: the handler stores `stored.stored_value` on its entity in its own
+   transaction, begun only after the file is stored, so a slow upload holds no
+   connection. That is the legacy rows' shape, the bare `<32 hex>.<ext>`
    or `index/<32 hex>.<ext>` for a post's index image
    (`media_rules::stored_value`, data-migration.md §6), never `stored.path`,
    the path below the root: the public URL is
@@ -188,8 +211,12 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
    registered column against the migrated schema. A replace or a clear
    removes no file: the old file stays while a revision shows it, and goes
    with the record's purge (step 7 of recipe 2).
-   Request tests of an upload endpoint follow `tests/requests/media_upload.rs`
-   and give each test its own media volume (`tests/support::TempMedia`).
+   Request tests of an entity's image follow
+   `tests/requests/admin_authors_image.rs` and give each test its own media
+   volume (`tests/support::TempMedia`); what every upload shares is tested in
+   `tests/requests/media_upload.rs`. Add the routes that send the image to
+   `tests/requests/admin_media_urls.rs`, which holds every media address of
+   the admin API to `/storage/...` (ADR 0015 §3).
    A handler for a signed-in account takes
    `controllers::admin::session::AdminSession`, which hands it the session
    that the route table's guard opened for the request: the account, loaded
@@ -265,8 +292,9 @@ slice it feeds. A slice that needs a new crate adds it with recipe 5.
     models (`AGENTS.md`, "The seed account"), which refuses every environment
     but development, test and e2e; the values the E2E suite expects are
     mirrored in a file of `admin/e2e/` that `tests/seed/mod.rs` holds to the
-    seed's constants (`seed-account.ts`, `seed-labels.ts`, `seed-authors.ts`,
-    `seed-posts.ts`, `seed-pages.ts`), and a
+    seed's constants (one `seed-<resource>.ts` per seeded resource, such as
+    `seed-account.ts`, `seed-labels.ts` and `seed-events.ts`; the `e2e/` row
+    of `admin/README.md` lists them all), and a
     test that writes such rows must leave the seeded ones as the other
     tests, which run in parallel, expect them. Tests that a generator writes use
     `boot_test` and `serial_test`, which backend3 does not depend on: rewrite
@@ -331,18 +359,22 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    in the same transaction: it locks the record's row, writes the next
    revision and the `create`, `update` or `revert` entry (recipe 8) that
    names it, with the changed field names of an update computed against the
-   latest revision; set the entry's `label` for a content record only.
+   latest revision; set the entry's `label` for a content record only. An
+   update takes `revert_of: Option<i32>` (recipe 12 step 3), and
+   `Reason::of_edit(revert_of)` is its reason.
    Delete, restore and purge are the shared ones of `models::trash` (recipe
    13); delete and restore write only the activity entry. An update or restore
    sets `updated_at` (and delete `deleted_at`) to
    `Expr::current_timestamp()`, never to an app-clock instant (recipe 7
    step 6). A relation change (labels on a post)
-   updates the parent's audit columns and writes a parent revision. Both
-   `record_save` and `revisions::append` take a transaction, never the
-   pool: the row lock that numbers concurrent saves lasts until the save
-   ends (`src/models/revisions.rs`). The importer calls `append` itself,
-   with `Actor::Import` and the reasons `import_original` and `import`, and
-   writes one entry per table (recipe 4).
+   updates the parent's audit columns and writes a parent revision.
+   `record_save`, `revisions::append` and its bulk form `append_imported`
+   take a transaction, never the pool: the row lock that numbers concurrent
+   saves lasts until the save ends (`src/models/revisions.rs`). The importer
+   writes its `import` revisions with `append_imported` (`Actor::Import`)
+   and one entry per table (recipe 4). `append` writes a bare revision with
+   no entry: nothing in `src/` calls it, only the tests, to set up such a
+   revision.
 4. **The live-row helper**: one finder that adds `deleted_at IS NULL`, used by
    every public query on every table it touches (ADR 0011 section 3). Every
    model function that the public API calls and that takes a database
@@ -372,13 +404,18 @@ revisions and activity-log entries in the PR that adds it (ADR 0011 section 1).
    `skip_serializing_if`), `SCHEMA_VERSION` from 1; never secrets
    (`SECRET_FIELDS`), never the entity model (ADR 0011 section 4). A field
    that holds rich text is also named in `RICH_TEXT_FIELDS`, so that the
-   history never sends it as stored (recipe 14 step 2). The type
-   derives serde only, no ts-rs or utoipa (ADR 0008 rule 6). A shape change
-   bumps `SCHEMA_VERSION` and appends one `UpcastStep` from the old version
-   to `UPCASTS`, a pure function over the JSON members with a unit test of
-   its own; `check_snapshot_type::<T>()` in the type's unit tests fails on
-   a gap in the registry. The importer's `import` revisions use the same
-   type, so it exists before the entity's importer step.
+   history never sends it as stored (recipe 14 step 2). An instant that
+   the API sends as a Budapest wall time is also named in
+   `WALL_TIME_FIELDS` (recipe 14 step 4). A field that holds
+   ids of other rows, one or a list, is also named in `REFERENCES` with their
+   table, so that a revert drops the ids of purged rows;
+   `check_snapshot_type` refuses an `..._id` or `..._ids` field that is not.
+   The type derives serde only, no ts-rs or utoipa (ADR 0008 rule 6). A shape
+   change bumps `SCHEMA_VERSION` and appends one `UpcastStep` from the old
+   version to `UPCASTS`, a pure function over the JSON members with a unit
+   test of its own; `check_snapshot_type::<T>()` in the type's unit tests
+   fails on a gap in the registry. The importer's `import` revisions use the
+   same type, so it exists before the entity's importer step.
 7. **Permanent delete** (`admin` role only) follows the entity's row of the
    ADR 0011 section 6 table. `models::trash::purge` (recipe 13) does it in
    this order for an entity that is purged; an anonymisation writes its own.
@@ -487,7 +524,8 @@ public DTOs and operations that steps 2 and 5 follow.
    `Ok(error.into_response())` (a refused parameter with
    `Ok(Error::from(rejection).into_response())`), never turned into a
    `loco_rs::Error`, which Loco logs at `ERROR` level; a database failure
-   stays `?` and becomes Loco's `500`. Answer a `200` with
+   stays `?` and becomes Loco's `500`, logged by its kind and constraint
+   (step 7 of recipe 1). Answer a `200` with
    `controllers::v1::caching::cacheable_json` (`no-cache` and the weak
    `ETag` of section 9, which Loco's `etag` middleware turns into a `304`),
    or `caching::preview_json` for a preview (`no-store`, no `ETag`); never
@@ -576,13 +614,15 @@ is its specification; each slice adds the step for its own tables.
    `DuplicateNames` in `src/domain/import_mysql/labels.rs` is the model):
    `detect` finds every instance in the source rows on every run, never from
    the file, each with its row ids, its public paths (`/posts/<id>`,
-   `/information/<slug>`) and the defect's proposed default of section 8.1
-   where the rule can compute one; `found` reads the precondition of an
-   entry whose row the rule no longer finds (for D3 it decides whether the
-   entry holds, for N7 whether it is no longer needed); `resolution` turns
-   a valid entry into what the step applies. How the defect's entries work
-   is the defect's own `DefectId::entry_policy` (ADR 0047 §4: required,
-   optional for D10, a fix made in the source for D3, an acceptance for N7
+   `/information/<slug>`, `/search/label/<id>`; another kind needs an ADR
+   that amends ADR 0047 §3, as ADR 0052 did for labels) and the defect's
+   proposed default of section 8.1 where the rule can compute one; `found`
+   reads the precondition of an entry whose row the rule no longer finds
+   (for D3 it decides whether the entry holds, for N7 whether it is no
+   longer needed); `resolution` turns a valid entry into what the step
+   applies. How the defect's entries work is the defect's own
+   `DefectId::entry_policy` (ADR 0047 §4: required, optional for D10, a fix
+   made in the source for D3, an acceptance for N7
    whose entry is listed as no longer needed once its unchanged body has
    no unplanned removal, none for D4 and D7), never the rule's. A value
    the report or the sheet shows is a `Value`; a new fixed word joins the
@@ -616,7 +656,9 @@ is its specification; each slice adds the step for its own tables.
    precondition mismatch, and each exemption flag of section 4.3; proptests cover
    round trips and idempotence.
 3. **The step** in `src/tasks/import_mysql/<table>.rs` (code that only the
-   task uses, ADR 0008 rule 5; `labels.rs` is the model), called from
+   task uses, ADR 0008 rule 5; `authors.rs` is the model, `labels.rs` for a
+   step with a defect, and `accounts.rs` for one with join tables or a check
+   of its own), called from
    `run(&source_db, &target_db, &ImportOptions, &LoadedResolutions, &mut
    ReportParts)` in `src/tasks/import_mysql/mod.rs`, inside the one
    target transaction that `run` opens (`target::in_import_transaction`,
@@ -651,9 +693,13 @@ is its specification; each slice adds the step for its own tables.
    (section 4.2), and the insert order of section 4.3 names it in the same
    place (`tests/domain/import_target_tables.rs` compares the two).
 
-   The step decodes the rows after the session with a `LegacyRow`
-   (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`, `text`,
-   `optional_text` and `boolean` apply the global rules of section 5.3
+   The step decodes the rows after the session, and `run` decodes those of
+   every step before the first table is written, with a `LegacyRow`
+   (`src/tasks/import_mysql/row.rs`), whose `id`, `reference`,
+   `optional_reference`, `text`, `optional_text`, `optional_instant` (a
+   `TIMESTAMP`, section 5.2), `utc_datetime` (a `DATETIME` that Laravel wrote
+   in UTC), `optional_date` (a `DATE`), `json` and `boolean` apply the global
+   rules of section 5.3
    (`domain::import_mysql::values`) and stop the run, naming table, row and
    column; a new kind of value gets its rule and its method there. Read a
    legacy column that admits NULL with an `optional_` method, whatever its
@@ -667,8 +713,10 @@ is its specification; each slice adds the step for its own tables.
    table whose rows refer to each other, parents first. Every legacy row is
    accounted for: `add` (the active model with every column set, `None`
    included, and the entity's revision snapshot, recipe 2 step 6), `refuse`
-   (a field rule of `src/domain/` that the import keeps, or a NULL for a
-   `NOT NULL` target column, `TargetRule::not_null`), `drop_row` (a
+   (a field rule of `src/domain/` that the import keeps, the documented form
+   of a legacy value that no save writes, `TargetRule::LegacyForm`, as a
+   post's legacy preview token, or a NULL for a `NOT NULL` target column,
+   `TargetRule::not_null`), `drop_row` (a
    resolution drops it) or `merge_row` (a resolution merges it into another
    row, which the report names). A save-time rule that section 4.3 exempts
    is a variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and
@@ -677,10 +725,33 @@ is its specification; each slice adds the step for its own tables.
    step repeats it: the bulk inserts without save hooks, the `import`
    revisions, the one `import` activity entry with the resolution file's
    digest (`LoadedResolutions::digest`, never a second read of the path;
-   section 5.4), the sequence of section 5.1, the checks V1 to V3 and the
-   table's part of the report. A body that the normaliser changed also needs
-   its `import_original` revision first, and a join table has neither an id
-   nor revisions: the first step that needs one of them extends the writer.
+   section 5.4), the sequence of section 5.1, the checks V1 to V3, V7 and the
+   table's part of the report. `TableWriter::write_with_digests` adds V4
+   (section 10) for a step that hands over a `DigestPlan`: the expected cells
+   of every added row (`domain::import_mysql::digests::ExpectedRows`: a
+   verbatim column's legacy value, a transformed column's output, and a
+   generated value such as a new preview token as `ExpectedCell::Generated`,
+   left out on both sides, section 11.2) and a plain function that gives the
+   same columns of a row read back. List both sides' values through one type,
+   as `domain::import_mysql::posts::PostColumns` does, so that their orders
+   cannot differ. V7 looks below `storage_root` for every file
+   that a written row names in a column of the file-owner registry
+   (`FILE_OWNERS`, read from the row's revision snapshot), so a table whose
+   columns are registered needs no code for it; a missing file fails the run
+   in both modes, after its last table (section 10). A body that the
+   normaliser changed also needs its `import_original` revision first: the
+   first step that needs one extends the writer. `revisions` is append-only
+   (ADR 0011 section 5), and the writer appends a row's `import` revision
+   with its table, so its snapshot is complete then: a value that a later
+   table holds and the snapshot names (a post's label ids after D8) is
+   handed to the step before its table is written, never patched in later.
+
+   A join table goes to `TableWriter::write_links` as a `JoinTable`, after
+   the tables it joins. It has neither an id nor revisions (its rows are in
+   their parent's snapshot, section 5.4), so the writer inserts the rows,
+   writes the activity entry and checks V1. `JoinTable::new` takes the number
+   of legacy rows; each is `add`ed, with its legacy key for a refusal, or
+   counted by `drop_rows` when a rule of section 6 leaves it out.
 4. **Refusals** (section 4.2): in `apply`, an uncovered defect instance
    (where the defect needs an entry), a precondition mismatch (a changed
    row, or an entry for a row that the rule no longer finds, except a D3
@@ -691,14 +762,15 @@ is its specification; each slice adds the step for its own tables.
    the writer for the rows, by retrying a failing batch row by row inside
    savepoints, so each refused row is reported and left out. `run` ends with
    `ReportParts::conclude`, which fails a dry run that collected a problem,
-   so it still exits non-zero. A refusal never shows a value of the row: it
-   may be an account. A legacy calendar day
-   converts through `budapest::date_to_stored_midnight`, never
+   so it still exits non-zero, and either mode when a file is missing (V7).
+   A refusal never shows a value of the row: it may be an account. A legacy
+   calendar day converts through `budapest::date_to_stored_midnight`, never
    `date_to_midnight`, and its `NoMidnight` or `AfterTzTable` (a day after
    `budapest::CHRONO_TZ_LAST_CHANGE_YEAR`) stops the import and reports the
    row (ADR 0010 point 6, ADR 0041 §2).
-5. **Verification and report**: the writer runs V1 to V3 and reports the
-   table; add the table to the digests and the other checks of section 10
+5. **Verification and report**: the writer runs V1 to V3 and V7, and V4 with
+   a `DigestPlan`, and reports the table; add the table to the digests and
+   the other checks of section 10
    that touch it, and the step's further data to the run report of section
    11.3: it joins `ReportParts` in `src/domain/import_mysql/report.rs`, as
    the source session's `source` does, and the step fills it through the `parts` that
@@ -706,9 +778,11 @@ is its specification; each slice adds the step for its own tables.
    fails later still shows it; `RunSummary` renders `summary.json`,
    `report.md` and the editors' sign-off sheet `signoff.md` from it. The
    detector fills the Defects part and the sheet (`parts.defects`); a
-   defect that needs another column on the sheet (D6's menus) adds it in
+   defect that needs another column on the sheet (D1's and D5's current
+   date, `signoff::shows_current`; D6's menus) adds it in
    `src/domain/import_mysql/signoff.rs`, whose property test checks every
-   line against the allowed fields. All text on the sheet is Hungarian
+   line of a section against that section's columns, and says how its
+   table words NULL (`signoff::null_text`). All text on the sheet is Hungarian
    (data-migration.md section 8.2; research: DECISIONS R38 (D163)), in ADR
    0021 section 6's terms: a new heading, phrase or defect title, and a new
    `Word`'s wording in `signoff::word_text`; `report.md` and `summary.json`
@@ -722,9 +796,12 @@ is its specification; each slice adds the step for its own tables.
 6. **Fixtures**: test the step through the whole task on synthetic rows
    (`tests/tasks/import_labels.rs` is the model): `with_legacy_rows`
    (`tests/tasks/legacy_rows.rs`) makes a MySQL database of the test's own
-   with the legacy schema and the test's SQL, so the compose source stays
-   empty and tests with different rows run in parallel. The tests assert the
-   imported rows, the second run refused by the step's own table, the
+   with the legacy schema, the legacy roles and permissions
+   (`tests/fixtures/legacy/access.sql`), without which the import refuses a
+   source, and the test's SQL, so the compose source stays empty and tests
+   with different rows run in parallel. `with_importable_source`
+   (`tests/tasks/import_mysql.rs`) adds the app, with that source set. The
+   tests assert the imported rows, the second run refused by the step's own table, the
    collected and the stopping refusals, and, when the legacy table has
    write-instant columns, a `snapshot_at` earlier than its rows refused. The
    rows cover every production shape of the table that `public-api.md`
@@ -740,9 +817,12 @@ is its specification; each slice adds the step for its own tables.
    refused. Never point a run at the production database; the operator
    runs the production import in the cut-over window.
 8. **Run it**: start the source, `podman-compose --profile import up -d
-   mysql` (the legacy schema of `tests/fixtures/legacy/schema.sql`, without
-   rows), then
-   `IMPORT_SOURCE_DATABASE_URL=mysql://loco:loco@127.0.0.1:3306/verseghy
+   mysql`, and load `schema.sql` and `access.sql` of `tests/fixtures/legacy/`
+   into a database of your own, `verseghy_test_<name>`, as `loco_rows`, with
+   the container's own client (the command is in `AGENTS.md`, "Commands";
+   the compose source's `verseghy` has no roles, so the import refuses it),
+   then
+   `IMPORT_SOURCE_DATABASE_URL=mysql://loco_rows@127.0.0.1:3306/verseghy_test_<name>
    cargo loco task import_mysql mode:dry-run snapshot_at:<RFC 3339, UTC>
    resolutions:data/import/resolutions.toml storage_root:<dir> report:<empty
    dir>` against the local databases (the default `resolutions` path is the
@@ -756,9 +836,10 @@ is its specification; each slice adds the step for its own tables.
    `user_permissions` CHECK differ from the code, or in which a table it
    writes holds a row (recreate the local database to start over, as the
    `AGENTS.md` commands say), a source whose schema differs from the
-   expected DDL, and a `snapshot_at` earlier than the latest timestamp in the
-   source. The task and its MySQL driver exist only with the default
-   Cargo feature `import-mysql`; code and tests that use the driver are
+   expected DDL, a `snapshot_at` earlier than the latest timestamp in the
+   source, and legacy accounts, roles or permissions that break an assertion
+   of sections 6.12 to 6.15. The task and its MySQL driver exist only with
+   the default Cargo feature `import-mysql`; code and tests that use the driver are
    behind it, and the CI `Test` job builds and tests once without it. Its
    tests set the source in the context they run the task with
    (`tests/tasks/import_mysql.rs`), because `config/test.yaml` names none;
@@ -830,12 +911,13 @@ of `.github/dependabot.yml`).
    job runs it), `cargo deny --workspace --all-features check bans licenses
    sources`, then the `AGENTS.md` gate.
 
-Generators: of the `cargo loco generate` templates in loco-gen 1.2.0, only
-`deployment lambda` edits `Cargo.toml`. It adds
-`lambda_http = { version = "1.3" }` to the package's `[dependencies]` (and
-`[package.metadata.lambda]` at the end). backend3 ships as a container image
-(ADR 0022) and never runs it, but if it or a future generator adds a
-requirement to a member table, move it as in steps 2 and 3:
+Generators: in loco-gen 1.4.0, only `cargo loco generate deployment lambda`
+adds a requirement to `Cargo.toml`: `lambda_http = { version = "1.3" }` in
+the package's `[dependencies]` (and `[package.metadata.lambda]` at the end).
+`oauth` and `notifier` turn on a `loco-rs` feature there. backend3 ships as a
+container image (ADR 0022), has its own sign-in (ADR 0006) and sends no
+notifications, so it runs none of the three, but if one of them or a future
+generator adds a requirement to a member table, move it as in steps 2 and 3:
 `check-workspace-deps.sh` names the entry and the fix. Bumps of `loco-rs` and
 the Sea-ORM crates stay dedicated PRs (ADR 0024 section 3); they change the
 same `[workspace.dependencies]` entries.
@@ -850,7 +932,10 @@ apart (ADR 0016 §4).
 
 1. **Generate** it with `cargo loco generate task <name>` and a snake_case
    name; rewrite the generated test on `tests/support::with_app` (recipe 1
-   step 11).
+   step 11). Its arguments are `key:value` pairs (`vars.cli`): `backend3-cli`
+   refuses any other form before the task runs
+   (`src/domain/task_arguments.rs`), so the `vars.args()` of the vendored
+   Loco skill, with its flags and file lists, is not used here.
 2. **Lock**: after checking its arguments, `run` does all of its database
    work inside `with_task_lock(&ctx.db, &self.task().name, || async { ... })`
    (`src/models/task_lock.rs`) and returns `Ok(())` for both outcomes, so a
@@ -915,7 +1000,7 @@ interface is `Clock` in `src/domain/clock.rs`.
 4. **Limit: Loco's JWT reads the system time.** `JWT::generate_token` sets
    `exp` to the system time plus its `expiration` (seconds), and
    `JWT::validate` checks `exp` against the system time with a leeway of 0
-   (loco-rs 1.2.0 `src/auth/jwt.rs`). A handler that wants a token to end at
+   (loco-rs 1.4.0 `src/auth/jwt.rs`). A handler that wants a token to end at
    an instant `target` passes `target - clock(&ctx)?.now()` as the lifetime;
    in production the app clock is the system clock, so `exp` is `target`, to
    the second, or one second later when the system clock's second turns
@@ -939,7 +1024,7 @@ interface is `Clock` in `src/domain/clock.rs`.
 5. **Generated code.** The first `cargo loco db entities` for a table with
    `updated_at` writes `src/models/<name>.rs` with a `before_save` that sets
    `updated_at` to `chrono::Utc::now()` on an update that left it unchanged
-   (loco-rs 1.2.0 `src/db/entities.rs`). The check rejects that line, and
+   (loco-rs 1.4.0 `src/db/entities.rs`). The check rejects that line, and
    ADR 0011 section 2 keeps some updates from changing `updated_at`, so
    delete the fallback and let `before_save` return `Ok(self)`: the write
    path sets the audit columns (ADR 0011 sections 2 and 7), from
@@ -972,7 +1057,10 @@ interface is `Clock` in `src/domain/clock.rs`.
 ## 8. Record an activity entry
 
 Every data change, sign-in or account event and media operation writes one
-entry to the append-only `activity_log` (ADR 0011 section 5). The pure parts
+entry to the append-only `activity_log` (ADR 0011 section 5); a save that
+also takes an action of its own (publishing a post, changing an account's
+roles, extra grants or state) writes the action's entry beside the save's
+(step 1, `revision_id`). The pure parts
 are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
 `changed_field_names`); the model is `src/models/activity_log.rs`.
 
@@ -986,7 +1074,24 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
      record. A create, update or revert gets its entry from
      `models::revisions::record_save`, which sets the record and the
      revision for it (recipe 2 step 3), so an entry is built by hand only
-     for an action that writes no revision, such as a delete or a restore;
+     for an action that writes no revision, such as a delete or a restore.
+     A save that also takes a named action of ADR 0011 section 5 keeps its
+     own entry and writes the action's entry beside it, after it, about the
+     same revision and with the same request id: never in its place, so
+     that the log's filter by the action finds every one of them and its
+     filter by `update` every change ("Yes, two entries", research:
+     DECISIONS R49 (D210)). So far a post's save that changes `published`
+     adds a `publish` or `unpublish` entry (`record_save` in
+     `src/models/posts.rs`), and an account's edit that changes its roles
+     or extra grants adds a `roles_changed` or `grants_changed` entry, or
+     both (`users::ActiveModel::edit`). An account's deactivation or
+     activation is a save too, since `active` is content (a snapshot holds
+     it, and section 4 does not list it among the account events): its
+     revision and `update` entry come from `revisions::record_save`, and
+     `user_deactivated` or `user_activated` beside them
+     (`users::Model::set_active`). No save writes its revision with
+     `revisions::append`, which writes no entry (recipe 2 step 3). A new
+     action of this kind does the same;
    - `label`: the display label of a content record (its title or name), so
      the log stays readable after a purge. Only with an `entity`, and never
      on a sign-in or account entry or for `users`, `authors` or
@@ -997,13 +1102,13 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    - `details`: a JSON object, never the changed values. For an update,
      `changed_fields_details(&changed_field_names(&before, &after))` over
      the revision snapshots before and after (`{"changed_fields": [...]}`);
-     for a media operation, the old and new path and the size; for a batch,
-     the counts;
+     for a media operation, `media_details` with the old and new path and the
+     size (`None` for a folder); for a batch, the counts;
    - `request_id`: the controller takes it from Loco's `LocoRequestId`
      request extension, so the entries of one request group together;
      `None` in tasks, jobs and the importer. It is always a UUID v4 that
      Loco made: Loco would keep a client's `x-request-id` header as the id
-     (loco-rs 1.2.0 `src/controller/middleware/request_id.rs`), so
+     (loco-rs 1.4.0 `src/controller/middleware/request_id.rs`), so
      `App::after_routes` drops that header from every request before Loco's
      middlewares run (`src/controllers/request_id.rs`; research: DECISIONS
      R23 (D119)), and no entry holds text a caller chose, signed in or not.
@@ -1012,7 +1117,10 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    - `ip`: only for sign-in and account events, the address that Loco's
      `remote_ip` middleware resolved (ADR 0023 §2), canonical (an IPv4
      address in its IPv6 form becomes the IPv4 address) and always in full;
-     `None` where the configuration leaves the middleware off.
+     `None` where the configuration leaves the middleware off. The activity
+     log of all records shows it to the holders of `view logs`; a record's
+     own history, which asks for less, never sends it (research: DECISIONS
+     R46 (D200)).
 
    An admin handler gets the request id and the address from the extractor
    `controllers::admin::client_context::ClientContext`, whose inner
@@ -1028,13 +1136,14 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    (section 6, "`login_failed` entries for the account", to which ADR 0050
    adds `account_locked`), so a failed attempt is never put on the
    account's owner.
-   A wrong current password of the own password change writes them the same
-   way, for another reason: its caller has a session, but whoever guesses
-   the password with one is not known to be the account's owner. That is a
-   reading, not a decision: ADR 0023 section 3 and ADR 0050 do not say which
-   entry and actor such a failure takes, and the maintainer's answer is
-   still open, so a slice that checks a password inside a session looks for
-   that answer before it copies this.
+   A wrong current password inside a session writes them the same way, for
+   another reason: its caller has a session, but whoever guesses the password
+   with one is not known to be the account's owner. This is the rule for the
+   own password change, the own e-mail change and turning two-factor sign-in
+   on (ADR 0069) and off: "Keep it: the same entries as a failed sign-in,
+   with the system as the actor", the maintainer's answer of 2026-12-08
+   (research: DECISIONS R43 (D192)). Such a handler records the failure with
+   `users::record_failed_sign_in`, like a sign-in.
    Every other account entry, including one written before a full sign-in
    (`password_changed` by a reset link, `recovery_code_used` at the
    two-factor step), takes the account as its actor unless its own slice
@@ -1045,7 +1154,10 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    handler's `AdminSession`, recipe 1 step 7), or `Actor::System` in tasks
    and queue jobs and `Actor::Import` in the importer (ADR 0011 section 2). A
    failed insert then rolls the change back, and a rolled-back change leaves
-   no entry. Only an entry that records no data change (a failed sign-in)
+   no entry. A change on the media volume cannot join a transaction: it comes
+   first, with a guard that undoes it when dropped, and then
+   `media_library::commit_entry` writes the entry and lets the change stay.
+   Otherwise only an entry that records no data change (a failed sign-in)
    goes on a transaction of its own, so it survives the request's rollback:
    its model function takes the pool, `&DatabaseConnection`, never a
    transaction (`users::record_failed_sign_in(&ctx.db, ...)`), so it cannot
@@ -1091,7 +1203,9 @@ are in `src/domain/activity.rs` (`Actor`, `Action`, `check_entry`,
    rule for string codes), and the schema snapshot. A new account action
    also drops and re-adds `activity_log_ip_account_only` and
    `activity_log_label_content_only` with the whole list of account
-   actions, as `m20261208_000100_activity_account_locked` does.
+   actions, as `m20261208_000100_activity_account_locked` does; any other
+   action replaces only the first CHECK, as
+   `m20261208_060400_activity_media_folder_create` does.
    `tests/models/activity_log.rs` fails while the CHECKs and `Action::ALL`
    differ.
 5. **Tests**: model tests assert the entries each operation writes (action,
@@ -1122,7 +1236,7 @@ this recipe follows.
    job run (`AGENTS.md`, "Queue workers").
 2. **Arguments**: ids and small values only, never file contents
    (ADR 0016 §3). Do not refuse unknown members of `WorkerArgs`
-   (`deny_unknown_fields`): Loco 1.2.0 merges a failed job's error into its
+   (`deny_unknown_fields`): Loco 1.4.0 merges a failed job's error into its
    stored data as an `error` member, and `jobs retry` runs the job with that
    data. Check the arguments at the start of `perform`, before any work,
    with a pure rule in `src/domain/` where there is one.
@@ -1145,6 +1259,9 @@ this recipe follows.
    (ADR 0011 §6), and its recovery is an operator's `jobs retry` once the
    cause is fixed (`AGENTS.md`, "Queue workers"). Either way a failure
    returns an error, and never loops with `sleep` or retries by itself.
+   The worker leaves the `max_retries()` of the vendored Loco skill at its
+   default, 0: adopting Loco's retries is a PR of its own (ADR 0016,
+   Consequences).
    Let the job try all of its items before it fails, and name each failed
    item in the error, which Loco stores on the failed job.
 6. **Enqueue after the commit**: a job that follows a database change is
@@ -1186,8 +1303,55 @@ outside the table; its documentation lists what a text check cannot see.
    hashes, dummy hashes included, with no database connection or transaction
    held across it, and after the throttle check
    (`login_throttle::throttle_check`), whose refusal is answered with
-   `too_many_attempts_response`. `Busy` is answered with
-   `server_busy_response` and counts as no failure.
+   `too_many_attempts_response`. What the `run` hashes beside a password
+   (new recovery codes, a typed recovery code's comparison) is hashed for a
+   wrong password too: a refusal after the hashing, `429` when others locked
+   the address meanwhile or `503`, is the same for both, so its time must
+   not tell that the password was right (ADR 0023 §3; research: DECISIONS
+   R39 (D171)). A model test holds each such path to it with
+   `tests/support/hashing_cost.rs`, which times paths of a few hashes only:
+   a cost of many, such as the ten verifications of a recovery code's
+   comparison or a new set's ten hashes, is proven by counting them, through
+   the hashing that the blocking helper takes as an argument
+   (`users::find_open_recovery_code`, `users::check_password_for_new_codes`),
+   and the model method that runs the helper is held to a floor of half of
+   them by `assert_hashing_cost_floor` (the module documentation of
+   `hashing_cost` says why). The handler's two steps in the database, the
+   throttle check with the lookup before the hashing and the record of the
+   outcome after it, each run inside `SignInConnections::step`
+   (`src/models/sign_in_connections.rs`; `Attempt::step` in
+   `controllers/admin/auth.rs` does it and answers the refusals): one `step`
+   for everything the answer records, and no hashing in it. Such a step runs
+   on after a disconnect, which ADR 0057 allows a sign-in and an own password
+   change, ADR 0060 an own e-mail address change
+   (`controllers/admin/account.rs`), ADR 0065 every check of the current
+   password on the own account page, such as turning two-factor sign-in on
+   (ADR 0069) and off and new recovery codes
+   (`controllers/admin/two_factor.rs`), ADR 0066 the use
+   of a one-time reset link (`controllers/admin/credentials.rs`; research:
+   DECISIONS R50 (D219)), ADR 0067 the sign-in's TOTP step, which checks
+   a code of the app, or a recovery code in its place, not a password, and
+   completes a password sign-in
+   (`controllers/admin/totp_step.rs`; research: DECISIONS R51 (D229)), and
+   ADR 0072 the check of the TOTP code that a script's sign-in
+   (`/auth/token`) sends with its password (ADR 0006 §3). That code is
+   checked inside the step that records the script's sign-in, which runs to
+   its end like every step of a password sign-in, so a right code still
+   signs in and a wrong code that was checked is still counted; the check
+   adds no step of its own (`Attempt::check_script_code` in
+   `controllers/admin/auth.rs`; research: DECISIONS R54 (D239)). The
+   steps of any other check of a password or a code may run on only once an
+   ADR names that check, with the maintainer's answer. `Busy` and
+   `NoConnection` are answered with `server_busy_response` and count as no
+   failure.
+   A handler that sets a password without checking one, the issue of a
+   temporary password (`controllers/admin/credentials.rs`), has neither the
+   throttle check nor those steps: it hashes with no transaction open, then
+   asks again, on the transaction that stores the hash, what it asked
+   before the hash, so that a change made meanwhile is judged too. On that
+   transaction it also ends the lock on the account's e-mail address with
+   `login_throttle::end_lock`, which never waits for the counter's row, as
+   the use of a reset link does (ADR 0066 §3, ADR 0070 §3).
    `tests/architecture/password_hashing.rs` fails on a hash outside `run`,
    and on a new blocking helper in `src/models/users.rs` that hashes until its
    `HASHING_FUNCTIONS` names it.
@@ -1203,7 +1367,8 @@ outside the table; its documentation lists what a text check cannot see.
      2); never a permission;
    - `Requirement::AnyActiveUser`: the account's own screens („Fiókom”);
    - `Requirement::Public`: only the sign-in steps of ADR 0006, which issue
-     a session. A new one goes into `PUBLIC_ROUTES` of
+     a session, and the use of a one-time reset link (section 5), by someone
+     who cannot sign in. A new one goes into `PUBLIC_ROUTES` of
      `tests/requests/admin_routes.rs` in the same PR, with its ADR.
    An ADR 0007 section 4 row that reads "or" (the labels and authors
    pickers that `edit posts` may read, the page picker of `edit menu`)
@@ -1220,9 +1385,28 @@ outside the table; its documentation lists what a text check cannot see.
      handlers take `AdminSession<AdminOrPasswordChange>`; such a route goes
      into `PASSWORD_CHANGE_ROUTES` of the same test.
    A record-level rule (a published post, the user guards of ADR 0007
-   section 6) is not a route requirement: the handler checks it after
+   section 6, ADR 0062 and ADR 0071) is not a route requirement: the handler checks it after
    loading the record, with a function of `src/domain/authz.rs`, and
-   answers its own `403` code.
+   answers its own `403` code. A rule that compares one account's rights
+   with another's asks `AccountGrants::holds_every_permission_of`, as
+   `check_credential_issue` and `check_unlock` do, and never copies the
+   comparison; its admin mirror asks `holdsEveryPermissionOf` of
+   `admin/src/auth/access.ts`, and its question carries the account's
+   `roles` and `extra_permissions`. A rule about what a save may change compares
+   the submitted values with those of the locked row, as `check_post_save`
+   does for the posts, and is asked before the model's own refusals.
+   A credential that an account issues for another one names its issuer
+   (`password_reset_tokens.issued_by`, `users.temp_password_issued_by`,
+   NULL for the system's), and its use asks the issue's rule again on the
+   account's locked row, with the grants and the states of both accounts
+   then (`credential_still_stands`, ADR 0062 §2, ADR 0070 §2): the
+   redemption of a reset link and the password step of a sign-in with a
+   temporary password, which a refusal turns into a wrong password. A new
+   kind of credential does the same.
+   A change that can take an active admin away
+   (its role, its state, its record) also asks
+   `users::Model::is_last_admin`, after it has locked every account that it
+   changes.
 3. **What the guard answers.** First, for every requirement, `Public`
    included: a write (`POST`, `PUT`, `PATCH`, `DELETE`) that carries the
    session cookie or the two-factor cookie without exactly one `Origin`
@@ -1275,12 +1459,18 @@ outside the table; its documentation lists what a text check cannot see.
    record, and nothing outside the database. Every write route under
    `/api/admin/users` must also refuse the account that holds every
    permission but `edit users` (ADR 0007 §5); a slice that mounts a user,
-   role or extra-grant write anywhere else (such as a restore of the
-   global trash, ADR 0011 §8) extends `is_user_editor_write` of the
-   harness to that route in the same PR, with a probe test. The matrix
-   compares each answer with the route's declaration only: the
-   record-level rules, and whether the declared requirement is the one
-   ADR 0007 §4 names, are this step's request tests and step 6's access-row
+   role or extra-grant write anywhere else extends `is_user_editor_write`
+   of the harness to that route in the same PR, with a probe test. The own
+   account's save (`PUT /account`) and its two-factor steps
+   (`/account/totp/*`) are no such writes: they reach only the caller's own
+   name, address and two-factor sign-in. The
+   global trash's restore is the exception: it refuses each record inside a
+   `200`, which the trash helper checks as an account with every permission
+   but the resource's own (recipe 13 step 5). A resource's own bulk delete
+   and restore are no exception: the guard asks for the resource's
+   permission. The matrix compares each answer with the route's declaration
+   only: the record-level rules, and whether the declared requirement is the
+   one ADR 0007 §4 names, are this step's request tests and step 6's access-row
    tests. A layer added in front of the guard that reads more than the
    session and the origin adds what it needs to the harness's one request
    builder (`send`), so the matrix still reaches the guard.
@@ -1296,8 +1486,10 @@ outside the table; its documentation lists what a text check cannot see.
    rest; the restore and purge buttons go inside `CanAccessRestoreButton`
    and `CanAccessPurgeButton`), never the kit's own, which the lint rule
    `local/no-ungated-buttons` refuses. The delete button is
-   `MoveToTrashButton` (recipe 13 step 7), never `CanAccessDeleteButton`,
-   which deletes without asking and is only for the kit's own pages.
+   `MoveToTrashButton`, and for selected rows `DeleteSelectedButton`
+   (recipe 13 step 7), never `CanAccessDeleteButton` or
+   `CanAccessBulkDeleteButton`, which delete without asking and are only for
+   the kit's own pages.
 6. **The access row.** A route of an ra-core resource (the resource's
    list, record, write, trash and history routes) also gives the resource
    its row in `RESOURCE_ACCESS` of `src/domain/authz.rs` (ADR 0007 §4, §7),
@@ -1305,11 +1497,19 @@ outside the table; its documentation lists what a text check cannot see.
    ra-core resource name and one `ActionRule` per action the admin offers
    (`list`, `show`, `create`, `edit`, `delete`, `publish`, `restore`,
    `purge`, `history`), each with the requirements its routes carry in the
-   table (all of them; `publish` reads "edit posts and publish posts"). A
-   row asks only for the resource's own permission, also where ADR 0007
-   section 4 reads "or" (the labels and authors that `edit posts` may read
-   for the post form's pickers, the pages that `edit menu` may read): the
-   other permission goes on the routes the picker calls, whose
+   table (all of them; `publish` reads "edit posts and publish posts").
+   **The ra-core resource name of an entity is its `ENTITY_TYPE`**, the
+   table's name (ADR 0011 section 4), whatever the path of its routes:
+   `/menu-items` serves `menu_items`, and `canteen_days` and
+   `site_settings` are named the same way in the access row, `.serving`,
+   `TrashedType::resource`, `handlers.ts`, `<Resource name>` and `hu.ts`.
+   The activity log and the global trash find a record's pages and labels
+   by that name, and their type filters send it. The module's tests refuse
+   a name with a hyphen, and `assert_trash_routes` looks the row up by the
+   `ENTITY_TYPE`. A row asks only for the resource's own permission, also
+   where ADR 0007 section 4 reads "or" (the labels and authors that `edit
+   posts` may read for the post form's pickers, the pages that `edit menu` may
+   read): the other permission goes on the routes the picker calls, whose
    `AnyPermission` of step 2 lets it in, never into the row, so every rule
    stays a list that needs all of its requirements. Asked whether such a
    row asks only for the resource's own permission or carries the "or"
@@ -1345,7 +1545,9 @@ outside the table; its documentation lists what a text check cannot see.
    A record-level rule goes into `src/domain/authz.rs` for the handler,
    into the case table's Rust dispatcher (`record_rule_allows`), into
    `RECORD_RULES` of `admin/src/auth/access.ts`, and into cases with a
-   record, which `admin/src/auth/authz-cases.test.ts` requires.
+   record, which `admin/src/auth/authz-cases.test.ts` requires. A rule about
+   a change, not the record alone, reads the change from a member that only
+   the question has, as `toggled` of a user.
 
 ---
 
@@ -1364,6 +1566,12 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    serialises the field (ra-core sorts on record fields), with
    `SortKey::text` for a text column (sorted `COLLATE hu_icu`, ADR 0020 §4)
    and `SortKey::plain` for an id, a number or an instant.
+   `SortKey::text_without_prefix` is a text column whose order leaves out
+   one exact, case-sensitive leading prefix, which `list_page` replaces
+   with `regexp_replace` before the collation: the colleagues' names
+   without „Dr. ” (`domain::colleagues::LIST`, parity COL-06, ADR 0020 §4).
+   Keep the prefix a constant of the domain module, so that a model test
+   can hold PostgreSQL's order to `Collation::sort_text`.
    `SortKey::null_smallest` is for a date or an instant that some rows lack
    (an account's last sign-in, the date of a draft post): NULL sorts before
    every value, not after it as in PostgreSQL's own order, so that „latest
@@ -1414,9 +1622,13 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    `FilterKey::before_day`, an instant before a day's start in Budapest; and
    `FilterKey::flag`, a boolean column, which takes `true` or `false`.
    `FilterKey::trash()` is the „Lomtár” filter, `trashed=true` (recipe 13
-   step 6). Another kind of filter is a `FilterKind` variant with its checks
-   and tests there, a `FilterValue` variant, and its SQL in
-   `models::list_page::filter`.
+   step 6). The activity log (`domain::history::LOG`) has the rest:
+   `FilterKey::from_day` and `FilterKey::through_day`, the first and the last
+   day of a range, both included; `FilterKey::type_name`, a type of record by
+   its table's name; `FilterKey::action`; and `FilterKey::actor`, an account's
+   id, `system` or `import`. Another kind of filter is a `FilterKind` variant
+   with its checks and tests there, a `FilterValue` variant, and its SQL in
+   `models::list_page::condition`.
 3. **The model** (`src/models/<resource>.rs`): `Model::find_live()`, the
    live-row helper (recipe 2 step 4), and `Model::list_live_page(db, &query)`,
    which hands it to `models::list_page::fetch`: that applies the filters,
@@ -1443,7 +1655,8 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    account still shows its name, marked (ADR 0006 §7), so
    `GET /api/admin/users/{id}` also answers an account in the trash, with its
    `deleted_at` (`users::Model::find_not_anonymised_by_id`), and only an
-   anonymised one is a `404`. The list leaves out both.
+   anonymised one is a `404`. The list leaves out both; its trash filter
+   (recipe 13 step 6) shows a trashed account, never an anonymised one.
 5. **The routes** (recipe 10): both with the resource's read requirement
    (`AnyPermission` when ADR 0007 §4 adds a picker), marked
    `.serving("<resource>", &[AccessAction::List])` and
@@ -1496,7 +1709,8 @@ answer. The record of a resource is `GET /api/admin/<resource>/{id}`.
    the server refuses. A filter of one click may stay in view beside the
    search box instead, as a `resources/ToggleFilter.tsx` that is `alwaysOn`,
    a button that says whether it is pressed (the posts' „Piszkozat” and the
-   „Lomtár” of recipe 13).
+   „Lomtár” of recipe 13). A list without a search box whose ADR names its
+   filters keeps those in view (`ACTIVITY_LIST_FILTERS`, ADR 0011 §8).
    Until the resource has a show or edit page, the table takes
    `rowClick={false}`; with one, each row also has a link to it, because the
    keyboard cannot reach a row click: a `CanAccessEditButton` as the last
@@ -1535,6 +1749,52 @@ code that stores another file in `uploads/` calls
 `OnConflict::KeepBoth` where nobody can be asked, and never writes there
 itself.
 
+The choices of one filter may have a route of their own when the list they
+come from asks for another permission: `GET /activity/actors`
+(`src/controllers/admin/activity.rs`), the accounts that the activity log
+names. It reads the database, and like a fixed list it is answered whole with
+`ListResponse::whole`, after `list_query::refuse_parameters`. It belongs to the
+screen's resource, as a data-provider method (`getActors`), and has no access
+row of its own.
+
+**Whole trees.** A hierarchy that a tree screen shows (ADR 0018 §3.4), so far
+the menu items (`GET /menu-items/tree`, `src/controllers/admin/menu_items.rs`,
+parity MENU-03), is answered whole too: every live row with its list's item,
+read by a model finder in one query in the tree's order (top level first,
+then by parent and `position`; `menu_items::Model::live_tree`), as
+`ListResponse::whole` after `list_query::refuse_parameters`. The route sits
+beside the list's, serves the list's `list` action and needs no access row of
+its own. In the admin it is the data-provider method `getTree`
+(`createTreeHandlers` of `src/data-provider/tree-handlers.ts`, beside the
+resource's list handlers), and the screen is the generic `TreeWithDetails`
+of `src/components/tree/`, which nests the rows by `parent_id` itself and
+holds the details pane and the new-record buttons; the resource's screen
+passes its texts, depth cap, forms and node line (`admin/CLAUDE.md`, "List
+screens").
+
+A move of a record among its siblings (ADR 0018 §3.3) is
+`POST /<resource>/{id}/move` with `{parentId, index}`, so far the menu
+items' (`menu_items::move_item`, parity MENU-03), served as the resource's
+`edit`. The pure plan is generic, `domain::tree::plan_move`: the index
+clamped to the list, and each changed position with its two steps,
+`-(position + 1)` and then the final value, because a non-deferrable unique
+index of the positions would refuse a swap in one `UPDATE`. The model
+locks only the live siblings, `FOR NO KEY UPDATE`, in id order, under
+`READ COMMITTED` (ADR 0080 §1, which amends the `SELECT … FOR UPDATE` of
+ADR 0018 §3.3): `FOR UPDATE` would deadlock with a create whose foreign key
+takes the parent row `FOR KEY SHARE`. It writes the two steps and one
+`reorder` entry for the moved item, and no revision; `updated_at`,
+`updated_by` and so the version stay as they were, and a move that changes
+no position writes nothing (ADR 0080 §2, an exception to ADR 0011 §2 and
+§4). The answer is the whole tree as the tree route sends it, read in the
+same transaction. The admin's copy of the plan is
+`src/components/tree/tree-moves.ts`, and one shared case table,
+`tests/fixtures/menu_move_cases.json`, runs in both test suites. The
+data-provider method is `moveInTree` (`createTreeHandlers`), and
+`TreeWithDetails` offers „Fel” and „Le” on the selected node, which apply
+the move at once and then show the server's tree, or roll it back with the
+Hungarian message (`src/components/tree/MoveButtons.tsx`).
+
 **Links to the public website.** An absolute link that an editor copies or
 sends is built by a function of `src/domain/public_urls.rs` on
 `settings.public_site_url`, never on `media.public_base_url` (the public API's
@@ -1564,7 +1824,8 @@ updates, and both answer the saved record as the record route sends it.
    with Rust's `str::trim` (the two differ at U+0085 and U+FEFF, and the
    admin and the server must agree on what is empty), and an optional text
    that is absent, empty or only white space is `None`, stored as NULL, never
-   `''`; `color` takes `#rrggbb` as the CHECK of ADR 0009 does. Every limit
+   `''`; `color` takes `#rrggbb` as the CHECK of ADR 0009 does, and `email`
+   takes what the browser's `type="email"` input does. Every limit
    of the table is checked there, lengths in characters as PostgreSQL's
    `length()` counts them, and U+0000, which no `text` value holds, in
    every text field, so the database never refuses a checked value and the
@@ -1573,59 +1834,105 @@ updates, and both answer the saved record as the record route sends it.
    tests in `src/domain/input.rs`, an `ErrorCode` with its arm in
    `dtos::admin::write::field_error_envelope`, and a Hungarian message; the
    codes of these shared rules are `snake_case` (`field_required`,
-   `field_too_long` with `max`, `field_invalid_character`,
-   `field_invalid_color`). A rule of one resource only (`post.date_required`)
-   is a dotted code of its own. Unit tests and proptests, as recipe 1 step 4;
-   the revision snapshot type (recipe 2 step 6) goes in the same module.
+   `field_too_long` with `max`, `field_too_short` with `min`, from
+   `required_text_between` (a page's title), `field_invalid_character`,
+   `field_invalid_color`, `field_invalid_day` with `max_year`, for a day whose
+   midnight `input::stored_day` cannot store, `field_invalid_time`, for a
+   Europe/Budapest wall time that `input::stored_wall_time` cannot store (one
+   that the spring change skips), `field_invalid_email`,
+   `field_unknown_image`, step 9, and `field_unavailable_record`, step 3, which
+   the model answers). A rule of one resource only (`post.date_required`) is a
+   dotted code of its own. Unit tests and proptests, as recipe 1 step 4; the
+   revision snapshot type (recipe 2 step 6) goes in the same module.
 2. **The request DTO** in `src/dtos/admin/<resource>.rs`: a struct of the
    writable fields only, with `ts_rs::TS` and a hand-written `Deserialize`
    that reads a private derived struct with `#[serde(deny_unknown_fields)]`
    through `dtos::admin::write::deserialize_object`, which takes a JSON
    object and nothing else (recipe 1 step 6), as `LabelRequest` does. One DTO
-   serves the create and the update when both write the same fields. A body
-   with another member (the record's `id`, an audit column, a typo), a
-   repeated, missing or mistyped member, or a body that is not an object is
-   refused whole as `422 invalid_body` before any field is checked (SHR-10),
-   so the admin's data provider sends the DTO's members only, never
-   ra-core's whole `data` (step 8). Test that it
-   reads exactly its members and refuses each of those, and that its member
-   names are the domain's field constants.
+   serves the create and the update when both write the same fields; an image
+   is the exception (step 9). A body with another member (the record's `id`, an audit column, a typo), a
+   repeated or mistyped member, a missing required one, or a body that is
+   not an object is refused whole as `422 invalid_body` before any field is
+   checked (SHR-10), so the admin's data provider sends the DTO's members
+   only, never ra-core's whole `data` (step 8). An optional text is an
+   `Option<String>`, and leaving it out counts as `null`, so an update that
+   leaves it out clears the column (`AuthorEditRequest`'s `description`; its
+   image is the exception, step 9). The ids of other records are required
+   members too, `[]` or `null` for none (`PostRequest`'s `label_ids` and
+   `author_id`): a client that leaves them out must not take the links off.
+   Test that it reads exactly its members and refuses each of those, and that
+   its member names are the domain's field constants. The DTO never declares
+   `revert_of`: an update's body is a `dtos::admin::write::UpdateRequest` of
+   the DTO, which takes it beside the DTO's members (ADR 0011 §4, "Revert").
 3. **The model** (recipe 2 step 3): the create on `impl Model`
    (`labels::Model::create(txn, actor, &input, request_id)`), the update on
    `impl ActiveModel`, consuming `self` and reading only its `id`
-   (`label.into_active_model().edit(txn, actor, &input, request_id)`). Both
-   take the checked input type and write its fields and the audit columns,
-   nothing else. The insert leaves `created_at` and `updated_at` to their
-   defaults; the update is one `UPDATE ... WHERE id = $id AND deleted_at IS
-   NULL RETURNING *` through `update_many().set(...)` with
-   `col_expr(Column::UpdatedAt, Expr::current_timestamp())` (recipe 7 step
-   6), and a row that matches nothing is `ModelError::EntityNotFound`. Then
-   both call `revisions::record_save` with the snapshot built from the
-   stored row and, for a content record, the entry's label. A uniqueness
+   (`label.into_active_model().edit(txn, actor, &input, revert_of,
+   request_id)`). Both take the checked input type and write its fields and
+   the audit columns, nothing else (but for an image, step 9). The insert
+   leaves `created_at` and `updated_at` to their defaults; the update is one
+   `UPDATE ... WHERE id = $id AND deleted_at IS NULL RETURNING *` through
+   `update_many().set(...)` with `col_expr(Column::UpdatedAt,
+   Expr::current_timestamp())` (recipe 7 step 6), and a row that matches
+   nothing is `ModelError::EntityNotFound`.
+   Then both call `revisions::record_save` with the snapshot built from the
+   stored row and, for a content record, the entry's label. It also checks
+   the update's `revert_of` against the record's revisions. A uniqueness
    rule over live rows is decided by its partial unique index, never by a
    lookup before the write, which a concurrent save could race: map the
    write's error with `models::unique_index::conflict_or_error(error,
    INDEX)`, which turns that index's refusal, and only that one, into
    `ModelError::EntityAlreadyExists` (the labels: `LIVE_NAME_INDEX`). The
-   transaction is aborted then, and the caller only rolls it back.
+   transaction is aborted then, and the caller only rolls it back. A conflict
+   whose answer names the value is a typed error inside `ModelError::wrap`
+   (`models::pages::SlugTaken`, found with `slug_taken`). A value that the
+   server makes, such as a new page's slug from its title (ADR 0018 §2.3), is
+   written inside a savepoint (`txn.begin()`), so that the index's refusal of
+   a value that another save took meanwhile rolls back only that write, and
+   is made and written once more before it is answered as the conflict: the
+   backstop that ADR 0018 §2.4 sets for a page's Clone, where the unique index
+   decides and the endpoint "retries once on a conflict".
+   A field that names other records (a post's `label_ids` and `author_id`)
+   names live ones (POS-H11): before any write the model locks the named live
+   rows `FOR SHARE` until the save ends, and a missing one is a `FieldError`
+   with `FieldRule::UnavailableRecord` (`models::posts`, `check_references`).
+   The ids are one array parameter (`eq_any`). The rows of a join table are
+   written in the same transaction (SHR-11), after an `UPDATE` of the record
+   that also runs when only they changed (POS-H16). Before it reads the stored
+   links, the update locks the record's row itself, so a second save waits.
+   A link to a trashed record stays until an editor takes it off (ADR 0011
+   §3), so the DTO holds the stored ids, trashed ones included, and an update
+   checks only the ids that it adds (research: DECISIONS R48 (D208)).
 4. **The handlers** take `AdminSession` (the actor,
    `Actor::User(session.user.id)`), Loco's request id as
    `Option<Extension<LocoRequestId>>` (it goes to the revision and the
-   entry, as `controllers::admin::labels` reads it; a content entry holds no
-   address), for an update the id as `Result<Path<String>, PathRejection>`
-   read with `domain::v1_params::id` (an id that cannot name a row is `404`
-   before the body is looked at), and `Result<Json<Request>, JsonRejection>`
-   last. In this order: `json_rejection_response` (`422 invalid_body`, `413
-   body_too_large`); the domain check, answered with
+   entry, read with `controllers::admin::request_id_of`; a content entry
+   holds no address), for an update the id as
+   `Result<Path<String>, PathRejection>` read with `domain::v1_params::id`
+   (an id that cannot name a row is `404` before the body is looked at), and
+   `Result<Json<Request>, JsonRejection>` last, for an update
+   `Json<UpdateRequest<Request>>`. In this order:
+   `json_rejection_response` (`422 invalid_body`, `413 body_too_large`);
+   the domain check, answered with
    `envelope_response(field_error_envelope(&error))`; then one transaction,
    in which an update reads the live row (`find_live_by_id(&txn, id)`) and
-   edits it. `EntityNotFound` answers `404 not_found` and
-   `EntityAlreadyExists` the resource's `409` code
-   (`<resource>.<value>_taken`, with `field` and the value as sent, trimmed,
-   in `params`, as `dtos::admin::labels::name_taken_envelope`), each after
+   edits it. An update whose check needs the stored row does it there instead,
+   after the read, which locks the row: `users.rs`, whose own-address rule
+   (`403 user.own_email`), guards on the roles and the grants (ADR 0007 §6)
+   and address check compare with the stored values. It takes `ClientContext`
+   instead of the request id, because a changed role or grant also writes an
+   account entry, which holds the address.
+   `EntityNotFound` answers `404 not_found` and `EntityAlreadyExists` the
+   resource's `409` code (`<resource>.<value>_taken`, with `field` and the
+   value as sent, trimmed, in `params`, as
+   `dtos::admin::labels::name_taken_envelope`), and an error that
+   `controllers::admin::refusal_envelope` recognises its `422`: a field that
+   only the model could refuse (`revisions::refused_field`), or `422
+   invalid_revert_of` (`revisions::unknown_revert_of`), each after
    `txn.rollback()`. A success commits and answers the record's DTO: `201
-   Created` for a create, `200` for an update. Any other error is the
-   `500` of `?`, and the dropped transaction rolls the row, the revision and
+   Created` for a create, `200` for an update. Any other error is the `500` of
+   `?`, logged by its kind and constraint, never with the refused row (step 7
+   of recipe 1), and the dropped transaction rolls the row, the revision and
    the entry back together.
 5. **The routes** (recipe 10): both with the resource's own write
    permission (`labels::WRITE`), never the read routes' picker "or", marked
@@ -1645,8 +1952,9 @@ updates, and both answer the saved record as the record route sends it.
    (step 2); model tests (`tests/models/labels_write.rs`): the safety-net
    helper for a user and for the system (its `SafetyNetEntity` gives each
    create a new value where a live value must be unique, since the helper
-   creates more than one record), the conflict whatever the case, a save
-   that meets the value in another save's uncommitted row (it waits, then
+   creates more than one record, and hands `revert_of` on to the update
+   method, whose reverts the helper checks), the conflict whatever the case, a
+   save that meets the value in another save's uncommitted row (it waits, then
    is the conflict once the other commits and is saved once it rolls back;
    `with_second_pool` and `until_one_waits` of `tests/support/concurrent.rs`
    end the first save only once the database shows the second waiting),
@@ -1661,9 +1969,12 @@ updates, and both answer the saved record as the record route sends it.
    the revision and the entry with the response's request id; each field
    rule's `422` with its `field` and `params` on both routes; each refused
    body as `invalid_body`, and `413`, on both routes; the `409`; the
-   update's `404`s; and that every refusal writes nothing. The end-to-end
-   NULL of an empty optional text is pinned by the first resource that has
-   one (the authors' description).
+   update's `404`s; a revert, and the `422` of one to a revision that the
+   record does not have; and that every refusal writes nothing. A resource
+   with an optional text also tests its empty values, left out, `null`, empty
+   and white space only, down to the column's NULL, as the authors'
+   description, the first one, does
+   (`tests/requests/admin_authors_write.rs`).
 8. **The admin forms** (`admin/src/`; parity SHR-06, SHR-07, SHR-18). The
    saves need no request code of their own: spread
    `createWriteHandlers({ path, parseRow, toRequest })` of
@@ -1679,12 +1990,117 @@ updates, and both answer the saved record as the record route sends it.
    first). Give every field the server requires `validate={required()}` for
    its marker, and `aria-required` on a kit input, whose marker screen
    readers do not read; leave every other rule to the server. A colour is a
-   `resources/ColorInput.tsx`. Register the pages as the `create` and `edit`
-   of the `<Resource>` in `src/App.tsx`. Test the screens through `AdminApp`
-   (`resources/labels/LabelForm.test.tsx`), and in Playwright a create, an
-   edit and a refusal at its input (`e2e/label-forms.spec.ts`); what such a
-   test writes must not disturb the tests beside it, and is deleted at its
-   end (`e2e/written-labels.ts`).
+   `resources/ColorInput.tsx`, a day a `resources/DateInput.tsx`, and a form
+   with tabs has a `resources/FormTabs.tsx` in its `ResourceForm`
+   (`resources/posts/PostForm.tsx`). A default that depends on today comes
+   from the server (`controllers::admin::posts::defaults`, ADR 0018 §1.3),
+   never from the browser's clock. Register the pages as the `create` and
+   `edit` of the `<Resource>` in `src/App.tsx`. Test the screens through
+   `AdminApp` (`resources/labels/LabelForm.test.tsx`), and in Playwright a
+   create, an edit and a refusal at its input (`e2e/label-forms.spec.ts`);
+   what such a test writes must not disturb the tests beside it, and is
+   deleted at its end (`e2e/written-labels.ts`).
+9. **An image field** (`authors.image` is the first; parity AUT-03; ADR 0015
+   §6). A new file goes through a route of its own,
+   `POST /api/admin/<resource>/{id}/<field>` with the update's permission
+   (recipe 1 step 7), which saves it with a model method of its own
+   (`ActiveModel::set_image`) and answers the record. That route needs the
+   record's id, so the create's DTO has no image, and the update has a DTO of
+   its own (`AuthorEditRequest`). An image that the create requires, as a
+   post's index image (parity POS-H13), cannot come this way, or a record would
+   exist without it: there the create itself is the upload
+   (`controllers::admin::posts::create`). It is one `multipart/form-data`
+   request, the create's DTO as JSON in the part `fields`, read with
+   `controllers::admin::media::fields_part`, and then the file, stored with
+   `store_next_image`. Everything that can be refused without the file is
+   refused before it is read (`posts::Model::check_new`), with `discard_rest`
+   for what is left of the request, so a refused title neither costs an
+   optimisation nor leaves a file behind. The upload's metrics start only
+   after these checks, before the file is read: a create that is refused or
+   cut off before that is no upload. The model's create takes the stored
+   value and checks again. An update refuses `null` there. In the update's
+   DTO the image is a required nullable member
+   (`deserialize_with = "Option::deserialize"`): a client that leaves it out
+   must not clear it. It is the address that the record route sends, or
+   `null` to clear. The model turns it into the stored value with
+   `models::owned_files::kept_image`, which takes only the row's own image or
+   one of the record's revisions', after it has read the row under the
+   update's own lock (`LockType::NoKeyUpdate`); the handler answers the
+   refusal like any other of the model (`refusal_envelope`, step 4). In the
+   admin the input is `resources/ImageInput.tsx`, and `createWriteHandlers`
+   gets `toUpdateRequest` and `imageField`: an edit uploads a newly chosen
+   file first, then sends the rest, and a create sends the rest first, then
+   uploads to the new record (research: DECISIONS R47 (D205)), or with
+   `createsWithImage` both at once, for a required image, whose input gets
+   `validate={required()}` and offers no removal. When only the later upload
+   fails, the record exists without an image: the create rejects with
+   `SavedWithoutImageError`, and `ResourceCreate` says why and goes on to the
+   edit page. Nothing of this is the screen's work, unless it passes
+   `ResourceCreate` an `onError` of its own, which must then do the same.
+
+   A **list of images**, a post's gallery (parity POS-F02), follows the same
+   steps with these differences. The upload route,
+   `POST /api/admin/posts/{id}/images`, takes one file, because the size limit
+   is a file's and a long list would outlast the router's timeout, and its
+   model method appends the file in SQL (`ActiveModel::add_gallery_image`), so
+   that two uploads at once both stay. Each is a save with a revision of its
+   own. The update's DTO has the whole list as a required `Vec<String>` of
+   addresses in the order to store, which `models::owned_files::kept_images`
+   turns into the stored values, and the response has the same list, with the
+   legacy files that are no images. In the admin the input is
+   `resources/GalleryInput.tsx` and the option `galleryField`: both saves
+   upload the new files one after the other, and the create does it after the
+   record exists, so `SavedWithoutImageError` then names the missing files.
+   An upload that went through stays saved when a later part of the same save
+   is refused: `data-provider/stored-files.ts` notes the file, so that the
+   next save sends its address and `ImageInput` and `GalleryInput` say that it
+   is saved.
+10. **The version** (ADR 0064; research: DECISIONS R49 (D211)). Nobody
+    replaces another person's save unseen, so every save of an existing
+    record states the version that it is based on. The response DTO has
+    `version: DateTime<Utc>`, the row's `updated_at`, in the list, the record
+    route and every write's answer (`LabelResponse`). The update's body is the
+    `UpdateRequest` of step 2, which reads `version` (required) and
+    `overwrite` beside the DTO into `based_on`; an image upload's first part
+    is `fields`, a `VersionRequest`, read with
+    `controllers::admin::media::version_part` before the file, and a single
+    state step's body is a `VersionRequest` too. The model implements
+    `models::stale_save::Versioned` for its entity (three one-line items), and
+    the handler's transaction calls
+    `stale_save::lock_and_check::<Entity>(&txn, id, based_on)` before the
+    write, or `stale_save::check_stored(row.updated_at, based_on)` on a row
+    that it has locked already (`lock_live_by_id`); `refusal_envelope` answers
+    `409 record_changed`. It comes after the `404` and before the rules that
+    read the stored record (the writer lock, the guards, a taken name,
+    `invalid_revert_of`). An upload looks the record up, and checks a lock
+    such as the writer lock, before it reads the body, compares once before
+    the file, on the record read without a lock, and again on the locked row
+    after it. A single state step compares also when it would change
+    nothing, so that its answer is either the page's own save or the version
+    that it sent. A create, a trash step and a bulk step state no version,
+    and neither does a draft's new preview token, which is no content update
+    and moves no version (ADR 0068), or a menu item's move among its
+    siblings, which moves none either (ADR 0080 §2), or the issue of an
+    account's reset link or temporary password, an account event that leaves
+    `updated_at` alone (ADR 0011 §4), or an account's „Zárolás feloldása”, an
+    account event that writes no column of the account (ADR 0011 §4,
+    `controllers/admin/sign_in_lock.rs`).
+    Tests: `tests/support/stale_save.rs` adds the stored version to a test's
+    update (`versioned_body`, `image_upload_version`) and takes it out of an
+    answer that a test compares whole (`unversioned`); the resource joins
+    `Resource` of `tests/requests/admin_stale_save.rs`, whose tests cover
+    every route's answers, refusals and saves on purpose, and adds its
+    refusals that read the stored record to the order tests there
+    (`assert_changed_first`), and joins `Table` of
+    `tests/models/stale_save.rs`. In the admin, the row reader requires
+    `version` (`isVersion`), and `createWriteHandlers` and `ResourceEdit` do
+    the rest: the form's basis, the `fields` part of an upload, the notice
+    with „Újabb változat betöltése” and „Mentés így is”, and the page's own
+    saves (`data-provider/stale-save.ts`). A step that the write handlers do
+    not send states the version itself and notes its answer with
+    `noteOwnSave` (`resources/users/user-handlers.ts`), unless it moves no
+    version, as the unlock there. Test a refusal on the
+    resource's form (`resources/labels/LabelForm.test.tsx`).
 
 ---
 
@@ -1694,15 +2110,25 @@ Every entity with a trash is deleted, restored and purged the same way, which
 the labels settled first (parity NEW-05, SHR-12; ADR 0007 §4, ADR 0011 §2 to
 §6): `DELETE /api/admin/<resource>/{id}` moves a live record to the trash,
 `POST .../{id}/restore` brings it back, and `POST .../{id}/purge`, „Végleges
-törlés”, deletes a trashed record for good. The ADR 0011 §6 table says what
+törlés”, deletes a trashed record for good. The list's selected rows go with
+`POST /api/admin/<resource>/delete`, and their „Visszavonás” is
+`POST /api/admin/<resource>/restore` (ADR 0056). The ADR 0011 §6 table says what
 each entity's purge removes besides the row and its revisions: a post's, for
-example, its `post_labels` rows and then its owned files. Only accounts are
-anonymised instead of purged.
+example, its `post_labels` rows and then its owned files. Only accounts keep
+their row: their purge anonymises them (`users::ActiveModel::anonymise`), and
+an anonymised account is in no trash (`Trashable::trash_condition`).
 
 1. **Join the convention**: `impl Trashable for Entity` in
    `src/models/<name>.rs`, with the entity's revision snapshot type (recipe 2
-   step 6) and `entry_label`, the label of its entries: a content record's
-   title or name, `None` for people (ADR 0011 §5).
+   step 6), `entry_label`, the label of its entries: a content record's title
+   or name, `None` for people (ADR 0011 §5), and `label_expr`, the same label
+   as an SQL expression, which the global trash reads. A type whose trash
+   leaves out some rows that have a `deleted_at` also gives
+   `trash_condition`, what such a row must meet besides, over its own
+   columns: the accounts' is `anonymised_at IS NULL`, because an anonymised
+   account keeps its `deleted_at` and never appears in a trash (ADR 0006 §7,
+   ADR 0011 §8). Every step, the trash filter and the global trash read the
+   trash through `models::trash::in_trash`, which adds it.
 2. **The model methods** on `impl ActiveModel`: `move_to_trash`, `restore`
    and `purge`, each `(self, txn, actor, request_id)`, reading only the
    record's `id` and calling the function of the same name in
@@ -1715,27 +2141,88 @@ anonymised instead of purged.
    `Expr::current_timestamp()` (recipe 7 step 6). The entity's method adds
    only its own rules, in the same transaction: `restore` maps the refusal
    of a live-row unique index with `models::unique_index::conflict_or_error`
-   (recipe 12 step 3); a delete refused while live rows depend on the record
-   and a restore refused while a row it depends on is in the trash lock
-   those rows first. Add `find_trashed_by_id` beside `find_live_by_id`.
+   (recipe 12 step 3); a restore refused while a row it depends on is in the
+   trash locks that row first. A delete refused while live rows depend on the
+   record, and a purge refused while any row does, lock **the record's** row
+   first and read the dependent rows in the next statement, which then sees
+   those of a save that the lock waited for; every save that names the record
+   holds its row `FOR SHARE` (the authors, `models::authors`, with the posts).
+   The refusal is an error type of the model with
+   `domain::trash::Dependents`, the first few names and the number of all
+   (`MAX_NAMED_DEPENDENTS`, five): ADR 0011 §3 and §6 set no limit, and the
+   maintainer confirmed it (research: DECISIONS R49 (D212)).
+   Add `find_trashed_by_id` beside `find_live_by_id`.
+   A step that changes more than the trash's columns passes them to
+   `models::trash::move_to_trash_with` or `restore_with`, which set them in
+   the same statement: an account's delete also sets `active` to false and
+   increments `token_version`, which ends its sessions, and its restore sets
+   `active` back to what the account's latest revision holds, because every
+   change of `active` writes a revision and the delete writes none
+   (ADR 0006 §7; `models::users`, where an account without a revision, only
+   a seed's or a test's, comes back deactivated). Those columns are the
+   `other_changed_columns` of its `TrashEntity` (step 5). They never include
+   one that the step sets itself, `models::trash::STEP_COLUMNS` (the `id`
+   and the audit columns): both refuse such a column with
+   `TrashError::OwnColumn` before any query.
    `purge` sets the permanent-delete flag, so its transaction is the
-   outermost one, never a savepoint. An entity with files collects them
-   before the purge and ends with `commit_then_enqueue` instead of
-   `commit` (recipe 2 step 7).
+   outermost one, never a savepoint. The `purge` of an entity with files
+   also takes the file-owner registry and returns the files, which it collects
+   under the lock, and its handler ends with `commit_then_enqueue` instead of
+   `commit` (recipe 2 step 7; `controllers::admin::authors::purge_author`).
 3. **The handlers** read no body: the id as in recipe 12 step 4, one
    transaction, `find_live_by_id(&txn, id)` for the delete or
    `find_trashed_by_id(&txn, id)` for the other two, then the step. Delete
    and restore answer `200` with the record's DTO, and purge `204 No
    Content`. A missing record, and one in the other state, is `404
-   not_found`. A restore whose unique value a live row has taken is a `409`
-   with a code of its own, `<resource>.restore_<value>_taken`, whose
-   `params` name the live row (`dtos::admin::labels::restore_name_taken_envelope`)
-   and whose `field` is `null`: the create's `409` asks for another value at
-   a field, and a restore has no field. The index's refusal aborts the
-   transaction, so roll it back first and look the live row up on the pool.
+   not_found`. The transaction of each step is a function of its own, which
+   returns the refusal's envelope for a refused record
+   (`controllers::admin::labels::delete_label`, `restore_label`,
+   `purge_label`), because the bulk steps call it too: `impl TrashedType` on a
+   unit struct in the resource's controller that derives `Default`
+   (`LabelTrash`), with the requirement of the restore route, and one line in
+   `REGISTRY` of `controllers::admin::trash`. A record-level rule (ADR 0007
+   §5) goes inside that function, so that every caller keeps it: the
+   accounts' (`controllers::admin::users::delete_user`, `restore_user`) lock
+   the row, then check the guards of ADR 0007 §6 with
+   `domain::authz::check_state_change` (not one's own account, and an admin's
+   only with the `admin` role, for the restore too) and, for the delete of an
+   active admin, the last-admin rule, as the deactivation does, each a `403`
+   with the deactivation's codes. The posts' (`delete_post`, `restore_post`)
+   lock the row and then ask the writer lock (`domain::authz::may_edit_post`,
+   ADR 0018 §1.2): a published post, or one that was published when it was
+   deleted, needs `publish posts`, or `403 post.published_locked`. The
+   accounts' purge (`purge_user`) locks the account in the trash and asks the
+   restore's guards, then anonymises it in its own transaction, the outermost
+   one, as the permanent-delete flag needs (ADR 0011 §5, §6).
+
+   A restore whose unique value a live row has taken is a `409` with a code of
+   its own, `<resource>.restore_<value>_taken`, whose `params` name the live
+   row (`dtos::admin::labels::restore_name_taken_envelope`) and whose `field`
+   is `null`: the create's `409` asks for another value at a field, and a
+   restore has no field. The index's refusal aborts the transaction, so roll
+   it back first and look the live row up on the pool.
+
+   A restore that a trashed row it depends on is in the way of (ADR 0011 §3)
+   is a `409` with a code of its own too, whose `params` name that row: a
+   post whose author is in the trash, `post.restore_author_trashed`
+   (`dtos::admin::posts::restore_author_trashed_envelope`). The model locks
+   the row it depends on `FOR SHARE` whatever its state, and a delete of that
+   row locks it too, so of the two steps the second sees the first: a restore
+   after the delete is refused, and a delete after the restore finds the
+   restored record (`models::posts`, `ActiveModel::restore`).
+
+   A delete or a purge that other rows are in the way of is a `409` too, with
+   a code for each, because only the purge's message speaks of rows in the
+   trash: `author.has_live_posts` and `author.has_posts`, whose `params` are
+   `count` and the names (`dtos::admin::authors::has_posts_envelope`).
 4. **The routes** (recipe 10): delete and restore with the resource's write
    permission, purge with `Requirement::AdminRole`, marked
    `.serving("<resource>", &[AccessAction::Delete])`, `Restore` and `Purge`.
+   After them `POST /<resource>/delete` and `/restore`, the shared handlers
+   `trash::delete_ids::<LabelTrash>` and `trash::restore_ids::<LabelTrash>`
+   with the resource's own unit struct, with the requirement and the marking
+   of the single delete and restore; a unit test of
+   `controllers::admin::trash` fails for a type of `REGISTRY` without them.
    Add the three rules to the resource's access row, update the `access` of
    its cases in `tests/fixtures/authz_cases.json`, and add a case that
    allows and one that refuses each action, with every permission but no
@@ -1753,14 +2240,22 @@ anonymised instead of purged.
    the value in an uncommitted row. In the request tests
    (`tests/requests/admin_labels_trash.rs`) call `assert_trash_routes`,
    which checks who may call the three routes, their `404`s and answers, the
-   list and the record route without the trashed record, and the entries'
-   request id; then test each `409` and that it writes nothing. Users, who
-   have no purge, implement only `TrashEntity` and call
+   list and the record route without the trashed record, the entries' request
+   id, and the global trash: it lists the deleted record first, under its
+   entry's label, and refuses its restore to an account with every
+   permission but the resource's own, so the helper fails for a resource that
+   has not joined `REGISTRY`. It also calls the two bulk routes: who may, one
+   result per id, and one entry per record that moved. Then test each `409`
+   and that it writes nothing.
+   Users, whose purge keeps the row, implement only `TrashEntity` and call
    `assert_delete_and_restore` and `assert_delete_and_restore_routes`, the
-   first part of each helper. The latter takes the status that the record
-   route answers for a trashed record: `200` for the users, whose record
-   route still answers a trashed account (recipe 11 step 4), and `404` for
-   every other resource, which `assert_trash_routes` passes itself.
+   first part of each helper. `assert_delete_and_restore_routes` takes the
+   status that the record route answers for a trashed record: `200` for the
+   users, whose record route still answers a trashed account (recipe 11
+   step 4), and `404` for every other resource, which `assert_trash_routes`
+   passes itself. The accounts' anonymisation has tests of its own
+   (`tests/models/users_anonymise.rs`,
+   `tests/requests/admin_users_anonymise.rs`).
 6. **The trash filter of the list** (ADR 0011 §8; `trashed=true`, the trash
    instead of the live rows, with the list's own paging, sorts and search):
    `FilterKey::trash()` in the resource's `ListSpec`;
@@ -1771,25 +2266,65 @@ anonymised instead of purged.
    the list handler first answers `403 forbidden` to an account that does not
    meet the write requirement, because the list's route may also let a picker
    in (the labels' `edit posts`), and a picker offers live rows only; then it
-   answers that page (`controllers::admin::labels::list`). A finder named
-   `live` filters the trash itself, so it never serves the filter.
+   answers that page (`controllers::admin::labels::list`). The accounts need
+   no such check: their list and their write ask for the same permission. A
+   finder named `live` filters the trash itself, so it never serves the
+   filter.
    `assert_trash_routes` checks the list before and after the purge; add the
    picker's `403`, and the filter with a search and with paging.
 7. **The admin** (`admin/src/resources/trash/`): read `deleted` in the
    resource's `parseRow` with `parseDeletion`, and spread
    `createTrashHandlers({ path, parseRow })` of
-   `data-provider/trash-handlers.ts` beside its other handlers. The list gets
-   `<TrashFilter source={TRASH_PARAM} alwaysOn />` in its `filters`, and a
-   `TrashDataTable` instead of the kit's `DataTable`, with the live row's
-   other buttons as `rowButtons` (`LabelList`). „Törlés” on the edit page
-   comes with `ResourceEdit`. A delete asks „Az elem a lomtárba kerül, onnan
-   visszaállítható.”, and its notice offers „Visszavonás”; „Végleges törlés”
-   has its own question. The dialogs and notices name the record with ra-core's
-   `recordRepresentation`, by default its `name` or `title`. The shared parts
-   are tested in `resources/trash/trash.test.tsx`, over the labels; a resource
-   tests its row reader and that its list and edit page offer the buttons,
-   and in Playwright a delete, an undo, a restore and a purge, as an admin and
-   as an editor (`e2e/label-trash.spec.ts`).
+   `data-provider/trash-handlers.ts` beside its other handlers. The list
+   gets `<TrashFilter source={TRASH_PARAM} alwaysOn />` in its `filters`, and
+   a `TrashDataTable` instead of the kit's `DataTable`, with the live row's
+   other buttons as `rowButtons` (`LabelList`). The table brings the tick
+   boxes and „Törlés” for the selected rows (`DeleteSelectedButton`), after
+   the resource's own buttons for them, its `bulkButtons` (the accounts'
+   „Deaktiválás”, `UserList`). „Törlés” on the edit page comes with
+   `ResourceEdit`; a screen with its own `actions`, or a show page, adds
+   `<MoveToTrashButton leadsToList />`. A delete asks „Az elem a lomtárba
+   kerül, onnan visszaállítható.”, and its notice offers „Visszavonás”;
+   „Végleges törlés” has its own question. A resource whose delete does more
+   says so in its question: its `DeleteConsequence`, passed to the table as
+   `deleteConsequence` and to `MoveToTrashButton` as `consequence` (the
+   accounts' `ACCOUNT_DELETE`: their sessions end). A resource whose purge
+   keeps the record says what it does instead, as `purgeConsequence` of the
+   table, a message with the record's `name` and `id` (the accounts'
+   `ACCOUNT_PURGE`: the account stays as „Törölt felhasználó #<id>”); the
+   global trash picks the same message for such rows (`purgeConsequence` of
+   `GlobalTrashButtons.tsx`). A question about one record that needs a
+   number of the moment, such as how many live posts use a label
+   (`LABEL_DELETE` of `resources/labels/LabelUsage.tsx`, parity LBL-04),
+   gives its `DeleteConsequence` a `Details` component: the dialog
+   renders it only while it is open, so it reads the server then, through a
+   provider method of its own (`getLabelUsage`, `GET
+   /api/admin/labels/{id}/usage`, which asks what the delete asks), and a
+   read that fails says so without stopping the delete. The question about
+   several selected records shows its `DetailsMany` the same way, with their
+   ids: for labels, how many live posts use at least one of them, each post
+   once (`getLabelUsageOfMany`, `GET /api/admin/labels/usage?id=…&id=…`,
+   which takes 1 to 100 ids as a list's `id` filter does). Such a read
+   serves the delete's action in the route table, so the trash's route test
+   lists it in `QUESTION_READS` of `controllers/admin/trash.rs`. The dialogs and
+   notices name the record with ra-core's `recordRepresentation`, by default
+   its `name` or `title`. The shared parts are tested in
+   `resources/trash/trash.test.tsx` and, for the selected rows,
+   `delete-selected.test.tsx`, over the labels; a resource tests its row
+   reader and that its list and edit page offer the buttons, and in Playwright
+   a delete, an undo, a restore and a purge, and the delete and undo of
+   several rows, as an admin and as an editor (`e2e/label-trash.spec.ts`). The
+   „Lomtár” screen of every type (`GlobalTrashList`) needs nothing more: it
+   names a type with `resources.<name>.name`, and offers a row the steps that
+   the access map has for its resource.
+   A record-level rule that the server asks of a delete or a restore is in
+   `RECORD_RULES` for `delete` and `restore` too (the posts' writer lock), so
+   that „Törlés” and „Visszaállítás” show only where they may, and the
+   selection's „Törlés” only while every selected row may go; its `403` code
+   goes into `FORBIDDING_CODES` of `use-bulk-trash-step.tsx`, so that a bulk
+   step refused with it reads `/auth/me` again. The tick boxes are the
+   table's first column: an E2E helper that read a row's first cell reads
+   the second.
 
 ---
 
@@ -1808,13 +2343,13 @@ one revision. The handlers are generic over the entity
    ask for the requirement of the resource's `list` in `RESOURCE_ACCESS`,
    never for a picker's "or" (D153), and are marked
    `.serving("<resource>", &[AccessAction::History])`. Add the `history` rule
-   to the access row and its cases (recipe 10 step 6). Two entities do not
-   fit the handlers' check that a record exists outside the trash
-   (`models::trash::is_outside_trash`), and their slices settle the rule and
-   give the handlers and `assert_history_routes` what it needs. The site
-   settings have no trash, so no `Trashable` entity (ADR 0011 section 1). The
-   users' record route still answers a trashed account (recipe 11 step 4),
-   whose history would answer `404`.
+   to the access row and its cases (recipe 10 step 6). The history of a trashed
+   record answers `404`, a trashed account's too, although its record route
+   still answers it (recipe 11 step 4): only the edit page has the panel. The
+   site settings do not fit the handlers' check that a record exists outside
+   the trash (`models::trash::is_outside_trash`): they have no trash, so no
+   `Trashable` entity (ADR 0011 section 1). Their slice settles the rule and
+   gives the handlers and `assert_history_routes` what it needs.
 2. **A rich-text field** may not leave the server as stored: the panel shows
    only the server's sanitised display copy (ADR 0011 §4;
    `docs/design/editor.md` §12.3). Nothing makes that copy yet, so
@@ -1829,9 +2364,53 @@ one revision. The handlers are generic over the entity
    `ResourceEdit` already shows the panel to whoever is offered `history`.
    Give every field of the revision snapshot type its label,
    `resources.<resource>.fields.<field>` in `hu.ts`, also one that no form
-   shows: the panel names the fields by it. A new `Reason` or `Action` does
-   not compile until `hu.ts` names it.
-4. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
+   shows: the panel and the activity log name the fields by it. A field that
+   holds English identifiers, a list of them or one (a menu item's `kind`),
+   joins `IDENTIFIER_FIELDS` of `HistoryPanel.tsx`, which names them in
+   Hungarian; the map goes by the resource and the field's name, because
+   two resources may give one name to different fields (an account's `roles`
+   are identifiers, a colleague's free text). A new `Reason` or
+   `Action` does not compile until `hu.ts` names it. The log of all records,
+   „Tevékenységnapló” (`admin/src/resources/activity/`), needs nothing more
+   from a resource that is registered under its `ENTITY_TYPE` (recipe 10
+   step 6) with a `recordRepresentation`: it links an entry to the resource's
+   edit page, or its show page when there is none, and its type filter offers
+   the resource.
+4. **The revert**, „Visszaállítás erre a változatra” (ADR 0011 §4, ADR
+   0063), comes with the panel and `createWriteHandlers`: the button sets
+   each field of the revision, but those the form keeps (below), in the edit
+   form (`admin/src/resources/history/LoadedRevision.tsx`) and writes nothing, and
+   the next save of the form is an update with `revert_of`. Each value
+   goes, as the snapshot holds it, to the input whose `source` is the
+   snapshot field's name, so the two have one name and the same shape. A
+   field that is stored in another shape than the record route sends is
+   converted on the server, in `models::history::snapshot_fields`. It turns
+   the columns of `FILE_OWNERS` into addresses, and the instants that the
+   type names in `WALL_TIME_FIELDS` into the Budapest wall times that the
+   record route sends (`EventWallTime`, ADR 0010; an event's `starts_at`
+   and `ends_at`), which the admin's `HistoryPanel.tsx` shows in ADR 0021
+   §5's form by the field's name (a new name joins its `WALL_TIME_FIELDS`
+   too); `check_snapshot_type` refuses a name in that list that
+   `FIELDS` lacks. A field that the
+   answer leaves out, which is rich text (step 2), keeps what its input
+   holds. An id that names no row any more is dropped, and the notice above
+   the form names its field; that needs the type's `REFERENCES` (recipe 2
+   step 6). A row in the trash keeps its id. A field that says who sees the
+   record rather than what it holds may stay out of the revert: the form
+   lists it in `keepOnRevert` of `ResourceForm`, with its input's `label`
+   when that differs from `resources.<resource>.fields.<field>`, and the
+   notice names it while the form holds another value than the revision.
+   Only the post form does, for `published` and `featured` (ADR 0063;
+   research: DECISIONS R49 (D209)), and the page form, for `published`
+   (ADR 0073; research: DECISIONS R51 (D223)); keeping a field of another
+   resource out needs the maintainer's answer and an ADR, since ADR 0011 §4
+   loads every field.
+5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
    the resource's request tests. It checks who may read the three routes,
    their `404`s and the list contract's `422`s. What the answers hold is
-   tested once, over the labels (`tests/requests/admin_history.rs`).
+   tested once, over the labels (`tests/requests/admin_history.rs`), and so is
+   the revert in the admin (`LoadedRevision.test.tsx`). A resource with a list
+   or a picker in its form tests that a revert fills it, in the list's order,
+   and one with `keepOnRevert` tests that a revert leaves those fields as the
+   form holds them and fills the others (`posts/PostForm.test.tsx`,
+   `pages/PageForm.test.tsx`).

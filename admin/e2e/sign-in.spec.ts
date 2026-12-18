@@ -7,9 +7,9 @@
  * checked as the browser stores it, and the account the admin reads holds
  * the seed's `admin` role with every permission (ADR 0007 §2, §7). An
  * account that signs in after another one, without a sign-out between them,
- * sees nothing of it. Every test also passes the CSP and console guard of
- * `fixtures.ts`; the signed-out tests list the `401` answers they expect,
- * and nothing else.
+ * sees nothing of it, and starts at the dashboard. Every test also passes
+ * the CSP and console guard of `fixtures.ts`; the signed-out tests list the
+ * `401` answers they expect, and nothing else.
  *
  * It needs the seed account: `LOCO_ENV=e2e cargo loco db seed` after the
  * server has migrated `backend3_e2e` (the E2E CI job does both).
@@ -136,7 +136,13 @@ test.describe("the sign-in screen", () => {
       name: "Másik Próbafiók",
       email: "masik@example.org",
     }
-    const otherLabel = { id: 1, name: "A másik fiók címkéje", color: "#1E88E5" }
+    const otherLabel = {
+      id: 1,
+      name: "A másik fiók címkéje",
+      color: "#1E88E5",
+      // Every answer of an edited record holds its version (ADR 0064).
+      version: "2026-12-01T08:00:00.000001Z",
+    }
     const menu = page.getByRole("button", { name: "Profil" })
     const labels = page
       .locator('[data-sidebar="content"]')
@@ -236,6 +242,31 @@ test.describe("the sign-in screen", () => {
 
       await expect(page.getByTestId("about-page")).toBeVisible()
       expect(new URL(page.url()).pathname).toBe("/admin/about")
+    })
+
+    test("leads to the link's page only once: after Back without a sign-out it starts at the dashboard", async ({
+      page,
+    }) => {
+      const signInPage = page.getByTestId("sign-in-page")
+      const signInHere = async () => {
+        await page.getByLabel("E-mail-cím").fill(SEED_ACCOUNT.email)
+        await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+        await page.getByRole("button", { name: "Bejelentkezés" }).click()
+      }
+      // The browser keeps the asked page in its history over a reload.
+      await page.goto("/admin/about")
+      await expect(signInPage).toBeVisible()
+      await page.reload()
+      await signInHere()
+      await expect(page.getByTestId("about-page")).toBeVisible()
+
+      await page.goBack()
+      await expect(signInPage).toBeVisible()
+      expect(new URL(page.url()).pathname).toBe("/admin/login")
+      await page.reload()
+      await signInHere()
+      await expect(page.getByTestId("dashboard")).toBeVisible()
+      expect(new URL(page.url()).pathname).toBe("/admin/")
     })
 
     test("sends the dashboard to the sign-in screen", async ({ page }) => {

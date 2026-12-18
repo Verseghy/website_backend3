@@ -744,15 +744,10 @@ async fn record_save_writes_the_revision_and_its_entry_together() {
         // An update names the fields that changed since the last revision;
         // a revert does the same and keeps the caller's details beside them.
         let txn = db.begin().await.expect("begin");
-        let updated = probe_notes::update(
-            &txn,
-            Actor::User(user),
-            id,
-            Reason::Update,
-            &next_note(&first_note()),
-        )
-        .await
-        .expect("update");
+        let updated =
+            probe_notes::update(&txn, Actor::User(user), id, None, &next_note(&first_note()))
+                .await
+                .expect("update");
         txn.commit().await.expect("commit");
         assert_eq!(updated.revision.revision_no, 2);
         assert_eq!(updated.entry.action(), Ok(Action::Update));
@@ -767,7 +762,8 @@ async fn record_save_writes_the_revision_and_its_entry_together() {
             &txn,
             Actor::User(user),
             Save {
-                details: Some(json!({"revert_of": 1}).as_object().expect("object").clone()),
+                revert_of: Some(1),
+                details: Some(json!({"note": "x"}).as_object().expect("object").clone()),
                 label: Some(first_note().title),
                 ..Save::new(id, Reason::Revert, &first_note())
             },
@@ -779,7 +775,7 @@ async fn record_save_writes_the_revision_and_its_entry_together() {
         assert_eq!(reverted.entry.action(), Ok(Action::Revert));
         assert_eq!(
             reverted.entry.details,
-            Some(json!({"changed_fields": ["color", "title"], "revert_of": 1}))
+            Some(json!({"changed_fields": ["color", "title"], "note": "x", "revert_of": 1}))
         );
         assert_eq!(numbers(db, id).await, [1, 2, 3]);
     })
@@ -816,7 +812,7 @@ async fn record_save_compares_with_the_latest_revision_in_the_current_shape() {
             ..first_note()
         };
         let txn = db.begin().await.expect("begin");
-        let saved = probe_notes::update(&txn, Actor::System, id, Reason::Update, &recolored)
+        let saved = probe_notes::update(&txn, Actor::System, id, None, &recolored)
             .await
             .expect("update");
         txn.commit().await.expect("commit");
@@ -836,7 +832,7 @@ async fn record_save_compares_with_the_latest_revision_in_the_current_shape() {
         .await
         .expect("a version 3 revision");
         let txn = db.begin().await.expect("begin");
-        let saved = probe_notes::update(&txn, Actor::System, id, Reason::Update, &recolored)
+        let saved = probe_notes::update(&txn, Actor::System, id, None, &recolored)
             .await
             .expect("update after a newer revision");
         txn.commit().await.expect("commit");
@@ -887,7 +883,7 @@ async fn a_latest_revision_that_cannot_be_upcast_fails_the_save() {
             ..first_note()
         };
         let txn = db.begin().await.expect("begin");
-        let error = probe_notes::update(&txn, Actor::System, id, Reason::Update, &recolored)
+        let error = probe_notes::update(&txn, Actor::System, id, None, &recolored)
             .await
             .expect_err("the upcast fails");
         txn.rollback().await.expect("rollback");
@@ -1153,15 +1149,10 @@ async fn delete_for_record_waits_for_a_running_save_and_deletes_its_revision_too
         append_committed(db, id).await;
         with_second_pool(ctx.config.database.uri.as_str(), 3, |pool| async move {
             let save: DatabaseTransaction = pool.begin().await.expect("begin the save");
-            let saved = probe_notes::update(
-                &save,
-                Actor::System,
-                id,
-                Reason::Update,
-                &next_note(&first_note()),
-            )
-            .await
-            .expect("the save");
+            let saved =
+                probe_notes::update(&save, Actor::System, id, None, &next_note(&first_note()))
+                    .await
+                    .expect("the save");
             assert_eq!(saved.revision.revision_no, 2);
             let permanent_delete = async {
                 let txn = pool.begin().await.expect("begin the permanent delete");

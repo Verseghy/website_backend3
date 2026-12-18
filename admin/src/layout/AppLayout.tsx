@@ -44,6 +44,7 @@ import {
 import { useConfirmedSignOut } from "@/auth/use-sign-out"
 import { Layout } from "@/components/admin/layout"
 
+import { AccountMenuItem } from "./AccountMenuItem"
 import { AppFooter } from "./AppFooter"
 import { AppUserMenu } from "./AppUserMenu"
 import { ChangePasswordMenuItem } from "./ChangePasswordMenuItem"
@@ -97,6 +98,7 @@ export function createAppLayout(
           footer={<AppFooter sourceCommit={sourceCommit} />}
           userMenu={
             <AppUserMenu>
+              <AccountMenuItem />
               <ChangePasswordMenuItem />
             </AppUserMenu>
           }

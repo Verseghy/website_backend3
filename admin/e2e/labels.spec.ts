@@ -71,10 +71,11 @@ async function listAnswer(
  * The name cells of the table's rows, top to bottom.
  *
  * @param page - the test's page.
- * @returns the locator of the first cell of every body row.
+ * @returns the locator of the second cell of every body row: the first one
+ *   has the row's checkbox.
  */
 function nameCells(page: Page): Locator {
-  return page.locator("table tbody tr td:first-child")
+  return page.locator("table tbody tr td:nth-child(2)")
 }
 
 /**
@@ -334,4 +335,16 @@ test.describe("the „Címkék” list", () => {
     await expect(box).toHaveValue("")
     await expect(nameCells(page)).toHaveCount(25)
   })
+})
+
+test("typing in the search box moves no filter button", async ({ page }) => {
+  await signIn(page)
+  await page.goto("/admin/labels")
+  const filter = page.getByRole("button", { name: "Lomtár", exact: true })
+  const before = await filter.boundingBox()
+  await page.getByRole("textbox", { name: "Keresés" }).fill("a")
+  await expect(
+    page.getByRole("button", { name: "Keresés törlése" })
+  ).toBeVisible()
+  expect(await filter.boundingBox()).toEqual(before)
 })

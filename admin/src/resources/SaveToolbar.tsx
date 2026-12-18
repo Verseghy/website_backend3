@@ -9,14 +9,17 @@
  *   it, with the values as the server stored them (trimmed, for example).
  *   An input that the editor changed while the save was under way keeps the
  *   change, unsaved. On a create form such a change is lost with the form.
- *   An open history panel shows the new revision.
+ *   An open history panel shows the new revision. The number of a revision
+ *   loaded into the form is a form value too, so the next save is an edit.
  * - „Mentés és új” opens an empty create form.
  * - „Mégse” leads to the list. The kit's own goes one step back in the
  *   browser's history, which after a „Mentés és szerkesztés” is the create
  *   form, and in a newly opened tab is nothing.
  *
  * A save the server refuses leads nowhere: the form keeps what was typed
- * (`src/data-provider/write-handlers.ts`).
+ * (`src/data-provider/write-handlers.ts`). A create whose image alone is
+ * refused has saved the record: every button then leads to its edit page
+ * (`ResourceForms.tsx`).
  *
  * The save buttons sit behind the access gates of ADR 0007 §7: on an edit
  * page behind `edit` on the record, on a create page behind `create`, and

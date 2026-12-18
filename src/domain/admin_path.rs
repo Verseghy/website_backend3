@@ -22,7 +22,10 @@
 //! The classifier works on the percent-decoded path, as tower-http's
 //! `ServeDir` does, so `app%2Ejs` and `app.js` are classified alike. A path
 //! with a `..` segment, invalid UTF-8 after decoding, or a NUL byte is
-//! rejected outright, before anything touches the file system.
+//! rejected outright, before anything touches the file system. So is a file
+//! request that names a compressed copy of a build file: the copies are
+//! encodings of `app.js`, picked by `Accept-Encoding`, not files of their own
+//! (ADR 0055).
 
 use percent_encoding::percent_decode_str;
 
@@ -39,7 +42,10 @@ pub enum AdminRequest {
     /// Any other file request, such as `/admin/favicon.ico`.
     File,
     /// A path that must never reach the file system: a `..` segment, invalid
-    /// UTF-8 after percent-decoding, a NUL byte, or no leading slash.
+    /// UTF-8 after percent-decoding, a NUL byte, or no leading slash; or a
+    /// file request for a compressed copy ([`COPY_SUFFIXES`]), with a name
+    /// longer than [`MAX_NAME_BYTES`] or a path longer than
+    /// [`MAX_PATH_BYTES`].
     Rejected,
 }
 
@@ -55,6 +61,23 @@ impl AdminRequest {
 /// The name of the build-output directory inside `dist/` (Vite's default
 /// `build.assetsDir`).
 pub const ASSETS_DIR: &str = "assets";
+
+/// The suffixes of the compressed copies that the admin build writes beside
+/// its text files: `app.js.br` (Brotli) and `app.js.gz` (gzip) for `app.js`.
+/// `COPIES` of `admin/scripts/precompress.mjs` lists the same two.
+pub const COPY_SUFFIXES: [&str; 2] = [".br", ".gz"];
+
+/// The longest file name that can be looked up, in bytes: Linux allows 255,
+/// and the lookup of a compressed copy adds a suffix of [`COPY_SUFFIXES`]. A
+/// longer name fails with an error other than "not found", which `ServeDir`
+/// answers with `500` instead of `404`.
+pub const MAX_NAME_BYTES: usize = 252;
+
+/// The longest decoded path of a file request, in bytes, slashes included.
+/// Linux allows 4,095 for the whole path, the directory of the build
+/// included, and `ServeDir` answers a longer one with `500` too. No path of
+/// the build comes near this bound.
+pub const MAX_PATH_BYTES: usize = 1024;
 
 /// Classifies the part of a request path that follows the `/admin` prefix.
 ///
@@ -84,12 +107,80 @@ pub fn classify(rest: &str) -> AdminRequest {
         return AdminRequest::Rejected;
     }
 
-    match (segments.first(), segments.last()) {
-        (None, _) | (_, None) => AdminRequest::Index,
-        (Some(&first), _) if first == ASSETS_DIR => AdminRequest::Asset,
-        (_, Some(last)) if last.contains('.') => AdminRequest::File,
-        _ => AdminRequest::ClientRoute,
+    let (Some(&first), Some(&last)) = (segments.first(), segments.last()) else {
+        return AdminRequest::Index;
+    };
+    let file = if first == ASSETS_DIR {
+        AdminRequest::Asset
+    } else if last.contains('.') {
+        AdminRequest::File
+    } else {
+        return AdminRequest::ClientRoute;
+    };
+    if COPY_SUFFIXES.iter().any(|suffix| last.ends_with(suffix))
+        || segments.iter().any(|name| name.len() > MAX_NAME_BYTES)
+        || decoded.len() > MAX_PATH_BYTES
+    {
+        return AdminRequest::Rejected;
     }
+    file
+}
+
+/// The members of an `Accept-Encoding` value that the file services may
+/// choose a compressed copy from: those that the client wants at least as
+/// much as `identity`, the plain file.
+///
+/// - `accept_encoding`: the header's value, for example
+///   `br, identity;q=0.5, gzip;q=0.2`. Several header lines must be joined
+///   first, because `identity` counts against the members of every line.
+///
+/// Returns these members, unchanged and in order, here `br`; empty when there
+/// are none, which means the plain file. `identity` itself is never among
+/// them. Without an `identity` member every other one stays.
+///
+/// Why `identity` goes: when it is listed and the file is missing, `ServeDir`
+/// of tower-http 0.6.11 cuts the extension off the name and looks again, so
+/// the missing `app.js.map` would be answered with `app.js` instead of `404`
+/// (`open_file_with_fallback`). The members below it go too, because
+/// `ServeDir` would otherwise send a copy that the client wants less than the
+/// plain file.
+#[must_use]
+pub fn preferred_to_identity(accept_encoding: &str) -> String {
+    let (identity, others): (Vec<_>, Vec<_>) = accept_encoding
+        .split(',')
+        .map(|member| {
+            let (coding, weight) = member.split_once(';').unwrap_or((member, "q=1"));
+            (member, coding.trim(), quality(weight))
+        })
+        .partition(|(_, coding, _)| coding.eq_ignore_ascii_case("identity"));
+    let plain = identity
+        .into_iter()
+        .filter_map(|(_, _, quality)| quality)
+        .reduce(f32::max);
+    others
+        .into_iter()
+        // `None` is less than every `Some`: without `identity` all stay, and
+        // with it a member whose weight is invalid goes, which `ServeDir`
+        // ignores anyway.
+        .filter(|(_, _, quality)| *quality >= plain)
+        .map(|(member, _, _)| member)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Reads the weight of an `Accept-Encoding` member, such as `q=0.5`.
+///
+/// - `weight`: what follows the member's semicolon.
+///
+/// Returns `None` when it is not a number from 0 to 1 (RFC 9110 §12.4.2).
+fn quality(weight: &str) -> Option<f32> {
+    weight
+        .trim()
+        .strip_prefix(['q', 'Q'])?
+        .strip_prefix('=')?
+        .parse()
+        .ok()
+        .filter(|quality| (0.0..=1.0).contains(quality))
 }
 
 /// `Cache-Control` of `index.html`, of root files and of client routes: the
@@ -295,6 +386,79 @@ mod tests {
     }
 
     #[test]
+    fn compressed_copies_are_not_files_of_their_own() {
+        for copy in [
+            "/assets/app.js.br",
+            "/assets/app.js.gz",
+            "/assets/app.js.gz/",
+            "/assets/app.js%2Ebr",
+            "/index.html.gz",
+            "/licenses.txt.br",
+        ] {
+            assert_eq!(classify(copy), AdminRequest::Rejected, "{copy}");
+        }
+        // Only the last segment names the file, and only these suffixes count.
+        assert_eq!(classify("/assets/a.br/app.js"), AdminRequest::Asset);
+        assert_eq!(classify("/assets/app.gz.js"), AdminRequest::Asset);
+        assert_eq!(classify("/assets/br"), AdminRequest::Asset);
+        assert_eq!(classify("/a.gz/posts"), AdminRequest::ClientRoute);
+    }
+
+    #[test]
+    fn a_file_name_leaves_room_for_the_longest_copy_suffix() {
+        let longest_suffix = COPY_SUFFIXES.iter().map(|suffix| suffix.len()).max();
+        assert_eq!(Some(255 - MAX_NAME_BYTES), longest_suffix);
+
+        let longest = "a".repeat(MAX_NAME_BYTES);
+        assert_eq!(classify(&format!("/assets/{longest}")), AdminRequest::Asset);
+        for too_long in [format!("/assets/{longest}a"), format!("/{longest}a/x.js")] {
+            assert_eq!(classify(&too_long), AdminRequest::Rejected, "{too_long}");
+        }
+        // A client route looks up no file by its path.
+        assert_eq!(classify(&format!("/{longest}a")), AdminRequest::ClientRoute);
+    }
+
+    #[test]
+    fn a_file_request_has_a_longest_path() {
+        // `/assets/` is 8 bytes, each `a/` 2 and `x.js` 4.
+        let deep = format!("/assets/{}x.js", "a/".repeat((MAX_PATH_BYTES - 12) / 2));
+        assert_eq!(deep.len(), MAX_PATH_BYTES);
+        assert_eq!(classify(&deep), AdminRequest::Asset);
+        assert_eq!(classify(&format!("{deep}x")), AdminRequest::Rejected);
+        // The decoded path counts, since that is what is looked up.
+        assert_eq!(classify(&deep.replace('a', "%61")), AdminRequest::Asset);
+        // A client route looks up no file by its path.
+        let route = "/a".repeat(MAX_PATH_BYTES);
+        assert_eq!(classify(&route), AdminRequest::ClientRoute);
+    }
+
+    #[test]
+    fn only_what_is_wanted_as_much_as_identity_stays() {
+        for (given, expected) in [
+            ("identity", ""),
+            ("Identity;q=1, *;q=0", ""),
+            ("identity, gzip;q=0.5", ""),
+            ("identity;q=0.5, br;q=0.4, gzip;q=0.6", " gzip;q=0.6"),
+            // Equally welcome: the copy, which is smaller.
+            ("identity, br", " br"),
+            ("identity;q=0.5, br;Q=0.500", " br;Q=0.500"),
+            ("gzip, identity ; q=0.5, br", "gzip, br"),
+            ("identity;q=0, br;q=0.001", " br;q=0.001"),
+            // A weight that is no weight does not count.
+            ("identity;q=2, br;q=0.5", " br;q=0.5"),
+            ("identity;q=nan, br;q=0.5", " br;q=0.5"),
+            ("identity;q=0.5, br;q=high", ""),
+            // No `identity`: nothing changes.
+            ("gzip, deflate, br, zstd", "gzip, deflate, br, zstd"),
+            ("identityx", "identityx"),
+            ("br;q=0", "br;q=0"),
+            ("", ""),
+        ] {
+            assert_eq!(preferred_to_identity(given), expected, "{given:?}");
+        }
+    }
+
+    #[test]
     fn serves_index_only_for_index_and_client_routes() {
         assert!(AdminRequest::Index.serves_index());
         assert!(AdminRequest::ClientRoute.serves_index());
@@ -388,6 +552,7 @@ mod tests {
             extension in "[a-z0-9]{1,5}",
         ) {
             prop_assume!(segments.first().is_none_or(|first| first != ASSETS_DIR));
+            prop_assume!(!["br", "gz"].contains(&extension.as_str()));
             let mut parts = segments.clone();
             parts.push(format!("{stem}.{extension}"));
             let rest = format!("/{}", parts.join("/"));
@@ -399,11 +564,59 @@ mod tests {
             segments in proptest::collection::vec(plain_segment(), 0..5),
             file in proptest::option::of("[a-z0-9]{1,8}\\.[a-z0-9]{1,4}"),
         ) {
+            let is_copy = |name: &String| COPY_SUFFIXES.iter().any(|suffix| name.ends_with(suffix));
+            prop_assume!(!file.as_ref().is_some_and(is_copy));
             let mut parts = vec![ASSETS_DIR.to_owned()];
             parts.extend(segments);
             parts.extend(file);
             let rest = format!("/{}", parts.join("/"));
             prop_assert_eq!(classify(&rest), AdminRequest::Asset);
+        }
+
+        #[test]
+        fn a_compressed_copy_is_rejected_wherever_it_lies(
+            segments in proptest::collection::vec(plain_segment(), 0..5),
+            stem in "[a-z0-9.]{1,12}",
+            suffix in proptest::sample::select(COPY_SUFFIXES.to_vec()),
+        ) {
+            let mut parts = segments;
+            parts.push(format!("{stem}{suffix}"));
+            let rest = format!("/{}", parts.join("/"));
+            prop_assert_eq!(classify(&rest), AdminRequest::Rejected);
+        }
+
+        #[test]
+        fn a_member_stays_unless_identity_is_wanted_more(
+            members in proptest::collection::vec(
+                ("gzip|br|zstd|\\*|identity|IDENTITY", 0_u8..10),
+                0..6,
+            ),
+        ) {
+            let is_identity = |coding: &str| coding.eq_ignore_ascii_case("identity");
+            let header = |members: &[&(String, u8)]| {
+                let members: Vec<_> = members
+                    .iter()
+                    .map(|(coding, tenths)| format!("{coding};q=0.{tenths}"))
+                    .collect();
+                members.join(",")
+            };
+            let plain = members
+                .iter()
+                .filter(|(coding, _)| is_identity(coding))
+                .map(|(_, tenths)| *tenths)
+                .max()
+                .unwrap_or(0);
+            let expected: Vec<_> = members
+                .iter()
+                .filter(|(coding, tenths)| !is_identity(coding) && *tenths >= plain)
+                .collect();
+            let all: Vec<_> = members.iter().collect();
+            prop_assert_eq!(preferred_to_identity(&header(&all)), header(&expected));
+        }
+
+        #[test]
+        fn preferred_to_identity_never_panics(accept_encoding in any::<String>()) {
+            let _ = preferred_to_identity(&accept_encoding);
         }
 
         #[test]

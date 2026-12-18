@@ -10,7 +10,7 @@
 //!
 //! - nothing is trimmed, so the colour must be `#rrggbb` as it stands;
 //! - a name over the length limit is imported and reported, not refused
-//!   (§4.3, §5.3: [`Exemption::LengthLimit`]). The next save in the admin
+//!   (§4.3, §5.3: `Exemption::LengthLimit`). The next save in the admin
 //!   asks for a shorter one.
 //!
 //! **D8.** Labels whose names are equal under the legacy collation become
@@ -42,10 +42,9 @@ use std::{
 };
 
 use super::{
-    defects::{Decisions, DefectId, DefectRule, Instance, Proposal, Subject, Value},
+    defects::{Decisions, DefectId, DefectRule, Instance, Proposal, PublicPath, Subject, Value},
     resolutions::LabelDuplicate,
-    tables::{ExemptedRow, Exemption},
-    values::RowKey,
+    tables::ExemptedRow,
 };
 use crate::domain::{
     input::{self, FieldError, FieldRule},
@@ -80,19 +79,16 @@ impl LegacyLabel {
     /// is not `#rrggbb`.
     pub fn check(&self) -> Result<Option<ExemptedRow>, FieldError> {
         // No limit here: the length is the one rule that is only reported.
-        let name = input::required_text(NAME_FIELD, &self.name, usize::MAX)?;
+        input::required_text(NAME_FIELD, &self.name, usize::MAX)?;
         if !input::is_color(&self.color) {
             return Err(FieldError::new(COLOR_FIELD, FieldRule::InvalidColor));
         }
-        let chars = input::char_count(&name);
-        Ok((chars > NAME_MAX_CHARS).then(|| ExemptedRow {
-            key: RowKey::id(self.id.get().into()),
-            field: NAME_FIELD,
-            exemption: Exemption::LengthLimit {
-                chars,
-                max: NAME_MAX_CHARS,
-            },
-        }))
+        Ok(ExemptedRow::over_length(
+            self.id,
+            NAME_FIELD,
+            &self.name,
+            NAME_MAX_CHARS,
+        ))
     }
 
     /// The snapshot of the label's `import` revision: the imported state,
@@ -187,8 +183,10 @@ impl DefectRule for DuplicateNames {
     type Resolution = LabelMerge;
     const DEFECT: DefectId = DefectId::D8;
 
-    /// Every group of two or more labels. The proposed default keeps the one
-    /// with the most posts and, on a tie, the lowest id.
+    /// Every group of two or more labels, each with the public page of every
+    /// label, so that the editors who read the sign-off sheet can see which
+    /// label an id is (ADR 0052). The proposed default keeps the one with
+    /// the most posts and, on a tie, the lowest id.
     fn detect(&self, rows: &[GroupedLabel]) -> Vec<Instance<LabelMerge>> {
         let mut groups: BTreeMap<NonZeroU32, Vec<&GroupedLabel>> = BTreeMap::new();
         for label in rows {
@@ -206,6 +204,7 @@ impl DefectRule for DuplicateNames {
                 let listed: Vec<NonZeroU32> = ids.iter().copied().collect();
                 Some(
                     Instance::new(Subject::LabelGroup(group), Value::Ids(listed.clone()))
+                        .with_paths(listed.iter().copied().map(PublicPath::Label).collect())
                         .with_rows(listed)
                         .with_proposed(LabelMerge::proposal(ids, keep)),
                 )
@@ -288,6 +287,8 @@ mod tests {
             defects::{DefectDetector, DefectOutcome, DefectsPart},
             options::Mode,
             resolutions::parse,
+            tables::Exemption,
+            values::RowKey,
         },
         labels::LabelInput,
     };
@@ -438,6 +439,10 @@ mod tests {
             ]
         );
         assert_eq!(part.records()[1].rows, ids(&[5, 22, 31]));
+        assert_eq!(
+            part.records()[1].paths,
+            [5, 22, 31].map(|number| PublicPath::Label(id(number)))
+        );
         assert_eq!(merges, LabelMerges([(4, 9), (22, 5), (31, 5)].into()));
         assert_eq!(merges.label_for(4), 9);
         assert_eq!(merges.label_for(9), 9);
@@ -561,6 +566,11 @@ mod tests {
                 .map(|label| label.id.get().into())
                 .collect();
             prop_assert_eq!(merges.changed_ids(), in_groups);
+            // The sign-off sheet opens the page of every label it lists.
+            for record in part.records() {
+                let pages: Vec<_> = record.rows.iter().copied().map(PublicPath::Label).collect();
+                prop_assert_eq!(&record.paths, &pages);
+            }
             prop_assert_eq!(part.uncovered(), part.records().len());
         }
 

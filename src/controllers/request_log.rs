@@ -5,7 +5,7 @@
 //! The span that Loco's `logger` middleware opens names the method, the URI,
 //! the user agent and the request id, but no client address, and at the
 //! `info` level of production a request that goes well logs nothing (loco-rs
-//! 1.2.0 `src/controller/middleware/logger.rs`). So the layer does both:
+//! 1.4.0 `src/controller/middleware/logger.rs`). So the layer does both:
 //!
 //! - **A span**, `client`, with the field `remote_ip`, around Loco's. A
 //!   warning or an error inside the request then carries both.
@@ -29,6 +29,10 @@
 //! request whose connection closes before its answer is ready has none
 //! either, and only the HTTP metrics count it (status 499). The fallback
 //! `/storage` router runs outside Loco's middlewares and this one.
+//!
+//! The admin's static files have a line like any other request: the router's
+//! limits count them too. Writing the lines holds up no request
+//! (`crate::log_writer`).
 
 use axum::{
     Extension, Router as AxumRouter,

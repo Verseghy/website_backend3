@@ -63,7 +63,7 @@ fn db_status_with(jwt_secret: Option<&str>, config_folder: Option<&Path>) -> (Cl
         env.push(("JWT_SECRET", jwt_secret));
     }
     if let Some(folder) = &folder {
-        // loco-rs 1.2.0 reads `<folder>/<env>.yaml` instead of `config/`
+        // loco-rs 1.4.0 reads `<folder>/<env>.yaml` instead of `config/`
         // (`Environment::load`, `LOCO_CONFIG_FOLDER`).
         env.push(("LOCO_CONFIG_FOLDER", folder.as_str()));
     }

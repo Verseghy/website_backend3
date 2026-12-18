@@ -21,8 +21,9 @@ import {
   FormField,
   FormLabel,
 } from "@/components/admin"
+import { InputHelperText } from "@/components/admin/input-helper-text"
 import { Input } from "@/components/ui/input"
-import { useT } from "@/i18n/keys"
+import { useT, type MessageKey } from "@/i18n/keys"
 
 import { isHexColour } from "./hex-colour"
 
@@ -38,14 +39,17 @@ const NO_COLOUR = "#fefefe"
 export type ColorInputProps = Pick<
   InputProps,
   "source" | "label" | "validate" | "defaultValue" | "disabled"
->
+> & {
+  /** The `hu.ts` key of the help text under the field. */
+  readonly helperText?: MessageKey
+}
 
 /**
  * Renders the colour field of the surrounding form.
  *
  * @param props - ra-core's input props: the field's `source`, its
  *   `validate` (`required()` adds the marker), and the optional `label`,
- *   `defaultValue` and `disabled`.
+ *   `defaultValue`, `disabled` and `helperText`.
  * @returns the labelled text input and the picker.
  */
 export function ColorInput(props: ColorInputProps) {
@@ -81,6 +85,7 @@ export function ColorInput(props: ColorInputProps) {
           />
         </FormControl>
       </div>
+      <InputHelperText helperText={props.helperText} />
       <FormError />
     </FormField>
   )

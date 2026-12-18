@@ -53,11 +53,15 @@
  * way.
  */
 import type { ActivityAction } from "../bindings/ActivityAction"
+import type { ColleagueCategory } from "../bindings/ColleagueCategory"
+import type { DishCourse } from "../bindings/DishCourse"
 import type { ErrorCode } from "../bindings/ErrorCode"
 import type { MediaKind } from "../bindings/MediaKind"
+import type { MenuItemKind } from "../bindings/MenuItemKind"
 import type { Permission } from "../bindings/Permission"
 import type { RevisionReason } from "../bindings/RevisionReason"
 import type { Role } from "../bindings/Role"
+import type { Weekday } from "../bindings/Weekday"
 
 export const hu = {
   ra: {
@@ -321,12 +325,81 @@ export const hu = {
       not_available: "Ez a funkció még nem érhető el.",
     },
     // The controls that the resource forms share (SHR-06, LBL-02): the save
-    // toolbar and the colour picker. ADR 0048 adds them to `app.*`.
+    // toolbar, the colour picker and the record picker. ADR 0048 adds them to
+    // `app.*`.
     form: {
       save_and_back: "Mentés és vissza",
       save_and_edit: "Mentés és szerkesztés",
       save_and_new: "Mentés és új",
       pick_color: "Szín kiválasztása",
+      // A text in a date input that names no day.
+      invalid_day: "Ez nem dátum. Így add meg: 2026. 10. 24.",
+      // A text in a date-and-time input that names no time of a day.
+      invalid_wall_time: "Ez nem időpont. Így add meg: 2026. 10. 24. 14:05",
+      // The mark on the tab of a form whose panel has a refused input.
+      tab_has_error: "hibás mezővel",
+      // The image of a record: its current one, or a chosen file.
+      image: {
+        choose: "Kép kiválasztása",
+        replace: "Kép cseréje",
+        remove: "Kép eltávolítása",
+        undo: "Kiválasztás visszavonása",
+        // Alternative texts.
+        current: "A jelenlegi kép",
+        chosen: "A kiválasztott kép",
+        // `name` is the chosen file's.
+        pending: "%{name}: a mentéssel töltődik fel.",
+        // A chosen file that a save uploaded before another part of it was
+        // refused: the record has it, and „Mégse” does not take it back.
+        stored: "%{name}: már feltöltve és elmentve.",
+        // After a create whose upload failed; `reason` is the upload's own
+        // message, whole sentences as a rule.
+        saved_without:
+          "A mentés sikerült, de a kép feltöltése nem. A képet a szerkesztőoldalon újra kiválaszthatod. %{reason}",
+      },
+      // The notice above an edit form whose save the server refused because
+      // the record was saved again since the form read it (ADR 0064). Both
+      // buttons are named in the message: „Újabb változat betöltése” shows
+      // the stored record and drops what was typed, „Mentés így is” saves
+      // the form over it.
+      stale_save: {
+        message:
+          "A beírt adatok megmaradtak. Az „Újabb változat betöltése” megmutatja az elmentett változatot, de elveti, amit beírtál. A „Mentés így is” a beírt adatokkal felülírja az újabb változatot.",
+        load: "Újabb változat betöltése",
+        overwrite: "Mentés így is",
+      },
+      // The list of a record's images, such as a post's gallery.
+      gallery: {
+        add: "Képek hozzáadása",
+        // An image's name there; `number` is its place in the list, from 1.
+        item: "%{number}. kép",
+        // `name` is the image's, as above, or the file name of a file that is
+        // no image.
+        remove: "Eltávolítás: %{name}",
+        // A chosen file that cannot be uploaded; `reason` is a whole sentence.
+        refused: "%{name}: %{reason}",
+        // As `image.saved_without`; `names` are the files that are missing.
+        saved_without:
+          "A mentés sikerült, de ezeknek a képeknek a feltöltése nem: %{names}. A szerkesztőoldalon újra kiválaszthatod őket. %{reason}",
+      },
+      // The field that refers to other records, such as a post's labels
+      // (`RecordPicker`). The first three are its button: for a field with
+      // several records, and for one that holds none or one.
+      picker: {
+        add: "Hozzáadás",
+        choose: "Kiválasztás",
+        replace: "Csere",
+        // What a screen reader calls the search box and the list under it.
+        search: "Keresés név szerint",
+        offered: "Választható elemek",
+        no_match: "Nincs találat.",
+        more: "Több találat is van. Írj be többet a névből!",
+        failed: "A lista betöltése nem sikerült. Zárd be, és nyisd meg újra!",
+        remove: "„%{name}” levétele",
+        // A chosen record that the list does not answer; `name` is `#` and
+        // its id when the name is not known.
+        unavailable: "%{name} (lomtárban vagy törölve)",
+      },
     },
   },
   // Strings of the copied shadcn-admin-kit and shadcn/ui files that ra-core
@@ -397,6 +470,7 @@ export const hu = {
       name: "Bejegyzés |||| Bejegyzések",
       fields: {
         title: "Cím",
+        description: "Rövid leírás",
         color: "Szín",
         index_image: "Indexkép",
         author_name: "Szerző",
@@ -404,6 +478,77 @@ export const hu = {
         date: "Dátum",
         // Draft or published, shown as `enums.post_state`.
         published: "Állapot",
+        labels: "Címkék",
+        // Only in the history, which shows ids.
+        label_ids: "Címkék azonosítói",
+        author_id: "Szerző azonosítója",
+        images: "Galéria",
+      },
+      // The help texts under the inputs (SHR-08): where the public site shows
+      // the value.
+      help: {
+        description:
+          "A hírek listájában a cím alatt jelenik meg, és a megosztott hivatkozásoknál is ez látszik.",
+        date: "A bejegyzésnél látszik, és a hírek sorrendjét is ez adja.",
+        labels:
+          "A honlapon a bejegyzésnél látszanak, és rájuk kattintva a többi ilyen bejegyzés is megjelenik.",
+        author: "A honlapon a bejegyzésnél látszik. A közzétételhez kötelező.",
+        color: "A bejegyzés kártyájának színe a honlapon.",
+        index_image:
+          "A bejegyzés kártyáján jelenik meg a honlapon. Kötelező, és cserélni lehet, törölni nem.",
+        images:
+          "A honlapon a bejegyzésnél, a képnézegetőben láthatók, a hozzáadásuk sorrendjében.",
+        published:
+          "Bekapcsolva a bejegyzés a mentés után megjelenik a honlapon, kikapcsolva piszkozat. A közzétételhez szerző is kell.",
+        featured:
+          "A közzétett bejegyzés a honlap kiemelt hírei között is megjelenik.",
+        // Above the switches, for an editor who may not change them; the
+        // permission as `enums.permission` names it.
+        publish_posts_needed:
+          "Ezeket a »Bejegyzések közzététele« jogosultsággal lehet átállítani.",
+      },
+      tabs: {
+        // What a screen reader calls the row of tabs.
+        label: "A bejegyzés lapjai",
+        properties: "Tulajdonságok",
+        content: "Tartalom",
+        images: "Képek",
+        publishing: "Közzététel",
+        // A tab whose inputs are not there yet.
+        coming: "Ez a lap még készül.",
+      },
+      // The post's address on the public website, on the „Közzététel” tab
+      // (POS-H06, POS-H07; ADR 0018 §1.5): a draft's preview link, or a
+      // published post's own address. It shows the stored post. Both are a
+      // „link”, never a „cím”, which on the same form is the post's title
+      // (`fields.title`; ADR 0021 §6: one term per concept); the copy's
+      // status lines are those of the reset link, which is a link too.
+      link: {
+        preview: "Előnézeti link",
+        public: "Nyilvános link",
+        // ADR 0018 §1.5 ("Admin actions") names the preview link's buttons.
+        copy_preview: "Előnézeti link másolása",
+        copy_public: "Link másolása",
+        copied: "A link a vágólapon van.",
+        copy_failed:
+          "Nem sikerült a másolás. Jelöld ki a linket, és másold ki kézzel!",
+        preview_help:
+          "Ezzel a linkkel bejelentkezés nélkül is megnézhető a piszkozat a honlapon. Csak annak add tovább, akinek látnia kell!",
+        public_help: "Itt olvasható a közzétett bejegyzés a honlapon.",
+        // A draft without an author: the public site cannot show its
+        // preview (public-api.md O-6, the maintainer's answer D14).
+        needs_author:
+          "Az előnézeti link akkor használható, ha a piszkozatnak van mentett szerzője. Válassz szerzőt a „Tulajdonságok” lapon, és mentsd a bejegyzést!",
+        // On a new post, which has no address yet.
+        after_save: "A bejegyzés linkje az első mentés után jelenik meg itt.",
+        // The link shows the stored post, not the form's switches.
+        saved_state:
+          "A link a bejegyzés mentett állapotát mutatja: a változtatások a mentés után látszanak.",
+        load_failed: "A linket nem sikerült betölteni.",
+        regenerate: "Előnézeti link újragenerálása",
+        regenerate_ask:
+          "Új előnézeti link készül, és az eddigi nem működik tovább. Akinek a régit elküldted, annak az újat kell elküldened.",
+        regenerated: "Új előnézeti link készült. Az eddigi már nem működik.",
       },
       // The thumbnail's alternative text; `title` is the post's title.
       image_alt: "A(z) „%{title}” bejegyzés képe",
@@ -413,10 +558,197 @@ export const hu = {
       fields: {
         title: "Cím",
         slug: "URL-név",
-        // Published or hidden, shown as `enums.page_state`.
+        internal_note: "Belső megjegyzés",
+        seo_description: "SEO-leírás",
+        // Published or hidden, shown as `enums.page_state`; the form's
+        // switch is labelled `enums.page_state.published`.
         published: "Állapot",
         updated_at: "Utolsó módosítás",
+        // Whether a live menu item links the page, as
+        // `resources.pages.menu_item` says.
+        has_menu_item: "Menüpont",
       },
+      // The help texts under the inputs (SHR-08): where the public site shows
+      // the value. The page's address is its „link”, because „cím” is also
+      // the page's title on this form (ADR 0021 §6: one term per concept).
+      // `slug` is the create form's, where an empty slug is made from the
+      // title; `slug_edit` the edit form's, where it is required (ADR 0018
+      // §2.3).
+      help: {
+        slug: "Az oldal linkjének vége a honlapon (/information/…). Csak kisbetű (a–z), számjegy és kötőjel lehet benne. Ha üresen hagyod, a címből készül; a cím módosítása nem változtatja meg.",
+        slug_edit:
+          "Az oldal linkjének vége a honlapon (/information/…). Csak kisbetű (a–z), számjegy és kötőjel lehet benne. A cím módosítása nem változtatja meg.",
+        internal_note: "Csak itt, az adminban látszik, a honlapon nem.",
+        seo_description:
+          "A keresők a találatok között, a megosztott hivatkozások az előnézetükben mutatják az oldal leírásaként.",
+        published:
+          "Bekapcsolva az oldal a mentés után megjelenik a honlapon, kikapcsolva rejtett.",
+      },
+      // Under the slug of a published page whose slug the form changes
+      // (ADR 0018 §2.3).
+      slug_change_warning:
+        "Ez az oldal közzé van téve: ha megváltoztatod az URL-nevét, a régi linkje nem működik tovább, és a máshonnan rá mutató hivatkozások sem.",
+      // The edit page's button (ADR 0018 §2.5), and the hint of a hidden
+      // page, for which it is disabled.
+      open_on_site: "Megnyitás a honlapon",
+      open_on_site_hidden:
+        "A rejtett oldal nem látszik a honlapon. Kapcsold be a „Közzétéve” kapcsolót, és mentsd az oldalt!",
+      // The notice after a copy (ADR 0018 §2.4), on the copy's edit page;
+      // `slug` is the copy's. The button is `ra.action.clone`.
+      cloned:
+        "Elkészült a másolat „%{slug}” URL-névvel. Rejtett, amíg be nem kapcsolod a „Közzétéve” kapcsolót.",
+      // The list's column and its filter (ADR 0018 §2.5): whether a live
+      // menu item links the page.
+      menu_item: {
+        linked: "Van",
+        none: "Nincs",
+        without: "Nincs menüpontja",
+      },
+      // Under „Közzétéve” of a published page that the form hides, while
+      // live menu items link it (ADR 0018 §2.5): the public menu leaves them
+      // out with the items under them (§3.5), and the menu tree marks them
+      // with `resources.menu_items.page_hidden`. `count` is the number of
+      // all; `items` the names of the newest few, in quotation marks, with
+      // „…” at the end when there are more, so it ends the text. The count
+      // stands in brackets, so that one form serves every number.
+      hide_warning:
+        "Ha elrejted az oldalt, a rá mutató menüpontok (%{count}) az alájuk tartozókkal együtt eltűnnek a honlap Információk menüjéből, az Információk menü fáján pedig „Rejtett oldal” jelölést kapnak. Menüpontok: %{items}",
+      // A line of its own after `hide_warning`, only while live items are
+      // under those that link the page: §2.5 names every item that leaves
+      // the menu. `count` and `items` as there, of the items under them.
+      hide_warning_under:
+        "Velük együtt eltűnnek az alájuk tartozó menüpontok is (%{count}): %{items}",
+      hide_warning_failed:
+        "Nem sikerült lekérdezni, mely menüpontok mutatnak erre az oldalra. Ha elrejted az oldalt, a rá mutató menüpontok eltűnnek a honlap Információk menüjéből.",
+    },
+    // The Információk menü's items (ADR 0021 §6: an item is a „menüpont”, a
+    // top-level one with items under it a „menücsoport”; never „menü”
+    // alone). The list's title and the sidebar say „Információk menü”.
+    menu_items: {
+      name: "Menüpont |||| Információk menü",
+      fields: {
+        name: "Név",
+        // The kind, shown as `enums.menu_item_kind`.
+        kind: "Típus",
+        page_id: "Oldal",
+        // An address on the site or elsewhere: the „link”, as on the page
+        // form (ADR 0021 §6: one term per concept).
+        link: "Link",
+        parent_id: "Menücsoport",
+        parent_name: "Menücsoport",
+        position: "Sorrend",
+        updated_at: "Utolsó módosítás",
+      },
+      // The help texts under the inputs (SHR-08). A picker's button takes no
+      // `aria-required`, so the page's says that it is required.
+      help: {
+        name: "Ez a szöveg látszik a honlap Információk menüjében.",
+        page_id:
+          "Kötelező. Rejtett oldal is választható, de a menüpont csak akkor látszik a honlapon, ha az oldal közzé van téve.",
+        internal_link:
+          "A honlap egy címe a domain nélkül, perjellel kezdve, például /misc/colleagues. Szóköz nem lehet benne.",
+        external_link:
+          "Egy másik weboldal teljes címe http:// vagy https:// kezdettel, például https://example.org/.",
+        parent_id:
+          "Üresen hagyva a menüpont a felső szintre kerül. Csak felső szintű menüpont lehet menücsoport. Az új menüpont a menücsoport végére kerül.",
+        parent_fixed:
+          "A mentés a menüpontot a helyén hagyja: a menücsoportja és a sorrendje nem változik.",
+      },
+      // In the menücsoport column, for an item without one.
+      top_level: "Felső szint",
+      // The badge of an item whose page the public site does not serve
+      // (ADR 0018 §3.4, §3.5), with the reason in its tooltip.
+      page_hidden: "Rejtett oldal",
+      page_hidden_help:
+        "Az oldal rejtett vagy a lomtárban van, ezért ez a menüpont nem látszik a honlapon.",
+      // The tree screen with its details pane (ADR 0018 §3.4).
+      tree: {
+        // The name of the tree's navigation landmark.
+        label: "Menüpontok",
+        // The header's button; the new item goes onto the top level.
+        new_top_level: "Új felső szintű menüpont",
+        // A menücsoport's button; `name` is the menücsoport's.
+        new_child: "Új menüpont ide: %{name}",
+        // The details pane while no item is chosen.
+        pick: "Válassz egy menüpontot a szerkesztéshez, vagy hozz létre újat!",
+        empty: "Az Információk menüben még nincs menüpont.",
+        failed: "Az Információk menü betöltése nem sikerült.",
+        // The badge of a top-level item without items (ADR 0018 §3.4), with
+        // the reason in its tooltip.
+        no_children: "Üres menücsoport",
+        no_children_help:
+          "A felső szintű menüpont a honlapon menücsoport, amely a benne lévő menüpontokat nyitja meg. Tegyél bele legalább egy menüpontot!",
+      },
+    },
+    // The school's staff (ADR 0021 §6: a colleague is a „munkatárs”).
+    colleagues: {
+      name: "Munkatárs |||| Munkatársak",
+      fields: {
+        name: "Név",
+        jobs: "Beosztás",
+        subjects: "Tantárgyak",
+        // Free text, the colleague's other tasks at the school; never
+        // „Szerepkör”, which is an account's role (ADR 0021 §6).
+        roles: "Feladatok",
+        awards: "Kitüntetések",
+        image: "Kép",
+        // Shown as `enums.colleague_category`.
+        category: "Kategória",
+      },
+      // The help texts under the inputs (SHR-08).
+      help: {
+        // Parity COL-04: the public page splits the awards on the line
+        // breaks.
+        awards:
+          "Soronként egy kitüntetést írj: a honlap minden sort külön kitüntetésként mutat.",
+      },
+      // The thumbnail's alternative text; `name` is the colleague's name.
+      image_alt: "%{name} képe",
+    },
+    // The school calendar's events (ADR 0021 §6: „esemény”). The start and
+    // the end are Budapest's wall times (ADR 0010).
+    events: {
+      name: "Esemény |||| Események",
+      fields: {
+        title: "Cím",
+        description: "Leírás",
+        color: "Szín",
+        starts_at: "Kezdete",
+        ends_at: "Vége",
+      },
+      // Under the start and the end on the event form (parity EVT-03): the
+      // times are the school's, and a whole-day event is 00:00 to 23:59.
+      help: {
+        starts_at:
+          "Magyarországi idő szerint, például 2026. 10. 24. 14:05. Egész napos eseménynél 00:00: ezt kapja a naptárból választott nap, ha még nincs megadva idő.",
+        ends_at:
+          "Nem lehet a kezdés előtt. Egész napos eseménynél az utolsó nap 23:59: ezt kapja a naptárból választott nap, ha még nincs megadva idő.",
+      },
+    },
+    // The canteen's dishes (ADR 0018 §4): an „étel”, never a „menü”, and
+    // its course a „fogás” (ADR 0021 §6).
+    dishes: {
+      name: "Étel |||| Ételek",
+      fields: {
+        name: "Név",
+        // The course, shown as `enums.dish_course`.
+        course: "Fogás",
+      },
+    },
+    // The canteen's days, „menzanapok” (ADR 0018 §4, ADR 0021 §6).
+    canteen_days: {
+      name: "Menzanap |||| Menzanapok",
+      fields: {
+        // The calendar day, shown as ADR 0021 §5's date.
+        date: "Dátum",
+        // The day of the week, shown as `enums.weekday`.
+        weekday: "Nap",
+        // The day's dishes by course, each as `dish`.
+        dishes: "Ételek",
+      },
+      // One dish of the list's cell: its course (`enums.dish_course`) and
+      // its name.
+      dish: "%{course}: %{name}",
     },
     roles: {
       name: "Szerepkör |||| Szerepkörök",
@@ -444,16 +776,94 @@ export const hu = {
         email: "E-mail-cím",
         roles: "Szerepkörök",
         extra_permissions: "Egyéni jogosultságok",
+        // The same in the changed fields of the activity entries that were
+        // written before the revisions took the name above.
+        grants: "Egyéni jogosultságok",
         active: "Aktív",
         // The account's page: active, deactivated or in the trash.
         status: "Állapot",
         last_login_at: "Utolsó belépés",
+        // The account's page: the lock that failed sign-ins put on its address
+        // (ADR 0023 §3).
+        sign_in_lock: "Bejelentkezési zárolás",
+        // Whether the account's two-factor sign-in is on (ADR 0006 §6).
+        totp_enabled: "Kétlépcsős azonosítás",
         // The filters; „Soha nem lépett be” is also what the column shows
         // for such an account.
         role: "Szerepkör",
         extra_permission: "Egyéni jogosultság",
         never_signed_in: "Soha nem lépett be",
         last_login_before: "Utolsó belépés e nap előtt",
+      },
+      help: {
+        // Above the form of a new account (ADR 0006 §5).
+        pending:
+          "Az új fióknak még nincs jelszava, ezért nem lehet vele bejelentkezni. Ha létrehoztad, adj ki hozzá jelszó-visszaállító linket vagy ideiglenes jelszót!",
+        // Under one's own address, which the form does not change (ADR 0006
+        // §7).
+        own_email:
+          "A saját e-mail-címedet a Fiókom oldalon módosíthatod, a jelenlegi jelszavaddal.",
+        // Under the two checklists (ADR 0007 §6), another person's and one's
+        // own.
+        roles:
+          "Csak olyan szerepkört adhatsz, amelynek minden jogosultsága neked is megvan. Az Adminisztrátor szerepkört csak adminisztrátor adhatja meg vagy veheti el, és adminisztrátor szerepköreit is csak adminisztrátor módosíthatja.",
+        extra_permissions:
+          "Ezek a szerepkörök jogosultságain felül járnak. Csak olyat adhatsz, amely neked is megvan.",
+        own_grants:
+          "A saját szerepköreidet és egyéni jogosultságaidat nem módosíthatod.",
+      },
+      // „Bejelentkezési zárolás” on the account's page and „Zárolás feloldása”
+      // (ADR 0006 §5, ADR 0023 §3). The lock of a client address or of its
+      // IPv6 /64 network stays, and the screen says so.
+      sign_in_lock: {
+        none: "Nincs",
+        until: "Zárolva eddig: %{until}",
+        help: "Sok sikertelen bejelentkezés után a rendszer egy időre zárolja a fiók e-mail-címét. A feloldás csak ezt a zárolást szünteti meg: ha egy hálózati címről (vagy IPv6-hálózatból) túl sok sikertelen próbálkozás érkezett, onnan továbbra sem lehet bejelentkezni, amíg az a zárolás le nem jár.",
+        unlock: "Zárolás feloldása",
+        unlocked: "Zárolás feloldva: „%{name}”.",
+        load_failed: "Nem sikerült betölteni a bejelentkezési zárolást.",
+      },
+      // The one-time link for another account (ADR 0006 §5): the question, then
+      // the link itself, shown once.
+      reset_link: {
+        title: "Jelszó-visszaállító link",
+        ask: "Egyszer használható linket adsz ki, amellyel %{name} új jelszót állíthat be. A korábban kiadott, még fel nem használt link érvényét veszti, és a fiókot minden eszközön kijelentkeztetjük. Ha a fióknak már van jelszava, az a link felhasználásáig érvényes marad.",
+        issue: "Link kiadása",
+        once: "Másold ki most, mert többször nem jelenik meg! Személyesen vagy iskolai csatornán add át neki: %{name}.",
+        value: "Link",
+        copy: "Másolás",
+        copied: "A link a vágólapon van.",
+        copy_failed:
+          "Nem sikerült a másolás. Jelöld ki a linket, és másold ki kézzel!",
+        expires: "Eddig használható: %{until}",
+      },
+      // The temporary password for another account (ADR 0006 §5): the
+      // question, then the password itself, shown once. It opens only the
+      // forced password change.
+      temporary_password: {
+        title: "Ideiglenes jelszó",
+        ask: "Ideiglenes jelszót adsz ki, amellyel %{name} bejelentkezhet, de utána rögtön új jelszót kell választania. A fiók eddigi jelszava és a még fel nem használt jelszó-visszaállító linkje érvényét veszti, és a fiókot minden eszközön kijelentkeztetjük.",
+        issue: "Jelszó kiadása",
+        once: "Másold ki most, mert többször nem jelenik meg! Személyesen vagy iskolai csatornán add át neki: %{name}.",
+        value: "Jelszó",
+        copy: "Másolás",
+        copied: "A jelszó a vágólapon van.",
+        copy_failed:
+          "Nem sikerült a másolás. Jelöld ki a jelszót, és másold ki kézzel!",
+        expires: "Eddig lehet vele bejelentkezni: %{until}",
+      },
+      // Another account's two-factor sign-in on its page: whether it is on,
+      // and its reset for a person who lost the device and the recovery codes
+      // (ADR 0006 §6).
+      two_factor: {
+        on: "Bekapcsolva",
+        off: "Kikapcsolva",
+        reset: "Kétlépcsős azonosítás alaphelyzetbe állítása",
+        question:
+          "Alaphelyzetbe állítod ennek a fióknak a kétlépcsős azonosítását: „%{name}”?",
+        consequence:
+          "A titkos kulcsát és a helyreállító kódjait töröljük, és a fiókot minden eszközön kijelentkeztetjük. Ezután a jelszavával, kód nélkül léphet be, és a Fiókom oldalon újra bekapcsolhatja a kétlépcsős azonosítást. Csak akkor tedd meg, ha meggyőződtél róla, hogy valóban ő kéri!",
+        done: "Kétlépcsős azonosítás alaphelyzetbe állítva: „%{name}”.",
       },
     },
     media: {
@@ -464,6 +874,35 @@ export const hu = {
         size: "Méret",
         modified_at: "Módosítva",
         public_url: "URL",
+      },
+    },
+    // The global trash; its other columns are `trash.deleted_at` and
+    // `trash.deleted_by`.
+    trash: {
+      name: "Lomtár |||| Lomtár",
+      fields: {
+        resource: "Típus",
+        label: "Elem",
+        // The filter.
+        id: "Elem azonosítója",
+      },
+    },
+    // The activity log of all records; its actions are `activity.action`.
+    activity: {
+      name: "Tevékenységnapló |||| Tevékenységnapló",
+      fields: {
+        occurred_at: "Időpont",
+        actor: "Ki",
+        action: "Művelet",
+        entity_type: "Típus",
+        label: "Elem",
+        changed_fields: "Módosult",
+        revision_no: "Változat",
+        client_address: "IP-cím",
+        // The filters; the last day belongs to the range.
+        entity_id: "Elem azonosítója",
+        occurred_from: "Első nap",
+        occurred_until: "Utolsó nap",
       },
     },
   },
@@ -494,6 +933,40 @@ export const hu = {
       published: "Közzétéve",
       hidden: "Rejtett",
     },
+    // What a menu item links (ADR 0018 §3.1), in the order the form offers
+    // them.
+    menu_item_kind: {
+      page_link: "Oldal",
+      internal_link: "Belső link",
+      external_link: "Külső link",
+    } satisfies Record<MenuItemKind, string>,
+    // A colleague's category, by the public page's heading for it (parity
+    // COL-02, ADR 0021 §6), in the order of the headings.
+    colleague_category: {
+      management: "Vezetőség",
+      teachers: "Tanárok",
+      lecturers: "Óraadók",
+      administration: "Nevelő, oktató munkát közvetlenül segítők",
+      maintenance: "Karbantartók, portások, takarítók",
+    } satisfies Record<ColleagueCategory, string>,
+    // A dish's course, „fogás” (ADR 0018 §4.1, ADR 0021 §6), in the order of
+    // a meal, which the form offers them in.
+    dish_course: {
+      soup: "Leves",
+      main_dish: "Főétel",
+      dessert: "Desszert",
+    } satisfies Record<DishCourse, string>,
+    // The days of the week, Monday first (ADR 0021 §5), as the canteen day
+    // list shows a day's.
+    weekday: {
+      monday: "Hétfő",
+      tuesday: "Kedd",
+      wednesday: "Szerda",
+      thursday: "Csütörtök",
+      friday: "Péntek",
+      saturday: "Szombat",
+      sunday: "Vasárnap",
+    } satisfies Record<Weekday, string>,
     // ADR 0007 §1's labels.
     permission: {
       "edit posts": "Bejegyzések szerkesztése",
@@ -523,6 +996,22 @@ export const hu = {
       presentation: "PowerPoint-bemutató",
       other: "Egyéb fájl",
     } satisfies Record<MediaKind, string>,
+  },
+  // The generic tree of ADR 0018 §3.4 (`src/components/tree/`). A screen
+  // that shows a tree names it and its records with keys of its own.
+  tree: {
+    // The disclosure button of a node with children; `name` is the node's.
+    // Its state is in aria-expanded, so the label stays the same.
+    toggle: "„%{name}” alatti elemek megjelenítése vagy elrejtése",
+    // The moves of the selected node among its siblings (ADR 0018 §3.4,
+    // "Keyboard and buttons"), with what each does in its tooltip.
+    move_up: "Fel",
+    move_up_help: "„%{name}” mozgatása egy hellyel feljebb, a saját szintjén",
+    move_down: "Le",
+    move_down_help: "„%{name}” mozgatása egy hellyel lejjebb, a saját szintjén",
+    // The status line after a move, which a screen reader reads: where the
+    // node went among how many.
+    moved: "„%{name}” új helye: %{place}. a(z) %{count} közül.",
   },
   // The media library screen (ADR 0015 §5).
   media: {
@@ -589,19 +1078,55 @@ export const hu = {
     },
   },
   // The trash of every resource (ADR 0011 §3, §6, §8). `name` is the list's
-  // filter, `deleted_at` and `deleted_by` the columns that it adds.
+  // filter, `deleted_at` and `deleted_by` the columns that it adds. The keys
+  // with `_many`, `refused`, `record` and `refusal` are for the steps that
+  // take several records: the global trash's, and those of a list's selected
+  // rows (ADR 0056).
   trash: {
     name: "Lomtár",
     deleted_at: "Törölve",
     deleted_by: "Törölte",
+    // `type` is the name of the record's resource, as in „Címke: Sport”.
+    record: "%{type}: %{name}",
+    // One refused record, with the message of its `errors.<code>`.
+    refusal: "%{record} – %{reason}",
     delete: {
       question: "Törlöd ezt: „%{name}”?",
       consequence: "Az elem a lomtárba kerül, onnan visszaállítható.",
       done: "A lomtárba került: „%{name}”.",
+      question_many: "Törlöd a kijelölt elemeket (%{count})?",
+      consequence_many:
+        "Az elemek a lomtárba kerülnek, onnan visszaállíthatók.",
+      done_many: "%{count} elem a lomtárba került.",
+      refused: "Nem sikerült törölni:",
+      // An account's delete keeps ADR 0011 §8's sentence and adds what more
+      // it does: it also ends the account's sessions, as its deactivation
+      // does. It says nothing of a sign-in after the restore, which brings
+      // back the account's earlier active flag but not its sessions
+      // (ADR 0006 §7): an account deactivated before its delete still cannot
+      // sign in once restored.
+      account_consequence:
+        "Az elem a lomtárba kerül, onnan visszaállítható. A lomtárban lévő fiókkal nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük.",
+      account_consequence_many:
+        "Az elemek a lomtárba kerülnek, onnan visszaállíthatók. A lomtárban lévő fiókokkal nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük őket.",
+      // A label's delete warns first with how many live posts use it
+      // (LBL-04, ADR 0011 §3), and that of several selected labels with how
+      // many use at least one of them, each post once (ADR 0056 §4 keeps the
+      // warning): the posts keep the labels until their purge. Hungarian
+      // keeps the noun singular after a numeral, so one form serves every
+      // number, 0 included.
+      label_usage: "Ezt a címkét %{count} élő bejegyzés használja.",
+      label_usage_many: "A kijelölt címkéket %{count} élő bejegyzés használja.",
+      label_usage_failed:
+        "Nem sikerült lekérdezni, hány élő bejegyzés használja ezt a címkét.",
+      label_usage_failed_many:
+        "Nem sikerült lekérdezni, hány élő bejegyzés használja a kijelölt címkéket.",
     },
     restore: {
       action: "Visszaállítás",
       done: "Visszaállítva: „%{name}”.",
+      done_many: "%{count} elem visszaállítva.",
+      refused: "Nem sikerült visszaállítani:",
     },
     purge: {
       action: "Végleges törlés",
@@ -609,6 +1134,41 @@ export const hu = {
       consequence:
         "Az elem a korábbi változataival együtt törlődik. Ezt nem lehet visszavonni.",
       done: "Véglegesen törölve: „%{name}”.",
+      question_many: "Végleg törlöd a kijelölt elemeket (%{count})?",
+      consequence_many:
+        "Az elemek a korábbi változataikkal együtt törlődnek. Ezt nem lehet visszavonni.",
+      done_many: "%{count} elem véglegesen törölve.",
+      refused: "Nem sikerült véglegesen törölni:",
+      // An account's permanent delete is its anonymisation (ADR 0011 §6): the
+      // row stays, named by its id, so that what the account did keeps its
+      // author; the person's data, the account's own earlier versions and
+      // the address of its sign-ins go. `id` is the account's.
+      account_consequence:
+        "A fiók „Törölt felhasználó #%{id}” néven marad meg: törlődik az e-mail-címe, a jelszava, a kétlépcsős azonosítása, a szerepkörei, az egyéni jogosultságai és a korábbi változatai, a bejelentkezéseinél pedig az IP-cím. Amit a fiókkal végeztek, az előzményekben megmarad. Ezt nem lehet visszavonni.",
+      account_consequence_many:
+        "A fiókok „Törölt felhasználó” néven, a sorszámukkal maradnak meg: törlődik az e-mail-címük, a jelszavuk, a kétlépcsős azonosításuk, a szerepköreik, az egyéni jogosultságaik és a korábbi változataik, a bejelentkezéseiknél pedig az IP-cím. Amit a fiókokkal végeztek, az előzményekben megmarad. Ezt nem lehet visszavonni.",
+      // Beside `consequence_many`, when the selected records of the global
+      // trash hold accounts and records of other types.
+      accounts_among:
+        "A kijelölt fiókok nem törlődnek, hanem „Törölt felhasználó” néven, a sorszámukkal, személyes adatok nélkül maradnak meg.",
+    },
+    // The accounts' deactivation and activation (ADR 0006 §7): no trash steps,
+    // but asked and reported as they are.
+    deactivate: {
+      action: "Deaktiválás",
+      question: "Deaktiválod ezt a fiókot: „%{name}”?",
+      consequence:
+        "A fiókkal az újbóli aktiválásig nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük.",
+      done: "Deaktiválva: „%{name}”.",
+      question_many: "Deaktiválod a kijelölt aktív fiókokat (%{count})?",
+      consequence_many:
+        "A fiókokkal az újbóli aktiválásig nem lehet bejelentkezni, és minden eszközön kijelentkeztetjük őket.",
+      done_many: "%{count} fiók deaktiválva.",
+      refused: "Nem sikerült deaktiválni:",
+    },
+    activate: {
+      action: "Aktiválás",
+      done: "Aktiválva: „%{name}”.",
     },
   },
   // The history panel of every edit page (ADR 0011 §8, ADR 0021 §6).
@@ -651,6 +1211,26 @@ export const hu = {
       same: "Az itt látható mezők a két változatban megegyeznek.",
       empty: "üres",
     },
+    // Loading an earlier revision into the edit form (ADR 0011 §4, "Revert").
+    // Nothing is stored until the form is saved, which the notice says.
+    revert: {
+      action: "Visszaállítás erre a változatra",
+      // The button's name, which also says which revision it loads.
+      action_for: "Visszaállítás erre a változatra: %{number}. változat",
+      loaded:
+        "Betöltve az űrlapba: %{number}. változat. Még semmi sem változott: a visszaállításhoz mentsd el az űrlapot!",
+      // The labels of the fields whose stored value named something that is
+      // gone for good.
+      dropped:
+        "Az azóta véglegesen törölt elemek kimaradtak. Érintett mezők: %{fields}.",
+      // The labels of the fields that a revert leaves as the form holds them
+      // (ADR 0063: a post's „Közzétéve” and „Kiemelt”), where the revision
+      // had another value; `smart_count` is how many. It only states the
+      // fact: a writer sees both switches read only, so a request to set
+      // them would ask for what the reader may not do.
+      kept: "Ez a mező a betöltött változatban másként állt, de a mostani értéke maradt: %{fields}. |||| Ezek a mezők a betöltött változatban másként álltak, de a mostani értékük maradt: %{fields}.",
+      undo: "Betöltés visszavonása",
+    },
     actor: {
       system: "Rendszer",
       import: "Importálás",
@@ -658,11 +1238,15 @@ export const hu = {
     },
   },
   // The activity entries (ADR 0011 §5): in the history panel those of one
-  // record.
+  // record, on the „Tevékenységnapló” screen all of them.
   activity: {
     title: "Tevékenységnapló",
     none: "Ehhez az elemhez nincs bejegyzés a tevékenységnaplóban.",
     older: "Korábbi tevékenységek betöltése",
+    // A choice of the actor filter, as „Inaktív” marks the name in a list.
+    inactive_actor: "%{name} (inaktív)",
+    // The paths of a media file that was renamed or moved.
+    moved: "%{from} → %{to}",
     action: {
       create: "Létrehozás",
       update: "Módosítás",
@@ -684,7 +1268,7 @@ export const hu = {
       totp_enabled: "Kétlépcsős azonosítás bekapcsolása",
       totp_disabled: "Kétlépcsős azonosítás kikapcsolása",
       totp_reset: "Kétlépcsős azonosítás alaphelyzetbe állítása",
-      recovery_code_used: "Belépés helyreállító kóddal",
+      recovery_code_used: "Helyreállító kód használata",
       recovery_codes_regenerated: "Új helyreállító kódok",
       account_locked: "Bejelentkezési zárolás",
       account_unlocked: "Bejelentkezési zárolás feloldása",
@@ -692,6 +1276,7 @@ export const hu = {
       user_deactivated: "Deaktiválás",
       roles_changed: "Szerepkörök módosítása",
       grants_changed: "Egyéni jogosultságok módosítása",
+      media_folder_create: "Mappa létrehozása",
       media_upload: "Fájl feltöltése",
       media_rename: "Fájl átnevezése",
       media_move: "Fájl áthelyezése",
@@ -718,6 +1303,20 @@ export const hu = {
       // A network failure, or an answer without a readable error envelope
       // (a server error without one, a proxy's page, an unknown step).
       failed: "A bejelentkezés most nem sikerült. Próbáld újra később!",
+      // The code step of an account with two-factor on (ADR 0006 §4): the
+      // password was right, and no session is open until the code is.
+      totp_title: "Kétlépcsős azonosítás",
+      totp_intro:
+        "Írd be a hitelesítő alkalmazásod által most mutatott hatjegyű kódot.",
+      totp_back: "Vissza",
+      // The code step with a recovery code in place of the app's code
+      // (ADR 0006 §4, §6).
+      recovery_intro:
+        "Írd be az egyik helyreállító kódodat. Mindegyik kód csak egyszer használható.",
+      // `401 unauthorized` at the code step: its five minutes are over, or
+      // the account changed since the password step.
+      totp_expired:
+        "Lejárt a kód megadására szánt idő, vagy közben megváltozott a fiók. Jelentkezz be újra a jelszavaddal!",
     },
     // The user menu's „Kijelentkezés” (`ra.auth.logout`), which ends every
     // session of the account on the server (ADR 0006 §2).
@@ -739,11 +1338,95 @@ export const hu = {
         "Ha kilépsz, a bejelentkezési oldalra jutsz, és a nem mentett módosítások elvesznek.",
       leave: "Kilépés",
     },
-    // The own password change, from the user menu (ADR 0006 §6).
+    // The own account's page, from the user menu (ADR 0006 §7). The password
+    // input and its wrong password reuse `auth.change_password.*`.
+    account: {
+      title: "Fiókom",
+      name: "Név",
+      email: "E-mail-cím",
+      password_hint:
+        "Új e-mail-címhez a jelenlegi jelszavadat is meg kell adnod.",
+      saved: "A fiókod adatait elmentettük.",
+      // No answer, or one without a readable envelope: the server may have
+      // saved the account all the same.
+      failed:
+        "Nem tudjuk, sikerült-e a mentés. Frissítsd az oldalt, és nézd meg, hogy az új adatok látszanak-e!",
+    },
+    // Two-factor sign-in on the same page (ADR 0006 §6): a set-up with a QR
+    // code or a typed key, the password and one code to turn it on
+    // (ADR 0069), and the password and a code to turn it off.
+    two_factor: {
+      title: "Kétlépcsős azonosítás",
+      on: "A kétlépcsős azonosítás be van kapcsolva: a jelszavad mellett a hitelesítő alkalmazásod hatjegyű kódjával jelentkezel be.",
+      off: "A kétlépcsős azonosítás ki van kapcsolva. Bekapcsolása után a jelszavad mellett a telefonodon futó hitelesítő alkalmazás hatjegyű kódja is kell a bejelentkezéshez.",
+      start: "Bekapcsolás",
+      scan: "Olvasd be a QR-kódot a hitelesítő alkalmazással, vagy írd be kézzel a kulcsot. A kulcsot csak most mutatjuk meg.",
+      qr: "QR-kód a hitelesítő alkalmazásnak",
+      secret: "Kulcs",
+      code: "Hatjegyű kód",
+      code_hint: "Az a kód, amelyet a hitelesítő alkalmazás most mutat.",
+      // The set-up asks for the password too (ADR 0069), as the turn-off.
+      confirm_intro:
+        "A bekapcsoláshoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot.",
+      confirm: "Megerősítés",
+      cancel: "Mégse",
+      enabled:
+        "Bekapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
+      disable_intro:
+        "A kikapcsoláshoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot.",
+      disable_recovery_intro:
+        "A kikapcsoláshoz add meg a jelszavadat és az egyik helyreállító kódodat.",
+      disable: "Kikapcsolás",
+      disabled:
+        "Kikapcsoltad a kétlépcsős azonosítást. A többi eszközön és böngészőben újra be kell jelentkezned.",
+      // The `401 invalid_credentials` at `code` of a turn-off and of the
+      // sign-in's code step (`POST /auth/totp`): a wrong code, or one whose
+      // 30 seconds were used already (ADR 0006 §6, "Replay").
+      code_wrong:
+        "A kód hibás, vagy már felhasználtad. Írd be a hitelesítő alkalmazás következő kódját!",
+      // The recovery codes, „Helyreállító kódok” (ADR 0006 §6): ten codes
+      // that each stand in for the app's code once, at the sign-in and to
+      // turn two-factor off.
+      recovery_code: "Helyreállító kód",
+      recovery_code_hint:
+        "Tíz betű és számjegy, ahogy leírtad; a kötőjel elhagyható.",
+      use_recovery_code: "Helyreállító kódot használok",
+      use_app_code: "A hitelesítő alkalmazás kódját használom",
+      // The `401 invalid_credentials` at `recovery_code`: none of the
+      // account's unused codes.
+      recovery_code_wrong: "A helyreállító kód hibás, vagy már felhasználtad.",
+      recovery_codes_title: "Helyreállító kódok",
+      recovery_codes_intro:
+        "Ha nem éred el a hitelesítő alkalmazást, egy helyreállító kóddal is bejelentkezhetsz. Mindegyik kód csak egyszer használható.",
+      // Shown once, with a new set; the server keeps only their hashes.
+      codes_shown:
+        "Írd le vagy nyomtasd ki ezeket a kódokat, és őrizd őket biztonságos helyen. Ha nem éred el a hitelesítő alkalmazást, mindegyikkel egyszer bejelentkezhetsz. A kódokat csak most mutatjuk meg.",
+      codes_saved: "Elmentettem a kódokat",
+      regenerate: "Új helyreállító kódok",
+      regenerate_intro:
+        "Az új kódokhoz add meg a jelszavadat és a hitelesítő alkalmazás által most mutatott kódot. A régi kódok ezzel érvénytelenné válnak.",
+      regenerate_submit: "Új kódok kérése",
+      // A new set ends no session: ADR 0006 §2 names only turning
+      // two-factor on and off among the events that end every session.
+      regenerated:
+        "Új helyreállító kódokat kaptál; a régiek már nem érvényesek.",
+      // No answer, or one without the new codes: the old set may be void
+      // all the same.
+      regenerate_failed:
+        "Nem tudjuk, sikerült-e az új kódok kérése. Kérj új kódokat még egyszer, mert lehet, hogy a régiek már nem érvényesek!",
+      // No answer, or one without a readable envelope: a turn-on or turn-off
+      // may have happened all the same.
+      failed:
+        "Nem tudjuk, sikerült-e a művelet. Frissítsd az oldalt, és nézd meg, be van-e kapcsolva a kétlépcsős azonosítás!",
+    },
+    // The own password change, from the user menu (ADR 0006 §6), and the
+    // forced one, which replaces every page (§4).
     change_password: {
       title: "Jelszó módosítása",
       intro:
         "A módosítás után a többi eszközön és böngészőben újra be kell jelentkezned, már az új jelszóval.",
+      forced_intro:
+        "A folytatáshoz új jelszót kell megadnod. Jelenlegi jelszóként azt írd be, amellyel most bejelentkeztél.",
       current: "Jelenlegi jelszó",
       new: "Új jelszó",
       new_hint:
@@ -760,6 +1443,20 @@ export const hu = {
       // changed the password all the same.
       failed:
         "Nem tudjuk, sikerült-e a módosítás. Próbáld újra! Ha a jelenlegi jelszavadat már nem fogadjuk el, az új jelszó érvényes.",
+    },
+    // The page of a one-time reset link (ADR 0006 §5). Its inputs reuse
+    // `auth.change_password.*`, and its link to the sign-in page
+    // `auth.sign_in.submit`.
+    reset_password: {
+      title: "Jelszó visszaállítása",
+      intro:
+        "Adj meg új jelszót a fiókodhoz! Ezután minden eszközön újra be kell jelentkezned, már az új jelszóval.",
+      submit: "Új jelszó beállítása",
+      done: "Az új jelszavad érvényes. Most már bejelentkezhetsz vele.",
+      // No answer, or one without a readable envelope: the server may have
+      // set the password all the same, and the link works only once.
+      failed:
+        "Nem tudjuk, sikerült-e beállítani az új jelszót. Próbálj meg bejelentkezni vele! Ha nem megy, nyisd meg újra a linket.",
     },
   },
   // The development-only clipboard recorder (editor.md §13.1). Its route is
@@ -847,6 +1544,9 @@ export const hu = {
   errors: {
     not_found: "A keresett elem nem található.",
     invalid_credentials: "Hibás e-mail-cím vagy jelszó.",
+    // Only a script's sign-in gets it (ADR 0006 §3).
+    password_change_required:
+      "Előbb új jelszót kell megadnod. Jelentkezz be a szerkesztőfelületen!",
     invalid_body:
       "A kérés formátuma hibás. Frissítsd az oldalt, és próbáld újra!",
     body_too_large: "Az elküldött adat túl nagy.",
@@ -894,9 +1594,10 @@ export const hu = {
     // the lock ends, so the message asks the user to wait, not to type it
     // again.
     too_many_attempts: "Túl sok sikertelen próbálkozás. Próbáld újra később!",
-    // The server is checking as many passwords as it can, and did not get to
-    // this one. Nothing is wrong with what was typed, and a few seconds
-    // later it works again.
+    // The server is checking or hashing as many passwords as it can (the
+    // sign-ins, the password changes, the issue of a temporary password), or
+    // its database is too slow for another sign-in. It says nothing about what
+    // was typed, and a few seconds later it works again.
     server_busy:
       "A szerver most túl van terhelve. Próbáld újra néhány másodperc múlva!",
     // Upload refusals (ADR 0015 §6 and §7, ADR 0033 §4): each says what
@@ -938,13 +1639,44 @@ export const hu = {
     // A field of a create or an update that the server cannot store (the
     // write contract, SHR-13). `field` names the input, so the form shows
     // these at it: they speak of „ez a mező” and never name the field.
-    // `field_too_long` gets `max`, the limit in characters.
+    // `field_too_long` gets `max`, the limit in characters, and
+    // `field_too_short` `min`, the least number of characters.
     field_required: "Ezt a mezőt ki kell tölteni.",
     field_too_long: "Legfeljebb %{max} karakter lehet.",
+    field_too_short: "Legalább %{min} karakter legyen.",
     field_invalid_character:
       "A szöveg nem tárolható vezérlőkaraktert (U+0000) tartalmaz. Töröld, vagy írd be újra a szöveget!",
     field_invalid_color:
       "A színt #rrggbb formában kell megadni, például #1E88E5.",
+    // A mistyped year, or one of the few days before 1984 without a midnight.
+    field_invalid_day:
+      "Ezt a napot nem lehet menteni. Adj meg egy 1984 és %{max_year} közötti napot!",
+    // An event time that the clocks skip when summer time starts: 02:00 to
+    // 02:59 on the last Sunday of March never happens in Hungary (ADR 0010
+    // point 6).
+    field_invalid_time:
+      "Ez az időpont nem létezik: a nyári időszámítás kezdetekor az órák 02:00-ról 03:00-ra ugranak. Adj meg egy másik időpontot!",
+    field_invalid_email: "Ez nem érvényes e-mail-cím.",
+    // An image address that is neither the record's own nor one of its
+    // revisions', for example after another editor's save.
+    field_unknown_image:
+      "Ez a kép nem szerepel ennek az elemnek az előzményei között, ezért nem menthető. Válassz ki egy képet, vagy frissítsd az oldalt!",
+    // A label or an author that went to the trash while the form was open, or
+    // that a loaded revision brought back.
+    field_unavailable_record:
+      "Olyan elem is ki van választva, amely a lomtárban van, vagy már törölték. Vedd le, vagy válassz helyette másikat!",
+    // A save that was loaded from a revision which the record does not have.
+    // It belongs to no input, so it is a notification; the button that it
+    // names is in the notice above the form (`history.revert.undo`).
+    invalid_revert_of:
+      "A betöltött változat nem található ennek az elemnek az előzményei között, ezért a mentés nem sikerült. Kattints a „Betöltés visszavonása” gombra, és próbáld újra!",
+    // A save, an image upload or a state step of a record that was saved
+    // again since the editor read it (ADR 0064): another person, another
+    // tab, or a step of the editor elsewhere. Nothing was saved. The form
+    // keeps what was typed and says more beside its buttons
+    // (`app.form.stale_save`); a state step's screen reads the record again.
+    record_changed:
+      "Ezt az elemet azóta, hogy megnyitottad, máshol is elmentették, ezért ez a mentés nem történt meg.",
     // A label name that a live label already has (ADR 0021 §4's 409 row).
     // The comparison ignores case, so the message says so; `name` is the
     // name as sent. A dotted code: polyglot reaches it as
@@ -956,6 +1688,89 @@ export const hu = {
     // live label's name, whose case may differ from the trashed label's.
     "label.restore_name_taken":
       "A címke nem állítható vissza, mert már van „%{name}” nevű címke (a kis- és nagybetűk nem számítanak). Előbb azt nevezd át vagy töröld!",
+    // An author that posts have (ADR 0011 §3, §6). `posts` is the titles of
+    // the first few, in quotation marks, with „…” at the end when there are
+    // more, so it ends the text; `count` is the number of all.
+    "author.has_live_posts":
+      "A szerző nem törölhető, mert %{count} bejegyzésnél szerepel. Előbb adj meg ott másik szerzőt! Bejegyzések: %{posts}",
+    "author.has_posts":
+      "A szerző nem törölhető véglegesen, mert %{count} bejegyzésnél szerepel, a lomtárban lévőket is számítva. Bejegyzések: %{posts}",
+    // ADR 0018 §1.3 gives this text.
+    "post.date_required": "A dátum megadása kötelező.",
+    // The writer lock, for publishing a post and for every save of a published
+    // one, its move to the trash and its restore included, and for a changed
+    // „Kiemelt”. ADR 0018 §1.2 gives both texts.
+    "post.published_locked":
+      "Közzétett bejegyzést csak a »Bejegyzések közzététele« jogosultsággal lehet módosítani.",
+    "post.featured_requires_publish":
+      "Bejegyzés kiemeléséhez a »Bejegyzések közzététele« jogosultság szükséges.",
+    // What a published post lacks. ADR 0018 §1.3 gives the text.
+    "post.author_required": "Közzétételhez szerző megadása szükséges.",
+    // Every post needs one, a draft too (POS-H13; ADR 0009, "Post index
+    // image").
+    "post.index_image_required": "Az indexkép megadása kötelező.",
+    // A new preview link for a post that is published by now (POS-H06; ADR
+    // 0018 §1.5).
+    "post.not_draft":
+      "Előnézeti linkje csak piszkozatnak van, ez a bejegyzés már közzé van téve.",
+    // A restore from the trash while the post's author is in the trash (ADR
+    // 0011 §3). It belongs to no field, so it is a notification; `author` is
+    // the author's name.
+    "post.restore_author_trashed":
+      "A bejegyzés nem állítható vissza, mert a szerzője, „%{author}”, a lomtárban van. Előbb a szerzőt állítsd vissza!",
+    // A slug with another character than a to z, the digits and the hyphen
+    // (ADR 0018 §2.3): the server never changes a typed slug.
+    "page.slug_invalid":
+      "Az URL-névben csak kisbetű (a–z), számjegy és kötőjel lehet, ékezetes betű, nagybetű és szóköz nem.",
+    // A slug that another live page has (ADR 0021 §4's 409 row); `slug` is
+    // the slug as stored, typed or made from the title. It names no empty
+    // field as a way out: an edit refuses one (ADR 0018 §2.3).
+    "page.slug_taken": "Már van „%{slug}” URL-nevű oldal. Adj meg másikat!",
+    // A copy whose made slug other saves took twice at the same moment
+    // (ADR 0018 §2.4); `slug` is the one it made last. The copy has no slug
+    // input, so the way out is to copy again, which takes the next number.
+    "page.clone_slug_taken":
+      "A másolat nem készült el, mert közben egy másik oldal kapta meg a „%{slug}” URL-nevet. Próbáld újra!",
+    // A page that menu items link (ADR 0018 §2.5, ADR 0011 §6): the delete
+    // counts the live items, the permanent delete every one, those in the
+    // trash included. `items` is the names of the newest few, in quotation
+    // marks, with „…” at the end when there are more, so it ends the text;
+    // `count` is the number of all. An item gets another page on its own
+    // form in the Információk menü.
+    "page.has_live_menu_items":
+      "Az oldal nem törölhető, mert %{count} menüpont mutat rá. Előbb az Információk menüben válassz ezekhez a menüpontokhoz másik oldalt! Menüpontok: %{items}",
+    "page.has_menu_items":
+      "Az oldal nem törölhető véglegesen, mert %{count} menüpont mutat rá, a lomtárban lévőket is számítva. Menüpontok: %{items}",
+    // A restore from the trash while a live page has the trashed page's
+    // slug (ADR 0011 §3, ADR 0018 §2.1). It belongs to no field, so it is a
+    // notification; `slug` is the trashed page's, and `title` names the live
+    // page that has it (its slug when that page changed meanwhile).
+    "page.restore_slug_taken":
+      "Az oldal nem állítható vissza, mert a „%{slug}” URL-nevet már egy másik oldal használja: „%{title}”. Előbb annak adj másik URL-nevet, vagy töröld!",
+    // A page or a link that the item's kind does not use (ADR 0018 §3.2).
+    // The admin sends only the one that the kind uses, so only another
+    // client meets it.
+    "menu.kind_mismatch":
+      "Ennél a menüponttípusnál ez a mező nem használható, hagyd üresen!",
+    // A link that is no path of the site, or no address elsewhere (ADR 0018
+    // §3.2).
+    "menu.internal_link_invalid":
+      "A belső link perjellel (/) kezdődik, utána nem jöhet még egy perjel vagy fordított perjel, és nem lehet benne szóköz. Például: /misc/colleagues",
+    "menu.external_link_invalid":
+      "Adj meg egy teljes webcímet http:// vagy https:// kezdettel, például https://example.org/!",
+    // ADR 0018 §3.2 gives both texts. Only the moves of the tree can meet
+    // `menu.cycle`; the code is in the contract already.
+    "menu.cycle":
+      "Egy menüpont nem kerülhet a saját maga vagy egy alárendelt menüpontja alá.",
+    "menu.max_depth": "Az Információk menü legfeljebb két szintű lehet.",
+    // A move that names another parent than the item's own (ADR 0018 §3.3):
+    // so far a move only reorders an item among its siblings. The tree's
+    // „Fel” and „Le” keep the parent, so only another client meets it.
+    "menu.parent_change_unsupported":
+      "A menüpont csak a saját szintjén belül helyezhető át, a menücsoportja nem változhat.",
+    // An event's end before its start, compared as instants (parity
+    // EVT-02).
+    "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":
@@ -972,11 +1787,86 @@ export const hu = {
       "A fájltípus nem engedélyezett. JPEG, PNG, GIF és WebP képet, valamint PDF-, Word-, Excel- és PowerPoint-fájlt tölthetsz fel, a tartalmához illő kiterjesztéssel.",
     // The upload dialog asks instead of showing this one.
     "media.file_exists": "Ebben a mappában már van „%{name}” nevű fájl.",
+    // An address that another account has, a deleted one included (ADR 0011
+    // §3).
+    "user.email_taken":
+      "A(z) „%{email}” címmel már van másik fiók. Adj meg másik e-mail-címet!",
+    // A save of the user editor that changes one's own address (ADR 0006 §7).
+    "user.own_email":
+      "A saját e-mail-címedet itt nem módosíthatod, csak a Fiókom oldalon, a jelenlegi jelszavaddal.",
+    // The guards on an account's roles and extra permissions (ADR 0007 §6),
+    // each shown at the refused checklist. The last one is also the refusal of
+    // the last admin's deactivation and delete.
+    "user.own_grants":
+      "A saját szerepköreidet és egyéni jogosultságaidat nem módosíthatod. Kérj meg rá egy másik felhasználókezelőt!",
+    "user.admin_role":
+      "Az Adminisztrátor szerepkört csak adminisztrátor adhatja meg vagy veheti el, és adminisztrátor szerepköreit is csak adminisztrátor módosíthatja.",
+    "user.grant_not_held":
+      "Csak olyan jogosultságot adhatsz, amely neked is megvan, és csak olyan szerepkört, amelynek minden jogosultsága neked is megvan.",
+    "user.last_admin":
+      "Ő az utolsó aktív adminisztrátor, ezért az Adminisztrátor szerepkör nem vehető el tőle, és a fiókja nem deaktiválható és nem törölhető. Előbb adj másnak is ilyen szerepkört!",
+    // An action on an account with the admin role by someone without it, such
+    // as the issue of a reset link or a temporary password, a change of the
+    // account's state, its delete, its restore or the reset of its two-factor
+    // sign-in (ADR 0007 §6).
+    "user.admin_account":
+      "Egy adminisztrátor fiókjával ezt csak adminisztrátor teheti meg.",
+    // A reset link or a temporary password for one's own account: one's own
+    // password changes with the current one (ADR 0006 §6, ADR 0062 §1).
+    "user.own_credential":
+      "A saját fiókodhoz nem adhatsz ki jelszó-visszaállító linket vagy ideiglenes jelszót. A jelszavadat a Jelszó módosítása oldalon cserélheted le, a jelenlegi jelszavaddal.",
+    // A reset link or a temporary password for an account with a permission
+    // that one lacks, from a role or an extra permission (ADR 0062 §2), and
+    // the reset of such an account's two-factor sign-in, which the same
+    // comparison guards.
+    "user.more_rights":
+      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért nem adhatsz ki hozzá jelszó-visszaállító linket vagy ideiglenes jelszót, és a kétlépcsős azonosítását sem állíthatod alaphelyzetbe. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
+    // Deactivating, activating or deleting one's own account (ADR 0007 §6).
+    "user.own_state":
+      "A saját fiókod állapotát nem módosíthatod, és a fiókodat nem törölheted. Kérj meg rá egy másik felhasználókezelőt!",
+    // „Zárolás feloldása” of one's own account (`check_unlock`).
+    "user.own_unlock":
+      "A saját fiókod bejelentkezési zárolását nem oldhatod fel. Kérj meg rá egy másik felhasználókezelőt, vagy várd meg, amíg lejár!",
+    // „Zárolás feloldása” of an admin's account by someone without the role
+    // (ADR 0006 §5, ADR 0007 §6).
+    "user.admin_unlock":
+      "Adminisztrátor fiókjának bejelentkezési zárolását csak adminisztrátor oldhatja fel.",
+    // „Zárolás feloldása” of an account with a permission that one lacks, from
+    // a role or an extra permission (ADR 0071 §2).
+    "user.more_rights_unlock":
+      "Ennek a fióknak olyan jogosultsága is van, amely neked nincs, ezért a bejelentkezési zárolását nem oldhatod fel. Kérj meg rá egy adminisztrátort vagy egy felhasználókezelőt, akinek a fiók minden jogosultsága megvan!",
+    // A reset of one's own two-factor sign-in: one turns it off on the own
+    // account page, with the password and a code (ADR 0006 §6).
+    "user.own_totp_reset":
+      "A saját kétlépcsős azonosításodat itt nem állíthatod alaphelyzetbe. A Fiókom oldalon kapcsolhatod ki, a jelszavaddal és egy kóddal vagy helyreállító kóddal.",
     // The password rule (ADR 0006 §6).
     "password.too_short":
       "A jelszó túl rövid: legalább %{min} karakter legyen.",
     "password.too_long":
       "A jelszó túl hosszú: legfeljebb %{max} karakter lehet.",
+    // A forced change that sends the current password again (ADR 0061 §1).
+    "password.unchanged":
+      "Az új jelszó nem lehet ugyanaz, mint a jelenlegi. Adj meg másik jelszót!",
+    // Two-factor sign-in on the own account page (ADR 0006 §6). The first
+    // three say that another tab or device changed the state meanwhile; the
+    // page reads the state again by itself, so they ask for no reload. The
+    // second is also the refusal of a reset on an account's page.
+    "totp.already_enabled":
+      "A kétlépcsős azonosítást közben bekapcsolták, például egy másik lapon.",
+    "totp.not_enabled":
+      "A kétlépcsős azonosítást közben kikapcsolták, például egy másik lapon.",
+    "totp.not_started":
+      "A beállítást újra kell kezdeni. Kattints a Bekapcsolás gombra!",
+    "totp.code_malformed": "A kód hat számjegyből áll.",
+    "totp.recovery_code_malformed":
+      "A helyreállító kód tíz betűből és számjegyből áll.",
+    // A wrong first code of a set-up; it is not counted as a failed sign-in.
+    "totp.code_wrong":
+      "A kód hibás. Írd be a hitelesítő alkalmazás által most mutatott kódot!",
+    // Every reset link that sets no password, whatever the reason (ADR 0006
+    // §5), and the reset page without a token.
+    "reset.invalid_or_expired":
+      "Ez a link érvénytelen vagy lejárt. Kérj új linket attól, akitől ezt kaptad!",
   } satisfies Record<ErrorCode, string>,
 } as const satisfies MessageTree
 

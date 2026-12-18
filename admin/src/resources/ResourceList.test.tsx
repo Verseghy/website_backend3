@@ -4,7 +4,8 @@
  * filter button and the access-gated „Új”
  * when the list has them, never the kit's export (parity SHR-02), no
  * pagination before the total is known, filters that stay removed, and a
- * search that does not lead back to a list that was left.
+ * search that neither leads back to a list that was left nor undoes a click on
+ * the list.
  *
  * The test mounts the kit's `<Admin>` with backend3's layout and a probe
  * resource whose list is a `ResourceList`, over a data provider whose
@@ -46,6 +47,7 @@ import { ADMIN_BASENAME, adminRoutes } from "@/router"
 import { accessChecksAnswered } from "@/test/access-checks"
 
 import { ResourceList } from "./ResourceList"
+import { ToggleFilter } from "./ToggleFilter"
 
 /** The probe resource; no screen of backend3 registers it. */
 const RESOURCE = "probe-items"
@@ -297,6 +299,17 @@ describe("the filters of a ResourceList", () => {
     <SearchInput key="q" source="q" alwaysOn />,
     <TextInput key="kind" source="kind" label="Fajta" />,
   ]
+  /** {@link filters} and the filter button „Lomtár”. */
+  const filtersWithButton = [
+    ...filters,
+    <ToggleFilter
+      key="trashed"
+      source="trashed"
+      value
+      label="trash.name"
+      alwaysOn
+    />,
+  ]
 
   /** The search box. */
   const searchBox = () =>
@@ -344,14 +357,15 @@ describe("the filters of a ResourceList", () => {
   /**
    * Mounts the probe's list with {@link filters}.
    *
+   * @param listProps - more props of the list, such as other filters.
    * @returns the memory router, and a function that gives the filters of the
    *   requests so far, oldest first.
    */
-  const mountFiltered = async () => {
+  const mountFiltered = async (listProps: MountOptions["listProps"] = {}) => {
     const { getList, router } = mount({
       allowed: ["list", "edit"],
       hasEdit: true,
-      listProps: { filters },
+      listProps: { filters, ...listProps },
     })
     await screen.findByText("Első")
     return {
@@ -469,6 +483,231 @@ describe("the filters of a ResourceList", () => {
     expect(sent()).toEqual([{}])
   })
 
+  /** A click on the list, and what the list asks for after it. */
+  const clicks = [
+    {
+      what: "a sort",
+      button: "Title",
+      asks: { sort: { field: "title", order: "ASC" } },
+    },
+    {
+      what: "a button filter",
+      button: hu.trash.name,
+      asks: { filter: { q: "első", trashed: true } },
+    },
+    // A new search starts at its first page.
+    { what: "the next page", button: hu.ra.navigation.next, asks: {} },
+  ]
+  /**
+   * When the click comes, in milliseconds after the typing. A timer without a
+   * delay takes one millisecond of the fake clock.
+   */
+  const moments = [
+    { when: "just before the half second ends", at: 490 },
+    { when: "at the end of the half second", at: 500 },
+    { when: "just before the form's timer", at: 501 },
+    { when: "just before ra-core's timer", at: 502 },
+    { when: "just after the half second", at: 510 },
+  ]
+
+  it.each(
+    clicks.flatMap((click) =>
+      moments
+        // Then it is the next page of the results, in the test below.
+        .filter(({ at }) => at < 502 || click.button !== hu.ra.navigation.next)
+        .map((moment) => ({ ...click, ...moment }))
+    )
+  )(
+    "keeps both the search and $what clicked $when",
+    async ({ button, asks, at }) => {
+      const { getList } = mount({
+        allowed: ["list"],
+        listProps: { perPage: 1, filters: filtersWithButton },
+      })
+      await screen.findByText("Első")
+      const clicked = screen.getByRole("button", { name: button })
+      vi.useFakeTimers()
+      // Inside one act, the page shows nothing of this by itself before the
+      // end, as on a slow machine. The click's timer starts before the edit's,
+      // so at 500 ms the click comes first, then the end of the half second,
+      // and only then the timer in which ra-core changes the address.
+      await act(async () => {
+        setTimeout(() => fireEvent.click(clicked), at)
+        fireEvent.change(searchBox(), { target: { value: "első" } })
+        await vi.advanceTimersByTimeAsync(510)
+      })
+      await act(() => vi.advanceTimersByTimeAsync(800))
+      expect(searchBox()).toHaveValue("első")
+      expect(getList.mock.lastCall?.[0]).toMatchObject({
+        filter: { q: "első" },
+        sort: { field: "id", order: "ASC" },
+        pagination: { page: 1, perPage: 1 },
+        ...asks,
+      })
+    }
+  )
+
+  it.each(moments.filter(({ at }) => at >= 502))(
+    "goes on to the next page of a search, clicked $when",
+    async ({ at }) => {
+      const { getList } = mount({
+        allowed: ["list"],
+        listProps: { perPage: 1, filters },
+      })
+      await screen.findByText("Első")
+      const next = screen.getByRole("button", { name: hu.ra.navigation.next })
+      vi.useFakeTimers()
+      await act(async () => {
+        setTimeout(() => fireEvent.click(next), at)
+        fireEvent.change(searchBox(), { target: { value: "első" } })
+        await vi.advanceTimersByTimeAsync(510)
+      })
+      await act(() => vi.advanceTimersByTimeAsync(800))
+      expect(getList.mock.lastCall?.[0]).toMatchObject({
+        filter: { q: "első" },
+        pagination: { page: 2, perPage: 1 },
+      })
+    }
+  )
+
+  it("stays on a row whose page is not on screen when the half second ends", async () => {
+    const { router, sent } = await mountFiltered()
+    const path = `${ADMIN_BASENAME}/${RESOURCE}/1`
+    vi.useFakeTimers()
+    await act(async () => {
+      fireEvent.change(searchBox(), { target: { value: "első" } })
+      await vi.advanceTimersByTimeAsync(490)
+      void router.navigate(path)
+      await vi.advanceTimersByTimeAsync(310)
+    })
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(screen.getByTestId("probe-edit")).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe(path)
+    expect(sent()).toEqual([{}])
+  })
+
+  it("sends what was typed at the very end of the half second", async () => {
+    const { sent } = await mountFiltered()
+    vi.useFakeTimers()
+    await act(async () => {
+      fireEvent.change(searchBox(), { target: { value: "el" } })
+      // Comes after the end of the half second, and before the form sends.
+      setTimeout(() => {
+        fireEvent.change(searchBox(), { target: { value: "első" } })
+      }, 500)
+      await vi.advanceTimersByTimeAsync(510)
+    })
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(searchBox()).toHaveValue("első")
+    expect(sent()).toEqual([{}, { q: "első" }])
+  })
+
+  it("sends what was typed just after Enter at the end of the half second", async () => {
+    const { sent } = await mountFiltered()
+    const box = searchBox()
+    vi.useFakeTimers()
+    await act(async () => {
+      // Enter, the end of the half second and the last letters, in this order
+      // and before any timer that the first two start.
+      setTimeout(() => fireEvent.submit(box), 500)
+      fireEvent.change(box, { target: { value: "el" } })
+      setTimeout(
+        () => fireEvent.change(box, { target: { value: "első" } }),
+        500
+      )
+      await vi.advanceTimersByTimeAsync(510)
+    })
+    await act(() => vi.advanceTimersByTimeAsync(800))
+    expect(box).toHaveValue("első")
+    expect(sent()).toEqual([{}, { q: "első" }])
+  })
+
+  it("sends what was typed at once with a filter button, in one request", async () => {
+    const { sent } = await mountFiltered({ filters: filtersWithButton })
+    const button = screen.getByRole("button", { name: hu.trash.name })
+    fireEvent.change(searchBox(), { target: { value: "első" } })
+    fireEvent.click(button)
+    await settled()
+    expect(searchBox()).toHaveValue("első")
+    expect(sent()).toEqual([{}, { q: "első", trashed: true }])
+  })
+
+  it("does not send a value that its field refuses with a filter button", async () => {
+    const { sent } = await mountFiltered({
+      filters: [
+        ...filtersWithButton,
+        <TextInput
+          key="code"
+          source="code"
+          label="Kód"
+          validate={() => "refused"}
+          alwaysOn
+        />,
+      ],
+    })
+    await userEvent.type(screen.getByRole("textbox", { name: "Kód" }), "a")
+    await userEvent.click(screen.getByRole("button", { name: hu.trash.name }))
+    await settled()
+    expect(sent()).toEqual([{}, { trashed: true }])
+  })
+
+  it("makes one history step of a search", async () => {
+    const { router } = await mountFiltered()
+    const steps: object[] = []
+    router.subscribe(({ historyAction, location: { search, state } }) => {
+      steps.push({ historyAction, search, state: state as unknown })
+    })
+    // Not userEvent, whose letters could be half a second apart.
+    fireEvent.change(searchBox(), { target: { value: "első" } })
+    await settled()
+    const { search } = router.state.location
+    expect(new URLSearchParams(search).get("filter")).toBe('{"q":"első"}')
+    // ra-core's, and the one with which the form has the page show it. A
+    // second "PUSH" would be a Back step that changes nothing.
+    const state = { _scrollToTop: false }
+    expect(steps).toEqual([
+      { historyAction: "PUSH", search, state },
+      { historyAction: "REPLACE", search, state },
+    ])
+  })
+
+  describe("of a list that keeps them out of the address", () => {
+    const listProps = {
+      filters: filtersWithButton,
+      disableSyncWithLocation: true,
+      storeKey: false as const,
+    }
+
+    it("do not bring back a search that was removed", async () => {
+      const { sent } = await mountFiltered(listProps)
+      await userEvent.type(searchBox(), "első")
+      await settled()
+      expect(sent().at(-1)).toEqual({ q: "első" })
+      await clickInFilterMenu("menuitem", hu.ra.action.remove_all_filters)
+      await waitFor(() => {
+        expect(searchBox()).toHaveValue("")
+      })
+      await userEvent.click(screen.getByRole("button", { name: hu.trash.name }))
+      await settled()
+      expect(sent().at(-1)).toEqual({ trashed: true })
+    })
+
+    it("leave the page that is opened next to React", async () => {
+      const { router } = await mountFiltered(listProps)
+      await userEvent.type(searchBox(), "első")
+      await settled()
+      const steps: string[] = []
+      router.subscribe(({ historyAction }) => {
+        steps.push(historyAction)
+      })
+      await userEvent.click(screen.getByText("Első"))
+      expect(await screen.findByTestId("probe-edit")).toBeInTheDocument()
+      // No "REPLACE", with which the form would show the page before a lazy
+      // one has loaded.
+      expect(steps).toEqual(["PUSH"])
+    })
+  })
+
   it("still sends what was typed just before another filter's removal", async () => {
     const { sent } = await mountFiltered()
     await userEvent.type(await addKind(), "a")
@@ -483,12 +722,16 @@ describe("the filters of a ResourceList", () => {
   })
 
   it("keeps what was typed on before the list had the first part", async () => {
-    const { sent } = await mountFiltered()
-    // Inside one act, the list shows the sent part only at its end.
+    const { router, sent } = await mountFiltered()
+    // Typed as soon as the address has the first part, so before the form has
+    // the list show it.
     await act(async () => {
+      const unsubscribe = router.subscribe(() => {
+        unsubscribe()
+        fireEvent.change(searchBox(), { target: { value: "első" } })
+      })
       fireEvent.change(searchBox(), { target: { value: "el" } })
       await new Promise((resolve) => setTimeout(resolve, 600))
-      fireEvent.change(searchBox(), { target: { value: "első" } })
     })
     expect(searchBox()).toHaveValue("első")
     await settled()

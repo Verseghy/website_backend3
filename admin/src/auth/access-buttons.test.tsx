@@ -36,6 +36,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { AccessAction } from "@/bindings/AccessAction"
 import type { MeResponse } from "@/bindings/MeResponse"
 import { createI18nProvider } from "@/i18n/provider"
+import { DeleteSelectedButton } from "@/resources/trash/DeleteSelectedButton"
 import { accessChecksAnswered } from "@/test/access-checks"
 
 import { decideAccess, type AccessSubject, type RecordRule } from "./access"
@@ -73,7 +74,7 @@ function subject(
   publishes = false
 ): AccessSubject {
   return {
-    pid: "0b7c4a52-7e3d-4c55-9a7f-4b3c2d1e0f9a",
+    email: "proba@example.test",
     permissions: publishes ? ["edit posts", "publish posts"] : ["edit posts"],
     is_admin: false,
     access: { [RESOURCE]: [...actions] },
@@ -258,6 +259,24 @@ describe("CanAccessCreateButton", () => {
     expect(canAccess).toHaveBeenCalledTimes(1)
     expect(canAccess.mock.calls[0][0].record).toBeUndefined()
   })
+
+  it("shows what stands in for its children with that record too", async () => {
+    const { authProvider } = probeProvider(READER)
+    const { queryClient } = mount(
+      <RecordContextProvider value={PUBLISHED}>
+        <ResourceAccessGate action="create" otherwise={<RecordId />}>
+          <button type="button" />
+        </ResourceAccessGate>
+      </RecordContextProvider>,
+      authProvider
+    )
+    const shown = () => screen.getByTestId("record-id").textContent
+    // Already while the question is open.
+    expect(shown()).toBe(String(PUBLISHED.id))
+    await accessChecksAnswered(queryClient)
+    expect(shown()).toBe(String(PUBLISHED.id))
+    expect(screen.queryByRole("button")).toBeNull()
+  })
 })
 
 describe("CanAccessEditButton", () => {
@@ -378,18 +397,20 @@ const LISTED: readonly RaRecord[] = [
 /**
  * A list context over {@link LISTED} with `selected` selected.
  *
- * @param props - `selected`: the selected ids; `children`: what renders in
- *   the list.
+ * @param props - `selected`: the selected ids; `listed`: the records on
+ *   screen, if not {@link LISTED}; `children`: what renders in the list.
  * @returns the list context provider.
  */
 function ProbeList({
   selected,
+  listed = LISTED,
   children,
 }: {
   readonly selected: readonly Identifier[]
+  readonly listed?: readonly RaRecord[]
   readonly children: ReactNode
 }) {
-  const list = useList({ data: [...LISTED], resource: RESOURCE })
+  const list = useList({ data: [...listed], resource: RESOURCE })
   return (
     <ListContextProvider value={{ ...list, selectedIds: [...selected] }}>
       {children}
@@ -450,6 +471,24 @@ describe("CanAccessBulkDeleteButton", () => {
     expect(canAccess.mock.calls[0][0].record).toBeUndefined()
   })
 
+  it("keeps the button when the list shows the same records in another order", async () => {
+    // A dialog that the button has opened would close with it.
+    const { authProvider } = probeProvider(WRITER)
+    const gated = (listed: typeof LISTED) => (
+      <ProbeList selected={[1, 2]} listed={listed}>
+        <SelectedRecordsAccessGate action="delete">
+          <output data-testid="gated" />
+        </SelectedRecordsAccessGate>
+      </ProbeList>
+    )
+    const { queryClient, rerender } = mount(gated(LISTED), authProvider)
+    await accessChecksAnswered(queryClient)
+    const before = screen.getByTestId("gated")
+    rerender(gated(LISTED.toReversed()))
+    await accessChecksAnswered(queryClient)
+    expect(screen.getByTestId("gated")).toBe(before)
+  })
+
   it("leaves a selected record the list has not loaded to the resource's answer", async () => {
     const { authProvider } = probeProvider(WRITER)
     const { queryClient } = mount(
@@ -465,6 +504,29 @@ describe("CanAccessBulkDeleteButton", () => {
     expect(
       queryClient.getQueryCache().findAll({ queryKey: CAN_ACCESS_QUERY_KEY })
     ).toEqual([])
+  })
+})
+
+describe("DeleteSelectedButton", () => {
+  // Here and not with the trash's tests: those run over the labels, which
+  // have no record-level rule.
+  it("shows only while the account may delete every selected record", async () => {
+    const { authProvider } = probeProvider(WRITER)
+    const toolbar = (...selected: readonly RaRecord[]) => (
+      <ProbeList selected={selected.map(({ id }) => id)}>
+        <DeleteSelectedButton resource={RESOURCE} records={selected} />
+      </ProbeList>
+    )
+    const { queryClient, missingKeys, rerender } = mount(
+      toolbar(LISTED[0], LISTED[2]),
+      authProvider
+    )
+    await accessChecksAnswered(queryClient)
+    expect(screen.queryByRole("button")).toBeNull()
+    rerender(toolbar(LISTED[0]))
+    await accessChecksAnswered(queryClient)
+    expect(screen.getByRole("button")).toBeEnabled()
+    expect(foreignMissingKeys(missingKeys)).toEqual([])
   })
 })
 
@@ -597,6 +659,8 @@ describe("with backend3's auth provider", () => {
       roles: [],
       permissions: ["edit posts"],
       is_admin: false,
+      totp_enabled: false,
+      version: "2026-12-09T08:00:00.000001Z",
       access: { [RESOURCE]: ["list", "create", "edit"] },
     }
     const fetch = vi.fn<typeof globalThis.fetch>(

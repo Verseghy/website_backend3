@@ -116,7 +116,7 @@ fn static_and_fallback_middlewares_are_disabled_and_headers_enabled() {
 /// Every configuration file the repository commits, sorted: each YAML file
 /// in `config/` but the personal overrides that `.gitignore` keeps out of
 /// the repository, `local.yaml` and `<anything>.local.yaml`, which loco-rs
-/// 1.2.0 merges over `<env>.yaml` (the rule of `published_keys.rs`).
+/// 1.4.0 merges over `<env>.yaml` (the rule of `published_keys.rs`).
 fn committed_config_files() -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(repository_root().join("config"))
         .expect("config/")
@@ -162,7 +162,7 @@ fn no_committed_config_turns_on_loco_s_cors_middleware() {
     // middleware would answer preflights on every route, so it stays off in
     // every committed file, production.yaml included (ADR 0014: the one
     // CORS layer sits on /api/v1). Loco leaves it off when the key is absent
-    // (loco-rs 1.2.0 `default_middleware_stack`), which
+    // (loco-rs 1.4.0 `default_middleware_stack`), which
     // `routes_outside_the_public_api_never_send_cors_headers` in
     // tests/requests/public_router.rs shows under config/test.yaml, so no
     // file names the key at all, not even with `enable: false`.
@@ -852,5 +852,45 @@ fn every_config_hashes_passwords_under_the_same_limits() {
         let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
         let expected = format!("\n  password_hashing:\n    permits: {permits}\n    wait_secs: 5\n");
         assert!(source.contains(&expected), "{file}");
+    }
+}
+
+#[test]
+fn every_config_bounds_the_queue_set_up_s_lock_wait_alike() {
+    // ADR 0076: the set-up that `db migrate` runs waits at most 2 s for its
+    // locks, below the readiness probe's timeout. The code has no default,
+    // and the bound tried locally is the one production uses.
+    let expected = "\n  job_queue:\n    setup_lock_timeout_ms: 2000\n";
+    for file in [
+        "config/development.yaml",
+        "config/test.yaml",
+        "config/e2e.yaml",
+        "config/production.yaml",
+    ] {
+        let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
+        assert!(source.contains(expected), "{file}");
+    }
+}
+
+#[test]
+fn every_config_bounds_the_migrations_lock_wait_alike() {
+    // ADR 0079: every migration that `db migrate` applies waits at most 2 s
+    // for each lock that it asks for, so the statements that queue behind
+    // its request wait no longer. The code has no default, and the bound
+    // tried locally is the one production uses. No configuration sets a
+    // `lock_timeout` in a database URI instead: the bound reaches the
+    // migrator's pool only (ADR 0076, ADR 0079).
+    let expected = "\n  migrations:\n    lock_timeout_ms: 2000\n";
+    for file in [
+        "config/development.yaml",
+        "config/test.yaml",
+        "config/e2e.yaml",
+        "config/production.yaml",
+    ] {
+        let source = std::fs::read_to_string(repository_root().join(file)).expect(file);
+        assert!(source.contains(expected), "{file}");
+        for line in source.lines().filter(|line| line.contains("uri:")) {
+            assert!(!line.contains("lock_timeout"), "{file}: {line}");
+        }
     }
 }

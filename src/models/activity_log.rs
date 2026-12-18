@@ -41,7 +41,8 @@ use std::net::IpAddr;
 
 use loco_rs::model::{ModelError, ModelResult};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue, ConnectionTrait, DatabaseTransaction,
+    ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
+    QueryFilter,
     entity::prelude::{ActiveModelBehavior, IpNetwork},
 };
 use serde_json::{Map, Value};
@@ -295,6 +296,33 @@ pub async fn with_permanent_delete_flag(txn: &DatabaseTransaction) -> ModelResul
     txn.execute_unprepared(&format!("SET LOCAL {PERMANENT_DELETE_FLAG} = 'on'"))
         .await?;
     Ok(())
+}
+
+/// Whether the activity log holds an `import` entry: whether the legacy
+/// import has committed into this database.
+///
+/// - `db`: the connection or transaction to read on.
+///
+/// The import writes one `import` entry per table, all with its run's
+/// commit (data-migration.md §5.4); a dry run rolls them back, and nothing
+/// else writes that action. The log is append-only (ADR 0011 §5), so the
+/// answer never turns back to `false`. The account-creation task asks it
+/// before it creates an account where its pre-import guard is on
+/// (`crate::domain::create_account::ImportGuard`; `AGENTS.md`, "The
+/// pre-import invariant").
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the query fails.
+pub async fn has_import_entry<C>(db: &C) -> ModelResult<bool>
+where
+    C: ConnectionTrait,
+{
+    let found = Entity::find()
+        .filter(Column::Action.eq(Action::Import.as_str()))
+        .one(db)
+        .await?;
+    Ok(found.is_some())
 }
 
 impl Model {

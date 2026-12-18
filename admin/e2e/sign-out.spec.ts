@@ -6,9 +6,15 @@
  * account's session in another browser ends with it. A page on another
  * origin of the same site cannot sign the admin out: the server refuses its
  * cookie-authenticated write (ADR 0006 §3, ADR 0044), while the admin's own
- * sign-out carries the admin origin. The own password change (ADR 0006 §6) is
- * here too, because it ends the account's other sessions. Every test also passes the CSP and
- * console guard of `fixtures.ts`.
+ * sign-out carries the admin origin. The own password change (ADR 0006 §6),
+ * the forced one (§4) included, is here too, because it ends the account's
+ * other sessions, and so is the own
+ * account's save (§7), because the other tests sign in with the address that
+ * it changes, and turning two-factor sign-in on and off (§6), which ends the
+ * other sessions too and makes the account's sign-ins ask for a code (§4),
+ * which the test computes from the shown key, or one of the recovery codes
+ * that turning it on and a new set show once (§6). Every test also passes
+ * the CSP and console guard of `fixtures.ts`.
  *
  * Why its own Playwright project: logout ends every session of the account,
  * and the suite has one account, the seed account (ADR 0040), which every
@@ -17,12 +23,17 @@
  * finished, and the tests below run one after another.
  *
  * It needs the seed account: `LOCO_ENV=e2e cargo loco db seed` after the
- * server has migrated `backend3_e2e` (the E2E CI job does both).
+ * server has migrated `backend3_e2e` (the E2E CI job does both). The forced
+ * password change also needs `psql` on the PATH.
  */
 import { createServer } from "node:http"
 
+import type { Locator, Page } from "@playwright/test"
+
+import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
+import { STEP_MS, totpCode, wrongTotpCode } from "./totp.ts"
 
 /** The cookie that carries the admin session (ADR 0006 §1). */
 const SESSION_COOKIE = "__Host-admin_session"
@@ -81,6 +92,19 @@ async function serveSiblingPage(): Promise<SiblingPage> {
         server.close((error) => (error ? reject(error) : resolve()))
       ),
   }
+}
+
+/**
+ * Sets the seed account's `must_change_password` in the E2E database
+ * (`config/e2e.yaml`): no admin route sets it on the own account.
+ *
+ * @param due - the new value.
+ * @throws {Error} when `psql` is missing or did not update one account.
+ */
+async function setPasswordChangeDue(due: boolean): Promise<void> {
+  await updateOneRow(
+    `UPDATE users SET must_change_password = ${String(due)} WHERE email = '${SEED_ACCOUNT.email}'`
+  )
 }
 
 test.describe.configure({ mode: "serial" })
@@ -211,13 +235,24 @@ test.describe("changing the own password", () => {
    */
   const NEW_PASSWORD = `${SEED_ACCOUNT.password}-changed`
 
-  // A wrong current password answers 401, which Chromium logs.
-  test.use({ expectedHttpErrors: [{ status: 401, path: CHANGE }] })
+  // A wrong current password answers 401, and the same password again in the
+  // forced change 422; Chromium logs both. Two answers, so in Playwright's
+  // `[value, options]` form (session-expiry.spec.ts says why).
+  test.use({
+    expectedHttpErrors: [
+      [
+        { status: 401, path: CHANGE },
+        { status: 422, path: CHANGE },
+      ],
+      { scope: "test" },
+    ],
+  })
 
   // Gives the seed account its password back, also after a failed test: the
   // next run signs in with it. A login that answers 401 means that the test
   // failed before the change.
   test.afterEach(async ({ playwright }) => {
+    await setPasswordChangeDue(false)
     const api = await playwright.request.newContext({
       baseURL: ADMIN_ORIGIN,
       extraHTTPHeaders: { Origin: ADMIN_ORIGIN },
@@ -287,5 +322,465 @@ test.describe("changing the own password", () => {
     } finally {
       await elsewhere.close()
     }
+  })
+
+  test("comes before every page when the account must change it", async ({
+    page,
+  }) => {
+    await setPasswordChangeDue(true)
+    await page.goto("/admin/login")
+    await page.getByLabel("E-mail-cím").fill(SEED_ACCOUNT.email)
+    await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    const forced = page.getByTestId("forced-password-change")
+    await expect(forced).toBeVisible()
+    // Also after a page load, at any address.
+    await page.goto("/admin/labels")
+    await expect(forced).toBeVisible()
+    await expect(page.getByRole("table")).toHaveCount(0)
+
+    const next = forced.locator('input[name="new_password"]')
+    const repeated = forced.locator('input[name="repeated_password"]')
+    const submit = forced.getByRole("button", { name: "Jelszó módosítása" })
+    // The old password again is refused at its input (ADR 0061 §1).
+    await forced
+      .locator('input[name="current_password"]')
+      .fill(SEED_ACCOUNT.password)
+    await next.fill(SEED_ACCOUNT.password)
+    await repeated.fill(SEED_ACCOUNT.password)
+    await submit.click()
+    await expect(
+      forced.getByText("Az új jelszó nem lehet ugyanaz, mint a jelenlegi.")
+    ).toBeVisible()
+    await expect(next).toHaveAttribute("aria-invalid", "true")
+
+    await next.fill(NEW_PASSWORD)
+    await repeated.fill(NEW_PASSWORD)
+    await submit.click()
+    // The page that was asked for, in the same session.
+    await expect(page.getByRole("table")).toBeVisible()
+    await expect(page.getByText("A jelszavad megváltozott.")).toBeVisible()
+    await expect(forced).toHaveCount(0)
+  })
+})
+
+test.describe("changing the own account", () => {
+  /** The save's endpoint. */
+  const ACCOUNT = "/api/admin/account"
+  /** What the test changes the account to, the same on every run. */
+  const CHANGED = { name: "Minta Olga", email: "e2e-changed@example.org" }
+
+  // A wrong current password answers 401, which Chromium logs.
+  test.use({ expectedHttpErrors: [{ status: 401, path: ACCOUNT }] })
+
+  // Gives the seed account its name and address back, as the hook above does
+  // with the password. A login that answers 401 means that the address is
+  // still the seed's.
+  test.afterEach(async ({ playwright }) => {
+    const api = await playwright.request.newContext({
+      baseURL: ADMIN_ORIGIN,
+      extraHTTPHeaders: { Origin: ADMIN_ORIGIN },
+    })
+    const { name, email, password } = SEED_ACCOUNT
+    try {
+      const login = await api.post("/api/admin/auth/token", {
+        data: { email: CHANGED.email, password },
+      })
+      if (login.status() === 401) {
+        return
+      }
+      const { token } = (await login.json()) as { token: string }
+      const headers = { Authorization: `Bearer ${token}` }
+      // The save states the version of the account that it replaces (ADR 0064).
+      const me = await api.get(ME, { headers })
+      const { version } = (await me.json()) as { version: string }
+      const restored = await api.put(ACCOUNT, {
+        headers,
+        data: { name, email, current_password: password, version },
+      })
+      expect(restored.status()).toBe(200)
+    } finally {
+      await api.dispose()
+    }
+  })
+
+  test("saves a new name and address with the current password, and signs in with the new address", async ({
+    page,
+  }) => {
+    await signIn(page)
+    const menu = page.getByRole("button", { name: "Profil" })
+    // „Próba Adminisztrátor”: initials, no image (parity AUTH-08).
+    await expect(menu).toHaveText("PA")
+    await menu.click()
+    await page.getByRole("menuitem", { name: "Fiókom" }).click()
+    const form = page.getByTestId("account-page")
+    const password = form.locator('input[name="current_password"]')
+    const save = form.getByRole("button", { name: "Mentés" })
+    await expect(form.locator('input[name="email"]')).toHaveValue(
+      SEED_ACCOUNT.email
+    )
+    await expect(password).toHaveCount(0)
+
+    await form.locator('input[name="name"]').fill(CHANGED.name)
+    await form.locator('input[name="email"]').fill(CHANGED.email)
+    await password.fill("not the password")
+    await save.click()
+    await expect(form.getByText("A jelenlegi jelszó hibás.")).toBeVisible()
+    await expect(password).toHaveAttribute("aria-invalid", "true")
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+
+    await password.fill(SEED_ACCOUNT.password)
+    await save.click()
+    await expect(page.getByText("A fiókod adatait elmentettük.")).toBeVisible()
+    await expect(menu).toHaveText("MO")
+    await expect(password).toHaveCount(0)
+
+    // This session holds, and the next sign-in takes the new address.
+    await page.goto("/admin/about")
+    await expect(page.getByTestId("about-page")).toBeVisible()
+    await page.goto("/admin/login")
+    await page.getByLabel("E-mail-cím").fill(CHANGED.email)
+    await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByTestId("dashboard")).toBeVisible()
+  })
+})
+
+test.describe("turning two-factor sign-in on and off", () => {
+  /** The turn-on's endpoint. */
+  const CONFIRM = "/api/admin/account/totp/confirm"
+  /** The turn-off's endpoint. */
+  const DISABLE = "/api/admin/account/totp/disable"
+  /** The request for a new set of recovery codes. */
+  const RECOVERY_CODES = "/api/admin/account/totp/recovery-codes"
+  /** The sign-in's code step (ADR 0006 §4). */
+  const TOTP = "/api/admin/auth/totp"
+
+  // A wrong password of a set-up and a wrong code of a turn-off or of the
+  // sign-in answer 401, which Chromium logs. Several answers, so in
+  // Playwright's `[value, options]` form (session-expiry.spec.ts says why).
+  test.use({
+    expectedHttpErrors: [
+      [
+        { status: 401, path: CONFIRM },
+        { status: 401, path: DISABLE },
+        { status: 401, path: TOTP },
+      ],
+      { scope: "test" },
+    ],
+  })
+
+  // Turns two-factor off for the seed account, also after a failed test,
+  // and deletes its recovery codes, as a turn-off does. Every later test and
+  // run signs in with the seed account through `signIn`, which types no
+  // code. No admin route turns it off without a code.
+  test.afterEach(async () => {
+    await updateOneRow(
+      `WITH codes AS (DELETE FROM user_recovery_codes WHERE user_id = (SELECT id FROM users WHERE email = '${SEED_ACCOUNT.email}')) UPDATE users SET totp_secret_encrypted = NULL, totp_enabled_at = NULL, totp_last_step = NULL WHERE email = '${SEED_ACCOUNT.email}'`
+    )
+  })
+
+  test("the test's app computes the codes of RFC 6238", () => {
+    // RFC 6238 Appendix B, SHA-1, with the last six of its eight digits.
+    const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    for (const [seconds, code] of [
+      [59, "287082"],
+      [1_111_111_109, "081804"],
+      [1_111_111_111, "050471"],
+      [1_234_567_890, "005924"],
+      [2_000_000_000, "279037"],
+      [20_000_000_000, "353130"],
+    ] as const) {
+      expect(totpCode(secret, seconds * 1000)).toBe(code)
+    }
+    // A wrong code differs from the codes of two steps on each side.
+    const now = 1_111_111_109_000
+    const wrong = wrongTotpCode(secret, now)
+    for (const step of [-2, -1, 0, 1, 2]) {
+      expect(totpCode(secret, now + step * STEP_MS)).not.toBe(wrong)
+    }
+  })
+
+  /**
+   * Reads the recovery codes that „Fiókom” shows once, and hides them with
+   * „Elmentettem a kódokat”.
+   *
+   * @param section - the two-factor section.
+   * @returns the ten codes as shown, in two groups of five.
+   */
+  async function savedCodes(section: Locator): Promise<string[]> {
+    const shown = section.getByTestId("recovery-codes").getByRole("listitem")
+    await expect(shown).toHaveCount(10)
+    const codes = await shown.allTextContents()
+    for (const code of codes) {
+      expect(code).toMatch(/^[0-9a-hjkmnp-tv-z]{5}-[0-9a-hjkmnp-tv-z]{5}$/)
+    }
+    expect(new Set(codes).size).toBe(10)
+    await section.getByRole("button", { name: "Elmentettem a kódokat" }).click()
+    await expect(section.getByTestId("recovery-codes")).toHaveCount(0)
+    return codes
+  }
+
+  /**
+   * Signs the seed account out through the user menu, and in again with its
+   * password up to the code step.
+   *
+   * @param page - the signed-in page.
+   */
+  async function toCodeStep(page: Page) {
+    await page.getByRole("button", { name: "Profil" }).click()
+    await page.getByRole("menuitem", { name: "Kijelentkezés" }).click()
+    await expect(page.getByTestId("sign-in-page")).toBeVisible()
+    await page.getByLabel("E-mail-cím").fill(SEED_ACCOUNT.email)
+    await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByTestId("sign-in-code-step")).toBeVisible()
+  }
+
+  /**
+   * Turns two-factor on for the signed-in seed account on „Fiókom”, with its
+   * password and the first code (ADR 0069), and saves the first recovery
+   * codes.
+   *
+   * @param page - the signed-in page.
+   * @returns the shown key, as base32 text, and the first recovery codes.
+   */
+  async function turnOn(
+    page: Page
+  ): Promise<{ readonly secret: string; readonly codes: string[] }> {
+    await page.getByRole("button", { name: "Profil" }).click()
+    await page.getByRole("menuitem", { name: "Fiókom" }).click()
+    const section = page.getByTestId("two-factor")
+    await section.getByRole("button", { name: "Bekapcsolás" }).click()
+    const secret =
+      (await section.getByTestId("totp-secret").textContent()) ?? ""
+    expect(secret).toMatch(/^[A-Z2-7]{32}$/)
+    await section
+      .locator('input[name="current_password"]')
+      .fill(SEED_ACCOUNT.password)
+    await section
+      .locator('input[name="code"]')
+      .fill(totpCode(secret, Date.now()))
+    await section.getByRole("button", { name: "Megerősítés" }).click()
+    await expect(section).toContainText("be van kapcsolva")
+    return { secret, codes: await savedCodes(section) }
+  }
+
+  test("signs in with the password and then the code, and a wrong code keeps the code step", async ({
+    page,
+  }) => {
+    await signIn(page)
+    const { secret } = await turnOn(page)
+    await page.getByRole("button", { name: "Profil" }).click()
+    await page.getByRole("menuitem", { name: "Kijelentkezés" }).click()
+    await expect(page.getByTestId("sign-in-page")).toBeVisible()
+
+    // The password opens no session: the code step follows, with the
+    // two-factor cookie for five minutes.
+    const passwordStep = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/admin/auth/login"
+    )
+    await page.getByLabel("E-mail-cím").fill(SEED_ACCOUNT.email)
+    await page.getByLabel("Jelszó").fill(SEED_ACCOUNT.password)
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    const answered = await passwordStep
+    expect(await answered.json()).toEqual({ step: "totp" })
+    expect(await answered.headerValue("set-cookie")).toMatch(
+      /^__Host-admin_mfa=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=300$/
+    )
+    await expect(
+      page.getByRole("heading", { name: "Kétlépcsős azonosítás" })
+    ).toBeVisible()
+    const cookies = await page.context().cookies()
+    expect(cookies.map((cookie) => cookie.name)).not.toContain(SESSION_COOKIE)
+
+    // A wrong code is refused, and the step stays for the next one.
+    const code = page.getByLabel("Hatjegyű kód")
+    await code.fill(wrongTotpCode(secret, Date.now()))
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByRole("alert")).toContainText(
+      "A kód hibás, vagy már felhasználtad."
+    )
+    await expect(code).toHaveValue("")
+
+    // The turn-on used this step's code, so the app's next one signs in
+    // (ADR 0006 §6, "Replay" and "Clock skew").
+    const codeStep = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === TOTP && response.status() === 200
+    )
+    await code.fill(totpCode(secret, Date.now() + STEP_MS))
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    const signedIn = await codeStep
+    expect(await signedIn.json()).toEqual({ step: "done" })
+    await expect(page.getByTestId("dashboard")).toBeVisible()
+    const names = (await page.context().cookies()).map((cookie) => cookie.name)
+    expect(names).toContain(SESSION_COOKIE)
+    expect(names).not.toContain("__Host-admin_mfa")
+  })
+
+  test("turns it on with the password and the code of the shown key, and off with the password and a later code", async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.getByRole("button", { name: "Profil" }).click()
+    await page.getByRole("menuitem", { name: "Fiókom" }).click()
+    const section = page.getByTestId("two-factor")
+    await expect(section).toContainText("ki van kapcsolva")
+
+    await section.getByRole("button", { name: "Bekapcsolás" }).click()
+    await expect(
+      section.getByRole("img", { name: "QR-kód a hitelesítő alkalmazásnak" })
+    ).toBeVisible()
+    // As a person copies it into an app: the groups hold no spaces.
+    const secret =
+      (await section.getByTestId("totp-secret").textContent()) ?? ""
+    expect(secret).toMatch(/^[A-Z2-7]{32}$/)
+    const password = section.locator('input[name="current_password"]')
+    const code = section.locator('input[name="code"]')
+    const confirm = section.getByRole("button", { name: "Megerősítés" })
+    // A wrong password is refused at its input (ADR 0069), and the key
+    // stays on the page: the app that has read it goes on.
+    await password.fill(`${SEED_ACCOUNT.password}-rossz`)
+    await code.fill(totpCode(secret, Date.now()))
+    await confirm.click()
+    await expect(
+      section.getByText("A jelenlegi jelszó hibás.", { exact: false })
+    ).toBeVisible()
+    await expect(password).toHaveAttribute("aria-invalid", "true")
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(section.getByTestId("totp-secret")).toHaveText(secret)
+
+    const confirmed = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === CONFIRM &&
+        response.status() === 200
+    )
+    await password.fill(SEED_ACCOUNT.password)
+    await code.fill(totpCode(secret, Date.now()))
+    await confirm.click()
+    // The account's other sessions ended, and this browser has a new cookie.
+    expect(await (await confirmed).headerValue("set-cookie")).toMatch(
+      /^__Host-admin_session=[^;]+; HttpOnly; Secure; SameSite=Strict; Path=\/; Max-Age=7200$/
+    )
+    await expect(
+      page.getByText("Bekapcsoltad a kétlépcsős azonosítást.", { exact: false })
+    ).toBeVisible()
+    await expect(section).toContainText("be van kapcsolva")
+    await expect(section.getByTestId("totp-secret")).toHaveCount(0)
+    // The first recovery codes, shown once.
+    await savedCodes(section)
+
+    // A wrong code is refused at its input, and two-factor stays on.
+    const turnOff = section.getByRole("button", { name: "Kikapcsolás" })
+    await password.fill(SEED_ACCOUNT.password)
+    await code.fill(wrongTotpCode(secret, Date.now()))
+    await turnOff.click()
+    await expect(
+      section.getByText("A kód hibás, vagy már felhasználtad.", {
+        exact: false,
+      })
+    ).toBeVisible()
+    await expect(code).toHaveAttribute("aria-invalid", "true")
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+
+    // The turn-on used this step's code, so the app's next one turns it off
+    // (ADR 0006 §6, "Replay" and "Clock skew").
+    await code.fill(totpCode(secret, Date.now() + STEP_MS))
+    await turnOff.click()
+    await expect(
+      page.getByText("Kikapcsoltad a kétlépcsős azonosítást.", {
+        exact: false,
+      })
+    ).toBeVisible()
+    await expect(section).toContainText("ki van kapcsolva")
+
+    // This session holds through both changes.
+    await page.goto("/admin/about")
+    await expect(page.getByTestId("about-page")).toBeVisible()
+  })
+
+  test("a recovery code signs in once, a new set voids the old one, and a recovery code turns it off", async ({
+    page,
+  }) => {
+    await signIn(page)
+    const { secret, codes } = await turnOn(page)
+
+    // A recovery code in place of the app's code, typed as written down.
+    await toCodeStep(page)
+    await page
+      .getByRole("button", { name: "Helyreállító kódot használok" })
+      .click()
+    const recovery = page.getByLabel("Helyreállító kód")
+    await recovery.fill(codes[0].toUpperCase())
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByTestId("dashboard")).toBeVisible()
+
+    // The same code again is refused, and another of the set signs in.
+    await toCodeStep(page)
+    await page
+      .getByRole("button", { name: "Helyreállító kódot használok" })
+      .click()
+    await recovery.fill(codes[0])
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByRole("alert")).toContainText(
+      "A helyreállító kód hibás, vagy már felhasználtad."
+    )
+    // What was typed stays for a fix.
+    await expect(recovery).toHaveValue(codes[0])
+    await recovery.fill(codes[1].replace("-", ""))
+    await page.getByRole("button", { name: "Bejelentkezés" }).click()
+    await expect(page.getByTestId("dashboard")).toBeVisible()
+
+    // A new set with the password and the app's code; the session holds.
+    await page.getByRole("button", { name: "Profil" }).click()
+    await page.getByRole("menuitem", { name: "Fiókom" }).click()
+    const section = page.getByTestId("two-factor")
+    await section.getByRole("button", { name: "Új helyreállító kódok" }).click()
+    await section
+      .locator('input[name="current_password"]')
+      .fill(SEED_ACCOUNT.password)
+    // The turn-on used this step's code, so the app's next one.
+    await section
+      .locator('input[name="code"]')
+      .fill(totpCode(secret, Date.now() + STEP_MS))
+    const regenerated = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === RECOVERY_CODES
+    )
+    await section.getByRole("button", { name: "Új kódok kérése" }).click()
+    const answer = await regenerated
+    expect(answer.status()).toBe(200)
+    // No new cookie: every session holds.
+    expect(await answer.headerValue("set-cookie")).toBeNull()
+    await expect(
+      page.getByText("Új helyreállító kódokat kaptál", { exact: false })
+    ).toBeVisible()
+    const fresh = await savedCodes(section)
+    expect(fresh.filter((code) => codes.includes(code))).toEqual([])
+
+    // An old code no longer turns two-factor off; a new one does.
+    await section
+      .getByRole("button", { name: "Helyreállító kódot használok" })
+      .click()
+    const password = section.locator('input[name="current_password"]')
+    const turnOffWith = section.locator('input[name="recovery_code"]')
+    await password.fill(SEED_ACCOUNT.password)
+    await turnOffWith.fill(codes[2])
+    const turnOff = section.getByRole("button", { name: "Kikapcsolás" })
+    await turnOff.click()
+    await expect(
+      section.getByText("A helyreállító kód hibás, vagy már felhasználtad.", {
+        exact: false,
+      })
+    ).toBeVisible()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await turnOffWith.fill(fresh[9])
+    await turnOff.click()
+    await expect(
+      page.getByText("Kikapcsoltad a kétlépcsős azonosítást.", {
+        exact: false,
+      })
+    ).toBeVisible()
+    await expect(section).toContainText("ki van kapcsolva")
   })
 })

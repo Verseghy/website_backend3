@@ -3,7 +3,7 @@
 //! they answer `404 not_found`, and the list contract's refusals. A slice
 //! that adds a history calls [`assert_history_routes`] once.
 //!
-//! It expects `404` for a trashed record. The users and the site settings
+//! It expects `404` for a trashed record. The site settings have no trash and
 //! need a rule of their own there (recipe 14 step 1).
 
 use axum::http::{Method, StatusCode};

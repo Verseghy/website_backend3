@@ -13,9 +13,10 @@
 //! [`check_stored_password`] verifies it with the `bcrypt` crate, and a
 //! sign-in that it lets in stores an Argon2id hash of the same password in
 //! its place, on the sign-in's own `UPDATE` ([`AcceptedSignIn`],
-//! [`ActiveModel::record_sign_in`]). The pure decision of which verifier a
-//! stored value needs is [`crate::domain::password_hash`]; this module
-//! performs the verification.
+//! [`ActiveModel::record_sign_in`],
+//! [`ActiveModel::require_password_change`]). The pure decision of which
+//! verifier a stored value needs is [`crate::domain::password_hash`]; this
+//! module performs the verification.
 //!
 //! The functions that hash ([`hash_password`], [`check_stored_password`] and
 //! the others) block their thread for tens of milliseconds. Async code calls
@@ -41,31 +42,89 @@
 //! columns) are not content updates: they write no revision and leave
 //! `updated_at` and `updated_by` alone (ADR 0011 §4). That is why the
 //! `before_save` hook below does not stamp `updated_at` the way Loco's
-//! generated model does; the content write paths set it explicitly.
+//! generated model does; the content write paths set it explicitly: the user
+//! editor's create and edit ([`Model::create`], [`ActiveModel::edit`]) and the
+//! own account's name and e-mail address ([`Model::edit_own_account`]). Each
+//! writes the revision of the account ([`UserRevision`]) and its entry, which
+//! has no label, in one transaction. Their history reads an account through
+//! [`Trashable`].
+//!
+//! An account's roles and extra grants are content too (ADR 0011 §4): the
+//! user editor's edit replaces them, and writes `roles_changed` and
+//! `grants_changed` beside its `update` entry. Who may change them is
+//! `crate::domain::authz::check_grant_change`; [`Model::is_last_admin`]
+//! answers the one guard that the stored accounts decide.
+//!
+//! Whether an account is `active` is content as well: a snapshot has it, and
+//! ADR 0011 §4 does not list it among the account events. So
+//! [`Model::set_active`] saves it as the edit saves the other fields, with a
+//! revision, the audit columns and the `update` entry, and writes
+//! `user_deactivated` or `user_activated` beside that entry.
+//!
+//! The trash ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`]) is
+//! the one of every entity (`super::trash`, ADR 0011 §3), with what the
+//! accounts add to it (ADR 0006 §7): a delete also deactivates the account
+//! and ends its sessions, in the same `UPDATE`, and a restore makes it as
+//! active as its latest revision says it was before. Neither writes a
+//! revision. An anonymised account keeps its `deleted_at` but is never in the
+//! trash ([`Trashable::trash_condition`]), so it is neither listed there nor
+//! restored.
+//!
+//! An account's permanent delete is its anonymisation
+//! ([`ActiveModel::anonymise`] in `users/anonymise.rs`, ADR 0011 §6): the row
+//! stays, with its id and the name „Törölt felhasználó #<id>”, and loses its
+//! address, its credentials, its roles and grants and its own revisions, and
+//! its own sign-in and account entries lose their client address. It never
+//! goes through `super::trash::purge`, which deletes the row.
+//!
+//! An action's entry never takes the place of the save's own: ADR 0011 §5
+//! names the actions without saying so, and the maintainer's answer keeps
+//! both, about the same revision and with the same request id, so that the
+//! log's filter by an action finds every one of them and its filter by
+//! `update` every change ("Yes, two entries", research: DECISIONS R49
+//! (D210)). The edit and the state change both write the save's revision and
+//! entry first, then each action's entry about that revision.
 //!
 //! Revocation is [`ActiveModel::revoke_sessions`]: it increments
 //! `token_version` in one `UPDATE`, which ends every session of the account
 //! on its next request (ADR 0006 §2). Logout ([`ActiveModel::log_out`]) uses
-//! it, the own password change too ([`Model::change_password`]), and so will
-//! the other events of that section.
+//! it, the own password change ([`Model::change_password`]), the issue and
+//! the use of a reset link ([`ActiveModel::issue_reset_link`],
+//! [`Model::redeem_reset_link`]), the issue of a temporary password
+//! ([`ActiveModel::issue_temporary_password`]), the deactivation, the delete
+//! ([`ActiveModel::move_to_trash`], in its own statement) and turning
+//! two-factor sign-in on or off ([`Model::enable_two_factor`],
+//! [`Model::disable_two_factor`] in `users/two_factor.rs`) too, and so will the
+//! other events of that section.
 //!
 //! Sign-in ([`Model::authenticate`]) and the session token
 //! ([`Model::generate_session_token`]) live here too, with the activity
 //! entries that the sign-in and the logout write (ADR 0011 §5): a completed
 //! sign-in sets `last_login_at`, replaces a legacy bcrypt hash, and writes
-//! `login` ([`ActiveModel::record_sign_in`]); the rehash writes no entry of
-//! its own, because ADR 0011 §5 has no such action and the `login` entry
-//! already records the sign-in that made it. Every failed sign-in counts on
+//! `login` ([`ActiveModel::record_sign_in`]). One that goes on to the forced
+//! password change ([`ActiveModel::require_password_change`]) is complete
+//! only with the new password. One of an account with two-factor sign-in on
+//! records its password step ([`ActiveModel::record_password_step`]) and is
+//! complete only with the code ([`Model::sign_in_with_code`] in
+//! `users/two_factor.rs`). The rehash writes no entry of its own, because
+//! ADR 0011 §5 has no such action and the `login` entry already records the
+//! sign-in that made it. Every failed sign-in counts on
 //! the sign-in throttle, and one of a known account writes `login_failed`
 //! with it, and `account_locked` when it locks the account
 //! ([`record_failed_sign_in`]); a logout writes `logout`
 //! ([`ActiveModel::log_out`]), and the own password change
-//! `password_changed` ([`Model::change_password`]). Each entry is about the
-//! account (`entity` `users/<id>`, never a label: ADR 0011 §5 keeps names of
-//! people out of the log) and holds the request id and the client address of
-//! the request ([`RequestContext`]). The entries of a completed sign-in, a
-//! logout and a password change record a change of the account and are
-//! written on its transaction; a
+//! `password_changed` ([`Model::change_password`]). A reset link issued for an
+//! account writes `reset_link_issued` ([`ActiveModel::issue_reset_link`]), with
+//! the issuer as its actor, and its use `password_changed`
+//! ([`Model::redeem_reset_link`]), with the account. A temporary password
+//! issued for an account writes `temporary_password_issued`
+//! ([`ActiveModel::issue_temporary_password`]), with the issuer as its actor,
+//! or the system. Each entry is about the account (`entity` `users/<id>`,
+//! never a label: ADR 0011 §5 keeps names of people out of the log) and holds
+//! the request id and the client address of the request ([`RequestContext`]),
+//! but for the system's, which has no request. The entries of a completed
+//! sign-in, a logout and a password change record a change of the account and
+//! are written on its transaction; a
 //! failed sign-in changes nothing but its throttle counters, and its entries
 //! commit with them, on a transaction of their own (ADR 0011 §5). The
 //! [`Authenticable`] impl lets Loco's `JWTWithUser` extractor load the
@@ -77,6 +136,29 @@
 //! (ADR 0007 §5, "Fresh data").
 //! [`Model::seed_account`] creates the invented account of the development,
 //! test and E2E seed (`crate::domain::seed`) with its roles.
+//!
+//! **A credential's issuer at its use.** Both credentials that an
+//! `edit users` holder issues for another account name their issuer: a reset
+//! link in `password_reset_tokens.issued_by`, a temporary password in the
+//! account's own `temp_password_issued_by`, which the issue sets and every
+//! write that ends the temporary password clears with its expiry (the own
+//! password change and the use of a reset link; the CHECK
+//! `users_temp_password_issuer_pending` holds the code to it). The use of
+//! either asks the issue's rule again, on the account's locked row, with the
+//! grants and the states that both accounts have then
+//! (`Model::issued_credential_stands`, ADR 0062 §2, ADR 0070 §2): the
+//! redemption of a link, and the password step of a sign-in with a
+//! temporary password ([`ActiveModel::require_password_change`],
+//! [`ActiveModel::record_password_step`]), which a refusal turns into a
+//! failed sign-in, counted like a wrong password. Issuing a temporary
+//! password, like using a link, also ends the lock that failed sign-ins put
+//! on the account's e-mail address (ADR 0066 §3, ADR 0070 §3).
+//!
+//! The sign-in lock that failed sign-ins put on an account's address, and its
+//! end by an account manager, „Zárolás feloldása”, are [`Model::sign_in_lock`]
+//! and [`Model::clear_sign_in_lock`] (`users/sign_in_lock.rs`, ADR 0006 §5,
+//! ADR 0023 §3): an account event, with its `account_unlocked` entry and
+//! nothing else.
 //!
 //! The entity derives no serde (`[package.metadata.db.entity]` in
 //! `Cargo.toml`), so a [`Model`] can be neither a response nor a request
@@ -97,22 +179,41 @@ use super::{
     activity_log::{self, EntityRef, Entry, RequestContext},
     login_throttle,
     password_hashing::{Busy, PasswordHashing},
-    user_roles,
+    password_reset_tokens,
+    revisions::{self, Save},
+    roles,
+    stale_save::{self, BasedOn, Versioned},
+    trash::{self, Deletion, Trashable},
+    unique_index, user_permissions, user_recovery_codes, user_roles,
 };
 use crate::domain::{
     activity::{Action, Actor},
-    authz::AccountGrants,
+    authz::{AccountGrants, Role, credential_still_stands},
     email_address,
     password_hash::{
         self, DUMMY_BCRYPT_HASH, DUMMY_PASSWORD_HASH, PasswordHashKind, legacy_password_must_change,
     },
+    password_rule::is_same_password,
+    password_step::{PasswordState, PasswordStep, password_step},
+    recovery_codes::{self, RecoveryCode},
+    revision::Reason,
     seed::SeedAccount,
     session::{AUTH_TIME_CLAIM, AccountState, SCOPE_CLAIM, SessionScope, TOKEN_VERSION_CLAIM},
     throttle::{CountedFailure, Locked, ThrottleKey},
     totp::TotpSecret,
     totp_secret::{self, DecryptError, TotpEncryptionKey},
+    users::{OwnAccountInput, UserInput, UserRevision},
 };
 use crate::settings::LoginThrottleSettings;
+
+mod anonymise;
+mod sign_in_lock;
+mod two_factor;
+
+pub use two_factor::{
+    CodeInstants, CodeSignInOutcome, DisableOutcome, EnableOutcome, RegenerateOutcome,
+    ResetOutcome, SetUpCheck, StartOutcome, StoredSecretError,
+};
 
 /// The roles and the extra grants of the account `$1`, in one statement:
 /// each row carries either a `user_roles.role_id` or a
@@ -144,6 +245,10 @@ struct StoredGrant {
 /// entries about one (ADR 0011 §4, §5).
 pub const ENTITY_TYPE: &str = "users";
 
+/// The unique index on `lower(email)` over every account, trashed ones
+/// included (ADR 0011 §3).
+pub const EMAIL_INDEX: &str = "users_lower_email_key";
+
 /// `lower(email) = lower($1)`: the e-mail comparison of sign-in, written as
 /// the expression of the unique index `users_lower_email_key`.
 ///
@@ -152,7 +257,7 @@ pub const ENTITY_TYPE: &str = "users";
 /// sea-query's `ExprTrait` is imported only inside this function: it is
 /// implemented for every value that converts into an expression, and in a
 /// wider scope its `eq` would compete with `ColumnTrait::eq` and with
-/// `PartialEq::eq` (the warning in loco-rs 1.2.0's `prelude.rs`).
+/// `PartialEq::eq` (the warning in loco-rs 1.4.0's `prelude.rs`).
 fn lower_email_equals(email: &str) -> Expr {
     use sea_orm::sea_query::ExprTrait as _;
     Func::lower(Expr::col(Column::Email)).eq(Func::lower(email))
@@ -174,6 +279,21 @@ fn token_version_plus_one() -> Expr {
 /// that never signed in gets the transaction's start.
 fn latest_login_at() -> Expr {
     Func::greatest([Expr::col(Column::LastLoginAt), Expr::current_timestamp()]).into()
+}
+
+/// Every update of an account states the version that it is based on (ADR 0064).
+impl Versioned for Entity {
+    fn live_rows() -> sea_orm::Select<Self> {
+        Model::find_live()
+    }
+
+    fn id_column() -> Column {
+        Column::Id
+    }
+
+    fn updated_at_column() -> Column {
+        Column::UpdatedAt
+    }
 }
 
 #[async_trait::async_trait]
@@ -338,7 +458,8 @@ pub enum RevokeSessionsError {
     TokenVersionSet,
 }
 
-/// Why [`ActiveModel::record_sign_in`] refused an account before it wrote
+/// Why [`ActiveModel::record_sign_in`] or
+/// [`ActiveModel::require_password_change`] refused an account before it wrote
 /// anything. Both are programming errors of the caller, never of the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RecordSignInError {
@@ -381,12 +502,30 @@ pub enum SignInOutcome {
     /// session. Boxed: a whole account row is some 300 bytes, and the other
     /// outcomes are an id or nothing (clippy's `large_enum_variant`).
     Accepted(Box<AcceptedSignIn>),
+    /// The password is right, but the account must set a new one before it
+    /// may start a full session ([`password_step`]): the browser gets a
+    /// `password_change` session, a script none (ADR 0006 §3, §4).
+    MustChangePassword(Box<AcceptedSignIn>),
+    /// The password is right and the account has two-factor sign-in on: the
+    /// TOTP step comes next, and only it opens a session (ADR 0006 §4,
+    /// "Order of steps"). The browser gets an `mfa` token, and the password
+    /// step is recorded without completing the sign-in
+    /// ([`ActiveModel::record_password_step`]). A script's sign-in checks the
+    /// code that came with the password when it records the sign-in
+    /// ([`ActiveModel::record_sign_in_with_code`]), and refuses one without
+    /// a code like a wrong password (ADR 0006 §3).
+    TwoFactorDue {
+        /// The sign-in whose password was right. Boxed, as in
+        /// [`SignInOutcome::Accepted`].
+        sign_in: Box<AcceptedSignIn>,
+        /// What the password rules decided, which the TOTP step applies
+        /// once the code is right: the full session or the forced password
+        /// change first.
+        step: PasswordStep,
+    },
     /// A live account has the address, but the sign-in failed: the password
-    /// is wrong, the account has none yet, it is inactive, or, until the
-    /// two-factor step and the forced password change of ADR 0006 §4 exist,
-    /// it has two-factor on, must change its password, or signed in with a
-    /// legacy password that ADR 0006 §6 sends to the password change
-    /// (research: DECISIONS R15 (D74); [`legacy_password_must_change`]).
+    /// is wrong, the account has none yet, it is inactive, or its temporary
+    /// password has expired.
     Refused {
         /// The account's id, for its activity entries
         /// ([`record_failed_sign_in`]).
@@ -405,18 +544,23 @@ pub enum SignInOutcome {
 }
 
 impl SignInOutcome {
-    /// The account that may start a session, if the sign-in succeeded.
+    /// The account that may start a full session, if the sign-in is
+    /// complete.
     #[must_use]
     pub fn accepted(self) -> Option<Model> {
         match self {
             Self::Accepted(sign_in) => Some(sign_in.user),
-            Self::Refused { .. } | Self::UnknownAccount | Self::Busy(_) => None,
+            Self::MustChangePassword(_)
+            | Self::TwoFactorDue { .. }
+            | Self::Refused { .. }
+            | Self::UnknownAccount
+            | Self::Busy(_) => None,
         }
     }
 }
 
-/// A sign-in that [`Model::authenticate`] accepted: the account as the
-/// sign-in checked it, and the new hash that replaces a legacy one.
+/// A sign-in whose password [`Model::authenticate`] found right: the account
+/// as the sign-in checked it, and the new hash that replaces a legacy one.
 // `Debug` prints both hashes, as `Model`'s own does: for test assertions
 // only, never for logging.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,11 +576,14 @@ pub struct AcceptedSignIn {
 }
 
 impl IntoActiveModel<ActiveModel> for AcceptedSignIn {
-    /// The active model that [`ActiveModel::record_sign_in`] takes for this
-    /// sign-in: the checked account, every column unchanged but
-    /// `password_hash`, which holds the rehash of a legacy password.
+    /// The active model that [`ActiveModel::record_sign_in`],
+    /// [`ActiveModel::require_password_change`],
+    /// [`ActiveModel::record_password_step`] and
+    /// [`ActiveModel::record_sign_in_with_code`] take for this sign-in: the
+    /// checked account, every column unchanged but `password_hash`, which
+    /// holds the rehash of a legacy password.
     ///
-    /// `record_sign_in` writes the rehash in its one `UPDATE`, which matches
+    /// Each writes the rehash in its one `UPDATE`, which matches
     /// the row only while it still has the `token_version` that the sign-in
     /// checked. A password that an `edit users` holder replaced in the
     /// meantime ended every session, and so moved the version (ADR 0006 §2):
@@ -449,6 +596,23 @@ impl IntoActiveModel<ActiveModel> for AcceptedSignIn {
         }
         active
     }
+}
+
+/// What [`Model::check_password_change`] found for an own password change
+/// (ADR 0006 §6).
+// `Debug` prints the new hash: for test assertions only, never for logging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordChangeCheck {
+    /// The current password is right, and the new one may replace it.
+    Accepted {
+        /// The new password's Argon2id hash, for [`Model::change_password`].
+        password_hash: String,
+    },
+    /// The current password is wrong, whatever the new one is.
+    WrongCurrent,
+    /// The current password is right, and the new one is the same again,
+    /// which a forced change refuses (ADR 0061 §1).
+    Unchanged,
 }
 
 /// The activity entry of the account event `action` about the account
@@ -532,8 +696,14 @@ const NO_ACCOUNT_ID: i64 = 0;
 /// entries whose actor the account is.
 ///
 /// The own password change records a wrong current password with it too
-/// (ADR 0023 §3). The actor stays the system there: whoever guesses with a
-/// session is not known to be the account's owner.
+/// (ADR 0023 §3), with the same entries and the system as their actor: whoever
+/// guesses with a session is not known to be the account's owner. The
+/// maintainer decided so, also for the own e-mail change and for turning
+/// two-factor sign-in off (research: DECISIONS R43 (D192)), and turning it on
+/// asks for the password the same way (ADR 0069).
+///
+/// The use of a reset link that cannot be used counts with it too, without an
+/// account and so without an entry: it is no failed sign-in of the account.
 ///
 /// A transaction does not compile:
 ///
@@ -558,8 +728,9 @@ const NO_ACCOUNT_ID: i64 = 0;
 /// # Errors
 ///
 /// [`ModelError::DbErr`] when the failure cannot be counted, for a known and
-/// an unknown address alike. The caller answers `500`, never the `401`: an
-/// attempt that is not counted must not learn that its password was wrong.
+/// an unknown address alike. The caller answers `500`, or `503 server_busy`
+/// when the pool gave no connection in time, and never the `401`: an attempt
+/// that is not counted must not learn that its password was wrong.
 /// `entity_id` has no foreign key (one column serves every table), so
 /// nothing checks that the id names an account: pass only the id that
 /// [`Model::authenticate`] found.
@@ -627,11 +798,12 @@ impl ActiveModel {
     /// - `request`: the request id and the client address of the sign-in.
     ///
     /// Call it only when the full `admin`-scope session is issued
-    /// (ADR 0006 §4, "`last_login_at`"), by the browser's sign-in or by a
-    /// script's (`/auth/token`, ADR 0006 §3): a session of another scope is
-    /// not a completed sign-in. Build the active model from the
-    /// [`AcceptedSignIn`] (`into_active_model`), whose `token_version` is the
-    /// `tv` of the token the sign-in issues.
+    /// (ADR 0006 §4, "`last_login_at`"), by the browser's sign-in, by a
+    /// script's (`/auth/token`, ADR 0006 §3) or by the forced password change:
+    /// a session of another scope is not a completed sign-in. Build the
+    /// active model from the [`AcceptedSignIn`] (`into_active_model`), or
+    /// from the account that [`Model::change_password`] returned, whose
+    /// `token_version` is the `tv` of the token that is issued.
     ///
     /// **The account must still be the one that was checked.** The `UPDATE`
     /// matches the row only while it is live (neither in the trash nor
@@ -685,9 +857,154 @@ impl ActiveModel {
     /// [`activity_log::record`] when the entry is refused; the caller then
     /// drops `txn`, which rolls `last_login_at` back.
     pub async fn record_sign_in(
-        mut self,
+        self,
         txn: &DatabaseTransaction,
         request: RequestContext,
+    ) -> ModelResult<Option<Model>> {
+        let Some(user) = self.store_sign_in(txn, Some(latest_login_at())).await? else {
+            return Ok(None);
+        };
+        activity_log::record(
+            txn,
+            Actor::User(user.id),
+            account_entry(Action::Login, user.id, request),
+        )
+        .await?;
+        Ok(Some(user))
+    }
+
+    /// Records on `txn` that this sign-in goes on to the forced password
+    /// change (ADR 0006 §4, §6): sets `must_change_password` and stores the
+    /// rehash of a legacy password, and returns the account as stored
+    /// afterwards, or `None` when the sign-in may not go on: the account
+    /// changed since its password was checked, as
+    /// [`ActiveModel::record_sign_in`] says, or its password is a temporary
+    /// one whose issuer could not issue it now
+    /// (`Model::temporary_password_stands`, ADR 0070 §2). The caller then
+    /// rolls `txn` back, which takes back what the `UPDATE` wrote, and counts
+    /// the sign-in as a failed one, like a wrong password.
+    ///
+    /// - `txn`: the transaction of the sign-in's writes. The caller commits
+    ///   it.
+    ///
+    /// The flag goes with the rehash: once a short legacy password has an
+    /// Argon2id hash, nothing else tells the next sign-in that it is short.
+    /// [`Model::change_password`] clears it.
+    ///
+    /// The sign-in is not complete, so `last_login_at` stays and no entry is
+    /// written. An account event too: no revision, and `updated_at` and
+    /// `updated_by` stay (ADR 0011 §4).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ActiveModel::record_sign_in`], but for the entry's, and
+    /// those of `Model::temporary_password_stands`.
+    pub async fn require_password_change(
+        mut self,
+        txn: &DatabaseTransaction,
+    ) -> ModelResult<Option<Model>> {
+        self.must_change_password = ActiveValue::Set(true);
+        self.store_password_step(txn).await
+    }
+
+    /// Records on `txn` the password step of a sign-in that the TOTP step
+    /// completes (ADR 0006 §4, "Order of steps"): stores the rehash of a
+    /// legacy password and what the password rules decided, and returns the
+    /// account as stored afterwards, or `None` when the sign-in may not go
+    /// on, as [`ActiveModel::require_password_change`] says: the account
+    /// changed since its password was checked, or its temporary password's
+    /// issuer could not issue it now (ADR 0070 §2). The caller rolls `txn`
+    /// back then.
+    ///
+    /// - `txn`: the transaction of the password step's writes. The caller
+    ///   commits it. It resets no throttle counter: the sign-in is not
+    ///   complete, and a reset here would give every password step five more
+    ///   guesses of the code (`login_throttle::reset`).
+    /// - `step`: what [`password_step`] decided for the right password.
+    ///
+    /// `must_change_password` becomes `true` for
+    /// [`PasswordStep::ChangePassword`], as
+    /// [`ActiveModel::require_password_change`] sets it, and `false` for
+    /// [`PasswordStep::Done`], which [`password_step`] decides only for an
+    /// account whose flag is not set, so the value stays. Either way the
+    /// `UPDATE` has a column to set, and the TOTP step reads the decision
+    /// from the row: it has no password at hand to tell a short legacy one by
+    /// (ADR 0006 §6), and the flag goes with the rehash for the reason that
+    /// [`ActiveModel::require_password_change`] gives.
+    ///
+    /// The issue's rule is asked here, at the password step, and not again at
+    /// the code step, which judges the temporary password's expiry at this
+    /// step's instant too ([`CodeInstants::password_checked`], ADR 0061 §2;
+    /// ADR 0070 §2).
+    ///
+    /// The sign-in is not complete, so `last_login_at` stays and no entry is
+    /// written; `token_version` stays too, so the `mfa` token that the
+    /// password step issues names this version. An account event: no
+    /// revision, and `updated_at` and `updated_by` stay (ADR 0011 §4).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ActiveModel::require_password_change`].
+    pub async fn record_password_step(
+        mut self,
+        txn: &DatabaseTransaction,
+        step: PasswordStep,
+    ) -> ModelResult<Option<Model>> {
+        self.must_change_password = ActiveValue::Set(step == PasswordStep::ChangePassword);
+        self.store_password_step(txn).await
+    }
+
+    /// The write of a sign-in's password step that opens no full session yet
+    /// ([`ActiveModel::require_password_change`],
+    /// [`ActiveModel::record_password_step`]): [`ActiveModel::store_sign_in`]
+    /// without `last_login_at`, then, for a temporary password, the issue's
+    /// rule again on the row that the `UPDATE` has locked (ADR 0070 §2).
+    ///
+    /// - `txn`: the transaction of the password step's writes.
+    ///
+    /// A stored `temp_password_expires_at` means that the right password is
+    /// the account's pending temporary password: the issue replaced the
+    /// account's one password with it, every write that ends it clears the
+    /// expiry, and [`password_step`] has already refused one that expired.
+    /// The `UPDATE` matched the `token_version` that the sign-in checked, so
+    /// it is the temporary password whose hash the sign-in verified, and not
+    /// one issued since.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ActiveModel::store_sign_in`] and
+    /// [`Model::temporary_password_stands`].
+    async fn store_password_step(self, txn: &DatabaseTransaction) -> ModelResult<Option<Model>> {
+        let Some(user) = self.store_sign_in(txn, None).await? else {
+            return Ok(None);
+        };
+        if user.temp_password_expires_at.is_some() && !user.temporary_password_stands(txn).await? {
+            return Ok(None);
+        }
+        Ok(Some(user))
+    }
+
+    /// The one `UPDATE` of every write of a sign-in, which matches only the
+    /// account as the sign-in checked it: that of
+    /// [`ActiveModel::record_sign_in`], that of
+    /// [`ActiveModel::require_password_change`] and
+    /// [`ActiveModel::record_password_step`] (through
+    /// [`ActiveModel::store_password_step`]), and the code step's write of
+    /// the forced password change in [`Model::sign_in_with_code`] and
+    /// [`Model::sign_in_with_recovery_code`], which asks a temporary
+    /// password's issuer no more: the password step asked it (ADR 0070 §2).
+    ///
+    /// - `txn`: the transaction of the sign-in's writes.
+    /// - `last_login_at`: the column's new value, for a completed sign-in.
+    ///
+    /// # Errors
+    ///
+    /// A [`RecordSignInError`] before any query, and [`ModelError::DbErr`]
+    /// when the statement fails.
+    async fn store_sign_in(
+        mut self,
+        txn: &DatabaseTransaction,
+        last_login_at: Option<Expr>,
     ) -> ModelResult<Option<Model>> {
         let id = match self.id {
             ActiveValue::Set(id) | ActiveValue::Unchanged(id) => id,
@@ -704,28 +1021,19 @@ impl ActiveModel {
         // The id addresses the row; it is never part of the `SET` list. The
         // `token_version` is `Unchanged`, so it is not part of it either.
         self.id = ActiveValue::NotSet;
-        let Some(user) = Entity::update_many()
-            .set(self)
-            .col_expr(Column::LastLoginAt, latest_login_at())
+        let mut update = Entity::update_many().set(self);
+        if let Some(last_login_at) = last_login_at {
+            update = update.col_expr(Column::LastLoginAt, last_login_at);
+        }
+        let updated = update
             .filter(Column::Id.eq(id))
             .filter(Column::DeletedAt.is_null())
             .filter(Column::AnonymisedAt.is_null())
             .filter(Column::Active.eq(true))
             .filter(Column::TokenVersion.eq(token_version))
             .exec_with_returning(txn)
-            .await?
-            .into_iter()
-            .next()
-        else {
-            return Ok(None);
-        };
-        activity_log::record(
-            txn,
-            Actor::User(id),
-            account_entry(Action::Login, id, request),
-        )
-        .await?;
-        Ok(Some(user))
+            .await?;
+        Ok(updated.into_iter().next())
     }
 
     /// Logs the account out on `txn`: ends every session of the account
@@ -757,6 +1065,137 @@ impl ActiveModel {
             txn,
             Actor::User(user.id),
             account_entry(Action::Logout, user.id, request),
+        )
+        .await?;
+        Ok(user)
+    }
+
+    /// Issues a one-time reset link for the account on `txn`: ends every
+    /// session of the account ([`ActiveModel::revoke_sessions`]), voids its
+    /// unused links, stores the new one and writes the `reset_link_issued`
+    /// entry, and returns the stored link (ADR 0006 §2, §5; ADR 0011 §5).
+    ///
+    /// - `self`: the account, from [`Model::lock_live_by_id`], without changes.
+    /// - `txn`: the transaction of the issue, which the caller commits, or
+    ///   drops on any error.
+    /// - `issuer`: who issues the link, the entry's actor. The caller has
+    ///   asked `crate::domain::authz::check_credential_issue` whether they may.
+    /// - `token_sha256`: the SHA-256 of the link's token.
+    /// - `expires_at`: when the link stops working, from the app clock.
+    /// - `request`: the request id and the issuer's client address.
+    ///
+    /// The password stays, so it signs the person in until the link is used.
+    /// Like every account event, the issue writes no revision and leaves
+    /// `updated_at` and `updated_by` alone (ADR 0011 §4). The revocation comes
+    /// first: its row lock makes two issues for one account run one after the
+    /// other, so the later one voids the earlier one's link.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ActiveModel::revoke_sessions`] and
+    /// [`activity_log::record`], and [`ModelError::DbErr`] when another
+    /// statement fails.
+    pub async fn issue_reset_link(
+        self,
+        txn: &DatabaseTransaction,
+        issuer: Actor,
+        token_sha256: [u8; 32],
+        expires_at: DateTime<Utc>,
+        request: RequestContext,
+    ) -> ModelResult<password_reset_tokens::Model> {
+        let user = self.revoke_sessions(txn).await?;
+        password_reset_tokens::Model::void_unused(txn, user.id).await?;
+        let link =
+            password_reset_tokens::Model::store(txn, issuer, user.id, token_sha256, expires_at)
+                .await?;
+        activity_log::record(
+            txn,
+            issuer,
+            account_entry(Action::ResetLinkIssued, user.id, request),
+        )
+        .await?;
+        Ok(link)
+    }
+
+    /// Gives the account a temporary password on `txn`: stores its hash with
+    /// `must_change_password`, its expiry and its issuer, ends every session
+    /// of the account ([`ActiveModel::revoke_sessions`], in the same
+    /// `UPDATE`), voids its unused reset links, ends the lock that failed
+    /// sign-ins put on its e-mail address and writes the
+    /// `temporary_password_issued` entry, and returns the account as stored
+    /// afterwards (ADR 0006 §2, §5; ADR 0011 §5; ADR 0070).
+    ///
+    /// - `self`: the account, without changes, locked on `txn`: from
+    ///   [`Model::lock_live_by_id`], or the row that `txn` has just inserted
+    ///   ([`Model::create_with_grants`], as the `create_account` task does),
+    ///   which no other transaction sees before the commit.
+    /// - `txn`: the transaction of the issue, which the caller commits, or
+    ///   drops on any error.
+    /// - `issuer`: who issues it, the entry's actor and the stored
+    ///   `temp_password_issued_by`: an account, which the caller has asked
+    ///   `crate::domain::authz::check_credential_issue` about, or
+    ///   [`Actor::System`] for the `create_account` task (parity AUTH-09),
+    ///   stored as NULL.
+    /// - `password_hash`: the Argon2id hash of the temporary password
+    ///   ([`hash_password`] of `crate::domain::credentials::TemporaryPassword`).
+    /// - `expires_at`: from when the password opens nothing, from the app
+    ///   clock (`admin_auth.temp_password_ttl_secs` after the issue).
+    /// - `request`: the request id and the issuer's client address, or none
+    ///   for the system.
+    ///
+    /// The old password stops working at once, unlike with a reset link: the
+    /// account has one password. The first sign-in with the new one opens
+    /// only the forced password change (`crate::domain::password_step`), which
+    /// takes another password and clears the temporary password's columns
+    /// again ([`Model::change_password`], ADR 0061). Every sign-in with it
+    /// first asks the issue's rule again with the issuer that this stores
+    /// ([`ActiveModel::require_password_change`], ADR 0070 §2). A deactivated
+    /// account gets it and stays deactivated.
+    ///
+    /// The lock that failed sign-ins put on the account's e-mail address ends
+    /// here, as after a used reset link ([`login_throttle::end_lock`] of the
+    /// address as stored now, under the row lock; ADR 0066 §3, ADR 0070 §3;
+    /// research: DECISIONS R53 (D232)), so that the person signs in with the
+    /// new password at once. The failures of client addresses stay, and no
+    /// `account_unlocked` entry is written: `temporary_password_issued`
+    /// records the issue, and that action stays the unlock from the account's
+    /// page.
+    ///
+    /// Like every account event, the issue writes no revision and leaves
+    /// `updated_at` and `updated_by` alone (ADR 0011 §4). The `UPDATE` comes
+    /// first, so two issues for one account run one after the other on its
+    /// row lock, as two reset links do.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ActiveModel::revoke_sessions`] and
+    /// [`activity_log::record`], and [`ModelError::DbErr`] when another
+    /// statement fails, the foreign key's refusal of an issuer that is no
+    /// account included. Nothing is changed once `txn` is dropped.
+    pub async fn issue_temporary_password(
+        mut self,
+        txn: &DatabaseTransaction,
+        issuer: Actor,
+        password_hash: String,
+        expires_at: DateTime<Utc>,
+        request: RequestContext,
+    ) -> ModelResult<Model> {
+        self.password_hash = ActiveValue::Set(Some(password_hash));
+        self.must_change_password = ActiveValue::Set(true);
+        self.temp_password_expires_at = ActiveValue::Set(Some(expires_at.into()));
+        self.temp_password_issued_by = ActiveValue::Set(issuer.user_id());
+        let user = self.revoke_sessions(txn).await?;
+        password_reset_tokens::Model::void_unused(txn, user.id).await?;
+        // The address as stored now, under the account's row lock. An
+        // account without one is anonymised, and `lock_live_by_id` has
+        // refused it.
+        if let Some(email) = user.email.as_deref() {
+            login_throttle::end_lock(txn, &ThrottleKey::email(email)).await?;
+        }
+        activity_log::record(
+            txn,
+            issuer,
+            account_entry(Action::TemporaryPasswordIssued, user.id, request),
         )
         .await?;
         Ok(user)
@@ -802,7 +1241,32 @@ impl ActiveModel {
     /// [`ModelError::EntityNotFound`] when no row has the id (accounts are
     /// anonymised, never deleted, so a stored row's id always matches).
     /// [`ModelError::DbErr`] when the statement fails.
-    pub async fn revoke_sessions<C>(mut self, db: &C) -> ModelResult<Model>
+    pub async fn revoke_sessions<C>(self, db: &C) -> ModelResult<Model>
+    where
+        C: ConnectionTrait,
+    {
+        self.revoke_sessions_stamping(db, None).await
+    }
+
+    /// [`ActiveModel::revoke_sessions`], which also sets `stamp`, if any, to
+    /// `CURRENT_TIMESTAMP` in the same `UPDATE`: an account event whose
+    /// column records when it happened, from PostgreSQL's clock, as every
+    /// stored audit instant (research: DECISIONS R15, D90), so that it equals
+    /// the instant of the event's activity entry on the same transaction.
+    ///
+    /// - `db`: the connection or transaction to write to.
+    /// - `stamp`: the column of the event's instant, such as
+    ///   `totp_enabled_at` when two-factor sign-in is turned on; `None` for
+    ///   an event without one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ActiveModel::revoke_sessions`].
+    async fn revoke_sessions_stamping<C>(
+        mut self,
+        db: &C,
+        stamp: Option<Column>,
+    ) -> ModelResult<Model>
     where
         C: ConnectionTrait,
     {
@@ -815,9 +1279,13 @@ impl ActiveModel {
         }
         // The id addresses the row; it is never part of the `SET` list.
         self.id = ActiveValue::NotSet;
-        Entity::update_many()
+        let mut update = Entity::update_many()
             .set(self)
-            .col_expr(Column::TokenVersion, token_version_plus_one())
+            .col_expr(Column::TokenVersion, token_version_plus_one());
+        if let Some(column) = stamp {
+            update = update.col_expr(column, Expr::current_timestamp());
+        }
+        update
             .filter(Column::Id.eq(id))
             .exec_with_returning(db)
             .await?
@@ -877,7 +1345,8 @@ fn verify_both_dummies(password: &str) {
 ///
 /// - `user`: the live account with the typed address, or `None`.
 /// - `password`: the password as typed.
-/// - `force_change_short_legacy_password`: as `authenticate` takes it.
+/// - `force_change_short_legacy_password` and `now`: as `authenticate` takes
+///   them.
 ///
 /// Every path computes exactly one bcrypt and one Argon2id hash.
 ///
@@ -888,6 +1357,7 @@ fn check_sign_in(
     user: Option<Model>,
     password: &str,
     force_change_short_legacy_password: bool,
+    now: DateTime<Utc>,
 ) -> ModelResult<SignInOutcome> {
     let Some(user) = user else {
         verify_both_dummies(password);
@@ -899,11 +1369,19 @@ fn check_sign_in(
     let legacy = check == PasswordCheck::MatchesLegacy;
     let short_legacy =
         legacy && legacy_password_must_change(password, force_change_short_legacy_password);
-    let may_sign_in = user.active
-        && user.totp_enabled_at.is_none()
-        && !user.must_change_password
-        && !short_legacy;
-    let accepted = check.matched() && may_sign_in;
+    let state = PasswordState {
+        must_change: user.must_change_password,
+        temporary_until: user.temp_password_expires_at.map(|until| until.to_utc()),
+        short_legacy,
+    };
+    // `None`: the sign-in fails. Two-factor changes nothing here: the
+    // password rules decide the same step, which the TOTP step applies
+    // (ADR 0006 §4, "Order of steps"), and the cost stays the same.
+    let step = if check.matched() && user.active {
+        password_step(state, now)
+    } else {
+        None
+    };
     // `Fails` has run both kinds; a match has run its own kind only.
     let rehashed_password = match check {
         PasswordCheck::Fails => None,
@@ -911,22 +1389,45 @@ fn check_sign_in(
             verify_dummy_legacy_password(password);
             None
         }
-        PasswordCheck::MatchesLegacy if accepted => Some(hash_password(password)?),
+        PasswordCheck::MatchesLegacy if step.is_some() => Some(hash_password(password)?),
         PasswordCheck::MatchesLegacy => {
             verify_dummy_password(password);
             None
         }
     };
-    Ok(if accepted {
-        SignInOutcome::Accepted(Box::new(AcceptedSignIn {
-            user,
-            rehashed_password,
-        }))
-    } else {
-        SignInOutcome::Refused {
+    let Some(step) = step else {
+        return Ok(SignInOutcome::Refused {
             account_id: user.id,
-        }
+        });
+    };
+    let two_factor = user.totp_enabled_at.is_some();
+    let sign_in = Box::new(AcceptedSignIn {
+        user,
+        rehashed_password,
+    });
+    if two_factor {
+        return Ok(SignInOutcome::TwoFactorDue { sign_in, step });
+    }
+    Ok(match step {
+        PasswordStep::Done => SignInOutcome::Accepted(sign_in),
+        PasswordStep::ChangePassword => SignInOutcome::MustChangePassword(sign_in),
     })
+}
+
+/// Whether `current` is the password of `stored`, at the same cost either
+/// way: one bcrypt and one Argon2id hash. It blocks.
+///
+/// - `stored`: the account's `users.password_hash`.
+/// - `current`: the current password as typed.
+fn check_current_password(stored: Option<&str>, current: &str) -> bool {
+    let check = check_stored_password(stored, current);
+    // `Fails` has run both kinds; a match has run its own kind only.
+    match check {
+        PasswordCheck::Fails => {}
+        PasswordCheck::Matches => verify_dummy_legacy_password(current),
+        PasswordCheck::MatchesLegacy => verify_dummy_password(current),
+    }
+    check.matched()
 }
 
 /// The part of [`Model::check_password_change`] that hashes: checks the
@@ -935,9 +1436,12 @@ fn check_sign_in(
 /// - `stored`: the account's `users.password_hash`.
 /// - `current`: the current password as typed.
 /// - `new`: the new password, which met the password rule.
+/// - `must_differ`: whether `new` may not be `current` again.
 ///
-/// Returns the new password's hash, or `None` when `current` is wrong. Every
-/// path computes one bcrypt and two Argon2id hashes.
+/// Every path computes one bcrypt and two Argon2id hashes, but for a `new`
+/// that is refused as the same: nothing would store its hash, so a right and a
+/// wrong `current` both leave it out. The shorter time tells the caller only
+/// that the two passwords it sent are the same.
 ///
 /// # Errors
 ///
@@ -946,20 +1450,180 @@ fn check_own_password(
     stored: Option<&str>,
     current: &str,
     new: &str,
-) -> ModelResult<Option<String>> {
-    let new_hash = hash_password(new)?;
-    // `Fails` has run both kinds; a match has run its own kind only.
-    Ok(match check_stored_password(stored, current) {
-        PasswordCheck::Fails => None,
-        PasswordCheck::Matches => {
-            verify_dummy_legacy_password(current);
-            Some(new_hash)
-        }
-        PasswordCheck::MatchesLegacy => {
-            verify_dummy_password(current);
-            Some(new_hash)
-        }
+    must_differ: bool,
+) -> ModelResult<PasswordChangeCheck> {
+    let new_hash = if must_differ && is_same_password(current, new) {
+        None
+    } else {
+        Some(hash_password(new)?)
+    };
+    Ok(match (check_current_password(stored, current), new_hash) {
+        (false, _) => PasswordChangeCheck::WrongCurrent,
+        (true, None) => PasswordChangeCheck::Unchanged,
+        (true, Some(password_hash)) => PasswordChangeCheck::Accepted { password_hash },
     })
+}
+
+/// What [`Model::confirm_password_and_recovery_code`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryCodeCheck {
+    /// The current password is wrong. The recovery code was compared all the
+    /// same, at the same cost, and the result dropped.
+    WrongPassword,
+    /// The password is right, and the recovery code is none of the open
+    /// codes that were read.
+    WrongCode,
+    /// The password is right, and the recovery code is the open code of this
+    /// row (`user_recovery_codes.id`), which the caller marks as used.
+    Matched(i64),
+}
+
+/// The Argon2id hash of one code of a new set of recovery codes, made with
+/// [`hash_password`] (ADR 0006 §6: "Stored as Argon2id hashes"). It blocks.
+///
+/// - `code`: a new code, from
+///   [`crate::domain::recovery_codes::recovery_code_set`].
+///
+/// It is the hashing that [`Model::confirm_password_for_new_codes`] gives
+/// [`check_password_for_new_codes`], with nothing around it. It is public so
+/// that a test gives that helper this same hashing while it counts the codes
+/// that it hashes (`tests/models/users_recovery_codes.rs`; the count does
+/// not reach the method, so that test also holds it to a floor of half of
+/// the set's hashes by its time).
+///
+/// Async code calls it inside [`PasswordHashing::run`].
+///
+/// # Errors
+///
+/// The error of [`hash_password`].
+pub fn hash_recovery_code(code: &RecoveryCode) -> ModelResult<String> {
+    hash_password(code.as_str())
+}
+
+/// One Argon2id verification of the typed recovery code `typed` against
+/// `hash`: whether `typed` is the code that `hash` was made of. It blocks.
+///
+/// - `typed`: the code as typed, in its canonical form.
+/// - `hash`: an open code's Argon2id PHC string, or
+///   [`DUMMY_PASSWORD_HASH`].
+///
+/// It is the verification that [`Model::find_recovery_code`] and
+/// [`Model::confirm_password_and_recovery_code`] give the comparison
+/// ([`find_open_recovery_code`]), each with nothing around it. It is public
+/// so that a test gives the comparison this same verification while it
+/// counts what the comparison spends (`tests/models/users_recovery_codes.rs`;
+/// the count does not reach the two methods, so that test also holds each
+/// of them to a floor of half of it by its time).
+///
+/// Async code calls it inside [`PasswordHashing::run`].
+#[must_use]
+pub fn verify_recovery_code(typed: &RecoveryCode, hash: &str) -> bool {
+    hash::verify_password(typed.as_str(), hash)
+}
+
+/// The row of the open recovery code that the verification `verify` finds
+/// in `open`, or `None`: [`recovery_codes::find_open_code`] over the codes'
+/// hashes. It blocks while `verify` does.
+///
+/// - `open`: the account's open codes, as
+///   [`user_recovery_codes::Model::open_of`] read them.
+/// - `verify`: one verification of the typed code against the hash it is
+///   given. [`Model::find_recovery_code`] and
+///   [`Model::confirm_password_and_recovery_code`] pass
+///   [`verify_recovery_code`] with the typed code; a test passes one that
+///   also counts.
+///
+/// Every call costs
+/// [`RECOVERY_CODE_COUNT`](recovery_codes::RECOVERY_CODE_COUNT) verifications,
+/// whatever it finds: the comparison never stops at a match, and it verifies
+/// the dummy hash for each code that the set no longer has open, so that the
+/// time of a refusal tells neither which code matched nor how many are left
+/// (ADR 0006 §4, "Same answer for every failure"). The verification is an
+/// argument so that a test proves that number by counting, which a check of
+/// the time cannot do on a busy machine (`tests/support/hashing_cost.rs`);
+/// a closure costs nothing at run time.
+pub fn find_open_recovery_code(
+    open: &[user_recovery_codes::OpenCode],
+    verify: impl FnMut(&str) -> bool,
+) -> Option<i64> {
+    let hashes = open.iter().map(|code| code.code_hash.as_str());
+    let found = recovery_codes::find_open_code(hashes, verify);
+    found.and_then(|index| open.get(index)).map(|code| code.id)
+}
+
+/// The part of [`Model::confirm_password_for_new_codes`] that hashes: checks
+/// the current password and hashes the new codes. It blocks while
+/// `hash_code` does.
+///
+/// - `stored`: the account's `users.password_hash`.
+/// - `current`: the current password as typed.
+/// - `codes`: the new codes.
+/// - `hash_code`: the hashing of one code, given each of `codes` once, in
+///   order. [`Model::confirm_password_for_new_codes`] passes
+///   [`hash_recovery_code`]. A test passes one that also counts, to prove
+///   that a wrong password hashes the whole set too, and one that hashes
+///   nothing, to measure the password's check on its own: a check of the
+///   time of a whole set could not tell a skipped hash on a busy machine
+///   (`tests/support/hashing_cost.rs`). A closure costs nothing at run time.
+///
+/// The codes are hashed whatever the password, and dropped for a wrong one,
+/// so both cost what [`check_current_password`] and the codes' hashes cost.
+/// The change can still be refused after the hashing, with an answer that a
+/// wrong password can get too: `429` when other attempts locked the address
+/// meanwhile, `503` without a place. The time of that answer must not tell
+/// that the password was right (ADR 0023 §3; research: DECISIONS R39
+/// (D171)), as in [`check_own_password`]. A wrong password is counted by the
+/// sign-in throttle, so the codes it hashes in vain are bounded.
+///
+/// # Errors
+///
+/// The first error of `hash_code`; no code after it is hashed.
+pub fn check_password_for_new_codes(
+    stored: Option<&str>,
+    current: &str,
+    codes: &[RecoveryCode],
+    hash_code: impl FnMut(&RecoveryCode) -> ModelResult<String>,
+) -> ModelResult<Option<Vec<String>>> {
+    let right = check_current_password(stored, current);
+    let hashes = codes
+        .iter()
+        .map(hash_code)
+        .collect::<ModelResult<Vec<_>>>()?;
+    Ok(right.then_some(hashes))
+}
+
+/// The part of [`Model::confirm_password_and_recovery_code`] that hashes:
+/// checks the current password and finds the recovery code among the open
+/// ones ([`find_open_recovery_code`]). It blocks.
+///
+/// - `stored`: the account's `users.password_hash`.
+/// - `current`: the current password as typed.
+/// - `open`: the account's open recovery codes.
+/// - `verify`: one verification of the typed recovery code against the hash
+///   it is given, which [`find_open_recovery_code`] takes.
+///   [`Model::confirm_password_and_recovery_code`] passes
+///   [`verify_recovery_code`] with the typed code. A test passes one that
+///   counts, to prove that a wrong password is compared too, and one that
+///   hashes nothing, to measure the password's check on its own.
+///
+/// The recovery code is compared whatever the password, and the result
+/// dropped for a wrong one, for the reason that
+/// [`check_password_for_new_codes`] gives: every path costs one password
+/// check and [`RECOVERY_CODE_COUNT`](recovery_codes::RECOVERY_CODE_COUNT)
+/// verifications.
+pub fn check_password_and_recovery_code(
+    stored: Option<&str>,
+    current: &str,
+    open: &[user_recovery_codes::OpenCode],
+    verify: impl FnMut(&str) -> bool,
+) -> RecoveryCodeCheck {
+    let right = check_current_password(stored, current);
+    let found = find_open_recovery_code(open, verify);
+    match (right, found) {
+        (false, _) => RecoveryCodeCheck::WrongPassword,
+        (true, None) => RecoveryCodeCheck::WrongCode,
+        (true, Some(id)) => RecoveryCodeCheck::Matched(id),
+    }
 }
 
 impl Model {
@@ -1010,6 +1674,27 @@ impl Model {
             .ok_or(ModelError::EntityNotFound)
     }
 
+    /// The account that a password sign-in is for, for
+    /// [`Model::authenticate`]: [`Model::find_live_by_email`], with `None` when
+    /// it finds nothing, which is no error of a sign-in.
+    ///
+    /// - `db`: the connection or transaction to query.
+    /// - `email`: the address as the user typed it.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when the query fails.
+    pub async fn find_for_sign_in<C>(db: &C, email: &str) -> ModelResult<Option<Self>>
+    where
+        C: ConnectionTrait,
+    {
+        match Self::find_live_by_email(db, email).await {
+            Ok(account) => Ok(Some(account)),
+            Err(ModelError::EntityNotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Finds the account whose public id is `pid`, whatever its state.
     ///
     /// - `db`: the connection or transaction to query.
@@ -1056,20 +1741,20 @@ impl Model {
 
     /// Checks a password sign-in, the browser's or a script's, and returns
     /// its [`SignInOutcome`]: the account that may start a full `admin`
-    /// session, or why the sign-in failed (ADR 0006 §3, §4).
+    /// session or must change its password first, or why the sign-in failed
+    /// (ADR 0006 §3, §4).
     ///
-    /// - `db`: the application's connection pool. Never a transaction, which
-    ///   would stay open while the password waits and is hashed; the type
-    ///   takes a pool only. The lookup's connection is back in the pool by
-    ///   then.
+    /// - `account`: the live account with the typed address, or `None`, from
+    ///   [`Model::find_for_sign_in`]. The lookup is a step of its own, so that
+    ///   no connection is in use while the password waits and is hashed.
     /// - `hashing`: the process's hashing permits.
-    /// - `email`: the address as the user typed it, matched without regard
-    ///   to case ([`Model::find_live_by_email`]).
     /// - `password`: the password as typed. A `String` is moved to the
     ///   hashing thread, not copied.
     /// - `force_change_short_legacy_password`:
     ///   `settings.admin_auth.force_change_short_legacy_password`
     ///   (ADR 0006 §6, §8), passed in by the caller (ADR 0008 rule 2).
+    /// - `now`: the app clock's instant of the sign-in, which decides whether
+    ///   a temporary password has expired.
     ///
     /// Every failure costs one bcrypt and one Argon2id verification ("Same
     /// answer for every failure"; research: DECISIONS R39 (D171)): an
@@ -1091,69 +1776,68 @@ impl Model {
     ///
     /// A sign-in of a live account fails
     /// ([`SignInOutcome::Refused`]) when the password is wrong, when the
-    /// account has none, when it is inactive, and, until the two-factor step
-    /// and the forced password change of ADR 0006 §4 exist, when it has
-    /// two-factor turned on, must change its password, or signed in with a
-    /// legacy password that [`legacy_password_must_change`] sends to the
-    /// password change (ADR 0006 §6: shorter than 12 characters while the
-    /// setting is on). Those accounts must never get a full `admin` session
-    /// from the password alone, and they get the same failure as a wrong
-    /// password until then (the maintainer's answer of 2026-10-25, research:
-    /// DECISIONS R15 (D74)). For the short legacy password this is a reading
-    /// of that answer, which the maintainer confirmed on 2026-11-15:
-    /// "Confirm the interim 401 as built (a reading of D74)" (research:
-    /// DECISIONS R39 (D170)). Such an account keeps its bcrypt hash, so the
-    /// rule still applies at its next sign-in.
+    /// account has none, when it is inactive, and when its temporary password
+    /// has expired.
     ///
-    /// An accepted sign-in of an account that still has its legacy bcrypt
-    /// hash carries the Argon2id hash of the password
+    /// The right password of an account that must change it
+    /// ([`password_step`]) is [`SignInOutcome::MustChangePassword`]. The
+    /// right password of an account with two-factor sign-in on is
+    /// [`SignInOutcome::TwoFactorDue`], whatever the password rules decided:
+    /// such an account never gets a session from the password alone, and the
+    /// TOTP step applies the decision once the code is right (ADR 0006 §4,
+    /// "Order of steps"). It costs what every other outcome costs.
+    ///
+    /// The right password of an account that still has its legacy bcrypt
+    /// hash comes with its Argon2id hash
     /// ([`AcceptedSignIn::rehashed_password`]), made here, where the
-    /// password is at hand; [`ActiveModel::record_sign_in`] stores it with
-    /// the sign-in (ADR 0006 §4: verified once, "then immediately" replaced).
+    /// password is at hand, and stored with the sign-in (ADR 0006 §4:
+    /// verified once, "then immediately" replaced).
     ///
     /// It writes nothing: the caller records the outcome
-    /// ([`ActiveModel::record_sign_in`], [`record_failed_sign_in`]). Call it
-    /// through [`login_throttle::throttle_check`], so that a locked address
-    /// is refused before this hashes anything (ADR 0023 §3).
+    /// ([`ActiveModel::record_sign_in`],
+    /// [`ActiveModel::require_password_change`],
+    /// [`ActiveModel::record_password_step`],
+    /// [`ActiveModel::record_sign_in_with_code`], [`record_failed_sign_in`]).
+    /// Pass it the account that [`login_throttle::throttle_check`] let the
+    /// caller look up, so that a locked address is refused before this hashes
+    /// anything (ADR 0023 §3).
     ///
     /// # Errors
     ///
-    /// [`ModelError::DbErr`] when the query fails, and [`ModelError::Any`]
-    /// when the hashing panics or the rehash of a legacy password cannot be
-    /// made, which with the hasher's default parameters only happens if the
-    /// system random number generator fails. A failed sign-in is an `Ok`
-    /// outcome, never an error.
+    /// [`ModelError::Any`] when the hashing panics or the rehash of a legacy
+    /// password cannot be made, which with the hasher's default parameters
+    /// only happens if the system random number generator fails. A failed
+    /// sign-in is an `Ok` outcome, never an error.
     pub async fn authenticate(
-        db: &DatabaseConnection,
+        account: Option<Self>,
         hashing: &PasswordHashing,
-        email: &str,
         password: impl Into<String>,
         force_change_short_legacy_password: bool,
+        now: DateTime<Utc>,
     ) -> ModelResult<SignInOutcome> {
-        let user = match Self::find_live_by_email(db, email).await {
-            Ok(user) => Some(user),
-            Err(ModelError::EntityNotFound) => None,
-            Err(error) => return Err(error),
-        };
         let password = password.into();
+        let force_change = force_change_short_legacy_password;
         let checked = hashing
-            .run(move || check_sign_in(user, &password, force_change_short_legacy_password))
+            .run(move || check_sign_in(account, &password, force_change, now))
             .await?;
         checked.unwrap_or_else(|busy| Ok(SignInOutcome::Busy(busy)))
     }
 
     /// Checks an own password change: whether `current` is this account's
-    /// password, and if so the hash of the new one (ADR 0006 §6).
+    /// password, and if so whether `new` may replace it, with its hash
+    /// (ADR 0006 §6).
     ///
     /// - `hashing`: the process's hashing permits.
     /// - `current`: the current password as typed.
     /// - `new`: the new password as typed, which the caller has checked
     ///   against the password rule
     ///   ([`crate::domain::password_rule::check_new_password`]).
+    /// - `must_differ`: whether the new password may not be the current one
+    ///   again ([`is_same_password`]): for a forced change, never for one that
+    ///   a full session asks for (ADR 0061 §1).
     ///
-    /// Returns the Argon2id hash for [`Model::change_password`], `None` when
-    /// the current password is wrong, or [`Busy`] when no permit became free
-    /// in time; nothing is known about the password then.
+    /// Returns what the check found, or [`Busy`] when no permit became free in
+    /// time; nothing is known about the password then.
     ///
     /// The new password is hashed whether or not the current one is right,
     /// and a right one pays for the dummy of the other kind, in one
@@ -1161,6 +1845,13 @@ impl Model {
     /// because others locked the address meanwhile, and the time of that
     /// answer must not tell that the password was right, as at the sign-in
     /// ([`Model::authenticate`]; research: DECISIONS R39 (D171), R41 (D182)).
+    /// A new password that `must_differ` refuses is not hashed, also when the
+    /// current one is wrong, so the two still cost the same.
+    ///
+    /// The typed passwords are compared, not the new one with the stored hash.
+    /// That misses nothing: the sign-in before a forced change has replaced a
+    /// legacy hash, and bcrypt alone takes two passwords for one (it reads
+    /// only 72 bytes).
     ///
     /// It writes nothing. Call it through [`login_throttle::throttle_check`],
     /// like every check of a password (ADR 0023 §3).
@@ -1175,19 +1866,23 @@ impl Model {
         hashing: &PasswordHashing,
         current: String,
         new: String,
-    ) -> ModelResult<Result<Option<String>, Busy>> {
+        must_differ: bool,
+    ) -> ModelResult<Result<PasswordChangeCheck, Busy>> {
         let stored = self.password_hash.clone();
         let checked = hashing
-            .run(move || check_own_password(stored.as_deref(), &current, &new))
+            .run(move || check_own_password(stored.as_deref(), &current, &new, must_differ))
             .await?;
-        checked.map_or_else(|busy| Ok(Err(busy)), |hash| hash.map(Ok))
+        checked.map_or_else(|busy| Ok(Err(busy)), |check| check.map(Ok))
     }
 
     /// Gives this account a new password on `txn`, ends every session of the
     /// account ([`ActiveModel::revoke_sessions`]) and writes the
     /// `password_changed` entry, and returns the account as stored
     /// afterwards, from which the caller issues the new session cookie
-    /// (ADR 0006 §2; ADR 0011 §5).
+    /// (ADR 0006 §2; ADR 0011 §5). The new password is the account's own, so
+    /// it is neither temporary nor to be changed any more: that clears
+    /// `must_change_password`, `temp_password_expires_at` and
+    /// `temp_password_issued_by` (ADR 0006 §5, ADR 0070 §1).
     ///
     /// - `txn`: the transaction of the change, so that the password, the
     ///   revocation and the entry commit or roll back together. The caller
@@ -1219,17 +1914,41 @@ impl Model {
         password_hash: String,
         request: RequestContext,
     ) -> ModelResult<Option<Self>> {
-        // The lock that the `UPDATE` below takes anyway.
-        let stored = Entity::find_by_id(self.id)
-            .lock(LockType::NoKeyUpdate)
-            .one(txn)
-            .await?
-            .filter(|stored| stored.session_state() == self.session_state());
-        let Some(stored) = stored else {
+        let Some(stored) = self.lock_unless_session_ended(txn).await? else {
             return Ok(None);
         };
-        let mut account = stored.into_active_model();
+        stored
+            .set_own_password(txn, password_hash, request)
+            .await
+            .map(Some)
+    }
+
+    /// The write of [`Model::change_password`] and
+    /// [`Model::redeem_reset_link`]: the new password, the end of the sessions
+    /// and the `password_changed` entry. Returns the account as stored
+    /// afterwards.
+    ///
+    /// - `self`: the account as stored, its row locked on `txn`.
+    /// - `txn`: the transaction of the change.
+    /// - `password_hash`: the new password's hash.
+    /// - `request`: the request id and the client address of the change.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`ActiveModel::revoke_sessions`] and
+    /// [`activity_log::record`].
+    async fn set_own_password(
+        self,
+        txn: &DatabaseTransaction,
+        password_hash: String,
+        request: RequestContext,
+    ) -> ModelResult<Self> {
+        let mut account = self.into_active_model();
         account.password_hash = ActiveValue::Set(Some(password_hash));
+        account.must_change_password = ActiveValue::Set(false);
+        // The temporary password, if any, ends with its issuer (ADR 0070 §1).
+        account.temp_password_expires_at = ActiveValue::Set(None);
+        account.temp_password_issued_by = ActiveValue::Set(None);
         let user = account.revoke_sessions(txn).await?;
         activity_log::record(
             txn,
@@ -1237,7 +1956,384 @@ impl Model {
             account_entry(Action::PasswordChanged, user.id, request),
         )
         .await?;
-        Ok(Some(user))
+        Ok(user)
+    }
+
+    /// Uses a one-time reset link on `txn`: marks it used, gives its account
+    /// the new password, ends every session of the account and writes the
+    /// `password_changed` entry, and returns the account as stored afterwards
+    /// (ADR 0006 §2, §5; ADR 0011 §5). The password is then the account's own,
+    /// as after [`Model::change_password`].
+    ///
+    /// It also ends a lock that failed sign-ins put on the account's e-mail
+    /// address, whatever spelling they typed ([`login_throttle::end_lock`],
+    /// ADR 0066 §3; research: DECISIONS R50 (D221)), so that the person signs
+    /// in with the new password at once. The failures of client addresses
+    /// stay. No `account_unlocked` entry: `password_changed` records the
+    /// redemption, and that action stays the unlock from the account's page.
+    ///
+    /// - `txn`: the transaction of the redemption, which has reset the link's
+    ///   own throttle counter. The caller commits it, and rolls it back on
+    ///   `None` or an error.
+    /// - `token_sha256`: `crate::domain::credentials::reset_token_sha256` of
+    ///   the token as sent.
+    /// - `now`: the app clock's instant, for the expiry.
+    /// - `password_hash`: the new password's hash ([`hash_password`]).
+    /// - `request`: the request id and the client address of the redemption.
+    ///
+    /// Returns `None` when the link may not be used:
+    ///
+    /// - it is not open ([`password_reset_tokens`]);
+    /// - its account is deactivated, in the trash or anonymised;
+    /// - the account that issued it could not issue it now
+    ///   (`Model::issued_credential_stands`).
+    ///
+    /// An account event: no revision, and `updated_at` and `updated_by` stay
+    /// as they are (ADR 0011 §4). The entry's actor is the account itself,
+    /// whose owner the link stands for.
+    ///
+    /// # Errors
+    ///
+    /// The errors of `Model::issued_credential_stands`,
+    /// [`ActiveModel::revoke_sessions`] and [`activity_log::record`], and
+    /// [`ModelError::DbErr`] when another statement fails.
+    pub async fn redeem_reset_link(
+        txn: &DatabaseTransaction,
+        token_sha256: [u8; 32],
+        now: DateTime<Utc>,
+        password_hash: String,
+        request: RequestContext,
+    ) -> ModelResult<Option<Self>> {
+        let link = password_reset_tokens::Model::find_open(txn, token_sha256, now).await?;
+        let Some(link) = link else {
+            return Ok(None);
+        };
+        let user = match Self::lock_live_by_id(txn, link.user_id).await {
+            Ok(user) if user.active => user,
+            Ok(_) | Err(ModelError::EntityNotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !user.issued_credential_stands(txn, link.issued_by).await? {
+            return Ok(None);
+        }
+        if !link.mark_used(txn, now).await? {
+            return Ok(None);
+        }
+        // The address as stored now, under the account's row lock. An
+        // account without one is anonymised, and `lock_live_by_id` has
+        // refused it.
+        if let Some(email) = user.email.as_deref() {
+            login_throttle::end_lock(txn, &ThrottleKey::email(email)).await?;
+        }
+        user.set_own_password(txn, password_hash, request)
+            .await
+            .map(Some)
+    }
+
+    /// Whether a credential that `issued_by` issued for this account may
+    /// still be used: whether that account could issue it again now
+    /// (ADR 0062 §2, as ADR 0070 §2 amends it). The one check at the use of
+    /// both credentials: the redemption of a reset link
+    /// ([`Model::redeem_reset_link`]) and the sign-in with a temporary
+    /// password ([`Model::temporary_password_stands`]).
+    ///
+    /// - `self`: the account that the credential is for, as stored now, its
+    ///   row locked on `txn`. The caller has checked its own state (live,
+    ///   active).
+    /// - `txn`: the transaction of the use.
+    /// - `issued_by`: the account that issued the credential, or `None` for
+    ///   one that the system issued, which has no such account and stands.
+    ///   `None` means nothing else: the foreign keys of
+    ///   `password_reset_tokens.issued_by` and `users.temp_password_issued_by`
+    ///   keep the issuer's row.
+    ///
+    /// The issuer must be live (neither in the trash nor anonymised) and
+    /// active, and [`credential_still_stands`] must allow it with the roles
+    /// and extra grants that both accounts hold now: `edit users` for the
+    /// issuer, then the issue's guards ([`check_credential_issue`](crate::domain::authz::check_credential_issue)).
+    ///
+    /// The account's row is locked before its grants are read, as at the
+    /// issue, so a role or a grant given at the same moment is either seen
+    /// here or comes after the use. The issuer's row is not locked: two
+    /// people who issued credentials for each other could deadlock.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when a query fails, and the errors of
+    /// [`Model::grants`].
+    async fn issued_credential_stands(
+        &self,
+        txn: &DatabaseTransaction,
+        issued_by: Option<i64>,
+    ) -> ModelResult<bool> {
+        let Some(issuer_id) = issued_by else {
+            return Ok(true);
+        };
+        let issuer = Self::find_live()
+            .filter(Column::Id.eq(issuer_id))
+            .filter(Column::Active.eq(true))
+            .one(txn)
+            .await?;
+        let Some(issuer) = issuer else {
+            return Ok(false);
+        };
+        let (held, target) = (issuer.grants(txn).await?, self.grants(txn).await?);
+        Ok(credential_still_stands(
+            &held,
+            issuer.id == self.id,
+            &target,
+        ))
+    }
+
+    /// Whether this account's pending temporary password may still sign in:
+    /// [`Model::issued_credential_stands`] for its issuer,
+    /// `temp_password_issued_by` (ADR 0070 §2; research: DECISIONS R53
+    /// (D231)).
+    ///
+    /// - `self`: the account as the sign-in's password step stored it, its
+    ///   row locked on `txn` by that step's `UPDATE`, which also matched it
+    ///   as live, active and at the `token_version` that the sign-in checked.
+    /// - `txn`: the transaction of the password step's writes.
+    ///
+    /// Call it only for an account with a pending temporary password
+    /// (`temp_password_expires_at` set): the issuer of none is NULL like the
+    /// system's, which stands.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Model::issued_credential_stands`].
+    async fn temporary_password_stands(&self, txn: &DatabaseTransaction) -> ModelResult<bool> {
+        self.issued_credential_stands(txn, self.temp_password_issued_by)
+            .await
+    }
+
+    /// Locks this account's row on `txn` and returns it as stored, or `None`
+    /// when the account is no longer in the state that the request's session
+    /// was checked against.
+    ///
+    /// - `txn`: the transaction of a change that the account makes to itself.
+    ///   The lock is the one that its `UPDATE` takes anyway.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when the query fails.
+    async fn lock_unless_session_ended(
+        &self,
+        txn: &DatabaseTransaction,
+    ) -> ModelResult<Option<Self>> {
+        Ok(Entity::find_by_id(self.id)
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
+            .await?
+            .filter(|stored| stored.session_state() == self.session_state()))
+    }
+
+    /// Checks whether `current` is this account's password, for a change that
+    /// a signed-in person confirms with it (ADR 0006 §7, the own e-mail
+    /// address; §6, turning two-factor sign-in on, as ADR 0069 amends it, and
+    /// off).
+    ///
+    /// - `hashing`: the process's hashing permits.
+    /// - `current`: the current password as typed.
+    ///
+    /// Returns [`Busy`] when no permit became free in time; nothing is known
+    /// about the password then. A right and a wrong password cost the same,
+    /// for the reason that [`Model::check_password_change`] gives, and like it
+    /// this writes nothing and belongs behind
+    /// [`login_throttle::throttle_check`].
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hashing panics.
+    pub async fn confirm_password(
+        &self,
+        hashing: &PasswordHashing,
+        current: String,
+    ) -> ModelResult<Result<bool, Busy>> {
+        let stored = self.password_hash.clone();
+        hashing
+            .run(move || check_current_password(stored.as_deref(), &current))
+            .await
+    }
+
+    /// Checks whether `current` is this account's password, as
+    /// [`Model::confirm_password`] does, and when it is, hashes a new set of
+    /// recovery codes in the same hashing permit: for turning two-factor
+    /// sign-in on and for new codes (ADR 0006 §6).
+    ///
+    /// - `hashing`: the process's hashing permits.
+    /// - `current`: the current password as typed.
+    /// - `codes`: the new set, which the caller shows once the change is
+    ///   committed.
+    ///
+    /// Returns the codes' Argon2id hashes, in order, for a right password,
+    /// `None` for a wrong one, and [`Busy`] when no permit became free in
+    /// time. The codes are hashed for a wrong password too, and the hashes
+    /// dropped, so that a right and a wrong password cost the same: a
+    /// refusal after the hashing must not tell by its time that the password
+    /// was right (`check_password_for_new_codes`). An empty `codes` hashes
+    /// nothing. The hashes are made before the change's step, because no
+    /// database connection may wait for the hashing
+    /// (`super::password_hashing`); a change that is then refused drops
+    /// them. It writes nothing, and belongs behind
+    /// [`login_throttle::throttle_check`].
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hashing panics or fails.
+    pub async fn confirm_password_for_new_codes(
+        &self,
+        hashing: &PasswordHashing,
+        current: String,
+        codes: Vec<RecoveryCode>,
+    ) -> ModelResult<Result<Option<Vec<String>>, Busy>> {
+        let stored = self.password_hash.clone();
+        let checked = hashing
+            .run(move || {
+                // The hashing as it is, so that a test that counts with it
+                // counts what this spends.
+                check_password_for_new_codes(
+                    stored.as_deref(),
+                    &current,
+                    &codes,
+                    hash_recovery_code,
+                )
+            })
+            .await?;
+        checked.map_or_else(|busy| Ok(Err(busy)), |check| check.map(Ok))
+    }
+
+    /// Checks whether `current` is this account's password, as
+    /// [`Model::confirm_password`] does, and when it is, which of the open
+    /// recovery codes `typed` is, in the same hashing permit: for turning
+    /// two-factor sign-in off with a recovery code (ADR 0006 §6).
+    ///
+    /// - `hashing`: the process's hashing permits.
+    /// - `current`: the current password as typed.
+    /// - `typed`: the recovery code as typed, in its canonical form.
+    /// - `open`: the account's open codes, which the throttle check's step
+    ///   read ([`user_recovery_codes::Model::open_of`]).
+    ///
+    /// Returns [`Busy`] when no permit became free in time; nothing is known
+    /// then. The recovery code is compared for a wrong password too, so that
+    /// both cost the same, for the reason that
+    /// [`Model::confirm_password_for_new_codes`] gives. A match only says
+    /// that the code was open when `open` was read:
+    /// the change marks it as used, under the account's row lock, and only
+    /// then is it spent ([`user_recovery_codes::Model::mark_used`]). It
+    /// writes nothing, and belongs behind [`login_throttle::throttle_check`].
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hashing panics.
+    pub async fn confirm_password_and_recovery_code(
+        &self,
+        hashing: &PasswordHashing,
+        current: String,
+        typed: RecoveryCode,
+        open: Vec<user_recovery_codes::OpenCode>,
+    ) -> ModelResult<Result<RecoveryCodeCheck, Busy>> {
+        let stored = self.password_hash.clone();
+        hashing
+            .run(move || {
+                // The verification as it is, so that a test that counts with
+                // it counts what this spends.
+                let verify = |hash: &str| verify_recovery_code(&typed, hash);
+                check_password_and_recovery_code(stored.as_deref(), &current, &open, verify)
+            })
+            .await
+    }
+
+    /// Which of the open recovery codes `typed` is, for the sign-in's TOTP
+    /// step (ADR 0006 §4): the row's id, or `None`.
+    ///
+    /// - `hashing`: the process's hashing permits.
+    /// - `typed`: the recovery code as typed, in its canonical form.
+    /// - `open`: the account's open codes, which the throttle check's step
+    ///   read.
+    ///
+    /// Returns [`Busy`] when no permit became free in time. Every call costs
+    /// the same
+    /// ([`RECOVERY_CODE_COUNT`](recovery_codes::RECOVERY_CODE_COUNT) Argon2id
+    /// verifications), and a match is spent only when the sign-in marks it,
+    /// as for [`Model::confirm_password_and_recovery_code`].
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::Any`] when the hashing panics.
+    pub async fn find_recovery_code(
+        hashing: &PasswordHashing,
+        typed: RecoveryCode,
+        open: Vec<user_recovery_codes::OpenCode>,
+    ) -> ModelResult<Result<Option<i64>, Busy>> {
+        hashing
+            .run(move || find_open_recovery_code(&open, |hash| verify_recovery_code(&typed, hash)))
+            .await
+    }
+
+    /// Saves the account's own name and, when `input` has a new one, its
+    /// e-mail address on `txn`, with the next `users` revision and the
+    /// `update` entry (ADR 0006 §7; ADR 0011 §4, §5), and returns the stored
+    /// account with its roles and grants.
+    ///
+    /// - `txn`: the transaction of the save. The caller commits it, or rolls
+    ///   it back on any error.
+    /// - `input`: the checked fields. The caller has checked the current
+    ///   password for a new address ([`Model::confirm_password`]).
+    /// - `based_on`: the version of the account that the page read; the
+    ///   locked row must still have it ([`stale_save::check_stored`],
+    ///   ADR 0064).
+    /// - `request_id`: Loco's request id, for the revision and the entry.
+    ///
+    /// Returns `None`, with nothing written, when the session ended since the
+    /// request began, as [`Model::change_password`] does.
+    ///
+    /// A content update, unlike the account events: the account itself becomes
+    /// `updated_by`, and the entry has no label and no client address. The
+    /// sessions hold, because ADR 0006 §2 ends them for neither field.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::EntityAlreadyExists`] when another account has the
+    ///   address ([`EMAIL_INDEX`]); `txn` is aborted then, and only a rollback
+    ///   is left to do;
+    /// - [`ModelError::Any`] holding a [`stale_save::RecordChanged`] when the
+    ///   account was saved again after `based_on`;
+    /// - every error of [`revisions::record_save`] and [`Model::grants`];
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn edit_own_account(
+        &self,
+        txn: &DatabaseTransaction,
+        input: &OwnAccountInput,
+        based_on: BasedOn,
+        request_id: Option<String>,
+    ) -> ModelResult<Option<(Self, AccountGrants)>> {
+        let Some(stored) = self.lock_unless_session_ended(txn).await? else {
+            return Ok(None);
+        };
+        stale_save::check_stored(stored.updated_at, based_on)?;
+        let email = input.new_email().map(|email| Some(email.to_owned()));
+        let changes = ActiveModel {
+            name: ActiveValue::Set(input.name().to_owned()),
+            email: email.map_or(ActiveValue::NotSet, ActiveValue::Set),
+            updated_by: ActiveValue::Set(Some(self.id)),
+            ..Default::default()
+        };
+        let user = update_live(txn, self.id, changes).await?;
+        let grants = user.grants(txn).await?;
+        let actor = Actor::User(user.id);
+        record_save(txn, actor, &user, &grants, Reason::Update, None, request_id).await?;
+        Ok(Some((user, grants)))
+    }
+
+    /// The account's revision snapshot (ADR 0011 §4): the allow-list of
+    /// [`UserRevision`], from the stored row.
+    ///
+    /// - `grants`: the account's stored roles and extra grants, read on the
+    ///   transaction of the save ([`Model::grants`]).
+    #[must_use]
+    pub fn revision_snapshot(&self, grants: &AccountGrants) -> UserRevision {
+        UserRevision::of(&self.name, self.email.as_deref(), self.active, grants)
     }
 
     /// Creates the seed account `account`, with its roles, unless an account
@@ -1356,8 +2452,9 @@ impl Model {
         .map_err(ModelError::wrap)
     }
 
-    /// Signs a full admin session token for this account (ADR 0006 §1).
+    /// Signs a session token for this account (ADR 0006 §1).
     ///
+    /// - `scope`: what the token may do.
     /// - `secret`: the base64 JWT secret, `auth.jwt.secret`.
     /// - `expiration`: the token's lifetime in seconds, `auth.jwt.expiration`.
     /// - `auth_time`: when the password step succeeded: at sign-in the app
@@ -1370,7 +2467,7 @@ impl Model {
     /// The token is Loco's HS512 JWT: Loco's `pid` claim (this account's
     /// UUID) and `exp` (the current time plus `expiration`, which Loco
     /// computes), plus [`TOKEN_VERSION_CLAIM`] with `token_version`,
-    /// [`SCOPE_CLAIM`] with [`SessionScope::Admin`] and [`AUTH_TIME_CLAIM`]
+    /// [`SCOPE_CLAIM`] with `scope` and [`AUTH_TIME_CLAIM`]
     /// (the claim names of [`crate::domain::session`], which checks them).
     ///
     /// # Errors
@@ -1378,13 +2475,14 @@ impl Model {
     /// [`ModelError::Jwt`] when `secret` is not valid base64 or signing fails.
     pub fn generate_session_token(
         &self,
+        scope: SessionScope,
         secret: &str,
         expiration: u64,
         auth_time: DateTime<Utc>,
     ) -> ModelResult<String> {
         let mut claims = serde_json::Map::new();
         claims.insert(TOKEN_VERSION_CLAIM.to_owned(), self.token_version.into());
-        claims.insert(SCOPE_CLAIM.to_owned(), SessionScope::Admin.claim().into());
+        claims.insert(SCOPE_CLAIM.to_owned(), scope.claim().into());
         claims.insert(AUTH_TIME_CLAIM.to_owned(), auth_time.timestamp().into());
         Ok(JWT::new(secret).generate_token(expiration, self.pid.to_string(), claims)?)
     }
@@ -1555,4 +2653,620 @@ impl Model {
             })
             .collect()
     }
+}
+
+impl Trashable for Entity {
+    type Snapshot = UserRevision;
+
+    /// No label: an account is a person, and the log keeps only the id
+    /// (ADR 0011 §5).
+    ///
+    /// - `_record`: unused.
+    fn entry_label(_record: &Model) -> Option<String> {
+        None
+    }
+
+    fn label_expr() -> Option<Expr> {
+        None
+    }
+
+    /// Not anonymised: an anonymised account keeps its `deleted_at`, but it
+    /// is never in the trash and cannot be restored (ADR 0006 §7).
+    fn trash_condition() -> Option<Expr> {
+        Some(Column::AnonymisedAt.is_null())
+    }
+}
+
+/// The trash of the accounts, „Lomtár” (parity RBAC-02, NEW-05; ADR 0006 §2,
+/// §7; ADR 0011 §3, §8). An account's row is never deleted: its permanent
+/// delete is the anonymisation ([`ActiveModel::anonymise`], ADR 0011 §6).
+impl Model {
+    /// One page of the accounts in the trash and their total, each with when
+    /// and by whom it was deleted, as a checked list request asks
+    /// (`trashed=true`). An anonymised account is not among them.
+    ///
+    /// - `db`: the pool.
+    /// - `query`: the request, checked against `crate::domain::users::LIST`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`trash::trashed_page`].
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &crate::domain::list_query::ListQuery,
+    ) -> ModelResult<super::list_page::Page<(Self, Deletion)>> {
+        trash::trashed_page::<Entity>(db, query).await
+    }
+
+    /// The account with `id` in the trash, locked until `txn` ends: what a
+    /// restore brings back or a permanent delete anonymises, whose roles
+    /// their guards read (`crate::domain::authz::check_state_change`).
+    ///
+    /// - `txn`: the restore's or the permanent delete's transaction.
+    /// - `id`: the account's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no account has the id, or it is
+    /// live or anonymised; [`ModelError::DbErr`] when the query fails.
+    pub async fn lock_trashed_by_id(txn: &DatabaseTransaction, id: i64) -> ModelResult<Self> {
+        Entity::find_by_id(id)
+            .filter(trash::in_trash::<Entity>()?)
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+}
+
+impl ActiveModel {
+    /// Moves this live account to the trash as `actor`, deactivated and with
+    /// its sessions ended, writes the `delete` entry, and returns the stored
+    /// row (ADR 0006 §2, §7; ADR 0011 §3).
+    ///
+    /// - `self`: the account, from a stored row. Only its `id` is read.
+    /// - `txn`: the delete's transaction, which holds the account locked
+    ///   ([`Model::lock_live_by_id`]); the caller commits it, or rolls it back
+    ///   on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`, NULL for
+    ///   [`Actor::System`].
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// The caller has checked who may do it
+    /// (`crate::domain::authz::check_state_change`, [`Model::is_last_admin`]).
+    ///
+    /// The one `UPDATE` of the trash also sets `active` to false and
+    /// increments `token_version` ([`ActiveModel::revoke_sessions`] says
+    /// why), so every session of the account ends on its next request. It
+    /// writes no revision (ADR 0011 §4): the latest revision keeps the
+    /// `active` from before the delete, which [`ActiveModel::restore`] brings
+    /// back. Neither `user_deactivated` nor an `update` entry: the `delete`
+    /// entry is the step's one entry.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`trash::move_to_trash`]: [`ModelError::EntityNotFound`] when
+    /// no live account has the id.
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let also = vec![
+            (Column::Active, Expr::value(false)),
+            (Column::TokenVersion, token_version_plus_one()),
+        ];
+        trash::move_to_trash_with::<Entity>(txn, actor, self, also, request_id).await
+    }
+
+    /// Brings this account back from the trash as `actor`, as active as it
+    /// was before its delete, writes the `restore` entry, and returns the
+    /// stored row (ADR 0006 §7, "active flag as before"; ADR 0011 §3).
+    ///
+    /// - `self`: the account, from a stored row. Only its `id` is read.
+    /// - `txn`: the restore's transaction, which holds the account locked
+    ///   ([`Model::lock_trashed_by_id`]); the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`, NULL for
+    ///   [`Actor::System`].
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// The caller has checked who may do it
+    /// (`crate::domain::authz::check_state_change`).
+    ///
+    /// The `active` comes from the account's latest revision
+    /// ([`active_before_delete`]). The sessions that the delete ended stay
+    /// ended: the person signs in again, with the password they had.
+    ///
+    /// # Errors
+    ///
+    /// - those of [`trash::restore`]: [`ModelError::EntityNotFound`] when no
+    ///   account in the trash has the id, an anonymised one included;
+    /// - [`ModelError::Any`] with the [`revisions::ReadSnapshotError`] of a
+    ///   latest revision that cannot be read.
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        let id = trash::record_id::<Entity>(&self)?;
+        let active = active_before_delete(txn, id).await?;
+        let also = vec![(Column::Active, Expr::value(active))];
+        trash::restore_with::<Entity>(txn, actor, self, also, request_id).await
+    }
+}
+
+/// Whether account `id` was active before it was moved to the trash: the
+/// `active` of its latest revision.
+///
+/// - `txn`: the restore's transaction.
+/// - `id`: the account's id.
+///
+/// Every change of `active` is a save with a revision ([`Model::set_active`],
+/// and the create and the import before it), and the delete writes none, so
+/// the latest revision holds the value from before the delete. An account
+/// without a revision was written by none of them: only a seed or a test
+/// writes one. It stays deactivated, which an editor undoes with one click,
+/// whereas an account that came back active by mistake could sign in.
+///
+/// # Errors
+///
+/// [`ModelError::DbErr`] when the query fails, and [`ModelError::Any`] with
+/// the [`revisions::ReadSnapshotError`] of a revision that cannot be read as
+/// a [`UserRevision`].
+async fn active_before_delete(txn: &DatabaseTransaction, id: i64) -> ModelResult<bool> {
+    let latest = revisions::Entity::find()
+        .filter(revisions::Column::EntityType.eq(ENTITY_TYPE))
+        .filter(revisions::Column::EntityId.eq(id))
+        .order_by_desc(revisions::Column::RevisionNo)
+        .one(txn)
+        .await?;
+    let Some(latest) = latest else {
+        return Ok(false);
+    };
+    let snapshot = latest
+        .read_snapshot::<UserRevision>()
+        .map_err(ModelError::wrap)?;
+    Ok(snapshot.active)
+}
+
+/// Why [`ActiveModel::edit`] refused an account before it wrote anything. A
+/// programming error of the caller, never of the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EditUserError {
+    /// The active model has no `id`, so no row can be addressed.
+    #[error(
+        "edit needs the account's id: build the active model from a stored row \
+         (`into_active_model`)"
+    )]
+    NoId,
+}
+
+/// The writes of the user editor, „Felhasználók” (parity RBAC-02, NEW-10).
+impl Model {
+    /// The live account with `id`, locked until `txn` ends: what the user
+    /// editor saves.
+    ///
+    /// - `txn`: the save's transaction.
+    /// - `id`: the account's id.
+    ///
+    /// With the lock, the address, the roles and the grants that the save is
+    /// checked against are the ones that it replaces. Without it, an editor's
+    /// save of their own account could put back the address that they are
+    /// changing in „Fiókom”, without the password
+    /// (`crate::domain::users::changes_own_email`). It is the lock that the
+    /// `UPDATE` takes, so it does not hold up writes that name the account as
+    /// their actor.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no account has the id, or it is in
+    /// the trash or anonymised; [`ModelError::DbErr`] when the query fails.
+    pub async fn lock_live_by_id(txn: &DatabaseTransaction, id: i64) -> ModelResult<Self> {
+        Self::find_live()
+            .filter(Column::Id.eq(id))
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
+    /// Whether this account is the last active, live holder of the `admin`
+    /// role, who keeps it (ADR 0007 §6,
+    /// `crate::domain::authz::GrantGuard::LastAdmin`).
+    ///
+    /// - `txn`: the transaction of the change that would take the role from
+    ///   the account, before that change. It holds the account's row locked
+    ///   ([`Model::lock_live_by_id`]).
+    ///
+    /// Until `txn` ends, no other transaction gets an answer: each locks the
+    /// `admin` row of `roles` first, and then reads what the one before it
+    /// committed. Otherwise two admins who take the role from each other at
+    /// the same moment would each count the other, and nobody would be left.
+    /// Every change that can take an active admin away asks here, also one
+    /// that deactivates or deletes the account.
+    ///
+    /// Lock every account that the transaction changes before the first call,
+    /// or two such transactions can wait for each other.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::DbErr`] when a query fails.
+    pub async fn is_last_admin(&self, txn: &DatabaseTransaction) -> ModelResult<bool> {
+        // `NO KEY UPDATE` lets other saves give roles meanwhile: their rows'
+        // foreign key takes `KEY SHARE`.
+        roles::Entity::find_by_id(Role::Admin.id())
+            .lock(LockType::NoKeyUpdate)
+            .one(txn)
+            .await?;
+        let holders: Vec<i64> = Self::find_live()
+            .select_only()
+            .column(Column::Id)
+            .inner_join(user_roles::Entity)
+            .filter(user_roles::Column::RoleId.eq(Role::Admin.id()))
+            .filter(Column::Active.eq(true))
+            // The second is enough to know that there are more.
+            .limit(2)
+            .into_tuple()
+            .all(txn)
+            .await?;
+        Ok(holders == [self.id])
+    }
+
+    /// Creates an account as `actor`: the row, then its revision 1 and its
+    /// `create` entry, in `txn` (ADR 0011 §7), and returns the stored row.
+    ///
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who creates it; its user id becomes `created_by` and
+    ///   `updated_by`, NULL for [`Actor::System`] (ADR 0011 §2).
+    /// - `input`: the checked name and e-mail address.
+    /// - `request_id`: Loco's request id, written on the revision and the
+    ///   entry; `None` outside a request.
+    ///
+    /// The account is pending (ADR 0006 §7): active, without a password, so
+    /// nobody can sign in to it until a credential is issued, and without a
+    /// role or a grant.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::EntityAlreadyExists`] when an account, one in the trash
+    ///   included, has the address ([`EMAIL_INDEX`]); `txn` is aborted then,
+    ///   and only a rollback is left to do;
+    /// - every error of [`revisions::record_save`];
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn create(
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &UserInput,
+        request_id: Option<String>,
+    ) -> ModelResult<Self> {
+        // A new account of the user editor holds nothing.
+        Self::create_with_grants(txn, actor, input, &AccountGrants::default(), request_id).await
+    }
+
+    /// Creates an account as `actor` that holds `grants` from the start: the
+    /// row, its roles and extra grants, then its revision 1 and its `create`
+    /// entry, in `txn` (ADR 0011 §7), and returns the stored row.
+    ///
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who creates it; its user id becomes `created_by` and
+    ///   `updated_by`, NULL for [`Actor::System`] (ADR 0011 §2).
+    /// - `input`: the checked name and e-mail address.
+    /// - `grants`: the roles and extra grants the account starts with. The
+    ///   caller has decided that they may be given: the user editor gives
+    ///   none ([`Model::create`]), and the account-creation task of parity
+    ///   AUTH-09 gives the one role that its operator named
+    ///   (`crate::tasks::create_account`).
+    /// - `request_id`: Loco's request id, written on the revision and the
+    ///   entry; `None` outside a request.
+    ///
+    /// Revision 1 holds the grants, so the account's history starts with
+    /// what it holds, and the first edit lists the roles among its changed
+    /// fields only when it changes them. The save writes only its `create`
+    /// entry: `roles_changed` and `grants_changed` record a change of what
+    /// an account held (ADR 0011 §5), and a new account held nothing before
+    /// its revision 1, as an imported one holds its roles from its `import`
+    /// revision without such an entry.
+    ///
+    /// The account is pending (ADR 0006 §7): active and without a password,
+    /// so nobody can sign in to it until a credential is issued.
+    ///
+    /// # Errors
+    ///
+    /// As [`Model::create`].
+    pub async fn create_with_grants(
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &UserInput,
+        grants: &AccountGrants,
+        request_id: Option<String>,
+    ) -> ModelResult<Self> {
+        let user = ActiveModel {
+            created_by: ActiveValue::Set(actor.user_id()),
+            // Every other column stays unset: `before_save` gives the `pid`,
+            // and the database the rest, a NULL `password_hash` among them.
+            ..saved_columns(actor, input)
+        }
+        .insert(txn)
+        .await
+        .map_err(|error| unique_index::conflict_or_error(error, EMAIL_INDEX))?;
+        let none = AccountGrants::default();
+        // The user editor's create gives nothing, so it sends no statement here.
+        if *grants != none {
+            user_roles::Model::replace_roles(txn, user.id, &none.roles, &grants.roles).await?;
+            user_permissions::Model::replace_permissions(txn, user.id, &none.extra, &grants.extra)
+                .await?;
+        }
+        record_save(txn, actor, &user, grants, Reason::Create, None, request_id).await?;
+        Ok(user)
+    }
+
+    /// Deactivates this account as `actor`, or activates it again, in `txn`,
+    /// and returns the stored row (ADR 0006 §2, §7).
+    ///
+    /// - `self`: the account, from [`Model::lock_live_by_id`].
+    /// - `txn`: the transaction that holds the account locked; the caller
+    ///   commits it, or rolls it back on any error.
+    /// - `actor`: who does it; its user id becomes `updated_by`, NULL for
+    ///   [`Actor::System`].
+    /// - `active`: whether the account may sign in from now on.
+    /// - `request`: the request id, written on the revision and on both
+    ///   entries, and the client address, written on the action's entry only.
+    ///
+    /// The caller has checked who may do it
+    /// (`crate::domain::authz::check_state_change`, [`Model::is_last_admin`]).
+    ///
+    /// An account that is already so is left alone, without a revision or an
+    /// entry: a repeated request, or two editors at once, record one change.
+    ///
+    /// A deactivation ends the account's sessions. An activation does not
+    /// bring them back: the person signs in again, with the password they had.
+    ///
+    /// It is a save of the account, through the edit's save path: the next
+    /// revision, an `update`, and its `update` entry, which names `active` as
+    /// the changed field, then `user_deactivated` or `user_activated` beside
+    /// it, about the same revision and with the same request id (research:
+    /// DECISIONS R49 (D210)). Only the action's entry holds the client
+    /// address, as on an edit (ADR 0011 §5). Without the revision, the next
+    /// edit would list `active` among the fields that it changed.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::EntityNotFound`] when the account is no longer live,
+    ///   which the lock rules out;
+    /// - every error of [`revisions::record_save`], [`activity_log::record`]
+    ///   and [`Model::grants`];
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn set_active(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        active: bool,
+        request: RequestContext,
+    ) -> ModelResult<Self> {
+        if self.active == active {
+            return Ok(self);
+        }
+        let id = self.id;
+        let changes = ActiveModel {
+            active: ActiveValue::Set(active),
+            updated_by: ActiveValue::Set(actor.user_id()),
+            ..Default::default()
+        };
+        if !active {
+            let mut revoked = changes.clone();
+            revoked.id = ActiveValue::Unchanged(id);
+            revoked.revoke_sessions(txn).await?;
+        }
+        // After a revocation, which leaves `updated_at` alone, this only adds
+        // the save's instant.
+        let user = update_live(txn, id, changes).await?;
+        let grants = user.grants(txn).await?;
+        let request_id = request.request_id.clone();
+        let revision_id =
+            record_save(txn, actor, &user, &grants, Reason::Update, None, request_id).await?;
+        let action = if active {
+            Action::UserActivated
+        } else {
+            Action::UserDeactivated
+        };
+        record_actions(txn, actor, id, revision_id, [action], request).await?;
+        Ok(user)
+    }
+}
+
+impl ActiveModel {
+    /// Saves `input` and `grants` over this live account as `actor`: the row,
+    /// its roles and extra grants, then its next revision and the `update`
+    /// entry (`revert` for a save that was loaded from an earlier revision)
+    /// with the names of the changed fields, in `txn` (ADR 0011 §7), and
+    /// returns the stored row.
+    ///
+    /// - `self`: the account, from [`Model::lock_live_by_id`]. Only its `id`
+    ///   is read, so a column set on `self` is never written (parity SHR-10).
+    /// - `txn`: the save's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who saves it; its user id becomes `updated_by`, NULL for
+    ///   [`Actor::System`].
+    /// - `input`: the name and the e-mail address, checked against the locked
+    ///   row's. The caller has refused a change of the actor's own address
+    ///   (`crate::domain::users::changes_own_email`).
+    /// - `grants`: every role and extra grant that the account is to hold. The
+    ///   caller has checked the change against the stored ones
+    ///   (`crate::domain::authz::check_grant_change`,
+    ///   [`Model::is_last_admin`]).
+    /// - `revert_of`: the number of the revision that the editor loaded into
+    ///   the form before this save, if any (ADR 0011 §4, "Revert").
+    /// - `request`: the request id, written on the revision and the entries,
+    ///   and the client address, written on the account entries only.
+    ///
+    /// A change of the roles also writes `roles_changed`, and one of the
+    /// grants `grants_changed` (ADR 0011 §5), both with the new revision, so
+    /// that the log can be read for them alone. They come beside the `update`
+    /// entry and never in its place (research: DECISIONS R49 (D210)).
+    ///
+    /// The account's sessions hold, because ADR 0006 §2 ends them for none of
+    /// the fields: new roles apply on its next request. Its state stays as it
+    /// is, also on a revert.
+    ///
+    /// # Errors
+    ///
+    /// - [`ModelError::Any`] with [`EditUserError::NoId`] when `self` has no
+    ///   `id`, before any query;
+    /// - [`ModelError::EntityNotFound`] when no live account has the id;
+    /// - [`ModelError::EntityAlreadyExists`] as for [`Model::create`], when
+    ///   another account has the address;
+    /// - every error of [`revisions::record_save`], among them a `revert_of`
+    ///   that names no revision of the account
+    ///   ([`revisions::unknown_revert_of`]);
+    /// - [`ModelError::DbErr`] when another statement fails.
+    pub async fn edit(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        input: &UserInput,
+        grants: &AccountGrants,
+        revert_of: Option<i32>,
+        request: RequestContext,
+    ) -> ModelResult<Model> {
+        let (ActiveValue::Set(id) | ActiveValue::Unchanged(id)) = self.id else {
+            return Err(ModelError::wrap(EditUserError::NoId));
+        };
+        let user = update_live(txn, id, saved_columns(actor, input)).await?;
+        let stored = user.grants(txn).await?;
+        user_roles::Model::replace_roles(txn, id, &stored.roles, &grants.roles).await?;
+        user_permissions::Model::replace_permissions(txn, id, &stored.extra, &grants.extra).await?;
+        let reason = Reason::of_edit(revert_of);
+        let request_id = request.request_id.clone();
+        let revision_id =
+            record_save(txn, actor, &user, grants, reason, revert_of, request_id).await?;
+        let actions = [
+            (stored.roles != grants.roles, Action::RolesChanged),
+            (stored.extra != grants.extra, Action::GrantsChanged),
+        ]
+        .into_iter()
+        .filter_map(|(changed, action)| changed.then_some(action));
+        record_actions(txn, actor, id, revision_id, actions, request).await?;
+        Ok(user)
+    }
+}
+
+/// Writes an entry of each account action in `actions` beside the entry of
+/// the save that wrote the revision `revision_id` of an account, in `txn`
+/// (ADR 0011 §5): an action's entry never takes the place of the save's own
+/// (research: DECISIONS R49 (D210)).
+///
+/// - `txn`: the save's transaction, which wrote the revision.
+/// - `actor`: who saved the account, the actor of the save's entry too.
+/// - `account_id`: the saved account, each entry's record.
+/// - `revision_id`: the id of the revision that [`record_save`] returned for
+///   the save; each entry names it.
+/// - `actions`: the account actions that the save took, in the order in which
+///   they are written; none writes nothing.
+/// - `request`: the request id, which the caller gave [`record_save`] for the
+///   revision and the save's entry too, and the client address, which only
+///   these entries hold: the save's entry is a content entry.
+///
+/// # Errors
+///
+/// Every error of [`activity_log::record`]; the entries written before it
+/// stay in `txn`, which the caller rolls back.
+async fn record_actions(
+    txn: &DatabaseTransaction,
+    actor: Actor,
+    account_id: i64,
+    revision_id: i64,
+    actions: impl IntoIterator<Item = Action>,
+    request: RequestContext,
+) -> ModelResult<()> {
+    for action in actions {
+        let entry = Entry {
+            revision_id: Some(revision_id),
+            ..account_entry(action, account_id, request.clone())
+        };
+        activity_log::record(txn, actor, entry).await?;
+    }
+    Ok(())
+}
+
+/// The columns that the user editor's create and edit both write; the others
+/// stay unset.
+///
+/// - `actor`: who saves the account.
+/// - `input`: the checked name and e-mail address.
+fn saved_columns(actor: Actor, input: &UserInput) -> ActiveModel {
+    ActiveModel {
+        name: ActiveValue::Set(input.name().to_owned()),
+        email: ActiveValue::Set(Some(input.email().to_owned())),
+        updated_by: ActiveValue::Set(actor.user_id()),
+        ..Default::default()
+    }
+}
+
+/// Writes `columns` and the save's instant on the live account `id`, and
+/// returns the stored row: the content update of an account.
+///
+/// - `txn`: the save's transaction.
+/// - `id`: the account's id.
+/// - `columns`: the columns to write; an unset one stays as it is.
+///
+/// # Errors
+///
+/// [`ModelError::EntityNotFound`] when no live account has the id,
+/// [`ModelError::EntityAlreadyExists`] when another account has the address
+/// ([`EMAIL_INDEX`]), and [`ModelError::DbErr`].
+async fn update_live(
+    txn: &DatabaseTransaction,
+    id: i64,
+    columns: ActiveModel,
+) -> ModelResult<Model> {
+    Entity::update_many()
+        .set(columns)
+        .col_expr(Column::UpdatedAt, Expr::current_timestamp())
+        .filter(Column::Id.eq(id))
+        .filter(Column::DeletedAt.is_null())
+        .filter(Column::AnonymisedAt.is_null())
+        .exec_with_returning(txn)
+        .await
+        .map_err(|error| unique_index::conflict_or_error(error, EMAIL_INDEX))?
+        .into_iter()
+        .next()
+        .ok_or(ModelError::EntityNotFound)
+}
+
+/// Writes the revision of a save of `user` and its activity entry, without a
+/// label (ADR 0011 §4, §5), and returns the revision's id: the second half of
+/// every content write here.
+///
+/// - `txn`: the save's transaction, which wrote `user`.
+/// - `actor`: who saved it.
+/// - `user`: the stored row after the write.
+/// - `grants`: the account's roles and extra grants after the write.
+/// - `reason`: [`Reason::Create`], [`Reason::Update`], or an edit's
+///   [`Reason::of_edit`].
+/// - `revert_of`: the revision that a revert was loaded from.
+/// - `request_id`: Loco's request id, if any.
+async fn record_save(
+    txn: &DatabaseTransaction,
+    actor: Actor,
+    user: &Model,
+    grants: &AccountGrants,
+    reason: Reason,
+    revert_of: Option<i32>,
+    request_id: Option<String>,
+) -> ModelResult<i64> {
+    let snapshot = user.revision_snapshot(grants);
+    let save = Save {
+        revert_of,
+        request_id,
+        ..Save::new(user.id, reason, &snapshot)
+    };
+    let saved = revisions::record_save(txn, actor, save).await?;
+    Ok(saved.revision.id)
 }

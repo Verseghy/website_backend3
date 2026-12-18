@@ -2,11 +2,13 @@
 //! §4.1), parsed and validated into [`ImportOptions`].
 //!
 //! Loco hands a task its `key:value` arguments as a map, split at the first
-//! `:` of each argument (loco-rs 1.2.0 `src/cli.rs`, `parse_key_val`), so
-//! values such as RFC 3339 instants may hold colons. It ignores keys that a
-//! task does not read and keeps only the last of two arguments with the same
-//! key. [`ImportOptions::from_arguments`] refuses every key it does not know,
-//! so a misspelt optional argument cannot silently fall back to its default.
+//! `:` of each argument (loco-rs 1.4.0 `src/task.rs`, `Vars::from_args`), so
+//! values such as RFC 3339 instants may hold colons. An argument of another
+//! form never gets here: [`crate::domain::task_arguments`] refuses it. Loco
+//! ignores keys that a task does not read and keeps only the last of two
+//! arguments with the same key. [`ImportOptions::from_arguments`] refuses
+//! every key it does not know, so a misspelt optional argument cannot
+//! silently fall back to its default.
 //!
 //! Every refusal is an [`ArgumentError`] whose message names the argument and
 //! says what to write instead. The checks here need neither the clock nor the

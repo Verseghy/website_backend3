@@ -61,6 +61,15 @@
 #
 # `oc wait --for=jsonpath={.status.completionTime}` returns as soon as the build
 # finishes (success OR failure), so no polling loop is needed.
+#
+# The hub runs the Kube Descheduler, which moves pods off a busy node, and a
+# build makes its node busy. On 2026-12-08 it evicted the pod that waits for
+# the BuildRun at least twice: the run then reported "exited with code 255"
+# although the image was built and pushed. Tekton copies the annotations of a
+# PipelineRun to its pods, and the hub's descheduler treats
+# descheduler.alpha.kubernetes.io/prefer-no-eviction as binding
+# (noEvictionPolicy: Mandatory). The build pod gets the same annotation from the
+# BuildStrategy in website_k8s.
 apiVersion: tekton.dev/v1
 kind: PipelineRun
 metadata:
@@ -69,6 +78,7 @@ metadata:
     pipelinesascode.tekton.dev/on-event: '[push]'
     pipelinesascode.tekton.dev/on-target-branch: '[master]'
     pipelinesascode.tekton.dev/max-keep-runs: '5'
+    descheduler.alpha.kubernetes.io/prefer-no-eviction: 'true'
 spec:
   timeouts:
     pipeline: '2h0m0s'

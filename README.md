@@ -12,6 +12,8 @@ Work in progress: this is the application skeleton. Features arrive as vertical 
 
 The design is recorded in [`docs/design/`](docs/design/README.md) before the code: the architecture overview, the [ADRs](docs/design/adr/README.md), the [parity checklist](docs/design/parity.md), the [public API contract](docs/design/public-api.md), the [data-migration rules](docs/design/data-migration.md), the [cut-over plan](docs/design/cutover.md) and the [editor design](docs/design/editor.md). When code and an ADR disagree, the ADR wins.
 
+Recurring work in the admin, such as the start of the school year, is in the [runbook](docs/runbook.md).
+
 Contributors and agents start with [`AGENTS.md`](AGENTS.md); [`CLAUDE.md`](CLAUDE.md) holds the project rules.
 
 ## Development quickstart

@@ -3,7 +3,7 @@
 //! the key named instead of failing at the first sign-in.
 //!
 //! ADR 0006 §1 fixes three values, and Loco reads all three from `auth.jwt`
-//! (loco-rs 1.2.0 `config::JWT`):
+//! (loco-rs 1.4.0 `config::JWT`):
 //!
 //! - **the secret** (`auth.jwt.secret`): base64 of at least 64 random bytes,
 //!   decoded as every configured key is ([`decode_configured_key`],
@@ -36,7 +36,7 @@ use super::{
 /// (ADR 0006 §1). `auth.jwt.expiration` must be exactly this.
 pub const SESSION_LIFETIME_SECS: u64 = 7200;
 
-/// One place Loco may read the token from: a plain copy of loco-rs 1.2.0's
+/// One place Loco may read the token from: a plain copy of loco-rs 1.4.0's
 /// `config::JWTLocation`, so that this module needs no framework type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenLocation {
@@ -107,7 +107,7 @@ pub const fn check_expiration(expiration: u64) -> Result<(), ExpirationError> {
 ///
 /// - `locations`: the configured locations in order; a single location is
 ///   a list of one. `None` when the key is absent, in which case loco-rs
-///   1.2.0 reads only the Bearer header (`auth::jwt` extractor).
+///   1.4.0 reads only the Bearer header (`auth::jwt` extractor).
 ///
 /// # Errors
 ///

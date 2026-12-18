@@ -2,6 +2,8 @@
  * The one way the admin takes a trash step: `delete` (into the trash),
  * `restore` or `purge` (parity NEW-05; ADR 0011 §3, §6).
  *
+ * A step of several records is `useBulkTrashStep`.
+ *
  * Why not ra-core's `useDelete`: it knows only the delete, and what the admin
  * must do afterwards is the same for all three.
  *
@@ -9,15 +11,15 @@
  *   `admin/CLAUDE.md`, "One sign-out"), also when the browser is offline:
  *   react-query would hold the request back until the network returns, and
  *   send it then, whoever is signed in.
- * - **No list shows the record on the wrong side.** The resource's lists on
- *   screen are read again, and the cached ones are dropped, so that a page
- *   that is opened next does not first show the old rows.
+ * - **No list shows the record on the wrong side.** The lists of the resource
+ *   and of the global trash are read again (`./trash-cache.ts`).
  * - **The record's own cached copy is dropped too**, once the page that shows
  *   it is gone. ra-core would open a deleted record's form from it. While the
  *   page is open the copy stays: a new reading would be a `404`. The list of
  *   the trash caches a copy again, with its `deleted`, which `ResourceEdit`
  *   does not keep a form for.
- * - **A refusal is a notification** with the envelope's values, and reads the
+ * - **A refusal is a notification** with the envelope's values, which stays
+ *   when the answer is a `409` (`./refusal-notice.tsx`), and reads the
  *   lists again: the record may have changed sides meanwhile.
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query"
@@ -25,13 +27,12 @@ import { useDataProvider, type RaRecord } from "ra-core"
 import { useEffect, useRef } from "react"
 
 import type { AdminDataProvider } from "@/data-provider/data-provider"
-import { useNotifyRejection } from "@/resources/notify-rejection"
+
+import { useNotifyRefusedStep } from "./refusal-notice"
+import { dropUnusedCopy, readListsAgain } from "./trash-cache"
 
 /** A step of the trash, by its data-provider method. */
 export type TrashStep = "delete" | "restore" | "purge"
-
-/** The ra-core reads that list the records of a resource. */
-const LIST_READS = ["getList", "getMany", "getManyReference"]
 
 /** Options of {@link useTrashStep}. */
 export interface TrashStepOptions {
@@ -75,7 +76,7 @@ export function useTrashStep({
 }: TrashStepOptions): TrashStepState {
   const dataProvider = useDataProvider<AdminDataProvider>()
   const queryClient = useQueryClient()
-  const notifyRejection = useNotifyRejection()
+  const notifyRefusal = useNotifyRefusedStep()
   const id = String(record.id)
   const isDone = useRef(false)
 
@@ -87,14 +88,6 @@ export function useTrashStep({
     },
     [queryClient, resource, id]
   )
-
-  const readListsAgain = () => {
-    for (const read of LIST_READS) {
-      const queryKey = [resource, read]
-      queryClient.removeQueries({ queryKey, type: "inactive" })
-      void queryClient.invalidateQueries({ queryKey })
-    }
-  }
 
   const { mutate, isPending } = useMutation({
     networkMode: "always",
@@ -114,16 +107,13 @@ export function useTrashStep({
         return
       }
       isDone.current = true
-      queryClient.removeQueries({
-        queryKey: [resource, "getOne", { id }],
-        type: "inactive",
-      })
-      readListsAgain()
+      dropUnusedCopy(queryClient, resource, id)
+      readListsAgain(queryClient, [resource])
       onDone()
     },
     onError: (error) => {
-      notifyRejection(error)
-      readListsAgain()
+      notifyRefusal(error)
+      readListsAgain(queryClient, [resource])
     },
   })
 

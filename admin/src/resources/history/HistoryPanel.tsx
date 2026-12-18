@@ -8,9 +8,13 @@
  * to an account whose access map offers `history` on the resource, which is
  * also what the server asks for.
  *
- * - It starts closed and asks the server nothing until it is opened.
+ * - It starts closed and asks the server nothing until it is opened. An
+ *   address that names a revision, such as a link of the activity log, opens
+ *   it on what that revision changed (`./linked-revision.ts`).
  * - It sits outside the form, so its buttons and radio buttons never count
- *   as an edit and never save.
+ *   as an edit and never save. „Visszaállítás erre a változatra”, on every
+ *   revision but the newest, only fills the form (`./LoadedRevision.tsx`); it
+ *   shows to an account that may edit the record (ADR 0007).
  * - Every value is a React text node: a snapshot's text is never parsed as
  *   HTML (ADR 0011 §4). The server leaves the rich-text fields out of a
  *   revision until the sanitised view of `docs/design/editor.md` §12.3
@@ -19,13 +23,17 @@
  */
 import { ChevronDown, ChevronRight } from "lucide-react"
 import {
+  useCanAccess,
   useRecordContext,
   useResourceContext,
+  useTranslate,
   useTranslateLabel,
 } from "ra-core"
-import { useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
+import { useSearchParams } from "react-router-dom"
 
 import { RecordAccessGate } from "@/auth/access-buttons"
+import type { RevisionFieldResponse } from "@/bindings/RevisionFieldResponse"
 import type { RevisionResponse } from "@/bindings/RevisionResponse"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -37,9 +45,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { formatInstant } from "@/i18n/dates"
+import { formatDay, formatInstant, formatWallTimeInput } from "@/i18n/dates"
 import { useT, type MessageKey } from "@/i18n/keys"
 import { ActorName } from "@/resources/ActorName"
+import { COLLEAGUES_RESOURCE } from "@/resources/colleagues/colleague-handlers"
+import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
+import { MENU_ITEMS_RESOURCE } from "@/resources/menu-items/menu-item-handlers"
+import { USERS_RESOURCE } from "@/resources/users/user-handlers"
 
 import {
   compareFields,
@@ -49,14 +61,68 @@ import {
 } from "./compare-revisions"
 import {
   useActivity,
+  useLoadRevision,
   useRevisionFields,
   useRevisions,
   type HistoryList,
   type HistoryRecord,
 } from "./history-queries"
+import { linkedPair } from "./linked-revision"
+
+/** The snapshot field that holds a day, `YYYY-MM-DD`. */
+const DAY_FIELD = "date"
+
+/**
+ * The snapshot fields that hold an event's Europe/Budapest wall time,
+ * `YYYY-MM-DD HH:MM:SS`, which the server converts from the stored instant
+ * (ADR 0010, `RevisionSnapshot::WALL_TIME_FIELDS`). They are shown as the
+ * event form shows them, with the seconds when they are not zero, so that two
+ * revisions that differ only in a legacy second do not read the same.
+ */
+const WALL_TIME_FIELDS: ReadonlySet<string> = new Set(["starts_at", "ends_at"])
+
+/**
+ * The snapshot fields that hold English identifiers, a list of them or one,
+ * with the enum that `hu.ts` names them in (ADR 0021 §6), by resource: an
+ * account's roles and extra permissions, a menu item's kind, a dish's course
+ * and a colleague's category. The map goes by the resource and the field's
+ * name, because two resources may give one name to different fields: a
+ * colleague's `roles` is free text, which no enum names. An identifier that
+ * the enum does not name is shown as stored.
+ */
+const IDENTIFIER_FIELDS: ReadonlyMap<
+  string,
+  ReadonlyMap<string, string>
+> = new Map([
+  [
+    USERS_RESOURCE,
+    new Map([
+      ["roles", "role"],
+      ["extra_permissions", "permission"],
+    ]),
+  ],
+  [MENU_ITEMS_RESOURCE, new Map([["kind", "menu_item_kind"]])],
+  [DISHES_RESOURCE, new Map([["course", "dish_course"]])],
+  [COLLEAGUES_RESOURCE, new Map([["category", "colleague_category"]])],
+])
 
 /** A cell whose text may be long. */
 const WRAPPED = "wrap-anywhere whitespace-pre-wrap"
+
+/**
+ * A table whose columns do not fit a narrow window. Its texts wrap, and in a
+ * panel narrower than Tailwind's `2xl` container each row becomes a few lines
+ * of its cells, so that nothing is cut off. The column headers are for screen
+ * readers only then, and a cell that needs its header shows its `data-label`.
+ */
+const STACKED = [
+  "[&_td]:whitespace-normal",
+  "@max-2xl:block @max-2xl:[&_thead]:sr-only @max-2xl:[&_tbody]:block",
+  "@max-2xl:[&_tr]:flex @max-2xl:[&_tr]:flex-wrap @max-2xl:[&_tr]:items-center",
+  "@max-2xl:[&_td]:py-1 @max-2xl:[&_td:empty]:hidden",
+  "@max-2xl:[&_td[data-label]]:before:mr-1",
+  "@max-2xl:[&_td[data-label]]:before:content-[attr(data-label)_':']",
+].join(" ")
 
 /**
  * The panel of the surrounding edit page's record.
@@ -81,14 +147,18 @@ function RecordHistory() {
   const t = useT()
   const resource = useResourceContext()
   const id = useRecordContext()?.id
-  const [open, setOpen] = useState(false)
+  const [search] = useSearchParams()
+  const linked = linkedPair(search)
+  // Only at first: a save that stays on the page drops the revision from the
+  // address, and the panel stays as it is.
+  const [open, setOpen] = useState(linked !== undefined)
   const content = useId()
   if (resource === undefined || id === undefined) {
     return null
   }
   const Chevron = open ? ChevronDown : ChevronRight
   return (
-    <section className="mt-8 max-w-4xl">
+    <section className="@container mt-8 max-w-4xl">
       <h3>
         <Button
           type="button"
@@ -106,7 +176,7 @@ function RecordHistory() {
           // The next record's page may keep this component: the key drops
           // the picked revisions with the record they belong to.
           <div key={`${resource}/${id}`} className="space-y-6">
-            <Revisions record={{ resource, id }} />
+            <Revisions record={{ resource, id }} linked={linked} />
             <Activity record={{ resource, id }} />
           </div>
         ) : null}
@@ -176,19 +246,30 @@ function ListEnd<Row>({
 /**
  * The revisions, the choice of two of them and their comparison.
  *
- * @param props - `record`: the record.
+ * @param props - `record`: the record; `linked`: the pair that the address
+ *   names, which counts as picked.
  * @returns the part of the panel.
  */
-function Revisions({ record }: { readonly record: HistoryRecord }) {
+function Revisions({
+  record,
+  linked,
+}: {
+  readonly record: HistoryRecord
+  readonly linked: RevisionPair | undefined
+}) {
   const t = useT()
   const heading = useId()
   const list = useRevisions(record)
   // Until the editor picks, the pair follows the newest revision, so a save
   // shows what it changed.
-  const [picked, setPicked] = useState<RevisionPair>()
+  const [picked, setPicked] = useState(linked)
   const { rows } = list
+  const numbers = (rows ?? []).map(({ revision_no }) => revision_no)
+  // An address can name a revision that the record does not have.
   const pair =
-    picked ?? latestPair((rows ?? []).map(({ revision_no }) => revision_no))
+    picked !== undefined && picked.after <= Math.max(0, ...numbers)
+      ? picked
+      : latestPair(numbers)
   return (
     <section aria-labelledby={heading} className="space-y-3">
       <h4 id={heading} className="font-semibold">
@@ -200,6 +281,7 @@ function Revisions({ record }: { readonly record: HistoryRecord }) {
         </p>
       ) : (
         <RevisionTable
+          record={record}
           labelledBy={heading}
           revisions={rows}
           pair={pair}
@@ -208,7 +290,11 @@ function Revisions({ record }: { readonly record: HistoryRecord }) {
       )}
       <ListEnd list={list} label="history.older_revisions" />
       {pair !== undefined ? (
-        <Comparison record={record} pair={pair} />
+        <Comparison
+          record={record}
+          pair={pair}
+          inView={linked !== undefined && pair === picked}
+        />
       ) : rows?.length === 1 ? (
         <p className="text-sm text-muted-foreground">{t("history.only_one")}</p>
       ) : null}
@@ -218,6 +304,8 @@ function Revisions({ record }: { readonly record: HistoryRecord }) {
 
 /** Props of the internal {@link RevisionTable}. */
 interface RevisionTableProps {
+  /** The record. */
+  readonly record: HistoryRecord
   /** The id of the table's heading. */
   readonly labelledBy: string
   /** The loaded revisions, newest first. */
@@ -229,13 +317,15 @@ interface RevisionTableProps {
 }
 
 /**
- * The list of revisions with the two radio columns that pick a pair. A
- * button that would put the newer revision first is disabled.
+ * The list of revisions with the two radio columns that pick a pair, and the
+ * buttons that load one into the form. A radio button that would put the newer
+ * revision first is disabled.
  *
  * @param props - see {@link RevisionTableProps}.
  * @returns the table.
  */
 function RevisionTable({
+  record,
   labelledBy,
   revisions,
   pair,
@@ -245,8 +335,16 @@ function RevisionTable({
   // Native radio buttons: the two groups share the rows, and a Base UI
   // group is one element around its own buttons.
   const group = useId()
+  const { canAccess } = useCanAccess({
+    action: "edit",
+    resource: record.resource,
+    record: useRecordContext(),
+  })
+  const { load, isPending } = useLoadRevision(record)
+  // The newest revision is what the record holds already.
+  const canRevert = canAccess === true && revisions.length > 1
   return (
-    <Table aria-labelledby={labelledBy}>
+    <Table aria-labelledby={labelledBy} className={STACKED}>
       <TableHeader>
         <TableRow>
           {pair === undefined ? null : (
@@ -259,14 +357,17 @@ function RevisionTable({
           <TableHead>{t("history.columns.time")}</TableHead>
           <TableHead>{t("history.columns.actor")}</TableHead>
           <TableHead>{t("history.columns.reason")}</TableHead>
+          {canRevert ? (
+            <TableHead>{t("history.columns.action")}</TableHead>
+          ) : null}
         </TableRow>
       </TableHeader>
       <TableBody>
-        {revisions.map(({ revision_no, created_at, actor, reason }) => (
+        {revisions.map(({ revision_no, created_at, actor, reason }, index) => (
           <TableRow key={revision_no}>
             {pair === undefined ? null : (
               <>
-                <TableCell>
+                <TableCell data-label={t("history.compare.before")}>
                   <input
                     type="radio"
                     name={`${group}-before`}
@@ -278,7 +379,7 @@ function RevisionTable({
                     onChange={() => onPick({ ...pair, before: revision_no })}
                   />
                 </TableCell>
-                <TableCell>
+                <TableCell data-label={t("history.compare.after")}>
                   <input
                     type="radio"
                     name={`${group}-after`}
@@ -302,6 +403,24 @@ function RevisionTable({
               <ActorName actor={actor} />
             </TableCell>
             <TableCell>{t(`history.reason.${reason}`)}</TableCell>
+            {canRevert ? (
+              <TableCell>
+                {index === 0 ? null : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label={t("history.revert.action_for", {
+                      number: revision_no,
+                    })}
+                    disabled={isPending}
+                    onClick={() => load(revision_no)}
+                  >
+                    {t("history.revert.action")}
+                  </Button>
+                )}
+              </TableCell>
+            ) : null}
           </TableRow>
         ))}
       </TableBody>
@@ -315,6 +434,18 @@ interface ComparisonProps {
   readonly record: HistoryRecord
   /** The two revisions. */
   readonly pair: RevisionPair
+  /** Whether a link led here, so that the table is scrolled into view. */
+  readonly inView: boolean
+}
+
+/** Two revisions whose fields are both there. */
+interface LoadedPair {
+  /** Their numbers. */
+  readonly pair: RevisionPair
+  /** The older one's fields. */
+  readonly before: readonly RevisionFieldResponse[]
+  /** The newer one's fields. */
+  readonly after: readonly RevisionFieldResponse[]
 }
 
 /**
@@ -322,26 +453,46 @@ interface ComparisonProps {
  * sends, the changed ones marked.
  *
  * @param props - see {@link ComparisonProps}.
- * @returns the table; nothing while a revision loads.
+ * @returns the table. While a newly picked revision loads, the last pair's
+ *   stays, under its own numbers, so that the page does not jump; nothing
+ *   before the first pair is there.
  */
-function Comparison({ record, pair }: ComparisonProps) {
+function Comparison({ record, pair, inView }: ComparisonProps) {
   const t = useT()
   const translateLabel = useTranslateLabel()
   const heading = useId()
   const before = useRevisionFields(record, pair.before)
   const after = useRevisionFields(record, pair.after)
+  const [shown, setShown] = useState<LoadedPair>()
+  if (
+    before.data !== undefined &&
+    after.data !== undefined &&
+    (shown?.pair.before !== pair.before || shown.pair.after !== pair.after)
+  ) {
+    setShown({ pair, before: before.data, after: after.data })
+  }
+  const section = useRef<HTMLElement>(null)
+  const scrolled = useRef(!inView)
+  const isShown = shown !== undefined
+  useEffect(() => {
+    // Once: another pick must not move the page.
+    if (isShown && !scrolled.current) {
+      scrolled.current = true
+      section.current?.scrollIntoView({ block: "center" })
+    }
+  }, [isShown])
   const failed = [before, after].filter(({ isError }) => isError)
   if (failed.length > 0) {
     return (
       <Failure retry={() => failed.forEach((query) => void query.refetch())} />
     )
   }
-  if (before.data === undefined || after.data === undefined) {
+  if (shown === undefined) {
     return null
   }
-  const rows = compareFields(before.data, after.data)
+  const rows = compareFields(shown.before, shown.after)
   return (
-    <section aria-labelledby={heading} className="space-y-3">
+    <section ref={section} aria-labelledby={heading} className="space-y-3">
       <h4 id={heading} className="font-semibold">
         {t("history.compare.title")}
       </h4>
@@ -355,10 +506,10 @@ function Comparison({ record, pair }: ComparisonProps) {
           <TableRow>
             <TableHead>{t("history.columns.field")}</TableHead>
             <TableHead>
-              {t("history.compare.pick_before", { number: pair.before })}
+              {t("history.compare.pick_before", { number: shown.pair.before })}
             </TableHead>
             <TableHead>
-              {t("history.compare.pick_after", { number: pair.after })}
+              {t("history.compare.pick_after", { number: shown.pair.after })}
             </TableHead>
           </TableRow>
         </TableHeader>
@@ -374,8 +525,16 @@ function Comparison({ record, pair }: ComparisonProps) {
                   <Badge className="ml-2">{t("history.compare.changed")}</Badge>
                 ) : null}
               </TableHead>
-              <ValueCell value={row.before} />
-              <ValueCell value={row.after} />
+              <ValueCell
+                resource={record.resource}
+                name={row.name}
+                value={row.before}
+              />
+              <ValueCell
+                resource={record.resource}
+                name={row.name}
+                value={row.after}
+              />
             </TableRow>
           ))}
         </TableBody>
@@ -387,12 +546,40 @@ function Comparison({ record, pair }: ComparisonProps) {
 /**
  * A field's value in the before/after table, as text.
  *
- * @param props - `value`: the value.
- * @returns the cell; an empty value is named as such.
+ * @param props - `resource`: the record's resource; `name`: the field's
+ *   name; `value`: the value.
+ * @returns the cell; an empty value is named as such, a day has the Hungarian
+ *   form (ADR 0021 §5), and a role, a permission, a menu item's kind, a
+ *   dish's course or a colleague's category its Hungarian name. One that this
+ *   build does not know any more stays as stored.
  */
-function ValueCell({ value }: { readonly value: unknown }) {
+function ValueCell({
+  resource,
+  name,
+  value,
+}: {
+  readonly resource: string
+  readonly name: string
+  readonly value: unknown
+}) {
   const t = useT()
-  const text = fieldText(value, {
+  const translate = useTranslate()
+  const names = IDENTIFIER_FIELDS.get(resource)?.get(name)
+  let shown = value
+  // By the field's name: a title may be the text of a day, and is shown as
+  // it was written.
+  if (name === DAY_FIELD && typeof value === "string") {
+    shown = formatDay(value)
+  } else if (WALL_TIME_FIELDS.has(name) && typeof value === "string") {
+    shown = formatWallTimeInput(value)
+  } else if (names !== undefined && Array.isArray(value)) {
+    shown = value.map((id) =>
+      translate(`enums.${names}.${id}`, { _: String(id) })
+    )
+  } else if (names !== undefined && typeof value === "string") {
+    shown = translate(`enums.${names}.${value}`, { _: value })
+  }
+  const text = fieldText(shown, {
     yes: t("ra.boolean.true"),
     no: t("ra.boolean.false"),
   })
@@ -427,7 +614,7 @@ function Activity({ record }: { readonly record: HistoryRecord }) {
       {rows === undefined ? null : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("activity.none")}</p>
       ) : (
-        <Table aria-labelledby={heading}>
+        <Table aria-labelledby={heading} className={STACKED}>
           <TableHeader>
             <TableRow>
               <TableHead>{t("history.columns.time")}</TableHead>
@@ -447,7 +634,7 @@ function Activity({ record }: { readonly record: HistoryRecord }) {
                   <ActorName actor={entry.actor} />
                 </TableCell>
                 <TableCell>{t(`activity.action.${entry.action}`)}</TableCell>
-                <TableCell className={WRAPPED}>
+                <TableCell data-label={t("history.columns.changed")}>
                   {entry.changed_fields
                     .map((source) =>
                       translateLabel({ source, resource: record.resource })

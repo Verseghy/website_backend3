@@ -90,7 +90,7 @@
 //!
 //! Loco and axum facts that shape [`build`]:
 //!
-//! - loco-rs 1.2.0's `Routes::layer` wraps only the handlers that the group
+//! - loco-rs 1.4.0's `Routes::layer` wraps only the handlers that the group
 //!   already holds, so the JSON limit goes on the JSON group and the
 //!   `no-store` layer on the merged group, after the last merge.
 //! - `Routes::merge` drops the merged group's prefix, so the two groups have
@@ -115,22 +115,24 @@ use axum::{
     extract::{DefaultBodyLimit, Request},
     handler::Handler,
     http::{HeaderValue, Method, header::CACHE_CONTROL},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{MethodFilter, MethodRouter, on},
 };
 use loco_rs::{app::AppContext, controller::Routes};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
-    JSON_BODY_LIMIT, auth, authors, authz, error_response, history, labels, media_library, origin,
-    pages, posts,
+    JSON_BODY_LIMIT, account, activity, auth, authors, authz, canteen_days, colleagues,
+    credentials, dishes, error_response, events, history, labels, media_library, menu_items,
+    origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
-    users,
+    sign_in_lock, totp_reset, totp_step, trash, two_factor, users,
 };
 use crate::{
+    controllers::error::loco_error_response,
     domain::{
         api_path::ADMIN_API_PREFIX,
         authz::{AccessAction, Requirement},
@@ -145,14 +147,30 @@ use crate::{
 /// A new admin route is one more entry here, with its requirement from
 /// ADR 0007 §4; the module documentation says what the guard does with it.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a table, not logic: one entry per route, all in one place for review"
+)]
 pub fn table() -> Vec<AdminRoute> {
     vec![
         // The sign-in issues the session, so it cannot ask for one
         // (ADR 0006 §4).
         AdminRoute::post("/auth/login", Requirement::Public, auth::login),
+        // Its TOTP step opens the session, so it cannot ask for one either:
+        // it reads the password step's `mfa` cookie itself, which the
+        // guard's `Origin` check covers like the session cookie (ADR 0006
+        // §4, ADR 0044).
+        AdminRoute::post("/auth/totp", Requirement::Public, totp_step::totp),
         // A script's sign-in: it issues the Bearer token, so it cannot ask
         // for one either (ADR 0006 §3).
         AdminRoute::post("/auth/token", Requirement::Public, auth::token),
+        // The use of a one-time reset link: whoever needs it cannot sign in
+        // (ADR 0006 §5).
+        AdminRoute::post(
+            "/auth/reset-password",
+            Requirement::Public,
+            credentials::reset_password,
+        ),
         // The account's own data: any signed-in account, also one that must
         // first set a new password (ADR 0006 §4, ADR 0007 §7).
         AdminRoute::get("/auth/me", Requirement::AnyActiveUser, auth::me)
@@ -163,12 +181,41 @@ pub fn table() -> Vec<AdminRoute> {
         // The explicit sliding refresh (ADR 0006 §1): a full session only,
         // so a `password_change` session cannot extend itself (§4).
         AdminRoute::post("/auth/refresh", Requirement::AnyActiveUser, auth::refresh),
-        // The own password change (ADR 0006 §6): a full session only, until
-        // the forced change opens it to a `password_change` session too (§4).
+        // The own password change (ADR 0006 §6), also the forced one (§4).
         AdminRoute::post(
             "/auth/change-password",
             Requirement::AnyActiveUser,
             auth::change_password,
+        )
+        .accepting::<AdminOrPasswordChange>(),
+        // The own account, „Fiókom” (AUTH-07): the account writes only itself,
+        // so it needs no permission (ADR 0006 §7, ADR 0007 §4).
+        AdminRoute::put("/account", Requirement::AnyActiveUser, account::update),
+        // Its two-factor sign-in (ADR 0006 §6, NEW-09), which the account
+        // turns on and off for itself only, so it needs no permission
+        // either. A full session only: a `password_change` one sets its
+        // password first (§4).
+        AdminRoute::post(
+            "/account/totp/start",
+            Requirement::AnyActiveUser,
+            two_factor::start,
+        ),
+        AdminRoute::post(
+            "/account/totp/confirm",
+            Requirement::AnyActiveUser,
+            two_factor::confirm,
+        ),
+        AdminRoute::post(
+            "/account/totp/disable",
+            Requirement::AnyActiveUser,
+            two_factor::disable,
+        ),
+        // A new set of its recovery codes (ADR 0006 §6), with the password
+        // and a current code, for the account itself only, as above.
+        AdminRoute::post(
+            "/account/totp/recovery-codes",
+            Requirement::AnyActiveUser,
+            two_factor::regenerate,
         ),
         // Labels (LBL-01): the list and the record, which `edit labels`
         // reads and `edit posts` reads for the post form's label picker
@@ -190,10 +237,33 @@ pub fn table() -> Vec<AdminRoute> {
         // delete with the `admin` role only (ADR 0007 §2, §4).
         AdminRoute::delete("/labels/{id}", labels::WRITE, labels::delete)
             .serving("labels", &[AccessAction::Delete]),
+        // How many live posts carry the label, which the delete's question
+        // warns with (LBL-04, ADR 0011 §3): what the delete asks.
+        AdminRoute::get("/labels/{id}/usage", labels::WRITE, labels::usage)
+            .serving("labels", &[AccessAction::Delete]),
+        // The same for the selected rows of the list (ADR 0056): how many
+        // live posts carry at least one of them. axum's router matches the
+        // fixed `usage` before the `{id}` of the label's record.
+        AdminRoute::get("/labels/usage", labels::WRITE, labels::usage_of_many)
+            .serving("labels", &[AccessAction::Delete]),
         AdminRoute::post("/labels/{id}/restore", labels::WRITE, labels::restore)
             .serving("labels", &[AccessAction::Restore]),
         AdminRoute::post("/labels/{id}/purge", labels::PURGE, labels::purge)
             .serving("labels", &[AccessAction::Purge]),
+        // The delete and the restore again, for the selected rows of the list
+        // (ADR 0056).
+        AdminRoute::post(
+            "/labels/delete",
+            labels::WRITE,
+            trash::delete_ids::<labels::LabelTrash>,
+        )
+        .serving("labels", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/labels/restore",
+            labels::WRITE,
+            trash::restore_ids::<labels::LabelTrash>,
+        )
+        .serving("labels", &[AccessAction::Restore]),
         // A label's history (NEW-06, NEW-07; recipe 14 of the project skill):
         // `edit labels` only, as the access map offers the label list
         // (ADR 0007 §4). The post form's picker reads no history.
@@ -223,27 +293,459 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("authors", &[AccessAction::List]),
         AdminRoute::get("/authors/{id}", authors::READ, authors::show)
             .serving("authors", &[AccessAction::Show]),
+        // The author writes (AUT-02) and an author's history: `edit authors`
+        // only (ADR 0007 §4), never the picker's `edit posts`.
+        AdminRoute::post("/authors", authors::WRITE, authors::create)
+            .serving("authors", &[AccessAction::Create]),
+        AdminRoute::put("/authors/{id}", authors::WRITE, authors::update)
+            .serving("authors", &[AccessAction::Edit]),
+        // A new image for an author (AUT-03).
+        AdminRoute::post("/authors/{id}/image", authors::WRITE, authors::upload_image)
+            .upload()
+            .serving("authors", &[AccessAction::Edit]),
+        // The author trash (AUT-04, NEW-05), as the labels' is.
+        AdminRoute::delete("/authors/{id}", authors::WRITE, authors::delete)
+            .serving("authors", &[AccessAction::Delete]),
+        AdminRoute::post("/authors/{id}/restore", authors::WRITE, authors::restore)
+            .serving("authors", &[AccessAction::Restore]),
+        AdminRoute::post("/authors/{id}/purge", authors::PURGE, authors::purge)
+            .serving("authors", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/authors/delete",
+            authors::WRITE,
+            trash::delete_ids::<authors::AuthorTrash>,
+        )
+        .serving("authors", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/authors/restore",
+            authors::WRITE,
+            trash::restore_ids::<authors::AuthorTrash>,
+        )
+        .serving("authors", &[AccessAction::Restore]),
+        AdminRoute::get(
+            "/authors/{id}/revisions",
+            authors::HISTORY,
+            history::revisions::<models::authors::Entity>,
+        )
+        .serving("authors", &[AccessAction::History]),
+        AdminRoute::get(
+            "/authors/{id}/revisions/{no}",
+            authors::HISTORY,
+            history::revision::<models::authors::Entity>,
+        )
+        .serving("authors", &[AccessAction::History]),
+        AdminRoute::get(
+            "/authors/{id}/activity",
+            authors::HISTORY,
+            history::activity::<models::authors::Entity>,
+        )
+        .serving("authors", &[AccessAction::History]),
         // Posts (POS-L01 to POS-L03): the list and the record, for `edit
         // posts` (ADR 0007 §4).
         AdminRoute::get("/posts", posts::READ, posts::list).serving("posts", &[AccessAction::List]),
         AdminRoute::get("/posts/{id}", posts::READ, posts::show)
             .serving("posts", &[AccessAction::Show]),
-        // Pages (PAGE-01): the list and the record. `edit pages` reads, and so
-        // does `edit menu` for the menu form's page picker (ADR 0007 §4).
+        // Today's date, which the post form fills in (ADR 0018 §1.3).
+        AdminRoute::get("/posts/defaults", posts::WRITE, posts::defaults)
+            .serving("posts", &[AccessAction::Create, AccessAction::Edit]),
+        // The post writes (POS-F01) and a post's history: `edit posts` too.
+        // Publishing and featuring are part of a save, so the handlers ask
+        // for `publish posts` by what the save changes (POS-H04, ADR 0018
+        // §1.2).
+        // The create brings the post's index image with it (POS-H13).
+        AdminRoute::post("/posts", posts::WRITE, posts::create)
+            .upload()
+            .serving("posts", &[AccessAction::Create, AccessAction::Publish]),
+        AdminRoute::put("/posts/{id}", posts::WRITE, posts::update)
+            .serving("posts", &[AccessAction::Edit, AccessAction::Publish]),
+        // A new index image for a post (POS-F02), under the writer lock too.
+        AdminRoute::post(
+            "/posts/{id}/index_image",
+            posts::WRITE,
+            posts::upload_index_image,
+        )
+        .upload()
+        .serving("posts", &[AccessAction::Edit]),
+        // The same for the end of its gallery.
+        AdminRoute::post(
+            "/posts/{id}/images",
+            posts::WRITE,
+            posts::upload_gallery_image,
+        )
+        .upload()
+        .serving("posts", &[AccessAction::Edit]),
+        // The post's address outside the admin, and a draft's new preview
+        // token, which ends its old link (POS-H06, POS-H07; ADR 0018 §1.5):
+        // the post form's „Közzététel” tab, `edit posts`, writers included.
+        AdminRoute::get("/posts/{id}/link", post_links::READ, post_links::show)
+            .serving("posts", &[AccessAction::Edit]),
+        AdminRoute::post(
+            "/posts/{id}/preview-token",
+            post_links::WRITE,
+            post_links::regenerate_preview_token,
+        )
+        .serving("posts", &[AccessAction::Edit]),
+        // The trash (POS-H01, POS-H10; recipe 13): `edit posts`, and the
+        // writer lock of each record in the handlers (ADR 0018 §1.2); the
+        // purge for the `admin` role (ADR 0007 §2).
+        AdminRoute::delete("/posts/{id}", posts::WRITE, posts::delete)
+            .serving("posts", &[AccessAction::Delete]),
+        AdminRoute::post("/posts/{id}/restore", posts::WRITE, posts::restore)
+            .serving("posts", &[AccessAction::Restore]),
+        AdminRoute::post("/posts/{id}/purge", posts::PURGE, posts::purge)
+            .serving("posts", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/posts/delete",
+            posts::WRITE,
+            trash::delete_ids::<posts::PostTrash>,
+        )
+        .serving("posts", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/posts/restore",
+            posts::WRITE,
+            trash::restore_ids::<posts::PostTrash>,
+        )
+        .serving("posts", &[AccessAction::Restore]),
+        AdminRoute::get(
+            "/posts/{id}/revisions",
+            posts::HISTORY,
+            history::revisions::<models::posts::Entity>,
+        )
+        .serving("posts", &[AccessAction::History]),
+        AdminRoute::get(
+            "/posts/{id}/revisions/{no}",
+            posts::HISTORY,
+            history::revision::<models::posts::Entity>,
+        )
+        .serving("posts", &[AccessAction::History]),
+        AdminRoute::get(
+            "/posts/{id}/activity",
+            posts::HISTORY,
+            history::activity::<models::posts::Entity>,
+        )
+        .serving("posts", &[AccessAction::History]),
+        // Pages (PAGE-01, PAGE-02): the list and the record, which `edit pages`
+        // reads, and so does `edit menu` for the menu form's page picker
+        // (ADR 0007 §4); the create, the edit, the copy (Clone is a create,
+        // ADR 0007 §4, ADR 0018 §2.4), the menu items of a page, the trash
+        // and the history, `edit pages` only (ADR 0018 §2.5), and the purge,
+        // the `admin` role only.
         AdminRoute::get("/pages", pages::READ, pages::list).serving("pages", &[AccessAction::List]),
         AdminRoute::get("/pages/{id}", pages::READ, pages::show)
             .serving("pages", &[AccessAction::Show]),
+        AdminRoute::post("/pages", pages::WRITE, pages::create)
+            .serving("pages", &[AccessAction::Create]),
+        AdminRoute::put("/pages/{id}", pages::WRITE, pages::update)
+            .serving("pages", &[AccessAction::Edit]),
+        AdminRoute::post("/pages/{id}/clone", pages::WRITE, pages::clone_page)
+            .serving("pages", &[AccessAction::Create]),
+        // The menu items that link the page, which the page form's warning
+        // names before the editor hides it (ADR 0018 §2.5): what hiding the
+        // page asks, an edit.
+        AdminRoute::get("/pages/{id}/menu-items", pages::WRITE, pages::menu_items)
+            .serving("pages", &[AccessAction::Edit]),
+        // The page trash (PAGE-01, NEW-05), as the authors' is: a delete that
+        // a live menu item refuses, and a purge that any menu item refuses,
+        // with the `admin` role only (ADR 0011 §6, ADR 0018 §2.5).
+        AdminRoute::delete("/pages/{id}", pages::WRITE, pages::delete)
+            .serving("pages", &[AccessAction::Delete]),
+        AdminRoute::post("/pages/{id}/restore", pages::WRITE, pages::restore)
+            .serving("pages", &[AccessAction::Restore]),
+        AdminRoute::post("/pages/{id}/purge", pages::PURGE, pages::purge)
+            .serving("pages", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/pages/delete",
+            pages::WRITE,
+            trash::delete_ids::<pages::PageTrash>,
+        )
+        .serving("pages", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/pages/restore",
+            pages::WRITE,
+            trash::restore_ids::<pages::PageTrash>,
+        )
+        .serving("pages", &[AccessAction::Restore]),
+        AdminRoute::get(
+            "/pages/{id}/revisions",
+            pages::HISTORY,
+            history::revisions::<models::pages::Entity>,
+        )
+        .serving("pages", &[AccessAction::History]),
+        AdminRoute::get(
+            "/pages/{id}/revisions/{no}",
+            pages::HISTORY,
+            history::revision::<models::pages::Entity>,
+        )
+        .serving("pages", &[AccessAction::History]),
+        AdminRoute::get(
+            "/pages/{id}/activity",
+            pages::HISTORY,
+            history::activity::<models::pages::Entity>,
+        )
+        .serving("pages", &[AccessAction::History]),
+        // The menu items of the „Információk menü” (MENU-01, MENU-02): every
+        // route `edit menu` (ADR 0007 §4, ADR 0018 §3.3), the history
+        // included (ADR 0011 §8). The resource is
+        // named after its table, as the access map's rows are, while the
+        // routes keep the hyphen.
+        AdminRoute::get("/menu-items", menu_items::READ, menu_items::list)
+            .serving("menu_items", &[AccessAction::List]),
+        // The whole tree, which the „Információk menü” screen shows in place
+        // of the list (MENU-03, ADR 0018 §3.4).
+        AdminRoute::get("/menu-items/tree", menu_items::READ, menu_items::tree)
+            .serving("menu_items", &[AccessAction::List]),
+        AdminRoute::get("/menu-items/{id}", menu_items::READ, menu_items::show)
+            .serving("menu_items", &[AccessAction::Show]),
+        AdminRoute::post("/menu-items", menu_items::WRITE, menu_items::create)
+            .serving("menu_items", &[AccessAction::Create]),
+        AdminRoute::put("/menu-items/{id}", menu_items::WRITE, menu_items::update)
+            .serving("menu_items", &[AccessAction::Edit]),
+        // The move among the siblings (MENU-03, ADR 0018 §3.3), which the tree
+        // screen offers to an account that may edit an item.
+        AdminRoute::post(
+            "/menu-items/{id}/move",
+            menu_items::WRITE,
+            menu_items::move_item,
+        )
+        .serving("menu_items", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/menu-items/{id}/revisions",
+            menu_items::HISTORY,
+            history::revisions::<models::menu_items::Entity>,
+        )
+        .serving("menu_items", &[AccessAction::History]),
+        AdminRoute::get(
+            "/menu-items/{id}/revisions/{no}",
+            menu_items::HISTORY,
+            history::revision::<models::menu_items::Entity>,
+        )
+        .serving("menu_items", &[AccessAction::History]),
+        AdminRoute::get(
+            "/menu-items/{id}/activity",
+            menu_items::HISTORY,
+            history::activity::<models::menu_items::Entity>,
+        )
+        .serving("menu_items", &[AccessAction::History]),
+        // The colleagues (COL-01 to COL-04, COL-06): the list, the record,
+        // the create, the edit, the image upload and the history, `edit
+        // colleagues` (ADR 0007 §4). The trash adds its routes with its slice.
+        AdminRoute::get("/colleagues", colleagues::READ, colleagues::list)
+            .serving("colleagues", &[AccessAction::List]),
+        AdminRoute::post("/colleagues", colleagues::WRITE, colleagues::create)
+            .serving("colleagues", &[AccessAction::Create]),
+        AdminRoute::get("/colleagues/{id}", colleagues::READ, colleagues::show)
+            .serving("colleagues", &[AccessAction::Show]),
+        AdminRoute::put("/colleagues/{id}", colleagues::WRITE, colleagues::update)
+            .serving("colleagues", &[AccessAction::Edit]),
+        // A new image for a colleague (COL-03), as an author's.
+        AdminRoute::post(
+            "/colleagues/{id}/image",
+            colleagues::WRITE,
+            colleagues::upload_image,
+        )
+        .upload()
+        .serving("colleagues", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/colleagues/{id}/revisions",
+            colleagues::HISTORY,
+            history::revisions::<models::colleagues::Entity>,
+        )
+        .serving("colleagues", &[AccessAction::History]),
+        AdminRoute::get(
+            "/colleagues/{id}/revisions/{no}",
+            colleagues::HISTORY,
+            history::revision::<models::colleagues::Entity>,
+        )
+        .serving("colleagues", &[AccessAction::History]),
+        AdminRoute::get(
+            "/colleagues/{id}/activity",
+            colleagues::HISTORY,
+            history::activity::<models::colleagues::Entity>,
+        )
+        .serving("colleagues", &[AccessAction::History]),
+        // The events (EVT-01 to EVT-03): the list, the record, the create and
+        // the edit and the history, `edit events` (ADR 0007 §4). The trash
+        // adds its routes with its slice.
+        AdminRoute::get("/events", events::READ, events::list)
+            .serving("events", &[AccessAction::List]),
+        AdminRoute::get("/events/{id}", events::READ, events::show)
+            .serving("events", &[AccessAction::Show]),
+        AdminRoute::post("/events", events::WRITE, events::create)
+            .serving("events", &[AccessAction::Create]),
+        AdminRoute::put("/events/{id}", events::WRITE, events::update)
+            .serving("events", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/events/{id}/revisions",
+            events::HISTORY,
+            history::revisions::<models::events::Entity>,
+        )
+        .serving("events", &[AccessAction::History]),
+        AdminRoute::get(
+            "/events/{id}/revisions/{no}",
+            events::HISTORY,
+            history::revision::<models::events::Entity>,
+        )
+        .serving("events", &[AccessAction::History]),
+        AdminRoute::get(
+            "/events/{id}/activity",
+            events::HISTORY,
+            history::activity::<models::events::Entity>,
+        )
+        .serving("events", &[AccessAction::History]),
+        // The canteen's dishes (DSH-01, DSH-02): every route `edit canteens`
+        // (ADR 0007 §4), the history included (ADR 0011 §8).
+        AdminRoute::get("/dishes", dishes::READ, dishes::list)
+            .serving("dishes", &[AccessAction::List]),
+        AdminRoute::get("/dishes/{id}", dishes::READ, dishes::show)
+            .serving("dishes", &[AccessAction::Show]),
+        AdminRoute::post("/dishes", dishes::WRITE, dishes::create)
+            .serving("dishes", &[AccessAction::Create]),
+        AdminRoute::put("/dishes/{id}", dishes::WRITE, dishes::update)
+            .serving("dishes", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/dishes/{id}/revisions",
+            dishes::HISTORY,
+            history::revisions::<models::dishes::Entity>,
+        )
+        .serving("dishes", &[AccessAction::History]),
+        AdminRoute::get(
+            "/dishes/{id}/revisions/{no}",
+            dishes::HISTORY,
+            history::revision::<models::dishes::Entity>,
+        )
+        .serving("dishes", &[AccessAction::History]),
+        AdminRoute::get(
+            "/dishes/{id}/activity",
+            dishes::HISTORY,
+            history::activity::<models::dishes::Entity>,
+        )
+        .serving("dishes", &[AccessAction::History]),
+        // The canteen days (CAN-01): the list and the record, `edit
+        // canteens` (ADR 0007 §4), under the table's name `canteen_days` in
+        // the access map and the hyphenated `/canteen-days` here. The
+        // single-day form, the week editor, the trash and the history add
+        // their routes with their slices.
+        AdminRoute::get("/canteen-days", canteen_days::READ, canteen_days::list)
+            .serving("canteen_days", &[AccessAction::List]),
+        AdminRoute::get("/canteen-days/{id}", canteen_days::READ, canteen_days::show)
+            .serving("canteen_days", &[AccessAction::Show]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
             .serving("roles", &[AccessAction::List]),
         AdminRoute::get("/permissions", authz::READ, authz::permissions)
             .serving("permissions", &[AccessAction::List]),
-        // The accounts (RBAC-02, NEW-10): the list and the record, for
-        // `edit users` (ADR 0007 §4).
+        // The accounts (RBAC-02, NEW-10): the list, the record, the editor's
+        // writes and the history, all for `edit users` (ADR 0007 §4).
         AdminRoute::get("/users", users::READ, users::list).serving("users", &[AccessAction::List]),
         AdminRoute::get("/users/{id}", users::READ, users::show)
             .serving("users", &[AccessAction::Show]),
+        AdminRoute::post("/users", users::WRITE, users::create)
+            .serving("users", &[AccessAction::Create]),
+        AdminRoute::put("/users/{id}", users::WRITE, users::update)
+            .serving("users", &[AccessAction::Edit]),
+        // The issue of a credential (ADR 0006 §5), an action of the account's
+        // page that comes with `edit`; the guards of ADR 0007 §6 and ADR 0062
+        // are the handlers'.
+        AdminRoute::post(
+            "/users/{id}/reset-link",
+            users::WRITE,
+            credentials::issue_reset_link,
+        )
+        .serving("users", &[AccessAction::Edit]),
+        AdminRoute::post(
+            "/users/{id}/temporary-password",
+            users::WRITE,
+            credentials::issue_temporary_password,
+        )
+        .serving("users", &[AccessAction::Edit]),
+        // The reset of another account's two-factor sign-in (ADR 0006 §6), an
+        // action of the account's page that comes with `edit` too; its guards
+        // (`domain::authz::check_two_factor_reset`) are the handler's.
+        AdminRoute::post("/users/{id}/totp-reset", users::WRITE, totp_reset::reset)
+            .serving("users", &[AccessAction::Edit]),
+        // The account's state comes with `edit`; whose may change is the
+        // handlers' check (ADR 0007 §6).
+        AdminRoute::post("/users/{id}/deactivate", users::WRITE, users::deactivate)
+            .serving("users", &[AccessAction::Edit]),
+        AdminRoute::post("/users/{id}/activate", users::WRITE, users::activate)
+            .serving("users", &[AccessAction::Edit]),
+        // The sign-in lock of an account (ADR 0006 §5, ADR 0023 §3): its page
+        // reads it with `show`, and clearing it comes with `edit`; whose may be
+        // cleared is the handler's check (ADR 0007 §6).
+        AdminRoute::get(
+            "/users/{id}/sign-in-lock",
+            sign_in_lock::READ,
+            sign_in_lock::show,
+        )
+        .serving("users", &[AccessAction::Show]),
+        AdminRoute::post(
+            "/users/{id}/unlock",
+            sign_in_lock::WRITE,
+            sign_in_lock::unlock,
+        )
+        .serving("users", &[AccessAction::Edit]),
+        AdminRoute::post(
+            "/users/bulk-deactivate",
+            users::WRITE,
+            users::bulk_deactivate,
+        )
+        .serving("users", &[AccessAction::Edit]),
+        // The account trash (RBAC-02, NEW-05), as the labels' is, whose
+        // permanent delete, for the `admin` role (ADR 0007 §2), anonymises
+        // the account instead of deleting it (ADR 0011 §6). Whose may go is
+        // the handlers' check (ADR 0007 §6).
+        AdminRoute::delete("/users/{id}", users::WRITE, users::delete)
+            .serving("users", &[AccessAction::Delete]),
+        AdminRoute::post("/users/{id}/restore", users::WRITE, users::restore)
+            .serving("users", &[AccessAction::Restore]),
+        AdminRoute::post("/users/{id}/purge", users::PURGE, users::purge)
+            .serving("users", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/users/delete",
+            users::WRITE,
+            trash::delete_ids::<users::UserTrash>,
+        )
+        .serving("users", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/users/restore",
+            users::WRITE,
+            trash::restore_ids::<users::UserTrash>,
+        )
+        .serving("users", &[AccessAction::Restore]),
+        AdminRoute::get(
+            "/users/{id}/revisions",
+            users::HISTORY,
+            history::revisions::<models::users::Entity>,
+        )
+        .serving("users", &[AccessAction::History]),
+        AdminRoute::get(
+            "/users/{id}/revisions/{no}",
+            users::HISTORY,
+            history::revision::<models::users::Entity>,
+        )
+        .serving("users", &[AccessAction::History]),
+        AdminRoute::get(
+            "/users/{id}/activity",
+            users::HISTORY,
+            history::activity::<models::users::Entity>,
+        )
+        .serving("users", &[AccessAction::History]),
+        // The global trash (NEW-05; ADR 0011 §6): `view logs` sees it and
+        // restores from it, where each record also asks for its resource's
+        // own permission (`trash::TrashedType::restore_requires`); the
+        // permanent delete asks for the `admin` role.
+        AdminRoute::get("/trash", trash::VIEW, trash::list).serving("trash", &[AccessAction::List]),
+        AdminRoute::post("/trash/restore", trash::VIEW, trash::restore)
+            .serving("trash", &[AccessAction::Restore]),
+        AdminRoute::post("/trash/purge", trash::PURGE, trash::purge)
+            .serving("trash", &[AccessAction::Purge]),
+        // The activity log of all records (NEW-07), for `view logs`
+        // (ADR 0007 §4). The second route serves the list's actor filter.
+        AdminRoute::get("/activity", activity::VIEW, activity::list)
+            .serving("activity", &[AccessAction::List]),
+        AdminRoute::get("/activity/actors", activity::VIEW, activity::actors)
+            .serving("activity", &[AccessAction::List]),
         // The media library (FILE-01): every operation asks for `manage
         // media` (ADR 0015 §5).
         AdminRoute::get("/media", media_library::MANAGE, media_library::list)
@@ -624,7 +1126,7 @@ impl Guard {
         };
         let refresh = match passive_refresh_cookie(&session, ctx) {
             Ok(refresh) => refresh,
-            Err(error) => return Admission::Refused(error.into_response()),
+            Err(error) => return Admission::Refused(loco_error_response(error)),
         };
         if !self.requirement.is_met_by(&session.grants) {
             // DEBUG, like the 401: the admin hides what an account may not
@@ -707,16 +1209,16 @@ mod tests {
             let path = path.to_owned();
             (Method::POST, path, requirement, scopes, RequestBody::Json)
         };
+        let public_post = |path: &str| {
+            let requirement = Requirement::Public;
+            let path = path.to_owned();
+            (Method::POST, path, requirement, full, RequestBody::Json)
+        };
         // The routes of the auth slices; later slices add theirs beside them
         // (`tests/requests/admin_routes.rs` checks the whole table).
         for expected in [
-            (
-                Method::POST,
-                "/api/admin/auth/login".to_owned(),
-                Requirement::Public,
-                &[SessionScope::Admin][..],
-                RequestBody::Json,
-            ),
+            public_post("/api/admin/auth/login"),
+            public_post("/api/admin/auth/reset-password"),
             (
                 Method::GET,
                 "/api/admin/auth/me".to_owned(),
@@ -726,7 +1228,11 @@ mod tests {
             ),
             own_post("/api/admin/auth/logout", own_account),
             own_post("/api/admin/auth/refresh", full),
-            own_post("/api/admin/auth/change-password", full),
+            own_post("/api/admin/auth/change-password", own_account),
+            own_post("/api/admin/account/totp/start", full),
+            own_post("/api/admin/account/totp/confirm", full),
+            own_post("/api/admin/account/totp/disable", full),
+            own_post("/api/admin/account/totp/recovery-codes", full),
             // ADR 0007 §4: labels are read with `edit labels`, or with
             // `edit posts` for the post form's picker.
             (
@@ -798,11 +1304,23 @@ mod tests {
     fn the_table_declares_the_label_trash_with_its_requirements() {
         use crate::domain::authz::Permission::EditLabels;
         // ADR 0007 §4: delete and restore need the resource's permission,
-        // the permanent delete the `admin` role.
+        // the permanent delete the `admin` role. The number of live posts
+        // that the delete's question shows asks what the delete asks
+        // (ADR 0011 §3).
         for (method, path, requirement) in [
             (
                 Method::DELETE,
                 "/api/admin/labels/{id}",
+                Requirement::Permission(EditLabels),
+            ),
+            (
+                Method::GET,
+                "/api/admin/labels/{id}/usage",
+                Requirement::Permission(EditLabels),
+            ),
+            (
+                Method::GET,
+                "/api/admin/labels/usage",
                 Requirement::Permission(EditLabels),
             ),
             (
@@ -827,9 +1345,57 @@ mod tests {
     }
 
     #[test]
-    fn authors_are_only_read_with_edit_authors_or_edit_posts() {
-        // ADR 0007 §4: `edit posts` for the post form's author picker. The
-        // writes come with their own slices.
+    fn the_table_declares_the_global_trash_with_its_requirements() {
+        // ADR 0011 §6; a restore's per-record check is in `super::trash`.
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/trash"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let view = Requirement::Permission(crate::domain::authz::Permission::ViewLogs);
+        assert_eq!(
+            declared,
+            [
+                (Method::GET, "/api/admin/trash".to_owned(), view),
+                (Method::POST, "/api/admin/trash/restore".to_owned(), view),
+                (
+                    Method::POST,
+                    "/api/admin/trash/purge".to_owned(),
+                    Requirement::AdminRole
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_table_declares_the_activity_log_with_view_logs() {
+        // ADR 0007 §4: no role but `admin` holds it.
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/activity"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let view = Requirement::Permission(crate::domain::authz::Permission::ViewLogs);
+        assert_eq!(
+            declared,
+            [
+                (Method::GET, "/api/admin/activity".to_owned(), view),
+                (Method::GET, "/api/admin/activity/actors".to_owned(), view),
+            ]
+        );
+    }
+
+    #[test]
+    fn authors_are_read_with_edit_authors_or_edit_posts_and_purged_by_admins() {
+        // ADR 0007 §4: `edit posts` for the post form's author picker, which
+        // neither writes an author nor reads its history. The permanent delete
+        // asks for the `admin` role (ADR 0007 §2).
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -840,18 +1406,71 @@ mod tests {
             })
             .collect();
         let read = Requirement::AnyPermission(&[Permission::EditAuthors, Permission::EditPosts]);
-        assert_eq!(
-            declared,
-            [
-                (Method::GET, "/api/admin/authors".to_owned(), read),
-                (Method::GET, "/api/admin/authors/{id}".to_owned(), read),
-            ]
-        );
+        let edit = Requirement::Permission(Permission::EditAuthors);
+        let expected = [
+            (Method::GET, "", read),
+            (Method::GET, "/{id}", read),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::POST, "/{id}/image", edit),
+            (Method::DELETE, "/{id}", edit),
+            (Method::POST, "/{id}/restore", edit),
+            (Method::POST, "/{id}/purge", Requirement::AdminRole),
+            (Method::POST, "/delete", edit),
+            (Method::POST, "/restore", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
+        ]
+        .map(|(method, path, asks)| (method, format!("/api/admin/authors{path}"), asks));
+        assert_eq!(declared, expected);
     }
 
     #[test]
-    fn posts_are_only_read_with_edit_posts() {
-        // ADR 0007 §4. The writes come with their own slices.
+    fn every_user_route_asks_for_edit_users_and_the_purge_for_admins() {
+        // ADR 0007 §4, §5; the permanent delete, the anonymisation, asks for
+        // the `admin` role (ADR 0007 §2, ADR 0011 §6).
+        use crate::domain::authz::Permission;
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/users"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let edit = Requirement::Permission(Permission::EditUsers);
+        let expected = [
+            (Method::GET, "", edit),
+            (Method::GET, "/{id}", edit),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::POST, "/{id}/reset-link", edit),
+            (Method::POST, "/{id}/temporary-password", edit),
+            (Method::POST, "/{id}/totp-reset", edit),
+            (Method::POST, "/{id}/deactivate", edit),
+            (Method::POST, "/{id}/activate", edit),
+            (Method::GET, "/{id}/sign-in-lock", edit),
+            (Method::POST, "/{id}/unlock", edit),
+            (Method::POST, "/bulk-deactivate", edit),
+            (Method::DELETE, "/{id}", edit),
+            (Method::POST, "/{id}/restore", edit),
+            (Method::POST, "/{id}/purge", Requirement::AdminRole),
+            (Method::POST, "/delete", edit),
+            (Method::POST, "/restore", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
+        ]
+        .map(|(method, path, asks)| (method, format!("/api/admin/users{path}"), asks));
+        assert_eq!(declared, expected);
+    }
+
+    #[test]
+    fn post_routes_ask_for_edit_posts_and_the_purge_for_admins() {
+        // ADR 0007 §4. Publishing asks for `publish posts` inside the save
+        // and the trash steps (ADR 0018 §1.2), not at the route; the
+        // permanent delete asks for the `admin` role (ADR 0007 §2).
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -861,20 +1480,36 @@ mod tests {
                 (route.method().clone(), route.path(), route.requirement())
             })
             .collect();
-        let read = Requirement::Permission(Permission::EditPosts);
-        assert_eq!(
-            declared,
-            [
-                (Method::GET, "/api/admin/posts".to_owned(), read),
-                (Method::GET, "/api/admin/posts/{id}".to_owned(), read),
-            ]
-        );
+        let edit = Requirement::Permission(Permission::EditPosts);
+        let expected = [
+            (Method::GET, "", edit),
+            (Method::GET, "/{id}", edit),
+            (Method::GET, "/defaults", edit),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::POST, "/{id}/index_image", edit),
+            (Method::POST, "/{id}/images", edit),
+            (Method::GET, "/{id}/link", edit),
+            (Method::POST, "/{id}/preview-token", edit),
+            (Method::DELETE, "/{id}", edit),
+            (Method::POST, "/{id}/restore", edit),
+            (Method::POST, "/{id}/purge", Requirement::AdminRole),
+            (Method::POST, "/delete", edit),
+            (Method::POST, "/restore", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
+        ]
+        .map(|(method, path, asks)| (method, format!("/api/admin/posts{path}"), asks));
+        assert_eq!(declared, expected);
     }
 
     #[test]
-    fn pages_are_only_read_with_edit_pages_or_edit_menu() {
-        // ADR 0007 §4: `edit menu` for the menu form's page picker. The
-        // writes come with their own slices.
+    fn pages_are_read_with_edit_pages_or_edit_menu_written_with_edit_pages_and_purged_by_admins() {
+        // ADR 0007 §4: `edit menu` for the menu form's page picker, which
+        // neither writes a page nor reads its history; ADR 0018 §2.5: every
+        // other page operation needs `edit pages`, but the permanent delete,
+        // which asks for the `admin` role (ADR 0007 §2, ADR 0011 §6).
         use crate::domain::authz::Permission;
         let declared: Vec<_> = table()
             .iter()
@@ -885,11 +1520,358 @@ mod tests {
             })
             .collect();
         let read = Requirement::AnyPermission(&[Permission::EditPages, Permission::EditMenu]);
+        let edit = Requirement::Permission(Permission::EditPages);
+        let expected = [
+            (Method::GET, "", read),
+            (Method::GET, "/{id}", read),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::POST, "/{id}/clone", edit),
+            (Method::GET, "/{id}/menu-items", edit),
+            (Method::DELETE, "/{id}", edit),
+            (Method::POST, "/{id}/restore", edit),
+            (Method::POST, "/{id}/purge", Requirement::AdminRole),
+            (Method::POST, "/delete", edit),
+            (Method::POST, "/restore", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
+        ]
+        .map(|(method, path, asks)| (method, format!("/api/admin/pages{path}"), asks));
+        assert_eq!(declared, expected);
+    }
+
+    #[test]
+    fn colleagues_are_read_and_written_with_edit_colleagues_only() {
+        // ADR 0007 §4: the colleagues row asks `edit colleagues` for every
+        // operation, the secretary's permission; no picker reads them.
+        use crate::domain::authz::Permission;
+        let edit = Requirement::Permission(Permission::EditColleagues);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/colleagues"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                assert_eq!(route.requirement(), edit, "{}", route.path());
+                let [served] = route.serves() else {
+                    panic!("{} serves one row", route.path());
+                };
+                assert_eq!(served.resource, "colleagues", "{}", route.path());
+                (route.method().clone(), route.path(), served.actions)
+            })
+            .collect();
         assert_eq!(
             declared,
             [
-                (Method::GET, "/api/admin/pages".to_owned(), read),
-                (Method::GET, "/api/admin/pages/{id}".to_owned(), read),
+                (
+                    Method::GET,
+                    "/api/admin/colleagues".to_owned(),
+                    &[AccessAction::List][..],
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/colleagues".to_owned(),
+                    &[AccessAction::Create][..],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/colleagues/{id}".to_owned(),
+                    &[AccessAction::Show][..],
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/colleagues/{id}".to_owned(),
+                    &[AccessAction::Edit][..],
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/colleagues/{id}/image".to_owned(),
+                    &[AccessAction::Edit][..],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/colleagues/{id}/revisions".to_owned(),
+                    &[AccessAction::History][..],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/colleagues/{id}/revisions/{no}".to_owned(),
+                    &[AccessAction::History][..],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/colleagues/{id}/activity".to_owned(),
+                    &[AccessAction::History][..],
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn events_are_read_and_written_with_edit_events_only() {
+        // ADR 0007 §4: the events row asks `edit events` for every
+        // operation, the secretary's permission; no picker reads them.
+        use crate::domain::authz::Permission;
+        let edit = Requirement::Permission(Permission::EditEvents);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/events"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/events".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::List],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/events/{id}".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::Show],
+                    }],
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/events".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::Create],
+                    }],
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/events/{id}".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::Edit],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/events/{id}/revisions".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::History],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/events/{id}/revisions/{no}".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::History],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/events/{id}/activity".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "events",
+                        actions: &[AccessAction::History],
+                    }],
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn canteen_days_are_read_with_edit_canteens_under_their_table_name() {
+        // ADR 0007 §4: `edit canteens` covers the dishes and the canteen
+        // days. The routes keep the hyphen, the access map the table's name.
+        use crate::domain::authz::Permission;
+        let edit = Requirement::Permission(Permission::EditCanteens);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/canteen-days"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/canteen-days".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "canteen_days",
+                        actions: &[AccessAction::List],
+                    }],
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/canteen-days/{id}".to_owned(),
+                    edit,
+                    vec![ServedAccess {
+                        resource: "canteen_days",
+                        actions: &[AccessAction::Show],
+                    }],
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn menu_items_are_read_and_written_with_edit_menu_under_their_table_name() {
+        // ADR 0018 §3.3: "Every menu operation requires `edit menu`". The
+        // routes keep the hyphen, the access map the table's name.
+        use crate::domain::authz::Permission;
+        let menu = Requirement::Permission(Permission::EditMenu);
+        // The row each route serves: `menu_items` with the one action.
+        let serves = |actions: &'static [AccessAction]| {
+            vec![ServedAccess {
+                resource: "menu_items",
+                actions,
+            }]
+        };
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/menu-items"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        let expected = [
+            (Method::GET, "", serves(&[AccessAction::List])),
+            // The tree is the list read whole (ADR 0018 §3.4).
+            (Method::GET, "/tree", serves(&[AccessAction::List])),
+            (Method::GET, "/{id}", serves(&[AccessAction::Show])),
+            (Method::POST, "", serves(&[AccessAction::Create])),
+            (Method::PUT, "/{id}", serves(&[AccessAction::Edit])),
+            // A move is an edit of the tree (ADR 0018 §3.3, §3.4).
+            (Method::POST, "/{id}/move", serves(&[AccessAction::Edit])),
+            (
+                Method::GET,
+                "/{id}/revisions",
+                serves(&[AccessAction::History]),
+            ),
+            (
+                Method::GET,
+                "/{id}/revisions/{no}",
+                serves(&[AccessAction::History]),
+            ),
+            (
+                Method::GET,
+                "/{id}/activity",
+                serves(&[AccessAction::History]),
+            ),
+        ]
+        .map(|(method, below, served)| {
+            (
+                method,
+                format!("/api/admin/menu-items{below}"),
+                menu,
+                served,
+            )
+        });
+        assert_eq!(declared, expected);
+    }
+
+    #[test]
+    fn dishes_are_read_and_written_with_edit_canteens() {
+        // ADR 0007 §4: `edit canteens` covers the dishes and the canteen
+        // days, every route of them.
+        use crate::domain::authz::Permission;
+        let canteens = Requirement::Permission(Permission::EditCanteens);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/dishes"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        let served = |actions: &'static [AccessAction]| {
+            vec![ServedAccess {
+                resource: "dishes",
+                actions,
+            }]
+        };
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/dishes".to_owned(),
+                    canteens,
+                    served(&[AccessAction::List]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/dishes/{id}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Show]),
+                ),
+                (
+                    Method::POST,
+                    "/api/admin/dishes".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Create]),
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/dishes/{id}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::Edit]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/dishes/{id}/revisions".to_owned(),
+                    canteens,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/dishes/{id}/revisions/{no}".to_owned(),
+                    canteens,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/dishes/{id}/activity".to_owned(),
+                    canteens,
+                    served(&[AccessAction::History]),
+                ),
             ]
         );
     }

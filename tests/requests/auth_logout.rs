@@ -84,7 +84,7 @@ fn secret(ctx: &AppContext) -> String {
 /// A full `admin` session token for `user` with `auth_time`, as sign-in
 /// issues one.
 fn admin_token_at(ctx: &AppContext, user: &Model, auth_time: DateTime<Utc>) -> String {
-    user.generate_session_token(&secret(ctx), 7200, auth_time)
+    user.generate_session_token(SessionScope::Admin, &secret(ctx), 7200, auth_time)
         .expect("signed")
 }
 

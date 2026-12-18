@@ -50,6 +50,7 @@ use utoipa::{
 };
 
 use super::caching;
+use crate::controllers::error::HandlerResult;
 
 /// Where the document is served (public-api.md §7.18). It is the only route
 /// under `/api/v1` that the document does not describe (ADR 0005 §4).
@@ -186,7 +187,7 @@ const CACHE_CONTROL_DESCRIPTION: &str = "`no-cache` on every `200` and `304`: a 
 /// The description of the `If-None-Match` parameter.
 ///
 /// It promises the `304` only for the tag sent back exactly as received, and
-/// says that other forms *may* get the full answer. Loco 1.2.0 compares the
+/// says that other forms *may* get the full answer. Loco 1.4.0 compares the
 /// header byte for byte, so today they always do (public-api.md §9); a later
 /// Loco that matches them as RFC 9110 §13.1.2 allows would then still keep
 /// this published semantic, which public-api.md §2.1 "Versioning" binds to
@@ -314,7 +315,8 @@ pub fn routes() -> Routes {
 /// which needs no I/O. The CORS header comes from the layers of
 /// [`super::routes`], so browser-based API explorers on other origins can
 /// read the document too.
-async fn serve_document() -> Result<Response> {
+#[debug_handler]
+async fn serve_document() -> HandlerResult {
     caching::cacheable_json_bytes(document_json()?.into_bytes())
 }
 

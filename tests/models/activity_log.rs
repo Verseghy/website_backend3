@@ -5,7 +5,8 @@
 //! exactly the one `UPDATE` the anonymisation needs, until the outermost
 //! transaction ends; `App::truncate` leaves the log alone; the table's
 //! CHECKs allow exactly the actions and actor kinds of `src/domain/activity.rs`
-//! and refuse an address or a name that skips the model.
+//! and refuse an address or a name that skips the model; and
+//! `has_import_entry` answers only for a committed `import` entry.
 //!
 //! The SQL rules of the triggers themselves are tested in
 //! `tests/migration/activity_log.rs`. Addresses come from the documentation
@@ -691,6 +692,54 @@ async fn app_truncate_leaves_the_activity_log_alone() {
             .expect("record");
         App::truncate(&ctx).await.expect("truncate");
         assert_eq!(stored(&ctx.db, entry.id).await, entry);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn has_import_entry_answers_only_for_a_committed_import_entry() {
+    // The pre-import guard of the account-creation task asks it (parity
+    // AUTH-09; AGENTS.md, "The pre-import invariant").
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let import_ran = || async { activity_log::has_import_entry(db).await.expect("read") };
+        assert!(!import_ran().await, "an empty log");
+
+        // An entry of every other action is no import.
+        for &action in Action::ALL
+            .iter()
+            .filter(|action| **action != Action::Import)
+        {
+            record(db, Actor::System, Entry::new(action))
+                .await
+                .unwrap_or_else(|error| panic!("{action}: {error}"));
+        }
+        assert!(!import_ran().await, "no import entry yet");
+
+        // A dry run's entries roll back with it.
+        let import = || Entry {
+            entity: Some(EntityRef::table("users")),
+            ..Entry::new(Action::Import)
+        };
+        let dry_run = db.begin().await.expect("begin");
+        record(&dry_run, Actor::Import, import())
+            .await
+            .expect("record");
+        assert!(
+            activity_log::has_import_entry(&dry_run)
+                .await
+                .expect("read"),
+            "seen on its own transaction"
+        );
+        dry_run.rollback().await.expect("rollback");
+        assert!(!import_ran().await, "rolled back");
+
+        let applied = db.begin().await.expect("begin");
+        record(&applied, Actor::Import, import())
+            .await
+            .expect("record");
+        applied.commit().await.expect("commit");
+        assert!(import_ran().await, "committed");
     })
     .await;
 }

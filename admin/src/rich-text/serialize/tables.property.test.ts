@@ -1,9 +1,13 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
+import { EditorState } from "@tiptap/pm/state"
+import { TableMap } from "@tiptap/pm/tables"
 import fc from "fast-check"
 import { afterAll, describe, expect, it } from "vitest"
 
 import { canonicalStyle } from "../css/canonical-style"
+import { fixTablesFully } from "../extensions/site-table"
 import { CONTENT_V1_POLICY } from "../policy"
+import { TABLE_INPUTS } from "@/test/editor-fixtures"
 import { reparse, storedHtmlHarness } from "@/test/stored-html"
 import type { StoredNode } from "./stored-tree"
 
@@ -15,8 +19,12 @@ import type { StoredNode } from "./stored-tree"
  *   `toStoredHtml(load(toStoredHtml(d))) == toStoredHtml(d)`;
  * - any table HTML, ragged, with legacy attributes, Office declarations,
  *   captions, column groups and header sections, reaches its fixed point in
- *   one load: `J(J(x)) == J(x)`;
- * - and in both, every stored cell carries only `colspan`, `rowspan` and a
+ *   one load: `J(J(x)) == J(x)`, with at most as many cells per row as the
+ *   input has cells;
+ * - rows of cells with any small spans, which collide far more often than
+ *   in random HTML, are made rectangular by `fixTablesFully` alone, within
+ *   the same bound;
+ * - and in the first two, every stored cell carries only `colspan`, `rowspan` and a
  *   `style` in the server's canonical spelling, and the table its forced
  *   styles.
  */
@@ -381,22 +389,79 @@ describe("random table HTML", () => {
     // About 40 ms a body under jsdom, with a margin for a loaded CI runner.
   }, 300_000)
 
-  it("adds no more cells than its rows times twice its cells, whatever its spans", () => {
-    // After unanchoredSpans a table is at most as wide as the columns in
-    // which a cell starts, plus the columns a collision overlaps: at most
-    // twice its cells. A caption becomes a row of one cell, so it counts
-    // as both. Padding to a colspan's width instead broke this bound by
-    // about a thousand cells a row.
+  it("is stored with at most its rows times its cells, whatever its spans", () => {
+    // fixTablesFully (site-table.ts) proves it for one table: no row ends
+    // with more cells than the table had. The sums over a body's tables keep
+    // the bound, because the product of two sums is at least the sum of the
+    // products. A caption becomes a row of one cell, so it counts as both,
+    // and a table without a cell is dropped. Padding to a colspan's width
+    // broke the bound by about a thousand cells a row, and
+    // prosemirror-tables' own fix of a collision by the rows it spans.
     fc.assert(
       fc.property(bodies, (body) => {
         const rows = countElements(body, "tr, caption")
         const cells = countElements(body, "td, th, caption")
         const stored = countElements(J(body), "td, th")
-        expect(stored, body).toBeLessThanOrEqual(
-          Math.max(1, rows) * 2 * Math.max(1, cells)
-        )
+        expect(stored, body).toBeLessThanOrEqual(rows * cells)
       }),
-      { numRuns: 100 }
+      {
+        numRuns: 100,
+        // Seed -505981650: stored with 55 cells, 12 columns wide, when
+        // prosemirror-tables fixed the collision of the last cell.
+        examples: [[TABLE_INPUTS["colliding-rows"]]],
+      }
+    )
+  }, 300_000)
+})
+
+describe("random spans", () => {
+  const spans = fc.record({
+    colspan: fc.integer({ min: 1, max: 4 }),
+    rowspan: fc.integer({ min: 1, max: 4 }),
+  })
+  const grids = fc
+    .array(fc.array(spans, { maxLength: 4 }), { minLength: 1, maxLength: 8 })
+    .filter((rows) => rows.some((row) => row.length > 0))
+
+  /** The texts of a table's cells, row by row, without the empty cells. */
+  const textsOf = (table: ProseMirrorNode) =>
+    table.children.map((row) =>
+      row.children.map((cell) => cell.textContent).filter((text) => text !== "")
+    )
+
+  it("become rectangular, no wider than the table has cells", () => {
+    const before = EditorState.create({
+      doc: nodes.doc.create(null, nodes.paragraph.create()),
+    })
+    fc.assert(
+      fc.property(grids, (rows) => {
+        const table = nodes.table.create(
+          null,
+          rows.map((row, y) =>
+            nodes.tableRow.create(
+              null,
+              row.map((attrs, x) =>
+                nodes.tableCell.create(
+                  attrs,
+                  nodes.paragraph.create(null, schema.text(`${y}.${x}`))
+                )
+              )
+            )
+          )
+        )
+        const state = EditorState.create({ doc: nodes.doc.create(null, table) })
+        const fixed = (fixTablesFully(state, before)?.doc ?? state.doc).child(0)
+        const map = TableMap.get(fixed)
+        expect(map.problems).toBeNull()
+        // Every cell stays in its row and in order; only empty ones are new.
+        expect(textsOf(fixed)).toEqual(textsOf(table))
+        const cells = rows.flat().length
+        const stored = fixed.children.flatMap((row) => row.children).length
+        if (stored > cells) {
+          expect(map.width).toBeLessThanOrEqual(cells)
+        }
+      }),
+      { numRuns: 1000 }
     )
   }, 300_000)
 })

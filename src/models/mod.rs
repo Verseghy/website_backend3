@@ -10,6 +10,26 @@
 //! - [`activity_log`]: the append-only activity log (ADR 0011 §5).
 //! - [`authors`]: the post authors (parity AUT-01), with the live-row finders
 //!   every read of them goes through (ADR 0011 §3).
+//! - [`canteen_day_dishes`]: the dishes of each canteen day, one row per day
+//!   and dish in its slot (ADR 0018 §4.1).
+//! - [`canteen_days`]: the canteen's days (parity CAN-01), with the live-row
+//!   finders every read of them goes through (ADR 0011 §3), each day read
+//!   with its dishes.
+//! - [`colleagues`]: the staff directory (parity COL-01, COL-06), with the
+//!   live-row finders every read of them goes through (ADR 0011 §3).
+//! - [`credentials`]: the operating system's random source of the credentials
+//!   that backend3 issues, a reset link's token and a temporary password
+//!   (ADR 0006 §5); a model module without an entity.
+//! - [`database_failure`]: what a failed database statement was, read from
+//!   its error without the values of its rows, for the log line of a failed
+//!   request (ADR 0023 §9); a model module without an entity.
+//! - [`dishes`]: the canteen's dishes (ADR 0018 §4), with the live-row
+//!   finders every read of them goes through (ADR 0011 §3), and the create
+//!   and edit that write a dish under the safety net (ADR 0011 §7).
+//! - [`events`]: the school calendar's events (parity EVT-01), with the
+//!   live-row finders every read of them goes through (ADR 0011 §3).
+//! - [`global_trash`]: the records in the trash of every type, on one list
+//!   (ADR 0011 §8); a model module without an entity.
 //! - [`history`]: one record's revisions and activity entries, with the names
 //!   of their actors, for the history panel (ADR 0011 §8); a model module
 //!   without an entity.
@@ -39,6 +59,8 @@
 //!   every read of them goes through (ADR 0011 §3) and the slug of a new one.
 //! - [`password_hashing`]: the few permits under which passwords are hashed,
 //!   off the request threads; a model module without an entity.
+//! - [`password_reset_tokens`]: the one-time reset links issued for the
+//!   accounts (ADR 0006 §5).
 //! - [`post_labels`]: the labels on each post (parity POS-H11).
 //! - [`posts`]: the news posts (ADR 0018 §1), with the live-row finders every
 //!   read of them goes through (ADR 0011 §3).
@@ -49,6 +71,11 @@
 //! - [`search`]: the one case- and accent-insensitive substring match, which
 //!   every search and type-ahead uses (ADR 0020 §3); a model module without
 //!   an entity.
+//! - [`stale_save`]: the check that a save of an admin record is based on the
+//!   version that is stored, on the locked row (ADR 0064); a model module
+//!   without an entity.
+//! - [`sign_in_connections`]: the few places under which the sign-ins use the
+//!   application's database pool; a model module without an entity.
 //! - [`task_lock`]: the advisory lock every task runs under (ADR 0016 §4); a
 //!   model module without an entity.
 //! - [`trash`]: the delete, restore and purge that every entity with a trash
@@ -57,6 +84,8 @@
 //!   that an admin write answers `409` (the write contract); a model module
 //!   without an entity.
 //! - [`user_permissions`]: each account's extra grants (ADR 0007 §3).
+//! - [`user_recovery_codes`]: the recovery codes of each account's two-factor
+//!   sign-in, stored as Argon2id hashes (ADR 0006 §6, §7).
 //! - [`user_roles`]: the roles each account holds (ADR 0007 §3).
 //! - [`users`]: the admin accounts (ADR 0006), with the roles and grants
 //!   they hold (`users::Model::grants`).
@@ -77,6 +106,14 @@
 pub mod _entities;
 pub mod activity_log;
 pub mod authors;
+pub mod canteen_day_dishes;
+pub mod canteen_days;
+pub mod colleagues;
+pub mod credentials;
+pub mod database_failure;
+pub mod dishes;
+pub mod events;
+pub mod global_trash;
 pub mod history;
 pub mod job_queue;
 pub mod labels;
@@ -86,17 +123,22 @@ pub mod login_throttle_accounts;
 pub mod login_throttle_addresses;
 pub mod media;
 pub mod media_library;
+pub mod menu_items;
 pub mod owned_files;
 pub mod pages;
 pub mod password_hashing;
+pub mod password_reset_tokens;
 pub mod post_labels;
 pub mod posts;
 pub mod revisions;
 pub mod roles;
 pub mod search;
+pub mod sign_in_connections;
+pub mod stale_save;
 pub mod task_lock;
 pub mod trash;
 pub mod unique_index;
 pub mod user_permissions;
+pub mod user_recovery_codes;
 pub mod user_roles;
 pub mod users;

@@ -1,6 +1,6 @@
 # 0018. Content model: publishing, pages, menu tree, canteen week editor
 
-- Status: Accepted (2026-10-24)
+- Status: Amended by [0064](0064-saves-refused-when-the-record-changed-meanwhile.md) (2026-12-09) and by [0077](0077-a-copied-page-s-address-and-the-menu-s-link-rules.md) and [0080](0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) (2026-12-11)
 - Decision questions: Q21 (post publishing), Q22 (pages), Q23 (menu editor and storage) with its follow-up 23b (menu depth and import order), Q39 (canteen entry)
 
 ## Context
@@ -81,7 +81,7 @@ The writer lock covers every write path, including trash, restore from trash and
 - `post.published_locked`: „Közzétett bejegyzést csak a »Bejegyzések közzététele« jogosultsággal lehet módosítani.”
 - `post.featured_requires_publish`: „Bejegyzés kiemeléséhez a »Bejegyzések közzététele« jogosultság szükséges.”
 
-The admin disables the publish and featured switches and opens published posts read-only for writers. That is convenience only; the server rule is authoritative. Whether ra-core's `*Base` page components pass the record to `canAccess` is unverified (research: SYNTHESIS §8 O58). backend3 therefore does not rely on it: its own buttons and the post form call `useCanAccess` with the record explicitly, and `canAccess` answers from the `/me` permissions and the record's `published` flag (ADR 0007 §7).
+The admin disables the publish and featured switches and opens published posts read-only for writers. That is convenience only; the server rule is authoritative. ra-core's `*Base` page components do not pass the record to `canAccess` (research: SYNTHESIS §8 O58, settled by reading the source of ra-core 5.15.6): the controllers behind `EditBase`, `ShowBase`, `CreateBase` and `ListBase` call `useRequireAccess` with the action and the resource only, before the record is read, so only the access map answers for the page. `useCanAccess` takes a record as an argument or from the surrounding record context, and caches the answer under the record's id. backend3 therefore does not rely on the page components: its own buttons and the post form call `useCanAccess` with the record explicitly, and `canAccess` answers from the `/me` permissions and the record's `published` flag (ADR 0007 §7).
 
 **Removing published posts.** Decision 21 lists three fixes: the required date, `featured` behind `publish posts`, and the preview token. A follow-up decision adds a fourth rule (research: DECISIONS 21b): moving a published post to the trash, restoring one from the trash and restoring one of its revisions also need `publish posts`. Writers can trash only their drafts.
 

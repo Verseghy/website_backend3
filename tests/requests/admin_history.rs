@@ -53,7 +53,7 @@ async fn save(ctx: &AppContext, actor: Actor, id: i64, name: &str, color: &str) 
         id: ActiveValue::Unchanged(id),
         ..Default::default()
     }
-    .edit(&txn, actor, &input, Some("keres-1".to_owned()))
+    .edit(&txn, actor, &input, None, Some("keres-1".to_owned()))
     .await
     .expect("saved");
     txn.commit().await.expect("commit");
@@ -208,12 +208,38 @@ async fn a_history_holds_every_save_and_every_step_of_the_trash() {
                 json!({
                     "revision_no": number,
                     "fields": [
-                        {"name": "name", "value": name},
-                        {"name": "color", "value": "#1E88E5"},
+                        {"name": "name", "value": name, "purged_ids": []},
+                        {"name": "color", "value": "#1E88E5", "purged_ids": []},
                     ],
                 })
             );
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_history_never_sends_the_client_address_of_an_entry() {
+    with_server(|server, ctx| async move {
+        let editor = writer(&ctx).await;
+        let id = create(&ctx, Actor::System, "Ünnepség").await;
+        // Only a sign-in or account entry may hold an address; no code writes
+        // one about a label.
+        ctx.db
+            .execute_unprepared(&format!(
+                "INSERT INTO activity_log (entity_type, entity_id, action, actor_kind, ip) \
+                 VALUES ('labels', {id}, 'login_failed', 'system', '192.0.2.7')"
+            ))
+            .await
+            .expect("insert the entry");
+        let path = format!("{LABELS}/{id}/activity");
+        let body = get(&server, &ctx, &path, &editor).await;
+        assert_eq!(body["data"][0]["action"], "login_failed");
+        // The activity log of all records does (research: DECISIONS R46
+        // (D200)).
+        let text = body.to_string();
+        assert!(!text.contains("client_address"), "{text}");
+        assert!(!text.contains("192.0.2.7"), "{text}");
     })
     .await;
 }

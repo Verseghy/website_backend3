@@ -1,7 +1,7 @@
 //! The media library on the uploads volume (`src/models/media_library.rs`,
 //! ADR 0015 §5, §6): what a folder lists, that no symbolic link is followed,
-//! and how a folder is created. Every test has a volume of its own
-//! ([`TempMedia`]).
+//! and how a folder is created with its `media_folder_create` entry, or not at
+//! all. Every test has a volume of its own ([`TempMedia`]).
 
 use std::{
     ffi::OsStr,
@@ -12,13 +12,25 @@ use std::{
 };
 
 use backend3::{
-    domain::media_paths::{FolderName, UploadsPath},
-    models::media_library::{LibraryError, create_folder, list},
+    domain::{
+        activity::Actor,
+        media_paths::{FolderName, UploadsPath},
+    },
+    models::{
+        activity_log,
+        media_library::{LibraryError, create_folder, list},
+    },
     settings::MediaSettings,
 };
+use loco_rs::app::AppContext;
+use sea_orm::{DatabaseConnection, EntityTrait as _, QueryOrder as _};
+use serde_json::{Value, json};
 
-use super::media::{mode, strict_umask};
-use crate::support::TempMedia;
+use super::{
+    media::{mode, strict_umask, umask},
+    media_library_upload::{lock_entries, refuse_commits, run_into_lock},
+};
+use crate::support::{TempMedia, admin_probe::account_with, with_app};
 
 /// The checked path `text`.
 fn path(text: &str) -> UploadsPath {
@@ -28,6 +40,19 @@ fn path(text: &str) -> UploadsPath {
 /// The checked folder name `text`.
 fn name(text: &str) -> FolderName {
     FolderName::parse(text).expect(text)
+}
+
+/// Why there is no new folder `name` in `parent`. The refusal comes before the
+/// activity entry, so this has no database.
+async fn refused(
+    settings: &MediaSettings,
+    parent: &UploadsPath,
+    name: &FolderName,
+) -> LibraryError {
+    let no_database = DatabaseConnection::default();
+    create_folder(&no_database, Actor::System, None, settings, parent, name)
+        .await
+        .expect_err("refused")
 }
 
 /// A volume whose `uploads/` exists, and the path of that folder.
@@ -110,8 +135,8 @@ async fn no_symbolic_link_is_listed_or_followed() {
         );
         assert!(
             matches!(
-                create_folder(settings, &folder, &name("new")).await,
-                Err(LibraryError::NotFound)
+                refused(settings, &folder, &name("new")).await,
+                LibraryError::NotFound
             ),
             "{folder}"
         );
@@ -121,8 +146,8 @@ async fn no_symbolic_link_is_listed_or_followed() {
     for taken in ["link", "dangling", "file"] {
         assert!(
             matches!(
-                create_folder(settings, &UploadsPath::root(), &name(taken)).await,
-                Err(LibraryError::NameTaken)
+                refused(settings, &UploadsPath::root(), &name(taken)).await,
+                LibraryError::NameTaken
             ),
             "{taken}"
         );
@@ -146,16 +171,15 @@ async fn an_uploads_that_is_no_folder_is_an_error_for_the_operator() {
         .expect(kind);
         for folder in ["uploads", "uploads/inner"] {
             let folder = path(folder);
-            for result in [
-                list(settings, &folder).await.map(|_| ()),
-                create_folder(settings, &folder, &name("new"))
-                    .await
-                    .map(|_| ()),
+            for error in [
+                list(settings, &folder).await.expect_err("refused"),
+                refused(settings, &folder, &name("new")).await,
             ] {
-                let message = match result {
-                    Err(error @ LibraryError::Storage { .. }) => error.to_string(),
-                    other => panic!("{kind}, {folder}: {other:?}"),
-                };
+                assert!(
+                    matches!(error, LibraryError::Storage { .. }),
+                    "{kind}, {folder}: {error:?}"
+                );
+                let message = error.to_string();
                 for part in [
                     "is a file or a symbolic link",
                     "settings.media.root",
@@ -172,40 +196,169 @@ async fn an_uploads_that_is_no_folder_is_an_error_for_the_operator() {
     assert!(!settings.root.join("nowhere").exists());
 }
 
+/// The entries of the activity log: actor, request id, action and details,
+/// oldest first.
+async fn entries(ctx: &AppContext) -> Vec<(Option<i64>, Option<String>, String, Value)> {
+    activity_log::Entity::find()
+        .order_by_asc(activity_log::Column::Id)
+        .all(&ctx.db)
+        .await
+        .expect("read the entries")
+        .into_iter()
+        .map(|entry| {
+            assert_eq!((entry.entity_type, entry.label), (None, None));
+            assert_eq!(entry.ip, None);
+            (
+                entry.actor_id,
+                entry.request_id,
+                entry.action,
+                entry.details.expect("details"),
+            )
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn the_first_folder_creates_uploads_and_both_are_readable_by_the_media_server() {
-    // Without the `fchmod`, the folders that a process with this umask
-    // creates would be private to backend3.
-    let _restore = strict_umask();
-    let volume = TempMedia::new();
-    let settings = volume.settings();
-    // A new volume has no `uploads/`: it is empty, and nothing is below it.
-    assert_eq!(
-        list(settings, &UploadsPath::root()).await.expect("listed"),
-        []
-    );
-    assert!(matches!(
-        create_folder(settings, &path("uploads/a"), &name("b")).await,
-        Err(LibraryError::NotFound)
-    ));
-    assert!(!settings.root.join("uploads").exists());
+    with_app(|_router, ctx| async move {
+        // Without the `fchmod`, the folders that a process with this umask
+        // creates would be private to backend3.
+        let _restore = strict_umask();
+        let volume = TempMedia::new();
+        let settings = volume.settings();
+        // A new volume has no `uploads/`: it is empty, and nothing is below it.
+        assert_eq!(
+            list(settings, &UploadsPath::root()).await.expect("listed"),
+            []
+        );
+        assert!(matches!(
+            refused(settings, &path("uploads/a"), &name("b")).await,
+            LibraryError::NotFound
+        ));
+        assert!(!settings.root.join("uploads").exists());
 
-    let created = create_folder(settings, &UploadsPath::root(), &name("képek 2026"))
+        let user = account_with(&ctx, "mappa@example.test", &[], &[], |_| {}).await;
+        let created = create_folder(
+            &ctx.db,
+            Actor::User(user.id),
+            Some("an-invented-request".to_owned()),
+            settings,
+            &UploadsPath::root(),
+            &name("képek 2026"),
+        )
         .await
         .expect("created");
-    assert_eq!(created.path, path("uploads/képek 2026"));
-    assert_eq!(created.size, None);
-    assert_eq!(
-        list(settings, &UploadsPath::root()).await.expect("listed"),
-        [created]
-    );
-    for folder in ["uploads", "uploads/képek 2026"] {
-        assert_eq!(mode(&settings.root.join(folder)), 0o755, "{folder}");
+        assert_eq!(created.path, path("uploads/képek 2026"));
+        assert_eq!(created.size, None);
+        assert_eq!(
+            list(settings, &UploadsPath::root()).await.expect("listed"),
+            [created]
+        );
+        for folder in ["uploads", "uploads/képek 2026"] {
+            assert_eq!(mode(&settings.root.join(folder)), 0o755, "{folder}");
+        }
+        assert!(matches!(
+            refused(settings, &UploadsPath::root(), &name("képek 2026")).await,
+            LibraryError::NameTaken
+        ));
+        // The editor's folder alone, not `uploads/`.
+        assert_eq!(
+            entries(&ctx).await,
+            [(
+                Some(user.id),
+                Some("an-invented-request".to_owned()),
+                "media_folder_create".to_owned(),
+                json!({"old_path": null, "new_path": "uploads/képek 2026", "size": null})
+            )]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_folder_without_its_entry_is_removed_again() {
+    with_app(|_router, ctx| async move {
+        let (volume, uploads) = volume();
+        // First the insert fails, for an account that does not exist, and
+        // then the commit.
+        for actor in [Actor::User(i64::from(i32::MAX)), Actor::System] {
+            if actor == Actor::System {
+                refuse_commits(&ctx.db).await;
+            }
+            let failed = create_folder(
+                &ctx.db,
+                actor,
+                None,
+                volume.settings(),
+                &UploadsPath::root(),
+                &name("a"),
+            )
+            .await;
+            assert!(
+                matches!(failed, Err(LibraryError::Entry(_))),
+                "{actor:?}: {failed:?}"
+            );
+            assert!(!uploads.join("a").exists(), "{actor:?}");
+        }
+        assert_eq!(entries(&ctx).await, []);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_dropped_request_removes_only_its_own_empty_folder() {
+    with_app(|_router, ctx| async move {
+        let (volume, uploads) = volume();
+        for meanwhile in ["nothing", "filled", "replaced"] {
+            let folder = uploads.join(meanwhile);
+            let folder_name = name(meanwhile);
+            let root = UploadsPath::root();
+            let lock = lock_entries(&ctx.db).await;
+            let mut creation = Box::pin(create_folder(
+                &ctx.db,
+                Actor::System,
+                None,
+                volume.settings(),
+                &root,
+                &folder_name,
+            ));
+            run_into_lock(&mut creation, &lock).await;
+            assert!(folder.is_dir(), "{meanwhile}");
+            match meanwhile {
+                "filled" => fs::write(folder.join("a.pdf"), b"invented").expect("write"),
+                "replaced" => {
+                    fs::rename(&folder, uploads.join("moved")).expect("rename");
+                    fs::create_dir(&folder).expect("create");
+                }
+                _ => {}
+            }
+            drop(creation);
+            lock.rollback().await.expect("rollback");
+            assert_eq!(folder.exists(), meanwhile != "nothing", "{meanwhile}");
+        }
+        assert!(uploads.join("filled/a.pdf").exists());
+        assert_eq!(entries(&ctx).await, []);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_given_its_mode_does_not_stay() {
+    // Root can open a folder without any permission, which is what this umask
+    // leaves.
+    if rustix::process::geteuid().is_root() {
+        return;
     }
-    assert!(matches!(
-        create_folder(settings, &UploadsPath::root(), &name("képek 2026")).await,
-        Err(LibraryError::NameTaken)
-    ));
+    let (volume, uploads) = volume();
+    let _restore = umask(0o777);
+    let error = refused(volume.settings(), &UploadsPath::root(), &name("a")).await;
+    assert!(
+        error
+            .to_string()
+            .contains("cannot open a new media library folder"),
+        "{error}"
+    );
+    assert!(!uploads.join("a").exists());
 }
 
 #[tokio::test]
@@ -216,12 +369,12 @@ async fn a_missing_media_root_names_the_setting_and_is_never_created() {
         ..volume.settings().clone()
     };
     for error in [
-        list(&unmounted, &UploadsPath::root()).await.map(|_| ()),
-        create_folder(&unmounted, &UploadsPath::root(), &name("a"))
+        list(&unmounted, &UploadsPath::root())
             .await
-            .map(|_| ()),
+            .expect_err("refused"),
+        refused(&unmounted, &UploadsPath::root(), &name("a")).await,
     ] {
-        let message = error.expect_err("refused").to_string();
+        let message = error.to_string();
         assert!(message.contains("settings.media.root"), "{message}");
         assert!(message.contains("mount the media volume"), "{message}");
     }

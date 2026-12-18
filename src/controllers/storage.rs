@@ -67,14 +67,14 @@
 //!
 //! **Outside Loco's middleware stack.** `App::after_routes` calls [`mount`]
 //! on the finished router, after Loco has applied its middleware (loco-rs
-//! 1.2.0 `boot::setup_routes`), so no body limit, request timeout, `etag`,
+//! 1.4.0 `boot::setup_routes`), so no body limit, request timeout, `etag`,
 //! compression or secure-headers layer applies to `/storage` (ADR 0015 §4).
 //! A request timeout would cut an 86 MB PDF on a slow line, and compression
 //! would break byte ranges. The secure-headers preset would add the API's
 //! deny-all `Content-Security-Policy` to every answer, a PDF's included,
 //! which the contract exempts. The `etag` layer answers a matching
 //! `If-None-Match` with a `304` of its own that keeps none of the contract's
-//! headers (loco-rs 1.2.0 `controller/middleware/etag.rs`). The HTTP request
+//! headers (loco-rs 1.4.0 `controller/middleware/etag.rs`). The HTTP request
 //! metrics, added after [`mount`], do count `/storage` requests.
 //!
 //! **Merged, not nested.** The routes are registered with their full
@@ -213,7 +213,7 @@ fn overriding(name: HeaderName, value: &'static str) -> SetResponseHeaderLayer<H
 }
 
 /// The span of one `/storage` request: the fields of Loco's own request
-/// span (loco-rs 1.2.0 `controller/middleware/logger.rs`) except the request
+/// span (loco-rs 1.4.0 `controller/middleware/logger.rs`) except the request
 /// id, which Loco's middleware would have set.
 ///
 /// - `request`: the request.

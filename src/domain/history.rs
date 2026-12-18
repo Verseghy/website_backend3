@@ -1,18 +1,22 @@
-//! The pure parts of a record's history, „Előzmények” (parity NEW-06,
-//! NEW-07; ADR 0011 §4, §5, §8): what its two lists accept, the number in a
-//! revision's path, who to show as a revision's author, and a snapshot's
-//! fields in the order an editor knows them.
+//! The pure parts of a record's history, „Előzmények”, and of the activity log
+//! of all records, „Tevékenységnapló” (parity NEW-06, NEW-07; ADR 0011 §4, §5,
+//! §8): what their lists accept, the number in a revision's path, who to show
+//! as a revision's author, a snapshot's fields in the order an editor knows
+//! them, a stored instant as the Budapest wall time that the editor typed
+//! ([`wall_time_value`]), and where the record of an entry is now.
 //!
 //! The revisions themselves are `super::revision`'s and the activity entries
-//! `super::activity`'s; this module only prepares them for the history
-//! panel. The reads are in `models::history`, the routes in
-//! `controllers::admin::history`.
+//! `super::activity`'s; this module only prepares them for the screens. The
+//! reads are in `models::history`, the routes in `controllers::admin::history`
+//! and `controllers::admin::activity`.
 
+use chrono::DateTime;
 use serde_json::Value;
 
 use super::{
-    activity::{Actor, CHANGED_FIELDS_KEY},
-    list_query::{Direction, ListSpec, SortKey},
+    activity::{Action, Actor, CHANGED_FIELDS_KEY},
+    budapest, date_text,
+    list_query::{Direction, FilterKey, ListSpec, SortKey},
     revision::{Reason, RevisionSnapshot, SnapshotObject},
     v1_params,
 };
@@ -41,6 +45,52 @@ pub const ACTIVITY: ListSpec = ListSpec {
     default_direction: Direction::Desc,
     filters: &[],
 };
+
+/// What the activity log of all records accepts: as [`ACTIVITY`], with the
+/// filters of ADR 0011 §8 (who, what type of record, what was done, and the
+/// first and the last day), and the id of one record, which means something
+/// only beside its type. It has no search.
+pub const LOG: ListSpec = ListSpec {
+    filters: &[
+        FilterKey::actor("actor"),
+        FilterKey::type_name("entity_type", "entity_type"),
+        FilterKey::ids("entity_id", "entity_id"),
+        FilterKey::action("action", "action"),
+        FilterKey::from_day("occurred_from", "occurred_at"),
+        FilterKey::through_day("occurred_until", "occurred_at"),
+    ],
+    ..ACTIVITY
+};
+
+/// Where the record of an activity entry is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecordState {
+    /// On its own list.
+    Live,
+    /// In the trash.
+    Trashed,
+    /// Deleted for good: only the entries about it are left.
+    Purged,
+}
+
+impl RecordState {
+    /// The actions that move a record in or out of the trash: every one is
+    /// logged (ADR 0011 §5), so the last of them says where the record is.
+    pub const STEPS: [Action; 3] = [Action::Delete, Action::Restore, Action::Purge];
+
+    /// The state after a record's last step.
+    ///
+    /// - `last_step`: the last of [`RecordState::STEPS`] about the record, or
+    ///   `None` when there is none.
+    #[must_use]
+    pub const fn after(last_step: Option<Action>) -> Self {
+        match last_step {
+            Some(Action::Delete) => Self::Trashed,
+            Some(Action::Purge) => Self::Purged,
+            _ => Self::Live,
+        }
+    }
+}
 
 /// The revision number in a path, or `None` when it can name no revision.
 ///
@@ -135,6 +185,71 @@ pub fn ordered_fields<S: RevisionSnapshot>(
         .collect()
 }
 
+/// Why a snapshot field that [`RevisionSnapshot::WALL_TIME_FIELDS`] names
+/// cannot go out as a wall time. A defect in the stored revision, never in a
+/// request, so the history answers it as a server error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the revision's {field} is neither null nor an RFC 3339 instant with a Europe/Budapest wall \
+     time of whole seconds in the years 0001 to 9999"
+)]
+pub struct WallTimeValueError {
+    /// The field, as the snapshot type names it.
+    pub field: &'static str,
+}
+
+/// A snapshot field that holds an instant ([`RevisionSnapshot::WALL_TIME_FIELDS`]),
+/// as the record's own route sends it: the Europe/Budapest wall time
+/// `YYYY-MM-DD HH:MM:SS` (ADR 0010, "Wire formats"; `dtos::shared::EventWallTime`).
+///
+/// - `field`: the field's name, for the error.
+/// - `value`: the field's value as the snapshot stores it, the RFC 3339 text
+///   that serde writes for an instant, such as `2026-09-28T06:00:00Z`.
+///
+/// The panel compares the record with its revisions, and a revert loads a
+/// revision into the form, whose input holds the wall time: so the history
+/// sends what the record route sends. Both instants of the repeated autumn
+/// hour show the same wall time, as they do there. `null` stays `null`.
+///
+/// # Errors
+///
+/// [`WallTimeValueError`] for a value that is neither `null` nor such a
+/// text, and for an instant whose wall time the form cannot write (a
+/// fraction of a second, which no write path stores, or a year outside 0001
+/// to 9999): reported, never rounded, as `EventWallTime::from_instant`
+/// reports it.
+pub fn wall_time_value(field: &'static str, value: &Value) -> Result<Value, WallTimeValueError> {
+    let refused = WallTimeValueError { field };
+    let text = match value {
+        Value::Null => return Ok(Value::Null),
+        Value::String(text) => text,
+        _ => return Err(refused),
+    };
+    let instant = DateTime::parse_from_rfc3339(text)
+        .map_err(|_| refused)?
+        .to_utc();
+    budapest::instant_to_wall(instant)
+        .ok()
+        .and_then(|wall| date_text::check_wall_time(wall).ok())
+        .map(|wall| Value::String(date_text::format_wall_time(wall)))
+        .ok_or(refused)
+}
+
+/// The ids that a snapshot field holds ([`super::revision::Reference`]): one
+/// id, `null` or a list of ids, in the stored order.
+///
+/// - `value`: the field's value.
+///
+/// A value of another shape, which only a newer release can have written,
+/// holds none.
+#[must_use]
+pub fn reference_ids(value: &Value) -> Vec<i64> {
+    match value {
+        Value::Array(ids) => ids.iter().filter_map(Value::as_i64).collect(),
+        id => id.as_i64().into_iter().collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -142,7 +257,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::{activity::changed_fields_details, revision::check_snapshot_type};
+    use crate::domain::{
+        activity::changed_fields_details,
+        revision::{Reference, check_snapshot_type},
+    };
 
     /// A snapshot type whose fields are not in alphabetical order.
     #[derive(Serialize, Deserialize)]
@@ -156,6 +274,10 @@ mod tests {
         const ENTITY_TYPE: &'static str = "notes";
         const SCHEMA_VERSION: i32 = 1;
         const FIELDS: &'static [&'static str] = &["title", "body", "label_ids"];
+        const REFERENCES: &'static [Reference] = &[Reference {
+            field: "label_ids",
+            table: "labels",
+        }];
     }
 
     /// A snapshot type with rich text between its plain fields.
@@ -188,6 +310,45 @@ mod tests {
             assert_eq!(spec.default_direction, Direction::Desc);
             assert_eq!(spec.filters, []);
         }
+    }
+
+    #[test]
+    fn the_log_takes_the_filters_of_its_screen_and_has_no_search() {
+        assert_eq!(LOG.problems(), Vec::<String>::new());
+        assert_eq!(LOG.sort_keys, ACTIVITY.sort_keys);
+        assert_eq!(
+            (LOG.default_sort, LOG.default_direction),
+            ("occurred_at", Direction::Desc)
+        );
+        let params: Vec<_> = LOG.filters.iter().map(|key| key.param).collect();
+        assert_eq!(
+            params,
+            [
+                "actor",
+                "entity_type",
+                "entity_id",
+                "action",
+                "occurred_from",
+                "occurred_until"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_last_step_of_the_trash_says_where_a_record_is() {
+        assert_eq!(RecordState::after(None), RecordState::Live);
+        for action in Action::ALL {
+            let expected = match action {
+                Action::Delete => RecordState::Trashed,
+                Action::Purge => RecordState::Purged,
+                _ => RecordState::Live,
+            };
+            assert_eq!(RecordState::after(Some(*action)), expected, "{action:?}");
+        }
+        assert_eq!(
+            RecordState::STEPS,
+            [Action::Delete, Action::Restore, Action::Purge]
+        );
     }
 
     #[test]
@@ -275,7 +436,93 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_reference_holds_one_id_none_or_a_list() {
+        for (value, expected) in [
+            (json!(4), vec![4]),
+            (json!(null), vec![]),
+            (json!([]), vec![]),
+            (json!([3, 1, 3]), vec![3, 1, 3]),
+            // Shapes that no snapshot type of this release has.
+            (json!("4"), vec![]),
+            (json!({"id": 4}), vec![]),
+            (json!([{"id": 4}, 5, 1.5]), vec![5]),
+        ] {
+            assert_eq!(reference_ids(&value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_stored_instant_goes_out_as_its_budapest_wall_time() {
+        for (stored, wall) in [
+            ("2026-07-01T06:00:00Z", "2026-07-01 08:00:00"),
+            ("2026-12-01T07:00:00Z", "2026-12-01 08:00:00"),
+            // A whole-day event's end, and a legacy picker second.
+            ("2026-12-31T22:59:00Z", "2026-12-31 23:59:00"),
+            ("2026-09-01T06:00:52Z", "2026-09-01 08:00:52"),
+            // Both instants of the repeated autumn hour.
+            ("2026-10-25T00:30:00Z", "2026-10-25 02:30:00"),
+            ("2026-10-25T01:30:00Z", "2026-10-25 02:30:00"),
+            // An offset other than UTC's names the same instant.
+            ("2026-07-01T08:00:00+02:00", "2026-07-01 08:00:00"),
+        ] {
+            assert_eq!(
+                wall_time_value("starts_at", &json!(stored)),
+                Ok(json!(wall)),
+                "{stored}"
+            );
+        }
+        assert_eq!(wall_time_value("ends_at", &Value::Null), Ok(Value::Null));
+    }
+
+    #[test]
+    fn a_stored_value_that_is_no_whole_second_instant_is_refused() {
+        let refused = Err(WallTimeValueError { field: "starts_at" });
+        for stored in [
+            json!("2026-07-01 08:00:00"),
+            json!("2026-07-01T06:00:00.5Z"),
+            json!("10000-01-01T00:00:00Z"),
+            json!(""),
+            json!(1_782_885_600),
+            json!(true),
+            json!(["2026-07-01T06:00:00Z"]),
+            json!({"at": "2026-07-01T06:00:00Z"}),
+        ] {
+            assert_eq!(wall_time_value("starts_at", &stored), refused, "{stored}");
+        }
+        assert_eq!(
+            WallTimeValueError { field: "ends_at" }.to_string(),
+            "the revision's ends_at is neither null nor an RFC 3339 instant with a \
+             Europe/Budapest wall time of whole seconds in the years 0001 to 9999"
+        );
+    }
+
     proptest! {
+        #[test]
+        fn a_stored_instant_goes_out_as_the_wall_time_that_converts_back_to_it(
+            seconds in -62_135_000_000i64..253_402_200_000,
+        ) {
+            let instant = DateTime::from_timestamp(seconds, 0).expect("an instant");
+            let wall = budapest::instant_to_wall(instant).expect("a wall time");
+            let sent = wall_time_value("starts_at", &json!(instant)).expect("sent");
+            prop_assert_eq!(&sent, &json!(date_text::format_wall_time(wall)));
+            // The text is the wire's form, and it names the instant again,
+            // or, where the clocks went back (the autumn hour, the end of
+            // local mean time), the earlier instant of the same wall time.
+            let read = date_text::parse_wall_time(sent.as_str().expect("a text"))
+                .expect("the wire's form");
+            let back = budapest::wall_to_instant(read).expect("an instant");
+            prop_assert!(back <= instant);
+            prop_assert_eq!(budapest::instant_to_wall(back), Ok(read));
+        }
+
+        #[test]
+        fn every_id_of_a_list_is_read_in_its_order(
+            ids in proptest::collection::vec(any::<i64>(), 0..8)
+        ) {
+            prop_assert_eq!(reference_ids(&json!(ids)), ids);
+        }
+
         #[test]
         fn every_revision_number_is_read_back(number in 1..=i32::MAX) {
             prop_assert_eq!(revision_no(&number.to_string()), Some(number));

@@ -7,9 +7,13 @@
 //!   lifetime, whose `expires_at` is its own `exp`. The sign-in is recorded
 //!   like the browser's (`last_login_at`, the `login` entry).
 //! - Every refusal is the browser sign-in's, byte for byte: the one `401`
-//!   for every credential failure, an account with two-factor on or a
-//!   forced password change included, so the endpoint never issues a
-//!   `password_change` or `mfa` token; the `422` and the `413`.
+//!   for every credential failure, the `422` and the `413`. The right
+//!   password of an account with two-factor on gets the same `401` without
+//!   the code of its authenticator app, where the browser's sign-in goes on
+//!   to its code step (`auth_totp.rs`); `auth_token_totp.rs` sends it. An
+//!   account that must change its password gets
+//!   `403 password_change_required` (`auth_password_step.rs`). So the
+//!   endpoint never issues a `password_change` or `mfa` token.
 //! - A Bearer request is exempt from the `Origin` check only without a
 //!   credential cookie (ADR 0044 §2, reading 1 that the maintainer accepted
 //!   on 2026-11-15, research: DECISIONS R35 (D151)): a Bearer write without
@@ -243,16 +247,17 @@ async fn every_credential_failure_is_the_browser_sign_in_s_401_byte_for_byte() {
             new.password_hash = ActiveValue::Set(None);
         })
         .await;
-        // The token is never a `password_change` or `mfa` token (ADR 0006
-        // §3): until the token's TOTP code and the 403
-        // `password_change_required` exist, these get the one 401, as at the
-        // browser sign-in (research: DECISIONS R15 (D74)).
+        // The token is never an `mfa` token (ADR 0006 §3): without the code
+        // of its authenticator app, such an account gets the one 401 of a
+        // wrong password, while the browser's sign-in goes on to its code
+        // step (`auth_token_totp.rs` sends the code).
         account(&ctx, "ketlepcsos@example.test", |new| {
             new.totp_enabled_at = ActiveValue::Set(Some(start().fixed_offset()));
         })
         .await;
-        account(&ctx, "csere@example.test", |new| {
+        account(&ctx, "lejart@example.test", |new| {
             new.must_change_password = ActiveValue::Set(true);
+            new.temp_password_expires_at = ActiveValue::Set(Some(start().fixed_offset()));
         })
         .await;
 
@@ -268,14 +273,22 @@ async fn every_credential_failure_is_the_browser_sign_in_s_401_byte_for_byte() {
             ("trashed", "lomtar@example.test", PASSWORD),
             ("no password yet", "fuggo@example.test", PASSWORD),
             ("two-factor on", "ketlepcsos@example.test", PASSWORD),
-            ("must change", "csere@example.test", PASSWORD),
+            (
+                "expired temporary password",
+                "lejart@example.test",
+                PASSWORD,
+            ),
         ];
         let mut answers = Vec::new();
         for (case, email, password) in credentials {
             let body = json!({ "email": email, "password": password });
             let login = server.post(LOGIN).json(&body).await;
             let token = server.post(TOKEN).json(&body).await;
-            assert_eq!(observable(&token), observable(&login), "{case}");
+            if case == "two-factor on" {
+                assert_eq!(login.text(), r#"{"step":"totp"}"#);
+            } else {
+                assert_eq!(observable(&token), observable(&login), "{case}");
+            }
             assert!(token.maybe_header("set-cookie").is_none(), "{case}");
             answers.push((case, observable(&token)));
         }
@@ -331,13 +344,13 @@ async fn a_body_that_is_not_email_and_password_is_refused_as_at_the_browser_sign
              name=\"password\"\r\n\r\n{PASSWORD}\r\n--{boundary}--\r\n"
         );
         // A body that is not `{email, password}`: the same `422` from both,
-        // before any lookup; the right password does not help. A TOTP
-        // `code` is not a member yet (it comes with the two-factor step).
+        // before any lookup; the right password does not help. A script's
+        // `code` is a member (`auth_token_totp.rs`), but no other is.
         for (case, content_type, body) in [
             (
                 "extra member",
                 "application/json",
-                json!({ "email": "aktiv@example.test", "password": PASSWORD, "code": "123456" })
+                json!({ "email": "aktiv@example.test", "password": PASSWORD, "remember": true })
                     .to_string(),
             ),
             (

@@ -104,8 +104,14 @@ impl SafetyNetEntity for NoRevision {
         Ok(id)
     }
 
-    async fn update(&self, txn: &DatabaseTransaction, actor: Actor, id: i64) -> ModelResult<()> {
-        ProbeNotes.update(txn, actor, id).await
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
+        ProbeNotes.update(txn, actor, id, revert_of).await
     }
 
     fn changed_fields(&self) -> Vec<String> {
@@ -150,8 +156,14 @@ impl SafetyNetEntity for EntryOnThePool {
         Ok(id)
     }
 
-    async fn update(&self, txn: &DatabaseTransaction, actor: Actor, id: i64) -> ModelResult<()> {
-        ProbeNotes.update(txn, actor, id).await
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
+        ProbeNotes.update(txn, actor, id, revert_of).await
     }
 
     fn changed_fields(&self) -> Vec<String> {
@@ -212,8 +224,14 @@ impl SafetyNetEntity for RowOnThePool {
         Ok(id)
     }
 
-    async fn update(&self, txn: &DatabaseTransaction, actor: Actor, id: i64) -> ModelResult<()> {
-        ProbeNotes.update(txn, actor, id).await
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
+        ProbeNotes.update(txn, actor, id, revert_of).await
     }
 
     fn changed_fields(&self) -> Vec<String> {
@@ -244,13 +262,19 @@ impl SafetyNetEntity for ClaimsAnUnchangedField {
         ProbeNotes.create(txn, actor).await
     }
 
-    async fn update(&self, txn: &DatabaseTransaction, actor: Actor, id: i64) -> ModelResult<()> {
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
         let current = snapshot_of(txn, id).await;
         let next = ProbeNoteRevision {
             color: current.color.clone(),
             ..next_note(&current)
         };
-        probe_notes::update(txn, actor, id, Reason::Update, &next)
+        probe_notes::update(txn, actor, id, revert_of, &next)
             .await
             .map(|_| ())
     }
@@ -266,7 +290,7 @@ async fn an_update_entry_with_the_wrong_field_names_fails_the_check() {
     with_app(|_router, ctx| async move {
         probe_notes::create_table(&ctx.db).await;
         let id = assert_create(&ctx.db, &ClaimsAnUnchangedField, Actor::System).await;
-        assert_update(&ctx.db, &ClaimsAnUnchangedField, Actor::System, id).await;
+        assert_update(&ctx.db, &ClaimsAnUnchangedField, Actor::System, id, None).await;
     })
     .await;
 }
@@ -281,7 +305,13 @@ impl SafetyNetEntity for NoAuditColumns {
         ProbeNotes.create(txn, actor).await
     }
 
-    async fn update(&self, txn: &DatabaseTransaction, actor: Actor, id: i64) -> ModelResult<()> {
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
         let next = next_note(&snapshot_of(txn, id).await);
         txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
@@ -298,7 +328,8 @@ impl SafetyNetEntity for NoAuditColumns {
             actor,
             Save {
                 label: Some(next.title.clone()),
-                ..Save::new(id, Reason::Update, &next)
+                revert_of,
+                ..Save::new(id, Reason::of_edit(revert_of), &next)
             },
         )
         .await
@@ -322,7 +353,7 @@ async fn an_update_that_leaves_updated_at_alone_fails_the_check() {
         db.execute_unprepared("SELECT pg_sleep(0.01)")
             .await
             .expect("let the clock move");
-        assert_update(db, &NoAuditColumns, Actor::System, id).await;
+        assert_update(db, &NoAuditColumns, Actor::System, id, None).await;
     })
     .await;
 }
@@ -338,7 +369,13 @@ impl SafetyNetEntity for StaleSnapshot {
         ProbeNotes.create(txn, actor).await
     }
 
-    async fn update(&self, txn: &DatabaseTransaction, actor: Actor, id: i64) -> ModelResult<()> {
+    async fn update(
+        &self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        id: i64,
+        revert_of: Option<i32>,
+    ) -> ModelResult<()> {
         let current = snapshot_of(txn, id).await;
         update_row(txn, actor, id, &next_note(&current)).await;
         record_save(
@@ -346,7 +383,8 @@ impl SafetyNetEntity for StaleSnapshot {
             actor,
             Save {
                 label: Some(current.title.clone()),
-                ..Save::new(id, Reason::Update, &current)
+                revert_of,
+                ..Save::new(id, Reason::of_edit(revert_of), &current)
             },
         )
         .await
@@ -364,7 +402,7 @@ async fn a_revision_of_the_record_before_the_save_fails_the_check() {
     with_app(|_router, ctx| async move {
         probe_notes::create_table(&ctx.db).await;
         let id = assert_create(&ctx.db, &StaleSnapshot, Actor::System).await;
-        assert_update(&ctx.db, &StaleSnapshot, Actor::System, id).await;
+        assert_update(&ctx.db, &StaleSnapshot, Actor::System, id, None).await;
     })
     .await;
 }

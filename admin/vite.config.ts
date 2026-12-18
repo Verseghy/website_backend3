@@ -9,6 +9,7 @@ import {
   licenceNotices,
 } from "./scripts/licence-notices.mjs"
 import { DEV_BACKEND, devProxy } from "./scripts/dev-proxy.mjs"
+import { precompress } from "./scripts/precompress.mjs"
 import { parseReportMissingKeys } from "./src/i18n/report-missing-keys.ts"
 import { includeClipboardRecorder } from "./src/recorder/recorder-flag.ts"
 import { parseSourceCommit } from "./src/source-link/source-commit.ts"
@@ -49,6 +50,9 @@ import { parseSourceCommit } from "./src/source-link/source-commit.ts"
  *   `@import` or as an asset, then the licence files of the code copied into
  *   `src/`, and every chunk starts with a comment that names the file
  *   (`scripts/licence-notices.mjs`).
+ * - The `precompress` plugin writes a Brotli and a gzip copy beside each text
+ *   file of the build, so that backend3 compresses none of them while a
+ *   request waits (`scripts/precompress.mjs`, ADR 0055).
  */
 export default defineConfig(({ command, mode }) => {
   // loadEnv reads `.env*` files and the process environment; only `VITE_`
@@ -67,6 +71,7 @@ export default defineConfig(({ command, mode }) => {
       react(),
       tailwindcss(),
       licenceNotices({ fileName: LICENCE_NOTICES_FILE }),
+      precompress(),
     ],
     build: {
       // Vite's default is `.vite/license.md`; the dist root keeps the URL

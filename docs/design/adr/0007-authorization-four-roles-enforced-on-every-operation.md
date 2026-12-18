@@ -1,6 +1,6 @@
 # 0007. Authorization: four roles, enforced on every operation
 
-- Status: Amended by [0044](0044-cookie-authenticated-admin-writes-need-the-admin-origin.md) (2026-11-15)
+- Status: Amended by [0044](0044-cookie-authenticated-admin-writes-need-the-admin-origin.md) (2026-11-15), by [0062](0062-credentials-only-for-accounts-with-no-more-rights-than-the-issuer.md) (2026-12-09), by [0071](0071-sign-in-locks-cleared-only-for-others-with-no-more-rights.md) (2026-12-10) and by [0078](0078-two-factor-sign-in-reset-only-for-others-with-no-more-rights.md) (2026-12-11)
 - Decision questions: Q6. Related answers that change the permission list: Q11 and 11b ([ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md)), Q26 ([ADR 0015](0015-media-separate-static-server-media-library-image-optimisatio.md)), Q28, Q29 and Q30 ([ADR 0019](0019-scope-parity-tracking-retired-features-release-1-additions.md))
 
 ## Context
@@ -207,7 +207,7 @@ Follow-up work and what must be true in code and tests:
 
 - A matrix integration test calls every admin route as each role, as a user with no role, and as users with single extra grants. It expects 403 exactly where section 4 and the record-level rules say so. The test cases come from the route table and the role matrix, so a new route cannot skip the test.
 - The guards in section 6 each have a test, including "last admin" and "grant only what you hold".
-- Whether ra-core's page components pass `record` to `canAccess` is not verified (research: SYNTHESIS §6.28 U5). backend3's own wrappers pass it explicitly. The posts slice settles the question by reading the ra-core 5.15.5 source.
+- ra-core's page components do not pass `record` to `canAccess` (research: SYNTHESIS §6.28 U5). The posts slice settled the question by reading the source ([ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §1.2). backend3's own wrappers pass it explicitly.
 - The Hungarian permission labels go into the message file ([ADR 0021](0021-hungarian-only-admin-ui.md)).
 - Points 1-3 below are set by this ADR rather than by the decision record. Build them as written; a change is an edit to this ADR and to the code mapping. The maintainer confirmed them on 2026-10-25. Asked "Do you confirm that `edit newsletter` and `manage backups` are not created, and that `view logs` gates both the global activity log and the global trash?", the maintainer answered "Confirm points 1-3 as written" (decision-register item D06; research: DECISIONS R9). `src/domain/authz.rs` and the `user_permissions` CHECK hold the 16 names; `view logs` lets its holder see the global trash, while restoring a row still needs the row's resource permission and purging still needs the `admin` role ([ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §6, "Who"). Point 4 is decided (research: DECISIONS 6b):
   1. `edit newsletter` is not created, because the newsletter screen is retired (research: DECISIONS 30);

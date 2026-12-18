@@ -10,14 +10,19 @@
 //! [`ConnectionProbe`]: crate::support::ConnectionProbe
 
 mod admin_origin;
+mod create_account;
 mod database_guard;
 // The legacy import exists only with its Cargo feature (data-migration.md §3.3).
 #[cfg(feature = "import-mysql")]
 mod import_mysql;
+mod log_writer;
 mod media_public_base_url;
 mod metrics_port;
+mod migration_locks;
 mod password_hashing;
 mod png_effort;
 mod precheck;
 mod public_site_url;
+mod queue_table;
 mod session_secret;
+mod task_arguments;

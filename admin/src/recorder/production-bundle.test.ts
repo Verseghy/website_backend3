@@ -13,6 +13,11 @@
  * reads, so no such file in the build context can switch the recorder on in
  * an image. The Hungarian `recorder.*` strings are not markers: `hu.ts` is
  * one module, so they ship as inert text in every build.
+ *
+ * Both builds run at the same time, so each passes `--bypass-lock`: since
+ * Vite 8.4 the CLI refuses a second `vite build` of the same root, config
+ * and mode while one is running (its lock lives in `node_modules/.vite`, so
+ * separate output directories do not help).
  */
 import { execFile } from "node:child_process"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
@@ -50,7 +55,20 @@ async function build(flag: string): Promise<Map<string, string>> {
   outDirs.push(outDir)
   await promisify(execFile)(
     process.execPath,
-    [VITE, "build", "--outDir", outDir, "--emptyOutDir", "--logLevel", "error"],
+    // --bypass-lock: the two builds of this file run side by side
+    // (Promise.all), and licence-notices.build.test.mjs may build in another
+    // worker at the same moment; Vite 8.4's CLI lock would refuse the
+    // second build.
+    [
+      VITE,
+      "build",
+      "--bypass-lock",
+      "--outDir",
+      outDir,
+      "--emptyOutDir",
+      "--logLevel",
+      "error",
+    ],
     {
       cwd: ADMIN,
       // Not Vitest's environment: its NODE_ENV=test would make Vite build in

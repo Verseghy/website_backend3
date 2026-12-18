@@ -38,33 +38,55 @@
 //! (ADR 0011 §5, recipe 8 of the project skill).
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::rejection::JsonRejection,
     http::{HeaderValue, StatusCode, header::RETRY_AFTER},
 };
 use chrono::{DateTime, Utc};
-use loco_rs::prelude::*;
+use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 
 use crate::{
     controllers::metrics::logins::LoginMetrics,
     domain::throttle::Locked,
-    dtos::admin::error::{ErrorCode, ErrorEnvelope},
-    models::password_hashing::{Busy, PasswordHashing},
+    dtos::admin::{
+        error::{ErrorCode, ErrorEnvelope},
+        write::{field_error_envelope, record_changed_envelope, revert_of_envelope},
+    },
+    models::{
+        password_hashing::PasswordHashing,
+        revisions::{refused_field, unknown_revert_of},
+        sign_in_connections::SignInConnections,
+        stale_save::record_changed,
+    },
 };
 
+pub mod account;
+pub mod activity;
 pub mod auth;
 pub mod authors;
 pub mod authz;
+pub mod canteen_days;
 pub mod client_context;
+pub mod colleagues;
+pub mod credentials;
+pub mod dishes;
+pub mod events;
 pub mod history;
 pub mod labels;
 pub mod media;
 pub mod media_library;
+pub mod menu_items;
 pub mod origin;
 pub mod pages;
+pub mod post_links;
 pub mod posts;
 pub mod routes;
 pub mod session;
+pub mod sign_in_lock;
+pub mod totp_reset;
+pub mod totp_step;
+pub mod trash;
+pub mod two_factor;
 pub mod users;
 
 /// The largest JSON request body an admin endpoint reads: 4 MiB (4,194,304
@@ -100,6 +122,23 @@ pub fn envelope_response(envelope: ErrorEnvelope) -> Response {
     (status, Json(envelope)).into_response()
 }
 
+/// The envelope of a save that the model refused for what the request asked
+/// (the write contract): the `422` of a field that only the database could
+/// check or of a `revert_of` that names no revision of the record, and the
+/// `409 record_changed` of a save based on a version that changed meanwhile
+/// (ADR 0064).
+///
+/// - `error`: the error of the model's write method.
+///
+/// `None` for every other error.
+#[must_use]
+pub fn refusal_envelope(error: &ModelError) -> Option<ErrorEnvelope> {
+    refused_field(error)
+        .map(|field| field_error_envelope(&field))
+        .or_else(|| unknown_revert_of(error).map(revert_of_envelope))
+        .or_else(|| record_changed(error).map(record_changed_envelope))
+}
+
 /// Counts an attempt that the sign-in throttle refuses, and returns its
 /// answer: `429 too_many_attempts` with `Retry-After` (ADR 0023 §3).
 ///
@@ -120,15 +159,16 @@ pub fn too_many_attempts_response(
     response
 }
 
-/// The answer to a request whose password was not hashed, because no permit
-/// became free in time: `503 server_busy` with `Retry-After`
-/// ([`crate::models::password_hashing`]).
+/// The answer to a sign-in, or another check of a password, whose turn did
+/// not come in time, for the hashing ([`crate::models::password_hashing`]) or
+/// for the database ([`crate::models::sign_in_connections`]):
+/// `503 server_busy` with `Retry-After`.
 ///
-/// - `busy`: the refusal of [`PasswordHashing::run`].
+/// - `retry_after_secs`: the `retry_after_secs` of the refusal.
 #[must_use]
-pub fn server_busy_response(busy: Busy) -> Response {
+pub fn server_busy_response(retry_after_secs: u64) -> Response {
     let mut response = error_response(ErrorCode::ServerBusy);
-    let seconds = HeaderValue::from(busy.retry_after_secs);
+    let seconds = HeaderValue::from(retry_after_secs);
     response.headers_mut().insert(RETRY_AFTER, seconds);
     response
 }
@@ -167,6 +207,39 @@ pub fn password_hashing(ctx: &AppContext) -> Result<PasswordHashing> {
              registers them, so this context was not built by App::boot",
         )
     })
+}
+
+/// The places under which the sign-ins of this process use the database,
+/// which every handler that checks a password behind the sign-in throttle
+/// takes ([`crate::models::sign_in_connections`]).
+///
+/// - `ctx`: the request's app context.
+///
+/// # Errors
+///
+/// [`Error::Message`] when the context carries none: every context Loco
+/// builds has them (`App::after_context`), one built by hand does not.
+pub fn sign_in_connections(ctx: &AppContext) -> Result<SignInConnections> {
+    ctx.shared_store.get::<SignInConnections>().ok_or_else(|| {
+        Error::string(
+            "the sign-in connections are missing from the shared store; App::after_context \
+             registers them, so this context was not built by App::boot",
+        )
+    })
+}
+
+/// The request id that a write's revision and activity entry record, so the
+/// rows of one request can be grouped (ADR 0011 §4, §5).
+///
+/// - `request_id`: the id that Loco's `request_id` middleware put into the
+///   request's extensions, the one the response's `x-request-id` header
+///   carries; `None` only where that middleware is off.
+///
+/// The handlers take the extension as an `Option`, so a write never fails
+/// for a missing id: the revision and the entry then leave the column empty,
+/// as a task's do.
+fn request_id_of(request_id: Option<Extension<LocoRequestId>>) -> Option<String> {
+    request_id.map(|Extension(id)| id.get().to_owned())
 }
 
 /// The admin error envelope for a request body that axum's `Json` extractor
@@ -333,7 +406,7 @@ mod tests {
         let mut exposition = String::new();
         encode(&mut exposition, &registry).expect("encodes");
         assert!(
-            exposition.contains("\nlogin_throttled_total 1\n"),
+            exposition.contains("\nbackend3_login_throttled_total 1\n"),
             "{exposition}"
         );
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -347,9 +420,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_busy_server_says_when_to_try_again() {
-        let response = server_busy_response(Busy {
-            retry_after_secs: 5,
-        });
+        let response = server_busy_response(5);
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response.headers()[RETRY_AFTER], "5");
         let body = to_bytes(response.into_body(), 4096).await.expect("body");

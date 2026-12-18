@@ -12,8 +12,9 @@
 //! - **The server converts, in both directions.** A handler builds the
 //!   wire value from the stored instant ([`CalendarDate::from_midnight`],
 //!   [`EventWallTime::from_instant`]) and turns a received one back into an
-//!   instant ([`CalendarDate::to_midnight`], [`EventWallTime::to_instant`]),
-//!   always through `domain::budapest`, the one conversion module (point 5).
+//!   instant ([`CalendarDate::to_midnight`], [`EventWallTime::to_instant`];
+//!   an admin write of a day through `domain::input::stored_day`), always
+//!   through `domain::budapest`, the one conversion module (point 5).
 //!   Neither the admin nor the public site converts zones; the admin uses the
 //!   same types, so it never converts event times itself (ADR 0005 §3).
 //! - **Reading is strict** (`domain::date_text`). Any other form, such as an
@@ -103,8 +104,9 @@ impl CalendarDate {
 
     /// The instant of this day's Europe/Budapest midnight, the form in which
     /// a calendar-day column stores it (ADR 0010 point 2), through
-    /// [`budapest::date_to_stored_midnight`]: every admin write of a day
-    /// converts here.
+    /// [`budapest::date_to_stored_midnight`]. An admin write passes
+    /// [`Self::date`] to `domain::input::stored_day` instead, which converts
+    /// with the same function and names the refused field.
     ///
     /// # Errors
     ///

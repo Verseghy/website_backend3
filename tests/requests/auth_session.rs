@@ -54,7 +54,7 @@ use loco_rs::{
 use serde_json::{Map, Value, json};
 use sha2::{Sha256, Sha512};
 
-use crate::support::{admin_probe::probe_server, with_server};
+use crate::support::{admin_probe::probe_server, stale_save::unversioned, with_server};
 
 const ME: &str = "/api/admin/auth/me";
 /// The password of the account that signs in through the endpoint.
@@ -97,7 +97,7 @@ fn secret(ctx: &AppContext) -> String {
 
 /// The full `admin` session token that sign-in issues for `user`.
 fn admin_token(ctx: &AppContext, user: &Model) -> String {
-    user.generate_session_token(&secret(ctx), 7200, instant())
+    user.generate_session_token(SessionScope::Admin, &secret(ctx), 7200, instant())
         .expect("signed")
 }
 
@@ -118,7 +118,7 @@ fn session_claims(tv: i32, scope: SessionScope) -> Value {
 /// How [`hand_made`] signs a token: the `alg` of its header and the
 /// signature that goes with it.
 #[derive(Debug, Clone, Copy)]
-enum Signing {
+pub(super) enum Signing {
     /// HMAC-SHA-512, the algorithm Loco signs and accepts.
     Hs512,
     /// HMAC-SHA-256 with the same key: another algorithm of the same family,
@@ -128,11 +128,11 @@ enum Signing {
     Unsigned,
 }
 
-/// A JWT over `claims`, made by hand with the base64 key `secret` as
-/// jsonwebtoken (Loco's signer) makes one, signed as `signing` says. It
-/// lets a test choose `exp`, which Loco always sets to the wall clock plus
-/// a lifetime, and the algorithm, which Loco fixes.
-fn hand_made(signing: Signing, secret: &str, claims: &Value) -> String {
+/// A JWT over `claims`, made by hand with the base64 key `secret` as Loco
+/// makes one, signed as `signing` says. It lets a test choose `exp`, which
+/// Loco always sets to the wall clock plus a lifetime, and the algorithm,
+/// which Loco fixes. [`sessions_outlive_a_loco_update`] pins its form.
+pub(super) fn hand_made(signing: Signing, secret: &str, claims: &Value) -> String {
     let key = STANDARD.decode(secret).expect("a base64 secret");
     let alg = match signing {
         Signing::Hs512 => "HS512",
@@ -186,7 +186,7 @@ fn observable(response: &TestResponse) -> (StatusCode, HeaderMap, Vec<u8>) {
 }
 
 /// The `/auth/me` answer for `user` with `scope`, holding no role and no
-/// grant.
+/// grant. Its two-factor flag follows `totp_enabled_at`.
 fn me_body(user: &Model, scope: &str) -> Value {
     json!({
         "pid": user.pid.to_string(),
@@ -196,7 +196,8 @@ fn me_body(user: &Model, scope: &str) -> Value {
         "roles": [],
         "permissions": [],
         "is_admin": false,
-        "access": {}
+        "access": {},
+        "totp_enabled": user.totp_enabled_at.is_some()
     })
 }
 
@@ -269,7 +270,11 @@ async fn me_answers_the_signed_in_account_to_the_sign_in_cookie_and_to_bearer() 
             ("bearer", me_with_bearer(&server, &token).await),
         ] {
             assert_eq!(response.status_code(), StatusCode::OK, "{case}");
-            assert_eq!(response.json::<Value>(), me_body(&user, "admin"), "{case}");
+            assert_eq!(
+                unversioned(response.json::<Value>()),
+                me_body(&user, "admin"),
+                "{case}"
+            );
             assert_eq!(response.header("cache-control"), "no-store", "{case}");
             assert_eq!(
                 response.header("content-type"),
@@ -307,7 +312,10 @@ async fn a_password_change_session_reaches_me() {
         );
         let response = me_with_cookie(&server, &token).await;
         assert_eq!(response.status_code(), StatusCode::OK);
-        assert_eq!(response.json::<Value>(), me_body(&user, "password_change"));
+        assert_eq!(
+            unversioned(response.json::<Value>()),
+            me_body(&user, "password_change")
+        );
     })
     .await;
 }
@@ -324,7 +332,7 @@ fn unauthorized() -> Value {
 
 /// A key made at run time, not the configured one: every byte of the
 /// configured key flipped.
-fn other_secret(secret: &str) -> String {
+pub(super) fn other_secret(secret: &str) -> String {
     let flipped: Vec<u8> = STANDARD
         .decode(secret)
         .expect("base64")
@@ -397,7 +405,7 @@ async fn token_refusals(
         ),
         // Both hold valid claims with an `exp` far ahead, so each fails for
         // its algorithm alone: Loco accepts HS512 only, whatever the header
-        // names (`Validation::new` with the configured algorithm).
+        // names (`JWT::validate` with the configured algorithm).
         (
             "HS256 with the configured key",
             me_with_cookie(
@@ -525,7 +533,7 @@ async fn every_refused_session_gets_the_same_401() {
         let ahead = signed_until(&ctx, &live.pid.to_string(), FAR_AHEAD);
         let ahead = me_with_cookie(&server, &ahead).await;
         assert_eq!(ahead.status_code(), StatusCode::OK);
-        assert_eq!(ahead.json::<Value>(), me_body(&live, "admin"));
+        assert_eq!(unversioned(ahead.json::<Value>()), me_body(&live, "admin"));
 
         let mut responses = token_refusals(&server, &ctx, &live).await;
         responses.extend(session_refusals(&server, &ctx, &live).await);
@@ -569,7 +577,10 @@ async fn the_cookie_is_read_before_the_bearer_header() {
             .authorization_bearer("nem.jwt.token")
             .await;
         assert_eq!(bad_bearer.status_code(), StatusCode::OK);
-        assert_eq!(bad_bearer.json::<Value>(), me_body(&user, "admin"));
+        assert_eq!(
+            unversioned(bad_bearer.json::<Value>()),
+            me_body(&user, "admin")
+        );
     })
     .await;
 }
@@ -659,7 +670,7 @@ async fn me_answers_the_roles_the_effective_permissions_and_the_admin_flag() {
             &[Role::Writer, Role::Secretary],
             &[Permission::ViewLogs, Permission::EditPosts],
         );
-        assert_eq!(response.json::<Value>(), expected);
+        assert_eq!(unversioned(response.json::<Value>()), expected);
 
         // The admin role: all sixteen and the flag.
         let admin = account(&ctx, "fo@example.test", |_| {}).await;
@@ -762,7 +773,10 @@ async fn a_role_or_grant_change_applies_on_the_next_request() {
         let response = me_with_cookie(&server, &token).await;
         // Still signed in: an account without roles uses its own account.
         assert_eq!(response.status_code(), StatusCode::OK);
-        assert_eq!(response.json::<Value>(), me_body(&user, "admin"));
+        assert_eq!(
+            unversioned(response.json::<Value>()),
+            me_body(&user, "admin")
+        );
     })
     .await;
 }
@@ -966,10 +980,56 @@ async fn a_full_session_route_refuses_a_password_change_session() {
     .await;
 }
 
+/// A deploy keeps every session and Bearer token only while the new Loco
+/// reads the tokens of the old one, and a rolling deploy or a rollback also
+/// needs the reverse. loco-rs 1.2.0 signed with jsonwebtoken 10.4 and 1.4.0
+/// signs with its own code; both write the header `{"typ":"JWT","alg":"HS512"}`
+/// and the HMAC-SHA-512 of header and payload, keyed with the decoded secret,
+/// and neither adds a claim of its own but `pid` and `exp`. A new one could
+/// make the old Loco refuse the token: 1.2.0 and 1.4.0 refuse an `aud`. A Loco
+/// bump that fails here signs everyone out, and its PR must say so.
+#[tokio::test]
+async fn sessions_outlive_a_loco_update() {
+    with_server(|server, ctx| async move {
+        let user = account(&ctx, "frissites@example.test", |_| {}).await;
+
+        // A token in that form is accepted, as a cookie and as a Bearer token.
+        let old = signed_until(&ctx, &user.pid.to_string(), FAR_AHEAD);
+        for response in [
+            me_with_cookie(&server, &old).await,
+            me_with_bearer(&server, &old).await,
+        ] {
+            assert_eq!(response.status_code(), StatusCode::OK);
+            assert_eq!(response.json::<Value>()["pid"], json!(user.pid.to_string()));
+        }
+
+        // And Loco's own token has exactly that form.
+        let token = admin_token(&ctx, &user);
+        let (signing_input, signature) = token.rsplit_once('.').expect("a signature");
+        let (header, payload) = signing_input.split_once('.').expect("a payload");
+        assert_eq!(
+            header,
+            URL_SAFE_NO_PAD.encode(r#"{"typ":"JWT","alg":"HS512"}"#)
+        );
+        let payload = URL_SAFE_NO_PAD.decode(payload).expect("base64url");
+        let claims: Value = serde_json::from_slice(&payload).expect("JSON");
+        let exp = claims["exp"].as_i64().expect("a whole number");
+        assert_eq!(claims, admin_claims_until(&user.pid.to_string(), exp));
+        let key = STANDARD.decode(secret(&ctx)).expect("a base64 secret");
+        let mut mac = Hmac::<Sha512>::new_from_slice(&key).expect("HMAC takes any key length");
+        mac.update(signing_input.as_bytes());
+        assert_eq!(
+            signature,
+            URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_broken_jwt_configuration_answers_as_the_session_module_documents() {
     // Pins the documentation of `controllers::admin::session` (what
-    // `open_session` answers) against loco-rs 1.2.0. A missing
+    // `open_session` answers) against loco-rs 1.4.0. A missing
     // `auth` section is a server fault, `500`. A secret that is not base64
     // fails inside Loco's token validation, which reports it as a token that
     // is not valid, so it answers `401`; ADR 0034 §3 places a boot check of

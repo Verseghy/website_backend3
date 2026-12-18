@@ -8,7 +8,7 @@ it." Where Loco diverges, it is because Rust forced it.
 
 website_backend3 is the backend of the Verseghy Ferenc Gimnázium website. It
 replaces the Laravel admin (website_backend) and the read-only GraphQL API
-(website_backend2) with one Loco 1.2.0 application on PostgreSQL that serves:
+(website_backend2) with one Loco 1.4.0 application on PostgreSQL that serves:
 
 - the admin API at `/api/admin`;
 - the admin UI at `/admin`, a React app (ra-core with shadcn-admin-kit) built
@@ -47,9 +47,10 @@ edited: `scripts/sync-loco-skill.sh` re-syncs it, and CI fails when it drifts
 1. **Generate, then edit.** `cargo loco generate <thing>` writes the file *and*
    the wiring. Rust has no autoloading; hand-wiring is how "the handler exists
    but 404s" happens.
-2. **Use the batteries.** This app already has an ORM, queue, scheduler, mailer,
-   task runner, storage, cache, and test harness. Adding a crate for something
-   Loco already does is the most common mistake.
+2. **Use the batteries.** This app already has an ORM, queue, scheduler, task
+   runner, storage, cache, and test harness. Adding a crate for something Loco
+   already does is the most common mistake. Loco's `mailer` feature is off,
+   because backend3 sends no mail (ADR 0008).
 3. **Fat model, slim controller.** Domain logic on the model; handlers parse,
    call a model method, and render.
 
@@ -57,21 +58,22 @@ edited: `scripts/sync-loco-skill.sh` re-syncs it, and CI fails when it drifts
 
 | Path | What lives there |
 |---|---|
-| `src/app.rs` | `Hooks`: routes, workers, tasks, initializers, the `load_config` checks (the database guard, the typed settings, the session's `auth.jwt` and, in production, the refusal of every published key), the app clock, the one source of "now" for the rules that compare with it (`clock(&ctx)`, recipe 7 of `.claude/skills/backend3/SKILL.md`; stored audit instants come from PostgreSQL's clock, its step 6), the metrics registry (`after_context`, `after_routes`), the layer that drops a client's `x-request-id` so that Loco makes every request's id (`after_routes`; research: DECISIONS R23 (D119)), the fallback `/storage` router (`after_routes`, when `settings.media.serve_storage` is on), the upload handles (`after_context`: the media settings, the one image optimiser permit per process and the upload metrics), the media library's handle (`after_context`: the media settings and the public site address), the handles of the `DeleteOwnedFiles` worker (`after_context`: the media settings and the checked file-owner registry), the session limits of the sliding refresh (`after_context`: the absolute limit of ADR 0006 §8), the sign-in rules (`after_context`: the short legacy password rule of ADR 0006 §6, §8 and the sign-in throttle of ADR 0023 §3), the permits under which passwords are hashed (`after_context`: counted from the CPUs the process may use, or `settings.password_hashing.permits`), the admin origin (`after_context`: `settings.admin_auth.origin`, which the admin route table's guard compares with the `Origin` of a cookie-authenticated write, ADR 0044), the middleware stack (`middlewares`: Loco's default, with the `304` CORS middleware of `controllers::v1::caching` right outside `etag`, and the request log of `controllers::request_log` right outside `logger`, with `remote_ip` moved outside both), and `serve`, which trims trailing slashes before routing and runs the `/metrics` listener next to the HTTP server |
-| `src/bin/main.rs` | the `backend3-cli` binary (`cargo loco` runs it), with the CLI pre-check, which refuses the data-wiping `db` commands, every `db seed` and `doctor --config` in production |
-| `src/controllers/` | thin HTTP handlers: `admin_ui.rs` (`/admin`); `metrics.rs` (`/metrics` on its own port and the HTTP request metrics) with `metrics/runtime.rs` (the pool, queue and process families), `metrics/uploads.rs` (the upload families) and `metrics/logins.rs` (the sign-in families); `not_found.rs`, the one answer for unknown paths; `request_id.rs`, the layer that drops a client's `x-request-id`; `request_log.rs`, one log line for each request with its client address, and that address on every line that the request logs (below, "The request log"); `storage.rs`, the fallback `/storage` router of ADR 0015 §4 (`ServeDir` on `media.root` with the media contract's guards and headers, outside Loco's middleware), which `App::after_routes` mounts only when `settings.media.serve_storage` is on; `admin/` (`/api/admin`): `admin/routes.rs`, the admin route table, which declares every admin route with its requirement (a permission, any one of several permissions for an "or" of ADR 0007 §4 such as the label picker's, the `admin` role, any active user, or public; ADR 0007 §5) and is the one builder of the admin router: its guard answers `403 origin_mismatch` to a write that carries the session cookie (or the two-factor cookie) without exactly the admin origin in its `Origin` header (`admin/origin.rs`, ADR 0044), then `401` and then `403 forbidden`, all before the handler runs, and adds the passive sliding refresh of the session cookie to the answer (ADR 0006 §1), every response is `Cache-Control: no-store`, and every route but an upload route is under the 4 MiB JSON body limit; `serving` marks the routes that each row of the access table stands for, which its tests hold to the row (recipe 10 of `.claude/skills/backend3/SKILL.md`); so far `admin/auth.rs` (the browser sign-in and the scripts' sign-in `/auth/token`, which answers a Bearer token that is never refreshed, both of which verify a legacy bcrypt hash once and store an Argon2id hash in its place, with the sign-in rules that `App::after_context` stores (`SignInRules`), behind the throttles per account and per client address (an IPv6 client counts by its /64 network, ADR 0050 §3), which answer `429 too_many_attempts` before any hash is verified (ADR 0023 §3), `/auth/me` and the logout, with their activity entries, the explicit refresh `/auth/refresh`, and the own password change `/auth/change-password`, whose current password goes through the same throttles), `admin/session.rs`, which opens the session for the guard, reading the account and the roles and extra grants it holds on every request, builds the renewed session cookie of the sliding refresh from the session limits that `App::after_context` stores (`SessionLimits`), and holds the `AdminSession` extractor that hands the session to every handler for a signed-in account, `admin/client_context.rs`, the `ClientContext` extractor of the request id and the client address that an account entry records in full (the sign-in throttle counts on that address too, for IPv6 on its /64 network), `admin/media.rs`, which holds what every upload endpoint shares (the upload handles with the upload metrics, the one-file-part reader and the answer to every upload error), and `admin/labels.rs`, the labels' list and record, the first list of the shared admin list contract (recipe 11), and their create and edit, the first writes of the shared write contract (recipe 12), and their delete, restore and purge and the list's trash filter, the first trash (recipe 13), `admin/history.rs`, a record's revisions and activity entries, generic over the entity and so far mounted for the labels (recipe 14), `admin/authors.rs`, the authors' list and record, `admin/posts.rs`, the posts' list and record, `admin/pages.rs`, the information pages' list and record, `admin/authz.rs`, the read-only roles and permissions lists, two fixed lists that take no query (recipe 11, "Fixed lists"), `admin/users.rs`, the accounts' list with its role, permission and sign-in filters, and the account's record, and `admin/media_library.rs`, the media library: one folder of `uploads/` listed, a new folder, and an uploaded file, which never overwrites another unless the request says so (ADR 0015 §5, §6); `v1/` (`/api/v1`), whose `routes()` in `v1/mod.rs` is the one builder of every public route and adds the CORS layer and the error caching headers, `v1/caching.rs`, the caching headers of every public answer (the `200` helpers with the weak `ETag`, and the middleware that keeps the CORS header on a `304`), and so far `v1/openapi.rs`, the OpenAPI document that every public endpoint joins; and the other admin and public endpoints as the slices add them |
-| `src/dtos/` | wire types (serde, ts-rs, utoipa); the API contract (ADR 0005). `admin/` and `v1/` per API; `shared.rs` holds what both APIs send, the calendar day `CalendarDate` (`YYYY-MM-DD`) and the event wall time `EventWallTime` (`YYYY-MM-DD HH:MM:SS`), which convert to and from the stored instant through `domain::budapest` (ADR 0010); `admin/write.rs` is the wire side of the write contract: request DTOs read from a JSON object with only their declared members, and the `422` envelope of a refused field |
-| `src/models/` | fat Active Record models; `_entities/` is generated by `cargo loco db entities` and never edited; `media.rs` is the uploads volume (ADR 0015 §6, §7), a model module without an entity: an upload streamed into `media.tmp_dir`, optimised one at a time and renamed into place under `media.root`; `media_library.rs`, also without an entity, lists and creates the folders of `uploads/` without following a symbolic link (ADR 0015 §5), and `media_library/upload.rs` stores an uploaded file there with its `media_upload` entry, or neither (§6); `owned_files.rs`, also without an entity, tells whether a row or a revision still refers to an owned file and removes the files nothing refers to (ADR 0011 §6); `list_page.rs`, also without an entity, reads one page of an admin list and its total in one snapshot, for every entity's `list_live_page` (recipe 11); `history.rs`, also without an entity, reads one record's revisions and activity entries with the names of their actors (recipe 14); `search.rs`, also without an entity, is the one place that writes the accent- and case-insensitive search predicate of ADR 0020 §3, for the admin lists' `q` and for type-aheads, which return at most 20 rows; `unique_index.rs`, also without an entity, tells which unique index refused a write, so that a uniqueness rule over live rows answers `409` (recipe 12); `trash.rs`, also without an entity, is the delete, restore and purge that every entity with a trash shares, and the page of its trash that the list's trash filter shows (ADR 0011 §6, §8, recipe 13); `login_throttle.rs`, also without an entity, is the sign-in throttle that every check of a secret goes through (ADR 0023 §3), over the counters of `login_throttle_accounts` and the failures per client address, per /64 network for IPv6, of `login_throttle_addresses`; `password_hashing.rs`, also without an entity, runs every password hash on a blocking thread under one of a few permits, and answers busy (`503 server_busy`) when none is free in time (recipe 10 step 1) |
-| `src/domain/` | pure logic only: no I/O, no `AppContext`, no `async fn`, no clock or randomness (ADR 0008); `authz.rs` holds the 16 permissions, the 4 roles and the role-to-permission mapping, which no table stores (ADR 0007 §3), the `Requirement` of an admin route (§5), and the access table `RESOURCE_ACCESS` (§4), one row per ra-core resource, from which `access_map` and `session_access_map` compute the access map that `/auth/me` sends (§7); `list_query.rs` reads and checks the query of every admin list (paging, sort over a per-resource allow-list with the `id` tie-break and `hu_icu` on text, filters, the search term `q` over the resource's searched columns) against a resource's `ListSpec`, such as `labels::LIST`, and refuses every parameter of a fixed list (recipe 11); `media_paths.rs` checks every path and every new folder or file name of the media library, which never leaves `uploads/` (ADR 0015 §6); `library_types.rs` holds the library's allow-list of file types and tells whether a document's content is what its extension says; `slug.rs` makes a page's slug from its title and skips the taken ones (ADR 0018 §2.3); `search_term.rs` checks a search term (ADR 0020 §3: trimmed, empty means no filter, at most 200 characters, no NUL); `input.rs` holds the input rules that every admin create and update shares (the write contract, recipe 12): text trimmed as the admin trims it (`String.prototype.trim`'s code points, which the rich-text alt text check shares), an empty optional text `None` (stored as NULL), every column limit checked before the write, and the `FieldError` a refused field gives; `throttle.rs` holds the rules of the two sign-in throttles, per account and per client address (ADR 0023 §3: when failures lock an address, for how long, and the `Retry-After` value; ADR 0050 §3: an IPv6 client counts by its /64 network, `client_network`); `hashing_limits.rs` holds how many passwords are hashed at once and how long a request waits for its turn; `password_hash.rs` tells an Argon2id hash from a legacy bcrypt one, holds the two dummy hashes of a failed sign-in, and decides which legacy passwords must change first (ADR 0006 §6, §8); `password_rule.rs` holds the one length rule of a new password, 12 to 128 characters after NFC (§6); `origin.rs` holds the `Origin` rule of cookie-authenticated admin writes (ADR 0006 §3, ADR 0044); `session.rs` holds the admin session check and the sliding refresh's expiry arithmetic (ADR 0006 §1, §8: the passive threshold, the two-hour renewal, the absolute limit) |
-| `src/workers/`, `src/tasks/` | background workers and tasks (ADR 0016); `src/workers/delete_owned_files.rs` is the `DeleteOwnedFiles` worker, which removes the owned files that a purge left unreferenced (below, "Queue workers"); `src/tasks/purge_login_throttle.rs` removes the rows of the sign-in throttle that no longer count (ADR 0023 §3); `src/tasks/import_mysql/` is the legacy import (ADR 0017, `docs/design/data-migration.md`), built only with the default Cargo feature `import-mysql`, which also brings its MySQL driver; its pure parts, in `src/domain/import_mysql/`, are built in every build |
+| `src/app.rs` | `Hooks`: routes, workers, tasks, initializers, the logger (`init_logger`: Loco's format and filter over `src/log_writer.rs`; below, "The log writer"), the `load_config` checks (the database guard, no log file, the typed settings, the session's `auth.jwt` and, in production, the refusal of every published key), and in the process of `db migrate` alone the bound on the migrations' lock wait in `database.uri` (`bound_migrations`, `with_migrator_uri`, ADR 0079), the app clock, the one source of "now" for the rules that compare with it (`clock(&ctx)`, recipe 7 of `.claude/skills/backend3/SKILL.md`; stored audit instants come from PostgreSQL's clock, its step 6), the metrics registry (`after_context`, `after_routes`), the layer that drops a client's `x-request-id` so that Loco makes every request's id (`after_routes`; research: DECISIONS R23 (D119)), the fallback `/storage` router (`after_routes`, when `settings.media.serve_storage` is on), the upload handles (`after_context`: the media settings, the one image optimiser permit per process and the upload metrics), the media library's handle (`after_context`: the media settings and the public site address), the post links' handle (`after_context`: the public site address of the posts' preview links and public addresses, ADR 0018 §1.5), the page links' handle (`after_context`: the public site address of the pages' public addresses, ADR 0018 §2.5), the handles of the `DeleteOwnedFiles` worker (`after_context`: the media settings and the checked file-owner registry), the session limits of the sliding refresh (`after_context`: the absolute limit of ADR 0006 §8), the sign-in rules (`after_context`: the short legacy password rule of ADR 0006 §6, §8 and the sign-in throttle of ADR 0023 §3), what the issued credentials take from the settings (`after_context`: the admin origin, `admin_auth.reset_link_ttl_secs` and `admin_auth.temp_password_ttl_secs`, ADR 0006 §5, §8), what two-factor sign-in takes from them (`after_context`: the key of `admin_auth.totp_encryption_key`, ADR 0006 §6, and, as built, the issuer, the admin origin's host), the permits under which passwords are hashed (`after_context`: counted from the CPUs the process may use, or `settings.password_hashing.permits`), the sign-ins' share of the database pool (`after_context`: from `database.max_connections`), the admin origin (`after_context`: `settings.admin_auth.origin`, which the admin route table's guard compares with the `Origin` of a cookie-authenticated write, ADR 0044), the middleware stack (`middlewares`: Loco's default, with the `304` CORS middleware of `controllers::v1::caching` right outside `etag`, and the request log of `controllers::request_log` right outside `logger`, with `remote_ip` moved outside both, and, for ADR 0055, `controllers::compression` in the place of Loco's `compression`), and `serve`, which trims trailing slashes before routing and runs the `/metrics` listener next to the HTTP server |
+| `src/bin/main.rs` | the `backend3-cli` binary (`cargo loco` runs it), with the CLI pre-check, which refuses the data-wiping `db` commands, every `db seed` and `doctor --config` in production, and the check that refuses a task argument that is not `key:value` in every environment (`src/domain/task_arguments.rs`); after a `db migrate` that Loco ran without an error, it sets up Loco's job queue table, `pg_loco_queue`, as a start does (`src/workers/queue_table.rs`, ADR 0075), waiting at most `settings.job_queue.setup_lock_timeout_ms` for its locks and exiting with 1 when it gave up (ADR 0076); `db migrate` itself runs through `src/workers/migration_locks.rs`, so that every migration waits at most `settings.migrations.lock_timeout_ms` for each lock, and one that gave up rolls back and the command exits with 1, naming the migration, the lock and its table (ADR 0079) |
+| `src/controllers/` | thin HTTP handlers: `admin_ui.rs` (`/admin`, with the Brotli or gzip copy of a file that the admin build wrote; ADR 0055); `compression.rs`, Loco's compression of the other answers; `error.rs`, the handlers' result `HandlerResult`, whose answer to an error is Loco's and whose log line names a database failure by its kind and constraint (below, "Errors in the log"); `metrics.rs` (`/metrics` on its own port and the HTTP request metrics) with `metrics/runtime.rs` (the pool, queue and process families), `metrics/uploads.rs` (the upload families) and `metrics/logins.rs` (the sign-in families); `not_found.rs`, the one answer for unknown paths; `request_id.rs`, the layer that drops a client's `x-request-id`; `request_log.rs`, one log line for each request with its client address, and that address on every line that the request logs (below, "The request log"); `storage.rs`, the fallback `/storage` router of ADR 0015 §4 (`ServeDir` on `media.root` with the media contract's guards and headers, outside Loco's middleware), which `App::after_routes` mounts only when `settings.media.serve_storage` is on; `admin/` (`/api/admin`): `admin/routes.rs`, the admin route table, which declares every admin route with its requirement (a permission, any one of several permissions for an "or" of ADR 0007 §4 such as the label picker's, the `admin` role, any active user, or public; ADR 0007 §5) and is the one builder of the admin router: its guard answers `403 origin_mismatch` to a write that carries the session cookie (or the two-factor cookie) without exactly the admin origin in its `Origin` header (`admin/origin.rs`, ADR 0044), then `401` and then `403 forbidden`, all before the handler runs, and adds the passive sliding refresh of the session cookie to the answer (ADR 0006 §1), every response is `Cache-Control: no-store`, and every route but an upload route is under the 4 MiB JSON body limit; `serving` marks the routes that each row of the access table stands for, which its tests hold to the row (recipe 10 of `.claude/skills/backend3/SKILL.md`); so far `admin/auth.rs` (the browser sign-in and the scripts' sign-in `/auth/token`, which answers a Bearer token that is never refreshed, both of which verify a legacy bcrypt hash once and store an Argon2id hash in its place, with the sign-in rules that `App::after_context` stores (`SignInRules`), behind the throttles per account and per client address (an IPv6 client counts by its /64 network, ADR 0050 §3), which answer `429 too_many_attempts` before any hash is verified (ADR 0023 §3), and both of which send an account that must change its password to the forced change (ADR 0006 §4: a `password_change` session for the browser, `403 password_change_required` for a script); the browser sign-in of an account with two-factor on answers the code step with the `__Host-admin_mfa` cookie for five minutes and opens no session, while the scripts' sign-in takes the code beside the password and checks it in the step that records the sign-in, which outlives a disconnect (ADR 0072; research: DECISIONS R54 (D239)), against the same last used step, answering a missing, wrong or used code like a wrong password (ADR 0006 §3); `/auth/me` and the logout, with their activity entries, the explicit refresh `/auth/refresh`, and the own password change `/auth/change-password`, whose current password goes through the same throttles), `admin/totp_step.rs`, the sign-in's TOTP step `/auth/totp`, a `Public` route that reads the `mfa` cookie itself and checks the code, or one of the account's recovery codes in its place, once, behind the same throttles, whose steps in the database run like the password step's, outliving a disconnect: a right code clears that cookie and opens the session that the password rules decided (ADR 0006 §4, §6, ADR 0067; research: DECISIONS R51 (D229)), `admin/account.rs`, the own name and e-mail address („Fiókom”), where a new address takes the current password through the same throttles, `admin/two_factor.rs`, two-factor sign-in on the same page („Kétlépcsős azonosítás”): a new secret, shown once as an `otpauth://` URI and as base32 text, the password and the first code that turn it on and answer the first ten recovery codes, shown once, the password and a current code, or a recovery code in its place, that turn it off, and the password and a current code that give a new set of recovery codes in place of the old one, `/account/totp/recovery-codes`, each password through the same throttles (ADR 0006 §6, ADR 0065, ADR 0069), `admin/session.rs`, which opens the session for the guard, reading the account and the roles and extra grants it holds on every request, builds the renewed session cookie of the sliding refresh from the session limits that `App::after_context` stores (`SessionLimits`), and holds the `AdminSession` extractor that hands the session to every handler for a signed-in account, `admin/client_context.rs`, the `ClientContext` extractor of the request id and the client address that an account entry records in full (the sign-in throttle counts on that address too, for IPv6 on its /64 network), `admin/media.rs`, which holds what every upload endpoint shares (the upload handles with the upload metrics, the one-file-part reader, the storing of an entity's image and the answer to every upload error), and `admin/labels.rs`, the labels' list and record, the first list of the shared admin list contract (recipe 11), and their create and edit, the first writes of the shared write contract (recipe 12), and their delete, restore and purge and the list's trash filter, the first trash (recipe 13), whose purge alone removes a label's links to its posts, and the number of live posts that use a label, or at least one of the selected labels, which the question of a delete shows (parity LBL-04, ADR 0011 §3), `admin/history.rs`, a record's revisions and activity entries, generic over the entity and so far mounted for the labels, the authors, the posts, the pages, the menu items, the events, the dishes, the colleagues and the accounts (recipe 14), `admin/trash.rs`, the global trash of every type: its list, and the bulk restore and permanent delete, which call each resource's own logic through the registry `REGISTRY` (ADR 0011 §6, §8, recipe 13), and the bulk delete of a resource's list with its undo, generic over the type and so far mounted for the labels, the authors, the posts, the pages and the accounts (ADR 0056), `admin/activity.rs`, the activity log of all records with its filters, and the accounts that its actor filter offers (ADR 0011 §8), `admin/authors.rs`, the authors' list and record, their create and edit, the upload of an author's image, the first entity image (recipe 12 step 9), and their trash, whose delete and purge refuse an author that posts have and whose purge removes the image files (recipe 13 steps 2 and 3), `admin/posts.rs`, the posts' list and record, the create and edit of a post's properties with its labels and author, publishing and featuring included, behind the writer lock (ADR 0018 §1.2: `check_post_save` of `domain::authz`), today's date from the app clock, which the post form fills in (ADR 0018 §1.3), and their trash, whose delete and restore of a published post are behind the writer lock too (`may_edit_post`), whose restore is refused while the post's author is in the trash (ADR 0011 §3), and whose purge removes the post's links to labels, its revisions and its image files, while the editor's uploads stay (ADR 0011 §6), `admin/post_links.rs`, a post's address outside the admin, which no list or record answer holds (a draft's preview link, none for a draft without an author, or a published post's public address), and a draft's new preview token, which ends its old link (ADR 0018 §1.5), `admin/pages.rs`, the information pages' list and record, and the create and edit of their properties, where the empty slug of a new page is made from the title, an edit states its slug, and a slug that a live page has is `409 page.slug_taken` (ADR 0018 §2), with each page's public address, which „Megnyitás a honlapon” opens (§2.5), and the copy of a page, a hidden page with the source's values and the source's slug with the first free number, made once more when other saves take it meanwhile (§2.4), whether a live menu item links each page, „Menüpont”, which „Nincs menüpontja” filters on, and the live menu items that link a page and those under them, which the page form names before the page is hidden (§2.5, §3.5), and their trash, whose delete is refused while a live menu item links the page and whose purge while any item, one in the trash included, refers to it, each naming the items (`409 page.has_live_menu_items`, `page.has_menu_items`), and whose restore is `409 page.restore_slug_taken`, which names the live page that has the slug (ADR 0011 §3, ADR 0018 §2.1), each step under `READ COMMITTED` (`models::pages::begin_trash_step`), `admin/menu_items.rs`, the Információk menü's items as a flat list, as the whole tree that the tree screen shows (one query, the top level first, then each parent's items in `position` order; ADR 0018 §3.4) and as a record, with each item's page and menücsoport, and their create, which appends the item last among the live items of its parent, and edit, which never moves it (ADR 0018 §3.3), and the move of an item among its siblings, `POST /menu-items/{id}/move`, which renumbers its list under row locks on that list only, in one transaction with a `reorder` entry and no revision, leaving the item's `updated_at`, `updated_by` and version alone (ADR 0080), and answers the whole tree, while a move to another parent is refused for now (`422 menu.parent_change_unsupported`), under the table's name `menu_items` in the access map and the hyphenated `/menu-items` in the routes, `admin/colleagues.rs`, the colleagues' list and record, ordered by name as the public page orders them, without one exact leading „Dr. ” and in the Hungarian alphabet (ADR 0020 §4), and their create and edit, whose free texts keep their line breaks (parity COL-04: one award per line), and the upload of a colleague's image, as an author's (recipe 12 step 9), whose replaced or cleared file stays until the colleague's permanent delete, which comes with the colleagues' trash, `admin/events.rs`, the events' list and record, by start, the latest first, with each start and end as the Budapest wall time of the stored instant (ADR 0010), and their create and edit, whose start and end come as Budapest wall times: one that the spring change skips is refused at its field (`field_invalid_time`), and an end before the start, compared as instants, at the end (`event.ends_before_start`; parity EVT-02, EVT-03), `admin/dishes.rs`, the canteen's dishes, „ételek”: their list by name in the Hungarian alphabet with its search, record, create and edit, with `edit canteens` (ADR 0018 §4.1), where a name that another dish has is saved like any other (parity DSH-03), `admin/canteen_days.rs`, the canteen days, „menzanapok”: their list by date, the latest first, and record, with `edit canteens`, each day with its date as the calendar day of the stored Budapest midnight, its day of the week and its dishes by course (ADR 0018 §4.6), under the table's name `canteen_days` in the access map and the hyphenated `/canteen-days` in the routes, `admin/authz.rs`, the read-only roles and permissions lists, two fixed lists that take no query (recipe 11, "Fixed lists"), `admin/users.rs`, the accounts' list with its role, permission and sign-in filters, the account's record, the create of a pending account, and the edit of its name, e-mail address, roles and extra grants, where one's own address (ADR 0006 §7) and what the guards of ADR 0007 §6 forbid are refused, the deactivation of one account or of the list's selected rows and the activation, under the same guards, and the trash, whose delete also deactivates the account and ends its sessions and whose restore brings back its earlier state, under the same guards and the last-admin rule, whose purge, for the `admin` role, anonymises the account instead of deleting it, under the restore's guards (ADR 0011 §6), and a trash filter that never shows an anonymised account (ADR 0006 §7), `admin/credentials.rs`, the one-time reset link issued for another account with no more rights than the issuer, which only its answer shows, the temporary password issued under the same guards, which only its answer shows too, whose hash is made under the hashing permits between two checks of the guards, which opens only the forced password change, until it expires and only while its issuer could still issue it, as every sign-in with it asks again, a script's with its code included, before the code (ADR 0006 §4, §5, ADR 0061, ADR 0070 §2), and whose issue ends the lock that failed sign-ins put on the account's e-mail address (ADR 0070 §3), and the use of a reset link, a public route behind the sign-in throttle whose steps in the database run like a sign-in's, outliving a disconnect, and which ends the lock that failed sign-ins put on its account's e-mail address (ADR 0006 §5, ADR 0062, ADR 0066; research: DECISIONS R50 (D219, D221)), `admin/sign_in_lock.rs`, the lock that failed sign-ins put on an account's e-mail address, which its page shows with its end, and „Zárolás feloldása”, which forgets the failures of that address with its `account_unlocked` entry and nothing else, never for one's own account, for an admin's only with the `admin` role, and only for an account none of whose permissions the account manager lacks, and leaves the lock of every client address (ADR 0006 §5, ADR 0007 §6, ADR 0023 §3, ADR 0071), `admin/totp_reset.rs`, the reset of another live account's two-factor sign-in for a person who lost the device and the recovery codes (ADR 0006 §6), which clears the secret and the codes, ends the account's sessions and writes `totp_reset`, never for one's own account, for an admin's only with the `admin` role, and only for one none of whose permissions the manager lacks, while it is on (a set-up that no code confirmed counts as off), and also for a deactivated account, which stays so (ADR 0006 §5, ADR 0007 §6, ADR 0078; `check_two_factor_reset` of `domain::authz`), and `admin/media_library.rs`, the media library: one folder of `uploads/` listed, a new folder, and an uploaded file, which never overwrites another unless the request says so (ADR 0015 §5, §6); `v1/` (`/api/v1`), whose `routes()` in `v1/mod.rs` is the one builder of every public route and adds the CORS layer and the error caching headers, `v1/caching.rs`, the caching headers of every public answer (the `200` helpers with the weak `ETag`, and the middleware that keeps the CORS header on a `304`), and so far `v1/openapi.rs`, the OpenAPI document that every public endpoint joins; and the other admin and public endpoints as the slices add them |
+| `src/dtos/` | wire types (serde, ts-rs, utoipa); the API contract (ADR 0005). `admin/` and `v1/` per API; `shared.rs` holds what both APIs send, the calendar day `CalendarDate` (`YYYY-MM-DD`) and the event wall time `EventWallTime` (`YYYY-MM-DD HH:MM:SS`), which convert to and from the stored instant through `domain::budapest` (ADR 0010); `admin/write.rs` is the wire side of the write contract: request DTOs read from a JSON object with only their declared members, the `revert_of` that every update takes beside its DTO (ADR 0011 §4), the `version` (and `overwrite`) that it states beside them and the `VersionRequest` of an upload or a single state step (ADR 0064), and the `422` envelope of a refused field |
+| `src/models/` | fat Active Record models; `_entities/` is generated by `cargo loco db entities` and never edited; `media.rs` is the uploads volume (ADR 0015 §6, §7), a model module without an entity: an upload streamed into `media.tmp_dir`, optimised one at a time and renamed into place under `media.root`; `media_library.rs`, also without an entity, lists the folders of `uploads/` and creates one with its `media_folder_create` entry, or neither, without following a symbolic link (ADR 0015 §5, ADR 0053), and `media_library/upload.rs` stores an uploaded file there with its `media_upload` entry, or neither (§6); `owned_files.rs`, also without an entity, tells whether a row or a revision still refers to an owned file, removes the files nothing refers to, and lets an update name only an image that its record has or had (ADR 0011 §6); `list_page.rs`, also without an entity, reads one page of an admin list and its total in one snapshot, for every entity's `list_live_page` (recipe 11); `history.rs`, also without an entity, reads one record's revisions and activity entries with the names of their actors, and one revision's fields with the ids in them whose rows were purged since (recipe 14), and the activity log of all records, with where each entry's record is now; `search.rs`, also without an entity, is the one place that writes the accent- and case-insensitive search predicate of ADR 0020 §3, for the admin lists' `q` and for type-aheads, which return at most 20 rows; `unique_index.rs`, also without an entity, tells which unique index refused a write, so that a uniqueness rule over live rows answers `409` (recipe 12); `database_failure.rs`, also without an entity, reads what a failed statement was from the error that Sea-ORM, its driver or Loco returned: its kind, its SQLSTATE and the names of its constraint, table and column, for the log line of `controllers::error`; `stale_save.rs`, also without an entity, locks an edited record's row and compares the version that a save is based on with it, `409 record_changed` (ADR 0064, recipe 12 step 10); `trash.rs`, also without an entity, is the delete, restore and purge that every entity with a trash shares, with the other columns that a step changes in the same statement and what else a row must meet to be in the trash, and the page of its trash that the list's trash filter shows (ADR 0011 §6, §8, recipe 13); `global_trash.rs`, also without an entity, reads one page of the trashed records of every type (recipe 13); `login_throttle.rs`, also without an entity, is the sign-in throttle that every check of a secret goes through (ADR 0023 §3), over the counters of `login_throttle_accounts` and the failures per client address, per /64 network for IPv6, of `login_throttle_addresses`, and ends the lock of an account's e-mail address when a reset link gives it a new password or an `edit users` holder a temporary one (`end_lock`, ADR 0066 §3, ADR 0070 §3), and reads that lock and ends it for „Zárolás feloldása” (`account_lock`, `clear_account_lock`, ADR 0006 §5, ADR 0023 §3); `password_hashing.rs`, also without an entity, runs every password hash on a blocking thread under one of a few permits, and answers busy (`503 server_busy`) when none is free in time (recipe 10 step 1); `credentials.rs`, also without an entity, reads the operating system's random source for the credentials that backend3 issues, the token of a reset link and a temporary password, which the credentials controller and the `create_account` task share (ADR 0006 §5, ADR 0008 rule 5); `sign_in_connections.rs`, also without an entity, runs each step in the database of a sign-in, its TOTP step included, of an own password or e-mail address change, of the other password checks of the own account page and of the use of a reset link under one of a few places, so that they leave connections of the pool to the readiness probe and the other requests, with the same `503` when none is free in time, and a step that has started runs to its end after a disconnect (ADR 0057, ADR 0060, ADR 0065, ADR 0066, ADR 0067, ADR 0072; research: DECISIONS R50 (D219), R51 (D229), R54 (D239); recipe 10 step 1); `users.rs` also creates and edits an account and saves the own one, each with its revision, moves it to the trash and restores it (ADR 0006 §7), and anonymises it, its permanent delete (`users/anonymise.rs`: the row stays as „Törölt felhasználó #<id>” without its address, credentials, roles, grants, recovery codes, reset links and own revisions, and its own sign-in and account entries and the failed sign-ins and locks about it lose their client address, in one permanent-delete transaction, ADR 0011 §5, §6, ADR 0050 §4), whose snapshot type `domain::users::UserRevision` every write of an account uses, issues the one-time reset links, which `password_reset_tokens.rs` stores as hashes, gives an account a temporary password (`issue_temporary_password`: its hash with `must_change_password`, the expiry and its issuer, its unused reset links voided, its sessions ended and the lock on its e-mail address ended, ADR 0070), and records a sign-in's password step with one only while its issuer could still issue it, asking `domain::authz::credential_still_stands` again on the locked row (`require_password_change`, `record_password_step`, which a script's sign-in with its code takes first too; ADR 0070 §2), and redeems a reset link, which `password_reset_tokens.rs` finds while it is open and marks used, once `domain::authz::credential_still_stands` has asked the issue's guard again, ending the lock on the account's e-mail address in the same transaction (ADR 0006 §5, §7, ADR 0066 §3; research: DECISIONS R50 (D221)), and `users/two_factor.rs` stores a new TOTP secret encrypted and turns two-factor sign-in on and off, each with its activity entry and without a revision (ADR 0006 §6, ADR 0011 §4), resets it for an account manager on the row that the caller locked, without reading the secret (`reset_two_factor`, with the `totp_reset` entry), and completes a sign-in at its TOTP step on the locked row, which stores the code's step so that it never signs in again (§4, §6), or which marks a recovery code used with its `recovery_code_used` entry, or a script's sign-in that sends the code with the password, both steps on one transaction (§3), and replaces the recovery codes with a new set (`recovery_codes_regenerated`), and `users/sign_in_lock.rs` reads an account's sign-in lock and ends it with its `account_unlocked` entry (ADR 0006 §5, ADR 0023 §3); `user_recovery_codes.rs` stores those codes as Argon2id hashes, reads an account's unused ones, marks one used once and deletes a set, and `users.rs` compares a typed code with every unused one in a hashing permit, at the cost of ten verifications whatever it finds |
+| `src/domain/` | pure logic only: no I/O, no `AppContext`, no `async fn`, no clock or randomness (ADR 0008); `queue_setup.rs` holds the bound on the queue set-up's lock wait, checked, and adds it to the queue's URI as libpq's `options` parameter (ADR 0076); `migration_locks.rs` holds the bound on the lock wait of the migrations that `db migrate` applies, checked, the migrator's URI with it and the migrator's `application_name`, and the words of the error of a migration that gave up (ADR 0079); `database_failure.rs` holds the kinds of a database failure with their names in the log, and keeps a SQLSTATE or a name from the server's report only when it has the form of one (below, "Errors in the log"); `authz.rs` holds the 16 permissions, the 4 roles and the role-to-permission mapping, which no table stores (ADR 0007 §3), the `Requirement` of an admin route (§5), and the access table `RESOURCE_ACCESS` (§4), one row per ra-core resource, from which `access_map` and `session_access_map` compute the access map that `/auth/me` sends (§7), and the record-level rules, among them `check_grant_change`, the guards on a change of an account's roles and extra grants (§6), and `check_credential_issue`, those on issuing a credential for an account (§6, ADR 0006 §5, ADR 0062: never for one's own account, and only for one none of whose permissions the issuer lacks), which `credential_still_stands` asks again, with the current grants, when a reset link is used and when a temporary password signs in (ADR 0070 §2), and `check_unlock`, the guards on clearing an account's sign-in lock (§6, ADR 0071: those of a credential's issue in their order, never one's own, an admin's only with the `admin` role, and only for an account none of whose permissions the account manager lacks), and `check_two_factor_reset`, those on resetting an account's two-factor sign-in (ADR 0006 §6, ADR 0078: those of a credential's issue in their order, never one's own, an admin's only with the `admin` role, and only for an account none of whose permissions the actor lacks); all three compare two accounts' rights with `AccountGrants::holds_every_permission_of`, never with a copy of it; `list_query.rs` reads and checks the query of every admin list (paging, sort over a per-resource allow-list with the `id` tie-break and `hu_icu` on text, filters, the search term `q` over the resource's searched columns) against a resource's `ListSpec`, such as `labels::LIST`, and refuses every parameter of a fixed list (recipe 11); `media_paths.rs` checks every path and every new folder or file name of the media library, which never leaves `uploads/` (ADR 0015 §6); `library_types.rs` holds the library's allow-list of file types and tells whether a document's content is what its extension says; `trash.rs` holds the list contract of the global trash and how many records one bulk request takes; `slug.rs` makes a page's slug from its title and skips the taken ones, makes a copy's slug, the source's with the first free number (`clone_slug`, ADR 0018 §2.4, ADR 0077 §1), and tells a typed slug that the `pages` table may store (`is_slug`; ADR 0018 §2.1, §2.3); `colleagues.rs` holds the five categories of a colleague, stored as the codes 0 to 4 in the order of the public page's headings, the „Dr. ” that the name order leaves out, the colleagues' list contract, whose name sort is `SortKey::text_without_prefix` of `list_query.rs`, the check of a colleague's fields and its revision snapshot, and the image column's place in the file-owner registry (`IMAGE_OWNER`); `events.rs` holds the events' list contract, by start, the latest first (parity EVT-01), the input rules of their create and edit (EVT-02: the end not before the start, compared as instants) and their revision snapshot, which stores the start and the end as instants and lists them in `WALL_TIME_FIELDS`, so that a revision's fields show them as Budapest wall times (recipe 14); `menu.rs` checks a menu item's name, kind and target, the page it links and the parent it goes under, within `MENU_MAX_DEPTH` levels (ADR 0018 §3.2, ADR 0077 §2), and holds its revision snapshot and list contract, and that a move keeps the item's parent (`check_move_parent`); `tree.rs` plans the move of a record among its siblings for any tree: the index clamped to the list, the new order, and each changed position with the two steps of ADR 0018 §3.3, `-(position + 1)` and then the final value, so that a non-deferrable unique index of the positions never refuses a step; `dishes.rs` checks a dish's name and course, the three courses and their stored codes (ADR 0018 §4.1), and holds its revision snapshot and list contract; `canteen.rs` holds the canteen days' list contract, by date, the latest first (parity CAN-01), and lists a day's stored dishes by course, two of one course in their slot order (ADR 0018 §4.6); `post_links.rs` decides which address the admin offers for a post (a draft's preview link only once the draft has an author: research: DECISIONS R9 (D14)) and that only a draft's preview token may be replaced (ADR 0018 §1.5), over the URL builders of `public_urls.rs`; `search_term.rs` checks a search term (ADR 0020 §3: trimmed, empty means no filter, at most 200 characters, no NUL); `stale_save.rs` decides whether a save may replace the stored record, given the version that it is based on (ADR 0064: equality only, or on purpose); `input.rs` holds the input rules that every admin create and update shares (the write contract, recipe 12): text trimmed as the admin trims it (`String.prototype.trim`'s code points, which the rich-text alt text check shares), an empty optional text `None` (stored as NULL), every column limit checked before the write, and the `FieldError` a refused field gives; `throttle.rs` holds the rules of the two sign-in throttles, per account and per client address (ADR 0023 §3: when failures lock an address, for how long, and the `Retry-After` value; ADR 0050 §3: an IPv6 client counts by its /64 network, `client_network`), and the keys of their counters, `ThrottleKey`: an e-mail address, or the token hash of a reset link (`ThrottleKey::reset_link`); `hashing_limits.rs` holds how many passwords are hashed at once and how long a request waits for its turn; `connection_share.rs` holds how many sign-ins use the database pool at once; `password_hash.rs` tells an Argon2id hash from a legacy bcrypt one, holds the two dummy hashes of a failed sign-in, and decides which legacy passwords must change first (ADR 0006 §6, §8); `password_rule.rs` holds the one length rule of a new password, 12 to 128 characters after NFC (§6), and the rule that a forced change needs a password other than the current one (ADR 0061 §1); `password_step.rs` decides whether a right password opens the full session, only the forced password change, or, once a temporary password has expired, nothing (§4, §5); `credentials.rs` makes the token of a reset link, its link and its stored SHA-256, and a temporary password of 16 characters without look-alikes, from random bytes that the caller passes in (§5); `create_account.rs` reads the arguments of the `create_account` task, holds its pre-import guard, `ImportGuard`, and writes the notice that shows its password once (below, "The first account"); `origin.rs` holds the `Origin` rule of cookie-authenticated admin writes (ADR 0006 §3, ADR 0044); `session.rs` holds the admin session check and the sliding refresh's expiry arithmetic (ADR 0006 §1, §8: the passive threshold, the two-hour renewal, the absolute limit); `totp.rs` holds the TOTP codes and their check (ADR 0006 §6: RFC 6238, the clock skew and the replay rule), `totp_secret.rs` the encryption of a secret at rest, `totp_enrolment.rs` the base32 text and the `otpauth://` URI of a new secret, its issuer, and the reading of a typed code, and `recovery_codes.rs` the recovery codes: ten of ten characters of Crockford's base32 alphabet from random bytes that the caller passes in, and the reading of a typed one, in either case and with any white space or hyphens, and the comparison of a typed one with the hashes of the unused ones, which gives the verification that it takes as an argument ten hashes whatever it finds, so that a test counts them (`find_open_code`) |
+| `src/workers/`, `src/tasks/` | background workers and tasks (ADR 0016); `src/workers/delete_owned_files.rs` is the `DeleteOwnedFiles` worker, which removes the owned files that a purge left unreferenced (below, "Queue workers"); `src/workers/read_only_queue.rs` is the job queue of a server that starts on a read-only database (ADR 0003); `src/workers/queue_table.rs` sets up the job queue's table with Loco's own set-up after `db migrate` (ADR 0075), on a pool of its own whose sessions carry `lock_timeout`, so that it gives up rather than hold up the readers of the table (ADR 0076); `src/workers/migration_locks.rs` runs Loco's `db migrate` with the bound on every migration's lock wait, on the pool that Loco applies them on and no other, and watches `pg_locks` meanwhile, so that a migration that gave up is named with its lock, its table and the sessions that held it (ADR 0079); `src/tasks/purge_login_throttle.rs` removes the rows of the sign-in throttle that no longer count (ADR 0023 §3); `src/tasks/create_account.rs` makes the first admin of a fresh development or staging database, with a temporary password that it prints once, and refuses in production until the cut-over import has run (below, "The first account"; parity AUTH-09); `src/tasks/import_mysql/` is the legacy import (ADR 0017, `docs/design/data-migration.md`), built only with the default Cargo feature `import-mysql`, which also brings its MySQL driver; its pure parts, in `src/domain/import_mysql/`, are built in every build |
 | `migration/` | Sea-ORM migrations (ADR 0009) |
-| `config/` | `development`, `test`, `e2e` and `production` configuration; typed settings under `settings:`, among them `settings.admin_auth` (ADR 0006 §3, §6, §8: the TOTP key, the absolute session limit, the credential lifetimes and the admin origin, written out in every file; the admin origin is what a cookie-authenticated admin write must carry in its `Origin` header, `http://localhost:5150` locally, with development's port following `PORT`, and `HOST` in production, ADR 0044), `settings.login_throttle` (ADR 0023 §3: `account`, the failures that lock an e-mail address, the lock and its longest, and when failures are forgotten; `address`, the failures that fill the window of a client address, for IPv6 of its /64 network, and its length), `settings.password_hashing` (how many passwords are hashed at once, `auto` or a number, each up to 19 MiB of memory, which the process gives back after each hash only with the `MALLOC_MMAP_THRESHOLD_` that the `Containerfile` sets and `tests/image_data/` checks, and how long a request waits for its turn; `PASSWORD_HASHING_PERMITS` in production), `settings.media` (ADR 0015 §3), whose local directories are under the git-ignored `target/media/<env>/`, and whose `serve_storage` is on only in `e2e`, and `settings.public_site_url`, the public website's address, which every link to it starts with (`src/domain/public_urls.rs`), `PUBLIC_SITE_URL` in production, with no default |
+| `config/` | `development`, `test`, `e2e` and `production` configuration; typed settings under `settings:`, among them `settings.admin_auth` (ADR 0006 §3, §6, §8: the TOTP key, the absolute session limit, the credential lifetimes and the admin origin, written out in every file; the admin origin is what a cookie-authenticated admin write must carry in its `Origin` header, `http://localhost:5150` locally, with development's port following `PORT`, and `HOST` in production, ADR 0044), `settings.login_throttle` (ADR 0023 §3: `account`, the failures that lock an e-mail address, the lock and its longest, and when failures are forgotten; `address`, the failures that fill the window of a client address, for IPv6 of its /64 network, and its length), `settings.password_hashing` (how many passwords are hashed at once, `auto` or a number, each up to 19 MiB of memory, which the process gives back after each hash only with the `MALLOC_MMAP_THRESHOLD_` that the `Containerfile` sets and `tests/image_data/` checks, and how long a request waits for its turn; `PASSWORD_HASHING_PERMITS` in production), `settings.job_queue.setup_lock_timeout_ms` (how long the queue's set-up after `db migrate` waits for a lock, 2000 in every file, from 100 to 10000; ADR 0076), `settings.migrations.lock_timeout_ms` (how long each migration that `db migrate` applies waits for a lock, 2000 in every file, from 100 to 10000; ADR 0079), `settings.media` (ADR 0015 §3), whose local directories are under the git-ignored `target/media/<env>/`, and whose `serve_storage` is on only in `e2e`, and `settings.public_site_url`, the public website's address, which every link to it starts with (`src/domain/public_urls.rs`), `PUBLIC_SITE_URL` in production, with no default |
 | `data/` | versioned data that tasks read in the pod; the image ships it as `/app/data/` (ADR 0045: the `Containerfile`'s runtime stage, which `tests/image_data/` checks, since GitHub Actions never builds the image). `data/import/` (`/app/data/import/`) holds the legacy import's defect resolution list, `resolutions.toml`, the default of the task's `resolutions` argument (data-migration.md §8.2; schema and validation in `src/domain/import_mysql/resolutions.rs`), and a README that says what may be committed there: ids, dates, choices and source values only, never names or content. `data/seed/` (`/app/data/seed/`) is where the release-1 seed files go (data-migration.md §13 item 7) |
-| `tests/` | integration, request and architecture tests (`tests/architecture.rs`, with the SQL date lint of ADR 0010 point 10 in `tests/architecture/sql_dates.rs`, the lint of ADR 0007 §5 that only the admin route table builds `/api/admin` routes in `tests/architecture/admin_mounts.rs`, the lint that the normaliser and the sanitiser walk a parsed body only through the helpers that count for their cost tests in `tests/architecture/tree_walks.rs`, the lint of ADR 0018 §1.6 that nothing reads or writes `posts.publish_at` in `tests/architecture/publish_at.rs`, and the lint that async code hashes passwords only inside `PasswordHashing::run` in `tests/architecture/password_hashing.rs`), the `/storage` media contract suite (`tests/media_contract/`), the schema snapshot (`tests/schema/`, ADR 0009), the tz-data parity test of backend3's and PostgreSQL's Budapest midnights, with the snapshot of backend3's (`tests/tz_parity/`, ADR 0041), the expected DDL of the legacy MySQL database (`tests/fixtures/legacy/schema.sql`), which compose.yaml's MySQL source loads, the access case table `tests/fixtures/authz_cases.json` (ADR 0007 §7), which `tests/domain/authz_cases.rs` and the admin's `src/auth/authz-cases.test.ts` both run, and the shared helpers of `tests/support/`, among them the safety-net checks that every admin-editable entity runs on its write methods (`tests/support/safety_net.rs`, ADR 0011; recipe 2 step 9 of the project skill), the checks that every entity with a trash runs on its delete, restore and purge and on their routes (`tests/support/trash.rs`, recipe 13), those of its history routes (`tests/support/history.rs`, recipe 14) and the probe tables, accounts and session tokens of the admin route table's tests (`tests/support/admin_probe.rs`; the table's own test is `tests/requests/admin_routes.rs`, recipe 10, and its `Origin` check's is `tests/requests/admin_origin.rs`), with `ADMIN_ORIGIN`, the `Origin` that a request test sends with every write that carries the session cookie, and the session tokens placed on the app clock's timeline for the tests of the sliding refresh (`tests/support/session_refresh.rs`, recipe 7 step 4); the second pool and lock wait of the model tests that run two saves at the same time (`tests/support/concurrent.rs`); and the role matrix harness (`tests/support/authz_matrix.rs`), which `tests/requests/authz_matrix.rs` runs over the whole admin route table: every route as each role, no role, each single grant and each all-but-one set, against its requirement and ADR 0007 §5's rule for the user editor. `tests/support/` also holds the `/api/v1` test harness (public-api.md §16, §17): the named fixtures with their soft-deleted twins (`fixtures.rs`), the response check against the served OpenAPI document (`openapi_schema.rs`), and the route samples (`public_samples.rs`) and rules (`public_rules.rs`) of the global suite `tests/requests/public_global.rs`; recipe 3 of `.claude/skills/backend3/SKILL.md` says what each endpoint adds to them |
+| `tests/` | integration, request and architecture tests (`tests/architecture.rs`, with the SQL date lint of ADR 0010 point 10 in `tests/architecture/sql_dates.rs`, the lint of ADR 0007 §5 that only the admin route table builds `/api/admin` routes in `tests/architecture/admin_mounts.rs`, the lint that the normaliser and the sanitiser walk a parsed body only through the helpers that count for their cost tests in `tests/architecture/tree_walks.rs`, the lint of ADR 0018 §1.6 that nothing reads or writes `posts.publish_at` in `tests/architecture/publish_at.rs`, and the lint that async code hashes passwords only inside `PasswordHashing::run` in `tests/architecture/password_hashing.rs`, and the lint that a handler returns `controllers::error::HandlerResult` in `tests/architecture/handler_results.rs`), the `/storage` media contract suite (`tests/media_contract/`), the schema snapshot (`tests/schema/`, ADR 0009), the tz-data parity test of backend3's and PostgreSQL's Budapest midnights, with the snapshot of backend3's (`tests/tz_parity/`, ADR 0041), the expected DDL of the legacy MySQL database (`tests/fixtures/legacy/schema.sql`), which compose.yaml's MySQL source loads, the access case table `tests/fixtures/authz_cases.json` (ADR 0007 §7), which `tests/domain/authz_cases.rs` and the admin's `src/auth/authz-cases.test.ts` both run, the move case table `tests/fixtures/menu_move_cases.json` (ADR 0018 §3.4), which `tests/domain/menu_move_cases.rs` and the admin's `src/components/tree/tree-moves.test.ts` both run, and the shared helpers of `tests/support/`, among them the safety-net checks that every admin-editable entity runs on its write methods (`tests/support/safety_net.rs`, ADR 0011; recipe 2 step 9 of the project skill), the checks that every entity with a trash runs on its delete, restore and purge and on their routes (`tests/support/trash.rs`, recipe 13), those of its history routes (`tests/support/history.rs`, recipe 14) and the probe tables, accounts and session tokens of the admin route table's tests (`tests/support/admin_probe.rs`; the table's own test is `tests/requests/admin_routes.rs`, recipe 10, and its `Origin` check's is `tests/requests/admin_origin.rs`), with `ADMIN_ORIGIN`, the `Origin` that a request test sends with every write that carries the session cookie, and the session tokens placed on the app clock's timeline for the tests of the sliding refresh (`tests/support/session_refresh.rs`, recipe 7 step 4); the second pool and lock wait of the model tests that run two saves at the same time (`tests/support/concurrent.rs`); the stored version that a request test's update states, and an answer without it (`tests/support/stale_save.rs`, ADR 0064); and the role matrix harness (`tests/support/authz_matrix.rs`), which `tests/requests/authz_matrix.rs` runs over the whole admin route table: every route as each role, no role, each single grant and each all-but-one set, against its requirement and ADR 0007 §5's rule for the user editor. `tests/support/` also holds the `/api/v1` test harness (public-api.md §16, §17): the named fixtures with their soft-deleted twins (`fixtures.rs`), the response check against the served OpenAPI document (`openapi_schema.rs`), and the route samples (`public_samples.rs`) and rules (`public_rules.rs`) of the global suite `tests/requests/public_global.rs`; recipe 3 of `.claude/skills/backend3/SKILL.md` says what each endpoint adds to them |
 | `examples/media_contract.rs` | runs that suite from the command line against a running server (ADR 0015 §3, the co-mount test) |
 | `deploy/media/` | the media server: its nginx configuration, which website_k8s copies without its comment lines (Verseghy/website_k8s#83), and its pinned image (`deploy/media/README.md`, ADR 0015 §1) |
 | `admin/` | the admin UI: an npm project (ADR 0004, ADR 0021) |
 | `docs/design/` | the design: overview, ADRs, specs |
+| `docs/runbook.md` | recurring work in the admin, such as the start of the school year |
 | `about.toml`, `about.hbs` | cargo-about's configuration and template for the licence notices of the crates in the binary, which `scripts/crate-notices.sh` writes into the image's `/app/licenses/` and checks on every PR (ADR 0042) |
 | `scripts/` | repository scripts; their tests are `scripts/tests/test-*.sh` |
 
@@ -127,7 +129,7 @@ which the build does not install. Install the version that matches the locked
 The guardrail hook checks `sea-orm-cli` commands like the other database
 commands (ADR 0024 section 4).
 
-Do not run `cargo loco db create`: loco-rs 1.2.0 connects to the configured
+Do not run `cargo loco db create`: loco-rs 1.4.0 connects to the configured
 database before it runs any subcommand, so `db create` fails with "database
 ... does not exist". compose.yaml creates all three databases instead.
 
@@ -148,16 +150,34 @@ loaded at every start with the legacy schema of
 `tests/fixtures/legacy/schema.sql` and no rows, on `127.0.0.1:3306`. Its
 account `loco`/`loco` (throwaway values, not secrets) has exactly the
 cut-over source account's grants, `SELECT` and `LOCK TABLES` on `verseghy`.
-A test that needs legacy rows makes a database of its own in that server
-with `with_legacy_rows` (`tests/tasks/legacy_rows.rs`), through the second
-account `loco_rows` (no password), which may write only
+The import refuses that database, because it has no roles
+(data-migration.md §6.13). A test whose run goes through, or that needs
+legacy rows, makes a database of its own in that server with
+`with_legacy_rows` (`tests/tasks/legacy_rows.rs`), which also loads the
+legacy roles and permissions of `tests/fixtures/legacy/access.sql`, through
+the second account `loco_rows` (no password), which may write only
 databases named `verseghy_test_...`. A container made before that account
 existed refuses those tests; `podman-compose --profile import up -d mysql`
 makes it again from the changed `compose.yaml`.
 The import_mysql tests read it, so the test suite needs it running; a test
 that cannot reach it fails and says how to start it. Its URL is
-`mysql://loco:loco@127.0.0.1:3306/verseghy`; set it as
-`IMPORT_SOURCE_DATABASE_URL` for a local `cargo loco task import_mysql`.
+`mysql://loco:loco@127.0.0.1:3306/verseghy`. For a local
+`cargo loco task import_mysql` that goes through, load `schema.sql` and
+`access.sql` into a database `verseghy_test_<name>` of your own with the
+container's own client, from the checkout that started it (or with
+`docker compose`):
+
+```sh
+{ echo 'CREATE DATABASE verseghy_test_local; USE verseghy_test_local;'
+  cat tests/fixtures/legacy/schema.sql tests/fixtures/legacy/access.sql; } \
+  | podman-compose --profile import exec -T mysql mysql -h 127.0.0.1 -u loco_rows
+```
+
+Then set
+`IMPORT_SOURCE_DATABASE_URL=mysql://loco_rows@127.0.0.1:3306/verseghy_test_local`.
+Add your own legacy rows the same way; the next start of the container
+empties the server, or drop the database with
+`DROP DATABASE verseghy_test_local` through the same client.
 In `test`, `development` and `e2e` the task refuses a source that is not
 local (localhost, 127.0.0.1, ::1 or a Unix socket), the container-network
 name `mysql` included (ADR 0024 §4, layer 3), and it reads only the legacy
@@ -189,18 +209,41 @@ entry pins the index image that editors set in the source, and an N7
 entry whose unchanged body no longer has an unplanned removal is listed
 as no longer needed, not a problem (research: DECISIONS R38 (D161)).
 The steps write their tables through one writer
-(`src/tasks/import_mysql/writer.rs`), so far `labels` from `posts_labels`,
-whose duplicate names D8 merges as the resolution list says:
-bulk inserts with every value explicit, an `import` revision per row, one
-`import` activity entry per table, also for an empty one, the identity
-sequence above every id MySQL issued, and the checks V1 to V3 of
-data-migration.md §10. A row that a constraint or a kept field rule refuses,
-a NULL for a `NOT NULL` target column included, stops `apply` with its table,
-id and rule; a dry run leaves it out, lists it and fails at its end. A legacy
-value that cannot be read (§5.3: invalid UTF-8, U+0000, a `tinyint(1)` other
-than 0 or 1, a row id out of range) stops both.
+(`src/tasks/import_mysql/writer.rs`), so far `users`, `user_roles` and
+`user_permissions` from the legacy accounts, `authors` from `posts_authors`,
+`labels` from `posts_labels`, whose duplicate names D8 merges as the
+resolution list says, and `posts` from `posts_data` without the bodies and
+labels (`src/tasks/import_mysql/posts.rs`: object galleries become arrays in
+numeric key order, legacy preview tokens stay byte for byte, one of another
+form than data-migration.md §6.1's refuses its row, and a missing one is
+generated; D1 and D5, the post dates one day early and the 1970 sentinel
+(which a draft loses, while a published post gets the date that its entry
+gives), are resolved first by `src/domain/import_mysql/post_dates.rs`; the
+posts' `import` revisions are written with the table and cannot be amended
+later, so the step that adds the labels must hand their label ids in
+first): bulk inserts with every value explicit, an `import`
+revision per row, one `import` activity entry per table, also for an empty
+one, the identity sequence above every id MySQL issued, the checks V1 to V3
+of data-migration.md §10, V4 for a step that hands over its expected column
+values (`TableWriter::write_with_digests`, so far `posts`), which compares
+the SHA-256 of every column with what is read back and fails at once, and
+V7, which looks below `storage_root` for every file that a row names in a
+column of `FILE_OWNERS` and fails either mode after the last table, naming
+every missing one. A save-time rule that an imported row may break is a
+named `Exemption` (`src/domain/import_mysql/tables.rs`, data-migration.md
+§4.3): the row is imported and listed in the report. A join table gets its rows,
+its activity entry and V1. The accounts step
+(`src/tasks/import_mysql/accounts.rs`) first checks the legacy accounts,
+roles and permissions as a whole, which stops both modes, and ends with V10;
+no message or report shows an account's name, address or hash. A row that a
+constraint or a kept field rule refuses, a NULL for a `NOT NULL` target
+column included, stops `apply` with its table, id and rule; a dry run leaves
+it out, lists it and fails at its end. A legacy value that cannot be read (§5.3: invalid
+UTF-8, U+0000, a `tinyint(1)` other than 0 or 1, a row id out of range),
+and a post's gallery of a shape that §6.1 does not know, stop both.
 Every run writes `report.md`, the editors' sign-off sheet `signoff.md`
-(in Hungarian; ids, live-site paths and proposed resolutions only;
+(in Hungarian; ids, live-site paths and proposed resolutions only, and
+for D1 and D5 the post's current date;
 `src/domain/import_mysql/signoff.rs`) and `summary.json` into the report
 directory.
 
@@ -231,7 +274,7 @@ The admin UI (`admin/`, Node.js LTS major in `admin/.node-version`):
 cd admin
 npm ci                 # install exactly what package-lock.json pins
 npm run dev            # Vite dev server; proxies /api to http://localhost:5150
-npm run build          # writes admin/dist, which backend3 serves at /admin, with its licence notices (licenses.txt, ADR 0038)
+npm run build          # writes admin/dist, which backend3 serves at /admin, with its licence notices (licenses.txt, ADR 0038) and a .br and .gz copy of each text file (ADR 0055)
 npm run lint           # ESLint
 npm run typecheck      # tsc -b --noEmit, which also checks the generated bindings
 npm test               # Vitest unit tests (vitest run)
@@ -248,20 +291,29 @@ CI: the first makes any missing Hungarian string fail the run, the second adds
 the development-only clipboard recorder that its E2E test drives; then, from
 the repository root, `LOCO_ENV=e2e cargo loco start`, which migrates backend3_e2e
 on boot, and `LOCO_ENV=e2e cargo loco db seed`, which creates the seed account,
-the seed labels, authors, posts and pages below). Every admin page but the sign-in
-screen needs a session, so the E2E tests sign in with that account (`signIn`
-in `admin/e2e/fixtures.ts`).
+the seed labels, authors, posts, pages, colleagues, events and canteen days below). Every admin page
+but the sign-in screen needs a session, so the E2E tests sign in with that
+account (`signIn` in `admin/e2e/fixtures.ts`). The password tests of `admin/e2e/sign-out.spec.ts`,
+and `admin/e2e/menu-items.spec.ts`, `admin/e2e/page-trash.spec.ts`,
+`admin/e2e/dishes.spec.ts` and `admin/e2e/colleague-forms.spec.ts`, which
+move the records they wrote out of the live ones while those have no trash,
+and `admin/e2e/event-forms.spec.ts`, which does the same with its events,
+also need the PostgreSQL client (`psql`) on the PATH and `backend3_e2e` at
+its default address, `localhost:5432`, whatever `DATABASE_URL` says
+(`admin/e2e/database.ts`).
 
 The E2E server also serves `/storage`, from `target/media/e2e/public`, with
 the fallback router (`config/e2e.yaml`): it stands in for the backend3 host,
-which has no media server beside it here. `admin/e2e/authors.spec.ts` and
-`admin/e2e/posts.spec.ts` write their images into that directory, and
-`admin/e2e/media.spec.ts`, the media library's test, its files.
+which has no media server beside it here. `admin/e2e/authors.spec.ts`,
+`admin/e2e/posts.spec.ts`, `admin/e2e/colleagues.spec.ts` and
+`admin/e2e/colleague-forms.spec.ts` write their images into that directory,
+and `admin/e2e/media.spec.ts`, the media library's test, its files.
 `admin/e2e/storage.spec.ts` writes its files there too and opens them in
 Chromium, Firefox and WebKit (editor.md §13 P9, §16.1), so the browsers come
 first:
-`npx playwright install --with-deps chromium firefox webkit` (CI's E2E job
-does the same). Playwright's WebKit needs Ubuntu's libraries; on another
+`npx playwright install --with-deps chromium firefox webkit` (CI's jobs run it
+through `scripts/ci/install-browsers.sh`, which puts a time limit on a slow
+Ubuntu mirror). Playwright's WebKit needs Ubuntu's libraries; on another
 distribution, run the `storage-webkit` project inside the official Playwright
 image of the locked version (`mcr.microsoft.com/playwright:v<version>-noble`)
 with the host network.
@@ -300,6 +352,26 @@ seed's five invented posts, `SEED_POSTS`, come the same way, for
 published ones share one such image. The four invented pages, `SEED_PAGES`,
 are for `admin/e2e/pages.spec.ts`, with `admin/e2e/seed-pages.ts` as their
 copy, which also holds the slug that the server makes from each title.
+The seven invented colleagues, `SEED_COLLEAGUES`, are for
+`admin/e2e/colleagues.spec.ts`, with `admin/e2e/seed-colleagues.ts` as their
+copy: two names start with the exact „Dr. ” that the name order leaves out,
+one with a „dr. ” that it keeps, and one colleague names such an image,
+`SEED_COLLEAGUE_IMAGE`.
+The six invented events, `SEED_EVENTS`, are for `admin/e2e/events.spec.ts`,
+with `admin/e2e/seed-events.ts` as their copy, which holds their starts and
+ends as the Budapest wall times that the admin API sends: two start at the
+same time, some in summer time and some in winter time, and one is a
+whole-day event, 00:00 to 23:59.
+The five invented canteen days, `SEED_CANTEEN_DAYS`, with the invented dishes
+they name, are for `admin/e2e/canteen-days.spec.ts`, with
+`admin/e2e/seed-canteen-days.ts` as their copy, which holds their dates and
+days of the week as the admin API sends them: their dates are in neither the
+date order nor its reverse, some in summer time and some in winter time, one
+is a Saturday, one has only two dishes, and one has two main dishes with the
+soup between them in its slots, the later of which an earlier day created,
+so that its lower id cannot pass for the slot order. A day whose date a live
+day already has is left out, and a dish is the live one with its name and
+course when there is one.
 
 Public-safety rule 1 allows the password in three files only: this one,
 `src/domain/seed.rs` and `admin/e2e/seed-account.ts` (ADR 0040 §5, which
@@ -323,6 +395,51 @@ production seed would leave a known account there and block the import
 - `Hooks::seed` itself refuses every environment but development, test and
   e2e (`domain::seed::check_environment`), whatever started it.
 
+### The first account
+
+The `create_account` task (`src/tasks/create_account.rs`, parity AUTH-09)
+makes the first admin on a fresh development or staging database, where no
+account yet holds `edit users` to create one in the admin („Felhasználók”).
+Production's first accounts come only from the cut-over import (ADR 0006
+§4); before it, the task refuses there (below).
+
+```sh
+cargo loco task create_account email:<e-mail address> "name:<name>" role:<writer|secretary|supervisor|admin>
+```
+
+It creates an active account with that one role and a temporary password,
+16 characters without look-alikes, which it prints once, to stdout, and
+never into a log line. The password opens only the forced password change,
+and only until `admin_auth.temp_password_ttl_secs` after the run (72 hours
+in every committed configuration). The task writes the account's
+revision 1, which holds the role, its `create` entry and its
+`temporary_password_issued` entry, all by the system. The system has no
+account, so the temporary password has no issuer: the sign-in asks nothing
+of an issuer's rights, only what it asks of every account and the expiry
+(ADR 0070 §1, §2). The task runs under its task lock (ADR 0016 §4) and
+never changes an existing account. It refuses an address that an account
+already has (one in the trash included), a role other than the four, a name
+or an address that the user editor would refuse, an argument given twice
+and any other argument, and each refusal names its argument and writes
+nothing (`src/domain/create_account.rs`). If the password expires unused,
+recreate the database and run the task again, or have another admin issue
+a new one. If the task says that its commit was not confirmed, run it again
+with the same arguments: when it refuses the address as taken, the account
+exists and the password that the first run printed is its password.
+
+In production, which staging also runs as, the task refuses while the
+activity log holds no `import` entry, because an account made before the
+cut-over import makes that import refuse (data-migration.md §4.2; the
+invariant below). On a staging database that will not get its rehearsal
+import before it is recreated, add `before_import:yes`: the account then
+stands in the import's way until the database is recreated. Every other
+environment but development, test and e2e is held to the same guard. Once
+the import has run, the task creates an account in production as anywhere
+else, though an `edit users` holder in the admin stays the usual way. Run
+the task in a backend3 pod by hand, in an interactive `oc exec` session
+rather than as a Job, so that the password reaches that terminal only and
+no pod log holds it.
+
 ### The pre-import invariant
 
 Nothing writes a row into production's `users`, `activity_log`,
@@ -345,10 +462,13 @@ invariant keeps them empty all the same.
 
 So code that could write such a row in production refuses to before the
 import, or never runs there: every `db seed` is refused in production (the
-two refusals above), and a change that would let anything else write one
-there (an account, an activity entry, a revision, a seed record) needs a
-guard of its own in the same PR. To start a database over, recreate it
-(the commands above); never empty these tables in place.
+two refusals above), the `create_account` task refuses there until the
+activity log holds an `import` entry, unless its operator passes
+`before_import:yes` (above, "The first account"; `ImportGuard` in
+`src/domain/create_account.rs`), and a change that would let anything else
+write one there (an account, an activity entry, a revision, a seed record)
+needs a guard of its own in the same PR. To start a database over, recreate
+it (the commands above); never empty these tables in place.
 
 ## Rust dependencies
 
@@ -388,6 +508,43 @@ missing or empty directory). It needs the cargo-about version that the
 Containerfile pins (`ARG CARGO_ABOUT_VERSION`): its Linux musl release
 binary, or `cargo install cargo-about@<version> --locked --features cli`.
 
+## Migrations
+
+Schema changes are forward migrations in `migration/` (ADR 0009), which
+production's migrate Job applies with `backend3-cli db migrate` before every
+sync. sea-orm-migration runs each one in a transaction of its own, with its
+row in `seaql_migrations`, so do not turn that off with `use_transaction`
+until a decision on online schema changes allows it (ADR 0079 §5 and its
+follow-up work; `tests/workers/migration_locks.rs` fails on it, and is the
+test to change then). Until a rollout has ended,
+the old pods serve on the migrated schema, so a migration keeps the previous
+image working.
+
+A migration asks for locks on the tables it changes (`SHARE ROW EXCLUSIVE`
+on a table that a new foreign key points at, `ACCESS EXCLUSIVE` for most
+forms of `ALTER TABLE`), and every statement that conflicts with its request
+waits behind it. So every migration that `db migrate` applies waits at most
+`settings.migrations.lock_timeout_ms` (2000 in every configuration) for each
+lock (ADR 0079): `src/bin/main.rs` runs the command through
+`src/workers/migration_locks.rs`, which marks the process, so that
+`App::load_config` adds `lock_timeout` and the migrator's own
+`application_name`, with the process id, to `database.uri` in that process
+only (`src/domain/migration_locks.rs`). A
+migration that waited in vain rolls back, the ones before it stay applied,
+and the command exits with 1 and an error that names the migration, the lock,
+its table and the sessions that held it, which the module reads from
+`pg_locks` while the migrations run; the next `db migrate` applies it. Never
+put a `lock_timeout` or a `statement_timeout` into a configured URI: the
+server's and the queue's pools would get it too (ADR 0076). `db down`, a
+start's `auto_migrate` and a migration that holds its locks for long (a table
+rewrite, an index built without `CONCURRENTLY`, a large backfill) are not
+bounded (ADR 0079 §5); a rollback of the schema runs the newer image's
+`db down` in production, so it runs only while no `pg_dump`, backup or other
+long transaction holds the tables it changes (ADR 0079 §4). The tests of the
+bound hold a table as the queue's
+tests do, with `tests/support::wait_for_lock_request` and
+`LockRequest::Table`.
+
 ## Queue workers
 
 Background jobs run on Loco's Postgres queue, inside the web process
@@ -406,6 +563,35 @@ locally to serve and run jobs in one process, as the image does, or run
 `cargo loco start --worker` beside the server; `cargo loco jobs dump
 --status queued --folder target/jobs` shows what waits.
 
+Loco creates the queue's table, `pg_loco_queue`, with its own set-up, which
+every start runs and which `backend3-cli` runs right after a `db migrate`
+that Loco ran without an error (`src/workers/queue_table.rs`, ADR 0075): a
+recreated and migrated database has the table before any start, so a
+running server's `/_readiness` and the `jobs` commands work again without a
+restart. No migration creates or changes the table, and nothing else copies
+its DDL. The configuration decides, as for a start: one without a queue
+(test, e2e) gets no table, and the set-up never empties the queue, whatever
+`queue.dangerously_flush` says. A second `db migrate` changes nothing. When
+the set-up fails, the migrations stay applied, the command exits with 1 and
+says why, and the next `db migrate` or start sets the table up once the
+cause is fixed.
+
+Loco's set-up takes an `ACCESS EXCLUSIVE` lock on `pg_loco_queue` every time,
+even when it changes nothing, and while it waits for that lock every reader
+of the table, `/_readiness` among them, waits behind it. So the set-up after
+`db migrate` waits at most `settings.job_queue.setup_lock_timeout_ms` (2000
+in every configuration) for its locks, the advisory lock of another
+process's set-up included, and then gives up once, with an error that names
+the lock and who may hold it (ADR 0076). The bound goes into the
+URI of the set-up's own pool as libpq's `options` parameter
+(`src/domain/queue_setup.rs`), never into `queue.uri` of a configuration:
+that pool is the workers' and the readiness ping's too, and their
+statements must not fail on a lock wait. A start's set-up stays Loco's. A
+test that holds the table to show this reads `pg_locks` to act while the
+set-up waits (`tests/support::wait_for_lock_request`), racing the set-up or
+the read that it watches in a `tokio::select!`, so that one that ends before
+it is seen fails with its own message rather than on a timeout.
+
 - **File jobs.** ADR 0016 §3 has a job record its outcome on the row it
   works on. A job whose work is files has no such row: `DeleteOwnedFiles`
   runs after a purge removed its row, and the media trash purge and the
@@ -414,7 +600,7 @@ locally to serve and run jobs in one process, as the image does, or run
   trash keeps nothing older than 30 days, the sitemap is written. A file job
   that fails leaves orphans, files that nothing refers to, which ADR 0011 §6
   counts as harmless, and never a row that refers to a missing file. It
-  returns an error, Loco 1.2.0 marks the job `failed` with that text
+  returns an error, Loco 1.4.0 marks the job `failed` with that text
   (`jobs dump --status failed`), and the recovery is the second one that
   ADR 0016 §3 names: once the cause is fixed (the volume mounted, a folder
   that is a symbolic link replaced), an operator runs `backend3-cli jobs
@@ -430,18 +616,20 @@ locally to serve and run jobs in one process, as the image does, or run
   takes the files' paths below `media.root` and nothing else, and removes a
   file only when no row and no revision snapshot holds its stored value. A
   replaced or cleared image therefore stays while a revision shows it, and
-  goes with its record's purge (parity SHR-15, MEDIA-01). It checks a file
-  against the columns of the file-owner registry, `FILE_OWNERS` in
-  `src/domain/owned_files.rs`, which every slice that adds such a column
-  joins with one line, and it refuses a path whose folder has no registered
-  owner. A purge collects its record's files from the row and from every
-  revision with `models::owned_files::files_of_record::<S>`, where `S` is
-  the entity's revision snapshot type: it reads each registered column
-  from the row and from the snapshot member of the same name, so `S::FIELDS`
-  lists every registered column under its own name, and it refuses a type
-  that does not. It enqueues the job with `commit_then_enqueue`, which
-  commits the purge's transaction first (recipe 2 step 7 of the project
-  skill).
+  goes with its record's purge (parity SHR-15, MEDIA-01). An update names an
+  image by its address, and only one that its record has or had
+  (`models::owned_files::kept_image`, and `kept_images` for a post's gallery),
+  so a file never gets a second owner or a new reference while it is being
+  removed. The worker checks a file against the columns of the file-owner
+  registry, `FILE_OWNERS` in `src/domain/owned_files.rs`, which every slice
+  that adds such a column joins with one line, and it refuses a path whose
+  folder has no registered owner. A purge collects its record's files from the
+  row and from every revision with `models::owned_files::files_of_record::<S>`,
+  where `S` is the entity's revision snapshot type: it reads each registered
+  column from the row and from the snapshot member of the same name, so
+  `S::FIELDS` lists every registered column under its own name, and it refuses
+  a type that does not. It enqueues the job with `commit_then_enqueue`, which
+  commits the purge's transaction first (recipe 2 step 7 of the project skill).
 
 ## Metrics
 
@@ -476,19 +664,22 @@ signal (ADR 0023 §9, ADR 0008).
   The queue query lives in `src/models/job_queue.rs`, because raw queries
   stay out of controllers (ADR 0008 rule 4).
 - **Uploads.** An upload handler starts an `UploadRecord` with
-  `media_uploads(&ctx)?.metrics.start()` and ends it with its outcome. An
-  upload whose client closed the connection counts as `abandoned`: while the
-  body arrives, that is `UploadError::Disconnected`; later, the request and
-  its record are dropped (`src/controllers/metrics/uploads.rs`, ADR 0023 §9:
+  `media_uploads(&ctx)?.metrics.start()` and ends it with its outcome. It
+  starts it before it reads the request, or, in a create that brings its
+  record's image (a post's), once the fields are accepted. An upload whose
+  client closed the connection counts as `abandoned`: while the body arrives,
+  that is `UploadError::Disconnected`; later, the request and its record are
+  dropped (`src/controllers/metrics/uploads.rs`, ADR 0023 §9:
   `media_uploads_total{outcome}`, `media_upload_bytes_total{stage}` and
   `media_image_optimisation_seconds`).
 - **Sign-ins.** A handler that checks a secret behind the sign-in throttle
   takes `login_metrics(&ctx)?`, passes what `users::record_failed_sign_in`
   returned to `LoginMetrics::failure`, and refuses with
   `too_many_attempts_response`, which counts the refusal
-  (`src/controllers/metrics/logins.rs`: `login_failures_total`,
-  `login_locks_total{target}` and `login_throttled_total`). An address
-  without an account counts like any other.
+  (`src/controllers/metrics/logins.rs`: `backend3_login_failures_total`,
+  `backend3_login_locks_total{target}` and
+  `backend3_login_throttled_total`). An address without an account counts
+  like any other, and a reset link's lock counts as the target `account`.
 - **Bounded labels.** Label values come from sets the code bounds, never
   from raw client input: the matched route template, not the request path;
   the nine standard methods or `other`; the status code, or 499 when the
@@ -500,9 +691,14 @@ signal (ADR 0023 §9, ADR 0008).
   `db_client_connections{state}`, `loco_queue_jobs{state}`,
   `loco_queue_oldest_queued_job_age_seconds` and the standard `process_*`
   names) and port 9464, the maintainer answered "Confirm as built" on
-  2026-10-25 (research: DECISIONS R15, D85). The hub-monitoring ADR that
-  ADR 0023 plans (follow-up 5) will build its alerts on them, so a rename
-  or another port is the maintainer's decision.
+  2026-10-25 (research: DECISIONS R15, D85). Asked to confirm the names
+  of the sign-in metrics, then without a prefix, the maintainer answered
+  "Prefix them with backend3_" on 2026-12-08 (research: DECISIONS R43
+  (D195)). So a new family that only backend3 has takes the prefix
+  `backend3_`; the names confirmed in D85 stay, and that answer did not
+  rename the `media_*` families either. The hub-monitoring ADR that ADR 0023
+  plans (follow-up 5) will build its alerts on these names, so a rename or
+  another port is the maintainer's decision.
 - **The snapshot.** A PR that adds or renames a family updates the
   metric-name snapshot in `tests/requests/metrics.rs`.
 
@@ -514,10 +710,69 @@ each request: `method`, `route` (the template or `unmatched`), `status`,
 address of the activity log and the sign-in throttle: the rightmost
 `X-Forwarded-For` value where `server.middlewares.remote_ip` is on (production
 and the tests). Every other line of a request carries it in the `client` span.
+The admin's static files have a line too, because the router's limits, which
+the lines help to size, count those requests as well (ADR 0023 §7).
 A successful health check that did not come through the router is logged at
 `debug`. Never add the URI, its query or a header to the line: a token is
 never logged. `tests/requests/request_log.rs` checks the line as Loco's JSON
 format writes it.
+
+## Errors in the log
+
+Every handler, admin and public, returns `controllers::error::HandlerResult`,
+and `?` turns every error into its `HandlerError`. Its answer is Loco's own,
+and so is its log line, `controller_error` at `ERROR`, but for one kind of
+error: one that holds a database failure. The driver's report of a failed
+statement can quote a row that PostgreSQL refused (the `DETAIL` of a CHECK or
+NOT NULL violation quotes it whole, that of a unique or foreign key violation
+its key), and Loco's own line would carry that report as the error's `Debug`
+form. So backend3 logs a database failure by what failed, and nothing of the
+row (ADR 0023 §9, "Logs"):
+
+- `error.kind`: PostgreSQL's condition name for an integrity violation
+  (`check_violation`, `not_null_violation`, `unique_violation`,
+  `foreign_key_violation`, ...), `server_error` for another error that the
+  server reported, and otherwise what failed (`connection_timeout`,
+  `decode`, `record_not_found`, ...). `FailureKind` in
+  `src/domain/database_failure.rs` lists them; a name never changes, because
+  a log search matches on it.
+- `error.sqlstate`, `error.constraint`, `error.table` and `error.column`:
+  the SQLSTATE and the names that the server's report gives, each only when
+  the server gave it and it has the form of one
+  (`src/models/database_failure.rs` reads them).
+
+The line never holds the report's message, detail or hint, the text of the
+ORM's or the driver's own errors, which can quote a value that did not
+convert, or Loco's `error.msg` and `error.details`. Code that turns a
+`loco_rs::Error` into an answer outside a handler (the admin route table's
+guard, its `Origin` check, the session's refusal and its extractor) calls
+`controllers::error::loco_error_response`, never `.into_response()`.
+`tests/architecture/handler_results.rs` fails, in `src/controllers/`, on a
+`Result` of an answer (`Response`, `impl IntoResponse`, `Json<T>`,
+`StatusCode`, ...) with Loco's error, and on a `#[debug_handler]` function
+that returns another `Result` than `HandlerResult`; a handler that the
+attribute does not take, a generic one, is held to the rule by review.
+`tests/requests/error_log.rs` checks the line as Loco's JSON format writes it.
+
+## The log writer
+
+`src/log_writer.rs` writes the log lines to stdout, in Loco's format and with
+its filter (`App::init_logger`). While the server answers requests, the lines
+go through a queue in memory to a thread of their own, so that a request never
+waits for whoever reads stdout (ADR 0023 §9). In every other case (a task, a
+`db` command, a start that fails) each line is written at once, as Loco's own
+logger does.
+
+- **The limit.** The queued lines take at most 4 MiB. When the queue is full,
+  new lines are dropped. `backend3_log_lines_dropped_total` counts them, and
+  once lines can be written again, a warning with their number (`lines`)
+  stands in their place. The audit trail is the activity log in the database,
+  not these lines (ADR 0011 §5).
+- **The end.** `App::serve` waits up to 5 seconds until the queued lines are
+  written, also when it fails or panics.
+- **Log with `tracing`.** Code that a request reaches never uses `println!` or
+  `eprintln!`, which write at once. `logger.file_appender` is refused at the
+  start: backend3 logs to stdout only.
 
 ## Before you call it done
 

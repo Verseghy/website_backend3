@@ -1,7 +1,7 @@
 //! The media library on the uploads volume: one folder of `uploads/` listed,
-//! and a folder created (ADR 0015 §5; parity FILE-01). A model module without
-//! an entity (ADR 0008 rule 5): the volume itself is the record, and no table
-//! mirrors it.
+//! and a folder created, with its activity entry (ADR 0015 §5, ADR 0053;
+//! parity FILE-01). A model module without an entity (ADR 0008 rule 5): the
+//! volume itself is the record, and no table mirrors it.
 //!
 //! - **No symbolic link is followed.** Every folder is opened segment by
 //!   segment with `O_NOFOLLOW`, relative to its parent's descriptor, and each
@@ -23,6 +23,13 @@
 //!   with `fsync`, like the folders that an upload creates
 //!   (`super::media`). `mkdirat` never replaces anything, so two editors who
 //!   create the same folder at once get one folder and one refusal.
+//! - **No folder without its entry.** The folder comes first, and its
+//!   `media_folder_create` entry commits after it (ADR 0011 §5). [`NewFolder`]
+//!   removes the folder again when the entry fails or the request is dropped
+//!   before the commit, as an upload's file is ([`upload`] names the gaps that
+//!   remain). A folder that another request has filled by then stays. An
+//!   `uploads/` that is created on the way is no editor's folder and has no
+//!   entry.
 //!
 //! The calls run on a blocking thread, like every file-system call of an
 //! upload. [`upload`] adds a file.
@@ -36,14 +43,22 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use loco_rs::model::ModelError;
 use rustix::{
     fs::{self as at, AtFlags, Dir, FileType, Mode, OFlags, Stat},
     io::Errno,
 };
+use sea_orm::{DatabaseConnection, TransactionTrait as _};
 
-use super::media::{FOLDER_MODE, ROOT_KEY, settle_new_folder};
+use super::{
+    activity_log,
+    media::{FOLDER_MODE, ROOT_KEY, settle_new_folder},
+};
 use crate::{
-    domain::media_paths::{FolderName, UploadsPath},
+    domain::{
+        activity::{Action, Actor, media_details},
+        media_paths::{FolderName, UploadsPath},
+    },
     settings::MediaSettings,
 };
 
@@ -117,6 +132,9 @@ pub enum LibraryError {
     /// The blocking work did not finish: it panicked.
     #[error("the file-system work of the media library did not finish: {0}")]
     Interrupted(String),
+    /// The activity entry could not be written; the change was undone.
+    #[error("the activity entry of a media library change could not be written: {0}")]
+    Entry(#[from] ModelError),
 }
 
 /// The entries of one folder: its folders first, then its files, each by
@@ -137,8 +155,12 @@ pub async fn list(media: &MediaSettings, folder: &UploadsPath) -> Result<Vec<Ent
     blocking(move || list_blocking(&Volume { root }, &folder)).await
 }
 
-/// Creates the folder `name` in `parent` and returns it.
+/// Creates the folder `name` in `parent`, records it in the activity log and
+/// returns it.
 ///
+/// - `db`: the database, for the activity entry.
+/// - `actor`: who creates it.
+/// - `request_id`: the request's id, for the entry.
 /// - `media`: the media settings; `root` is used.
 /// - `parent`: the folder that gets the new one.
 /// - `name`: the new folder's checked name.
@@ -147,10 +169,15 @@ pub async fn list(media: &MediaSettings, folder: &UploadsPath) -> Result<Vec<Ent
 ///
 /// [`LibraryError::NotFound`] when there is no such parent (a missing
 /// `uploads/` is created), [`LibraryError::NameTaken`] when it already has an
-/// entry of that name, a link or a file included, and
+/// entry of that name, a link or a file included,
 /// [`LibraryError::Storage`] when the media root is missing, `uploads` is a
-/// file or a link, or the file system fails.
+/// file or a link, or the file system fails, and [`LibraryError::Entry`] when
+/// the entry cannot be written. No new folder is left then, except one that
+/// another request has filled meanwhile.
 pub async fn create_folder(
+    db: &DatabaseConnection,
+    actor: Actor,
+    request_id: Option<String>,
     media: &MediaSettings,
     parent: &UploadsPath,
     name: &FolderName,
@@ -158,7 +185,49 @@ pub async fn create_folder(
     let root = media.root.clone();
     let parent = parent.clone();
     let name = name.clone();
-    blocking(move || create_blocking(&Volume { root }, &parent, &name)).await
+    // An error from here on drops the new folder's guard, which removes it.
+    let (mut created, folder) =
+        blocking(move || create_blocking(&Volume { root }, &parent, &name)).await?;
+    let entry = activity_log::Entry {
+        details: Some(media_details(None, Some(folder.path.as_str()), folder.size)),
+        request_id,
+        ..activity_log::Entry::new(Action::MediaFolderCreate)
+    };
+    commit_entry(db, actor, entry, &mut created.kept).await?;
+    Ok(folder)
+}
+
+/// Writes the activity entry of a change that is already made on the volume,
+/// on a transaction of its own.
+///
+/// - `db`: the database.
+/// - `actor`: who made the change.
+/// - `entry`: the entry.
+/// - `kept`: whether the guard of the change lets it stay; `false` until the
+///   commit, so that an error or a dropped request undoes the change.
+///
+/// # Errors
+///
+/// [`LibraryError::Entry`] when the entry cannot be written; `kept` is
+/// `false` then.
+async fn commit_entry(
+    db: &DatabaseConnection,
+    actor: Actor,
+    entry: activity_log::Entry,
+    kept: &mut bool,
+) -> Result<(), LibraryError> {
+    let txn = db.begin().await.map_err(ModelError::from)?;
+    activity_log::record(&txn, actor, entry).await?;
+    // The first poll of `commit` sends the COMMIT: the insert above has read
+    // its whole answer, so nothing is left to wait for (sqlx 0.9
+    // `PgConnection::run`). A request that is dropped while it waits for the
+    // answer therefore leaves a committed entry, and the change must stay.
+    *kept = true;
+    if let Err(error) = txn.commit().await {
+        *kept = false;
+        return Err(ModelError::from(error).into());
+    }
+    Ok(())
 }
 
 /// Runs `work` on the runtime's pool for blocking calls; the request awaits
@@ -260,7 +329,8 @@ impl Volume {
         self.open(root, folder)
     }
 
-    /// Creates a folder, and gives it its mode and its place on the disk.
+    /// Creates a folder, and gives it its mode and its place on the disk. When
+    /// that fails, the folder is removed again: nobody would record it.
     ///
     /// - `parent`: the open parent.
     /// - `path`: the new folder's path, whose last segment is created.
@@ -273,13 +343,14 @@ impl Volume {
                 errno => self.failed("cannot create a media library folder", Some(path), errno),
             }
         })?;
-        let created =
-            at::openat(parent, path.name(), FOLDER_FLAGS, Mode::empty()).map_err(|errno| {
-                self.failed("cannot open a new media library folder", Some(path), errno)
-            })?;
-        settle_new_folder(parent, &created)
-            .map_err(|(action, errno)| self.failed(action, Some(path), errno))?;
-        Ok(created)
+        let settled = at::openat(parent, path.name(), FOLDER_FLAGS, Mode::empty())
+            .map_err(|errno| ("cannot open a new media library folder", errno))
+            .and_then(|created| settle_new_folder(parent, &created).map(|()| created));
+        settled.map_err(|(action, errno)| {
+            // Only an empty folder. The error to report is the first one.
+            let _ = at::unlinkat(parent, path.name(), AtFlags::REMOVEDIR);
+            self.failed(action, Some(path), errno)
+        })
     }
 }
 
@@ -327,18 +398,69 @@ fn list_blocking(volume: &Volume, folder: &UploadsPath) -> Result<Vec<Entry>, Li
     Ok(entries)
 }
 
-/// The work of [`create_folder`].
+/// A new folder. Dropping it removes the folder, unless it is `kept`. These
+/// are a few system calls, which do not block in practice.
+#[derive(Debug)]
+struct NewFolder {
+    /// The open parent.
+    parent: OwnedFd,
+    /// The folder itself. While it is open, no other folder gets its inode,
+    /// by which an undo knows it again.
+    folder: OwnedFd,
+    /// The folder's path.
+    path: UploadsPath,
+    /// Whether the folder stays when this value is dropped.
+    kept: bool,
+}
+
+impl NewFolder {
+    /// Removes the folder, unless it is no longer empty or another request
+    /// has put something else in its place by now.
+    fn undo(&self) -> Result<(), Errno> {
+        let name = self.path.name();
+        let now = at::statat(&self.parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if now.st_ino != at::fstat(&self.folder)?.st_ino {
+            return Err(Errno::STALE);
+        }
+        at::unlinkat(&self.parent, name, AtFlags::REMOVEDIR)
+    }
+}
+
+impl Drop for NewFolder {
+    fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
+        if let Err(errno) = self.undo() {
+            tracing::error!(
+                path = %self.path,
+                error = %io::Error::from(errno),
+                "a new media library folder without an activity entry could not be removed"
+            );
+        }
+    }
+}
+
+/// The file-system work of [`create_folder`]: the new folder's guard, and the
+/// folder as the library lists it.
 fn create_blocking(
     volume: &Volume,
     parent: &UploadsPath,
     name: &FolderName,
-) -> Result<Entry, LibraryError> {
+) -> Result<(NewFolder, Entry), LibraryError> {
     let dir = volume.open_to_add(parent)?;
     let path = parent.join(name);
-    let created = volume.create(&dir, &path)?;
-    let stat = at::fstat(&created).map_err(|errno| {
+    let folder = volume.create(&dir, &path)?;
+    let created = NewFolder {
+        parent: dir,
+        folder,
+        path: path.clone(),
+        kept: false,
+    };
+    let stat = at::fstat(&created.folder).map_err(|errno| {
         volume.failed("cannot read a new media library folder", Some(&path), errno)
     })?;
     // Always a folder: it was opened as one.
-    Entry::new(path, &stat).ok_or(LibraryError::NotFound)
+    let entry = Entry::new(path, &stat).ok_or(LibraryError::NotFound)?;
+    Ok((created, entry))
 }

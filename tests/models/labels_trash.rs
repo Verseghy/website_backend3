@@ -325,7 +325,7 @@ async fn a_delete_waits_for_a_running_edit_and_its_entry_has_the_new_name() {
             let edit = pool.begin().await.expect("begin the edit");
             let renamed: LabelInput = input("Új név", "#123456");
             old.into_active_model()
-                .edit(&edit, Actor::System, &renamed, None)
+                .edit(&edit, Actor::System, &renamed, None, None)
                 .await
                 .expect("edited");
             let delete = run(&pool, async |txn| {

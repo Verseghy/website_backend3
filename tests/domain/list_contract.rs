@@ -12,12 +12,12 @@
 //! what the screens build on them.
 
 use backend3::domain::{
-    authors, labels,
+    authors, canteen, colleagues, dishes, events, labels,
     list_query::{
         DEFAULT_PER_PAGE, FilterKey, ListSpec, MAX_FILTER_IDS, ORDER_PARAM, PAGE_PARAM, PAGE_SIZES,
         PER_PAGE_PARAM, SEARCH_PARAM, SORT_PARAM, TRASH_PARAM,
     },
-    pages, posts, users,
+    menu, pages, posts, users,
 };
 
 use crate::support::repository_root;
@@ -32,13 +32,26 @@ const ID_FILTER_PARAM: &str = "id";
 /// search box covers (ADR 0020 §3 and the resource's parity row), none when
 /// the list has no search box. A slice that adds a resource's list adds its
 /// entry here. The fixed lists (the roles, the permissions) take no query, so
-/// they have no spec and no entry.
+/// they have no spec and no entry. The global trash (`domain::trash::LIST`) and
+/// the activity log (`domain::history::LOG`) have no entry either: an id alone
+/// names no record of the first, and nothing refers to an entry of the second,
+/// so `getMany` never asks for them.
 const LIST_SPECS: &[(&str, &ListSpec, &[&str])] = &[
     ("labels", &labels::LIST, &["name"]),
     ("authors", &authors::LIST, &["name", "description"]),
     ("users", &users::LIST, &["name", "email"]),
     ("posts", &posts::LIST, &["title", "authors.name"]),
     ("pages", &pages::LIST, &["title", "internal_note", "slug"]),
+    (
+        "menu_items",
+        &menu::LIST,
+        &["name", "link", "pages.title", "parents.name"],
+    ),
+    ("colleagues", &colleagues::LIST, &["name", "jobs"]),
+    ("events", &events::LIST, &["title", "description"]),
+    ("dishes", &dishes::LIST, &["name"]),
+    // No search: a canteen day has no text column (recipe 11 step 1).
+    ("canteen_days", &canteen::LIST, &[]),
 ];
 
 #[test]

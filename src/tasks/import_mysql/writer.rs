@@ -11,7 +11,24 @@
 //!    (`models::revisions::append_imported`);
 //! 3. the table's one `import` activity entry;
 //! 4. the identity sequence, above every id that MySQL issued;
-//! 5. the checks V1, V2 and V3, on what is read back from the table.
+//! 5. the checks V1, V2 and V3, on what is read back from the table;
+//! 6. V7, for a table with a column of the file-owner registry
+//!    (`domain::owned_files::FILE_OWNERS`): every file that a written row
+//!    names exists below `storage_root`;
+//! 7. V4, for a table whose step hands over a [`DigestPlan`]
+//!    ([`TableWriter::write_with_digests`]): the digest of every compared
+//!    column of the rows read back equals the digest of what the step
+//!    computed (`domain::import_mysql::digests`).
+//!
+//! A join table goes through [`TableWriter::write_links`] as a [`JoinTable`].
+//! It has no id and no history of its own (its rows are in their parent's
+//! snapshot, §5.4), so the writer does only steps 1 and 3 and checks V1.
+//!
+//! **A missing file does not stop the writer.** V1 to V4 fail at once,
+//! because their failure is a mistake of the import. A missing file is a fact
+//! about the volume, so it goes into the table's report, and the run fails in
+//! both modes after its last table (`ReportParts::conclude`), which names
+//! every missing file of every table.
 //!
 //! **A row that a rule of the target refuses** (a constraint, or a rule that
 //! the step checked) stops `apply`, and a dry run leaves it out and goes
@@ -20,6 +37,8 @@
 //! runs in a savepoint, and a batch that fails is written again row by row,
 //! each in a savepoint of its own, which finds every refused row and its
 //! rule. A step whose rows refer to each other hands them over parents first.
+//! A row that refers to one that a dry run left out is refused in its turn, by
+//! its foreign key, and listed as well.
 //!
 //! **The sequence is restarted, not set with `setval`**: `setval` is not
 //! undone by a rollback, so a dry run or a refused import would leave the
@@ -31,30 +50,36 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,
+    path::Path,
 };
 
 use chrono::{DateTime, Utc};
 use loco_rs::{Error, Result};
 use sea_orm::{
-    ActiveModelTrait, ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, EntityTrait,
-    IdenStatic, Iterable, RuntimeErr, SqlxPostgresError, Statement, TransactionTrait,
+    ActiveModelTrait, ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, EntityName,
+    EntityTrait, IdenStatic, Iterable, PaginatorTrait, RuntimeErr, SqlxPostgresError, Statement,
+    TransactionTrait,
 };
 
+use super::files;
 use crate::{
     domain::{
         activity::{Action, Actor},
         import_mysql::{
+            digests::{DigestValue, ExpectedRows, FoundRows, TableDigests, verify_digests},
+            files::{FileProblem, MissingFile, TableFiles, stored_files},
             options::Mode,
             resolutions::FileDigest,
             source_session::SourceFacts,
             source_tables::SourceTable,
             tables::{
                 ExemptedRow, ImportEntry, ResolvedIds, RowRefusal, TableReport, TableState,
-                TargetRule, import_entry_details, next_id, verify_table,
+                TargetRule, import_entry_details, next_id, verify_links, verify_table,
             },
             values::RowKey,
         },
-        revision::RevisionSnapshot,
+        owned_files::{FILE_OWNERS, FileOwner, snapshot_owners},
+        revision::{RevisionSnapshot, snapshot_object},
     },
     models::{
         activity_log::{self, EntityRef, Entry},
@@ -159,6 +184,112 @@ impl<A, S> EntityTable<A, S> {
     }
 }
 
+/// V4 for an entity table (data-migration.md §10): what the step expects
+/// every row to hold in the compared columns, and how a row read back from
+/// the table gives the same columns' values.
+#[derive(Debug, Clone)]
+pub struct DigestPlan<M> {
+    /// The expected cells of every row the step added. The writer drops
+    /// those of the rows that a dry run left out.
+    pub expected: ExpectedRows,
+    /// The id and the values of a row read back, in the order of
+    /// `expected`'s columns. A plain function, so that the read-back takes
+    /// nothing from the step's own values.
+    pub found: fn(&M) -> (i64, Vec<DigestValue>),
+}
+
+/// One row for a join table.
+#[derive(Debug, Clone)]
+pub struct JoinRow<A> {
+    /// The key of the legacy row, which a refusal names.
+    pub key: RowKey,
+    /// The row, with every column set.
+    pub row: A,
+}
+
+/// What a table step hands the writer for a join table: every legacy row is
+/// added ([`Self::add`]) or dropped by a rule of data-migration.md §6
+/// ([`Self::drop_rows`]).
+#[derive(Debug, Clone)]
+pub struct JoinTable<A> {
+    source: SourceTable,
+    source_rows: usize,
+    rows: Vec<JoinRow<A>>,
+    dropped: usize,
+}
+
+impl<A> JoinTable<A> {
+    /// A table without rows.
+    ///
+    /// - `source`: the legacy table.
+    /// - `source_rows`: how many rows it has, for V1.
+    #[must_use]
+    pub const fn new(source: SourceTable, source_rows: usize) -> Self {
+        Self {
+            source,
+            source_rows,
+            rows: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    /// Adds a row to write.
+    ///
+    /// - `row`: the row; rows are written in the order they are added.
+    pub fn add(&mut self, row: JoinRow<A>) {
+        self.rows.push(row);
+    }
+
+    /// Records that a rule leaves legacy rows out.
+    ///
+    /// - `count`: how many.
+    pub const fn drop_rows(&mut self, count: usize) {
+        self.dropped += count;
+    }
+}
+
+/// A row of either kind of table, as the bulk insert sees it.
+trait InsertRow {
+    /// The target table's active model.
+    type Row: ActiveModelTrait + Clone + Send + Sync;
+
+    /// The key of the legacy row.
+    fn key(&self) -> RowKey;
+
+    /// The row to insert.
+    fn row(&self) -> &Self::Row;
+}
+
+impl<A, S> InsertRow for EntityRow<A, S>
+where
+    A: ActiveModelTrait + Clone + Send + Sync,
+{
+    type Row = A;
+
+    fn key(&self) -> RowKey {
+        RowKey::id(self.id.get().into())
+    }
+
+    fn row(&self) -> &A {
+        &self.row
+    }
+}
+
+impl<A> InsertRow for JoinRow<A>
+where
+    A: ActiveModelTrait + Clone + Send + Sync,
+{
+    type Row = A;
+
+    fn key(&self) -> RowKey {
+        self.key.clone()
+    }
+
+    fn row(&self) -> &A {
+        &self.row
+    }
+}
+
 /// Writes tables in the import's transaction.
 #[derive(Clone, Copy)]
 pub struct TableWriter<'a> {
@@ -173,6 +304,9 @@ pub struct TableWriter<'a> {
     pub resolutions: FileDigest,
     /// What the source session established: the `AUTO_INCREMENT` values.
     pub source: &'a SourceFacts,
+    /// The run's `storage_root`, where V7 looks for the files that the rows
+    /// name.
+    pub storage_root: &'a Path,
 }
 
 impl TableWriter<'_> {
@@ -188,7 +322,9 @@ impl TableWriter<'_> {
     /// In `apply`, the first row that a rule of the target refuses, naming
     /// the table, the row and the rule. In both modes: a column that the step
     /// left unset, a legacy table without an `AUTO_INCREMENT`, a failed check
-    /// (V1, V2, V3), and any other failed statement.
+    /// (V1, V2, V3), a registered file column that the snapshot type lacks,
+    /// and any other failed statement. A file that V7 misses is no error
+    /// here: the run fails on it at its end.
     pub async fn write<A, S>(
         &self,
         table: EntityTable<A, S>,
@@ -199,17 +335,138 @@ impl TableWriter<'_> {
         S: RevisionSnapshot + Send + Sync,
     {
         let mut report = TableReport::new(S::ENTITY_TYPE, table.source, table.source_ids.len());
-        let result = self.write_table(table, &mut report).await;
+        let result = self.write_table(table, &mut report).await.map(|_| ());
         reports.push(report);
         result
     }
 
-    /// [`Self::write`], filling `report` as it goes.
+    /// [`Self::write`], and V4 after V1 to V3: the rows are read back from
+    /// the table, and the digest of every column of `digests` must equal
+    /// the digest of what the step computed.
+    ///
+    /// - `table`: what became of every legacy row.
+    /// - `digests`: the expected cells of the added rows, and how a row read
+    ///   back gives its values.
+    /// - `reports`: the run's table reports, which gain this table's, also
+    ///   when it fails.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::write`], and a failed V4, which names the columns
+    /// and the first rows that differ, never a value.
+    pub async fn write_with_digests<A, S>(
+        &self,
+        table: EntityTable<A, S>,
+        digests: DigestPlan<<A::Entity as EntityTrait>::Model>,
+        reports: &mut Vec<TableReport>,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Clone + Send + Sync,
+        S: RevisionSnapshot + Send + Sync,
+        <A::Entity as EntityTrait>::Model: Send + Sync,
+    {
+        let mut report = TableReport::new(S::ENTITY_TYPE, table.source, table.source_ids.len());
+        // Not run until V1 to V3 have passed.
+        report.digests = Some(TableDigests::default());
+        let result = match self.write_table(table, &mut report).await {
+            Ok(left_out) => {
+                self.check_digests::<A>(digests, &left_out, &mut report)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        reports.push(report);
+        result
+    }
+
+    /// Writes the join table `table` into the table of its active model, with
+    /// its activity entry, and checks V1, as the module documentation says.
+    ///
+    /// - `table`: what became of every legacy row. The tables that it joins
+    ///   are written first.
+    /// - `reports`: the run's table reports, which gain this table's, also
+    ///   when it fails.
+    ///
+    /// # Errors
+    ///
+    /// In `apply`, the first row that a rule of the target refuses, naming
+    /// the table, the row and the rule. In both modes: a column that the step
+    /// left unset, a failed V1 and any other failed statement.
+    pub async fn write_links<A>(
+        &self,
+        table: JoinTable<A>,
+        reports: &mut Vec<TableReport>,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Clone + Send + Sync,
+        <A::Entity as EntityTrait>::Model: Send + Sync,
+    {
+        let target = A::Entity::default().table_name();
+        let mut report = TableReport::join(target, table.source, table.source_rows, table.dropped);
+        let result = self.write_join_table(&table, &mut report).await;
+        reports.push(report);
+        result
+    }
+
+    /// [`Self::write_links`], filling `report` as it goes.
+    async fn write_join_table<A>(
+        &self,
+        table: &JoinTable<A>,
+        report: &mut TableReport,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Clone + Send + Sync,
+        <A::Entity as EntityTrait>::Model: Send + Sync,
+    {
+        let mut left_out = 0;
+        for batch in table.rows.chunks(BATCH_ROWS) {
+            left_out += self.insert_batch(report.table, batch, report).await?.len();
+        }
+        report.rows = table.rows.len() - left_out;
+        self.record_entry(report, &ResolvedIds::new()).await?;
+        let found = A::Entity::find().count(self.txn).await?;
+        match verify_links(report, usize::try_from(found).map_err(Error::wrap)?) {
+            Ok(checks) => report.checks = checks,
+            Err(failure) => {
+                report.checks = failure.checks;
+                return Err(Error::msg(failure));
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the one `import` activity entry of the table of `report`, from
+    /// its row counts (data-migration.md §5.4).
+    async fn record_entry(&self, report: &TableReport, resolved: &ResolvedIds) -> Result<()> {
+        let details = import_entry_details(&ImportEntry {
+            source: report.source,
+            source_rows: report.source_rows,
+            rows: report.rows,
+            snapshot_at: self.snapshot_at,
+            resolutions: self.resolutions,
+            resolved,
+        });
+        activity_log::record(
+            self.txn,
+            Actor::Import,
+            Entry {
+                entity: Some(EntityRef::table(report.table)),
+                details: Some(details),
+                ..Entry::new(Action::Import)
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// [`Self::write`], filling `report` as it goes, and returning the ids
+    /// of the legacy rows that were not written: refused by the step, or
+    /// left out by a dry run.
     async fn write_table<A, S>(
         &self,
         table: EntityTable<A, S>,
         report: &mut TableReport,
-    ) -> Result<()>
+    ) -> Result<BTreeSet<i64>>
     where
         A: ActiveModelTrait + Clone + Send + Sync,
         S: RevisionSnapshot + Send + Sync,
@@ -225,18 +482,20 @@ impl TableWriter<'_> {
             resolved,
         } = table;
         let target = S::ENTITY_TYPE;
+        let owners = snapshot_owners(FILE_OWNERS, target, S::FIELDS).map_err(Error::msg)?;
+        report.files = (!owners.is_empty()).then(TableFiles::default);
         report.dropped.clone_from(&dropped);
         report.merged = merged;
         let mut left_out = BTreeSet::new();
         for (id, rule) in refused {
             let id = id.get().into();
-            self.refuse_row(target, id, rule, report)?;
+            self.refuse_row(target, RowKey::id(id), rule, report)?;
             left_out.insert(id);
         }
 
         for batch in rows.chunks(BATCH_ROWS) {
-            for id in self.insert_batch(target, batch, report).await? {
-                left_out.insert(id);
+            for index in self.insert_batch(target, batch, report).await? {
+                left_out.insert(batch[index].id.get().into());
             }
         }
         let written: Vec<(i64, &S)> = rows
@@ -253,24 +512,7 @@ impl TableWriter<'_> {
             revisions::append_imported(self.txn, batch).await?;
         }
 
-        let details = import_entry_details(&ImportEntry {
-            source,
-            source_rows: source_ids.len(),
-            rows: written.len(),
-            snapshot_at: self.snapshot_at,
-            resolutions: self.resolutions,
-            resolved: &resolved,
-        });
-        activity_log::record(
-            self.txn,
-            Actor::Import,
-            Entry {
-                entity: Some(EntityRef::table(target)),
-                details: Some(details),
-                ..Entry::new(Action::Import)
-            },
-        )
-        .await?;
+        self.record_entry(report, &resolved).await?;
 
         let auto_increment = self.source.auto_increment_of(source).ok_or_else(|| {
             Error::Message(format!(
@@ -301,31 +543,100 @@ impl TableWriter<'_> {
             next_id: read_back,
         });
         match checked {
-            Ok(checks) => {
-                report.checks = checks;
+            Ok(checks) => report.checks = checks,
+            Err(failure) => {
+                report.checks = failure.checks;
+                return Err(Error::msg(failure));
+            }
+        }
+        if !owners.is_empty() {
+            report.files = Some(self.check_files(&owners, &written)?);
+        }
+        Ok(left_out)
+    }
+
+    /// V4: reads every row of the table back and compares the digest of each
+    /// column of `plan` with the digest of what the step expected, over the
+    /// rows that were written.
+    ///
+    /// - `plan`: the step's expected cells and the read-back.
+    /// - `left_out`: the ids of the legacy rows that were not written.
+    /// - `report`: the table's report, which gains the outcome.
+    async fn check_digests<A>(
+        &self,
+        plan: DigestPlan<<A::Entity as EntityTrait>::Model>,
+        left_out: &BTreeSet<i64>,
+        report: &mut TableReport,
+    ) -> Result<()>
+    where
+        A: ActiveModelTrait + Send + Sync,
+        <A::Entity as EntityTrait>::Model: Send + Sync,
+    {
+        let DigestPlan {
+            mut expected,
+            found,
+        } = plan;
+        expected.retain(|id| !left_out.contains(&id));
+        // The table was empty before the import (§4.2), so every row in it
+        // is one that this step wrote.
+        let rows: FoundRows = A::Entity::find()
+            .all(self.txn)
+            .await?
+            .iter()
+            .map(found)
+            .collect();
+        match verify_digests(report.table, &expected, &rows) {
+            Ok(digests) => {
+                report.digests = Some(digests);
                 Ok(())
             }
             Err(failure) => {
-                report.checks = failure.checks;
+                report.digests = Some(failure.digests.clone());
                 Err(Error::msg(failure))
             }
         }
     }
 
-    /// Records the refusal of row `id` of `table` by `rule` in `report`, and
+    /// V7: looks up every file that the `written` rows name in the columns
+    /// `owners`. The look-ups block the thread, as the path checks before the
+    /// run do: the task's process serves nothing else.
+    fn check_files<S: RevisionSnapshot>(
+        &self,
+        owners: &[FileOwner],
+        written: &[(i64, &S)],
+    ) -> Result<TableFiles> {
+        let mut checked = 0;
+        let mut missing = Vec::new();
+        for (id, snapshot) in written {
+            let snapshot = snapshot_object(*snapshot).map_err(Error::msg)?;
+            for file in stored_files(owners, &snapshot) {
+                checked += 1;
+                let found = file
+                    .path
+                    .map_err(FileProblem::NoFileName)
+                    .and_then(|path| files::look_up(self.storage_root, &path));
+                if let Err(problem) = found {
+                    missing.push(MissingFile {
+                        key: RowKey::id(*id),
+                        owner: file.owner,
+                        problem,
+                    });
+                }
+            }
+        }
+        Ok(TableFiles::new(checked, missing))
+    }
+
+    /// Records the refusal of row `key` of `table` by `rule` in `report`, and
     /// stops an `apply` run there.
     fn refuse_row(
         &self,
         table: &'static str,
-        id: i64,
+        key: RowKey,
         rule: TargetRule,
         report: &mut TableReport,
     ) -> Result<()> {
-        let refusal = RowRefusal {
-            table,
-            key: RowKey::id(id),
-            rule,
-        };
+        let refusal = RowRefusal { table, key, rule };
         let stop = match self.mode {
             Mode::Apply => Err(Error::Message(refusal.stop_message())),
             Mode::DryRun => Ok(()),
@@ -335,40 +646,40 @@ impl TableWriter<'_> {
     }
 
     /// Inserts `batch` into `table`, row by row when the batch as a whole
-    /// fails, and returns the ids of the rows that a dry run left out.
-    async fn insert_batch<A, S>(
+    /// fails, and returns the positions in `batch` of the rows that a dry run
+    /// left out.
+    async fn insert_batch<R>(
         &self,
         table: &'static str,
-        batch: &[EntityRow<A, S>],
+        batch: &[R],
         report: &mut TableReport,
-    ) -> Result<Vec<i64>>
+    ) -> Result<Vec<usize>>
     where
-        A: ActiveModelTrait + Clone + Send + Sync,
-        S: Send + Sync,
+        R: InsertRow + Sync,
     {
         for row in batch {
-            check_every_column_is_set(table, row.id, &row.row)?;
+            check_every_column_is_set(table, &row.key(), row.row())?;
         }
-        let rows: Vec<A> = batch.iter().map(|row| row.row.clone()).collect();
+        let rows: Vec<R::Row> = batch.iter().map(|row| row.row().clone()).collect();
         if insert_in_savepoint(self.txn, rows).await?.is_none() {
             return Ok(Vec::new());
         }
         // Some row of the batch is refused: find every one.
         let mut left_out = Vec::new();
-        for row in batch {
-            let Some(error) = insert_in_savepoint(self.txn, vec![row.row.clone()]).await? else {
+        for (index, row) in batch.iter().enumerate() {
+            let Some(error) = insert_in_savepoint(self.txn, vec![row.row().clone()]).await? else {
                 continue;
             };
-            let id = i64::from(row.id.get());
+            let key = row.key();
             let Some(rule) = refusing_rule(&error) else {
                 // Not a rule of the target: the statement itself failed, so
                 // no mode goes on.
                 return Err(Error::Message(format!(
-                    "writing `{table}` id {id} failed: {error}"
+                    "writing `{table}` {key} failed: {error}"
                 )));
             };
-            self.refuse_row(table, id, rule, report)?;
-            left_out.push(id);
+            self.refuse_row(table, key, rule, report)?;
+            left_out.push(index);
         }
         Ok(left_out)
     }
@@ -378,13 +689,13 @@ impl TableWriter<'_> {
 /// database's default would fill in (data-migration.md §4.3).
 fn check_every_column_is_set<A: ActiveModelTrait>(
     table: &'static str,
-    id: NonZeroU32,
+    key: &RowKey,
     row: &A,
 ) -> Result<()> {
     match <A::Entity as EntityTrait>::Column::iter().find(|column| row.is_not_set(*column)) {
         None => Ok(()),
         Some(column) => Err(Error::Message(format!(
-            "the import step of `{table}` leaves the column `{}` of id {id} unset: set every \
+            "the import step of `{table}` leaves the column `{}` of {key} unset: set every \
              column explicitly, NULL included (data-migration.md §4.3)",
             column.as_str()
         ))),

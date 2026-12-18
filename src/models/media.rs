@@ -71,9 +71,10 @@
 //!   system; no test can show it.
 //!
 //! Why not Loco's `ctx.storage` (`.claude/skills/loco/doctrine.md`, P1): its
-//! disk driver (opendal's `fs` service) renames over an existing file,
-//! follows symbolic links and has no free-space check, and ADR 0015 §6 asks
-//! for the opposite of all three. backend3 configures no storage driver.
+//! disk driver (loco-rs 1.4.0 `storage/drivers/local.rs`) renames over an
+//! existing file, follows symbolic links and has no free-space check, and
+//! ADR 0015 §6 asks for the opposite of all three. backend3 configures no
+//! storage driver.
 //!
 //! The model writes no activity entry and no row: the endpoint stores the
 //! returned [`StoredImage::stored_value`] on its entity, in its own

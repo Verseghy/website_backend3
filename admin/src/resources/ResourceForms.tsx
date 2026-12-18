@@ -15,8 +15,17 @@
  * - A plain save leads to the list from both pages. ra-core's create would
  *   lead to the edit page, which „Mentés és szerkesztés” of the
  *   `SaveToolbar` does.
+ * - A save leads nowhere once the editor has left the page: they may be
+ *   typing somewhere else, and an upload can take a while. ra-core's plain
+ *   save would still call them to the list.
  * - A refusal that no input shows is a notification with the envelope's
  *   `params` filled in (ADR 0021 §4). ra-core's own leaves the placeholders.
+ * - A new record whose images could not be uploaded exists, without them
+ *   (`SavedWithoutImageError`). The create page says so, with the names of the
+ *   files that a gallery misses, and leads to the edit page, where they can be
+ *   chosen again. Its form is gone at once, so
+ *   that it cannot create the record a second time: React may take seconds to
+ *   show the next page on a busy computer.
  * - A record that cannot be read shows why, in the server's Hungarian
  *   message, and leads to the list. ra-core says that the element does not
  *   exist, also when the server cannot be reached. A copy from the list of
@@ -27,7 +36,15 @@
  *   inputs nobody typed into. ra-core leaves the form on the first and
  *   resets every input on the second.
  * - The edit page ends with the history panel, „Előzmények”, which ra-core
- *   does not have (ADR 0011 §8; `history/HistoryPanel.tsx`).
+ *   does not have (ADR 0011 §8; `history/HistoryPanel.tsx`). Its
+ *   „Visszaállítás erre a változatra” loads a revision into the page's form,
+ *   which says so above its inputs (`history/LoadedRevision.tsx`). A form may
+ *   keep some fields as they are (`keepOnRevert`; ADR 0063).
+ * - A save of the edit page states the version of the record that the form's
+ *   values are based on, and one that the server refuses because the record
+ *   was saved again meanwhile keeps what was typed and offers to load the
+ *   newer version or to save over it (`stale-save/StaleSaveScope.tsx`,
+ *   ADR 0064). ra-core has no such check.
  * - The edit page's „Törlés” asks first, and its notice offers the way back
  *   (`trash/TrashButtons.tsx`). The kit's deletes without asking. It shows
  *   only to an account whose access map offers `delete` on the resource.
@@ -35,7 +52,17 @@
  * `resource-forms-usage.test.ts` fails on a screen under `src/resources/` that
  * imports the kit's `Create` or `Edit`.
  */
-import { HttpError, useRedirect, useResourceContext } from "ra-core"
+import {
+  HttpError,
+  useIsMounted,
+  useNotify,
+  useRedirect,
+  useResourceContext,
+  useTranslate,
+  type RaRecord,
+  type RedirectionSideEffect,
+} from "ra-core"
+import { useRef, useState } from "react"
 
 import {
   Create,
@@ -45,11 +72,20 @@ import {
   type EditProps,
   type SimpleFormProps,
 } from "@/components/admin"
+import { SavedWithoutImageError } from "@/data-provider/write-handlers"
+import type { MessageKey } from "@/i18n/keys"
 import { cn } from "@/lib/utils"
 
 import { SaveToolbar } from "./SaveToolbar"
 import { HistoryPanel } from "./history/HistoryPanel"
-import { useNotifyRejection } from "./notify-rejection"
+import {
+  LoadedRevisionNotice,
+  RevisionLoaderContext,
+  type KeptField,
+  type RevisionLoader,
+} from "./history/LoadedRevision"
+import { rejectionValues, useNotifyRejection } from "./notify-rejection"
+import { StaleSaveNotice, StaleSaveScope } from "./stale-save/StaleSaveScope"
 import { MoveToTrashButton } from "./trash/TrashButtons"
 import type { TrashableRecord } from "./trash/TrashDataTable"
 
@@ -69,25 +105,99 @@ function useSaveRejected(): (error: Error) => void {
 }
 
 /**
+ * The `onSuccess` of the pages' plain saves, in place of ra-core's, which
+ * also redirects an editor who has left the page.
+ *
+ * @param notice - the `hu.ts` key of the notice, which shows either way.
+ * @param to - where the save leads: the page's `redirect`.
+ * @param resource - the page's resource.
+ * @returns a function of the record as the server stored it.
+ */
+function useSaved(
+  notice: MessageKey,
+  to: RedirectionSideEffect,
+  resource: string | undefined
+): (saved: RaRecord) => void {
+  const notify = useNotify()
+  const redirect = useRedirect()
+  const isMounted = useIsMounted()
+  return (saved) => {
+    notify(notice, { type: "info", messageArgs: { smart_count: 1 } })
+    if (isMounted.current) {
+      redirect(to, resource, saved.id, saved)
+    }
+  }
+}
+
+/** The notice of a new record whose one image could not be uploaded. */
+const SAVED_WITHOUT_IMAGE: MessageKey = "app.form.image.saved_without"
+
+/** The notice of a new record whose gallery misses files. */
+const SAVED_WITHOUT_FILES: MessageKey = "app.form.gallery.saved_without"
+
+/** The most files that the notice names: a gallery can have a hundred. */
+const NAMED_FILES = 10
+
+/**
  * The create page of a resource.
  *
  * @param props - the kit `Create`'s props, without `mutationMode`, which the
- *   page sets itself; `redirect` defaults to the list, and
- *   `mutationOptions.onError` to the notification of the refusal.
- * @returns the page.
+ *   page sets itself; `redirect` defaults to the list,
+ *   `mutationOptions.onSuccess` to the notice and that redirect, and
+ *   `mutationOptions.onError` to the notification of the refusal, or, for a
+ *   {@link SavedWithoutImageError}, to the way on to the edit page.
+ * @returns the page; without the form once a record was saved without its
+ *   images.
  */
 export function ResourceCreate({
+  redirect: to = "list",
   mutationOptions,
+  children,
   ...props
 }: Omit<CreateProps, "mutationMode">) {
-  const onError = useSaveRejected()
+  const resource = useResourceContext(props)
+  const redirect = useRedirect()
+  const notify = useNotify()
+  const translate = useTranslate()
+  const isMounted = useIsMounted()
+  const onSuccess = useSaved("ra.notification.created", to, resource)
+  const saveRejected = useSaveRejected()
+  const [isSaved, setIsSaved] = useState(false)
+
+  const onError = (error: Error) => {
+    if (!(error instanceof SavedWithoutImageError)) {
+      saveRejected(error)
+      return
+    }
+    const { cause, id, missing } = error
+    const names = missing.slice(0, NAMED_FILES)
+    if (missing.length > NAMED_FILES) {
+      names.push("…")
+    }
+    notify(missing.length === 0 ? SAVED_WITHOUT_IMAGE : SAVED_WITHOUT_FILES, {
+      type: "warning",
+      messageArgs: {
+        names: names.join(", "),
+        reason: translate(cause.message, rejectionValues(cause)),
+      },
+      // It is too long for the usual four seconds.
+      autoHideDuration: 15_000,
+    })
+    if (isMounted.current) {
+      setIsSaved(true)
+      redirect("edit", resource, id)
+    }
+  }
+
   return (
     <Create
-      redirect="list"
       {...props}
+      redirect={to}
       mutationMode="pessimistic"
-      mutationOptions={{ onError, ...mutationOptions }}
-    />
+      mutationOptions={{ onSuccess, onError, ...mutationOptions }}
+    >
+      {isSaved ? null : children}
+    </Create>
   )
 }
 
@@ -97,12 +207,15 @@ export function ResourceCreate({
  * @param props - the kit `Edit`'s props, without those that the page sets
  *   itself (`mutationMode`, `queryOptions`) or that would undo what it does
  *   with a record that cannot be read (`error`, `redirectOnError`).
- *   `redirect` defaults to the list, `mutationOptions.onError` to the
- *   notification of the refusal, and `actions`, beside the title, to „Törlés”,
- *   which leads to the list.
- * @returns the page: the `children`, then the history panel.
+ *   `redirect` defaults to the list, `mutationOptions.onSuccess` to the
+ *   notice and that redirect, `mutationOptions.onError` to the notification
+ *   of the refusal, and `actions`, beside the title, to „Törlés”, which leads
+ *   to the list.
+ * @returns the page: the `children` in the stale-save scope, then the history
+ *   panel.
  */
 export function ResourceEdit({
+  redirect: to = "list",
   mutationOptions,
   children,
   ...props
@@ -113,14 +226,28 @@ export function ResourceEdit({
   const resource = useResourceContext(props)
   const redirect = useRedirect()
   const notifyRejection = useNotifyRejection()
+  const onSuccess = useSaved("ra.notification.updated", to, resource)
   const onError = useSaveRejected()
+  const revisionLoader = useRef<RevisionLoader>(null)
+  // What a save does when its button says nothing, as ra-core would choose.
+  const pageOnSuccess = mutationOptions?.onSuccess ?? onSuccess
+  const pageOnError = mutationOptions?.onError ?? onError
+  // Filled by the stale-save scope: a stored save forgets its refusals.
+  const onStoredRef = useRef<() => void>(undefined)
   return (
     <Edit
-      redirect="list"
       actions={<MoveToTrashButton leadsToList />}
       {...props}
+      redirect={to}
       mutationMode="pessimistic"
-      mutationOptions={{ onError, ...mutationOptions }}
+      mutationOptions={{
+        onError,
+        ...mutationOptions,
+        onSuccess: (...args: Parameters<typeof pageOnSuccess>) => {
+          onStoredRef.current?.()
+          pageOnSuccess(...args)
+        },
+      }}
       queryOptions={{
         // Replaces ra-core's own, which always leaves the page. onSettled
         // does its work, because only that is also given the record that
@@ -137,8 +264,12 @@ export function ResourceEdit({
         },
       }}
     >
-      {children}
-      <HistoryPanel />
+      <RevisionLoaderContext value={revisionLoader}>
+        <StaleSaveScope onStoredRef={onStoredRef} onRejected={pageOnError}>
+          {children}
+        </StaleSaveScope>
+        <HistoryPanel />
+      </RevisionLoaderContext>
     </Edit>
   )
 }
@@ -150,23 +281,46 @@ export function ResourceEdit({
  */
 const KEEP_TYPED_VALUES = { keepDirtyValues: true }
 
+/** The props of {@link ResourceForm}. */
+export interface ResourceFormProps extends Omit<
+  SimpleFormProps,
+  "toolbar" | "resetOptions"
+> {
+  /**
+   * The fields that „Visszaállítás erre a változatra” leaves as the form
+   * holds them, none by default: those that say who sees the record, not what
+   * it holds, such as a post's `published` and `featured` (ADR 0063) and a
+   * page's `published` (ADR 0073). Each with the `label` of its input, if it
+   * has one of its own.
+   */
+  readonly keepOnRevert?: readonly KeptField[]
+}
+
 /**
  * The form of a resource's create and edit pages, with the `SaveToolbar`.
  *
  * @param props - the kit `SimpleForm`'s props, without `toolbar` and
- *   `resetOptions`.
- * @returns the form, wide enough for the toolbar's four buttons in a row.
+ *   `resetOptions`, and `keepOnRevert`.
+ * @returns the form, wide enough for the toolbar's four buttons in a row; on
+ *   an edit page it starts with the notice of a save refused for a newer
+ *   version and the notice of a loaded revision.
  */
 export function ResourceForm({
   className,
+  children,
+  keepOnRevert,
   ...props
-}: Omit<SimpleFormProps, "toolbar" | "resetOptions">) {
+}: ResourceFormProps) {
   return (
     <SimpleForm
       className={cn("max-w-xl", className)}
       {...props}
       resetOptions={KEEP_TYPED_VALUES}
       toolbar={<SaveToolbar />}
-    />
+    >
+      <StaleSaveNotice />
+      <LoadedRevisionNotice keeps={keepOnRevert} />
+      {children}
+    </SimpleForm>
   )
 }

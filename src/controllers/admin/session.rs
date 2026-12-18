@@ -71,13 +71,15 @@
 //! with the admin envelope instead of Loco's body, and without Loco's
 //! ERROR-level `controller_error` log line, because an expired session is
 //! routine. Loco still logs a token that fails validation itself, at
-//! ERROR level (loco-rs 1.2.0 `validate_jwt`). Any other error stays Loco's
-//! `500`: a database failure (also while reading the roles and grants), a
-//! stored role or grant that the code does not know (which the schema rules
-//! out), and an `auth` or `auth.jwt` section that is
-//! missing. An outage must not answer 401, which signs the admin UI out
+//! ERROR level (loco-rs 1.4.0 `validate_jwt`). Any other error is answered
+//! by `crate::controllers::error::loco_error_response` with Loco's `500`: a
+//! database failure (also while reading the roles and grants), whose line
+//! names its kind and constraint and never the values of a row, a stored
+//! role or grant that the code does not know (which the schema rules out),
+//! and an `auth` or `auth.jwt` section that is missing, each with Loco's own
+//! line. An outage must not answer 401, which signs the admin UI out
 //! (ADR 0006, follow-up work). A configured `auth.jwt.secret` that is not
-//! base64 is not one of them: loco-rs 1.2.0 decodes the key inside the
+//! base64 is not one of them: loco-rs 1.4.0 decodes the key inside the
 //! token validation and reports the failure as a token that is not valid,
 //! so every session request answers `401`. ADR 0034 §3 places a boot check
 //! of the JWT secret (base64 of at least 64 bytes) beside the refusal of the
@@ -101,6 +103,7 @@ use loco_rs::{
 use super::error_response;
 use crate::{
     app::clock,
+    controllers::error::loco_error_response,
     domain::{
         authz::AccountGrants,
         session::{
@@ -251,8 +254,9 @@ pub(super) async fn open_session(
     };
     // After the check, so a refused session costs no query. A failure here
     // is a server fault, never a 401, which would sign the admin UI out:
-    // Loco's own answer logs it at ERROR and sends its 500. The model never
-    // answers `EntityNotFound` (Loco's 404) for an account without roles.
+    // `session_refusal_response` logs it at ERROR and sends Loco's 500. The
+    // model never answers `EntityNotFound` (Loco's 404) for an account
+    // without roles.
     let grants = user.grants(&ctx.db).await.map_err(Error::from)?;
     Ok(OpenedSession {
         user,
@@ -270,7 +274,7 @@ pub(super) async fn open_session(
 /// `auth.jwt.location` lists the session cookie first, then the Bearer
 /// header (checked at boot, `crate::domain::session_jwt::check_locations`),
 /// and Loco takes the first location that holds a token, with the same
-/// cookie parser as here (loco-rs 1.2.0 `extract_token`). So a request that
+/// cookie parser as here (loco-rs 1.4.0 `extract_token`). So a request that
 /// sends the session cookie, even beside a Bearer header, is authenticated
 /// by the cookie, and one without it by the Bearer header.
 fn token_carrier(parts: &Parts) -> TokenCarrier {
@@ -327,7 +331,7 @@ pub fn session_limits(ctx: &AppContext) -> Result<SessionLimits> {
 ///
 /// - `claims`: the claims Loco validated.
 ///
-/// loco-rs 1.2.0 keeps `UserClaims::exp` private and has no getter for it,
+/// loco-rs 1.4.0 keeps `UserClaims::exp` private and has no getter for it,
 /// but `UserClaims` derives `Serialize`: serialised, it writes `pid`, `exp`
 /// and the custom claims side by side, which
 /// [`SessionTimes::from_claims`] reads.
@@ -346,9 +350,10 @@ pub fn session_times(claims: &UserClaims) -> Result<SessionTimes> {
     }
 }
 
-/// The `Set-Cookie` value that renews a full `admin` session (ADR 0006 §1):
-/// a new token for `user`, with the session's `auth_time`, that expires as
-/// `renewed` says.
+/// The `Set-Cookie` value that renews a full `admin` session (ADR 0006 §1),
+/// or that turns a `password_change` session into one once the password was
+/// changed (§2): a new token for `user`, with the session's `auth_time`, that
+/// expires as `renewed` says.
 ///
 /// - `user`: the account, as read for this request; the new token carries
 ///   its current `token_version`, which the session check has just found
@@ -379,6 +384,33 @@ pub fn renewed_session_cookie(
     renewed: Renewal,
     ctx: &AppContext,
 ) -> Result<String> {
+    scoped_session_cookie(user, SessionScope::Admin, times, renewed, ctx)
+}
+
+/// The `Set-Cookie` value of a session of `scope` for `user`, with the
+/// `auth_time` of `times`, that expires as `renewed` says: what
+/// [`renewed_session_cookie`] builds for a full session, and what the
+/// sign-in's TOTP step builds for the session that its code opens, a full
+/// or a `password_change` one (ADR 0006 §4), whose `auth_time` is the
+/// password step's.
+///
+/// - `user`: the account; the token carries its current `token_version`.
+/// - `scope`: the session's scope, [`SessionScope::Admin`] or
+///   [`SessionScope::PasswordChange`].
+/// - `times`: the times whose `auth_time` the token keeps.
+/// - `renewed`: the expiry from `crate::domain::session::renewal`.
+/// - `ctx`: the app context, for the `auth.jwt` configuration.
+///
+/// # Errors
+///
+/// Those of [`renewed_session_cookie`].
+pub fn scoped_session_cookie(
+    user: &users::Model,
+    scope: SessionScope,
+    times: SessionTimes,
+    renewed: Renewal,
+    ctx: &AppContext,
+) -> Result<String> {
     let auth_time = DateTime::from_timestamp(times.auth_time, 0).ok_or_else(|| {
         Error::string(&format!(
             "the session's auth_time {} is outside chrono's range",
@@ -386,7 +418,8 @@ pub fn renewed_session_cookie(
         ))
     })?;
     let jwt = ctx.config.get_jwt_config()?;
-    let token = user.generate_session_token(&jwt.secret, renewed.lifetime_secs, auth_time)?;
+    let token =
+        user.generate_session_token(scope, &jwt.secret, renewed.lifetime_secs, auth_time)?;
     session_cookie(&token, renewed.lifetime_secs).map_err(Error::wrap)
 }
 
@@ -493,7 +526,7 @@ pub struct AdminSession<A: AcceptedScopes = AdminScope> {
     pub grants: AccountGrants,
     /// The token's claims as Loco validated them: `pid`, and in its
     /// `claims` map the custom claims, such as the `auth_time` that the
-    /// session refresh needs. loco-rs 1.2.0 keeps `exp` private and has no
+    /// session refresh needs. loco-rs 1.4.0 keeps `exp` private and has no
     /// getter for it; [`session_times`] reads it with `auth_time`.
     pub claims: UserClaims,
     /// Where the request carried the token: the session cookie of a
@@ -547,7 +580,7 @@ where
                  session for this request: mount the route through controllers::admin::routes \
                  with a requirement that needs a session (ADR 0007 §5)"
             );
-            return ready(Err(Error::InternalServerError.into_response()));
+            return ready(Err(loco_error_response(Error::InternalServerError)));
         };
         if !opened.scope.is_in(scopes) {
             tracing::debug!(
@@ -576,12 +609,13 @@ where
 /// `Unauthorized` (no token, a token that fails validation, an account that
 /// the `pid` does not name, or one of the session rules) becomes the admin
 /// `401 unauthorized` envelope; its reason was logged where it arose.
-/// Everything else, a database failure above all, keeps Loco's own answer
-/// and its log line, a `500`.
+/// Everything else, a database failure above all, is a `500` with its log
+/// line from [`loco_error_response`], which names a database failure by its
+/// kind and constraint, never with the values of a row (ADR 0023 §9).
 pub(super) fn session_refusal_response(error: Error) -> Response {
     match error {
         Error::Unauthorized(_) => error_response(ErrorCode::Unauthorized),
-        other => other.into_response(),
+        other => loco_error_response(other),
     }
 }
 
@@ -737,6 +771,8 @@ mod tests {
                 "address": { "max_failures": 20, "window_secs": 900 },
             },
             "password_hashing": { "permits": "auto", "wait_secs": 5 },
+            "job_queue": { "setup_lock_timeout_ms": 2000 },
+            "migrations": { "lock_timeout_ms": 2000 },
             "image_optimisation": {
                 "pixel_budget": 50_000_000,
                 "png": { "threshold_pixels": 6_000_000, "large_preset": 0 },

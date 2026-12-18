@@ -16,10 +16,15 @@
 //! `DELETE /api/admin/labels/{id}` (into the trash) and
 //! `POST /api/admin/labels/{id}/restore` read no body and answer the label
 //! as a [`LabelResponse`]; a restore whose name a live label has taken is
-//! answered with [`restore_name_taken_envelope`].
+//! answered with [`restore_name_taken_envelope`]. Before the delete, the
+//! admin asks `GET /api/admin/labels/{id}/usage`, a [`LabelUsageResponse`],
+//! how many live posts use the label, and before the delete of several
+//! selected labels `GET /api/admin/labels/usage?id=…&id=…`, the same shape,
+//! how many live posts use at least one of them.
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
@@ -48,10 +53,33 @@ pub struct LabelResponse {
     pub name: String,
     /// The label's colour, `#rrggbb` (upper- or lower-case hex digits).
     pub color: String,
+    /// The version of the record that this answer shows, its `updated_at` as an
+    /// RFC 3339 instant in UTC: an update sends it back unchanged as
+    /// `version` (ADR 0064). Compare it only for equality, as text.
+    #[ts(type = "string")]
+    pub version: DateTime<Utc>,
     /// When and by whom it was deleted: only in the list of the trash.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deleted: Option<DeletionResponse>,
+}
+
+/// How many live posts use a label, or at least one of several: what the
+/// question of its delete warns with, „Ezt a címkét N élő bejegyzés
+/// használja.” (parity LBL-04, ADR 0011 §3). The answer of
+/// `GET /api/admin/labels/{id}/usage`, and of
+/// `GET /api/admin/labels/usage?id=…&id=…` for the selected rows of the list.
+// The doc comment above is exported into the TypeScript binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../admin/src/bindings/")]
+pub struct LabelUsageResponse {
+    /// The live posts that carry the label, or at least one of the labels,
+    /// each counted once, drafts included; a post in the trash does not
+    /// count, nor does a label in the trash. Moving a label to the trash
+    /// leaves their links alone, but the public website no longer shows the
+    /// label on them.
+    #[ts(type = "number")]
+    pub live_posts: i64,
 }
 
 /// The body of a label save, `POST /api/admin/labels` (create) and
@@ -142,14 +170,20 @@ mod tests {
     use crate::{domain::labels::COLOR_FIELD, dtos::admin::history::ActorResponse};
 
     #[test]
-    fn a_label_serializes_with_its_three_fields_and_a_trashed_one_with_its_deletion() {
+    fn a_label_serializes_with_its_fields_and_version_and_a_trashed_one_with_its_deletion() {
         let label = LabelResponse {
             id: 7,
             name: "Ünnepség".to_owned(),
             color: "#1E88E5".to_owned(),
+            version: "2026-12-09T08:15:30.123456Z".parse().expect("RFC 3339"),
             deleted: None,
         };
-        let mut json = json!({"id": 7, "name": "Ünnepség", "color": "#1E88E5"});
+        let mut json = json!({
+            "id": 7,
+            "name": "Ünnepség",
+            "color": "#1E88E5",
+            "version": "2026-12-09T08:15:30.123456Z",
+        });
         assert_eq!(serde_json::to_value(&label).expect("serializes"), json);
         let trashed = LabelResponse {
             deleted: Some(DeletionResponse {
@@ -167,6 +201,18 @@ mod tests {
         // ADR 0005 §3: no 64-bit integer becomes a `bigint`.
         let declaration = LabelResponse::decl(&ts_rs::Config::default());
         assert!(declaration.contains("id: number"), "{declaration}");
+        assert!(!declaration.contains("bigint"), "{declaration}");
+    }
+
+    #[test]
+    fn a_usage_is_the_number_of_live_posts_and_a_number_in_typescript() {
+        let usage = LabelUsageResponse { live_posts: 12 };
+        assert_eq!(
+            serde_json::to_value(usage).expect("serializes"),
+            json!({"live_posts": 12})
+        );
+        let declaration = LabelUsageResponse::decl(&ts_rs::Config::default());
+        assert!(declaration.contains("live_posts: number"), "{declaration}");
         assert!(!declaration.contains("bigint"), "{declaration}");
     }
 

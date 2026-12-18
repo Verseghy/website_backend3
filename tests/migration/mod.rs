@@ -3,7 +3,12 @@
 mod activity_log;
 mod authors;
 mod authz;
+mod canteen_days;
+mod colleagues;
+mod dishes;
+mod events;
 mod labels;
+mod menu_items;
 mod pages;
 mod posts;
 mod revisions;

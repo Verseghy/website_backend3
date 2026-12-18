@@ -1,5 +1,6 @@
-//! The sign-in metrics (ADR 0023 §9, PLT-24): failed checks of a password,
-//! the locks they cause, and the attempts that the throttle refuses.
+//! The sign-in metrics (ADR 0023 §9, PLT-24): failed checks of a password, a
+//! two-factor code or a reset link, the locks they cause, and the attempts
+//! that the throttle refuses.
 //!
 //! An address without an account is counted exactly like one with an
 //! account. The activity log has no entry for it, so these counters and the
@@ -20,7 +21,7 @@ use prometheus_client::{
 use crate::domain::throttle::CountedFailure;
 
 /// The `target` label of a lock: an e-mail address, whether an account has
-/// it or not.
+/// it or not, or a reset link.
 const ACCOUNT: Label = [("target", "account")];
 /// The `target` label of a lock: a client address, for IPv6 its /64 network.
 const ADDRESS: Label = [("target", "address")];
@@ -31,11 +32,11 @@ type Label = [(&'static str, &'static str); 1];
 /// The sign-in families. Clones share the same series.
 #[derive(Debug, Clone)]
 pub struct LoginMetrics {
-    /// `login_failures_total`.
+    /// `backend3_login_failures_total`.
     failures: Counter,
-    /// `login_locks_total{target}`.
+    /// `backend3_login_locks_total{target}`.
     locks: Family<Label, Counter>,
-    /// `login_throttled_total`.
+    /// `backend3_login_throttled_total`.
     throttled: Counter,
 }
 
@@ -55,18 +56,20 @@ impl LoginMetrics {
             let _ = metrics.locks.get_or_create(&target);
         }
         registry.register(
-            "login_failures",
-            "Failed password checks that the sign-in throttle counted, with or without an account",
+            "backend3_login_failures",
+            "Failed checks of a password, a two-factor code or a reset link that the sign-in \
+             throttle counted, with or without an account",
             metrics.failures.clone(),
         );
         registry.register(
-            "login_locks",
-            "Locks that failed password checks started, by target: account (an e-mail address, \
-             with or without an account) or address (a client address, or an IPv6 /64 network)",
+            "backend3_login_locks",
+            "Locks that failed checks of a password, a two-factor code or a reset link started, \
+             by target: account (an e-mail address, with or without an account, or a reset \
+             link) or address (a client address, or an IPv6 /64 network)",
             metrics.locks.clone(),
         );
         registry.register(
-            "login_throttled",
+            "backend3_login_throttled",
             "Attempts that the sign-in throttle refused with 429",
             metrics.throttled.clone(),
         );
@@ -108,10 +111,10 @@ mod tests {
         let mut text = String::new();
         encode(&mut text, registry).expect("encodes");
         [
-            "login_failures_total ",
-            r#"login_locks_total{target="account"} "#,
-            r#"login_locks_total{target="address"} "#,
-            "login_throttled_total ",
+            "backend3_login_failures_total ",
+            r#"backend3_login_locks_total{target="account"} "#,
+            r#"backend3_login_locks_total{target="address"} "#,
+            "backend3_login_throttled_total ",
         ]
         .map(|series| {
             let value = text.lines().find_map(|line| line.strip_prefix(series));

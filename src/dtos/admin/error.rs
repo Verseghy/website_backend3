@@ -23,9 +23,11 @@
 //! before the session is opened. `too_many_attempts` answers a sign-in whose
 //! e-mail address is locked after too many failures, or whose client address
 //! has too many recent ones (ADR 0023 §3, ADR 0021 §4's 429 row), with a
-//! `Retry-After` header. `server_busy` answers a request that
-//! got no permit to hash its password in time
-//! (`models::password_hashing`), with a `Retry-After` header too. The seven
+//! `Retry-After` header. `server_busy` answers a sign-in, or another check
+//! of a password, that got no permit to hash it
+//! (`models::password_hashing`) or no database connection
+//! (`models::sign_in_connections`) in time, with a `Retry-After` header too.
+//! The seven
 //! codes of a refused rich-text
 //! body (editor.md §7.6) came with the validator that finds them,
 //! `domain::rich_text::validate_content`, before the post and page writes
@@ -44,24 +46,141 @@
 //! the parameter.
 //!
 //! The shared write contract (the first writes, labels, parity SHR-10 and
-//! SHR-13) adds the four refusals of a field that a create or an update
-//! cannot store: `field_required`, `field_too_long` (`params`: `max`),
-//! `field_invalid_character` and `field_invalid_color`, each a `422` whose
-//! `field` is the request member (`dtos::admin::write`). Every resource's
-//! fields are refused by the same rules, so they are `snake_case`. The label
+//! SHR-13) adds the refusals of a field that a create or an update cannot
+//! store: `field_required`, `field_too_long` (`params`: `max`), with the
+//! page's title `field_too_short` (`params`: `min`),
+//! `field_invalid_character`, `field_invalid_color`, with the first calendar
+//! day (the post's) `field_invalid_day` (`params`: `max_year`), with the
+//! first Europe/Budapest wall time (an event's start) `field_invalid_time`,
+//! since the own
+//! account page `field_invalid_email`, with the first entity image (the
+//! authors') `field_unknown_image` and, with the first field that names other
+//! records (the post's labels, parity POS-H11), `field_unavailable_record`,
+//! each a `422` whose `field` is the request member (`dtos::admin::write`).
+//! Every resource's fields are refused by the same rules, so they are
+//! `snake_case`. So is `invalid_revert_of`, the `422` of an update that names,
+//! as the one it was loaded from, a revision that the record does not have
+//! (ADR 0011 §4), and `record_changed`, the `409` of an update, an image upload
+//! or a state step whose record was saved again after the version that it
+//! is based on (ADR 0064). The label
 //! writes add the first resource rule, `label.name_taken`, the `409` of a
 //! name that a live label already has (ADR 0021 §4's 409 row).
+//!
+//! The post writes add the two `422`s of a save, a draft's too, that lacks
+//! what every post must have: `post.date_required` for the date (ADR 0018
+//! §1.3) and `post.index_image_required` for the index image (parity POS-H13;
+//! ADR 0009, "Post index image"). `post.author_required` is the `422` of a
+//! published post without an author (ADR 0018 §1.3). The writer lock, a
+//! record-level rule (ADR 0018 §1.2), has two `403`s: `post.published_locked`
+//! for publishing a post and for any save of a published one, and
+//! `post.featured_requires_publish` for a changed `featured`. The preview
+//! links (parity POS-H06) add `post.not_draft`, the `409` of a new preview
+//! token for a post that is published: only a draft has a preview link (ADR
+//! 0018 §1.5), whoever asks, so it is no `403` of the writer lock.
+//!
+//! The page writes (parity PAGE-01, PAGE-02; ADR 0018 §2.1, §2.3) add the
+//! `422` `page.slug_invalid`, a typed URL-név that the slug CHECK of the
+//! `pages` table would refuse, and the `409` `page.slug_taken`, a URL-név
+//! that a live page already has: the partial unique index decides, as for
+//! a label's name. Both are the page's own, since no other resource has a
+//! slug. A copy of a page (Clone, ADR 0018 §2.4) adds
+//! `page.clone_slug_taken`, the `409` of a copy whose made slug other saves
+//! took twice at the same moment: a code of its own, because the copy has no
+//! slug input, and its message asks to copy again, not for another URL-név.
+//! The page trash (parity PAGE-01; ADR 0011 §3, §6, ADR 0018 §2.5) adds
+//! `page.has_live_menu_items`, the `409` of a delete while a live menu item
+//! links the page, and `page.has_menu_items`, that of a purge while any menu
+//! item, one in the trash included, does, both naming the items, as the
+//! authors' two codes name the posts; and `page.restore_slug_taken`, the
+//! `409` of a restore whose URL-név a live page has taken meanwhile, which
+//! has no field, as a restore sends none.
+//!
+//! The menu item writes (parity MENU-01, MENU-02; ADR 0018 §3.2) add the
+//! `422`s of the „Információk menü”: `menu.kind_mismatch`, a target field
+//! that the item's kind does not use; `menu.internal_link_invalid` and
+//! `menu.external_link_invalid`, a link that is no path of the site or no
+//! `http` or `https` address; `menu.cycle`, an item under itself or one of
+//! its descendants, which only the moves of the tree can ask for, so no
+//! route of the menu answers it before they come (a create names no item
+//! and an edit no parent); and `menu.max_depth`, an item below the menu's
+//! two levels. A missing or trashed page or parent is the shared
+//! `field_unavailable_record`.
+//!
+//! The move of a menu item among its siblings (MENU-03, ADR 0018 §3.3) adds
+//! `menu.parent_change_unsupported`, the `422` on `parentId` of a move that
+//! names another parent than the item's own, until the move to another
+//! parent, a slice of its own, takes such a move.
+//!
+//! The event writes (parity EVT-02, EVT-03; ADR 0010 point 6) add
+//! `event.ends_before_start`, the `422` of an end before the start, on the
+//! field `ends_at`: the events' own, since no other resource has a start and
+//! an end. A time that the spring change skips is the shared
+//! `field_invalid_time` on its field.
 //!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
 //! It is a code of its own, because its message names the live label and
-//! cannot ask for another name at a field, as `label.name_taken` does.
+//! cannot ask for another name at a field, as `label.name_taken` does. The
+//! authors' trash adds the first refusals for rows that depend on the record
+//! (ADR 0011 §3, §6), `author.has_live_posts` of a delete and
+//! `author.has_posts` of a purge: two codes, because only the second message
+//! speaks of the posts in the trash. The posts' trash adds
+//! `post.restore_author_trashed`, the `409` of a restore while the post's
+//! author is in the trash (ADR 0011 §3), whose message names the author; the
+//! writer lock refuses a delete or a restore of a published post with
+//! `post.published_locked`, as it does a save (ADR 0018 §1.2).
 //!
 //! The own password change adds the two refusals of the password rule
 //! (ADR 0006 §6), `password.too_short` and `password.too_long`
 //! (`dtos::admin::auth::password_rule_envelope`), for every path that sets a
-//! password. A wrong current password there is `invalid_credentials`, with
-//! the `field` `current_password`.
+//! password. The forced change adds `password.unchanged`, the `422` of a new
+//! password that is the current one again (ADR 0061 §1). A wrong current
+//! password there is `invalid_credentials`, with the `field`
+//! `current_password`, and so it is in the own account's save
+//! (`dtos::admin::account`), which adds `user.email_taken`, the `409` of an
+//! e-mail address that another account has.
+//!
+//! Two-factor sign-in on the own account page (ADR 0006 §6) adds the `409`s
+//! of a state that another tab may have changed, `totp.already_enabled`,
+//! `totp.not_enabled` and `totp.not_started`, and the `422`s of a typed code,
+//! `totp.code_malformed` and the set-up's `totp.code_wrong`, and the `422` of a
+//! typed recovery code, `totp.recovery_code_malformed`. A wrong current
+//! password of either change is `invalid_credentials` with the `field`
+//! `current_password` (for the set-up, ADR 0069). A wrong code that should
+//! turn two-factor off is `invalid_credentials` with the `field` `code`, and
+//! a wrong recovery code `invalid_credentials` with the `field`
+//! `recovery_code`, each a failed attempt on the sign-in throttle like a
+//! wrong current password (`dtos::admin::two_factor`).
+//!
+//! The user editor adds `user.own_email`, the `403` of a save that changes the
+//! e-mail address of the account that makes it: that takes the current
+//! password, so it is done in „Fiókom” (ADR 0006 §7). It also adds the `403`s
+//! of the guards on an account's roles and extra grants (ADR 0007 §6):
+//! `user.own_grants`, `user.admin_role`, `user.grant_not_held` and
+//! `user.last_admin` (`dtos::admin::users::grant_refusal_envelope`). The
+//! guards on deactivating an account and activating it are `user.own_state`,
+//! `user.admin_account` and, again, `user.last_admin`
+//! (`dtos::admin::users::state_refusal_envelope`).
+//!
+//! Issuing a credential for another account (ADR 0006 §5) adds the `403`
+//! guards `user.own_credential` (ADR 0062 §1), again `user.admin_account`
+//! (ADR 0007 §6), and `user.more_rights` for an account with a permission
+//! that the issuer lacks (ADR 0062 §2), for which
+//! `crate::domain::authz::check_credential_issue` gives the reason. Clearing
+//! an account's sign-in lock („Zárolás feloldása”) asks the same guards, each
+//! with a code of its own that names the unlock (ADR 0071):
+//! `user.own_unlock`, `user.admin_unlock` and `user.more_rights_unlock`
+//! (`dtos::admin::users::unlock_refusal_envelope`). Using
+//! a reset link adds `reset.invalid_or_expired`, the one `422` of every link
+//! that sets no password. It is no `401`, which tells the admin that a session
+//! ended.
+//!
+//! Resetting another account's two-factor sign-in (ADR 0006 §6) adds the
+//! `403` `user.own_totp_reset`, and refuses with `user.admin_account` and
+//! `user.more_rights` as an issue does, for which
+//! `crate::domain::authz::check_two_factor_reset` gives the reason
+//! (`dtos::admin::users::two_factor_reset_refusal_envelope`). Two-factor that
+//! is off already is the `409` `totp.not_enabled` of the own account page.
 //!
 //! The media library adds the refusals of its paths and new names (parity
 //! FILE-01, ADR 0015 §6): `media.invalid_path`, `media.invalid_name`,
@@ -104,8 +223,11 @@ pub enum ErrorCode {
     /// `401`: the sign-in failed. One code for every reason (a wrong
     /// password, an unknown e-mail address, a deactivated or trashed
     /// account), so the answer does not reveal which accounts exist.
-    /// The own password change answers it for a wrong current password, with
-    /// the `field` `current_password`; the session holds.
+    /// The own password change, the own e-mail address change and turning
+    /// two-factor sign-in on (ADR 0069) or off answer it for a wrong current
+    /// password, with the `field` `current_password`, and turning two-factor
+    /// off for a wrong or used code, with the `field` `code`; the session
+    /// holds.
     InvalidCredentials,
     /// `422`: the request body is not what the endpoint takes. For a JSON
     /// endpoint: not JSON, not sent as `application/json`, or with a field
@@ -144,6 +266,10 @@ pub enum ErrorCode {
     /// valid, so the user is not signed out. A list the account may not see
     /// answers this, never an empty list.
     Forbidden,
+    /// `403`: the e-mail address and the password of a script are right, but
+    /// the account must set a new password first, in the browser (ADR 0006
+    /// §3). Only the scripts' sign-in answers it, and it gives no token.
+    PasswordChangeRequired,
     /// `403`: a write that carries the admin session cookie (or the
     /// two-factor step's cookie) did not come with the admin's own origin in
     /// its `Origin` header: it came from another site or a sibling host, or
@@ -158,9 +284,10 @@ pub enum ErrorCode {
     /// same answer, whatever account it names. The `Retry-After` header says
     /// how many seconds to wait.
     TooManyAttempts,
-    /// `503`: the server is checking as many passwords as it can, so this
-    /// one was not checked, and nothing was done or counted as a failure. The
-    /// `Retry-After` header says how many seconds to wait.
+    /// `503`: the server is checking as many passwords as it can, or has no
+    /// free database connection for another sign-in. Nothing was done or
+    /// counted as a failure, and the answer says nothing about the password.
+    /// The `Retry-After` header says how many seconds to wait.
     ServerBusy,
     /// `422`: the upload is not a JPEG, PNG, GIF or WebP image. Its file
     /// name has another extension or none, or its content is not an image
@@ -222,12 +349,44 @@ pub enum ErrorCode {
     /// limit, counted in characters once trimmed. `field`: the field;
     /// `params`: `max`, the limit.
     FieldTooLong,
+    /// `422`: a text field of a create or an update is shorter than its
+    /// least length, counted in characters once trimmed, but not empty.
+    /// `field`: the field; `params`: `min`, the least length.
+    FieldTooShort,
     /// `422`: a text field of a create or an update holds the character
     /// U+0000, which the database cannot store. `field`: the field.
     FieldInvalidCharacter,
     /// `422`: a colour field of a create or an update is not `#rrggbb`, a
     /// `#` and six hexadecimal digits. `field`: the field.
     FieldInvalidColor,
+    /// `422`: a calendar day of a create or an update cannot be stored: it
+    /// lies after the last year that can be, or is one of the few days before
+    /// 1984 that had no midnight. `field`: the field; `params`: `max_year`,
+    /// the last year.
+    FieldInvalidDay,
+    /// `422`: a Europe/Budapest wall time of a create or an update cannot be
+    /// stored: the clocks skip it when summer time starts (02:00 to 02:59 on
+    /// the last Sunday of March). `field`: the field.
+    FieldInvalidTime,
+    /// `422`: an e-mail address field of a create or an update is no address
+    /// that the sign-in screen takes. `field`: the field.
+    FieldInvalidEmail,
+    /// `422`: an update names an image that is neither the record's own nor
+    /// one of its revisions'. A new image is uploaded first. `field`: the
+    /// field.
+    FieldUnknownImage,
+    /// `422`: a field of a create or an update names a record that does not
+    /// exist or is in the trash. `field`: the field.
+    FieldUnavailableRecord,
+    /// `422`: an update says that its values were loaded from a revision that
+    /// the record does not have. `field`: `revert_of`.
+    InvalidRevertOf,
+    /// `409`: the record was saved again after the version that the update,
+    /// the upload or the state step is based on, so it would replace what
+    /// someone else saved meanwhile (ADR 0064). Nothing was written; the
+    /// editor loads the new version or saves over it on purpose with
+    /// `overwrite`. `field`: none.
+    RecordChanged,
     /// `409`: a live label already has the name, compared without regard to
     /// case; a label in the trash does not count. `field`: `name`;
     /// `params`: `name`, the name as sent, trimmed.
@@ -238,6 +397,173 @@ pub enum ErrorCode {
     /// `name`, the live label's name.
     #[serde(rename = "label.restore_name_taken")]
     LabelRestoreNameTaken,
+    /// `409`: an author cannot be deleted while a post that is not in the
+    /// trash has it, a draft included. `params`: `posts`, the titles of the
+    /// first few, and `count`, how many there are.
+    #[serde(rename = "author.has_live_posts")]
+    AuthorHasLivePosts,
+    /// `409`: an author cannot be deleted for good while any post has it, one
+    /// in the trash included. `params`: as for `author.has_live_posts`.
+    #[serde(rename = "author.has_posts")]
+    AuthorHasPosts,
+    /// `422`: a post save without a date. `field`: `date`.
+    #[serde(rename = "post.date_required")]
+    PostDateRequired,
+    /// `403`: publishing a post, or a save of a published one, also to
+    /// unpublish it, or a move of a published post to the trash or its
+    /// restore, by an account without `publish posts`.
+    #[serde(rename = "post.published_locked")]
+    PostPublishedLocked,
+    /// `403`: a save that changes whether a post is featured, by an account
+    /// without `publish posts`.
+    #[serde(rename = "post.featured_requires_publish")]
+    PostFeaturedRequiresPublish,
+    /// `422`: a save of a post as published without an author, or with one
+    /// that does not exist or is in the trash. `field`: `author_id`.
+    #[serde(rename = "post.author_required")]
+    PostAuthorRequired,
+    /// `422`: a post save without an index image, a draft's too: a create
+    /// without a file, or an edit that sends `null`. `field`: `index_image`.
+    #[serde(rename = "post.index_image_required")]
+    PostIndexImageRequired,
+    /// `409`: a new preview token for a post that is published. Only a draft
+    /// has a preview link; a published post is seen at its public address.
+    #[serde(rename = "post.not_draft")]
+    PostNotDraft,
+    /// `409`: a post cannot be restored from the trash while its author is in
+    /// the trash. `params`: `author`, the author's name.
+    #[serde(rename = "post.restore_author_trashed")]
+    PostRestoreAuthorTrashed,
+    /// `422`: a page's URL-név (slug) holds a character other than the
+    /// lowercase letters `a` to `z`, the digits and `-`. `field`: `slug`.
+    #[serde(rename = "page.slug_invalid")]
+    PageSlugInvalid,
+    /// `409`: a page that is not in the trash already has the URL-név (slug).
+    /// `field`: `slug`; `params`: `slug`, the slug that the save would have
+    /// stored, typed or made from the title.
+    #[serde(rename = "page.slug_taken")]
+    PageSlugTaken,
+    /// `409`: a copy of a page (Clone) whose slug, the source page's with the
+    /// first free number, other saves took meanwhile, twice: the server makes
+    /// it once more after the first refusal (ADR 0018 §2.4). Nothing was
+    /// written, and copying again takes the next free number. `params`:
+    /// `slug`, the slug that the copy would have stored last.
+    #[serde(rename = "page.clone_slug_taken")]
+    PageCloneSlugTaken,
+    /// `409`: a page cannot be moved to the trash while a menu item that is
+    /// not in the trash links it (ADR 0018 §2.5). `params`: `items`, the
+    /// names of the first few items, and `count`, how many there are.
+    #[serde(rename = "page.has_live_menu_items")]
+    PageHasLiveMenuItems,
+    /// `409`: a page cannot be deleted for good while any menu item links
+    /// it, one in the trash included (ADR 0011 §6). `params`: as for
+    /// `page.has_live_menu_items`.
+    #[serde(rename = "page.has_menu_items")]
+    PageHasMenuItems,
+    /// `409`: a page in the trash cannot be restored while a page that is
+    /// not in the trash has its URL-név (slug) (ADR 0011 §3). `params`:
+    /// `slug`, the URL-név of the page in the trash, and `title`, the title of
+    /// the page that has it (ADR 0018 §2.1).
+    #[serde(rename = "page.restore_slug_taken")]
+    PageRestoreSlugTaken,
+    /// `422`: a menu item save sent a value for the target field that its
+    /// kind does not use: a `link` for a `page_link`, or a `page_id` for an
+    /// `internal_link` or an `external_link`. `field`: the field to clear.
+    #[serde(rename = "menu.kind_mismatch")]
+    MenuKindMismatch,
+    /// `422`: the link of an `internal_link` does not start with a single `/`,
+    /// or holds white space or a control character. `field`: `link`.
+    #[serde(rename = "menu.internal_link_invalid")]
+    MenuInternalLinkInvalid,
+    /// `422`: the link of an `external_link` is no absolute `http://` or
+    /// `https://` address with a host, or holds white space. `field`: `link`.
+    #[serde(rename = "menu.external_link_invalid")]
+    MenuExternalLinkInvalid,
+    /// `422`: a menu item would be its own parent, or the child of one of its
+    /// descendants. `field`: `parent_id`. Reserved for the moves of the tree
+    /// (ADR 0018 §3.3): no route answers it yet, because a create names no
+    /// item that could be the parent and an edit never moves one.
+    #[serde(rename = "menu.cycle")]
+    MenuCycle,
+    /// `422`: under the parent, the menu item would be deeper than the two
+    /// levels of the „Információk menü”. `field`: `parent_id`.
+    #[serde(rename = "menu.max_depth")]
+    MenuMaxDepth,
+    /// `422`: a move of a menu item named another parent than the item's own.
+    /// So far a move only reorders an item among its siblings (ADR 0018
+    /// §3.3); the move to another parent comes with its own slice.
+    /// `field`: `parentId`.
+    #[serde(rename = "menu.parent_change_unsupported")]
+    MenuParentChangeUnsupported,
+    /// `422`: an event's end is before its start, compared as instants.
+    /// `field`: `ends_at`.
+    #[serde(rename = "event.ends_before_start")]
+    EventEndsBeforeStart,
+    /// `409`: another account, one in the trash included, already has the
+    /// e-mail address, compared without regard to case. `field`: `email`;
+    /// `params`: `email`, the address as sent, trimmed.
+    #[serde(rename = "user.email_taken")]
+    UserEmailTaken,
+    /// `403`: a save in the user editor that changes the e-mail address of
+    /// the account that makes it. `PUT /api/admin/account` changes that one,
+    /// with the current password. `field`: `email`.
+    #[serde(rename = "user.own_email")]
+    UserOwnEmail,
+    /// `403`: a save in the user editor that changes the roles or the extra
+    /// grants of the account that makes it. `field`: the refused list,
+    /// `roles` or `extra_permissions`, as for the next three.
+    #[serde(rename = "user.own_grants")]
+    UserOwnGrants,
+    /// `403`: a save by an account without the `admin` role that gives or
+    /// takes that role, or changes the roles of an account that holds it.
+    #[serde(rename = "user.admin_role")]
+    UserAdminRole,
+    /// `403`: a save that gives a role or an extra grant with a permission
+    /// that the account that makes it does not hold.
+    #[serde(rename = "user.grant_not_held")]
+    UserGrantNotHeld,
+    /// `403`: the last active, live holder of the `admin` role would lose it
+    /// (`field`: `roles`), be deactivated or be moved to the trash (no
+    /// `field`).
+    #[serde(rename = "user.last_admin")]
+    UserLastAdmin,
+    /// `403`: an account without the `admin` role issued a credential for an
+    /// account that has it, deactivated, activated, deleted or restored such
+    /// an account, or reset its two-factor sign-in.
+    #[serde(rename = "user.admin_account")]
+    UserAdminAccount,
+    /// `403`: an account issued a credential for itself. It changes its own
+    /// password with the current one, at `POST /api/admin/auth/change-password`.
+    #[serde(rename = "user.own_credential")]
+    UserOwnCredential,
+    /// `403`: an account issued a credential for an account that holds a
+    /// permission, through a role or an extra grant, that the issuer does not
+    /// hold, or reset such an account's two-factor sign-in. An admin, or an
+    /// account manager who holds all of them, does it.
+    #[serde(rename = "user.more_rights")]
+    UserMoreRights,
+    /// `403`: an account deactivated, activated or deleted itself.
+    #[serde(rename = "user.own_state")]
+    UserOwnState,
+    /// `403`: an account cleared its own sign-in lock („Zárolás feloldása”,
+    /// `crate::domain::authz::check_unlock`).
+    #[serde(rename = "user.own_unlock")]
+    UserOwnUnlock,
+    /// `403`: an account without the `admin` role cleared the sign-in lock of an
+    /// account that has it („Zárolás feloldása”, ADR 0006 §5, ADR 0007 §6).
+    #[serde(rename = "user.admin_unlock")]
+    UserAdminUnlock,
+    /// `403`: an account cleared the sign-in lock of an account that holds a
+    /// permission, through a role or an extra grant, that it does not hold
+    /// („Zárolás feloldása”, ADR 0071 §2). An admin, or an account manager who
+    /// holds all of them, clears it.
+    #[serde(rename = "user.more_rights_unlock")]
+    UserMoreRightsUnlock,
+    /// `403`: an account reset its own two-factor sign-in. It turns it off on
+    /// its own account page, with the password and a code, at
+    /// `POST /api/admin/account/totp/disable`.
+    #[serde(rename = "user.own_totp_reset")]
+    UserOwnTotpReset,
     /// `422`: a path that is not one of the media library: outside
     /// `uploads/`, or not a plain relative path. `field`: `path` or `parent`.
     #[serde(rename = "media.invalid_path")]
@@ -277,6 +603,42 @@ pub enum ErrorCode {
     /// way. `field`: the new password; `params`: `max`, the limit.
     #[serde(rename = "password.too_long")]
     PasswordTooLong,
+    /// `422`: a forced password change sent the current password as the new
+    /// one, in this or another spelling of its accents. Only a right current
+    /// password gets this answer. `field`: the new password.
+    #[serde(rename = "password.unchanged")]
+    PasswordUnchanged,
+    /// `409`: two-factor sign-in is on already, so a new set-up cannot start
+    /// or be confirmed; it has to be turned off first.
+    #[serde(rename = "totp.already_enabled")]
+    TotpAlreadyEnabled,
+    /// `409`: two-factor sign-in is off already, so there is nothing to turn
+    /// off or to reset.
+    #[serde(rename = "totp.not_enabled")]
+    TotpNotEnabled,
+    /// `409`: no set-up was started, so there is no secret to confirm.
+    #[serde(rename = "totp.not_started")]
+    TotpNotStarted,
+    /// `422`: a code is not six digits, once its white space is dropped.
+    /// `field`: the code.
+    #[serde(rename = "totp.code_malformed")]
+    TotpCodeMalformed,
+    /// `422`: the code that should confirm a set-up is not the new secret's
+    /// code now. `field`: the code.
+    #[serde(rename = "totp.code_wrong")]
+    TotpCodeWrong,
+    /// `422`: a recovery code is not ten characters of its alphabet, once its
+    /// white space and hyphens are dropped (`domain::recovery_codes`).
+    /// `field`: the recovery code.
+    #[serde(rename = "totp.recovery_code_malformed")]
+    TotpRecoveryCodeMalformed,
+    /// `422`: a reset link sets no password. It is unknown, used or expired,
+    /// a newer one replaced it, or the account or its issuer changed
+    /// meanwhile; the body never says which
+    /// (`crate::controllers::admin::credentials::reset_password` says what its
+    /// time shows, and to whom).
+    #[serde(rename = "reset.invalid_or_expired")]
+    ResetInvalidOrExpired,
 }
 
 impl ErrorCode {
@@ -286,7 +648,7 @@ impl ErrorCode {
         match self {
             Self::NotFound => 404,
             // ADR 0021 §4: 401 is "no valid session"; a failed sign-in is one.
-            // A wrong current password of the own password change counts as
+            // A wrong current password of a signed-in account counts as
             // one on the sign-in throttle (ADR 0023 §3), so it answers the
             // same; the admin tells it from an ended session by the code.
             Self::InvalidCredentials | Self::Unauthorized => 401,
@@ -294,13 +656,31 @@ impl ErrorCode {
             // (ADR 0007 §5). ADR 0006 §3 answers a write from a foreign
             // origin with 403 as well (ADR 0044): the session is valid or
             // not looked at, so it is no 401, which would sign the admin out.
-            Self::Forbidden | Self::OriginMismatch => 403,
+            // ADR 0006 §3 gives `password_change_required` its 403.
+            Self::Forbidden
+            | Self::PasswordChangeRequired
+            | Self::OriginMismatch
+            | Self::PostPublishedLocked
+            | Self::PostFeaturedRequiresPublish
+            | Self::UserOwnEmail
+            | Self::UserOwnGrants
+            | Self::UserAdminRole
+            | Self::UserGrantNotHeld
+            | Self::UserLastAdmin
+            | Self::UserAdminAccount
+            | Self::UserOwnCredential
+            | Self::UserMoreRights
+            | Self::UserOwnState
+            | Self::UserOwnUnlock
+            | Self::UserAdminUnlock
+            | Self::UserMoreRightsUnlock
+            | Self::UserOwnTotpReset => 403,
             // ADR 0021 §4's 429 row.
             Self::TooManyAttempts => 429,
             // ADR 0021 §4 has no row for it. 503 Service Unavailable with
             // `Retry-After` (RFC 9110 §15.6.4): a temporary overload, and
             // nothing in the request is wrong (research: DECISIONS
-            // R41 (D183)).
+            // R41 (D183); ADR 0057 §2).
             Self::ServerBusy => 503,
             // ADR 0021 §4 has no row for it; 413 with the JSON envelope
             // follows ADR 0015 §6, whose upload limit answers it (D74).
@@ -342,22 +722,65 @@ impl ErrorCode {
             // (SHR-13).
             | Self::FieldRequired
             | Self::FieldTooLong
+            | Self::FieldTooShort
             | Self::FieldInvalidCharacter
             | Self::FieldInvalidColor
+            | Self::FieldInvalidDay
+            | Self::FieldInvalidTime
+            | Self::FieldInvalidEmail
+            | Self::FieldUnknownImage
+            | Self::FieldUnavailableRecord
+            | Self::InvalidRevertOf
+            | Self::PostDateRequired
+            | Self::PostAuthorRequired
+            | Self::PostIndexImageRequired
+            | Self::PageSlugInvalid
+            | Self::MenuKindMismatch
+            | Self::MenuInternalLinkInvalid
+            | Self::MenuExternalLinkInvalid
+            | Self::MenuCycle
+            | Self::MenuMaxDepth
+            | Self::MenuParentChangeUnsupported
+            | Self::EventEndsBeforeStart
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
             | Self::MediaTypeNotAllowed
             // The password rule (ADR 0006 §6).
             | Self::PasswordTooShort
-            | Self::PasswordTooLong => 422,
+            | Self::PasswordTooLong
+            | Self::PasswordUnchanged
+            // A typed code of two-factor sign-in (ADR 0006 §6).
+            | Self::TotpCodeMalformed
+            | Self::TotpCodeWrong
+            | Self::TotpRecoveryCodeMalformed
+            // A one-time reset link (ADR 0006 §5).
+            | Self::ResetInvalidOrExpired => 422,
             // ADR 0021 §4's 409 row: a uniqueness rule that the stored
-            // labels, or the folder on the volume, decide, not the submitted
-            // value alone.
+            // rows, or the folder on the volume, decide, not the submitted
+            // value alone, and rows that depend on the target.
             Self::LabelNameTaken
             | Self::LabelRestoreNameTaken
+            | Self::AuthorHasLivePosts
+            | Self::AuthorHasPosts
+            | Self::PostNotDraft
+            | Self::PostRestoreAuthorTrashed
+            | Self::PageSlugTaken
+            | Self::PageCloneSlugTaken
+            | Self::PageHasLiveMenuItems
+            | Self::PageHasMenuItems
+            | Self::PageRestoreSlugTaken
+            | Self::UserEmailTaken
             | Self::MediaNameTaken
-            | Self::MediaFileExists => 409,
+            | Self::MediaFileExists
+            // The stored state of the account's two-factor sign-in, which
+            // another tab or browser may have changed meanwhile.
+            // A record saved again since the version that a save is based on
+            // (ADR 0064): the stored row decides, as for a uniqueness rule.
+            | Self::RecordChanged
+            | Self::TotpAlreadyEnabled
+            | Self::TotpNotEnabled
+            | Self::TotpNotStarted => 409,
             // ADR 0021 §4 has no row for it, and ADR 0015 §6 asks only for
             // a clear message. 507 Insufficient Storage (RFC 4918 §11.5):
             // the server cannot store what the request needs, and nothing
@@ -370,6 +793,10 @@ impl ErrorCode {
     /// The English description sent with this code when the caller has no
     /// more specific text.
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a table, not logic: one text per error code, all in one place for review"
+    )]
     pub const fn default_description(self) -> &'static str {
         match self {
             // The same text as Loco's `ErrorDetail` and the public API.
@@ -394,6 +821,9 @@ impl ErrorCode {
             // script with a Bearer token knows that signing in again does
             // not help.
             Self::Forbidden => "The signed-in account may not perform this operation",
+            Self::PasswordChangeRequired => {
+                "The account must set a new password first; sign in to the admin in a browser"
+            }
             Self::OriginMismatch => {
                 "The request does not come from the admin's origin; a write with the session \
                  cookie must carry it in the Origin header"
@@ -402,8 +832,8 @@ impl ErrorCode {
                 "Too many failed attempts; try again after the seconds in the Retry-After header"
             }
             Self::ServerBusy => {
-                "The server is busy and did not check the password; try again after the seconds \
-                 in the Retry-After header"
+                "The server is busy and did not complete the request; try again after the \
+                 seconds in the Retry-After header"
             }
             Self::ImageNotAllowed => "Only JPEG, PNG, GIF and WebP images are accepted",
             Self::ImageTypeMismatch => "The file content does not match its extension",
@@ -428,14 +858,129 @@ impl ErrorCode {
             // fallbacks.
             Self::FieldRequired => "The field is required",
             Self::FieldTooLong => "The field is longer than its limit",
+            Self::FieldTooShort => "The field is shorter than its least length",
             Self::FieldInvalidCharacter => "The field holds a character that cannot be stored",
             Self::FieldInvalidColor => "The colour is not of the form #rrggbb",
+            Self::FieldInvalidDay => "The day cannot be stored",
+            Self::FieldInvalidTime => {
+                "The time cannot be stored: the clocks skip it when summer time starts"
+            }
+            Self::FieldInvalidEmail => "The e-mail address is not valid",
+            Self::FieldUnknownImage => "The record never had this image",
+            Self::FieldUnavailableRecord => {
+                "The field names a record that does not exist or is in the trash"
+            }
+            Self::InvalidRevertOf => "The record has no such revision to revert to",
+            Self::RecordChanged => {
+                "The record was saved again after the version that this save is based on"
+            }
             Self::LabelNameTaken => {
                 "A label that is not in the trash already has this name, compared without regard \
                  to case"
             }
             Self::LabelRestoreNameTaken => {
                 "The label cannot be restored: a live label has its name (compared without case)"
+            }
+            Self::AuthorHasLivePosts => {
+                "The author cannot be deleted: posts that are not in the trash have it"
+            }
+            Self::AuthorHasPosts => {
+                "The author cannot be deleted for good: posts, live or in the trash, have it"
+            }
+            Self::PostDateRequired => "The post's date is required",
+            Self::PostPublishedLocked => {
+                "Publishing a post, and saving, deleting or restoring a published one, need the \
+                 permission `publish posts`"
+            }
+            Self::PostFeaturedRequiresPublish => {
+                "Changing whether a post is featured needs the permission `publish posts`"
+            }
+            // The refusal sends its own text, which names the field
+            // (`dtos::admin::posts`); these are the fallbacks.
+            Self::PostAuthorRequired => "A published post needs an author that is not in the trash",
+            Self::PostIndexImageRequired => "A post needs an index image",
+            Self::PostNotDraft => {
+                "Only a draft has a preview link to replace; the post is published"
+            }
+            Self::PostRestoreAuthorTrashed => {
+                "The post cannot be restored while its author is in the trash; restore the author first"
+            }
+            Self::PageSlugInvalid => {
+                "The slug may hold only the lowercase letters a to z, the digits and hyphens"
+            }
+            Self::PageSlugTaken => "A page that is not in the trash already has this slug",
+            Self::PageCloneSlugTaken => {
+                "Other saves took the slug of the copy meanwhile; nothing was copied, so copy again"
+            }
+            Self::PageHasLiveMenuItems => {
+                "The page cannot be moved to the trash while menu items link it"
+            }
+            Self::PageHasMenuItems => {
+                "The page cannot be deleted for good while menu items, also in the trash, link it"
+            }
+            Self::PageRestoreSlugTaken => {
+                "The page cannot be restored while a page that is not in the trash has its slug"
+            }
+            // The refusal sends its own text, which names the field
+            // (`dtos::admin::menu_items`); these are the fallbacks.
+            Self::MenuKindMismatch => {
+                "The field has a value, but the menu item's kind does not use it"
+            }
+            Self::MenuInternalLinkInvalid => {
+                "An internal link must start with a single / and hold no white space"
+            }
+            Self::MenuExternalLinkInvalid => {
+                "An external link must be an absolute http:// or https:// address with a host"
+            }
+            Self::MenuCycle => {
+                "A menu item cannot be placed under itself or under one of its own items"
+            }
+            Self::MenuMaxDepth => "The menu has at most two levels",
+            Self::MenuParentChangeUnsupported => {
+                "A move keeps the menu item under its own parent: it reorders the item among its siblings"
+            }
+            Self::EventEndsBeforeStart => "The event's end is before its start",
+            Self::UserEmailTaken => {
+                "Another account already has this e-mail address, compared without regard to case"
+            }
+            Self::UserOwnEmail => {
+                "The own e-mail address changes only in the own account, with the current password"
+            }
+            Self::UserOwnGrants => "An account cannot change its own roles or extra grants",
+            Self::UserAdminRole => {
+                "Only a holder of the admin role gives or takes it, or changes the roles of an \
+                 account that holds it"
+            }
+            Self::UserGrantNotHeld => {
+                "A role or an extra grant that gives a permission can be given only by an account \
+                 that holds the permission"
+            }
+            Self::UserLastAdmin => {
+                "The last active admin cannot lose the admin role, be deactivated or be deleted"
+            }
+            Self::UserAdminAccount => {
+                "Only an account with the admin role can do this to an account that has it"
+            }
+            Self::UserOwnCredential => {
+                "No account issues a credential for itself; it changes its own password"
+            }
+            Self::UserMoreRights => {
+                "A credential, or a two-factor sign-in reset, is only for an account whose every \
+                 permission the account that does it holds"
+            }
+            Self::UserOwnState => "An account cannot deactivate, activate or delete itself",
+            Self::UserOwnUnlock => "An account cannot clear its own sign-in lock",
+            Self::UserAdminUnlock => {
+                "Only an account with the admin role can clear the sign-in lock of an account that \
+                 has it"
+            }
+            Self::UserMoreRightsUnlock => {
+                "A sign-in lock can be cleared only for an account whose every permission the \
+                 account that clears it holds"
+            }
+            Self::UserOwnTotpReset => {
+                "An account cannot reset its own two-factor sign-in; it turns it off on its own \
+                 account page"
             }
             Self::MediaInvalidPath => "The path is not one of the media library",
             Self::MediaInvalidName => {
@@ -449,6 +994,18 @@ impl ErrorCode {
             }
             Self::PasswordTooShort => "The new password has fewer than 12 characters",
             Self::PasswordTooLong => "The new password has more than 128 characters",
+            Self::PasswordUnchanged => "The new password is the same as the current one",
+            Self::TotpAlreadyEnabled => {
+                "Two-factor sign-in is on already; turn it off before a new set-up"
+            }
+            Self::TotpNotEnabled => "Two-factor sign-in is off already",
+            Self::TotpNotStarted => "No two-factor set-up was started; start one first",
+            Self::TotpCodeMalformed => "The code is not six digits",
+            Self::TotpCodeWrong => {
+                "The code is not the authenticator app's current code for the new secret"
+            }
+            Self::TotpRecoveryCodeMalformed => "The recovery code is not ten letters and digits",
+            Self::ResetInvalidOrExpired => "The reset link is invalid or has expired",
         }
     }
 }
@@ -532,6 +1089,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a table, not logic: one row per error code, all in one place for review"
+    )]
     fn codes_map_to_statuses() {
         for (code, status, wire) in [
             (ErrorCode::NotFound, 404, "not_found"),
@@ -551,6 +1112,11 @@ mod tests {
             ),
             (ErrorCode::Unauthorized, 401, "unauthorized"),
             (ErrorCode::Forbidden, 403, "forbidden"),
+            (
+                ErrorCode::PasswordChangeRequired,
+                403,
+                "password_change_required",
+            ),
             (ErrorCode::OriginMismatch, 403, "origin_mismatch"),
             (ErrorCode::TooManyAttempts, 429, "too_many_attempts"),
             (ErrorCode::ImageNotAllowed, 422, "image_not_allowed"),
@@ -574,18 +1140,106 @@ mod tests {
             (ErrorCode::SearchInvalidTerm, 422, "search.invalid_term"),
             (ErrorCode::FieldRequired, 422, "field_required"),
             (ErrorCode::FieldTooLong, 422, "field_too_long"),
+            (ErrorCode::FieldTooShort, 422, "field_too_short"),
             (
                 ErrorCode::FieldInvalidCharacter,
                 422,
                 "field_invalid_character",
             ),
             (ErrorCode::FieldInvalidColor, 422, "field_invalid_color"),
+            (ErrorCode::FieldInvalidDay, 422, "field_invalid_day"),
+            (ErrorCode::FieldInvalidTime, 422, "field_invalid_time"),
+            (ErrorCode::FieldInvalidEmail, 422, "field_invalid_email"),
+            (ErrorCode::FieldUnknownImage, 422, "field_unknown_image"),
+            (
+                ErrorCode::FieldUnavailableRecord,
+                422,
+                "field_unavailable_record",
+            ),
+            (ErrorCode::InvalidRevertOf, 422, "invalid_revert_of"),
+            (ErrorCode::RecordChanged, 409, "record_changed"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
             (
                 ErrorCode::LabelRestoreNameTaken,
                 409,
                 "label.restore_name_taken",
             ),
+            (ErrorCode::AuthorHasLivePosts, 409, "author.has_live_posts"),
+            (ErrorCode::AuthorHasPosts, 409, "author.has_posts"),
+            (ErrorCode::PostDateRequired, 422, "post.date_required"),
+            (ErrorCode::PostPublishedLocked, 403, "post.published_locked"),
+            (
+                ErrorCode::PostFeaturedRequiresPublish,
+                403,
+                "post.featured_requires_publish",
+            ),
+            (ErrorCode::PostAuthorRequired, 422, "post.author_required"),
+            (
+                ErrorCode::PostIndexImageRequired,
+                422,
+                "post.index_image_required",
+            ),
+            (ErrorCode::PostNotDraft, 409, "post.not_draft"),
+            (
+                ErrorCode::PostRestoreAuthorTrashed,
+                409,
+                "post.restore_author_trashed",
+            ),
+            (ErrorCode::PageSlugInvalid, 422, "page.slug_invalid"),
+            (ErrorCode::PageSlugTaken, 409, "page.slug_taken"),
+            (ErrorCode::PageCloneSlugTaken, 409, "page.clone_slug_taken"),
+            (
+                ErrorCode::PageHasLiveMenuItems,
+                409,
+                "page.has_live_menu_items",
+            ),
+            (ErrorCode::PageHasMenuItems, 409, "page.has_menu_items"),
+            (
+                ErrorCode::PageRestoreSlugTaken,
+                409,
+                "page.restore_slug_taken",
+            ),
+            (ErrorCode::MenuKindMismatch, 422, "menu.kind_mismatch"),
+            (
+                ErrorCode::MenuInternalLinkInvalid,
+                422,
+                "menu.internal_link_invalid",
+            ),
+            (
+                ErrorCode::MenuExternalLinkInvalid,
+                422,
+                "menu.external_link_invalid",
+            ),
+            (ErrorCode::MenuCycle, 422, "menu.cycle"),
+            (ErrorCode::MenuMaxDepth, 422, "menu.max_depth"),
+            (
+                ErrorCode::MenuParentChangeUnsupported,
+                422,
+                "menu.parent_change_unsupported",
+            ),
+            (
+                ErrorCode::EventEndsBeforeStart,
+                422,
+                "event.ends_before_start",
+            ),
+            (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
+            (ErrorCode::UserOwnEmail, 403, "user.own_email"),
+            (ErrorCode::UserOwnGrants, 403, "user.own_grants"),
+            (ErrorCode::UserAdminRole, 403, "user.admin_role"),
+            (ErrorCode::UserGrantNotHeld, 403, "user.grant_not_held"),
+            (ErrorCode::UserLastAdmin, 403, "user.last_admin"),
+            (ErrorCode::UserAdminAccount, 403, "user.admin_account"),
+            (ErrorCode::UserOwnCredential, 403, "user.own_credential"),
+            (ErrorCode::UserMoreRights, 403, "user.more_rights"),
+            (ErrorCode::UserOwnState, 403, "user.own_state"),
+            (ErrorCode::UserOwnUnlock, 403, "user.own_unlock"),
+            (ErrorCode::UserAdminUnlock, 403, "user.admin_unlock"),
+            (
+                ErrorCode::UserMoreRightsUnlock,
+                403,
+                "user.more_rights_unlock",
+            ),
+            (ErrorCode::UserOwnTotpReset, 403, "user.own_totp_reset"),
             (ErrorCode::MediaInvalidPath, 422, "media.invalid_path"),
             (ErrorCode::MediaInvalidName, 422, "media.invalid_name"),
             (ErrorCode::MediaNameTooLong, 422, "media.name_too_long"),
@@ -598,6 +1252,22 @@ mod tests {
             (ErrorCode::MediaFileExists, 409, "media.file_exists"),
             (ErrorCode::PasswordTooShort, 422, "password.too_short"),
             (ErrorCode::PasswordTooLong, 422, "password.too_long"),
+            (ErrorCode::PasswordUnchanged, 422, "password.unchanged"),
+            (ErrorCode::TotpAlreadyEnabled, 409, "totp.already_enabled"),
+            (ErrorCode::TotpNotEnabled, 409, "totp.not_enabled"),
+            (ErrorCode::TotpNotStarted, 409, "totp.not_started"),
+            (ErrorCode::TotpCodeMalformed, 422, "totp.code_malformed"),
+            (ErrorCode::TotpCodeWrong, 422, "totp.code_wrong"),
+            (
+                ErrorCode::TotpRecoveryCodeMalformed,
+                422,
+                "totp.recovery_code_malformed",
+            ),
+            (
+                ErrorCode::ResetInvalidOrExpired,
+                422,
+                "reset.invalid_or_expired",
+            ),
         ] {
             assert_eq!(code.status(), status, "{code:?}");
             assert_eq!(serde_json::to_value(code).expect("serializes"), json!(wire));
@@ -657,7 +1327,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_invalid_character" | "field_invalid_color" | "label.name_taken" | "label.restore_name_taken" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");
