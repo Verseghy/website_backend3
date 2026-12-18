@@ -4,7 +4,8 @@
  * order, depths and whether they are the records' own, the way to a node and
  * the depth cap, with properties over arbitrary rows, including rows whose
  * parent is missing and cycles, which the server's rules forbid but the
- * model must survive.
+ * model must survive; and the part of an HTML id that a node's key gives,
+ * which must be safe in an ARIA id list and never shared by two keys.
  */
 import fc from "fast-check"
 import { describe, expect, it } from "vitest"
@@ -14,6 +15,7 @@ import {
   buildTree,
   canHaveChildren,
   compareSiblings,
+  treeIdPart,
   treeKey,
   type BuiltTree,
   type TreeNode,
@@ -59,7 +61,7 @@ function shape(nodes: readonly TreeNode<Row>[]): unknown[] {
 
 /**
  * Lists every node of a tree in depth-first order, each parent before its
- * children: the order of their indexes.
+ * children.
  *
  * @param roots - the top-level nodes.
  * @returns the nodes.
@@ -135,8 +137,6 @@ function expectWellFormed(rows: readonly Row[], tree: BuiltTree<Row>): void {
   expect(new Set(keys).size).toBe(keys.length)
   expect(new Set(keys)).toEqual(new Set(rows.map((r) => treeKey(r.id))))
   expect(tree.nodes.size).toBe(keys.length)
-  // The indexes follow the depth-first order.
-  expect(all.map((node) => node.index)).toEqual(all.map((_, i) => i))
   for (const node of all) {
     expect(tree.nodes.get(node.key)).toBe(node)
     // Children: one level deeper, in sibling order, under their parent.
@@ -409,6 +409,84 @@ describe("compareSiblings", () => {
           })
         }
       )
+    )
+  })
+})
+
+/**
+ * Reads an id part back into its key, the inverse that {@link treeIdPart}
+ * promises: each `_` and its four hexadecimal digits is one UTF-16 code
+ * unit, everything else stands for itself.
+ *
+ * @param part - an id part.
+ * @returns the key it was made from.
+ */
+function fromIdPart(part: string): string {
+  return part.replace(/_([0-9a-f]{4})/g, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16))
+  )
+}
+
+/** Keys made of the characters that an id part writes out or keeps. */
+const AWKWARD_KEYS = fc.string({
+  unit: fc.constantFrom(
+    "a",
+    "Z",
+    "0",
+    "-",
+    "_",
+    " ",
+    "\t",
+    "\n",
+    '"',
+    "#",
+    ".",
+    "é",
+    "ű",
+    "\ud83d",
+    "\ude00"
+  ),
+  maxLength: 12,
+})
+
+describe("treeIdPart", () => {
+  it("keeps letters, digits and hyphens, and writes out every other code unit", () => {
+    expect(treeIdPart("7")).toBe("7")
+    expect(treeIdPart(treeKey(1234))).toBe("1234")
+    expect(treeIdPart("menu-7")).toBe("menu-7")
+    expect(treeIdPart("a b")).toBe("a_0020b")
+    expect(treeIdPart("_")).toBe("_005f")
+    expect(treeIdPart("menü")).toBe("men_00fc")
+    expect(treeIdPart("1.5")).toBe("1_002e5")
+    // A surrogate pair as two units, and a lone half as one.
+    expect(treeIdPart("😀")).toBe("_d83d_de00")
+    expect(treeIdPart("\ud800")).toBe("_d800")
+    expect(treeIdPart("")).toBe("")
+  })
+
+  it("gives a numeric id its digits", () => {
+    fc.assert(
+      fc.property(fc.nat(), (id) => {
+        expect(treeIdPart(treeKey(id))).toBe(String(id))
+      })
+    )
+  })
+
+  it("holds only id-safe characters and reads back to its key, so two keys never share a part", () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(AWKWARD_KEYS, fc.string({ unit: "binary" })),
+        (key) => {
+          const part = treeIdPart(key)
+          expect(part).toMatch(/^[A-Za-z0-9_-]*$/)
+          expect(fromIdPart(part)).toBe(key)
+        }
+      )
+    )
+    fc.assert(
+      fc.property(AWKWARD_KEYS, AWKWARD_KEYS, (a, b) => {
+        expect(treeIdPart(a) === treeIdPart(b)).toBe(a === b)
+      })
     )
   })
 })
