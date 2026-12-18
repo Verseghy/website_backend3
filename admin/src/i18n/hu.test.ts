@@ -385,6 +385,16 @@ describe("hu.ts", () => {
     expect(hu.errors.image_animation_too_large).toContain("kicsinyítsd le")
   })
 
+  it("states the whole phone number format in its one refusal", () => {
+    // One code refuses a number of another character and one of the allowed
+    // punctuation alone, such as „-” (research: DECISIONS R59 (D267)), so
+    // the message names the digit that a number needs and the characters it
+    // may hold.
+    const message = hu.errors["site_settings.phone_invalid"]
+    expect(message).toContain("legalább egy számjegy")
+    expect(message).toContain("csak számjegy, szóköz és a + ( ) / - jelek")
+  })
+
   it("keeps the ADR 0011 §8 delete question verbatim, also in an account's", () => {
     // An account's question adds the end of its sessions after the ADR's
     // sentence (ADR 0006 §7), and never replaces it.
