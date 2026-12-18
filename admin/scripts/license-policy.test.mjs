@@ -316,10 +316,12 @@ describe("the committed license-policy.json (ADR 0027)", () => {
     const committed = readCommitted()
     const result = evaluateLicenses(
       tree({
-        // The packages ADR 0027 names, at the versions installed today.
+        // The packages ADR 0027 names, and those added later under its §3
+        // rule, at the production versions installed today.
         "tslib@2.8.1": "0BSD",
         "isexe@3.1.5": "BlueOak-1.0.0",
-        "minimatch@10.2.6": "BlueOak-1.0.0",
+        "minimatch@11.0.12": "BlueOak-1.0.0",
+        "@isaacs/nonrecursive-glob-match@1.1.0": "BlueOak-1.0.0",
         "@fontsource-variable/inter@5.3.0": "OFL-1.1",
         "caniuse-lite@1.0.30001819": "CC-BY-4.0",
         // glob 13 is BlueOak-1.0.0 and already in the installed tree as a
