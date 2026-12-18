@@ -357,6 +357,19 @@ export const hu = {
         saved_without:
           "A mentés sikerült, de a kép feltöltése nem. A képet a szerkesztőoldalon újra kiválaszthatod. %{reason}",
       },
+      // A file of the media library that a record names by its path, such as
+      // a Diáktoll issue's PDF and cover (`LibraryFileInput`); `path` is the
+      // path. Nothing is uploaded here: the picker offers the library's files.
+      library_file: {
+        choose: "Választás a médiatárból",
+        replace: "Csere a médiatárból",
+        remove: "Eltávolítás",
+        // Alternative text of a chosen image.
+        image: "A kiválasztott kép",
+        // A link that opens the chosen file in a tab of its own.
+        open: "Megnyitás",
+        path: "Fájl: %{path}",
+      },
       // The notice above an edit form whose save the server refused because
       // the record was saved again since the form read it (ADR 0064). Both
       // buttons are named in the message: „Újabb változat betöltése” shows
@@ -757,6 +770,70 @@ export const hu = {
       // One dish of the list's cell: its course (`enums.dish_course`) and
       // its name.
       dish: "%{course}: %{name}",
+    },
+    // The site settings (parity NEW-03, ADR 0019 §5): one record, what the
+    // public site's footer shows, which the screen edits in place. It has
+    // no singular: the activity log names the record by its type too.
+    site_settings: {
+      name: "Oldalbeállítások |||| Oldalbeállítások",
+      fields: {
+        address: "Postacím",
+        phones: "Telefonszámok",
+        contact_email: "Kapcsolattartási e-mail-cím",
+        footer_email: "Visszajelzési e-mail-cím",
+        om_identifier: "OM-azonosító",
+      },
+      // The two inputs of one phone number in the list.
+      phone: {
+        number: "Telefonszám",
+        label: "Megnevezés",
+      },
+      help: {
+        phones:
+          "A honlap láblécében ebben a sorrendben jelennek meg. A megnevezés, például „Titkárság”, elhagyható.",
+        contact_email: "A honlap láblécében, az elérhetőségek között látszik.",
+        footer_email:
+          "A honlap láblécének alsó sorában látszik, a honlappal kapcsolatos visszajelzésekhez.",
+        om_identifier:
+          "Hat számjegy, a kezdő nullákkal együtt, például 035992.",
+      },
+    },
+    // The issues of the student paper Diáktoll (parity NEW-04, ADR 0019 §5).
+    diaktoll_issues: {
+      name: "Diáktoll-szám |||| Diáktoll-számok",
+      fields: {
+        title: "Cím",
+        // The issue's calendar day, shown as ADR 0021 §5's date.
+        date: "Dátum",
+        // Files of the media library, named by their paths.
+        pdf: "PDF-fájl",
+        cover_image: "Borítókép",
+        // Published or hidden, shown as `state`; the form's switch is
+        // labelled `state.published`.
+        published: "Állapot",
+      },
+      // What `published` says, in the list and on the form's switch.
+      state: {
+        published: "Közzétéve",
+        hidden: "Rejtett",
+      },
+      // The help texts under the inputs (SHR-08). The files come from the
+      // media library, whose picker needs `manage media` (ADR 0019 §5):
+      // without it the form shows the `*_no_picker` texts, and an empty PDF
+      // field, as on the create page, `pdf_no_picker_empty`.
+      help: {
+        date: "A szám megjelenésének napja. A honlap a legújabb számmal kezdi a listát.",
+        pdf: "Kötelező. Egy PDF-fájl a médiatár „uploads/diaktoll” mappájából vagy annak egy almappájából. Új fájlt előbb a Médiatárba tölts fel.",
+        pdf_no_picker:
+          "Kötelező. Másik PDF-fájlt csak „Médiatár kezelése” jogosultsággal lehet választani.",
+        pdf_no_picker_empty:
+          "Kötelező. PDF-fájlt csak „Médiatár kezelése” jogosultsággal lehet választani, ezért új Diáktoll-számot is csak azzal lehet felvenni.",
+        cover_image:
+          "Nem kötelező. Egy kép a médiatárból, amelyet a honlap a szám mellett mutat.",
+        cover_image_no_picker:
+          "Nem kötelező. Borítóképet csak „Médiatár kezelése” jogosultsággal lehet választani.",
+        published: "A honlap csak a közzétett számokat mutatja.",
+      },
     },
     // The partner banners of the home page (ADR 0019 §5, ADR 0082).
     banners: {
@@ -1728,10 +1805,22 @@ export const hu = {
     // such as a partner banner's.
     field_invalid_link:
       "A link a honlap egy címe legyen, „/” jellel kezdve (például /pages/partnereink), vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel.",
-    // An image that is not a picture of the media library, which only a
-    // stale form or a script sends: the picker offers nothing else.
+    // A file of the media library that a record names by its path, such as
+    // a Diáktoll issue's PDF and cover (`LibraryFileInput`). The first two
+    // come only from a stale form or a script, since the picker offers
+    // nothing else; `folder` is the folder whose files the field takes.
     field_invalid_library_image:
       "Ez nem a médiatár egyik képe. Válassz egy képet a médiatárból!",
+    field_invalid_library_pdf:
+      "Ez nem a médiatár egyik PDF-fájlja. Válassz egy PDF-fájlt a médiatárból!",
+    field_outside_library_folder:
+      "Ide csak a médiatár „%{folder}” mappájából vagy annak almappáiból választhatsz fájlt.",
+    // The file was removed from the library, or renamed, since it was picked.
+    field_missing_library_file:
+      "Ez a fájl már nincs meg a médiatárban. Válassz egy másikat!",
+    // A file whose name ends in .pdf but whose content is no PDF.
+    field_not_pdf:
+      "Ez a fájl nem PDF, csak a neve végződik .pdf-re. Tölts fel egy valódi PDF-fájlt a médiatárba, és azt válaszd!",
     // A save that was loaded from a revision which the record does not have.
     // It belongs to no input, so it is a notification; the button that it
     // names is in the notice above the form (`history.revert.undo`).
@@ -1838,6 +1927,14 @@ export const hu = {
     // An event's end before its start, compared as instants (parity
     // EVT-02).
     "event.ends_before_start": "Az esemény vége nem lehet a kezdete előtt.",
+    // The site settings' own rules (parity NEW-03), each at its input: the
+    // list of phones, one phone's number, the OM identifier.
+    "site_settings.too_many_phones":
+      "Legfeljebb %{max} telefonszám adható meg.",
+    "site_settings.phone_invalid":
+      "A telefonszámban csak számjegy, szóköz és a + ( ) / - jelek lehetnek, például 56/514-953.",
+    "site_settings.om_identifier_invalid":
+      "Az OM-azonosító pontosan hat számjegy, a kezdő nullákkal együtt, például 035992.",
     // The media library's refusals (ADR 0015 §6). `media.name_too_long` gets
     // `max`, a limit in bytes: an accented letter counts as two.
     "media.invalid_path":

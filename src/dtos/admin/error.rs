@@ -57,10 +57,10 @@
 //! authors') `field_unknown_image`, with the first field that names other
 //! records (the post's labels, parity POS-H11), `field_unavailable_record`,
 //! and with the partner banners `field_out_of_range` (`params`: `min` and
-//! `max`) for a whole number, `field_invalid_link` for a link that is no path
-//! of the site and no `http(s)` address, and `field_invalid_library_image`
-//! for an image that is no path of the media library, each a `422` whose
-//! `field` is the request member (`dtos::admin::write`).
+//! `max`) for a whole number and `field_invalid_link` for a link that is no
+//! path of the site and no `http(s)` address, each a `422` whose `field` is
+//! the request member (`dtos::admin::write`); the fields that name a file of
+//! the media library have their own `422`s (below, the Diáktoll issues).
 //! Every resource's fields are refused by the same rules, so they are
 //! `snake_case`. So is `invalid_revert_of`, the `422` of an update that names,
 //! as the one it was loaded from, a revision that the record does not have
@@ -120,6 +120,16 @@
 //! field `ends_at`: the events' own, since no other resource has a start and
 //! an end. A time that the spring change skips is the shared
 //! `field_invalid_time` on its field.
+//!
+//! The Diáktoll issue writes (parity NEW-04; ADR 0019 §5) add the first
+//! fields that name a file of the media library by its path
+//! (`domain::library_refs`), and so the `422`s of such a field, shared by
+//! every resource that gets one (a partner banner's image is the next):
+//! `field_invalid_library_image` and `field_invalid_library_pdf`, a path
+//! that names no image or no PDF of the library; `field_outside_library_folder`
+//! (`params`: `folder`), a file of another folder than the field's; and,
+//! from the file that the server reads, `field_missing_library_file` and
+//! `field_not_pdf`, a PDF that is not there or whose content is no PDF.
 //!
 //! The trash (the first one, the labels') adds `label.restore_name_taken`,
 //! the `409` of a restore whose name a live label has taken (ADR 0011 §3).
@@ -391,9 +401,24 @@ pub enum ErrorCode {
     /// `field`: the field.
     FieldInvalidLink,
     /// `422`: a field that names an image of the media library holds no
-    /// path of one: `uploads/`, then the folders and a file name with an
-    /// image's extension. `field`: the field.
+    /// path of one: `uploads/`, its folders and a file name with an image's
+    /// extension (ADR 0015 §5). `field`: the field.
     FieldInvalidLibraryImage,
+    /// `422`: a field that names a PDF file of the media library holds no
+    /// path of one: `uploads/`, its folders and a file name that ends in
+    /// `.pdf`. `field`: the field.
+    FieldInvalidLibraryPdf,
+    /// `422`: the media library's file is not in the folder that the field
+    /// takes its files from, or one below it. `field`: the field; `params`:
+    /// `folder`, the folder's path, such as `uploads/diaktoll`.
+    FieldOutsideLibraryFolder,
+    /// `422`: the media library has no file at the path that the field
+    /// names, or reaches it only through a symbolic link. `field`: the field.
+    FieldMissingLibraryFile,
+    /// `422`: the media library's file that the field names does not hold a
+    /// PDF: its content does not start with `%PDF-`, whatever its name says.
+    /// `field`: the field.
+    FieldNotPdf,
     /// `422`: an update says that its values were loaded from a revision that
     /// the record does not have. `field`: `revert_of`.
     InvalidRevertOf,
@@ -515,6 +540,19 @@ pub enum ErrorCode {
     /// `field`: `ends_at`.
     #[serde(rename = "event.ends_before_start")]
     EventEndsBeforeStart,
+    /// `422`: a save of the site settings holds more phone numbers than the
+    /// record takes. `field`: `phones`; `params`: `max`, the limit.
+    #[serde(rename = "site_settings.too_many_phones")]
+    SiteSettingsTooManyPhones,
+    /// `422`: a phone number of the site settings holds a character other
+    /// than the digits, the space and `+ ( ) / -`. `field`: the number's
+    /// path, such as `phones.0.number`.
+    #[serde(rename = "site_settings.phone_invalid")]
+    SiteSettingsPhoneInvalid,
+    /// `422`: the OM identifier of the site settings is not exactly six
+    /// digits. `field`: `om_identifier`.
+    #[serde(rename = "site_settings.om_identifier_invalid")]
+    SiteSettingsOmIdentifierInvalid,
     /// `409`: another account, one in the trash included, already has the
     /// e-mail address, compared without regard to case. `field`: `email`;
     /// `params`: `email`, the address as sent, trimmed.
@@ -753,6 +791,10 @@ impl ErrorCode {
             | Self::FieldOutOfRange
             | Self::FieldInvalidLink
             | Self::FieldInvalidLibraryImage
+            | Self::FieldInvalidLibraryPdf
+            | Self::FieldOutsideLibraryFolder
+            | Self::FieldMissingLibraryFile
+            | Self::FieldNotPdf
             | Self::InvalidRevertOf
             | Self::PostDateRequired
             | Self::PostAuthorRequired
@@ -765,6 +807,9 @@ impl ErrorCode {
             | Self::MenuMaxDepth
             | Self::MenuParentChangeUnsupported
             | Self::EventEndsBeforeStart
+            | Self::SiteSettingsTooManyPhones
+            | Self::SiteSettingsPhoneInvalid
+            | Self::SiteSettingsOmIdentifierInvalid
             | Self::MediaInvalidPath
             | Self::MediaInvalidName
             | Self::MediaNameTooLong
@@ -898,6 +943,12 @@ impl ErrorCode {
                 "The link is neither a path of the site nor an absolute http(s) address"
             }
             Self::FieldInvalidLibraryImage => "The field names no image of the media library",
+            Self::FieldInvalidLibraryPdf => "The field names no PDF file of the media library",
+            Self::FieldOutsideLibraryFolder => {
+                "The media library's file is not in the folder that the field takes its files from"
+            }
+            Self::FieldMissingLibraryFile => "The media library has no file at this path",
+            Self::FieldNotPdf => "The file's content is not a PDF",
             Self::InvalidRevertOf => "The record has no such revision to revert to",
             Self::RecordChanged => {
                 "The record was saved again after the version that this save is based on"
@@ -968,6 +1019,11 @@ impl ErrorCode {
                 "A move keeps the menu item under its own parent: it reorders the item among its siblings"
             }
             Self::EventEndsBeforeStart => "The event's end is before its start",
+            Self::SiteSettingsTooManyPhones => "The site settings hold too many phone numbers",
+            Self::SiteSettingsPhoneInvalid => {
+                "A phone number may hold only the digits, spaces and the characters + ( ) / -"
+            }
+            Self::SiteSettingsOmIdentifierInvalid => "The OM identifier must be exactly six digits",
             Self::UserEmailTaken => {
                 "Another account already has this e-mail address, compared without regard to case"
             }
@@ -1058,7 +1114,8 @@ pub struct ErrorEnvelope {
     /// English free text for script clients and logs.
     pub description: String,
     /// The request field the error belongs to, spelt as the DTO serializes
-    /// it, or `null` for an error on the whole request.
+    /// it, or `null` for an error on the whole request. A field of one item
+    /// of a list is named by its path, such as `phones.0.number`.
     pub field: Option<String>,
     /// Named values for the placeholders of the message; `{}` when none.
     #[ts(type = "Record<string, string | number>")]
@@ -1191,6 +1248,22 @@ mod tests {
                 422,
                 "field_invalid_library_image",
             ),
+            (
+                ErrorCode::FieldInvalidLibraryPdf,
+                422,
+                "field_invalid_library_pdf",
+            ),
+            (
+                ErrorCode::FieldOutsideLibraryFolder,
+                422,
+                "field_outside_library_folder",
+            ),
+            (
+                ErrorCode::FieldMissingLibraryFile,
+                422,
+                "field_missing_library_file",
+            ),
+            (ErrorCode::FieldNotPdf, 422, "field_not_pdf"),
             (ErrorCode::InvalidRevertOf, 422, "invalid_revert_of"),
             (ErrorCode::RecordChanged, 409, "record_changed"),
             (ErrorCode::LabelNameTaken, 409, "label.name_taken"),
@@ -1256,6 +1329,21 @@ mod tests {
                 ErrorCode::EventEndsBeforeStart,
                 422,
                 "event.ends_before_start",
+            ),
+            (
+                ErrorCode::SiteSettingsTooManyPhones,
+                422,
+                "site_settings.too_many_phones",
+            ),
+            (
+                ErrorCode::SiteSettingsPhoneInvalid,
+                422,
+                "site_settings.phone_invalid",
+            ),
+            (
+                ErrorCode::SiteSettingsOmIdentifierInvalid,
+                422,
+                "site_settings.om_identifier_invalid",
             ),
             (ErrorCode::UserEmailTaken, 409, "user.email_taken"),
             (ErrorCode::UserOwnEmail, 403, "user.own_email"),
@@ -1362,7 +1450,7 @@ mod tests {
     fn typescript_declarations() {
         assert_eq!(
             ErrorCode::decl(&ts_rs::Config::default()),
-            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
+            r#"type ErrorCode = "not_found" | "invalid_credentials" | "invalid_body" | "body_too_large" | "image_alt_missing" | "image_src_rejected" | "embed_rejected" | "iframe_content" | "content_too_large" | "content_too_deep" | "content_not_normalisable" | "unauthorized" | "forbidden" | "password_change_required" | "origin_mismatch" | "too_many_attempts" | "server_busy" | "image_not_allowed" | "image_type_mismatch" | "image_corrupt" | "image_too_many_pixels" | "image_animation_too_large" | "image_too_many_scans" | "insufficient_storage" | "invalid_page" | "invalid_per_page" | "invalid_sort" | "invalid_order" | "unknown_filter" | "invalid_filter" | "search.term_too_long" | "search.invalid_term" | "field_required" | "field_too_long" | "field_too_short" | "field_invalid_character" | "field_invalid_color" | "field_invalid_day" | "field_invalid_time" | "field_invalid_email" | "field_unknown_image" | "field_unavailable_record" | "field_out_of_range" | "field_invalid_link" | "field_invalid_library_image" | "field_invalid_library_pdf" | "field_outside_library_folder" | "field_missing_library_file" | "field_not_pdf" | "invalid_revert_of" | "record_changed" | "label.name_taken" | "label.restore_name_taken" | "author.has_live_posts" | "author.has_posts" | "post.date_required" | "post.published_locked" | "post.featured_requires_publish" | "post.author_required" | "post.index_image_required" | "post.not_draft" | "post.restore_author_trashed" | "page.slug_invalid" | "page.slug_taken" | "page.clone_slug_taken" | "page.has_live_menu_items" | "page.has_menu_items" | "page.restore_slug_taken" | "menu.kind_mismatch" | "menu.internal_link_invalid" | "menu.external_link_invalid" | "menu.cycle" | "menu.max_depth" | "menu.parent_change_unsupported" | "event.ends_before_start" | "site_settings.too_many_phones" | "site_settings.phone_invalid" | "site_settings.om_identifier_invalid" | "user.email_taken" | "user.own_email" | "user.own_grants" | "user.admin_role" | "user.grant_not_held" | "user.last_admin" | "user.admin_account" | "user.own_credential" | "user.more_rights" | "user.own_state" | "user.own_unlock" | "user.admin_unlock" | "user.more_rights_unlock" | "user.own_totp_reset" | "media.invalid_path" | "media.invalid_name" | "media.name_too_long" | "media.name_taken" | "media.type_not_allowed" | "media.file_exists" | "password.too_short" | "password.too_long" | "password.unchanged" | "totp.already_enabled" | "totp.not_enabled" | "totp.not_started" | "totp.code_malformed" | "totp.code_wrong" | "totp.recovery_code_malformed" | "reset.invalid_or_expired";"#
         );
         let envelope = ErrorEnvelope::decl(&ts_rs::Config::default());
         assert!(envelope.contains("error: ErrorCode"), "{envelope}");

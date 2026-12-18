@@ -123,13 +123,13 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::{
     JSON_BODY_LIMIT, account, activity, auth, authors, authz, banners, canteen_days, colleagues,
-    credentials, dishes, error_response, events, history, labels, media_library, menu_items,
-    origin, pages, post_links, posts,
+    credentials, diaktoll, dishes, error_response, events, history, labels, media_library,
+    menu_items, origin, pages, post_links, posts,
     session::{
         AcceptedScopes, AdminOrPasswordChange, AdminScope, accepted_scopes, open_session,
         passive_refresh_cookie, session_refusal_response, with_passive_refresh,
     },
-    sign_in_lock, totp_reset, totp_step, trash, two_factor, users,
+    sign_in_lock, site_settings, totp_reset, totp_step, trash, two_factor, users,
 };
 use crate::{
     controllers::error::loco_error_response,
@@ -564,8 +564,7 @@ pub fn table() -> Vec<AdminRoute> {
         )
         .serving("colleagues", &[AccessAction::History]),
         // The events (EVT-01 to EVT-03): the list, the record, the create and
-        // the edit and the history, `edit events` (ADR 0007 §4). The trash
-        // adds its routes with its slice.
+        // the edit and the history, `edit events` (ADR 0007 §4).
         AdminRoute::get("/events", events::READ, events::list)
             .serving("events", &[AccessAction::List]),
         AdminRoute::get("/events/{id}", events::READ, events::show)
@@ -574,6 +573,27 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("events", &[AccessAction::Create]),
         AdminRoute::put("/events/{id}", events::WRITE, events::update)
             .serving("events", &[AccessAction::Edit]),
+        // The event trash (EVT-01, EVT-04, NEW-05), as the labels' is: into
+        // the trash and back with `edit events`, and the permanent delete
+        // with the `admin` role (ADR 0007 §2, ADR 0011 §6).
+        AdminRoute::delete("/events/{id}", events::WRITE, events::delete)
+            .serving("events", &[AccessAction::Delete]),
+        AdminRoute::post("/events/{id}/restore", events::WRITE, events::restore)
+            .serving("events", &[AccessAction::Restore]),
+        AdminRoute::post("/events/{id}/purge", events::PURGE, events::purge)
+            .serving("events", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/events/delete",
+            events::WRITE,
+            trash::delete_ids::<events::EventTrash>,
+        )
+        .serving("events", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/events/restore",
+            events::WRITE,
+            trash::restore_ids::<events::EventTrash>,
+        )
+        .serving("events", &[AccessAction::Restore]),
         AdminRoute::get(
             "/events/{id}/revisions",
             events::HISTORY,
@@ -685,6 +705,94 @@ pub fn table() -> Vec<AdminRoute> {
             .serving("canteen_days", &[AccessAction::List]),
         AdminRoute::get("/canteen-days/{id}", canteen_days::READ, canteen_days::show)
             .serving("canteen_days", &[AccessAction::Show]),
+        // The site settings (NEW-03): the one record and its save, every
+        // route `edit site settings` (ADR 0007 §4), the history included
+        // (ADR 0011 §8). No create and no delete: the record cannot be
+        // deleted, and the first save writes it.
+        AdminRoute::get("/site-settings", site_settings::READ, site_settings::show)
+            .serving("site_settings", &[AccessAction::List]),
+        AdminRoute::put(
+            "/site-settings",
+            site_settings::WRITE,
+            site_settings::update,
+        )
+        .serving("site_settings", &[AccessAction::Edit]),
+        AdminRoute::get(
+            "/site-settings/{id}/revisions",
+            site_settings::HISTORY,
+            history::revisions::<models::site_settings::Entity>,
+        )
+        .serving("site_settings", &[AccessAction::History]),
+        AdminRoute::get(
+            "/site-settings/{id}/revisions/{no}",
+            site_settings::HISTORY,
+            history::revision::<models::site_settings::Entity>,
+        )
+        .serving("site_settings", &[AccessAction::History]),
+        AdminRoute::get(
+            "/site-settings/{id}/activity",
+            site_settings::HISTORY,
+            history::activity::<models::site_settings::Entity>,
+        )
+        .serving("site_settings", &[AccessAction::History]),
+        // The Diáktoll issues (NEW-04, ADR 0019 §5): every route `edit
+        // diaktoll` but the permanent delete, which asks for the `admin` role
+        // (ADR 0007 §2, §4), under the table's name `diaktoll_issues` in the
+        // access map and the hyphenated `/diaktoll-issues` here. Their files
+        // are picked in the media library, whose own routes ask for `manage
+        // media` (`diaktoll` says why these do not).
+        AdminRoute::get("/diaktoll-issues", diaktoll::READ, diaktoll::list)
+            .serving("diaktoll_issues", &[AccessAction::List]),
+        AdminRoute::get("/diaktoll-issues/{id}", diaktoll::READ, diaktoll::show)
+            .serving("diaktoll_issues", &[AccessAction::Show]),
+        AdminRoute::post("/diaktoll-issues", diaktoll::WRITE, diaktoll::create)
+            .serving("diaktoll_issues", &[AccessAction::Create]),
+        AdminRoute::put("/diaktoll-issues/{id}", diaktoll::WRITE, diaktoll::update)
+            .serving("diaktoll_issues", &[AccessAction::Edit]),
+        AdminRoute::delete("/diaktoll-issues/{id}", diaktoll::WRITE, diaktoll::delete)
+            .serving("diaktoll_issues", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/diaktoll-issues/{id}/restore",
+            diaktoll::WRITE,
+            diaktoll::restore,
+        )
+        .serving("diaktoll_issues", &[AccessAction::Restore]),
+        AdminRoute::post(
+            "/diaktoll-issues/{id}/purge",
+            diaktoll::PURGE,
+            diaktoll::purge,
+        )
+        .serving("diaktoll_issues", &[AccessAction::Purge]),
+        AdminRoute::post(
+            "/diaktoll-issues/delete",
+            diaktoll::WRITE,
+            trash::delete_ids::<diaktoll::DiaktollTrash>,
+        )
+        .serving("diaktoll_issues", &[AccessAction::Delete]),
+        AdminRoute::post(
+            "/diaktoll-issues/restore",
+            diaktoll::WRITE,
+            trash::restore_ids::<diaktoll::DiaktollTrash>,
+        )
+        .serving("diaktoll_issues", &[AccessAction::Restore]),
+        AdminRoute::get(
+            "/diaktoll-issues/{id}/revisions",
+            diaktoll::HISTORY,
+            history::revisions::<models::diaktoll_issues::Entity>,
+        )
+        .serving("diaktoll_issues", &[AccessAction::History]),
+        AdminRoute::get(
+            "/diaktoll-issues/{id}/revisions/{no}",
+            diaktoll::HISTORY,
+            history::revision::<models::diaktoll_issues::Entity>,
+        )
+        .serving("diaktoll_issues", &[AccessAction::History]),
+        AdminRoute::get(
+            "/diaktoll-issues/{id}/activity",
+            diaktoll::HISTORY,
+            history::activity::<models::diaktoll_issues::Entity>,
+        )
+        .serving("diaktoll_issues", &[AccessAction::History]),
         // The read-only roles and permissions lists (RBAC-03, RBAC-04):
         // `edit users` (ADR 0007 §4).
         AdminRoute::get("/roles", authz::READ, authz::roles)
@@ -1483,6 +1591,47 @@ mod tests {
     }
 
     #[test]
+    fn diaktoll_issues_are_edited_with_edit_diaktoll_and_purged_by_admins() {
+        // ADR 0007 §2, §4: `edit diaktoll` for every route but the permanent
+        // delete, which asks for the `admin` role; the access map names the
+        // table, the routes the hyphenated path.
+        use crate::domain::authz::Permission;
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/diaktoll"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                assert!(
+                    route
+                        .serves()
+                        .iter()
+                        .all(|served| served.resource == "diaktoll_issues"),
+                    "{}",
+                    route.path()
+                );
+                (route.method().clone(), route.path(), route.requirement())
+            })
+            .collect();
+        let edit = Requirement::Permission(Permission::EditDiaktoll);
+        let expected = [
+            (Method::GET, "", edit),
+            (Method::GET, "/{id}", edit),
+            (Method::POST, "", edit),
+            (Method::PUT, "/{id}", edit),
+            (Method::DELETE, "/{id}", edit),
+            (Method::POST, "/{id}/restore", edit),
+            (Method::POST, "/{id}/purge", Requirement::AdminRole),
+            (Method::POST, "/delete", edit),
+            (Method::POST, "/restore", edit),
+            (Method::GET, "/{id}/revisions", edit),
+            (Method::GET, "/{id}/revisions/{no}", edit),
+            (Method::GET, "/{id}/activity", edit),
+        ]
+        .map(|(method, path, asks)| (method, format!("/api/admin/diaktoll-issues{path}"), asks));
+        assert_eq!(declared, expected);
+    }
+
+    #[test]
     fn every_user_route_asks_for_edit_users_and_the_purge_for_admins() {
         // ADR 0007 §4, §5; the permanent delete, the anonymisation, asks for
         // the `admin` role (ADR 0007 §2, ADR 0011 §6).
@@ -1664,11 +1813,12 @@ mod tests {
     }
 
     #[test]
-    fn events_are_read_and_written_with_edit_events_only() {
+    fn event_routes_ask_for_edit_events_and_the_purge_for_admins() {
         // ADR 0007 §4: the events row asks `edit events` for every
-        // operation, the secretary's permission; no picker reads them.
+        // operation, the secretary's permission, but the permanent delete,
+        // which is the `admin` role's (ADR 0007 §2, ADR 0011 §6); no picker
+        // reads them.
         use crate::domain::authz::Permission;
-        let edit = Requirement::Permission(Permission::EditEvents);
         let declared: Vec<_> = table()
             .iter()
             .filter(|route| route.path().starts_with("/api/admin/events"))
@@ -1682,74 +1832,54 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(
-            declared,
-            [
-                (
-                    Method::GET,
-                    "/api/admin/events".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::List],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/events/{id}".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::Show],
-                    }],
-                ),
-                (
-                    Method::POST,
-                    "/api/admin/events".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::Create],
-                    }],
-                ),
-                (
-                    Method::PUT,
-                    "/api/admin/events/{id}".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::Edit],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/events/{id}/revisions".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::History],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/events/{id}/revisions/{no}".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::History],
-                    }],
-                ),
-                (
-                    Method::GET,
-                    "/api/admin/events/{id}/activity".to_owned(),
-                    edit,
-                    vec![ServedAccess {
-                        resource: "events",
-                        actions: &[AccessAction::History],
-                    }],
-                ),
-            ]
-        );
+        let edit = Requirement::Permission(Permission::EditEvents);
+        let expected = [
+            (Method::GET, "", edit, &[AccessAction::List]),
+            (Method::GET, "/{id}", edit, &[AccessAction::Show]),
+            (Method::POST, "", edit, &[AccessAction::Create]),
+            (Method::PUT, "/{id}", edit, &[AccessAction::Edit]),
+            (Method::DELETE, "/{id}", edit, &[AccessAction::Delete]),
+            (
+                Method::POST,
+                "/{id}/restore",
+                edit,
+                &[AccessAction::Restore],
+            ),
+            (
+                Method::POST,
+                "/{id}/purge",
+                Requirement::AdminRole,
+                &[AccessAction::Purge],
+            ),
+            (Method::POST, "/delete", edit, &[AccessAction::Delete]),
+            (Method::POST, "/restore", edit, &[AccessAction::Restore]),
+            (
+                Method::GET,
+                "/{id}/revisions",
+                edit,
+                &[AccessAction::History],
+            ),
+            (
+                Method::GET,
+                "/{id}/revisions/{no}",
+                edit,
+                &[AccessAction::History],
+            ),
+            (
+                Method::GET,
+                "/{id}/activity",
+                edit,
+                &[AccessAction::History],
+            ),
+        ]
+        .map(|(method, path, asks, actions)| {
+            let served = vec![ServedAccess {
+                resource: "events",
+                actions,
+            }];
+            (method, format!("/api/admin/events{path}"), asks, served)
+        });
+        assert_eq!(declared, expected);
     }
 
     #[test]
@@ -1926,6 +2056,68 @@ mod tests {
                     Method::GET,
                     "/api/admin/dishes/{id}/activity".to_owned(),
                     canteens,
+                    served(&[AccessAction::History]),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_site_settings_are_read_and_saved_with_edit_site_settings_and_never_deleted() {
+        // ADR 0007 §4: `edit site settings` covers every route of the one
+        // record, which has no create and no delete (ADR 0011 §1).
+        use crate::domain::authz::Permission;
+        let settings = Requirement::Permission(Permission::EditSiteSettings);
+        let declared: Vec<_> = table()
+            .iter()
+            .filter(|route| route.path().starts_with("/api/admin/site-settings"))
+            .map(|route| {
+                assert_eq!(route.scopes(), [SessionScope::Admin], "{}", route.path());
+                (
+                    route.method().clone(),
+                    route.path(),
+                    route.requirement(),
+                    route.serves().to_vec(),
+                )
+            })
+            .collect();
+        let served = |actions: &'static [AccessAction]| {
+            vec![ServedAccess {
+                resource: "site_settings",
+                actions,
+            }]
+        };
+        assert_eq!(
+            declared,
+            [
+                (
+                    Method::GET,
+                    "/api/admin/site-settings".to_owned(),
+                    settings,
+                    served(&[AccessAction::List]),
+                ),
+                (
+                    Method::PUT,
+                    "/api/admin/site-settings".to_owned(),
+                    settings,
+                    served(&[AccessAction::Edit]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/site-settings/{id}/revisions".to_owned(),
+                    settings,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/site-settings/{id}/revisions/{no}".to_owned(),
+                    settings,
+                    served(&[AccessAction::History]),
+                ),
+                (
+                    Method::GET,
+                    "/api/admin/site-settings/{id}/activity".to_owned(),
+                    settings,
                     served(&[AccessAction::History]),
                 ),
             ]

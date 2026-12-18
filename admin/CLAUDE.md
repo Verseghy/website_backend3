@@ -40,13 +40,17 @@ ADR 0005 (bindings) before changing anything here.
   `src/resources/media/MediaLibraryPicker.tsx` with the kinds it takes, and
   stores the picked entry's `src`, never its `public_url` (ADR 0015 §3). Its
   `refuse` shows why a file of those kinds cannot be used. A record field
-  that the server keeps as the file's path in the library, such as a partner
-  banner's image, is a `LibraryImageInput`
-  (`src/resources/LibraryImageInput.tsx`) instead: it stores the picked
-  entry's `id`, the path below `uploads/`, and shows the image from
-  `/storage/` (`libraryFileSrc`); without `manage media` it offers no picker
-  and its help text says so, with a text of its own for a form that holds no
-  image yet, such as a create page.
+  that names a file of the library (a Diáktoll issue's PDF and cover, a
+  partner banner's image) is a `LibraryFileInput`
+  (`src/resources/LibraryFileInput.tsx`) instead, which
+  stores the entry's `id`, its path below `uploads/`, as the server's
+  `domain::library_refs` takes it, and shows it, an image or a link that
+  opens the file, through `libraryFileSrc` of
+  `src/resources/library-files.ts`. It offers the picker only to an account
+  that may list the library (`manage media`, ADR 0019 §5); without it, the
+  field shows the stored file and keeps it, and an empty one, as on a create
+  page, can say that such an account cannot add the record
+  (`noPickerEmptyHelperText`).
   Beside ra-core's methods the provider has backend3's own (ADR 0011 §8),
   so far a record's history, `getRevisions`, `getRevisionFields` and
   `getActivity` (`src/data-provider/history-methods.ts`), registered with
@@ -224,7 +228,20 @@ ADR 0005 (bindings) before changing anything here.
   whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
-  access gates. A colour is a `ColorInput`. A field that names other records
+  access gates. A single record that cannot be created or deleted, the site
+  settings (`src/resources/site-settings/`), is edited in place: its
+  `<Resource>` has only `list`, with `hasEdit`, and the list's page is a
+  `ResourceEdit` of record 1 around a `ResourceForm inPlace`, whose toolbar is
+  one „Mentés” that stays on the page; ra-core's list route also matches the
+  edit address that the activity log links. The record has no field that
+  names it, so its `recordRepresentation` is a function that answers the
+  resource's name: with it the activity log's type filter offers the
+  resource, as it offers every resource with a representation (recipe 14
+  step 3 of the project skill). Its routes have no id, so its
+  handlers give `createWriteHandlers` a `recordPath`. A refusal of one item's
+  field in a list input names it by its dotted path (`phones.1.number`), and
+  `createWriteHandlers` shows it at that input when the save sent that item.
+  A colour is a `ColorInput`. A field that names other records
   by id is a `RecordPicker` (`src/resources/RecordPicker.tsx`), not the kit's
   autocomplete inputs, which hide an id whose record is in the trash. An
   account's roles and extra permissions are the checklists of

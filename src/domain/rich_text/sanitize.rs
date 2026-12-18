@@ -1,4 +1,4 @@
-//! The [`Sanitizer`]: ammonia 4.2.5 configured from the content-v1 tables,
+//! The [`Sanitizer`]: ammonia 4.2.6 configured from the content-v1 tables,
 //! the structural pass, the fixed-point loop around both, the
 //! [`SanitizedHtml`] type, and the removal report of each run (editor.md
 //! §7.2, §7.5, ADR 0013 §5).
@@ -360,7 +360,7 @@ fn fixed_point(
 }
 
 /// The ammonia builder for content-v1 (the sketch of editor.md §7.2, pinned
-/// against ammonia 4.2.5): [`allow_list`] plus the attribute filter.
+/// against ammonia 4.2.6): [`allow_list`] plus the attribute filter.
 fn builder(policy: Arc<SanitizePolicy>) -> Builder<'static> {
     let mut builder = allow_list();
     builder.attribute_filter(move |element, attribute, value| {
@@ -814,8 +814,8 @@ mod tests {
         // root is unwrapped, so the `iframe`, still in the root's namespace,
         // becomes a child of the integration point. Up to 4.2.4 ammonia kept
         // it with its comment, which HTML reads as raw text ending at
-        // `</iframe>`, followed by a live `img`; 4.2.5 removes it with its
-        // content. This fails if the pin ever moves back to a version
+        // `</iframe>`, followed by a live `img`; from 4.2.5 on it removes it
+        // with its content. This fails if the pin ever moves back to a version
         // without the fix (editor.md §13.6, "Pinned ammonia behaviour").
         const PAYLOAD: &str = "<iframe><!--</iframe><img src onerror=alert(1)>-->";
         for point in ["mi", "mo", "mn", "ms", "mtext"] {

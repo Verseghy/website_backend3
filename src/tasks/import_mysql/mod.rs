@@ -51,9 +51,10 @@
 //!    steps in the insert order of data-migration.md §4.3, so far the accounts
 //!    with their roles and grants ([`accounts`], with V10), the authors
 //!    ([`authors`]), the labels ([`labels`], with D8's merge of duplicate
-//!    names) and the posts without their bodies and labels ([`posts`], with
+//!    names), the posts without their bodies and labels ([`posts`], with
 //!    the gallery, date and preview-token rules of §6.1, after D1 and D5
-//!    resolve the dates that are one day early or the 1970 sentinel). A
+//!    resolve the dates that are one day early or the 1970 sentinel) and the
+//!    colleagues ([`colleagues`], whose photos V7 looks for). A
 //!    step builds the target rows with pure functions and hands them to the
 //!    shared [`writer`], which writes them with their revisions and activity
 //!    entry, sets the sequence, runs the checks V1 to V3 (and V4 for the
@@ -83,6 +84,7 @@
 
 pub mod accounts;
 pub mod authors;
+pub mod colleagues;
 pub mod expected_schema;
 pub mod files;
 pub mod labels;
@@ -252,12 +254,14 @@ pub async fn run(
         let legacy_authors = authors::decode(&read)?;
         let legacy_labels = labels::decode(&read)?;
         let legacy_posts = posts::decode(&read)?;
+        let legacy_colleagues = colleagues::decode(&read)?;
         // In the insert order of data-migration.md §4.3. The labels step
         // returns D8's merge map, which the `post_labels` step will take.
         accounts::import(&writer, &legacy_accounts, Uuid::new_v4, parts).await?;
         authors::import(&writer, &legacy_authors, parts).await?;
         labels::import(&writer, &detector, &legacy_labels, parts).await?;
         posts::import(&writer, &detector, &legacy_posts, new_preview_token, parts).await?;
+        colleagues::import(&writer, &legacy_colleagues, parts).await?;
         // Last, so that a dry run has gone through every step before it
         // fails on the problems it collected (`apply` stopped at the first),
         // and V7 over every table before a missing file fails either mode.

@@ -1682,6 +1682,236 @@
       "expected": false
     },
     {
+      "name": "edit site settings alone opens the site settings",
+      "permissions": ["edit site settings"],
+      "is_admin": false,
+      "resource": "site_settings",
+      "action": "list",
+      "record": null,
+      "access": ["list", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit site settings alone edits the site settings",
+      "permissions": ["edit site settings"],
+      "is_admin": false,
+      "resource": "site_settings",
+      "action": "edit",
+      "record": { "id": 1 },
+      "access": ["list", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit site settings alone reads the site settings' history",
+      "permissions": ["edit site settings"],
+      "is_admin": false,
+      "resource": "site_settings",
+      "action": "history",
+      "record": { "id": 1 },
+      "access": ["list", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "the admin role edits the site settings",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "site_settings",
+      "action": "edit",
+      "record": { "id": 1 },
+      "access": ["list", "edit", "history"],
+      "expected": true
+    },
+    {
+      "name": "view logs alone reads no site settings' history",
+      "permissions": ["view logs"],
+      "is_admin": false,
+      "resource": "site_settings",
+      "action": "history",
+      "record": { "id": 1 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a secretary edits no site settings",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "site_settings",
+      "action": "edit",
+      "record": { "id": 1 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the site settings are edited, never shown apart",
+      "permissions": ["edit site settings"],
+      "is_admin": false,
+      "resource": "site_settings",
+      "action": "show",
+      "record": { "id": 1 },
+      "access": ["list", "edit", "history"],
+      "expected": false
+    },
+    {
+      "name": "the site settings are never created by hand",
+      "permissions": ["edit site settings"],
+      "is_admin": false,
+      "resource": "site_settings",
+      "action": "create",
+      "record": null,
+      "access": ["list", "edit", "history"],
+      "expected": false
+    },
+    {
+      "name": "the site settings are never deleted, even by the admin role",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "site_settings",
+      "action": "delete",
+      "record": { "id": 1 },
+      "access": ["list", "edit", "history"],
+      "expected": false
+    },
+    {
+      "name": "edit diaktoll alone lists the Diáktoll issues",
+      "permissions": ["edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "list",
+      "record": null,
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit diaktoll alone edits an issue",
+      "permissions": ["edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "edit",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit diaktoll alone moves an issue to the trash",
+      "permissions": ["edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "delete",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit diaktoll with manage media restores an issue",
+      "permissions": ["manage media", "edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "restore",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit diaktoll alone may not purge an issue",
+      "permissions": ["edit diaktoll"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": false
+    },
+    {
+      "name": "the admin role may purge an issue",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "diaktoll_issues",
+      "action": "purge",
+      "record": { "id": 7 },
+      "access": [
+        "list",
+        "show",
+        "create",
+        "edit",
+        "delete",
+        "restore",
+        "purge",
+        "history"
+      ],
+      "expected": true
+    },
+    {
+      "name": "manage media alone lists no Diáktoll issues",
+      "permissions": ["manage media"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "list",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "a secretary creates no Diáktoll issue",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "diaktoll_issues",
+      "action": "create",
+      "record": null,
+      "access": [],
+      "expected": false
+    },
+    {
       "name": "view logs alone lists the global trash",
       "permissions": ["view logs"],
       "is_admin": false,
@@ -3772,7 +4002,7 @@
       "resource": "events",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3782,7 +4012,7 @@
       "resource": "events",
       "action": "show",
       "record": { "id": 4 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3792,7 +4022,7 @@
       "resource": "events",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3819,7 +4049,7 @@
       "resource": "events",
       "action": "list",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "purge", "history"],
       "expected": true
     },
     {
@@ -3855,7 +4085,7 @@
       "resource": "events",
       "action": "create",
       "record": null,
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3865,7 +4095,7 @@
       "resource": "events",
       "action": "edit",
       "record": { "id": 4 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3875,7 +4105,7 @@
       "resource": "events",
       "action": "history",
       "record": { "id": 4 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": true
     },
     {
@@ -3905,13 +4135,97 @@
       "expected": false
     },
     {
-      "name": "the event trash is not offered before its routes exist",
-      "permissions": ["edit events"],
+      "name": "a secretary moves an event to the trash",
+      "permissions": ["edit events", "edit canteens", "edit colleagues"],
       "is_admin": false,
       "resource": "events",
       "action": "delete",
       "record": { "id": 4 },
-      "access": ["list", "show", "create", "edit", "history"],
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit events alone restores an event",
+      "permissions": ["edit events"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "restore",
+      "record": { "id": 4 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
+      "expected": true
+    },
+    {
+      "name": "edit canteens and edit colleagues never move an event to the trash",
+      "permissions": ["edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "delete",
+      "record": { "id": 4 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "edit canteens and edit colleagues never restore an event",
+      "permissions": ["edit canteens", "edit colleagues"],
+      "is_admin": false,
+      "resource": "events",
+      "action": "restore",
+      "record": { "id": 4 },
+      "access": [],
+      "expected": false
+    },
+    {
+      "name": "the admin role may purge an event",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": true,
+      "resource": "events",
+      "action": "purge",
+      "record": { "id": 4 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "purge", "history"],
+      "expected": true
+    },
+    {
+      "name": "every permission without the admin role may not purge an event",
+      "permissions": [
+        "edit posts",
+        "publish posts",
+        "edit labels",
+        "edit authors",
+        "edit events",
+        "edit canteens",
+        "edit colleagues",
+        "edit users",
+        "edit pages",
+        "edit menu",
+        "manage media",
+        "view logs",
+        "edit notices",
+        "edit banners",
+        "edit site settings",
+        "edit diaktoll"
+      ],
+      "is_admin": false,
+      "resource": "events",
+      "action": "purge",
+      "record": { "id": 4 },
+      "access": ["list", "show", "create", "edit", "delete", "restore", "history"],
       "expected": false
     },
     {

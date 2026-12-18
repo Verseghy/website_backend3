@@ -45,8 +45,8 @@ use loco_rs::{controller::middleware::request_id::LocoRequestId, prelude::*};
 use sea_orm::sea_query::SelectStatement;
 
 use super::{
-    authors, banners, envelope_response, history::deletion_response, json_rejection_response,
-    labels, pages, posts, request_id_of, session::AdminSession, users,
+    authors, banners, diaktoll, envelope_response, events, history::deletion_response,
+    json_rejection_response, labels, pages, posts, request_id_of, session::AdminSession, users,
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -84,6 +84,8 @@ pub const REGISTRY: &[&dyn TrashedType] = &[
     &users::UserTrash,
     &posts::PostTrash,
     &pages::PageTrash,
+    &events::EventTrash,
+    &diaktoll::DiaktollTrash,
     &banners::BannerTrash,
 ];
 
@@ -453,6 +455,13 @@ mod tests {
             && QUESTION_READS.contains(&route.path().as_str())
     }
 
+    /// The path of `kind`'s routes: its resource name, the table's, with
+    /// hyphens for underscores, as the route table writes every resource
+    /// (`diaktoll_issues` under `/api/admin/diaktoll-issues`).
+    fn api_path(kind: &dyn TrashedType) -> String {
+        format!("/api/admin/{}", kind.resource().replace('_', "-"))
+    }
+
     /// Whether `route` serves `action` of `kind`'s resource.
     fn serves(route: &AdminRoute, kind: &dyn TrashedType, action: AccessAction) -> bool {
         route
@@ -526,7 +535,7 @@ mod tests {
     #[test]
     fn every_type_deletes_and_restores_one_record_and_several_with_one_requirement() {
         for kind in REGISTRY {
-            let path = format!("/api/admin/{}", kind.resource());
+            let path = api_path(*kind);
             let delete = routes_of(*kind, AccessAction::Delete);
             let Some((_, delete_requires)) = delete.first().cloned() else {
                 panic!("{path} has no delete route");
@@ -555,7 +564,7 @@ mod tests {
         // record as its type's own route does, the accounts' anonymisation
         // included, so every type has that route.
         for kind in REGISTRY {
-            let path = format!("/api/admin/{}", kind.resource());
+            let path = api_path(*kind);
             assert_eq!(
                 routes_of(*kind, AccessAction::Purge),
                 [(format!("{path}/{{id}}/purge"), PURGE)],

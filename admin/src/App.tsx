@@ -44,13 +44,14 @@
  * („Felhasználók”), the list and the create and edit forms of the labels
  * („Címkék”), of the authors („Szerzők”), of the pages („Oldalak”), of the
  * events („Események”), of the menu items („Információk menü”, a tree with
- * the forms beside it), of the canteen's dishes („Ételek”) and of the
- * colleagues („Munkatársak”), the list and the create and edit forms of
- * the partner banners („Partnerbannerek”), with „Fel” and „Le” in the
- * list, the lists of the canteen days („Menzanapok”), the roles
- * („Szerepkörök”) and the permissions („Jogosultságok”), the media library
- * („Médiatár”), the global trash („Lomtár”), and the activity log
- * („Tevékenységnapló”).
+ * the forms beside it), of the canteen's dishes („Ételek”), of the
+ * colleagues („Munkatársak”) and of the Diáktoll issues („Diáktoll-számok”),
+ * the list and the create and edit forms of the partner banners
+ * („Partnerbannerek”), with „Fel” and „Le” in the list, the lists of the
+ * canteen days („Menzanapok”), the roles („Szerepkörök”) and the
+ * permissions („Jogosultságok”), the media library („Médiatár”), the global
+ * trash („Lomtár”), the activity log („Tevékenységnapló”), and the site
+ * settings („Oldalbeállítások”), one record that its list page edits.
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -99,6 +100,12 @@ import { ColleagueList } from "@/resources/colleagues/ColleagueList"
 import { BANNERS_RESOURCE } from "@/resources/banners/banner-handlers"
 import { BannerCreate, BannerEdit } from "@/resources/banners/BannerForm"
 import { BannerList } from "@/resources/banners/BannerList"
+import { DIAKTOLL_ISSUES_RESOURCE } from "@/resources/diaktoll/diaktoll-handlers"
+import {
+  DiaktollIssueCreate,
+  DiaktollIssueEdit,
+} from "@/resources/diaktoll/DiaktollIssueForm"
+import { DiaktollIssueList } from "@/resources/diaktoll/DiaktollIssueList"
 import { DISHES_RESOURCE } from "@/resources/dishes/dish-handlers"
 import { DishCreate, DishEdit } from "@/resources/dishes/DishForm"
 import { DishList } from "@/resources/dishes/DishList"
@@ -122,6 +129,8 @@ import { PostCreate, PostEdit } from "@/resources/posts/PostForm"
 import { PostList } from "@/resources/posts/PostList"
 import { PostShow } from "@/resources/posts/PostShow"
 import { ROLES_RESOURCE } from "@/resources/roles/role-handlers"
+import { SITE_SETTINGS_RESOURCE } from "@/resources/site-settings/site-settings-handlers"
+import { SiteSettingsPage } from "@/resources/site-settings/SiteSettingsPage"
 import { RoleList } from "@/resources/roles/RoleList"
 import { TRASH_RESOURCE } from "@/resources/trash/global-trash-handlers"
 import { GlobalTrashList } from "@/resources/trash/GlobalTrashList"
@@ -232,6 +241,16 @@ export function AdminApp({
     () => createSignInPage(sourceCommit, () => authProvider.hadSession()),
     [sourceCommit, authProvider]
   )
+  // The site settings' record has no field that names it, so it is named
+  // by the resource's own name. One function for every render: ra-core
+  // keeps it in the resource's definition.
+  const siteSettingsName = useCallback(
+    () =>
+      i18nProvider.translate(`resources.${SITE_SETTINGS_RESOURCE}.name`, {
+        smart_count: 1,
+      }),
+    [i18nProvider]
+  )
   return (
     <Admin
       basename={ADMIN_BASENAME}
@@ -325,6 +344,13 @@ export function AdminApp({
       />
       <Resource name={CANTEEN_DAYS_RESOURCE} list={CanteenDayList} />
       <Resource
+        name={DIAKTOLL_ISSUES_RESOURCE}
+        list={DiaktollIssueList}
+        create={DiaktollIssueCreate}
+        edit={DiaktollIssueEdit}
+        recordRepresentation="title"
+      />
+      <Resource
         name={BANNERS_RESOURCE}
         list={BannerList}
         create={BannerCreate}
@@ -344,6 +370,20 @@ export function AdminApp({
       <Resource name={MEDIA_RESOURCE} list={MediaLibrary} />
       <Resource name={TRASH_RESOURCE} list={GlobalTrashList} />
       <Resource name={ACTIVITY_RESOURCE} list={ActivityLogList} />
+      {/* One record, which the list page edits: the flag tells ra-core,
+          and so the activity log's links, that record 1 has an edit page,
+          whose address the list route takes too. There is no create. The
+          representation makes it a type of record, which the type filter
+          of the activity log offers (recipe 14 step 3), and so does the
+          trash's, where it finds nothing, as for any type without a trash;
+          the page sets its own title and has no trail, so it shows there
+          nowhere else. */}
+      <Resource
+        name={SITE_SETTINGS_RESOURCE}
+        list={SiteSettingsPage}
+        hasEdit
+        recordRepresentation={siteSettingsName}
+      />
       <CustomRoutes>
         <Route
           path={ABOUT_PATH}

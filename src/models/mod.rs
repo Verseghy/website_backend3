@@ -26,6 +26,10 @@
 //! - [`database_failure`]: what a failed database statement was, read from
 //!   its error without the values of its rows, for the log line of a failed
 //!   request (ADR 0023 §9); a model module without an entity.
+//! - [`diaktoll_issues`]: the issues of the student paper Diáktoll (parity
+//!   NEW-04), with the live-row finders every read of them goes through
+//!   (ADR 0011 §3), the create and edit that write an issue under the
+//!   safety net (ADR 0011 §7), and their trash.
 //! - [`dishes`]: the canteen's dishes (ADR 0018 §4), with the live-row
 //!   finders every read of them goes through (ADR 0011 §3), and the create
 //!   and edit that write a dish under the safety net (ADR 0011 §7).
@@ -53,8 +57,9 @@
 //! - [`media`]: the uploads volume: an upload streamed to staging, optimised
 //!   and renamed into place (ADR 0015 §6, §7); a model module without an
 //!   entity.
-//! - [`media_library`]: the folders and files of `uploads/`, listed, and a new
-//!   folder (ADR 0015 §5); a model module without an entity.
+//! - [`media_library`]: the folders and files of `uploads/`, listed, a new
+//!   folder (ADR 0015 §5), and the first bytes of a file that a record names;
+//!   a model module without an entity.
 //! - [`owned_files`]: whether anything still refers to an owned file, and
 //!   the removal of those nothing refers to (ADR 0011 §6, ADR 0016 §3); a
 //!   model module without an entity.
@@ -79,6 +84,9 @@
 //!   without an entity.
 //! - [`sign_in_connections`]: the few places under which the sign-ins use the
 //!   application's database pool; a model module without an entity.
+//! - [`site_settings`]: the site's one settings record (ADR 0019 §5), read
+//!   as an empty record until its first save, which writes it under the
+//!   safety net (ADR 0011 §7); it has no trash.
 //! - [`task_lock`]: the advisory lock every task runs under (ADR 0016 §4); a
 //!   model module without an entity.
 //! - [`trash`]: the delete, restore and purge that every entity with a trash
@@ -115,6 +123,7 @@ pub mod canteen_days;
 pub mod colleagues;
 pub mod credentials;
 pub mod database_failure;
+pub mod diaktoll_issues;
 pub mod dishes;
 pub mod events;
 pub mod global_trash;
@@ -138,6 +147,7 @@ pub mod revisions;
 pub mod roles;
 pub mod search;
 pub mod sign_in_connections;
+pub mod site_settings;
 pub mod stale_save;
 pub mod task_lock;
 pub mod trash;

@@ -5,7 +5,7 @@
 //!
 //! What every resource shares is checked for each of them in turn (labels,
 //! authors, posts, pages, menu items, dishes, colleagues, accounts, events,
-//! partner banners):
+//! Diáktoll issues, partner banners):
 //! the record's answers carry its stored version, a save based on it goes
 //! through and answers the next one, a save based on an older one is refused,
 //! a save that changes no field included, and an overwrite on purpose replaces
@@ -22,7 +22,9 @@
 //! the stored version meets that refusal (ADR 0064 §3).
 //!
 //! These tests send their versions themselves; the other request tests send
-//! the stored one (`support::stale_save`). Every account and record is
+//! the stored one (`support::stale_save`). The site settings, whose route has
+//! no id and whose first save states the version of a record that was never
+//! saved, are checked in `admin_site_settings.rs`. Every account and record is
 //! invented.
 
 use std::collections::HashMap;
@@ -41,6 +43,7 @@ use super::{
     account::with_own_version,
     admin_authors_image::{assert_uploads, files},
     admin_authors_write::{assert_envelope, granted, send_raw, write},
+    admin_diaktoll_issues_write::place_file,
     admin_media_upload::{post_parts, session_cookie, use_volume},
     admin_posts_image::{assert_nothing_staged, still_gif, while_the_file_arrives},
     admin_posts_write::{create as create_post, writer as post_writer},
@@ -66,11 +69,12 @@ enum Resource {
     Colleagues,
     Users,
     Events,
+    DiaktollIssues,
     Banners,
 }
 
 impl Resource {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -80,6 +84,7 @@ impl Resource {
         Self::Colleagues,
         Self::Users,
         Self::Events,
+        Self::DiaktollIssues,
         Self::Banners,
     ];
 
@@ -95,6 +100,7 @@ impl Resource {
             Self::Colleagues => "colleagues",
             Self::Users => "users",
             Self::Events => "events",
+            Self::DiaktollIssues => "diaktoll_issues",
             Self::Banners => "banners",
         }
     }
@@ -108,7 +114,7 @@ impl Resource {
     /// The member that [`Self::edited`] changes.
     const fn text_field(self) -> &'static str {
         match self {
-            Self::Posts | Self::Pages | Self::Events => "title",
+            Self::Posts | Self::Pages | Self::Events | Self::DiaktollIssues => "title",
             Self::Banners => "alt",
             _ => "name",
         }
@@ -152,6 +158,7 @@ impl Resource {
             ],
             Self::Users => &["name", "email", "roles", "extra_permissions"],
             Self::Events => &["title", "description", "color", "starts_at", "ends_at"],
+            Self::DiaktollIssues => &["title", "date", "pdf", "cover_image", "published"],
             Self::Banners => &["image", "alt", "link", "height", "visible"],
         };
         let mut body = serde_json::Map::new();
@@ -199,6 +206,16 @@ impl Resource {
                 json!({"title": "Tanévnyitó", "description": null, "color": "#1E88E5",
                        "starts_at": "2026-09-01 08:00:00", "ends_at": "2026-09-01 09:00:00"}),
             ),
+            // A create reads its PDF, so the file comes first.
+            Self::DiaktollIssues => {
+                place_file(ctx, "uploads/diaktoll/proba.pdf", b"%PDF-1.7");
+                (
+                    "/api/admin/diaktoll-issues",
+                    json!({"title": "Ősz", "date": "2021-11-15",
+                           "pdf": "uploads/diaktoll/proba.pdf", "cover_image": null,
+                           "published": false}),
+                )
+            }
             Self::Banners => (
                 "/api/admin/banners",
                 json!({"image": "uploads/partnerek/logo.png", "alt": "Partner iskola",

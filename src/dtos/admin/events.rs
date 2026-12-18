@@ -1,5 +1,5 @@
 //! Wire types of the school calendar's events, „események” (parity EVT-01
-//! to EVT-03).
+//! to EVT-04).
 //!
 //! `GET /api/admin/events` answers a `ListResponse<EventResponse>`
 //! (`super::list`), and `GET /api/admin/events/{id}` one [`EventResponse`].
@@ -9,6 +9,12 @@
 //! with the `version` that it is based on, ADR 0064), and answer the saved
 //! event as an [`EventResponse`]. [`event_input_envelope`] is the answer to
 //! a save that cannot be stored.
+//!
+//! `DELETE /api/admin/events/{id}` (into the trash) and
+//! `POST /api/admin/events/{id}/restore` read no body and answer the event as
+//! an [`EventResponse`]. The list of the trash (`trashed=true`) sends each
+//! event with `deleted`, when and by whom it was deleted (`super::trash`); no
+//! other answer has the member.
 //!
 //! Every start and end on the wire, both ways, is the Europe/Budapest wall
 //! time `YYYY-MM-DD HH:MM:SS` of `crate::dtos::shared::EventWallTime`
@@ -21,6 +27,7 @@ use ts_rs::TS;
 
 use super::{
     error::{ErrorCode, ErrorEnvelope},
+    trash::DeletionResponse,
     write::{deserialize_object, field_error_envelope},
 };
 use crate::{
@@ -67,6 +74,10 @@ pub struct EventResponse {
     /// `version` (ADR 0064). Compare it only for equality, as text.
     #[ts(type = "string")]
     pub version: DateTime<Utc>,
+    /// When and by whom it was deleted: only in the list of the trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deleted: Option<DeletionResponse>,
 }
 
 /// The body of an event save, `POST /api/admin/events` (create) and
@@ -172,9 +183,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::{
-        events::{COLOR_FIELD, DESCRIPTION_FIELD, STARTS_AT_FIELD, TITLE_FIELD},
-        input::{FieldError, FieldRule},
+    use crate::{
+        domain::{
+            events::{COLOR_FIELD, DESCRIPTION_FIELD, STARTS_AT_FIELD, TITLE_FIELD},
+            input::{FieldError, FieldRule},
+        },
+        dtos::admin::history::ActorResponse,
     };
 
     /// A wall time of the tests, in the wire's form.
@@ -183,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn an_event_serializes_with_its_wall_times_and_version() {
+    fn an_event_serializes_with_its_wall_times_and_version_and_a_deletion_in_the_trash() {
         let event = EventResponse {
             id: 7,
             title: "Tanévnyitó".to_owned(),
@@ -192,19 +206,28 @@ mod tests {
             starts_at: wall("2026-09-01 08:00:00"),
             ends_at: wall("2026-09-01 09:30:00"),
             version: "2026-12-09T08:15:30.123456Z".parse().expect("RFC 3339"),
+            deleted: None,
         };
-        assert_eq!(
-            serde_json::to_value(&event).expect("serializes"),
-            json!({
-                "id": 7,
-                "title": "Tanévnyitó",
-                "description": null,
-                "color": "#1E88E5",
-                "starts_at": "2026-09-01 08:00:00",
-                "ends_at": "2026-09-01 09:30:00",
-                "version": "2026-12-09T08:15:30.123456Z",
-            })
-        );
+        let mut json = json!({
+            "id": 7,
+            "title": "Tanévnyitó",
+            "description": null,
+            "color": "#1E88E5",
+            "starts_at": "2026-09-01 08:00:00",
+            "ends_at": "2026-09-01 09:30:00",
+            "version": "2026-12-09T08:15:30.123456Z",
+        });
+        // Every answer but the list of the trash leaves `deleted` out.
+        assert_eq!(serde_json::to_value(&event).expect("serializes"), json);
+        let trashed = EventResponse {
+            deleted: Some(DeletionResponse {
+                at: "2026-11-15T08:30:00Z".parse().expect("RFC 3339"),
+                by: ActorResponse::System,
+            }),
+            ..event
+        };
+        json["deleted"] = json!({"at": "2026-11-15T08:30:00Z", "by": {"kind": "system"}});
+        assert_eq!(serde_json::to_value(trashed).expect("serializes"), json);
     }
 
     #[test]
@@ -216,6 +239,8 @@ mod tests {
             "version: string",
             "starts_at: EventWallTime",
             "description: string | null",
+            // Optional: only the list of the trash sends it.
+            "deleted?: DeletionResponse",
         ] {
             assert!(response.contains(member), "{member}: {response}");
         }

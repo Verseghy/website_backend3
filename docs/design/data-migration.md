@@ -303,10 +303,10 @@ If D2 chooses the generic author, the importer adds one row named `Szerkesztős�
 | Target column | Source column | Rule |
 |---|---|---|
 | `id` | `id` | preserved |
-| `name` | `name` | verbatim; `NOT NULL` in the target (never NULL in the source) |
-| `jobs`, `subjects`, `roles`, `awards` | same | verbatim free text, newlines kept; NULL kept |
+| `name` | `name` | verbatim; `NOT NULL` in the target (never NULL in the source); a NULL name, and one that is empty or only white space, refuses the row (§4.2, §4.3) |
+| `jobs`, `subjects`, `roles`, `awards` | same | verbatim free text, newlines kept; NULL kept; a text that is empty or only white space becomes NULL, as every save stores it ([parity.md](parity.md) SHR-09) and as §6.1 and §6.4 do (no legacy text is empty, research: SYNTHESIS §4.3.5) |
 | `image` | `image` | verbatim bare file name in `colleagues_images/`; NULL kept (13 rows); the file must exist (V7) |
-| `category` | `category` | `smallint` 0-4 (0 management, 1 teachers, 2 lecturers, 3 administration, 4 maintenance) |
+| `category` | `category` | `smallint` 0-4 (0 management, 1 teachers, 2 lecturers, 3 administration, 4 maintenance); `NOT NULL` in the target (never NULL in the source); a NULL refuses the row, and so does a code outside 0-4, by the CHECK `colleagues_category_known`, which the step names itself because no revision snapshot can hold such a code (§4.2) |
 | `created_at`, `updated_at` | none | `snapshot_at` |
 
 ### 6.6 `dishes` from `canteen_menus` (624 rows)

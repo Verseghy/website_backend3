@@ -117,6 +117,10 @@ const NEVER_WRITTEN: &[(&str, &str)] = &[
          seed writes after the import (ADR 0019 §5, data-migration.md §13 item 7)",
     ),
     (
+        "diaktoll_issues",
+        "the Diáktoll issues, which release 1 adds (ADR 0019 §5): no legacy table holds them",
+    ),
+    (
         "login_throttle_accounts",
         "the sign-in throttle's counters, which sign-in attempts write, before the import too",
     ),
@@ -127,6 +131,11 @@ const NEVER_WRITTEN: &[(&str, &str)] = &[
     (
         "password_reset_tokens",
         "the one-time reset links, which are issued in backend3 only",
+    ),
+    (
+        "site_settings",
+        "the release-1 settings record (ADR 0019 §5), which the cut-over seed writes after the \
+         import, never the import itself",
     ),
     (
         "user_recovery_codes",

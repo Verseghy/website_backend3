@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 /// which the handlers answer before they compare versions.
 pub const NO_RECORD_VERSION: &str = "2000-01-01T00:00:00Z";
 
-/// The tables of the admin records whose updates state a version.
+/// The tables of the admin records whose updates state a version. The site
+/// settings' route has no id, so their request tests state theirs themselves
+/// (`tests/requests/admin_site_settings.rs`).
 const TABLES: &[&str] = &[
     "labels",
     "authors",
@@ -29,6 +31,7 @@ const TABLES: &[&str] = &[
     "colleagues",
     "users",
     "events",
+    "diaktoll_issues",
     "banners",
 ];
 
@@ -182,6 +185,13 @@ fn a_versioned_route_names_its_table_and_perhaps_its_id() {
             Some(("dishes", Some(7))),
         ),
         (Method::POST, "/api/admin/dishes", None),
+        (
+            Method::PUT,
+            "/api/admin/diaktoll-issues/7",
+            Some(("diaktoll_issues", Some(7))),
+        ),
+        (Method::PUT, "/api/admin/diaktoll_issues/7", None),
+        (Method::POST, "/api/admin/diaktoll-issues/7/restore", None),
         (
             Method::PUT,
             "/api/admin/banners/7",

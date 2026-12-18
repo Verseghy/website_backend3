@@ -34,6 +34,10 @@ import {
   COLLEAGUES_RESOURCE,
   createColleagueHandlers,
 } from "./colleagues/colleague-handlers"
+import {
+  DIAKTOLL_ISSUES_RESOURCE,
+  createDiaktollIssueHandlers,
+} from "./diaktoll/diaktoll-handlers"
 import { DISHES_RESOURCE, createDishHandlers } from "./dishes/dish-handlers"
 import { LABELS_RESOURCE, createLabelHandlers } from "./labels/label-handlers"
 import { MEDIA_RESOURCE, createMediaHandlers } from "./media/media-handlers"
@@ -49,6 +53,10 @@ import {
 } from "./permissions/permission-handlers"
 import { POSTS_RESOURCE, createPostHandlers } from "./posts/post-handlers"
 import { ROLES_RESOURCE, createRoleHandlers } from "./roles/role-handlers"
+import {
+  SITE_SETTINGS_RESOURCE,
+  createSiteSettingsHandlers,
+} from "./site-settings/site-settings-handlers"
 import {
   TRASH_RESOURCE,
   createGlobalTrashHandlers,
@@ -73,6 +81,7 @@ export function createResourceHandlers(): Readonly<
     [EVENTS_RESOURCE]: createEventHandlers(),
     [DISHES_RESOURCE]: createDishHandlers(),
     [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers(),
+    [DIAKTOLL_ISSUES_RESOURCE]: createDiaktollIssueHandlers(),
     [BANNERS_RESOURCE]: createBannerHandlers(),
     [ROLES_RESOURCE]: createRoleHandlers(),
     [PERMISSIONS_RESOURCE]: createPermissionHandlers(),
@@ -80,5 +89,6 @@ export function createResourceHandlers(): Readonly<
     [MEDIA_RESOURCE]: createMediaHandlers(),
     [TRASH_RESOURCE]: createGlobalTrashHandlers(),
     [ACTIVITY_RESOURCE]: createActivityHandlers(),
+    [SITE_SETTINGS_RESOURCE]: createSiteSettingsHandlers(),
   }
 }

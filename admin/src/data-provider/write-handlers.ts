@@ -131,6 +131,13 @@ export interface WriteHandlersOptions<Row extends VersionedRow> {
    */
   readonly toUpdateRequest?: WriteHandlersOptions<Row>["toRequest"]
   /**
+   * The path of one record below the admin API, which an update is sent to:
+   * `<path>/<id>` by default. A resource of one record that has no id in
+   * its routes names its own path (the site settings: `PUT
+   * /api/admin/site-settings`).
+   */
+  readonly recordPath?: (id: number) => string
+  /**
    * The member of the record and of its update DTO that an `ImageInput`
    * edits, for example `image`, if the resource has one. The create's DTO
    * does not have it.
@@ -166,15 +173,59 @@ const FIELDS_PART = "fields"
 const RA_CORE_MESSAGE_PREFIX = "@@react-admin@@"
 
 /**
+ * A list index in a field's path, as the server writes it: no sign and no
+ * leading zero.
+ */
+const LIST_INDEX = /^(?:0|[1-9][0-9]*)$/
+
+/**
+ * Whether an error envelope's `field` names a value of the request that was
+ * sent: one of its own members, or, by the path that the server writes for
+ * one item of a list (ADR 0021 §4), a member of that item, such as
+ * `phones.0.number` for the number of the first phone.
+ *
+ * @param request - the request DTO that was sent.
+ * @param field - the envelope's `field`.
+ * @returns `true` when each dot-separated step of `field` is an own member
+ *   of the object before it, or an index of the list before it; `false` for
+ *   anything else, an inherited member's name (`toString`) or an empty step
+ *   included.
+ */
+function namesRequestValue(request: object, field: string): boolean {
+  let value: unknown = request
+  for (const step of field.split(".")) {
+    if (Array.isArray(value)) {
+      if (!LIST_INDEX.test(step) || Number(step) >= value.length) {
+        return false
+      }
+      value = value[Number(step)]
+    } else if (
+      typeof value === "object" &&
+      value !== null &&
+      Object.hasOwn(value, step)
+    ) {
+      value = (value as Record<string, unknown>)[step]
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+/**
  * The rejection of a refused save.
  *
- * When the envelope's `field` is a member of `request`, the error's `body`
- * gets ra-core's `errors` (`{ [field]: message }`): ra-core's form then
- * shows the Hungarian message, filled with the envelope's `params`, at that
- * input, and `ra.message.invalid_form` as the notification. Any other
- * refusal stays `refusalError`'s, which the pages of
- * `src/resources/ResourceForms.tsx` show as a notification. A field outside the request has no input: react-hook-form
- * would show its error nowhere, and keep it, refusing every later save.
+ * When the envelope's `field` names a value of `request` ({@link
+ * namesRequestValue}), the error's `body` gets ra-core's `errors`
+ * (`{ [field]: message }`): ra-core's form then shows the Hungarian message,
+ * filled with the envelope's `params`, at that input, and
+ * `ra.message.invalid_form` as the notification. ra-core hands the key to
+ * react-hook-form's `setError`, which reads a path such as `phones.0.number`
+ * as the input of that item of the list. Any other refusal stays
+ * `refusalError`'s, which the pages of `src/resources/ResourceForms.tsx` show
+ * as a notification. A field outside the request has no input:
+ * react-hook-form would show its error nowhere, and keep it, refusing every
+ * later save.
  *
  * @param status - the HTTP status of the answer, `4xx` or `5xx`.
  * @param body - the parsed JSON body, or `undefined` when it was not JSON.
@@ -191,7 +242,7 @@ export function saveRefusalError(
   if (
     envelope === undefined ||
     envelope.field === null ||
-    !Object.hasOwn(request, envelope.field)
+    !namesRequestValue(request, envelope.field)
   ) {
     return error
   }
@@ -293,6 +344,7 @@ export function createWriteHandlers<Row extends VersionedRow>(
     parseRow,
     toRequest,
     toUpdateRequest = toRequest,
+    recordPath = (id: number) => `${path}/${id}`,
     imageField,
     createsWithImage = false,
     galleryField,
@@ -675,7 +727,7 @@ export function createWriteHandlers<Row extends VersionedRow>(
         return { data: saved }
       }
       return {
-        data: await save(context, "PUT", `${path}/${id}`, request, {
+        data: await save(context, "PUT", recordPath(id), request, {
           id,
           steps,
           revert_of: revertOf,

@@ -16,6 +16,14 @@
  *   browser's history, which after a „Mentés és szerkesztés” is the create
  *   form, and in a newly opened tab is nothing.
  *
+ * A form that its list page edits in place, the one record of a resource
+ * that has no list (the site settings), has „Mentés” alone (`inPlace`): it
+ * stays on the page and shows the record as stored, as „Mentés és
+ * szerkesztés” does on an edit page. A list to go back to, a new record and
+ * „Mégse” have no place there. Its button is no submit button, as that one's
+ * is not: ra-core ignores the `mutationOptions` of a submit button, so Enter
+ * in an input saves nothing there.
+ *
  * A save the server refuses leads nowhere: the form keeps what was typed
  * (`src/data-provider/write-handlers.ts`). A create whose image alone is
  * refused has saved the record: every button then leads to its edit page
@@ -55,6 +63,8 @@ interface SaveAndGoOnButtonProps {
     saved: RaRecord,
     sent: Readonly<Record<string, unknown>>
   ) => void
+  /** Whether it is the form's main button; an outlined one by default. */
+  readonly primary?: boolean
 }
 
 /**
@@ -64,7 +74,11 @@ interface SaveAndGoOnButtonProps {
  * @param props - see {@link SaveAndGoOnButtonProps}.
  * @returns the button.
  */
-function SaveAndGoOnButton({ label, onSaved }: SaveAndGoOnButtonProps) {
+function SaveAndGoOnButton({
+  label,
+  onSaved,
+  primary = false,
+}: SaveAndGoOnButtonProps) {
   const notify = useNotify()
   const isEdit = useIsEditForm()
   const notice: MessageKey = isEdit
@@ -74,8 +88,8 @@ function SaveAndGoOnButton({ label, onSaved }: SaveAndGoOnButtonProps) {
     <SaveButton
       // Not a submit button: ra-core ignores the mutationOptions of those.
       type="button"
-      variant="outline"
-      icon={null}
+      variant={primary ? "default" : "outline"}
+      icon={primary ? undefined : null}
       label={label}
       mutationOptions={{
         onSuccess: (saved, { data }) => {
@@ -137,12 +151,22 @@ function SaveAccessGate({ children }: { readonly children: ReactNode }) {
   )
 }
 
+/** Props of {@link SaveToolbar}. */
+export interface SaveToolbarProps {
+  /**
+   * Whether the form is edited in place, on its resource's list page: then
+   * the toolbar has „Mentés” alone (see the module documentation).
+   */
+  readonly inPlace?: boolean
+}
+
 /**
  * The save toolbar, which `ResourceForm` puts under every form.
  *
+ * @param props - see {@link SaveToolbarProps}.
  * @returns the toolbar; a button whose page the resource lacks is left out.
  */
-export function SaveToolbar() {
+export function SaveToolbar({ inPlace = false }: SaveToolbarProps) {
   const resource = useResourceContext()
   const { hasCreate, hasEdit } = useResourceDefinition()
   const isEdit = useIsEditForm()
@@ -150,6 +174,37 @@ export function SaveToolbar() {
   const { reset } = useFormContext()
   const showSaved = useShowSaved()
   const refreshHistory = useRefreshHistory()
+  /**
+   * Shows the stored record in the form and the new revision in an open
+   * history panel.
+   *
+   * @param saved - the record as the server stored it.
+   * @param sent - the form's values that were saved.
+   */
+  const showSavedHere = (
+    saved: RaRecord,
+    sent: Readonly<Record<string, unknown>>
+  ) => {
+    showSaved(saved, sent)
+    if (resource !== undefined) {
+      refreshHistory({ resource, id: saved.id })
+    }
+  }
+  if (inPlace) {
+    return (
+      <FormToolbar>
+        <div className="flex flex-row flex-wrap justify-end gap-2">
+          <SaveAccessGate>
+            <SaveAndGoOnButton
+              label="ra.action.save"
+              onSaved={showSavedHere}
+              primary
+            />
+          </SaveAccessGate>
+        </div>
+      </FormToolbar>
+    )
+  }
   return (
     <FormToolbar>
       <div className="flex flex-row flex-wrap justify-end gap-2">
@@ -176,10 +231,7 @@ export function SaveToolbar() {
                 label="app.form.save_and_edit"
                 onSaved={(saved, sent) => {
                   if (isEdit) {
-                    showSaved(saved, sent)
-                    if (resource !== undefined) {
-                      refreshHistory({ resource, id: saved.id })
-                    }
+                    showSavedHere(saved, sent)
                   } else {
                     redirect("edit", resource, saved.id)
                   }

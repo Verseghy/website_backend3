@@ -355,18 +355,33 @@ describe("the filters of the log", () => {
       })
     )
     const options = await screen.findAllByRole("option")
+    // The site settings are one record without a name field: their
+    // representation is a function, which makes them a type too.
     expect(options.map((option) => option.textContent)).toEqual([
       "Bejegyzés",
       "Címke",
+      "Diáktoll-szám",
       "Esemény",
       "Étel",
       "Felhasználó",
       "Menüpont",
       "Munkatárs",
       "Oldal",
+      "Oldalbeállítások",
       "Partnerbanner",
       "Szerző",
     ])
+  })
+
+  it("send the site settings' type, which their entries carry", async () => {
+    const { api } = mount()
+    await rows()
+    await pick(hu.resources.activity.fields.entity_type, "Oldalbeállítások")
+    await waitFor(() => {
+      expect(api.listQueries("activity").at(-1)).toBe(
+        "page=1&perPage=25&sort=occurred_at&order=DESC&entity_type=site_settings"
+      )
+    }, AFTER_NAVIGATION)
   })
 
   it("still offer the system and the importer when the accounts cannot be read", async () => {

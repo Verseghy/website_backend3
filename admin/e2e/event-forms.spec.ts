@@ -12,18 +12,15 @@
  * wall time with the browser's zone, would show `10/24/2026, 7:00 PM` or a
  * time hours off, and would save another instant than the one typed.
  *
- * It needs the seed account. The events have no trash yet, so each test's
- * event is moved out of the live events with `psql` when the test ends
- * (`database.ts`), and a test ends only once its page has read the event that
- * it created (`save`). Its title holds none of the terms that
- * `events.spec.ts` searches for at the same time.
+ * It needs the seed account. Each test's event is deleted for good when the
+ * test ends (`written-events.ts`), and a test ends only once its page has
+ * read the event that it created (`save`). Its title holds none of the terms
+ * that `events.spec.ts` searches for at the same time.
  */
-import { randomUUID } from "node:crypto"
-
 import type { Page } from "@playwright/test"
 
-import { updateOneRow } from "./database.ts"
 import { expect, signIn, test } from "./fixtures.ts"
+import { purgeEvents, writtenEventTitle } from "./written-events.ts"
 
 /** The events' endpoint. */
 const EVENTS_PATH = "/api/admin/events"
@@ -90,21 +87,16 @@ test.beforeEach(({ page }) => {
 })
 
 /**
- * Moves the events that the test created out of the live ones. Such an event
- * then answers `404` to a read, as it should, and the page guard of
- * `fixtures.ts` fails a test whose page reads one after this hook: so the
- * test must not end while its page is still on the way to a read of one,
- * which is why `save` waits for the read of the edit page that a create
- * opens.
+ * Deletes the events that the test created for good. Such an event then
+ * answers `404` to a read, as it should, and the page guard of `fixtures.ts`
+ * fails a test whose page reads one after this hook: so the test must not
+ * end while its page is still on the way to a read of one, which is why
+ * `save` waits for the read of the edit page that a create opens.
  */
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
   const ids = written
   written = []
-  for (const id of ids) {
-    await updateOneRow(
-      `UPDATE events SET deleted_at = CURRENT_TIMESTAMP WHERE id = ${String(id)} AND deleted_at IS NULL`
-    )
-  }
+  await purgeEvents(page, ids)
 })
 
 /**
@@ -116,8 +108,8 @@ test.afterEach(async () => {
  * the new event's edit page and that page has read the event with a `200`.
  * ra-core's edit page sends that read only once its session check,
  * `/auth/me`, has answered: up to a few hundred milliseconds after the `201`.
- * A test that ended at the `201` let `afterEach` move the event out of the
- * live ones in that time, and the read's `404` failed the page guard.
+ * A test that ended at the `201` let `afterEach` delete the event in that
+ * time, and the read's `404` failed the page guard.
  *
  * @param page - the test's page.
  * @param button - the button's label.
@@ -167,20 +159,11 @@ async function openCreate(page: Page, title: string): Promise<void> {
   ).toBeVisible()
 }
 
-/**
- * A unique title for a written event.
- *
- * @returns the title, which ends in eight random characters.
- */
-function uniqueTitle(): string {
-  return `E2E esemény ${randomUUID().slice(0, 8)}`
-}
-
 test.describe("the event forms", () => {
   test("create an event with typed Budapest times, edit it, and show both versions in the history", async ({
     page,
   }) => {
-    const unique = uniqueTitle()
+    const unique = writtenEventTitle()
     const { title, description, color, start, end } = inputs(page)
     await openCreate(page, unique)
     await title.fill(unique)
@@ -222,11 +205,13 @@ test.describe("the event forms", () => {
       page.getByRole("cell", { name: "2026. 10. 24. 20:15", exact: true })
     ).toBeVisible()
 
-    // The list shows the edited event.
+    // The list shows the edited event, between the tick box and the buttons.
     await page.goto(
       `/admin/events?filter=${encodeURIComponent(JSON.stringify({ q: unique }))}`
     )
-    await expect(page.locator("table tbody tr td")).toHaveText([
+    await expect(
+      page.locator("table tbody tr td:not(:first-child):not(:last-child)")
+    ).toHaveText([
       unique,
       "Kirándulás a Mátrába",
       "2026. 10. 24. 20:15",
@@ -237,7 +222,7 @@ test.describe("the event forms", () => {
   test("make a whole-day event with the calendar, 00:00 to 23:59 (EVT-03)", async ({
     page,
   }) => {
-    const unique = uniqueTitle()
+    const unique = writtenEventTitle()
     const { title, color, start, end, startCalendar, endCalendar } =
       inputs(page)
     await openCreate(page, unique)
@@ -262,7 +247,7 @@ test.describe("the event forms", () => {
   test("refuse a time that the clocks skip and an end before the start, at their inputs", async ({
     page,
   }) => {
-    const unique = uniqueTitle()
+    const unique = writtenEventTitle()
     const { title, color, start, end } = inputs(page)
     await openCreate(page, unique)
     await title.fill(unique)

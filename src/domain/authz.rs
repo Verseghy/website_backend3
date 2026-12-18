@@ -786,9 +786,10 @@ pub struct ResourceAccess {
 ///   colleagues`, the secretary's permission (ADR 0007 §4), the
 ///   „Munkatársak” screen. The image upload and the trash come with their
 ///   own slices.
-/// - `events`: `list`, `show`, `create`, `edit` and `history`, for `edit
-///   events`, the secretary's permission (ADR 0007 §4), the „Események”
-///   screen. The trash adds its actions with its routes.
+/// - `events`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit events`, the secretary's permission (ADR 0007 §4),
+///   the „Események” screen, and `purge`, for the `admin` role (ADR 0011
+///   §6).
 /// - `dishes`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   canteens` („Menza szerkesztése”), which covers the dishes and the
 ///   canteen days (ADR 0007 §4), the „Ételek” screen. The trash adds its
@@ -803,6 +804,20 @@ pub struct ResourceAccess {
 ///   „Menzanapok” screen, under the table's name while its routes are under
 ///   `/canteen-days`. The single-day form, the week editor, the trash and the
 ///   history add their actions with their routes.
+/// - `site_settings`: `list`, `edit` and `history`, for `edit site
+///   settings` (ADR 0007 §4, ADR 0019 §5), the „Oldalbeállítások” screen.
+///   `list` opens it from the sidebar and reads the one record, `edit` saves
+///   it. The record cannot be created, deleted or restored (ADR 0007 §4:
+///   "the settings record cannot be deleted"), so the row offers none of
+///   those, and no `show`: the screen is the form.
+/// - `diaktoll_issues`: `list`, `show`, `create`, `edit`, `delete`, `restore`
+///   and `history`, for `edit diaktoll` („Diáktoll-számok szerkesztése”,
+///   ADR 0007 §4), and `purge`, for the `admin` role: the „Diáktoll-számok”
+///   screen, under the table's name while its routes are under
+///   `/diaktoll-issues`. ADR 0019 §5 adds `manage media` to editing them,
+///   because their files come from the media library: the media library's
+///   own routes ask for it, and the screen offers its file pickers only with
+///   it, so the row asks only for `edit diaktoll`.
 /// - `trash`: the global trash (ADR 0011 §6, §8): `list` and `restore` for
 ///   `view logs`, and `purge` for the `admin` role. A record's restore also
 ///   needs the `restore` of its own resource, so the screen asks about both.
@@ -1108,6 +1123,15 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
                 &[Requirement::Permission(Permission::EditEvents)],
             ),
             ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditEvents)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditEvents)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditEvents)],
             ),
@@ -1182,6 +1206,57 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::Show,
                 &[Requirement::Permission(Permission::EditCanteens)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "site_settings",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditSiteSettings)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditSiteSettings)],
+            ),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditSiteSettings)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "diaktoll_issues",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditDiaktoll)],
             ),
         ],
     },
@@ -2906,16 +2981,22 @@ mod tests {
     }
 
     #[test]
-    fn the_events_row_offers_the_list_the_forms_and_the_history_to_edit_events_only() {
+    fn the_events_row_offers_the_screens_to_edit_events_and_the_purge_to_admins() {
         // ADR 0007 §2, §4: the secretary and the admin hold `edit events`;
-        // the writer and the supervisor do not. The trash comes with its own
-        // slice.
-        let reader: &[&str] = &["list", "show", "create", "edit", "history"];
+        // the writer and the supervisor do not. The permanent delete asks
+        // for the `admin` role, which no permission stands in for (§2,
+        // ADR 0011 §6).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
         for (grants, expected) in [
-            (account(&[Role::Secretary], &[]), reader),
-            (account(&[Role::Admin], &[]), reader),
-            (account(&[], &[Permission::EditEvents]), reader),
-            (account(&[], &Permission::ALL), reader),
+            (account(&[Role::Secretary], &[]), editor),
+            (account(&[Role::Admin], &[]), admin),
+            (account(&[], &[Permission::EditEvents]), editor),
+            (account(&[], &Permission::ALL), editor),
             (account(&[Role::Writer], &[]), &[]),
             (account(&[Role::Supervisor], &[]), &[]),
             (
@@ -2958,6 +3039,42 @@ mod tests {
                 .unwrap_or_default();
             assert_eq!(offered, expected, "{grants:?}");
             assert!(!map.contains_key("canteen-days"), "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_diaktoll_row_offers_purge_to_the_admin_role_and_the_rest_to_edit_diaktoll() {
+        // ADR 0007 §2, §4: `edit diaktoll` is a release-1 permission that
+        // only the admin role holds; anyone else gets it as an extra grant.
+        // The row is under the table's name. `manage media` adds nothing to
+        // it: the screen asks for it beside the row (the row's comment).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
+        for (grants, expected) in [
+            (account(&[Role::Admin], &[]), admin),
+            (account(&[], &[Permission::EditDiaktoll]), editor),
+            (
+                account(&[], &[Permission::EditDiaktoll, Permission::ManageMedia]),
+                editor,
+            ),
+            (account(&[], &Permission::ALL), editor),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Secretary], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (account(&[], &[Permission::ManageMedia]), &[]),
+            (AccountGrants::default(), &[]),
+        ] {
+            let map = access_map(RESOURCE_ACCESS, &grants);
+            let offered: Vec<&str> = map
+                .get("diaktoll_issues")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+            assert!(!map.contains_key("diaktoll-issues"), "{grants:?}");
         }
     }
 

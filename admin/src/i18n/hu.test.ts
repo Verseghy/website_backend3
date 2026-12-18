@@ -80,7 +80,13 @@ const WRITE_REFUSAL_PARAMS = {
   field_unavailable_record: [],
   field_out_of_range: ["max", "min"],
   field_invalid_link: [],
+  // A file of the media library that a record names by its path
+  // (src/dtos/admin/diaktoll.rs; tests/requests/admin_diaktoll_issues_write.rs).
   field_invalid_library_image: [],
+  field_invalid_library_pdf: [],
+  field_outside_library_folder: ["folder"],
+  field_missing_library_file: [],
+  field_not_pdf: [],
   invalid_revert_of: [],
   record_changed: [],
   "label.name_taken": ["name"],
@@ -107,6 +113,9 @@ const WRITE_REFUSAL_PARAMS = {
   "menu.max_depth": [],
   "menu.parent_change_unsupported": [],
   "event.ends_before_start": [],
+  "site_settings.too_many_phones": ["max"],
+  "site_settings.phone_invalid": [],
+  "site_settings.om_identifier_invalid": [],
   "media.invalid_path": [],
   "media.invalid_name": [],
   "media.name_too_long": ["max"],

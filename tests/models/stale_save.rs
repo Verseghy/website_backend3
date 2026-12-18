@@ -1,7 +1,9 @@
 //! The stale-save guard on the locked row (`models::stale_save`, ADR 0064),
 //! for each entity that an admin form edits: the labels, the authors, the
 //! posts, the pages, the menu items, the dishes, the colleagues, the accounts,
-//! the events and the partner banners.
+//! the events, the Diáktoll issues and the partner banners. The site
+//! settings compare on their own row, which may not exist yet, so
+//! `tests/models/site_settings.rs` checks theirs.
 //!
 //! `lock_and_check` lets a save based on the stored version through and
 //! refuses one based on any other version, older or not, with the
@@ -17,7 +19,8 @@
 use backend3::{
     domain::authz::Role,
     models::{
-        authors, banners, colleagues, dishes, events, labels, menu_items, pages, posts,
+        authors, banners, colleagues, diaktoll_issues, dishes, events, labels, menu_items, pages,
+        posts,
         stale_save::{self, BasedOn, RecordChanged, Versioned, lock_and_check},
         users,
     },
@@ -47,11 +50,12 @@ enum Table {
     Colleagues,
     Users,
     Events,
+    DiaktollIssues,
     Banners,
 }
 
 impl Table {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -61,6 +65,7 @@ impl Table {
         Self::Colleagues,
         Self::Users,
         Self::Events,
+        Self::DiaktollIssues,
         Self::Banners,
     ];
 
@@ -76,6 +81,7 @@ impl Table {
             Self::Colleagues => "colleagues",
             Self::Users => "users",
             Self::Events => "events",
+            Self::DiaktollIssues => "diaktoll_issues",
             Self::Banners => "banners",
         }
     }
@@ -117,6 +123,13 @@ impl Table {
                  TIMESTAMPTZ '2026-09-01 06:00:00+00' + interval '{number} days', \
                  TIMESTAMPTZ '2026-09-01 07:00:00+00' + interval '{number} days') \
                  RETURNING id"
+            ),
+            // Each on its own Budapest midnight.
+            Self::DiaktollIssues => format!(
+                "INSERT INTO diaktoll_issues (title, date, pdf) \
+                 VALUES ('Szám {number}', \
+                 TIMESTAMPTZ '2026-01-01 23:00:00+00' + interval '{number} days', \
+                 'uploads/diaktoll/{number}.pdf') RETURNING id"
             ),
             // Each at its own place in the one list of banners.
             Self::Banners => format!(
@@ -194,6 +207,9 @@ impl Table {
             Self::Colleagues => lock_and_check::<colleagues::Entity>(txn, id, based_on).await,
             Self::Users => lock_and_check::<users::Entity>(txn, id, based_on).await,
             Self::Events => lock_and_check::<events::Entity>(txn, id, based_on).await,
+            Self::DiaktollIssues => {
+                lock_and_check::<diaktoll_issues::Entity>(txn, id, based_on).await
+            }
             Self::Banners => lock_and_check::<banners::Entity>(txn, id, based_on).await,
         }
     }

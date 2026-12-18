@@ -1,13 +1,17 @@
-//! The school calendar's events, „események” (parity EVT-01 to EVT-03), on
+//! The school calendar's events, „események” (parity EVT-01 to EVT-04), on
 //! top of the generated `events` entity: the live-row finders that every read
-//! of events goes through (ADR 0011 §3), and the create and the edit, which
-//! write an event under the safety net (ADR 0011 §7).
+//! of events goes through (ADR 0011 §3), the create and the edit, which
+//! write an event under the safety net (ADR 0011 §7), and the three steps of
+//! the trash (ADR 0011 §6).
 //!
 //! An event in the trash has `deleted_at` set. [`Model::find_live`] is the
 //! one place that leaves such rows out, and every other finder here starts
 //! from it, so no read of live events can forget the filter. The word `live`
 //! in their names is what lets the public API call them
-//! (`tests/architecture.rs`; recipe 2 step 4 of the project skill).
+//! (`tests/architecture.rs`; recipe 2 step 4 of the project skill). The
+//! admin list reads live rows too, unless its trash filter asks for the
+//! trash ([`Model::list_trashed_page`], ADR 0011 §8). [`Model::find_trashed`]
+//! is the opposite select, for the restore and the purge.
 //!
 //! The start and the end are stored as instants (ADR 0010). This module
 //! reads and writes them only as instants: the wall times of the API are
@@ -35,11 +39,15 @@
 //! `updated_at` to `Expr::current_timestamp()`. The hook below therefore
 //! stamps nothing.
 //!
-//! **The trash.** Events have no trash route yet: the trash of events comes
-//! with its own slice. [`Trashable`] is implemented already, because the
-//! history routes read through it (recipe 14), and the edit matches a live
-//! row only, so an event that something moves to the trash meanwhile is a
-//! missing one.
+//! **The trash** ([`ActiveModel::move_to_trash`], [`ActiveModel::restore`],
+//! [`ActiveModel::purge`]) is the shared convention of `super::trash`, with
+//! nothing of the events' own (ADR 0011 §3, §6, EVT-04): an event is content,
+//! so its `delete`, `restore` and `purge` entries carry its title; no other
+//! row refers to an event, so nothing refuses its delete or its purge; no
+//! unique index covers its columns, so nothing refuses its restore; and it
+//! owns no file, so its purge deletes the row and its revisions and nothing
+//! else. The edit matches a live row only, so an event that a delete moves
+//! to the trash while a form is open is a missing one for that form's save.
 //!
 //! **The seed's events** come from [`Model::seed_events`], the one write
 //! outside the safety net: the invented events of the development, test and
@@ -61,7 +69,7 @@ use super::{
     list_page::{self, Page},
     revisions::{self, Save},
     stale_save::Versioned,
-    trash::Trashable,
+    trash::{self, Deletion, Trashable},
 };
 use crate::domain::{
     activity::Actor,
@@ -75,10 +83,10 @@ use crate::domain::{
 /// The `events` entity, under the name Loco's generated models use.
 pub type Events = Entity;
 
-/// The history of an event reads like any other's (`controllers::admin::history`,
-/// recipe 14). Events have no trash route yet, and none is in the global
-/// trash (`controllers::admin::trash::REGISTRY`): the trash comes with its own
-/// slice.
+/// Events join the shared trash convention (`super::trash`, recipe 13): the
+/// steps of [`ActiveModel`], the list of the trash, the global trash
+/// (`controllers::admin::trash::REGISTRY`) and the history
+/// (`controllers::admin::history`, recipe 14) read them through this.
 impl Trashable for Entity {
     type Snapshot = EventRevision;
 
@@ -171,6 +179,32 @@ impl Model {
             .ok_or(ModelError::EntityNotFound)
     }
 
+    /// The select of every event in the trash.
+    #[must_use]
+    pub fn find_trashed() -> Select<Entity> {
+        Entity::find().filter(Column::DeletedAt.is_not_null())
+    }
+
+    /// The event with `id` in the trash.
+    ///
+    /// - `db`: the connection or transaction to read with.
+    /// - `id`: the event's id.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no event has the id or it is
+    /// live; a database error otherwise.
+    pub async fn find_trashed_by_id<C>(db: &C, id: i64) -> ModelResult<Self>
+    where
+        C: ConnectionTrait,
+    {
+        Self::find_trashed()
+            .filter(Column::Id.eq(id))
+            .one(db)
+            .await?
+            .ok_or(ModelError::EntityNotFound)
+    }
+
     /// One page of the live events and their total, as a checked list
     /// request asks (the shared admin list contract,
     /// `crate::domain::list_query`; the request was checked against
@@ -188,6 +222,24 @@ impl Model {
         query: &ListQuery,
     ) -> ModelResult<Page<Self>> {
         list_page::fetch(db, Self::find_live(), query).await
+    }
+
+    /// One page of the events in the trash and their total, each with when
+    /// and by whom it was deleted, as a checked list request with the trash
+    /// filter asks ([`trash::trashed_page`]): the live list's sorts and
+    /// search, the latest start first by default.
+    ///
+    /// - `db`: the pool; the page and the total are read in one snapshot.
+    /// - `query`: the checked request.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn list_trashed_page(
+        db: &DatabaseConnection,
+        query: &ListQuery,
+    ) -> ModelResult<Page<(Self, Deletion)>> {
+        trash::trashed_page::<Entity>(db, query).await
     }
 
     /// Creates the seed's events that no live event names yet: the invented
@@ -379,6 +431,84 @@ impl ActiveModel {
         )
         .await?;
         Ok(event)
+    }
+
+    /// Moves this live event to the trash as `actor`, with a `delete` entry
+    /// that carries its title ([`trash::move_to_trash`]), and returns the
+    /// stored row. Every live finder leaves it out from then on, so the
+    /// public calendar will not show it (ADR 0011 §3).
+    ///
+    /// - `self`: the event, from a stored row; only its `id` is read.
+    /// - `txn`: the delete's transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who deletes it; its user id becomes `deleted_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no live event has the id, and
+    /// every other error of [`trash::move_to_trash`].
+    pub async fn move_to_trash(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::move_to_trash::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Brings this trashed event back as `actor`, with a `restore` entry
+    /// ([`trash::restore`]), and returns the stored row. Nothing refuses it:
+    /// no unique index covers an event's columns, and an event depends on no
+    /// content record (its audit columns name accounts, which the restore
+    /// refusals of ADR 0011 §3 do not count).
+    ///
+    /// - `self`: the event, from a stored row; only its `id` is read.
+    /// - `txn`: the restore's transaction; the caller commits it, or rolls
+    ///   it back on any error.
+    /// - `actor`: who restores it; its user id becomes `updated_by`.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no trashed event has the id, and
+    /// every other error of [`trash::restore`].
+    pub async fn restore(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::restore::<Entity>(txn, actor, self, request_id).await
+    }
+
+    /// Deletes this trashed event for good as `actor`, with its revisions
+    /// and a `purge` entry that keeps its title ([`trash::purge`]), and
+    /// returns the row as it was. An event owns no file and no other row
+    /// refers to it, so the row and its revisions are all that go
+    /// (ADR 0011 §6).
+    ///
+    /// - `self`: the event, from a stored row; only its `id` is read.
+    /// - `txn`: the **outermost** transaction of the purge, which becomes a
+    ///   permanent-delete transaction; the caller commits it, or rolls it
+    ///   back on any error.
+    /// - `actor`: who purges it.
+    /// - `request_id`: Loco's request id, for the entry; `None` outside a
+    ///   request.
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::EntityNotFound`] when no trashed event has the id, and
+    /// every other error of [`trash::purge`].
+    pub async fn purge(
+        self,
+        txn: &DatabaseTransaction,
+        actor: Actor,
+        request_id: Option<String>,
+    ) -> ModelResult<Model> {
+        trash::purge::<Entity>(txn, actor, self, request_id).await
     }
 }
 

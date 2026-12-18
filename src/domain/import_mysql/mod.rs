@@ -59,6 +59,7 @@
 //!   roles and permissions must meet, the accounts' rows, roles and grants,
 //!   and V10 (§6.12-§6.15, §10);
 //! - [`authors`]: the authors step's row (§6.4);
+//! - [`colleagues`]: the colleagues step's row and its category code (§6.5);
 //! - [`labels`]: the labels step's row (§6.2);
 //! - [`posts`]: the posts step's row: the gallery, the date, the preview
 //!   token and the exemptions of a legacy post (§6.1);
@@ -83,6 +84,7 @@
 
 pub mod accounts;
 pub mod authors;
+pub mod colleagues;
 pub mod defects;
 pub mod digests;
 pub mod files;

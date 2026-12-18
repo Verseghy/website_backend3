@@ -29,6 +29,13 @@
 //!   the database knows which records are live, so the model checks it
 //!   (`models::posts` is the first) and refuses with the shared rule
 //!   [`FieldRule::UnavailableRecord`].
+//! - **A field that names a file of the media library names one by its
+//!   path** (ADR 0015 §5, ADR 0019 §5): `super::library_refs` checks the
+//!   path's shape and folder ([`FieldRule::InvalidLibraryImage`],
+//!   [`FieldRule::InvalidLibraryPdf`], [`FieldRule::OutsideLibraryFolder`]),
+//!   and what the file holds where a rule needs it
+//!   ([`FieldRule::MissingLibraryFile`], [`FieldRule::NotPdf`]), from the
+//!   first bytes that the model reads.
 //! - **Every column limit is checked here first** (SHR-13): a value that the
 //!   database would refuse is refused with a field error before any
 //!   statement runs, so the editor sees a message at the input and never a
@@ -116,9 +123,29 @@ pub enum FieldRule {
     InvalidLink,
     /// The text is no path of an image of the media library: `uploads/`,
     /// then the folders and the file name, whose extension is an image's
-    /// (`super::media_paths::UploadsPath`, `super::media_rules::ImageExtension`).
-    /// A partner banner's image is the first such field (ADR 0019 §5).
+    /// (`super::library_refs::library_image`). A Diáktoll issue's cover is
+    /// the first such field (ADR 0019 §5); a partner banner's image takes the
+    /// same rule.
     InvalidLibraryImage,
+    /// The text is no path of a PDF file of the media library: `uploads/`,
+    /// then the folders and a file name that ends in `.pdf`
+    /// (`super::library_refs::library_pdf`). A Diáktoll issue's PDF is the
+    /// first such field (ADR 0019 §5).
+    InvalidLibraryPdf,
+    /// The path of the media library is not in the folder that the field
+    /// takes its files from, `folder` or one below it: a Diáktoll issue's PDF
+    /// comes from `uploads/diaktoll` (ADR 0019 §5).
+    OutsideLibraryFolder {
+        /// The folder's path below `media.root`, such as `uploads/diaktoll`.
+        folder: &'static str,
+    },
+    /// The media library has no regular file at the path, or reaches it
+    /// only through a symbolic link. Only the model can tell
+    /// (`models::media_library::file_head`).
+    MissingLibraryFile,
+    /// The file's content is not a PDF, whatever its name says: it does not
+    /// start with `%PDF-` (`super::library_types::DocumentExtension::starts`).
+    NotPdf,
 }
 
 impl fmt::Display for FieldRule {
@@ -165,6 +192,20 @@ impl fmt::Display for FieldRule {
                 "is not the path of an image of the media library, uploads/ followed by its \
                  folders and its name",
             ),
+            Self::InvalidLibraryPdf => formatter.write_str(
+                "is not the path of a PDF file of the media library, uploads/ followed by its \
+                 folders and a name that ends in .pdf",
+            ),
+            Self::OutsideLibraryFolder { folder } => {
+                write!(
+                    formatter,
+                    "is not a file of the media library's {folder} folder"
+                )
+            }
+            Self::MissingLibraryFile => formatter.write_str(
+                "names no file of the media library: none is there, or only a symbolic link",
+            ),
+            Self::NotPdf => formatter.write_str("names a file whose content is not a PDF"),
         }
     }
 }
@@ -505,6 +546,34 @@ pub fn whole_number(
     } else {
         Err(FieldError::new(field, FieldRule::OutOfRange { min, max }))
     }
+}
+
+/// The value of an optional e-mail address field: `raw`, trimmed
+/// ([`trim`]), with its letters' case as written, or `None` (stored as NULL)
+/// when it is absent, empty or only white space (SHR-09).
+///
+/// - `field`: the field's name, as the request DTO spells it.
+/// - `raw`: the text as the request sent it, or `None` when the request
+///   sent `null` or left the member out.
+/// - `max`: the most characters the field takes once trimmed.
+///
+/// The address rule is [`email`]'s ([`is_email`]), so an address that one
+/// form takes, another takes too.
+///
+/// # Errors
+///
+/// The [`FieldError`] of [`optional_text`], and [`FieldRule::InvalidEmail`]
+/// when the trimmed text is no address ([`is_email`]).
+pub fn optional_email(
+    field: &'static str,
+    raw: Option<&str>,
+    max: usize,
+) -> Result<Option<String>, FieldError> {
+    let text = optional_text(field, raw, max)?;
+    if text.as_deref().is_some_and(|text| !is_email(text)) {
+        return Err(FieldError::new(field, FieldRule::InvalidEmail));
+    }
+    Ok(text)
 }
 
 /// The checks that every non-empty, trimmed text gets: no [`NUL`], and at
@@ -865,6 +934,34 @@ mod tests {
             "author_id names a record that does not exist or is in the trash"
         );
         assert_eq!(
+            FieldError::new("cover_image", FieldRule::InvalidLibraryImage).to_string(),
+            "cover_image is not the path of an image of the media library, uploads/ followed by \
+             its folders and its name"
+        );
+        assert_eq!(
+            FieldError::new("pdf", FieldRule::InvalidLibraryPdf).to_string(),
+            "pdf is not the path of a PDF file of the media library, uploads/ followed by its \
+             folders and a name that ends in .pdf"
+        );
+        assert_eq!(
+            FieldError::new(
+                "pdf",
+                FieldRule::OutsideLibraryFolder {
+                    folder: "uploads/diaktoll"
+                }
+            )
+            .to_string(),
+            "pdf is not a file of the media library's uploads/diaktoll folder"
+        );
+        assert_eq!(
+            FieldError::new("pdf", FieldRule::MissingLibraryFile).to_string(),
+            "pdf names no file of the media library: none is there, or only a symbolic link"
+        );
+        assert_eq!(
+            FieldError::new("pdf", FieldRule::NotPdf).to_string(),
+            "pdf names a file whose content is not a PDF"
+        );
+        assert_eq!(
             FieldError::new("starts_at", FieldRule::InvalidTime).to_string(),
             "starts_at is a Europe/Budapest wall time that cannot be stored: one that the clocks \
              skip when summer time starts, or one that is not a whole second"
@@ -948,6 +1045,30 @@ mod tests {
         );
         assert_eq!(
             email(FIELD, "ab@example.test", 14),
+            Err(refused(FieldRule::TooLong { max: 14 }))
+        );
+    }
+
+    #[test]
+    fn an_optional_email_address_is_none_when_empty_and_else_an_address() {
+        for raw in [None, Some(""), Some(" \u{feff}\n")] {
+            assert_eq!(optional_email(FIELD, raw, 254), Ok(None), "{raw:?}");
+        }
+        assert_eq!(
+            optional_email(FIELD, Some(" Iroda@Example.test "), 254),
+            Ok(Some("Iroda@Example.test".to_owned()))
+        );
+        assert_eq!(
+            optional_email(FIELD, Some("iroda"), 254),
+            Err(refused(FieldRule::InvalidEmail))
+        );
+        // The shared rules come first: the character, then the length.
+        assert_eq!(
+            optional_email(FIELD, Some("iroda\0"), 254),
+            Err(refused(FieldRule::InvalidCharacter))
+        );
+        assert_eq!(
+            optional_email(FIELD, Some("ab@example.test"), 14),
             Err(refused(FieldRule::TooLong { max: 14 }))
         );
     }
@@ -1176,6 +1297,19 @@ mod tests {
                     checked,
                     Err(FieldError::new(FIELD, FieldRule::OutOfRange { min, max }))
                 );
+            }
+        }
+
+        #[test]
+        fn an_optional_email_is_none_for_blank_text_and_else_the_required_one(
+            raw in "[ a-c@.\t-]{0,12}",
+            max in 1usize..12,
+        ) {
+            let optional = optional_email(FIELD, Some(&raw), max);
+            if trim(&raw).is_empty() {
+                prop_assert_eq!(optional, Ok(None));
+            } else {
+                prop_assert_eq!(optional, email(FIELD, &raw, max).map(Some));
             }
         }
 

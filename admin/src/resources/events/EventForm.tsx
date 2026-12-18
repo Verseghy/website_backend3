@@ -23,9 +23,10 @@
  * instants, so the repeated autumn hour needs no rule here.
  *
  * The edit page ends with the history panel, „Előzmények”, whose revisions
- * show the start and the end as the wall times that the form holds. Events
- * have no trash yet, so the edit page has no „Törlés”: it comes with its own
- * slice.
+ * show the start and the end as the wall times that the form holds. Its
+ * „Törlés”, which `ResourceEdit` shows to an account that may delete events,
+ * asks first and then moves the event to the trash and opens the list
+ * (parity EVT-04, `../trash/TrashButtons.tsx`).
  */
 import { required } from "ra-core"
 

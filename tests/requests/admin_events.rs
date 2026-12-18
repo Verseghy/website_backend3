@@ -9,9 +9,9 @@
 //! wall times `YYYY-MM-DD HH:MM:SS` of the stored instants, in summer time
 //! and in winter time, their seconds kept. The record route answers a live
 //! event, and `404` for anything else; each answer carries the event's
-//! version (ADR 0064). The writes are `admin_events_write.rs`'s; the trash
-//! comes with its own slice, so a delete is `405`. Every account and event
-//! is invented.
+//! version (ADR 0064). The writes are `admin_events_write.rs`'s, and the
+//! trash is `admin_events_trash.rs`'s; every other method of the two paths is
+//! `405`. Every account and event is invented.
 
 use axum::http::{Method, StatusCode, header::COOKIE};
 use axum_test::{TestResponse, TestServer};
@@ -108,7 +108,8 @@ fn assert_envelope(response: &TestResponse, status: StatusCode, code: &str, fiel
 #[tokio::test]
 async fn edit_events_may_read_events_and_nobody_else() {
     // ADR 0007 §2, §4: the secretary and the admin hold `edit events`; the
-    // content roles do not.
+    // content roles do not. The permanent delete is the `admin` role's alone
+    // (ADR 0011 §6).
     with_server(|server, ctx| async move {
         write(
             &ctx,
@@ -144,10 +145,16 @@ async fn edit_events_may_read_events_and_nobody_else() {
                 }
             }
             let me = get(&server, &ctx, "/api/admin/auth/me", Some(&user)).await;
-            let offered = if reads {
-                json!(["list", "show", "create", "edit", "history"])
-            } else {
+            let offered = if !reads {
                 Value::Null
+            } else if roles.contains(&Role::Admin) {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "purge", "history"
+                ])
+            } else {
+                json!([
+                    "list", "show", "create", "edit", "delete", "restore", "history"
+                ])
             };
             assert_eq!(me.json::<Value>()["access"]["events"], offered, "{email}");
         }
@@ -361,7 +368,9 @@ async fn the_list_pages_sorts_filters_and_searches_as_the_contract_says() {
             ("sort=startsAt", "invalid_sort", "sort"),
             ("order=desc", "invalid_order", "order"),
             ("month=2026-09", "unknown_filter", "month"),
-            ("trashed=true", "unknown_filter", "trashed"),
+            // The trash filter takes `true` only (its own tests:
+            // `admin_events_trash.rs`).
+            ("trashed=false", "invalid_filter", "trashed"),
             ("id=abc", "invalid_filter", "id"),
             ("q=a%00b", "search.invalid_term", "q"),
             (too_long.as_str(), "search.term_too_long", "q"),
@@ -420,9 +429,9 @@ async fn the_record_route_answers_a_live_event_and_404_for_anything_else() {
 }
 
 #[tokio::test]
-async fn events_have_no_trash_route_yet() {
-    // The trash comes with its own slice; until then axum answers 405 to
-    // every other method of the two paths.
+async fn every_other_method_of_the_two_paths_is_405() {
+    // The list and the record take only the methods of their reads, writes
+    // and trash; axum answers 405 to every other.
     with_server(|server, ctx| async move {
         write(
             &ctx,
@@ -434,7 +443,6 @@ async fn events_have_no_trash_route_yet() {
         .await;
         let token = session_token(&ctx, &editor(&ctx).await, SessionScope::Admin);
         for (method, path) in [
-            (Method::DELETE, format!("{LIST}/1")),
             (Method::PATCH, format!("{LIST}/1")),
             (Method::PUT, LIST.to_owned()),
             (Method::DELETE, LIST.to_owned()),

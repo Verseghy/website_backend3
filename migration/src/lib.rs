@@ -37,7 +37,9 @@ mod m20261211_010000_colleagues;
 mod m20261211_030000_events;
 mod m20261211_100000_dishes;
 mod m20261211_140000_canteen_days;
+mod m20261211_150000_site_settings;
 mod m20261211_160000_banners;
+mod m20261218_070000_diaktoll_issues;
 // Generated `mod` lines go above the first line naming `pub struct Migrator`,
 // which is this one, so the doc comment below stays attached to the struct
 // (the `missing_docs` lint requires that).
@@ -71,7 +73,9 @@ impl MigratorTrait for Migrator {
             Box::new(m20261211_030000_events::Migration),
             Box::new(m20261211_100000_dishes::Migration),
             Box::new(m20261211_140000_canteen_days::Migration),
+            Box::new(m20261211_150000_site_settings::Migration),
             Box::new(m20261211_160000_banners::Migration),
+            Box::new(m20261218_070000_diaktoll_issues::Migration),
             // inject-above (do not remove this comment)
         ]
     }
