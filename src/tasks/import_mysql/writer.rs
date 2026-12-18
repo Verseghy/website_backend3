@@ -11,7 +11,12 @@
 //!    (`models::revisions::append_imported`);
 //! 3. the table's one `import` activity entry;
 //! 4. the identity sequence, above every id that MySQL issued;
-//! 5. the checks V1, V2 and V3, on what is read back from the table;
+//! 5. the checks V1, V2 and V3, on what is read back from the table. V1 and
+//!    V2 compare it with what the source session read of the legacy table
+//!    (the [`SourceRows`] that the step takes from the session's rows and
+//!    hands over in [`EntityTable::new`]), minus the deltas that §10
+//!    documents for the table, never with the rows that the step added: a
+//!    row that a step loses on its way fails both;
 //! 6. V7, for a table with a column of the file-owner registry
 //!    (`domain::owned_files::FILE_OWNERS`): every file that a written row
 //!    names exists below `storage_root`;
@@ -70,6 +75,7 @@ use crate::{
     domain::{
         activity::{Action, Actor},
         import_mysql::{
+            defects::DefectId,
             digests::{DigestValue, ExpectedRows, FoundRows, TableDigests, verify_digests},
             files::{FileProblem, MissingFile, TableFiles, stored_files},
             options::Mode,
@@ -77,8 +83,9 @@ use crate::{
             source_session::SourceFacts,
             source_tables::SourceTable,
             tables::{
-                CheckOutcome, ExemptedRow, ImportEntry, ResolvedIds, RowRefusal, TableReport,
-                TableState, TargetRule, import_entry_details, next_id, verify_links, verify_table,
+                CheckOutcome, ExemptedRow, ImportEntry, ResolvedIds, RowRefusal, SourceRows,
+                TableReport, TableState, TargetRule, import_entry_details, next_id, verify_links,
+                verify_table,
             },
             times::{ExpectedTimes, FoundTimes, verify_times},
             values::RowKey,
@@ -108,20 +115,21 @@ pub struct EntityRow<A, S> {
     pub snapshot: S,
 }
 
-/// What a table step hands the writer: what became of every row of its
-/// legacy table.
+/// What a table step hands the writer: what the source session read of its
+/// legacy table, and what became of every row.
 ///
 /// Every legacy row is added ([`Self::add`]), refused ([`Self::refuse`]) or
 /// dropped by a resolution ([`Self::drop_row`], [`Self::merge_row`]). The
-/// writer's checks compare the target with all of them, so a row that a step
-/// counted but did not write fails V1 and V2.
+/// writer's checks V1 and V2 compare the target with the session's read,
+/// apart from all of them: a row that the step neither added nor refused nor
+/// dropped by a delta that data-migration.md §10 documents for the table
+/// (`domain::import_mysql::tables::DOCUMENTED_DROPS`) fails both.
 #[derive(Debug, Clone)]
 pub struct EntityTable<A, S> {
-    source: SourceTable,
-    source_ids: BTreeSet<i64>,
+    read: SourceRows,
     rows: Vec<EntityRow<A, S>>,
     refused: Vec<(NonZeroU32, TargetRule)>,
-    dropped: BTreeSet<i64>,
+    dropped: BTreeMap<i64, DefectId>,
     merged: BTreeMap<i64, i64>,
     /// The added rows that are exempted from a save-time rule
     /// (data-migration.md §4.3). The report lists those that are written.
@@ -133,16 +141,17 @@ pub struct EntityTable<A, S> {
 impl<A, S> EntityTable<A, S> {
     /// A table without rows.
     ///
-    /// - `source`: the legacy table, whose `AUTO_INCREMENT` the target's
-    ///   sequence continues.
+    /// - `read`: what the source session read of the legacy table, whose
+    ///   `AUTO_INCREMENT` the target's sequence continues: the step takes it
+    ///   from the session's rows ([`Decoded::read`]), never from the rows it
+    ///   adds, because V1 and V2 compare the target with it.
     #[must_use]
-    pub const fn new(source: SourceTable) -> Self {
+    pub const fn new(read: SourceRows) -> Self {
         Self {
-            source,
-            source_ids: BTreeSet::new(),
+            read,
             rows: Vec::new(),
             refused: Vec::new(),
-            dropped: BTreeSet::new(),
+            dropped: BTreeMap::new(),
             merged: BTreeMap::new(),
             exempted: Vec::new(),
             resolved: ResolvedIds::new(),
@@ -153,7 +162,6 @@ impl<A, S> EntityTable<A, S> {
     ///
     /// - `row`: the row; rows are written in the order they are added.
     pub fn add(&mut self, row: EntityRow<A, S>) {
-        self.source_ids.insert(row.id.get().into());
         self.rows.push(row);
     }
 
@@ -164,29 +172,45 @@ impl<A, S> EntityTable<A, S> {
     /// - `id`: the legacy row.
     /// - `rule`: the rule it breaks.
     pub fn refuse(&mut self, id: NonZeroU32, rule: TargetRule) {
-        self.source_ids.insert(id.get().into());
         self.refused.push((id, rule));
     }
 
-    /// Records that a resolution drops a legacy row (D6, D8), which is
-    /// therefore not written.
+    /// Records that a resolution drops a legacy row (D6), which is therefore
+    /// not written. V1 and V2 take it off the rows that the session read only
+    /// when data-migration.md §10 documents a drop by `by` for the table
+    /// (`DOCUMENTED_DROPS`); otherwise they still expect it, and fail.
     ///
     /// - `id`: the legacy row.
-    pub fn drop_row(&mut self, id: NonZeroU32) {
-        self.source_ids.insert(id.get().into());
-        self.dropped.insert(id.get().into());
+    /// - `by`: the defect whose resolution drops it.
+    pub fn drop_row(&mut self, id: NonZeroU32, by: DefectId) {
+        self.dropped.insert(id.get().into(), by);
     }
 
     /// Records that a resolution merges a legacy row into another row of the
-    /// table (D8): it is dropped ([`Self::drop_row`]), and the report names
-    /// the row that is kept instead.
+    /// table (D8): it is dropped by D8 ([`Self::drop_row`]), and the report
+    /// names the row that is kept instead.
     ///
     /// - `id`: the legacy row.
     /// - `into`: the id of the kept row, which the step hands over itself.
     pub fn merge_row(&mut self, id: NonZeroU32, into: i64) {
-        self.drop_row(id);
+        self.drop_row(id, DefectId::D8);
         self.merged.insert(id.get().into(), into);
     }
+}
+
+/// What a table step imports from its legacy table: the rows, decoded, and
+/// what the source session read of the table (data-migration.md §10).
+///
+/// The step's `decode` builds both from the rows that the session read under
+/// its lock, `read` straight from those rows and apart from `rows`, so that
+/// nothing the step does with its rows changes what V1 and V2 compare the
+/// target with. The step hands `read` to [`EntityTable::new`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoded<T> {
+    /// What the session read of the legacy table: its row count and ids.
+    pub read: SourceRows,
+    /// The decoded rows, in the shape the step works on.
+    pub rows: T,
 }
 
 /// V4 for an entity table (data-migration.md §10): what the step expects
@@ -353,7 +377,7 @@ impl TableWriter<'_> {
         A: ActiveModelTrait + Clone + Send + Sync,
         S: RevisionSnapshot + Send + Sync,
     {
-        let mut report = TableReport::new(S::ENTITY_TYPE, table.source, table.source_ids.len());
+        let mut report = TableReport::new(S::ENTITY_TYPE, table.read.table(), table.read.rows());
         let result = self.write_table(table, &mut report).await.map(|_| ());
         reports.push(report);
         result
@@ -384,7 +408,7 @@ impl TableWriter<'_> {
         S: RevisionSnapshot + Send + Sync,
         <A::Entity as EntityTrait>::Model: Send + Sync,
     {
-        let mut report = TableReport::new(S::ENTITY_TYPE, table.source, table.source_ids.len());
+        let mut report = TableReport::new(S::ENTITY_TYPE, table.read.table(), table.read.rows());
         // Not run until V1 to V3 have passed.
         report.digests = Some(TableDigests::default());
         let result = match self.write_table(table, &mut report).await {
@@ -423,7 +447,7 @@ impl TableWriter<'_> {
         S: RevisionSnapshot + Send + Sync,
         <A::Entity as EntityTrait>::Model: Send + Sync,
     {
-        let mut report = TableReport::new(S::ENTITY_TYPE, table.source, table.source_ids.len());
+        let mut report = TableReport::new(S::ENTITY_TYPE, table.read.table(), table.read.rows());
         // Not run until V1 to V3 have passed.
         report.times = Some(CheckOutcome::NotRun);
         let result = match self.write_table(table, &mut report).await {
@@ -527,8 +551,7 @@ impl TableWriter<'_> {
         S: RevisionSnapshot + Send + Sync,
     {
         let EntityTable {
-            source,
-            source_ids,
+            read,
             rows,
             refused,
             dropped,
@@ -539,7 +562,7 @@ impl TableWriter<'_> {
         let target = S::ENTITY_TYPE;
         let owners = snapshot_owners(FILE_OWNERS, target, S::FIELDS).map_err(Error::msg)?;
         report.files = (!owners.is_empty()).then(TableFiles::default);
-        report.dropped.clone_from(&dropped);
+        report.dropped = dropped.keys().copied().collect();
         report.merged = merged;
         let mut left_out = BTreeSet::new();
         for (id, rule) in refused {
@@ -569,6 +592,7 @@ impl TableWriter<'_> {
 
         self.record_entry(report, &resolved).await?;
 
+        let source = read.table();
         let auto_increment = self.source.auto_increment_of(source).ok_or_else(|| {
             Error::Message(format!(
                 "refusing to import: the source reports no AUTO_INCREMENT for `{}`, so the ids \
@@ -576,7 +600,9 @@ impl TableWriter<'_> {
                 source.name()
             ))
         })?;
-        let next = next_id(source_ids.last().copied(), auto_increment).ok_or_else(|| {
+        // Above every id that the session read, the dropped ones included
+        // (data-migration.md §5.1).
+        let next = next_id(read.ids().last().copied(), auto_increment).ok_or_else(|| {
             Error::Message(format!(
                 "refusing to import: the next id of `{target}` after the ids and the \
                  AUTO_INCREMENT ({auto_increment}) of `{}` does not fit a bigint \
@@ -590,7 +616,7 @@ impl TableWriter<'_> {
 
         let checked = verify_table(&TableState {
             table: target,
-            source_ids: &source_ids,
+            source: &read,
             dropped: &dropped,
             refused: &left_out,
             auto_increment,

@@ -25,7 +25,7 @@ use backend3::{
             resolutions::FileDigest,
             source_session::{AutoIncrement, SourceFacts},
             source_tables::SourceTable,
-            tables::CheckOutcome,
+            tables::{CheckOutcome, SourceRows},
             times::{ExpectedTimes, SourceTime},
         },
         session::SessionScope,
@@ -501,7 +501,7 @@ async fn v11_fails_a_stored_time_that_does_not_give_back_the_legacy_one() {
         )
         .expect("no timestamp");
         for mode in [Mode::DryRun, Mode::Apply] {
-            let mut table = EntityTable::new(source_table);
+            let mut table = EntityTable::new(SourceRows::new(source_table, [1, 2]));
             let mut expected = ExpectedTimes::new(&STARTS_AND_ENDS);
             for (id, wall, stored) in [
                 (1, "2019-06-14 23:30:00", "2019-06-14T21:30:00Z"),

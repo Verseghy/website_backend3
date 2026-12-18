@@ -110,6 +110,12 @@
 //! whose answer logs a database failure without the values of its row
 //! (ADR 0023 §9).
 //!
+//! A thirteenth check, in [`source_reads`], covers all of `src/`: what the
+//! legacy import's source session read of a table (`SourceRows`), which V1
+//! and V2 compare the target with, is built only by `row::source_rows` from
+//! the rows that the session read, never from the rows that a step decoded
+//! (data-migration.md §10).
+//!
 //! The scan is a text check, so a determined bypass is possible (ADR 0008,
 //! Consequences); it exists to catch honest mistakes early.
 
@@ -139,6 +145,9 @@ mod password_hashing;
 
 #[path = "architecture/handler_results.rs"]
 mod handler_results;
+
+#[path = "architecture/source_reads.rs"]
+mod source_reads;
 
 /// Identifiers that must not appear as tokens in `src/domain/`.
 const BANNED_IDENTIFIERS: &[&str] = &["loco_rs", "sea_orm", "sqlx", "tokio", "rand", "AppContext"];

@@ -27,6 +27,7 @@ use sqlx::{MySql, Row, mysql::MySqlRow, types::Json};
 use super::source::source_error;
 use crate::domain::import_mysql::{
     source_tables::SourceTable,
+    tables::SourceRows,
     values::{LegacyCell, RowKey},
 };
 
@@ -282,4 +283,28 @@ impl<'r> LegacyRow<'r> {
             column,
         }
     }
+}
+
+/// What the source session read of the legacy table `table`, a table keyed by
+/// its own `id`: how many rows it has and their ids, which V1 and V2 of the
+/// target table compare with (data-migration.md §10).
+///
+/// - `table`: the legacy table.
+/// - `rows`: every row that the session read of it, each with its `id`.
+///
+/// A step reads them from the session's rows themselves, apart from the rows
+/// it decodes, so that nothing it does with those changes what the checks
+/// expect (`writer::Decoded`). It does so after it has decoded its rows,
+/// which refuse a row without a readable `id` first, so a run stops on the
+/// same row and with the same message as before the read was counted.
+///
+/// # Errors
+///
+/// A row whose `id` is missing, or is no number that a `bigint` can hold.
+pub fn source_rows(table: SourceTable, rows: &[MySqlRow]) -> Result<SourceRows> {
+    let ids = rows
+        .iter()
+        .map(|row| LegacyRow::new(table, row, &["id"])?.reference("id"))
+        .collect::<Result<Vec<i64>>>()?;
+    Ok(SourceRows::new(table, ids))
 }

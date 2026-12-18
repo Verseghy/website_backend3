@@ -19,9 +19,9 @@ use sea_orm::ActiveValue::Set;
 use sqlx::mysql::MySqlRow;
 
 use super::{
-    row::LegacyRow,
+    row::{LegacyRow, source_rows},
     session::SourceRead,
-    writer::{EntityRow, EntityTable, TableWriter},
+    writer::{Decoded, EntityRow, EntityTable, TableWriter},
 };
 use crate::{
     domain::import_mysql::{
@@ -53,7 +53,8 @@ pub struct SourceLabels {
     pub grouped: Vec<GroupedLabel>,
 }
 
-/// Decodes the rows that the labels step reads.
+/// Decodes the rows that the labels step reads, with what the session read of
+/// `posts_labels`, which V1 and V2 compare `labels` with.
 ///
 /// - `read`: what the source session read.
 ///
@@ -61,7 +62,7 @@ pub struct SourceLabels {
 ///
 /// The first value that breaks a global rule (data-migration.md §5.3), naming
 /// the row and the column.
-pub fn decode(read: &SourceRead) -> Result<SourceLabels> {
+pub fn decode(read: &SourceRead) -> Result<Decoded<SourceLabels>> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
     let labels = read
         .labels
@@ -83,9 +84,12 @@ pub fn decode(read: &SourceRead) -> Result<SourceLabels> {
             Ok((row.id("id")?, row.id(NAME_GROUP)?))
         })
         .collect::<Result<Vec<(NonZeroU32, NonZeroU32)>>>()?;
-    Ok(SourceLabels {
-        labels,
-        grouped: grouped_labels(&groups, &decode_links(&read.post_labels)?),
+    Ok(Decoded {
+        read: source_rows(table, &read.labels)?,
+        rows: SourceLabels {
+            labels,
+            grouped: grouped_labels(&groups, &decode_links(&read.post_labels)?),
+        },
     })
 }
 
@@ -114,7 +118,8 @@ pub fn decode_links(rows: &[MySqlRow]) -> Result<Vec<LegacyPostLabel>> {
 ///
 /// - `writer`: the run's table writer.
 /// - `detector`: the run's defect detector.
-/// - `source`: the decoded source rows ([`decode`]).
+/// - `source`: the decoded source rows, with what the session read of
+///   `posts_labels` ([`decode`]).
 /// - `parts`: the run's report, which gains the D8 records and the table
 ///   report of `labels`, also when the step fails.
 ///
@@ -126,20 +131,20 @@ pub fn decode_links(rows: &[MySqlRow]) -> Result<Vec<LegacyPostLabel>> {
 pub async fn import(
     writer: &TableWriter<'_>,
     detector: &DefectDetector<'_>,
-    source: &SourceLabels,
+    source: &Decoded<SourceLabels>,
     parts: &mut ReportParts,
 ) -> Result<LabelMerges> {
     let decisions = detector
-        .run(&DuplicateNames, &source.grouped, &mut parts.defects)
+        .run(&DuplicateNames, &source.rows.grouped, &mut parts.defects)
         .map_err(Error::msg)?;
     let merges = LabelMerges::from(&decisions);
 
-    let mut table = EntityTable::new(SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?);
+    let mut table = EntityTable::new(source.read.clone());
     if !decisions.is_empty() {
         table.resolved.insert(DefectId::D8, merges.changed_ids());
     }
     let snapshot_at = writer.snapshot_at.fixed_offset();
-    for label in &source.labels {
+    for label in &source.rows.labels {
         let id = label.id.get().into();
         let kept = merges.label_for(id);
         if kept != id {

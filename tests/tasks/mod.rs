@@ -31,6 +31,8 @@ mod import_posts;
 #[cfg(feature = "import-mysql")]
 mod import_row;
 #[cfg(feature = "import-mysql")]
+mod import_source_counts;
+#[cfg(feature = "import-mysql")]
 mod import_writer;
 #[cfg(feature = "import-mysql")]
 mod legacy_rows;

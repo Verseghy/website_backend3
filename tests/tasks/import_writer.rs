@@ -17,7 +17,10 @@ use backend3::{
             resolutions::FileDigest,
             source_session::{AutoIncrement, SourceFacts},
             source_tables::SourceTable,
-            tables::{CheckOutcome, ExemptedRow, Exemption, TableChecks, TableReport, TargetRule},
+            tables::{
+                CheckOutcome, ExemptedRow, Exemption, SourceRows, TableChecks, TableReport,
+                TargetRule,
+            },
             values::RowKey,
         },
         input::{FieldError, FieldRule},
@@ -76,11 +79,27 @@ fn label(number: u32, name: &str) -> EntityRow<labels::ActiveModel, LabelRevisio
     }
 }
 
-/// A table of the given rows.
+/// A table of the given rows, from a source session that read exactly them.
 fn table(
     rows: impl IntoIterator<Item = EntityRow<labels::ActiveModel, LabelRevision>>,
 ) -> LabelsTable {
-    let mut table = EntityTable::new(posts_labels());
+    table_reading(&[], rows)
+}
+
+/// A table of the given rows, from a source session that read them and the
+/// legacy rows `others` of `posts_labels`, which the test refuses, drops or
+/// leaves out.
+fn table_reading(
+    others: &[u32],
+    rows: impl IntoIterator<Item = EntityRow<labels::ActiveModel, LabelRevision>>,
+) -> LabelsTable {
+    let rows: Vec<_> = rows.into_iter().collect();
+    let read = rows
+        .iter()
+        .map(|row| row.id.get())
+        .chain(others.iter().copied())
+        .map(i64::from);
+    let mut table = EntityTable::new(SourceRows::new(posts_labels(), read));
     for row in rows {
         table.add(row);
     }
@@ -177,8 +196,11 @@ async fn a_table_is_written_with_its_revisions_one_entry_and_its_sequence() {
     with_app(|_router, ctx| async move {
         let db = &ctx.db;
         let count = u32::try_from(BATCH_ROWS).expect("small") + 2;
-        let mut table = table((1..=count).map(|number| label(number, &format!("Címke {number}"))));
-        table.drop_row(id(count + 1));
+        let mut table = table_reading(
+            &[count + 1, count + 2],
+            (1..=count).map(|number| label(number, &format!("Címke {number}"))),
+        );
+        table.drop_row(id(count + 1), DefectId::D8);
         table.merge_row(id(count + 2), 1);
         table
             .resolved
@@ -251,8 +273,8 @@ async fn the_sequence_goes_on_above_the_ids_and_the_auto_increment() {
         assert_eq!(take_next_id(db).await, 1, "the dry run rolled it back");
 
         // AUTO_INCREMENT behind the greatest id, which a resolution drops.
-        let mut dropping = table([label(5, "Hírek")]);
-        dropping.drop_row(id(40));
+        let mut dropping = table_reading(&[40], [label(5, "Hírek")]);
+        dropping.drop_row(id(40), DefectId::D8);
         let (result, report) = write(db, Mode::DryRun, Some(6), dropping).await;
         result.expect("a dry run");
         assert_eq!(report.next_id, Some(41));
@@ -290,14 +312,17 @@ async fn a_dry_run_collects_every_refused_row_and_apply_stops_at_the_first() {
             check.row.color = Set("kék".to_owned());
             let mut foreign_key = label(4, "Ismeretlen szerző");
             foreign_key.row.created_by = Set(Some(999));
-            let mut table = table([
-                label(1, "Hírek"),
-                check,
-                // The live-name index compares without regard to case.
-                label(3, "HÍREK"),
-                foreign_key,
-                label(5, "Sport"),
-            ]);
+            let mut table = table_reading(
+                &[6, 7],
+                [
+                    label(1, "Hírek"),
+                    check,
+                    // The live-name index compares without regard to case.
+                    label(3, "HÍREK"),
+                    foreign_key,
+                    label(5, "Sport"),
+                ],
+            );
             table.refuse(
                 id(6),
                 TargetRule::Field(FieldError::new("name", FieldRule::Required)),
@@ -464,8 +489,9 @@ async fn an_unset_column_and_a_changed_id_stop_the_run() {
     .await;
 }
 
-/// The checks fail when the target does not hold exactly what the step
-/// counted. Here a trigger adds a row, so the database reports no error.
+/// The checks fail when the target does not hold exactly what the source
+/// session read, but for the documented deltas. Here a trigger adds a row, so
+/// the database reports no error.
 #[tokio::test]
 async fn a_failed_check_stops_the_run_and_shows_in_the_report() {
     with_app(|_router, ctx| async move {
@@ -497,6 +523,75 @@ async fn a_failed_check_stops_the_run_and_shows_in_the_report() {
         );
         assert_eq!(label_ids(db).await, Vec::<i64>::new(), "rolled back");
         assert_eq!(take_next_id(db).await, 1, "the sequence too");
+    })
+    .await;
+}
+
+/// The gap that V1 and V2 close (data-migration.md §10): the session read
+/// label 2, and the step neither adds nor refuses nor drops it. Both modes
+/// fail on it, naming the checks and the missing id, and the report shows
+/// the count of the read, not the step's.
+#[tokio::test]
+async fn a_row_that_the_step_loses_fails_v1_and_v2_in_both_modes() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        for mode in [Mode::DryRun, Mode::Apply] {
+            let lost = table_reading(&[2], [label(1, "Hírek"), label(3, "Sport")]);
+            let (result, report) = write(db, mode, Some(4), lost).await;
+            assert_eq!(
+                result.expect_err("label 2 is lost").to_string(),
+                "refusing to import: V1 failed for `labels`: it has 2 rows, expected 3 (3 in the \
+                 source, 0 dropped by a resolution, 0 refused); V2 failed for `labels`: ids \
+                 missing from the target: 2; ids that should not be there: none \
+                 (data-migration.md §10)",
+                "{mode:?}"
+            );
+            assert_eq!(
+                report.checks,
+                TableChecks {
+                    v1: CheckOutcome::Failed,
+                    v2: CheckOutcome::Failed,
+                    v3: CheckOutcome::Passed,
+                },
+                "{mode:?}"
+            );
+            assert_eq!((report.source_rows, report.rows), (3, 2), "{mode:?}");
+            assert_eq!(label_ids(db).await, Vec::<i64>::new(), "rolled back");
+        }
+    })
+    .await;
+}
+
+/// A drop is a delta only where §10 documents it for the table: D8 merges
+/// labels, D6 drops canteen days. A label that a step drops by D6 is still
+/// expected, so the run fails, while the report still lists the drop.
+#[tokio::test]
+async fn a_drop_that_section_10_does_not_document_for_the_table_fails_v1_and_v2() {
+    with_app(|_router, ctx| async move {
+        let db = &ctx.db;
+        let mut dropping = table_reading(&[2], [label(1, "Hírek")]);
+        dropping.drop_row(id(2), DefectId::D6);
+        let (result, report) = write(db, Mode::DryRun, Some(3), dropping).await;
+        assert_eq!(
+            result.expect_err("D6 drops no label").to_string(),
+            "refusing to import: V1 failed for `labels`: it has 1 rows, expected 2 (2 in the \
+             source, 0 dropped by a resolution, 0 refused; still expected, because \
+             data-migration.md §10 documents no such delta for the table: 2 dropped by D6); V2 \
+             failed for `labels`: ids missing from the target: 2; ids that should not be there: \
+             none (data-migration.md §10)"
+        );
+        assert_eq!(report.dropped, [2].into());
+        assert_eq!(
+            (report.checks.v1, report.checks.v2),
+            (CheckOutcome::Failed, CheckOutcome::Failed)
+        );
+
+        // The same drop by D8, the delta of `labels`, passes.
+        let mut merging = table_reading(&[2], [label(1, "Hírek")]);
+        merging.merge_row(id(2), 1);
+        let (result, report) = write(db, Mode::DryRun, Some(3), merging).await;
+        result.expect("D8 merges labels");
+        assert_eq!(report.checks, PASSED);
     })
     .await;
 }

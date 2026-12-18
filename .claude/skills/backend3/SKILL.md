@@ -722,18 +722,32 @@ is its specification; each slice adds the step for its own tables.
    `NOT NULL` target column and a reference to no row refuse only their row,
    which a dry run collects (ADR 0047 section 2).
 
-   The step builds its target rows with the pure transforms and hands them
-   to the shared writer (`src/tasks/import_mysql/writer.rs`) as an
-   `EntityTable`, in the foreign-key order of section 4.3 and, within a
-   table whose rows refer to each other, parents first. Every legacy row is
-   accounted for: `add` (the active model with every column set, `None`
+   The step's `decode` returns its rows as a `writer::Decoded`: the decoded
+   rows, and `read`, what the session read of the legacy table (its row
+   count and ids, `SourceRows`), which `row::source_rows` takes from the
+   session's rows themselves after they are decoded, never from the decoded
+   rows. Hand it every row that the session read of the table, also when the
+   step skips some of them; `tests/architecture/source_reads.rs` fails on
+   any other construction of a `SourceRows` in `src/`, though it cannot see
+   which rows a step hands over. The step builds its target rows with the
+   pure transforms and hands them to the shared writer
+   (`src/tasks/import_mysql/writer.rs`) as an `EntityTable`, which
+   `EntityTable::new` makes from that `read`, in the
+   foreign-key order of section 4.3 and, within a table whose rows refer to
+   each other, parents first. V1 and V2 compare the target with `read`, not
+   with what the step hands over, so every legacy row is accounted for:
+   `add` (the active model with every column set, `None`
    included, and the entity's revision snapshot, recipe 2 step 6), `refuse`
    (a field rule of `src/domain/` that the import keeps, the documented form
    of a legacy value that no save writes, `TargetRule::LegacyForm`, as a
    post's legacy preview token, or a NULL for a `NOT NULL` target column,
-   `TargetRule::not_null`), `drop_row` (a
-   resolution drops it) or `merge_row` (a resolution merges it into another
-   row, which the report names). A save-time rule that section 4.3 exempts
+   `TargetRule::not_null`), `drop_row` (a resolution drops it, with the
+   defect whose resolution does) or `merge_row` (D8 merges it into another
+   row, which the report names). A row that the step leaves out otherwise
+   fails V1 and V2, and so does a drop by a defect that section 10's
+   reference counts do not document for the table: a new delta of an entity
+   table joins `DOCUMENTED_DROPS` (`src/domain/import_mysql/tables.rs`)
+   with section 10's table. A save-time rule that section 4.3 exempts
    is a variant of `Exemption` (`src/domain/import_mysql/tables.rs`), and
    each row it applies to goes into `exempted`; the ids that each resolution
    changed go into `resolved`. `TableWriter::write` does the rest, so no
@@ -772,8 +786,9 @@ is its specification; each slice adds the step for its own tables.
    the tables it joins. It has neither an id nor revisions (its rows are in
    their parent's snapshot, section 5.4), so the writer inserts the rows,
    writes the activity entry and checks V1. `JoinTable::new` takes the number
-   of legacy rows; each is `add`ed, with its legacy key for a refusal, or
-   counted by `drop_rows` when a rule of section 6 leaves it out.
+   of legacy rows that its step decoded from the session's read, one for each
+   row read; each is `add`ed, with its legacy key for a refusal, or counted
+   by `drop_rows` when a rule of section 6 leaves it out.
 4. **Refusals** (section 4.2): in `apply`, an uncovered defect instance
    (where the defect needs an entry), a precondition mismatch (a changed
    row, or an entry for a row that the rule no longer finds, except a D3

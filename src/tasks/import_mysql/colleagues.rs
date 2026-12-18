@@ -12,9 +12,9 @@ use loco_rs::{Error, Result};
 use sea_orm::ActiveValue::Set;
 
 use super::{
-    row::LegacyRow,
+    row::{LegacyRow, source_rows},
     session::SourceRead,
-    writer::{EntityRow, EntityTable, TableWriter},
+    writer::{Decoded, EntityRow, EntityTable, TableWriter},
 };
 use crate::{
     domain::import_mysql::{
@@ -30,7 +30,8 @@ pub const COLUMNS: [&str; 8] = [
     "id", "name", "jobs", "subjects", "roles", "awards", "image", "category",
 ];
 
-/// Decodes the rows of `colleagues_data`, in id order.
+/// Decodes the rows of `colleagues_data`, in id order, with what the session
+/// read of the table, which V1 and V2 compare `colleagues` with.
 ///
 /// - `read`: what the source session read.
 ///
@@ -42,9 +43,10 @@ pub const COLUMNS: [&str; 8] = [
 ///
 /// The first value that breaks a global rule (data-migration.md §5.3), naming
 /// the row and the column.
-pub fn decode(read: &SourceRead) -> Result<Vec<LegacyColleague>> {
+pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyColleague>>> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    read.colleagues
+    let rows = read
+        .colleagues
         .iter()
         .map(|row| {
             let row = LegacyRow::new(table, row, &["id"])?;
@@ -59,13 +61,18 @@ pub fn decode(read: &SourceRead) -> Result<Vec<LegacyColleague>> {
                 category: row.optional_code("category")?,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Decoded {
+        read: source_rows(table, &read.colleagues)?,
+        rows,
+    })
 }
 
 /// Writes the legacy colleagues into `colleagues`.
 ///
 /// - `writer`: the run's table writer.
-/// - `source`: the decoded source rows ([`decode`]).
+/// - `source`: the decoded source rows, with what the session read of the
+///   table ([`decode`]).
 /// - `parts`: the run's report, which gains the table report of
 ///   `colleagues`, also when the step fails.
 ///
@@ -79,12 +86,12 @@ pub fn decode(read: &SourceRead) -> Result<Vec<LegacyColleague>> {
 /// recorded here, and fails the run at its end (`ReportParts::conclude`).
 pub async fn import(
     writer: &TableWriter<'_>,
-    source: &[LegacyColleague],
+    source: &Decoded<Vec<LegacyColleague>>,
     parts: &mut ReportParts,
 ) -> Result<()> {
-    let mut table = EntityTable::new(SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?);
+    let mut table = EntityTable::new(source.read.clone());
     let snapshot_at = writer.snapshot_at.fixed_offset();
-    for colleague in source {
+    for colleague in &source.rows {
         match colleague.import() {
             Ok((snapshot, exempted)) => {
                 table.exempted.extend(exempted);
