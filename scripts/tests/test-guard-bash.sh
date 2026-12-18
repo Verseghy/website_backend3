@@ -3292,57 +3292,79 @@ allows "if grep -q echo 'kubectl get' notes.md | bash; then true; fi"
 
 # ------------------------------------------------------------- a long command stays cheap
 
-long_body="$(for i in $(seq 1 3000); do printf 'line %d: plain text that mentions cargo and psql\n' "$i"; done)"
-# EPOCHREALTIME (bash 5) gives the time for the log line; it is informative
-# only, so older shells just skip it.
-start="${EPOCHREALTIME:-}"
-allows "cat > notes.txt <<'EOF'"$'\n'"$long_body"$'\n'"EOF"
-if [[ -n "$start" ]]; then
-  end="${EPOCHREALTIME}"
-  elapsed_ms=$(((${end/[.,]/} - ${start/[.,]/}) / 1000))
-  printf '# a %d-byte heredoc command took %d ms\n' "${#long_body}" "$elapsed_ms"
-fi
+# The cases below guard the fixes that made the hook's work on a long
+# command grow linearly, where it once grew quadratically and took a minute
+# or more. Each one bounds the CPU time (user and system) that the check took
+# in this shell and its child processes, which are the hook and every process
+# that the hook starts, and not the wall time: other processes that keep the
+# machine busy (a shared CI runner, a load of 50 on a developer's machine)
+# stretch the wall time many times over, so a wall-time bound failed although
+# the hook was as fast as ever. They stretch the CPU time of the hook's own
+# work far less, though not to nothing, since the cores share their caches
+# and their clock: in six runs on a loaded machine, the case of 400
+# here-strings took from 4.4 s to 11.9 s of CPU time, and once 45 s of wall
+# time, and no case took more than 18.4 s of CPU time. The bound, 30 s,
+# leaves room for that spread and is still far below the quadratic cost. The
+# harness's own share, the payload that jq builds and the check of the
+# verdict, is a few milliseconds of it. Bash's `time` keyword measures both
+# times, in every bash; the wall time is only logged.
 
+# Milliseconds from a time in seconds with three decimals, as bash's `time`
+# prints it for a TIMEFORMAT of %3R, %3U or %3S: "12.345", or "12,345" where
+# the locale writes a decimal comma.
+#   $1 - the time.
+# Exits the script when the time has another form.
+to_ms() {
+  if [[ ! "$1" =~ ^[0-9]+[.,][0-9]{3}$ ]]; then
+    echo "test-guard-bash.sh: cannot read '$1' as a time that bash's time keyword printed" >&2
+    exit 1
+  fi
+  local digits="${1/[.,]/}"
+  printf '%d' "$((10#$digits))"
+}
+
+# Runs `allows` on a command, which asserts the verdict as for every other
+# case, and sets cpu_ms, the CPU time that it took in this shell and its
+# children, and wall_ms, its wall time, both in milliseconds.
+#   $1 - the command text.
+allows_timed() {
+  local TIMEFORMAT='%3R %3U %3S' real='' user='' sys='' user_ms sys_ms
+  { time allows "$1"; } 2>"$work/time"
+  # A missing line leaves the three empty, which to_ms then reports.
+  read -r real user sys < <(tail -n 1 "$work/time") || true
+  # One assignment each, so that set -e stops the script when to_ms fails.
+  wall_ms="$(to_ms "$real")"
+  user_ms="$(to_ms "$user")"
+  sys_ms="$(to_ms "$sys")"
+  cpu_ms=$((user_ms + sys_ms))
+}
+
+# Asserts that a long command is allowed and checked in under 30 s of CPU
+# time, and logs its CPU time and its wall time.
+#   $1 - what the command is, for the report;
+#   $2 - the command text.
+allows_in_time() {
+  allows_timed "$2"
+  printf '# %s (%d bytes) took %d ms of CPU time, %d ms of wall time\n' "$1" "${#2}" "$cpu_ms" "$wall_ms"
+  if ((cpu_ms < 30000)); then
+    report ok "$1 is checked in under 30 s of CPU time" ""
+  else
+    report fail "$1 is checked in under 30 s of CPU time" "  took ${cpu_ms} ms of CPU time and ${wall_ms} ms of wall time"
+  fi
+}
+
+# A long heredoc: its time is logged only.
+long_body="$(for i in $(seq 1 3000); do printf 'line %d: plain text that mentions cargo and psql\n' "$i"; done)"
+allows_timed "cat > notes.txt <<'EOF'"$'\n'"$long_body"$'\n'"EOF"
+printf '# a %d-byte heredoc command took %d ms of CPU time, %d ms of wall time\n' "${#long_body}" "$cpu_ms" "$wall_ms"
 
 # Many segments with inline assignments: each segment checks only the
 # assignments in scope for it, so the work grows linearly. (Before, every
 # segment walked every assignment of the whole command: 1600 such lines took
-# about 100 s, longer than a hook may run.) The bound is generous for slow CI
-# runners and still far below the quadratic cost.
+# about 100 s, longer than a hook may run.) The bound is generous for slow
+# machines and still far below the quadratic cost.
 assign_body="$(for i in $(seq 1 1600); do printf 'echo step %d && DATABASE_URL=%s cargo test case_%d;\n' "$i" "$local_pg" "$i"; done)"
-start="${EPOCHREALTIME:-}"
-allows "$assign_body"
-if [[ -n "$start" ]]; then
-  end="${EPOCHREALTIME}"
-  elapsed_ms=$(((${end/[.,]/} - ${start/[.,]/}) / 1000))
-  printf '# a %d-byte command with 1600 inline assignments took %d ms\n' "${#assign_body}" "$elapsed_ms"
-  if ((elapsed_ms < 30000)); then
-    report ok "1600 segments with inline assignments are checked in under 30 s" ""
-  else
-    report fail "1600 segments with inline assignments are checked in under 30 s" "  took ${elapsed_ms} ms"
-  fi
-fi
-
-# Asserts that a long command is allowed and checked within 30 s, like the
-# case above, and logs its time. Without EPOCHREALTIME it only asserts the
-# verdict.
-#   $1 - what the command is, for the report;
-#   $2 - the command text.
-allows_in_time() {
-  local start end elapsed_ms
-  start="${EPOCHREALTIME:-}"
-  allows "$2"
-  if [[ -n "$start" ]]; then
-    end="${EPOCHREALTIME}"
-    elapsed_ms=$(((${end/[.,]/} - ${start/[.,]/}) / 1000))
-    printf '# %s (%d bytes) took %d ms\n' "$1" "${#2}" "$elapsed_ms"
-    if ((elapsed_ms < 30000)); then
-      report ok "$1 is checked in under 30 s" ""
-    else
-      report fail "$1 is checked in under 30 s" "  took ${elapsed_ms} ms"
-    fi
-  fi
-}
+allows_in_time "a command of 1600 segments with inline assignments" "$assign_body"
 
 # Text that oc exec reads on stdin is split as commands, so one long line of
 # it is one long segment, as are long echo arguments. Each word costs the same

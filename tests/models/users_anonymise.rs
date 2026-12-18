@@ -21,7 +21,7 @@ use backend3::{
     controllers::admin::auth::sign_in_rules,
     domain::{
         activity::{Action, Actor},
-        authz::{Permission, Role},
+        authz::{AccountGrants, Permission, Role},
         throttle::ThrottleKey,
         users::{ADDRESS_CLEARED_SYSTEM_ACTIONS, UserInput, anonymised_name},
     },
@@ -35,7 +35,7 @@ use chrono::{DateTime, Duration, Utc};
 use loco_rs::{app::AppContext, model::ModelError};
 use sea_orm::{
     ActiveValue, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, Statement, TransactionTrait,
+    IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, Statement, TransactionTrait,
 };
 
 use super::users_write::{create, stored};
@@ -258,36 +258,116 @@ fn ip_of(entry: &activity_log::Model) -> Option<IpAddr> {
     entry.ip.map(|network| network.ip())
 }
 
+/// Creates and commits an account as `actor`, a user editor, and returns the
+/// stored row, whose `created_by` and `updated_by` name the editor.
+///
+/// - `db`: the test's database.
+/// - `actor`: who creates it.
+/// - `email`: its address.
+async fn create_as(db: &DatabaseConnection, actor: Actor, email: &str) -> Model {
+    let txn = db.begin().await.expect("begin");
+    let input = UserInput::check("Próba Anna", email).expect("valid");
+    let user = Model::create(&txn, actor, &input, None)
+        .await
+        .unwrap_or_else(|error| panic!("create {email}: {error}"));
+    txn.commit().await.expect("commit");
+    user
+}
+
+/// Saves a new name over account `id` as `actor`, through the user editor's
+/// save, so that `actor` becomes its `updated_by`. The save gives the account
+/// no role and no extra grant, so call it before the account gets any: it
+/// then leaves them as they were.
+///
+/// - `db`: the test's database.
+/// - `actor`: who saves it.
+/// - `id`: the account.
+/// - `email`: its address, which stays.
+async fn rename_as(db: &DatabaseConnection, actor: Actor, id: i64, email: &str) {
+    let txn = db.begin().await.expect("begin");
+    let input = UserInput::check("Próba Anna Mária", email).expect("valid");
+    let none = AccountGrants::default();
+    account(id)
+        .edit(&txn, actor, &input, &none, None, RequestContext::default())
+        .await
+        .unwrap_or_else(|error| panic!("save account {id}: {error}"));
+    txn.commit().await.expect("commit");
+}
+
+/// Records a completed sign-in of account `id` from `ip`, as the sign-in
+/// does: `last_login_at` and the `login` entry, from PostgreSQL's clock
+/// (ADR 0006 §4).
+///
+/// - `db`: the test's database.
+/// - `id`: the account, live and active.
+/// - `ip`: the client address of the sign-in.
+async fn sign_in(db: &DatabaseConnection, id: i64, ip: &str) {
+    let request = RequestContext {
+        request_id: None,
+        ip: Some(address(ip)),
+    };
+    let txn = db.begin().await.expect("begin");
+    stored(db, id)
+        .await
+        .into_active_model()
+        .record_sign_in(&txn, request)
+        .await
+        .expect("record the sign-in")
+        .expect("the account still matches");
+    txn.commit().await.expect("commit");
+}
+
 /// The accounts of the first test: the admin who anonymises, Anna, whom the
-/// admin anonymises, `other`, whom nothing happens to, and the account that
-/// Anna created.
+/// admin anonymises, the editor who created her, `other`, whom nothing
+/// happens to, and the account that Anna created.
 struct Scene {
     /// The admin, with the `admin` role.
     admin: Model,
     /// Anna, in the trash, as the trash step stored her.
     anna: Model,
-    /// Another account with the same rows as Anna.
+    /// The holder of `edit users` who created Anna.
+    editor: Model,
+    /// Another account with the same rows as Anna, who saved her last.
     other: Model,
     /// The account that Anna created, with its revision and entry.
     created: Model,
 }
 
-/// Builds the [`Scene`]: Anna and `other` with a role, an extra grant, a
-/// password, a pending temporary password, two-factor sign-in, a recovery
-/// code, a reset link, sign-in and account entries with their client
-/// addresses and five failed sign-ins that locked them; Anna's work (an
-/// account she created, a temporary password and a reset link that she
-/// issued for `other`); an admin's entry about Anna, with the admin's
-/// address; and Anna moved to the trash by the admin.
+/// Builds the [`Scene`]: Anna, created by the editor, saved last by `other`
+/// and signed in once, so that her `created_by`, `updated_by` and
+/// `last_login_at` hold values, each another one than the admin's (ADR 0081
+/// §3); Anna and `other` with a role, an extra grant, a password, a pending
+/// temporary password, two-factor sign-in, a recovery code, a reset link,
+/// sign-in and account entries with their client addresses and five failed
+/// sign-ins that locked them; Anna's work (an account she created, a
+/// temporary password and a reset link that she issued for `other`); an
+/// admin's entry about Anna, with the admin's address; and Anna moved to the
+/// trash by the admin.
 async fn scene(ctx: &AppContext) -> Scene {
     let db = &ctx.db;
     let admin = account_with(ctx, "admin@example.test", &[Role::Admin], &[], |_| {}).await;
     let by_admin = Actor::User(admin.id);
-    // Created by the system, so its revision 1 has no author.
-    let anna = create(db, "anna@example.test").await;
+    let editor = account_with(
+        ctx,
+        "szerk@example.test",
+        &[],
+        &[Permission::EditUsers],
+        |_| {},
+    )
+    .await;
+    // Created by the editor and saved last by `other`, so that a purge that
+    // cleared either column, or wrote the admin into it, would show.
+    let anna = create_as(db, Actor::User(editor.id), "anna@example.test").await;
     let other = create(db, "masik@example.test").await;
+    rename_as(db, Actor::User(other.id), anna.id, "anna@example.test").await;
     for user in [&anna, &other] {
         give(ctx, user, &[Role::Writer], &[Permission::EditUsers]).await;
+    }
+    // A sign-in that the sign-in's own step records, so that `last_login_at`
+    // is set; before the temporary password below, which a later sign-in
+    // would have to change.
+    sign_in(db, anna.id, "192.0.2.10").await;
+    for user in [&anna, &other] {
         give_credentials(db, user.id, admin.id).await;
     }
     let by_anna = Actor::User(anna.id);
@@ -307,7 +387,6 @@ async fn scene(ctx: &AppContext) -> Scene {
     reset_link(db, by_anna, other.id, 1).await;
     reset_link(db, by_admin, anna.id, 2).await;
     reset_link(db, by_admin, other.id, 3).await;
-    account_entry(db, by_anna, Action::Login, anna.id, "192.0.2.10").await;
     account_entry(db, by_anna, Action::PasswordChanged, anna.id, "192.0.2.11").await;
     account_entry(db, by_anna, Action::Logout, anna.id, "192.0.2.12").await;
     fail_sign_ins(ctx, "anna@example.test", anna.id, "192.0.2.20").await;
@@ -325,6 +404,7 @@ async fn scene(ctx: &AppContext) -> Scene {
     Scene {
         admin,
         anna,
+        editor,
         other,
         created,
     }
@@ -405,6 +485,7 @@ async fn an_anonymised_account_keeps_its_id_and_its_work_and_loses_the_person_s_
         let Scene {
             admin,
             anna: trashed,
+            editor,
             other,
             created,
         } = scene(&ctx).await;
@@ -417,8 +498,21 @@ async fn an_anonymised_account_keeps_its_id_and_its_work_and_loses_the_person_s_
         let log_before = entries(db).await;
         let throttle_before = throttle_rows(db).await;
         assert_eq!(side_rows(db, anna).await, [1, 1, 1, 1]);
-        assert_eq!(own_revisions(db, anna).await, 1);
+        assert_eq!(own_revisions(db, anna).await, 2, "her create and save");
         assert_eq!(by_anna_revisions, 1, "the account she created");
+        // The history columns that the anonymisation keeps (ADR 0081 §3)
+        // hold values, and none of them is the admin's, who anonymises her:
+        // the comparisons below then fail on a purge that clears one or
+        // writes its own actor or instant into it.
+        assert_eq!(
+            (trashed.created_by, trashed.updated_by),
+            (Some(editor.id), Some(other.id))
+        );
+        let login = log_before
+            .iter()
+            .rfind(|entry| entry.action == "login" && entry.entity_id == Some(anna))
+            .expect("her sign-in's entry");
+        assert_eq!(trashed.last_login_at, Some(login.occurred_at));
 
         let by_admin = Actor::User(admin.id);
         let anonymised = anonymise(db, by_admin, anna, Some(REQUEST_ID))
@@ -448,6 +542,7 @@ async fn an_anonymised_account_keeps_its_id_and_its_work_and_loses_the_person_s_
             (row.updated_at, row.updated_by),
             (trashed.updated_at, trashed.updated_by)
         );
+        // Still the instant of her newest `login` entry, which the log keeps.
         assert_eq!(row.last_login_at, trashed.last_login_at);
         // Nothing of the person's data or credentials stays.
         assert_eq!((row.email, row.password_hash), (None, None));

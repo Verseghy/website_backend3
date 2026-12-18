@@ -376,7 +376,7 @@ erDiagram
   }
 ```
 
-The diagram shows keys only. ADR 0011 fixes the safety-net tables and ADR 0019 the read-count table; the names of the four release-1 content tables are indicative until their slice PRs land.
+The diagram shows keys only. ADR 0011 fixes the safety-net tables and ADR 0019 the read-count table. Each of the four release-1 content tables takes its name from the migration of its slice PR: `site_settings`, `banners` and `diaktoll_issues` are built under the names shown, and `notices` is indicative until its slice PR lands.
 
 | Entity | Holds | Notes | Decided in |
 |---|---|---|---|
