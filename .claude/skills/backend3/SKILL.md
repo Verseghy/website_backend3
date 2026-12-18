@@ -2336,7 +2336,10 @@ an anonymised account is in no trash (`Trashable::trash_condition`).
    goes into `FORBIDDING_CODES` of `use-bulk-trash-step.tsx`, so that a bulk
    step refused with it reads `/auth/me` again. The tick boxes are the
    table's first column: an E2E helper that read a row's first cell reads
-   the second.
+   the second. The notices at the bottom stand above the toolbar of the
+   selected rows by themselves (`components/notification-clearance/`,
+   tested on two lists in `e2e/notices-above-toolbar.spec.ts`), so a list
+   needs nothing for it.
 
 ---
 

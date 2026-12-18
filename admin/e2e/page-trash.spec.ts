@@ -135,12 +135,12 @@ async function confirmDelete(page: Page): Promise<void> {
  * Expects the notice that says `text`, then closes it and waits until it is
  * gone.
  *
- * Notices and the toolbar of the selected rows share the bottom centre. A
- * notice stays 4 seconds, or 10 for a delete's notice with its
+ * A notice stays 4 seconds, or 10 for a delete's notice with its
  * „Visszavonás”, and longer while the pointer is on it. A test that goes on
  * to delete selected rows closes the notices of its earlier steps first, so
- * that no notice is open when it clicks the toolbar's „Törlés” and the
- * notice of that delete is the only one with „Visszavonás”.
+ * that the notice of that delete is the only one with „Visszavonás”. (The
+ * notices stand above the toolbar of the selected rows:
+ * `notices-above-toolbar.spec.ts`.)
  *
  * @param page - the test's page.
  * @param text - the notice's message.
