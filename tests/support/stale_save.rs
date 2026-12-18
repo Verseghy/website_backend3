@@ -33,6 +33,7 @@ const TABLES: &[&str] = &[
     "events",
     "diaktoll_issues",
     "banners",
+    "notices",
 ];
 
 /// The table of the records whose routes start with `segment`, of

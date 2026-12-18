@@ -46,7 +46,8 @@ use sea_orm::sea_query::SelectStatement;
 
 use super::{
     authors, banners, diaktoll, envelope_response, events, history::deletion_response,
-    json_rejection_response, labels, pages, posts, request_id_of, session::AdminSession, users,
+    json_rejection_response, labels, notices, pages, posts, request_id_of, session::AdminSession,
+    users,
 };
 use crate::{
     controllers::error::HandlerResult,
@@ -87,6 +88,7 @@ pub const REGISTRY: &[&dyn TrashedType] = &[
     &events::EventTrash,
     &diaktoll::DiaktollTrash,
     &banners::BannerTrash,
+    &notices::NoticeTrash,
 ];
 
 /// What a step did with one record: `T`, or the envelope that says why the

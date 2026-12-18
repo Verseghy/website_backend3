@@ -790,6 +790,10 @@ pub struct ResourceAccess {
 ///   `history`, for `edit events`, the secretary's permission (ADR 0007 §4),
 ///   the „Események” screen, and `purge`, for the `admin` role (ADR 0011
 ///   §6).
+/// - `notices`: `list`, `show`, `create`, `edit`, `delete`, `restore` and
+///   `history`, for `edit notices`, a permission of the `admin` role alone
+///   in release 1 (ADR 0007 §4), the „Értesítések” screen, and `purge`, for
+///   the `admin` role (ADR 0011 §6).
 /// - `dishes`: `list`, `show`, `create`, `edit` and `history`, for `edit
 ///   canteens` („Menza szerkesztése”), which covers the dishes and the
 ///   canteen days (ADR 0007 §4), the „Ételek” screen. The trash adds its
@@ -1134,6 +1138,40 @@ pub const RESOURCE_ACCESS: &[ResourceAccess] = &[
             ActionRule::new(
                 AccessAction::History,
                 &[Requirement::Permission(Permission::EditEvents)],
+            ),
+        ],
+    },
+    ResourceAccess {
+        resource: "notices",
+        rules: &[
+            ActionRule::new(
+                AccessAction::List,
+                &[Requirement::Permission(Permission::EditNotices)],
+            ),
+            ActionRule::new(
+                AccessAction::Show,
+                &[Requirement::Permission(Permission::EditNotices)],
+            ),
+            ActionRule::new(
+                AccessAction::Create,
+                &[Requirement::Permission(Permission::EditNotices)],
+            ),
+            ActionRule::new(
+                AccessAction::Edit,
+                &[Requirement::Permission(Permission::EditNotices)],
+            ),
+            ActionRule::new(
+                AccessAction::Delete,
+                &[Requirement::Permission(Permission::EditNotices)],
+            ),
+            ActionRule::new(
+                AccessAction::Restore,
+                &[Requirement::Permission(Permission::EditNotices)],
+            ),
+            ActionRule::new(AccessAction::Purge, &[Requirement::AdminRole]),
+            ActionRule::new(
+                AccessAction::History,
+                &[Requirement::Permission(Permission::EditNotices)],
             ),
         ],
     },
@@ -3007,6 +3045,43 @@ mod tests {
         ] {
             let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
                 .get("events")
+                .map(|actions| actions.iter().map(|action| action.name()).collect())
+                .unwrap_or_default();
+            assert_eq!(offered, expected, "{grants:?}");
+        }
+    }
+
+    #[test]
+    fn the_notices_row_offers_the_screens_to_edit_notices_and_the_purge_to_admins() {
+        // ADR 0007 §2, §4: in release 1 only the `admin` role holds `edit
+        // notices`, and an extra grant of it opens the screens to another
+        // account; the purge asks for the `admin` role, which no permission
+        // stands in for (§2, ADR 0011 §6).
+        let editor: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "history",
+        ];
+        let admin: &[&str] = &[
+            "list", "show", "create", "edit", "delete", "restore", "purge", "history",
+        ];
+        for (grants, expected) in [
+            (account(&[Role::Admin], &[]), admin),
+            (account(&[], &[Permission::EditNotices]), editor),
+            (
+                account(&[Role::Secretary], &[Permission::EditNotices]),
+                editor,
+            ),
+            (account(&[], &Permission::ALL), editor),
+            (account(&[Role::Writer], &[]), &[]),
+            (account(&[Role::Secretary], &[]), &[]),
+            (account(&[Role::Supervisor], &[]), &[]),
+            (
+                account(&[], &[Permission::EditEvents, Permission::EditSiteSettings]),
+                &[],
+            ),
+            (AccountGrants::default(), &[]),
+        ] {
+            let offered: Vec<&str> = access_map(RESOURCE_ACCESS, &grants)
+                .get("notices")
                 .map(|actions| actions.iter().map(|action| action.name()).collect())
                 .unwrap_or_default();
             assert_eq!(offered, expected, "{grants:?}");

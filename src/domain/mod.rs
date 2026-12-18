@@ -60,6 +60,7 @@ pub mod media_rules;
 pub mod menu;
 pub mod migration_locks;
 pub mod normalise;
+pub mod notices;
 pub mod origin;
 pub mod owned_files;
 pub mod pages;

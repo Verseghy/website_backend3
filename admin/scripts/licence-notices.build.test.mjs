@@ -180,6 +180,47 @@ afterAll(async () => {
   }
 })
 
+/**
+ * Whether an entry of a bundled package's top directory is a NOTICE file:
+ * any name that starts with `notice`, in any case, since a package names
+ * its file as it likes (`NOTICE`, `NOTICE.md`, `notices.txt`).
+ *
+ * @param {string} name - the entry's name.
+ * @returns {boolean} whether the test counts it.
+ */
+const isPackageNotice = (name) => /^notice/i.test(name)
+
+/**
+ * Whether a file or folder below `src/` is a NOTICE file that copied code
+ * brought: `NOTICE`, or `NOTICE` with a text extension, in any case. A
+ * prefix alone does not count there, because the home page's notices,
+ * „Értesítések”, are modules named after their feature
+ * (`src/resources/notices/`, the `Notice*` bindings).
+ *
+ * @param {string} name - the entry's name, without its folder.
+ * @returns {boolean} whether the test counts it.
+ */
+const isCopiedNotice = (name) =>
+  /^notice(?:\.(?:txt|md|markdown|rst))?$/i.test(name)
+
+describe("the NOTICE file check", () => {
+  it("tells a copied NOTICE file in src/ from the notices' own modules", () => {
+    for (const name of ["NOTICE", "notice", "NOTICE.txt", "Notice.md"]) {
+      expect(isCopiedNotice(name), name).toBe(true)
+    }
+    for (const name of [
+      "notices",
+      "NoticeForm.tsx",
+      "notice-handlers.ts",
+      "NoticePriority.ts",
+    ]) {
+      expect(isCopiedNotice(name), name).toBe(false)
+      // A package's top directory counts every such name.
+      expect(isPackageNotice(name), name).toBe(true)
+    }
+  })
+})
+
 describe("the notices file of the image build", () => {
   it("is written at the dist root, where backend3 serves it, and not under .vite/", () => {
     expect(files).toContain(LICENCE_NOTICES_FILE)
@@ -256,17 +297,16 @@ describe("the notices file of the image build", () => {
       ...chunkPackages().keys(),
       ...(await stylesheetPackages()).keys(),
     ]
-    const notice = (/** @type {string} */ name) => /^notice/i.test(name)
     const found = []
     for (const dir of new Set(dirs)) {
-      for (const name of (await readdir(dir)).filter(notice)) {
+      for (const name of (await readdir(dir)).filter(isPackageNotice)) {
         found.push(`${dir}/${name}`)
       }
     }
     found.push(
       ...(
         await listFiles(join(ADMIN, "src"), (path) =>
-          notice(path.split("/").at(-1) ?? "")
+          isCopiedNotice(path.split("/").at(-1) ?? "")
         )
       ).map((path) => `src/${path}`)
     )

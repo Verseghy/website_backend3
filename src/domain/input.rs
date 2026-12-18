@@ -119,7 +119,8 @@ pub enum FieldRule {
     /// The link is neither a path of the public site nor an absolute `http`
     /// or `https` address: the two shapes of a link that the site follows
     /// (`super::menu::is_internal_link`, `super::menu::is_external_link`).
-    /// A partner banner's link is the first to take either (ADR 0019 §5).
+    /// A partner banner's link is the first to take either (ADR 0019 §5); a
+    /// notice's link takes the same rule (`super::notices::check_link`).
     InvalidLink,
     /// The text is no path of an image of the media library: `uploads/`,
     /// then the folders and the file name, whose extension is an image's

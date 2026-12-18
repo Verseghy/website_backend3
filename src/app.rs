@@ -180,7 +180,8 @@ use crate::{
     log_writer::{DroppedLines, LogWriter},
     models::{
         authors, banners, canteen_day_dishes, canteen_days, colleagues, diaktoll_issues, dishes,
-        events, labels, login_throttle_accounts, login_throttle_addresses, menu_items, pages,
+        events, labels, login_throttle_accounts, login_throttle_addresses, menu_items, notices,
+        pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
         sign_in_connections::SignInConnections,
@@ -913,9 +914,9 @@ impl Hooks for App {
     ///
     /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`,
     /// `menu_items`, `pages`, `colleagues`, `events`, `canteen_day_dishes`,
-    /// `canteen_days`, `dishes`, `site_settings`, `diaktoll_issues` and
-    /// `banners`, each before the tables it references: a menu item
-    /// references its page, and its parent in its own table, which one
+    /// `canteen_days`, `dishes`, `site_settings`, `diaktoll_issues`,
+    /// `banners` and `notices`, each before the tables it references: a menu
+    /// item references its page, and its parent in its own table, which one
     /// `DELETE` empties together (the `RESTRICT` key is checked at the end of
     /// the statement), and a canteen day's dish link references its day and
     /// its dish. All but the two join tables also reference `users` (the
@@ -937,6 +938,7 @@ impl Hooks for App {
         truncate_table(&ctx.db, site_settings::Entity).await?;
         truncate_table(&ctx.db, diaktoll_issues::Entity).await?;
         truncate_table(&ctx.db, banners::Entity).await?;
+        truncate_table(&ctx.db, notices::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
         Ok(())

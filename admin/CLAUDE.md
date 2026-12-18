@@ -232,9 +232,12 @@ ADR 0005 (bindings) before changing anything here.
   keeps `published` and `featured`, which say who sees the post, so that a
   restore never takes a post off the website (ADR 0063; research: DECISIONS
   R49 (D209)), the page form keeps `published` (ADR 0073; research:
-  DECISIONS R51 (D223)), and the partner banner form keeps `visible` and the
+  DECISIONS R51 (D223)), the partner banner form keeps `visible` and the
   Diáktoll issue form `published`, which decide whether the public site shows
-  the record (ADR 0092; research: DECISIONS R59 (D270)). Such a field keeps
+  the record (ADR 0092; research: DECISIONS R59 (D270)), and the notice form
+  keeps `visible_until` under its input's label „Látható eddig”, the end
+  that decides until when the home page shows the notice (ADR 0097;
+  research: DECISIONS R62 (D280)). Such a field keeps
   what the form holds, „Betöltés visszavonása” leaves it alone, and the
   notice above the form names those whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
@@ -305,8 +308,9 @@ ADR 0005 (bindings) before changing anything here.
   popup's language and its first weekday follow the browser, not §5's Monday.
   A day or an instant that a screen shows goes through
   `formatDay` or `formatInstant` of `src/i18n/dates.ts`, and an event's
-  start or end, which the server sends as a Budapest wall time
-  (`EventWallTime`, ADR 0010), through `formatWallTime`, which converts
+  start or end or a notice's end of the visibility, which the server sends
+  as a Budapest wall time (`EventWallTime`, ADR 0010; research: DECISIONS
+  R62 (D279)), through `formatWallTime`, which converts
   nothing: never read a wall time as a `Date`, which would put it in the
   browser's time zone. A form edits one with `WallTimeInput` of
   `src/resources/WallTimeInput.tsx`, never the kit's `DateTimeInput`, whose

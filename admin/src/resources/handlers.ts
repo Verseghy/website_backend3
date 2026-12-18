@@ -46,6 +46,10 @@ import {
   createMenuItemHandlers,
 } from "./menu-items/menu-item-handlers"
 import { EVENTS_RESOURCE, createEventHandlers } from "./events/event-handlers"
+import {
+  NOTICES_RESOURCE,
+  createNoticeHandlers,
+} from "./notices/notice-handlers"
 import { PAGES_RESOURCE, createPageHandlers } from "./pages/page-handlers"
 import {
   PERMISSIONS_RESOURCE,
@@ -79,6 +83,7 @@ export function createResourceHandlers(): Readonly<
     [MENU_ITEMS_RESOURCE]: createMenuItemHandlers(),
     [COLLEAGUES_RESOURCE]: createColleagueHandlers(),
     [EVENTS_RESOURCE]: createEventHandlers(),
+    [NOTICES_RESOURCE]: createNoticeHandlers(),
     [DISHES_RESOURCE]: createDishHandlers(),
     [CANTEEN_DAYS_RESOURCE]: createCanteenDayHandlers(),
     [DIAKTOLL_ISSUES_RESOURCE]: createDiaktollIssueHandlers(),

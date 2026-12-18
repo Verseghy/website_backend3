@@ -1,8 +1,9 @@
 /**
- * The date and time input of an event's start and end: a Europe/Budapest
- * wall time shown and typed as `2026. 10. 24. 14:05` on the 24-hour clock
- * (ADR 0021 §5), held in the form as the API's `YYYY-MM-DD HH:MM:SS`
- * (ADR 0010, the `EventWallTime` binding).
+ * The date and time input of an event's start and end, and of a notice's
+ * end of the visibility: a Europe/Budapest wall time shown and typed as
+ * `2026. 10. 24. 14:05` on the 24-hour clock (ADR 0021 §5), held in the form
+ * as the API's `YYYY-MM-DD HH:MM:SS` (ADR 0010, the `EventWallTime`
+ * binding).
  *
  * Why it exists: the kit's `DateTimeInput` is the browser's own
  * `<input type="datetime-local">`, which follows the browser, not the page:
