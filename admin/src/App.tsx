@@ -46,11 +46,12 @@
  * events („Események”), of the menu items („Információk menü”, a tree with
  * the forms beside it), of the canteen's dishes („Ételek”), of the
  * colleagues („Munkatársak”) and of the Diáktoll issues („Diáktoll-számok”),
- * the lists of the canteen days („Menzanapok”), the roles („Szerepkörök”)
- * and the permissions („Jogosultságok”), the media library („Médiatár”),
- * the global trash („Lomtár”), the activity log („Tevékenységnapló”), and
- * the site settings („Oldalbeállítások”), one record that its list page
- * edits.
+ * the list and the create and edit forms of the partner banners
+ * („Partnerbannerek”), with „Fel” and „Le” in the list, the lists of the
+ * canteen days („Menzanapok”), the roles („Szerepkörök”) and the
+ * permissions („Jogosultságok”), the media library („Médiatár”), the global
+ * trash („Lomtár”), the activity log („Tevékenységnapló”), and the site
+ * settings („Oldalbeállítások”), one record that its list page edits.
  */
 import type { QueryClient } from "@tanstack/react-query"
 import { useCallback, useMemo, type ReactNode } from "react"
@@ -96,6 +97,9 @@ import {
   ColleagueEdit,
 } from "@/resources/colleagues/ColleagueForm"
 import { ColleagueList } from "@/resources/colleagues/ColleagueList"
+import { BANNERS_RESOURCE } from "@/resources/banners/banner-handlers"
+import { BannerCreate, BannerEdit } from "@/resources/banners/BannerForm"
+import { BannerList } from "@/resources/banners/BannerList"
 import { DIAKTOLL_ISSUES_RESOURCE } from "@/resources/diaktoll/diaktoll-handlers"
 import {
   DiaktollIssueCreate,
@@ -345,6 +349,13 @@ export function AdminApp({
         create={DiaktollIssueCreate}
         edit={DiaktollIssueEdit}
         recordRepresentation="title"
+      />
+      <Resource
+        name={BANNERS_RESOURCE}
+        list={BannerList}
+        create={BannerCreate}
+        edit={BannerEdit}
+        recordRepresentation="alt"
       />
       <Resource name={ROLES_RESOURCE} list={RoleList} />
       <Resource name={PERMISSIONS_RESOURCE} list={PermissionList} />

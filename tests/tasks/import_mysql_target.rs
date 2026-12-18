@@ -112,6 +112,11 @@ async fn a_freshly_migrated_target_passes_both_checks() {
 /// ADR 0019 §5, for example) comes here.
 const NEVER_WRITTEN: &[(&str, &str)] = &[
     (
+        "banners",
+        "the partner banners, a release-1 addition without legacy rows, which the cut-over \
+         seed writes after the import (ADR 0019 §5, data-migration.md §13 item 7)",
+    ),
+    (
         "diaktoll_issues",
         "the Diáktoll issues, which release 1 adds (ADR 0019 §5): no legacy table holds them",
     ),

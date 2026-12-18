@@ -1817,6 +1817,25 @@ data-provider method is `moveInTree` (`createTreeHandlers`), and
 the move at once and then show the server's tree, or roll it back with the
 Hungarian message (`src/components/tree/MoveButtons.tsx`).
 
+A flat list whose order the editors set by hand, so far the partner banners
+(`POST /banners/{id}/move` with `{index}`, `src/controllers/admin/banners.rs`,
+parity NEW-02), follows the same plan over one list, the live records
+(ADR 0082, which reads ADR 0080 for them): the live records hold `0..n-1`
+under a partial unique index of the live rows; a create and a restore put a
+record last under `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE`; a move and a
+delete run at `READ COMMITTED` and lock every live record `FOR NO KEY
+UPDATE`, in id order, before they read the positions; a delete renumbers
+the live records after its own `UPDATE`, so it closes its gap; and a move
+writes the two steps of `domain::tree` and one `reorder` entry, no
+revision, leaves the audit columns and the version alone, writes nothing
+when it changes no position, and answers the moved record. The record's
+revision snapshot holds no position. In the admin the data-provider method
+is `moveInList` (`createListOrderHandlers` of
+`src/data-provider/list-order-handlers.ts`), and the list shows the place
+with „Fel” and „Le” in a column of `ListOrderButtons`
+(`src/resources/ListOrderButtons.tsx`), only in the list's own order, and
+no place for a record of the trash, whose kept place a live record may hold.
+
 **Links to the public website.** An absolute link that an editor copies or
 sends is built by a function of `src/domain/public_urls.rs` on
 `settings.public_site_url`, never on `media.public_base_url` (the public API's
@@ -2102,7 +2121,8 @@ updates, and both answer the saved record as the record route sends it.
     that it sent. A create, a trash step and a bulk step state no version,
     and neither does a draft's new preview token, which is no content update
     and moves no version (ADR 0068), or a menu item's move among its
-    siblings, which moves none either (ADR 0080 §2), or the issue of an
+    siblings, which moves none either (ADR 0080 §2), or a partner banner's
+    move in its list, which moves none either (ADR 0082), or the issue of an
     account's reset link or temporary password, an account event that leaves
     `updated_at` alone (ADR 0011 §4), or an account's „Zárolás feloldása”, an
     account event that writes no column of the account (ADR 0011 §4,
@@ -2432,10 +2452,12 @@ one revision. The handlers are generic over the entity
    when that differs from `resources.<resource>.fields.<field>`, and the
    notice names it while the form holds another value than the revision.
    Only the post form does, for `published` and `featured` (ADR 0063;
-   research: DECISIONS R49 (D209)), and the page form, for `published`
-   (ADR 0073; research: DECISIONS R51 (D223)); keeping a field of another
-   resource out needs the maintainer's answer and an ADR, since ADR 0011 §4
-   loads every field.
+   research: DECISIONS R49 (D209)), the page form, for `published`
+   (ADR 0073; research: DECISIONS R51 (D223)), the partner banner form, for
+   `visible`, and the Diáktoll issue form, for `published` with the label
+   „Közzétéve” (ADR 0092; research: DECISIONS R59 (D270)); keeping a field
+   of another resource out needs the maintainer's answer and an ADR, since
+   ADR 0011 §4 loads every field.
 5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
    the resource's request tests, or, for a single record without a trash,
    `assert_single_record_history_routes`, which checks the same of that
@@ -2447,4 +2469,5 @@ one revision. The handlers are generic over the entity
    or a picker in its form tests that a revert fills it, in the list's order,
    and one with `keepOnRevert` tests that a revert leaves those fields as the
    form holds them and fills the others (`posts/PostForm.test.tsx`,
-   `pages/PageForm.test.tsx`).
+   `pages/PageForm.test.tsx`, `banners/BannerForm.test.tsx`,
+   `diaktoll/DiaktollIssueForm.test.tsx`).

@@ -63,9 +63,9 @@ const UPLOAD_REFUSAL_PARAMS = {
  * Rust tests of those modules, tests/requests/admin_labels_write.rs,
  * tests/requests/admin_labels_trash.rs, tests/requests/admin_authors_trash.rs,
  * tests/requests/admin_posts_trash.rs, tests/requests/admin_pages_trash.rs,
- * tests/requests/account.rs, tests/requests/auth_change_password.rs,
- * tests/requests/auth_password_step.rs and
- * tests/requests/auth_reset_password.rs pin the same names.
+ * tests/requests/admin_banners.rs, tests/requests/account.rs,
+ * tests/requests/auth_change_password.rs, tests/requests/auth_password_step.rs
+ * and tests/requests/auth_reset_password.rs pin the same names.
  */
 const WRITE_REFUSAL_PARAMS = {
   field_required: [],
@@ -78,8 +78,11 @@ const WRITE_REFUSAL_PARAMS = {
   field_invalid_email: [],
   field_unknown_image: [],
   field_unavailable_record: [],
+  field_out_of_range: ["max", "min"],
+  field_invalid_link: [],
   // A file of the media library that a record names by its path
-  // (src/dtos/admin/diaktoll.rs; tests/requests/admin_diaktoll_issues_write.rs).
+  // (src/dtos/admin/diaktoll.rs; tests/requests/admin_diaktoll_issues_write.rs;
+  // a partner banner's image: tests/requests/admin_banners.rs).
   field_invalid_library_image: [],
   field_invalid_library_pdf: [],
   field_outside_library_folder: ["folder"],
