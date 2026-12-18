@@ -22,7 +22,9 @@
 //!   and V1 of a join table ([`verify_links`]), which has no id.
 //! - **The table's part of the run report** ([`TableReport`], §11.3), with
 //!   V7 for a table whose rows name files ([`super::files`]) and V4 for a
-//!   table whose step compares column digests ([`super::digests`]).
+//!   table whose step compares column digests ([`super::digests`]), and
+//!   V11 for a table whose step compares its stored times with the source
+//!   ([`super::times`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -434,6 +436,10 @@ pub struct TableReport {
     /// V4, the column digests, or `None` for a table whose step compares
     /// none yet ([`super::digests`]).
     pub digests: Option<TableDigests>,
+    /// V11, the stored times read back against the source's, or `None` for
+    /// a table whose step compares none ([`super::times`]): not run until V1
+    /// to V3 have passed.
+    pub times: Option<CheckOutcome>,
 }
 
 impl TableReport {
@@ -462,6 +468,7 @@ impl TableReport {
             },
             files: None,
             digests: None,
+            times: None,
         }
     }
 

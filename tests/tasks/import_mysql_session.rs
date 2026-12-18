@@ -463,6 +463,9 @@ async fn no_statement_of_the_session_names_a_table_the_import_never_reads() {
                       `images`, `date`, `created_at`, `updated_at`, `featured`, `published`, \
                       `previewToken` FROM `posts_data` ORDER BY `id`";
     assert!(!text.contains("`content`"), "the body in the log:\n{text}");
+    // The events step reads every column of `events_data` (§6.9).
+    let events_read = "SELECT `id`, `date_from`, `date_to`, `title`, `description`, `color`, \
+                       `created_at`, `updated_at` FROM `events_data` ORDER BY `id`";
     // The colleagues step reads every column of `colleagues_data` (§6.5).
     let colleagues_read = "SELECT `id`, `name`, `jobs`, `subjects`, `roles`, `awards`, `image`, \
                            `category` FROM `colleagues_data` ORDER BY `id`";
@@ -471,6 +474,7 @@ async fn no_statement_of_the_session_names_a_table_the_import_never_reads() {
         "SELECT MAX(`created_at`), MAX(`updated_at`) FROM `posts_data`",
         "OVER (PARTITION BY `name` COLLATE utf8mb4_unicode_ci)",
         posts_read,
+        events_read,
         colleagues_read,
     ] {
         let at = position(read);

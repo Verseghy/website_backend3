@@ -52,7 +52,7 @@ use sqlx::{
 };
 
 use super::{
-    accounts, authors, colleagues,
+    accounts, authors, colleagues, events,
     expected_schema::EXPECTED_SCHEMA,
     labels, posts,
     source::{select_rows, source_error},
@@ -64,6 +64,7 @@ use crate::domain::import_mysql::{
     },
     authors::LEGACY_TABLE as LEGACY_AUTHORS,
     colleagues::LEGACY_TABLE as LEGACY_COLLEAGUES,
+    events::LEGACY_TABLE as LEGACY_EVENTS,
     fingerprint::{self, ExpectedTable, FoundColumn},
     labels::{LEGACY_LINK_TABLE as LEGACY_POST_LABELS, LEGACY_TABLE as LEGACY_LABELS},
     options::{CanteenAuditLocalBefore, ImportOptions},
@@ -279,6 +280,8 @@ pub struct SourceRead {
     /// `posts_data`, with the columns of `posts::COLUMNS`: every column but
     /// the body, which its own step reads.
     pub posts: Vec<MySqlRow>,
+    /// `events_data`, with the columns of `events::COLUMNS`.
+    pub events: Vec<MySqlRow>,
     /// `colleagues_data`, with the columns of `colleagues::COLUMNS`.
     pub colleagues: Vec<MySqlRow>,
 }
@@ -351,6 +354,7 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
         )
         .await?;
         let posts = session.rows_by_id(LEGACY_POSTS, &posts::COLUMNS).await?;
+        let events = session.rows_by_id(LEGACY_EVENTS, &events::COLUMNS).await?;
         let colleagues = session
             .rows_by_id(LEGACY_COLLEAGUES, &colleagues::COLUMNS)
             .await?;
@@ -367,6 +371,7 @@ pub async fn read(source_db: &MySqlPool, options: &ImportOptions) -> Result<Sour
             label_groups,
             post_labels,
             posts,
+            events,
             colleagues,
         })
     }

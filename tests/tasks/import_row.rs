@@ -348,3 +348,64 @@ async fn the_post_column_types_decode() {
     )
     .await;
 }
+
+/// An event's `DATETIME`s are read as the wall times they hold, with no
+/// conversion of time zone, even one that a Budapest clock skips: the events
+/// step converts them (ADR 0010 point 6). A zero `DATETIME` of a `NOT NULL`
+/// column stops the run, naming the row.
+#[tokio::test]
+async fn an_event_datetime_is_read_as_its_wall_time() {
+    with_legacy_rows(
+        "INSERT INTO events_data (id, date_from, date_to, title, color, created_at, updated_at) \
+         VALUES (4, '2019-03-31 02:30:00', '2019-10-27 02:30:59', 'Óraátállítás', '#111111', \
+         '2019-03-01 08:00:00', '2019-03-01 08:00:00'); \
+         SET SESSION sql_mode = ''; \
+         INSERT INTO events_data (id, date_from, date_to, title, color, created_at, updated_at) \
+         VALUES (6, '2019-05-02 10:00:00', '0000-00-00 00:00:00', 'Nulla', '#111111', \
+         '2019-03-01 08:00:00', '2019-03-01 08:00:00');",
+        |url| async move {
+            let source = task_pool(&url);
+            let rows = select_rows(
+                &source,
+                "events_data",
+                &["id", "date_from", "date_to"],
+                &["id"],
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+            let wall = |text: &str| {
+                chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S")
+                    .expect("a wall time")
+            };
+            let event = LegacyRow::new(table("events_data"), &rows[0], &["id"]).expect("a key");
+            assert_eq!(
+                event.wall_datetime("date_from").expect("DATETIME"),
+                wall("2019-03-31 02:30:00")
+            );
+            assert_eq!(
+                event.wall_datetime("date_to").expect("DATETIME"),
+                wall("2019-10-27 02:30:59")
+            );
+            // A step's mistake: the column has another type.
+            let message = event.wall_datetime("id").expect_err("an id").to_string();
+            assert!(
+                message.starts_with("reading `events_data`.`id` (id 4) from the source failed: "),
+                "{message}"
+            );
+            let zero = LegacyRow::new(table("events_data"), &rows[1], &["id"]).expect("a key");
+            let message = zero
+                .wall_datetime("date_to")
+                .expect_err("0000-00-00 00:00:00")
+                .to_string();
+            assert!(
+                message.starts_with(
+                    "refusing to import: the legacy table `events_data`, id 6, column \
+                     `date_to`: the value is NULL, but the legacy column is NOT NULL"
+                ),
+                "{message}"
+            );
+            source.close().await;
+        },
+    )
+    .await;
+}

@@ -19,7 +19,7 @@
 
 use std::num::NonZeroU32;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use loco_rs::{Error, Result};
 use serde_json::Value;
 use sqlx::{MySql, Row, mysql::MySqlRow, types::Json};
@@ -182,6 +182,23 @@ impl<'r> LegacyRow<'r> {
     /// MySQL's zero `DATETIME`, `0000-00-00 00:00:00`, counts as NULL: the
     /// driver reads it so ([`Self::optional_date`]), and the run stops on it.
     pub fn utc_datetime(&self, column: &'static str) -> Result<DateTime<Utc>> {
+        self.required(column)
+    }
+
+    /// The wall time in the `DATETIME` column `column`, as it stands: an
+    /// event's start or end, which an editor typed as Europe/Budapest wall
+    /// time (data-migration.md §5.2). The driver decodes a `DATETIME` with no
+    /// conversion of time zone, whatever the session's `time_zone`; the step
+    /// converts it to its instant through the one Budapest module (ADR 0010
+    /// points 5 and 6), never here.
+    ///
+    /// - `column`: a `DATETIME` column that is `NOT NULL`.
+    ///
+    /// # Errors
+    ///
+    /// A value that is NULL, or a column that is missing or of another type.
+    /// MySQL's zero `DATETIME` counts as NULL, as for [`Self::utc_datetime`].
+    pub fn wall_datetime(&self, column: &'static str) -> Result<NaiveDateTime> {
         self.required(column)
     }
 

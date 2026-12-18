@@ -300,7 +300,7 @@ fn assert_posts_report(run: &Run, dry_run: &Run, new_token: &str) {
     assert!(
         run.markdown.contains(
             "| posts | posts\\_data | 4 | 4 | 0 | 0 | 21 | passed | passed | passed | \
-             passed | passed |\n"
+             passed | passed | - |\n"
         ),
         "{}",
         run.markdown

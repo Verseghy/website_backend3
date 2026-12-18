@@ -55,11 +55,16 @@
 //!   report says about a missing one (§10);
 //! - [`digests`]: V4, the column digests: what a step expected a table to
 //!   hold, column by column, against what is read back from it (§10);
+//! - [`times`]: V11, the stored times read back against the legacy values:
+//!   an event's start and end give back the Budapest wall time to the second
+//!   (§10);
 //! - [`accounts`]: the accounts step: the rules that the legacy accounts,
 //!   roles and permissions must meet, the accounts' rows, roles and grants,
 //!   and V10 (§6.12-§6.15, §10);
 //! - [`authors`]: the authors step's row (§6.4);
 //! - [`colleagues`]: the colleagues step's row and its category code (§6.5);
+//! - [`events`]: the events step's row: the start and the end converted
+//!   from Budapest wall time to instants, and the source's side of V11 (§6.9);
 //! - [`labels`]: the labels step's row (§6.2);
 //! - [`posts`]: the posts step's row: the gallery, the date, the preview
 //!   token and the exemptions of a legacy post (§6.1);
@@ -87,6 +92,7 @@ pub mod authors;
 pub mod colleagues;
 pub mod defects;
 pub mod digests;
+pub mod events;
 pub mod files;
 pub mod fingerprint;
 pub mod labels;
@@ -104,4 +110,5 @@ pub mod source_session;
 pub mod source_tables;
 pub mod tables;
 pub mod target;
+pub mod times;
 pub mod values;

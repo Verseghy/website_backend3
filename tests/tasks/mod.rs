@@ -1,6 +1,7 @@
 //! Task tests; `cargo loco generate task` adds a module per task here.
 
 mod create_account;
+mod events_tz_report;
 mod import_feature;
 // The legacy import exists only with its Cargo feature (data-migration.md §3.3).
 #[cfg(feature = "import-mysql")]
@@ -11,6 +12,8 @@ mod import_authors;
 mod import_colleagues;
 #[cfg(feature = "import-mysql")]
 mod import_defects;
+#[cfg(feature = "import-mysql")]
+mod import_events;
 #[cfg(feature = "import-mysql")]
 mod import_labels;
 #[cfg(feature = "import-mysql")]

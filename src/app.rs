@@ -887,6 +887,7 @@ impl Hooks for App {
         tasks.register(tasks::rich_text_manifest::RichTextManifest);
         tasks.register(tasks::purge_login_throttle::PurgeLoginThrottle);
         tasks.register(tasks::create_account::CreateAccount);
+        tasks.register(tasks::events_tz_report::EventsTzReport);
         // tasks-inject (do not remove)
     }
 
