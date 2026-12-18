@@ -49,9 +49,9 @@ use loco_rs::{Error, Result};
 use sea_orm::ActiveValue::Set;
 
 use super::{
-    row::LegacyRow,
+    row::{LegacyRow, source_rows},
     session::SourceRead,
-    writer::{DigestPlan, EntityRow, EntityTable, TableWriter},
+    writer::{Decoded, DigestPlan, EntityRow, EntityTable, TableWriter},
 };
 use crate::{
     domain::import_mysql::{
@@ -92,7 +92,8 @@ pub struct SourcePost {
     pub gallery: Gallery,
 }
 
-/// Decodes the rows of `posts_data`, in id order, each with its gallery.
+/// Decodes the rows of `posts_data`, in id order, each with its gallery, with
+/// what the session read of the table, which V1 and V2 compare `posts` with.
 ///
 /// - `read`: what the source session read.
 ///
@@ -102,9 +103,10 @@ pub struct SourcePost {
 /// gallery of a shape that §6.1 does not know, naming the row and the
 /// column. No mode can import either, so the run stops before a table is
 /// written.
-pub fn decode(read: &SourceRead) -> Result<Vec<SourcePost>> {
+pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<SourcePost>>> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    read.posts
+    let rows = read
+        .posts
         .iter()
         .map(|row| {
             let row = LegacyRow::new(table, row, &["id"])?;
@@ -126,7 +128,11 @@ pub fn decode(read: &SourceRead) -> Result<Vec<SourcePost>> {
             let gallery = post.gallery().map_err(Error::msg)?;
             Ok(SourcePost { post, gallery })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Decoded {
+        read: source_rows(table, &read.posts)?,
+        rows,
+    })
 }
 
 /// Resolves D1 and D5, then writes the legacy posts into `posts`.
@@ -134,7 +140,8 @@ pub fn decode(read: &SourceRead) -> Result<Vec<SourcePost>> {
 /// - `writer`: the run's table writer.
 /// - `detector`: the run's defect detector, which judges every D1 and D5
 ///   instance against the resolution file.
-/// - `source`: the decoded source rows ([`decode`]).
+/// - `source`: the decoded source rows, with what the session read of the
+///   table ([`decode`]).
 /// - `new_token`: the generator of the preview token of a draft that has
 ///   none (`models::posts::new_preview_token`); a test hands in its own.
 /// - `parts`: the run's report, which gains the D1 and D5 records and the
@@ -150,13 +157,17 @@ pub fn decode(read: &SourceRead) -> Result<Vec<SourcePost>> {
 pub async fn import(
     writer: &TableWriter<'_>,
     detector: &DefectDetector<'_>,
-    source: &[SourcePost],
+    source: &Decoded<Vec<SourcePost>>,
     mut new_token: impl FnMut() -> String,
     parts: &mut ReportParts,
 ) -> Result<()> {
     // Decided before a row is built: the revision that the writer appends
     // with each row cannot be amended (the module documentation).
-    let days: Vec<PostDay> = source.iter().map(|row| PostDay::from(&row.post)).collect();
+    let days: Vec<PostDay> = source
+        .rows
+        .iter()
+        .map(|row| PostDay::from(&row.post))
+        .collect();
     let early = detector
         .run(&EarlyDates, &days, &mut parts.defects)
         .map_err(Error::msg)?;
@@ -165,10 +176,10 @@ pub async fn import(
         .map_err(Error::msg)?;
     let dates = PostDates::new(&early, &sentinels);
 
-    let mut table = EntityTable::new(SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?);
+    let mut table = EntityTable::new(source.read.clone());
     table.resolved.extend(dates.resolved());
     let mut expected = ExpectedRows::new(&DIGEST_COLUMNS);
-    for SourcePost { post, gallery } in source {
+    for SourcePost { post, gallery } in &source.rows {
         let (imported, exempted) = match post.import(gallery.clone(), &dates, &mut new_token) {
             Ok(imported) => imported,
             Err(refused) => {

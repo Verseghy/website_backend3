@@ -19,7 +19,11 @@
 //! - **The next id** of a table's identity sequence ([`next_id`], §5.1).
 //! - **The activity entry** of a table ([`import_entry_details`], §5.4).
 //! - **The checks V1, V2 and V3** of an entity table ([`verify_table`], §10),
-//!   and V1 of a join table ([`verify_links`]), which has no id.
+//!   and V1 of a join table ([`verify_links`]), which has no id. V1 and V2
+//!   of an entity table compare the target with what the source session
+//!   read of its legacy table ([`SourceRows`]), minus the deltas that §10
+//!   documents for the table ([`DOCUMENTED_DROPS`]), never with what the
+//!   table's step handed over, so a row that a step loses fails them.
 //! - **The table's part of the run report** ([`TableReport`], §11.3), with
 //!   V7 for a table whose rows name files ([`super::files`]) and V4 for a
 //!   table whose step compares column digests ([`super::digests`]), and
@@ -500,16 +504,99 @@ impl TableReport {
     }
 }
 
+/// What the source session read of one legacy table that is keyed by its own
+/// `id`: how many rows it has, and their ids (data-migration.md §3.3, §10).
+///
+/// A table step takes it from the rows that the session read under its lock,
+/// apart from the rows it decodes and hands over to be written, and V1 and V2
+/// of the target table compare with it ([`verify_table`]). So a row that the
+/// step loses between the read and the write, one that it neither adds nor
+/// refuses nor drops by a documented resolution, fails both checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRows {
+    table: SourceTable,
+    rows: usize,
+    ids: BTreeSet<i64>,
+}
+
+impl SourceRows {
+    /// The facts of `table`, from the id of every row that the session read
+    /// of it.
+    ///
+    /// - `table`: the legacy table.
+    /// - `ids`: the `id` of each row read, one per row. A primary key holds
+    ///   each once; the row count is taken from the rows all the same, so V1
+    ///   counts rows and V2 compares ids, as data-migration.md §10 has them.
+    #[must_use]
+    pub fn new(table: SourceTable, ids: impl IntoIterator<Item = i64>) -> Self {
+        let mut rows = 0;
+        let ids = ids.into_iter().inspect(|_| rows += 1).collect();
+        Self { table, rows, ids }
+    }
+
+    /// The legacy table.
+    #[must_use]
+    pub const fn table(&self) -> SourceTable {
+        self.table
+    }
+
+    /// How many rows the session read of it.
+    #[must_use]
+    pub const fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// The ids of those rows.
+    #[must_use]
+    pub const fn ids(&self) -> &BTreeSet<i64> {
+        &self.ids
+    }
+}
+
+/// The deltas of data-migration.md §10's reference counts by which a
+/// resolution leaves legacy rows out of an entity table: each target table
+/// with the defect whose resolution drops them (§8.1). V1 and V2 take a
+/// dropped row off the rows the source session read only when this list
+/// names its table and defect; any other drop is still expected, so it fails
+/// both checks.
+///
+/// §10's other deltas are not drops of an entity table's rows: those of the
+/// join tables (`user_roles`' orphan row, the pairs that D8 collapses in
+/// `post_labels`, the links of D6's days in `canteen_day_dishes`) are counts
+/// that their step hands over with the table (`verify_links`), and the
+/// generic author that D2 may add to `authors` is a row that its step will
+/// bring with it.
+pub const DOCUMENTED_DROPS: [(&str, DefectId); 2] = [
+    // D8 merges the labels whose names are equal into one (93 rows, 90 kept).
+    ("labels", DefectId::D8),
+    // D6 drops the duplicate canteen days (1,187 rows, 1,179 kept).
+    ("canteen_days", DefectId::D6),
+];
+
+/// Whether data-migration.md §10 documents a delta by which `defect`'s
+/// resolution drops legacy rows of the target table `table`
+/// ([`DOCUMENTED_DROPS`]).
+///
+/// - `table`: the target table.
+/// - `defect`: the defect whose resolution drops the row.
+#[must_use]
+pub fn documents_drop(table: &str, defect: DefectId) -> bool {
+    DOCUMENTED_DROPS.contains(&(table, defect))
+}
+
 /// What [`verify_table`] compares: what the table must hold, and what was
 /// read back from it.
 #[derive(Debug, Clone, Copy)]
 pub struct TableState<'a> {
-    /// The target table, for the messages.
+    /// The target table, for the messages and [`DOCUMENTED_DROPS`].
     pub table: &'static str,
-    /// Every id of the legacy table.
-    pub source_ids: &'a BTreeSet<i64>,
-    /// The ids that a resolution drops (D6, D8).
-    pub dropped: &'a BTreeSet<i64>,
+    /// What the source session read of the legacy table: the rows that the
+    /// table must hold, but for the deltas below.
+    pub source: &'a SourceRows,
+    /// The ids that the step says a resolution drops (D6, D8), each with the
+    /// defect that drops it. Only the drops that [`DOCUMENTED_DROPS`] lists
+    /// for `table` are deltas.
+    pub dropped: &'a BTreeMap<i64, DefectId>,
     /// The ids of the rows that a dry run left out, because a rule of the
     /// target refuses them. An `apply` run has none: it stops at the first.
     pub refused: &'a BTreeSet<i64>,
@@ -537,11 +624,15 @@ pub struct VerificationFailure {
 ///
 /// - `state`: what the table must hold, and what was read back from it.
 ///
-/// V1 compares the row counts and V2 the id sets: the source's, without the
-/// ids that a resolution drops and the rows that a dry run left out. Those
-/// rows are problems of their own, which fail the dry run at its end, so the
-/// checks describe what it wrote (ADR 0047 §2). V3 asks that the next id be
-/// above every id and not below the legacy `AUTO_INCREMENT`.
+/// V1 compares the row counts and V2 the id sets with what the source
+/// session read of the legacy table, without the ids that a resolution drops
+/// by a delta that §10 documents for the table ([`DOCUMENTED_DROPS`]) and the
+/// rows that a dry run left out. Those rows are problems of their own, which
+/// fail the dry run at its end, so the checks describe what it wrote (ADR
+/// 0047 §2). A row that the step lost, or dropped by a delta that §10 does
+/// not document for the table, is still expected, so both checks fail and V2
+/// names it. V3 asks that the next id be above every id and not below the
+/// legacy `AUTO_INCREMENT`.
 ///
 /// # Errors
 ///
@@ -549,18 +640,33 @@ pub struct VerificationFailure {
 pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationFailure> {
     let TableState {
         table,
-        source_ids,
+        source,
         dropped,
         refused,
         auto_increment,
         target_ids,
         next_id,
     } = *state;
+    let source_ids = source.ids();
+    let (documented, undocumented): (BTreeMap<i64, DefectId>, BTreeMap<i64, DefectId>) = dropped
+        .iter()
+        .filter(|(id, _)| source_ids.contains(id))
+        .partition(|(_, defect)| documents_drop(table, **defect));
+    // A row that a dry run refused is never one that a resolution dropped,
+    // but it is counted once all the same.
+    let refused_rows = source_ids
+        .iter()
+        .filter(|id| refused.contains(id) && !documented.contains_key(id))
+        .count();
     let expected: BTreeSet<i64> = source_ids
         .iter()
-        .filter(|id| !dropped.contains(id) && !refused.contains(id))
+        .filter(|id| !documented.contains_key(id) && !refused.contains(id))
         .copied()
         .collect();
+    // From the rows read, not from the ids: §10's V1 counts rows.
+    let expected_rows = source
+        .rows()
+        .saturating_sub(documented.len() + refused_rows);
     let found: BTreeSet<i64> = target_ids.iter().copied().collect();
     let mut failures = Vec::new();
     let mut outcome = |passed: bool, failure: &dyn Fn() -> String| {
@@ -572,15 +678,14 @@ pub fn verify_table(state: &TableState<'_>) -> Result<TableChecks, VerificationF
         }
     };
 
-    let v1 = outcome(target_ids.len() == expected.len(), &|| {
+    let v1 = outcome(target_ids.len() == expected_rows, &|| {
         format!(
-            "V1 failed for `{table}`: it has {} rows, expected {} ({} in the source, {} dropped \
-             by a resolution, {} refused)",
+            "V1 failed for `{table}`: it has {} rows, expected {expected_rows} ({} in the \
+             source, {} dropped by a resolution, {refused_rows} refused{})",
             target_ids.len(),
-            expected.len(),
-            source_ids.len(),
-            dropped.len(),
-            refused.len()
+            source.rows(),
+            documented.len(),
+            undocumented_drops(&undocumented)
         )
     });
     let v2 = outcome(found == expected, &|| {
@@ -644,6 +749,29 @@ pub fn verify_links(
     })
 }
 
+/// The end of V1's failure for the drops that data-migration.md §10 documents
+/// for no delta of the table, which are still expected: empty when there are
+/// none, otherwise `; still expected, because data-migration.md §10 documents
+/// no such delta for the table: 4, 9 dropped by D6`, one clause per defect.
+fn undocumented_drops(undocumented: &BTreeMap<i64, DefectId>) -> String {
+    let mut by_defect: BTreeMap<DefectId, Vec<i64>> = BTreeMap::new();
+    for (id, defect) in undocumented {
+        by_defect.entry(*defect).or_default().push(*id);
+    }
+    if by_defect.is_empty() {
+        return String::new();
+    }
+    let clauses: Vec<String> = by_defect
+        .iter()
+        .map(|(defect, ids)| format!("{} dropped by {}", first_ids(ids.iter()), defect.as_str()))
+        .collect();
+    format!(
+        "; still expected, because data-migration.md §10 documents no such delta for the table: \
+         {}",
+        clauses.join("; ")
+    )
+}
+
 /// The first [`SHOWN_IDS`] of `ids` and a count of the rest, or `none`.
 fn first_ids<'a>(ids: impl Iterator<Item = &'a i64>) -> String {
     let ids: Vec<String> = ids.map(ToString::to_string).collect();
@@ -671,6 +799,22 @@ mod tests {
     fn ids(ids: &[i64]) -> BTreeSet<i64> {
         ids.iter().copied().collect()
     }
+
+    /// What the session read of `posts_labels`: a row for each of `ids`.
+    fn read(ids: &[i64]) -> SourceRows {
+        SourceRows::new(labels(), ids.iter().copied())
+    }
+
+    /// The drops of `ids`, each by `defect`.
+    fn drops(ids: &[i64], defect: DefectId) -> BTreeMap<i64, DefectId> {
+        ids.iter().map(|id| (*id, defect)).collect()
+    }
+
+    const ALL_PASSED: TableChecks = TableChecks {
+        v1: CheckOutcome::Passed,
+        v2: CheckOutcome::Passed,
+        v3: CheckOutcome::Passed,
+    };
 
     #[test]
     fn v1_of_a_join_table_counts_the_dropped_and_the_refused_rows() {
@@ -856,41 +1000,220 @@ mod tests {
 
     #[test]
     fn the_checks_pass_on_what_the_import_should_have_written() {
-        let passed = TableChecks {
-            v1: CheckOutcome::Passed,
-            v2: CheckOutcome::Passed,
-            v3: CheckOutcome::Passed,
-        };
+        // Label 9 is merged away by D8, the delta that §10 documents for
+        // `labels`, and a dry run left label 12 out.
         let state = TableState {
             table: "labels",
-            source_ids: &ids(&[1, 2, 4, 9, 12]),
-            dropped: &ids(&[9]),
+            source: &read(&[1, 2, 4, 9, 12]),
+            dropped: &drops(&[9], DefectId::D8),
             refused: &ids(&[12]),
             auto_increment: 15,
             target_ids: &[1, 2, 4],
             next_id: 15,
         };
-        assert_eq!(verify_table(&state), Ok(passed));
+        assert_eq!(verify_table(&state), Ok(ALL_PASSED));
         let empty = TableState {
-            source_ids: &ids(&[]),
-            dropped: &ids(&[]),
+            source: &read(&[]),
+            dropped: &BTreeMap::new(),
             refused: &ids(&[]),
             auto_increment: 1,
             target_ids: &[],
             next_id: 1,
             ..state
         };
-        assert_eq!(verify_table(&empty), Ok(passed));
+        assert_eq!(verify_table(&empty), Ok(ALL_PASSED));
+        // D6's duplicate canteen days are the other documented drop.
+        let canteen_data = SourceTable::from_name("canteen_data").expect("allow-listed");
+        let canteen_days = TableState {
+            table: "canteen_days",
+            source: &SourceRows::new(canteen_data, [1, 2, 4, 9, 12]),
+            dropped: &drops(&[9, 12], DefectId::D6),
+            refused: &ids(&[]),
+            ..state
+        };
+        assert_eq!(verify_table(&canteen_days), Ok(ALL_PASSED));
+    }
+
+    /// The gap that the checks close: a step that leaves a row out without
+    /// adding, refusing or dropping it hands the writer fewer rows than the
+    /// session read, and the target is compared with the read.
+    #[test]
+    fn a_row_that_the_step_lost_fails_v1_and_v2() {
+        let none = ids(&[]);
+        let failure = verify_table(&TableState {
+            table: "colleagues",
+            source: &read(&[3, 5, 8]),
+            dropped: &BTreeMap::new(),
+            refused: &none,
+            auto_increment: 9,
+            target_ids: &[3, 8],
+            next_id: 9,
+        })
+        .expect_err("colleague 5 is missing");
+        assert_eq!(
+            failure.to_string(),
+            "refusing to import: V1 failed for `colleagues`: it has 2 rows, expected 3 (3 in the \
+             source, 0 dropped by a resolution, 0 refused); V2 failed for `colleagues`: ids \
+             missing from the target: 5; ids that should not be there: none (data-migration.md \
+             §10)"
+        );
+        assert_eq!(
+            failure.checks,
+            TableChecks {
+                v1: CheckOutcome::Failed,
+                v2: CheckOutcome::Failed,
+                v3: CheckOutcome::Passed,
+            }
+        );
+
+        // A row that the session never read fails them the other way.
+        let failure = verify_table(&TableState {
+            table: "colleagues",
+            source: &read(&[3, 5]),
+            dropped: &BTreeMap::new(),
+            refused: &none,
+            auto_increment: 9,
+            target_ids: &[3, 5, 8],
+            next_id: 9,
+        })
+        .expect_err("colleague 8 was never read");
+        assert_eq!(
+            failure.failures,
+            [
+                "V1 failed for `colleagues`: it has 3 rows, expected 2 (2 in the source, 0 \
+                 dropped by a resolution, 0 refused)",
+                "V2 failed for `colleagues`: ids missing from the target: none; ids that should \
+                 not be there: 8",
+            ]
+        );
+    }
+
+    /// A drop by a resolution that §10 documents for no delta of the table is
+    /// still expected, and V1 says which.
+    #[test]
+    fn a_drop_that_section_10_does_not_document_for_the_table_fails_v1_and_v2() {
+        let mut dropped = drops(&[2, 7], DefectId::D8);
+        dropped.insert(4, DefectId::D6);
+        let failure = verify_table(&TableState {
+            table: "colleagues",
+            source: &read(&[1, 2, 3, 4, 7]),
+            dropped: &dropped,
+            refused: &ids(&[]),
+            auto_increment: 8,
+            target_ids: &[1, 3],
+            next_id: 8,
+        })
+        .expect_err("colleagues have no documented drop");
+        assert_eq!(
+            failure.failures,
+            [
+                "V1 failed for `colleagues`: it has 2 rows, expected 5 (5 in the source, 0 \
+                 dropped by a resolution, 0 refused; still expected, because data-migration.md \
+                 §10 documents no such delta for the table: 4 dropped by D6; 2, 7 dropped by D8)",
+                "V2 failed for `colleagues`: ids missing from the target: 2, 4, 7; ids that \
+                 should not be there: none",
+            ]
+        );
+        assert_eq!(failure.checks.v3, CheckOutcome::Passed);
+
+        // On `labels`, D8's merges are a delta and D6's drop is not.
+        let failure = verify_table(&TableState {
+            table: "labels",
+            source: &read(&[1, 2, 3, 4, 7]),
+            dropped: &dropped,
+            refused: &ids(&[]),
+            auto_increment: 8,
+            target_ids: &[1, 3],
+            next_id: 8,
+        })
+        .expect_err("D6 drops no label");
+        assert_eq!(
+            failure.failures,
+            [
+                "V1 failed for `labels`: it has 2 rows, expected 3 (5 in the source, 2 dropped by \
+                 a resolution, 0 refused; still expected, because data-migration.md §10 \
+                 documents no such delta for the table: 4 dropped by D6)",
+                "V2 failed for `labels`: ids missing from the target: 4; ids that should not be \
+                 there: none",
+            ]
+        );
+    }
+
+    /// Only the rows that the session read count: a drop or a refusal of an
+    /// id it never read takes nothing off, and V1 counts the rows read, so a
+    /// repeated id, which a primary key never has, would fail it.
+    #[test]
+    fn the_checks_count_only_the_rows_that_the_session_read() {
+        let state = TableState {
+            table: "labels",
+            source: &read(&[1, 2]),
+            dropped: &drops(&[7], DefectId::D8),
+            refused: &ids(&[8]),
+            auto_increment: 3,
+            target_ids: &[1, 2],
+            next_id: 9,
+        };
+        assert_eq!(verify_table(&state), Ok(ALL_PASSED));
+        let repeated = SourceRows::new(labels(), [1, 2, 2]);
+        let failure = verify_table(&TableState {
+            source: &repeated,
+            ..state
+        })
+        .expect_err("three rows read, two written");
+        assert_eq!(
+            failure.failures,
+            [
+                "V1 failed for `labels`: it has 2 rows, expected 3 (3 in the source, 0 dropped by \
+              a resolution, 0 refused)"
+            ]
+        );
+        assert_eq!(failure.checks.v2, CheckOutcome::Passed);
+    }
+
+    #[test]
+    fn the_documented_drops_are_d8_on_labels_and_d6_on_canteen_days() {
+        for defect in DefectId::ALL {
+            assert_eq!(
+                documents_drop("labels", defect),
+                defect == DefectId::D8,
+                "{defect:?}"
+            );
+            assert_eq!(
+                documents_drop("canteen_days", defect),
+                defect == DefectId::D6,
+                "{defect:?}"
+            );
+            // §10's reference counts: "none" for these, and D2 adds an
+            // author rather than dropping one.
+            for table in [
+                "posts",
+                "authors",
+                "colleagues",
+                "events",
+                "users",
+                "Labels",
+            ] {
+                assert!(!documents_drop(table, defect), "{table} {defect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_source_rows_keep_the_table_the_count_and_the_ids() {
+        let rows = read(&[9, 2, 5]);
+        assert_eq!(rows.table(), labels());
+        assert_eq!(rows.rows(), 3);
+        assert_eq!(rows.ids(), &ids(&[2, 5, 9]));
+        assert_eq!(read(&[]).rows(), 0);
     }
 
     #[test]
     fn a_failed_check_names_itself_and_the_first_failing_ids() {
-        let source_ids: BTreeSet<i64> = (1..=15).collect();
         let none = ids(&[]);
         let failure = verify_table(&TableState {
             table: "labels",
-            source_ids: &source_ids,
-            dropped: &none,
+            source: &SourceRows::new(labels(), 1..=15),
+            dropped: &BTreeMap::new(),
             refused: &none,
             auto_increment: 20,
             target_ids: &[1, 2, 3, 40],
@@ -918,8 +1241,8 @@ mod tests {
         // sequence lies above AUTO_INCREMENT but not above a dropped row.
         let failure = verify_table(&TableState {
             table: "labels",
-            source_ids: &ids(&[1, 30]),
-            dropped: &ids(&[30]),
+            source: &read(&[1, 30]),
+            dropped: &drops(&[30], DefectId::D8),
             refused: &none,
             auto_increment: 20,
             target_ids: &[1],
@@ -974,19 +1297,39 @@ mod tests {
         }
 
         /// With the sequence that [`next_id`] gives, the checks pass exactly
-        /// when the target holds the source's ids without the dropped and
-        /// the refused ones.
+        /// when the target holds the ids that the session read without the
+        /// documented drops and the refused ones: a row that the step lost,
+        /// or dropped by a resolution that §10 does not document for the
+        /// table (D6 on `labels`), fails them, and so does a row too many.
         #[test]
         fn the_checks_pass_exactly_on_the_expected_ids(
             source in proptest::collection::btree_set(1i64..30, 0..20),
-            dropped in proptest::collection::btree_set(1i64..30, 0..5),
+            dropped in proptest::collection::btree_map(
+                1i64..30,
+                prop_oneof![Just(DefectId::D6), Just(DefectId::D8)],
+                0..5,
+            ),
             refused in proptest::collection::btree_set(1i64..30, 0..5),
             auto_increment in 1u64..40,
+            writes_undocumented_drops in any::<bool>(),
             change in proptest::option::of(1i64..30),
         ) {
-            let mut target: BTreeSet<i64> =
-                &(&source - &dropped) - &refused;
-            // One id more or one less than expected.
+            // `labels` documents D8's drops only.
+            let documented: BTreeSet<i64> = dropped
+                .iter()
+                .filter(|(_, defect)| **defect == DefectId::D8)
+                .map(|(id, _)| *id)
+                .collect();
+            let expected = &(&source - &documented) - &refused;
+            // A step leaves out every row that it drops, documented or not;
+            // the other target is the one the checks expect.
+            let every_drop: BTreeSet<i64> = dropped.keys().copied().collect();
+            let mut target = if writes_undocumented_drops {
+                expected.clone()
+            } else {
+                &(&source - &every_drop) - &refused
+            };
+            // One id more or one less.
             if let Some(id) = change && !target.remove(&id) {
                 target.insert(id);
             }
@@ -994,17 +1337,56 @@ mod tests {
                 source.union(&target).max().copied(),
                 auto_increment,
             ).expect("small");
-            let target: Vec<i64> = target.into_iter().collect();
+            let target_ids: Vec<i64> = target.iter().copied().collect();
             let result = verify_table(&TableState {
                 table: "labels",
-                source_ids: &source,
+                source: &SourceRows::new(labels(), source.iter().copied()),
                 dropped: &dropped,
                 refused: &refused,
                 auto_increment,
-                target_ids: &target,
+                target_ids: &target_ids,
                 next_id,
             });
-            prop_assert_eq!(result.is_ok(), change.is_none());
+            prop_assert_eq!(result.is_ok(), target == expected);
+            let checks = match &result {
+                Ok(checks) => *checks,
+                Err(failure) => failure.checks,
+            };
+            let outcome = |passed: bool| if passed {
+                CheckOutcome::Passed
+            } else {
+                CheckOutcome::Failed
+            };
+            prop_assert_eq!(checks, TableChecks {
+                v1: outcome(target.len() == expected.len()),
+                v2: outcome(target == expected),
+                v3: CheckOutcome::Passed,
+            });
+        }
+
+        /// The facts of a read hold one row per id given, and each id once.
+        #[test]
+        fn the_source_rows_count_every_row_read(
+            ids in proptest::collection::vec(1i64..50, 0..30),
+        ) {
+            let rows = SourceRows::new(labels(), ids.iter().copied());
+            prop_assert_eq!(rows.rows(), ids.len());
+            prop_assert_eq!(rows.ids(), &ids.iter().copied().collect::<BTreeSet<i64>>());
+            prop_assert_eq!(rows.table(), labels());
+        }
+
+        /// No table but the two of §10's reference counts has a drop, and
+        /// each of them only its defect's.
+        #[test]
+        fn no_other_table_documents_a_drop(
+            table in "[a-z_]{0,16}",
+            // Sampled from the list itself, so a defect added to it is drawn
+            // too.
+            defect in proptest::sample::select(DefectId::ALL.to_vec()),
+        ) {
+            let listed = (table == "labels" && defect == DefectId::D8)
+                || (table == "canteen_days" && defect == DefectId::D6);
+            prop_assert_eq!(documents_drop(&table, defect), listed);
         }
 
         /// V1 of a join table passes exactly when the target holds every

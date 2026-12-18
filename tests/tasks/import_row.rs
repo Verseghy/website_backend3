@@ -9,7 +9,10 @@
 
 use backend3::{
     domain::import_mysql::{source_tables::SourceTable, tables::TargetRule},
-    tasks::import_mysql::{row::LegacyRow, source::select_rows},
+    tasks::import_mysql::{
+        row::{LegacyRow, source_rows},
+        source::select_rows,
+    },
 };
 use sqlx::mysql::MySqlRow;
 
@@ -408,4 +411,41 @@ async fn an_event_datetime_is_read_as_its_wall_time() {
         },
     )
     .await;
+}
+
+/// What the session read of a table, which V1 and V2 compare the target with
+/// (data-migration.md §10): every row counts, with its id, and an empty read
+/// is an empty table. A row whose id no `bigint` holds stops the run, although
+/// the step's own decoding refuses it first.
+#[tokio::test]
+async fn the_source_rows_count_every_row_with_its_id() {
+    let colleagues = table("colleagues_data");
+    let rows = sqlx::query(
+        "SELECT CAST(9 AS UNSIGNED) AS id UNION ALL SELECT CAST(3 AS UNSIGNED) UNION ALL \
+         SELECT CAST(5 AS UNSIGNED)",
+    )
+    .fetch_all(&compose_source().await)
+    .await
+    .expect("three rows");
+    let read = source_rows(colleagues, &rows).expect("three ids");
+    assert_eq!(read.table(), colleagues);
+    assert_eq!(read.rows(), 3);
+    assert_eq!(read.ids().iter().copied().collect::<Vec<_>>(), [3, 5, 9]);
+
+    let none = source_rows(colleagues, &[]).expect("no rows");
+    assert_eq!((none.rows(), none.ids().len()), (0, 0));
+
+    let rows = [literal_row("SELECT CAST(9223372036854775808 AS UNSIGNED) AS id").await];
+    let message = source_rows(colleagues, &rows)
+        .expect_err("no bigint")
+        .to_string();
+    // The key is the id itself, so no key names the row (§5.3).
+    assert!(
+        message.starts_with(
+            "refusing to import: the legacy table `colleagues_data`, a row without a readable \
+             key, column `id`: the value is 9223372036854775808, but a legacy id is a number \
+             from 1 to 4294967295 (data-migration.md §5.3)"
+        ),
+        "{message}"
+    );
 }

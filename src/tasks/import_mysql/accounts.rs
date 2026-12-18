@@ -18,9 +18,9 @@ use sea_orm::{ActiveValue::Set, DatabaseTransaction, EntityTrait, PaginatorTrait
 use sqlx::mysql::MySqlRow;
 
 use super::{
-    row::LegacyRow,
+    row::{LegacyRow, source_rows},
     session::SourceRead,
-    writer::{EntityRow, EntityTable, JoinRow, JoinTable, TableWriter},
+    writer::{Decoded, EntityRow, EntityTable, JoinRow, JoinTable, TableWriter},
 };
 use crate::{
     domain::{
@@ -34,7 +34,7 @@ use crate::{
             },
             report::ReportParts,
             source_tables::SourceTable,
-            tables::{RowRefusal, TargetRule},
+            tables::{RowRefusal, SourceRows, TargetRule},
         },
         users::UserRevision,
     },
@@ -64,7 +64,9 @@ pub const USER_ROLE_COLUMNS: [&str; 3] = ["role_id", "model_id", "model_type"];
 /// The columns of `model_has_permissions`, which are its primary key.
 pub const USER_PERMISSION_COLUMNS: [&str; 3] = ["permission_id", "model_id", "model_type"];
 
-/// Decodes the rows that the accounts step reads.
+/// Decodes the rows that the accounts step reads, with what the session read
+/// of `users`, which V1 and V2 compare the target `users` with. The join
+/// tables' V1 counts their decoded rows, one for each row read.
 ///
 /// - `read`: what the source session read.
 ///
@@ -72,8 +74,8 @@ pub const USER_PERMISSION_COLUMNS: [&str; 3] = ["permission_id", "model_id", "mo
 ///
 /// The first value that breaks a global rule (data-migration.md §5.3), naming
 /// the row and the column.
-pub fn decode(read: &SourceRead) -> Result<LegacyAccounts> {
-    Ok(LegacyAccounts {
+pub fn decode(read: &SourceRead) -> Result<Decoded<LegacyAccounts>> {
+    let accounts = LegacyAccounts {
         users: decode_rows(LEGACY_USERS, &["id"], &read.users, |row| {
             Ok(LegacyUser {
                 id: row.id("id")?,
@@ -103,6 +105,11 @@ pub fn decode(read: &SourceRead) -> Result<LegacyAccounts> {
             "permission_id",
             &read.user_permissions,
         )?,
+    };
+    let users = SourceTable::from_name(LEGACY_USERS).map_err(Error::msg)?;
+    Ok(Decoded {
+        read: source_rows(users, &read.users)?,
+        rows: accounts,
     })
 }
 
@@ -151,7 +158,8 @@ fn decode_user_links(
 /// `user_permissions`, and runs V10.
 ///
 /// - `writer`: the run's table writer.
-/// - `source`: the decoded source rows ([`decode`]).
+/// - `source`: the decoded source rows, with what the session read of `users`
+///   ([`decode`]).
 /// - `new_pid`: gives each account its public id, a random UUID in a run
 ///   (ADR 0006). The ids are in no report, so two runs of one dump report the
 ///   same (data-migration.md §11.2).
@@ -166,13 +174,14 @@ fn decode_user_links(
 /// [`TableWriter::write_links`].
 pub async fn import(
     writer: &TableWriter<'_>,
-    source: &LegacyAccounts,
+    source: &Decoded<LegacyAccounts>,
     new_pid: impl Fn() -> Uuid,
     parts: &mut ReportParts,
 ) -> Result<()> {
+    let Decoded { read, rows: source } = source;
     let checked = source.check().map_err(Error::msg)?;
     let first = parts.tables.len();
-    let users = users_table(writer, source, &checked, new_pid)?;
+    let users = users_table(writer, read, source, &checked, new_pid);
     writer.write(users, &mut parts.tables).await?;
 
     let table = SourceTable::from_name(LEGACY_USER_ROLES).map_err(Error::msg)?;
@@ -213,14 +222,16 @@ pub async fn import(
     verified.map_err(Error::msg)
 }
 
-/// The rows of `users`, each with its revision snapshot.
+/// The rows of `users`, each with its revision snapshot, and what the session
+/// read of the legacy `users` (`read`).
 fn users_table(
     writer: &TableWriter<'_>,
+    read: &SourceRows,
     source: &LegacyAccounts,
     checked: &CheckedAccounts,
     new_pid: impl Fn() -> Uuid,
-) -> Result<EntityTable<users::ActiveModel, UserRevision>> {
-    let mut table = EntityTable::new(SourceTable::from_name(LEGACY_USERS).map_err(Error::msg)?);
+) -> EntityTable<users::ActiveModel, UserRevision> {
+    let mut table = EntityTable::new(read.clone());
     for user in &source.users {
         if let Err(refused) = user.check() {
             table.refuse(user.id, TargetRule::Field(refused));
@@ -255,7 +266,7 @@ fn users_table(
             snapshot: user.revision_snapshot(&checked.grants_of(id)),
         });
     }
-    Ok(table)
+    table
 }
 
 /// Counts what V10 compares, in the rows read back from the target.

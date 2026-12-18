@@ -22,9 +22,9 @@ use loco_rs::{Error, Result};
 use sea_orm::ActiveValue::Set;
 
 use super::{
-    row::LegacyRow,
+    row::{LegacyRow, source_rows},
     session::SourceRead,
-    writer::{EntityRow, EntityTable, TableWriter, TimesPlan},
+    writer::{Decoded, EntityRow, EntityTable, TableWriter, TimesPlan},
 };
 use crate::{
     domain::import_mysql::{
@@ -48,7 +48,8 @@ pub const COLUMNS: [&str; 8] = [
     "updated_at",
 ];
 
-/// Decodes the rows of `events_data`, in id order.
+/// Decodes the rows of `events_data`, in id order, with what the session read
+/// of the table, which V1 and V2 compare `events` with.
 ///
 /// - `read`: what the source session read.
 ///
@@ -57,9 +58,10 @@ pub const COLUMNS: [&str; 8] = [
 /// The first value that breaks a global rule (data-migration.md §5.3), naming
 /// the row and the column; a zero `DATETIME` counts as NULL in a column that
 /// is `NOT NULL`.
-pub fn decode(read: &SourceRead) -> Result<Vec<LegacyEvent>> {
+pub fn decode(read: &SourceRead) -> Result<Decoded<Vec<LegacyEvent>>> {
     let table = SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?;
-    read.events
+    let rows = read
+        .events
         .iter()
         .map(|row| {
             let row = LegacyRow::new(table, row, &["id"])?;
@@ -74,13 +76,18 @@ pub fn decode(read: &SourceRead) -> Result<Vec<LegacyEvent>> {
                 updated_at: row.utc_datetime("updated_at")?,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Decoded {
+        read: source_rows(table, &read.events)?,
+        rows,
+    })
 }
 
 /// Writes the legacy events into `events` and checks their times (V11).
 ///
 /// - `writer`: the run's table writer.
-/// - `source`: the decoded source rows ([`decode`]).
+/// - `source`: the decoded source rows, with what the session read of the
+///   table ([`decode`]).
 /// - `parts`: the run's report, which gains the table report of `events`,
 ///   also when the step fails.
 ///
@@ -91,12 +98,12 @@ pub fn decode(read: &SourceRead) -> Result<Vec<LegacyEvent>> {
 /// or V11.
 pub async fn import(
     writer: &TableWriter<'_>,
-    source: &[LegacyEvent],
+    source: &Decoded<Vec<LegacyEvent>>,
     parts: &mut ReportParts,
 ) -> Result<()> {
-    let mut table = EntityTable::new(SourceTable::from_name(LEGACY_TABLE).map_err(Error::msg)?);
+    let mut table = EntityTable::new(source.read.clone());
     let mut expected = ExpectedTimes::new(&TIME_COLUMNS);
-    for event in source {
+    for event in &source.rows {
         let (imported, exempted) = match event.import() {
             Ok(imported) => imported,
             Err(refused) => {
