@@ -196,7 +196,10 @@ async fn the_list_searches_filters_and_refuses_as_the_contract_says() {
         insert_menu(&ctx.db).await;
         let user = editor(&ctx).await;
         for (query, ids) in [
-            // The requests the admin's screen and its pickers write.
+            // The requests of ra-core's list reads and of scripts: the
+            // default order, by name, one menücsoport in its order, and the
+            // top level, which no admin screen asks for since the create
+            // form's parent picker reads the tree route (ADR 0018 §3.4).
             (
                 "page=1&perPage=25&sort=id&order=DESC",
                 json!([6, 5, 4, 3, 2, 1]),

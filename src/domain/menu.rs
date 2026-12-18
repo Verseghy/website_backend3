@@ -622,11 +622,11 @@ impl RevisionSnapshot for MenuItemRevision {
 
 /// What the admin list of menu items accepts (the shared list contract of
 /// `super::list_query`), which the paged list route
-/// `GET /api/admin/menu-items` serves: to the item form's parent picker,
-/// which searches the top level by name (`top_level`, `q`, sorted on
-/// `name`) and reads the chosen menücsoport by `id` (ra-core's `getMany`),
-/// and to scripts. The tree screen reads the whole menu through the tree
-/// route instead (ADR 0018 §3.4).
+/// `GET /api/admin/menu-items` serves: to the `getList` and `getMany` of
+/// the admin's data provider, and to scripts. No admin screen pages through
+/// it: the tree screen and the create form's parent picker
+/// (`TreeParentInput`, ADR 0018 §3.4 "Parent picker") read the whole menu
+/// through the tree route instead.
 ///
 /// - Sort fields: the name, the kind, the menücsoport's name, the position
 ///   among the siblings, the last change, and `id`; the texts in the
@@ -637,8 +637,8 @@ impl RevisionSnapshot for MenuItemRevision {
 ///   name, the link, the linked page's title and the menücsoport's name,
 ///   the texts that the list shows (ADR 0020 §3, SHR-04); `parent_id`, the
 ///   items of one menücsoport, which sorted by `position` are its order on
-///   the site; and `top_level`, the items without a parent, which the form
-///   offers as menücsoportok.
+///   the site; and `top_level`, the items without a parent, the menücsoportok
+///   that an item may go under, which stays for API and script clients.
 ///
 /// The field names are those of the menu item DTO
 /// (`dtos::admin::menu_items::MenuItemResponse`), because ra-core sorts on a
