@@ -17,14 +17,16 @@
 //!   order ammonia's hash maps left.
 //! - **No forgery.** The content write service takes only
 //!   [`SanitizedHtml`], which only [`Sanitizer::sanitize`] constructs.
-//! - **Bounded work.** Input size and nesting depth are checked before any
-//!   parse, and each pass's output size after it.
+//! - **Bounded work.** Input size, the attributes of each tag and nesting
+//!   depth are checked before any parse, and each pass's output size after
+//!   it.
 //!
 //! This module holds the policy tables, the URL rules, the attribute filter,
 //! the per-element CSS grammar with the canonical style string of §3.1 and
 //! the cases of `css-vectors.jsonl` ([`css`]), the ammonia builder, the
 //! structural pass with its tree-level style rules, the serializer that writes
-//! every tree (`serialize.rs`), the depth scan, the removal report, the checks
+//! every tree (`serialize.rs`), the attribute scan ([`attribute_count`]), the
+//! depth scan, the removal report, the checks
 //! of an admin write ([`validate`], editor.md §7.6), the plain-text copy that
 //! search matches against ([`search_text`], ADR 0020 §2) and the policy
 //! manifest that the admin imports ([`manifest`], editor.md §3.9).
@@ -45,6 +47,7 @@
 //! assert_eq!(result.report.count(RemovalRule::AttributeNotAllowed), 1);
 //! ```
 
+pub mod attribute_count;
 pub mod attrs;
 pub mod css;
 pub mod depth;

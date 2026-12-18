@@ -23,9 +23,9 @@
 //! providers, the image prefix and the own hosts) come from the
 //! [`SanitizePolicy`] it is given, which it validates first; the task always
 //! passes [`SanitizePolicy::content_v1`], because the committed copy must be
-//! the same in every environment. The work bounds of the policy (input
-//! size, nesting depth, output size) are not part of the dialect and are not
-//! written.
+//! the same in every environment. The work bounds of the sanitiser (input
+//! size, attributes per tag, nesting depth, output size) are not part of
+//! the dialect and are not written.
 //!
 //! The task's one argument, the output directory, is read here too
 //! ([`output_dir`]), so that its rule is pure and tested like the rest.

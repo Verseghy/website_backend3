@@ -262,7 +262,8 @@ pub enum ErrorCode {
     /// `422`: an embed of a rich-text body holds content.
     IframeContent,
     /// `422`: a rich-text body, or the sanitiser's output for it, is larger
-    /// than its limit.
+    /// than its limit, or a tag of the body has more attributes than
+    /// `MAX_ATTRIBUTES_PER_TAG` (ADR 0093).
     ContentTooLarge,
     /// `422`: a rich-text body nests elements deeper than the limit.
     ContentTooDeep,
@@ -745,10 +746,10 @@ impl ErrorCode {
             Self::BodyTooLarge => 413,
             // ADR 0021 §4's row for submitted values that fail validation.
             // A body that is not the DTO's JSON is read as such a value
-            // (research: DECISIONS R15 (D74)). The size and depth limits of
-            // a rich-text body are content rules, checked after the request
-            // body limit let the request in, so they are 422 like the other
-            // findings of a body (editor.md §7.6), not 413. So is an
+            // (research: DECISIONS R15 (D74)). The size, attribute and depth
+            // limits of a rich-text body are content rules, checked after the
+            // request body limit let the request in, so they are 422 like the
+            // other findings of a body (editor.md §7.6), not 413. So is an
             // uploaded file that the image rules refuse.
             Self::InvalidBody
             | Self::ImageAltMissing

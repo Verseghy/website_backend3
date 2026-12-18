@@ -1688,6 +1688,8 @@ export const hu = {
     //   unit of its own. Both numbers measure the same thing (`measured`:
     //   the submitted body, or what the sanitiser wrote from it), so the
     //   message never sets a limit against a size it does not apply to.
+    //   With `measured: "attributes"` both count the attributes of one tag
+    //   (ADR 0093), and the editor fills them in as plain numbers.
     image_alt_missing: "A(z) %{index}. képnek nincs alternatív szövege.",
     image_src_rejected:
       "A(z) %{index}. kép forrása nem engedélyezett. Képet a Kép gombbal tölthetsz fel, vagy választhatsz a médiatárból.",

@@ -41,10 +41,12 @@ const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 ///   `image_alt_missing` (the source as stored), `image_src_rejected` and
 ///   `embed_rejected` (as submitted, cut after 100 characters and then
 ///   ended with `…`), and is absent when there was none; `iframe_content`
-///   has no detail. `content_too_large` has `limit` and `actual` (numbers,
-///   bytes, which the admin shows as sizes, ADR 0021 §5) and `measured`
-///   (text): `input` when the submitted body is over its limit, `output`
-///   when what the sanitiser wrote from it is. `content_too_deep` has
+///   has no detail. `content_too_large` has `limit` and `actual` (numbers)
+///   and `measured` (text): `input` when the submitted body is over its
+///   limit, `output` when what the sanitiser wrote from it is, both in
+///   bytes, which the admin shows as sizes (ADR 0021 §5); `attributes` when
+///   one tag of the submitted body has more attributes than the limit (ADR
+///   0093), and then both numbers count attributes. `content_too_deep` has
 ///   `limit` (levels) and `line`, and `content_not_normalisable` has
 ///   `passes`.
 // The doc comment above is exported into the TypeScript binding.
@@ -199,6 +201,14 @@ mod tests {
                 json!({"code": "content_too_large", "index": null, "detail": {"actual": 19_400_000, "limit": 8_388_608, "measured": "output"}}),
             ),
             (
+                Finding::ContentTooLarge {
+                    measured: validate::Measured::Attributes,
+                    limit: 256,
+                    actual: 300,
+                },
+                json!({"code": "content_too_large", "index": null, "detail": {"actual": 300, "limit": 256, "measured": "attributes"}}),
+            ),
+            (
                 Finding::ContentTooDeep {
                     limit: 256,
                     line: 12,
@@ -239,6 +249,11 @@ mod tests {
             },
             Finding::ContentTooLarge {
                 measured: validate::Measured::Output,
+                limit: 1,
+                actual: 2,
+            },
+            Finding::ContentTooLarge {
+                measured: validate::Measured::Attributes,
                 limit: 1,
                 actual: 2,
             },
@@ -299,8 +314,15 @@ mod tests {
         }
 
         #[test]
-        fn sizes_pass_through_with_what_they_measured(limit in 0usize..1 << 40, actual in 0usize..1 << 40, output in any::<bool>()) {
-            let measured = if output { validate::Measured::Output } else { validate::Measured::Input };
+        fn sizes_pass_through_with_what_they_measured(
+            limit in 0usize..1 << 40,
+            actual in 0usize..1 << 40,
+            measured in prop::sample::select(&[
+                validate::Measured::Input,
+                validate::Measured::Output,
+                validate::Measured::Attributes,
+            ][..]),
+        ) {
             let dto = ContentError::from(&validate::ContentError::ContentTooLarge { measured, limit, actual });
             prop_assert_eq!(dto.detail.len(), 3);
             prop_assert_eq!(&dto.detail["limit"], &ErrorParam::Number(i64::try_from(limit).expect("small")));
