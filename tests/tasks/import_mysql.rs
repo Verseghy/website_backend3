@@ -8,7 +8,8 @@
 //! only the roles and permissions, so the run writes no row but the activity
 //! entry of each table, and its source session finds no timestamp. Runs over
 //! synthetic rows are in the test file of each table step
-//! (`import_accounts.rs`, `import_authors.rs`, `import_labels.rs`). The tests of refusals before
+//! (`import_accounts.rs`, `import_authors.rs`, `import_labels.rs`,
+//! `import_posts.rs`, `import_colleagues.rs`). The tests of refusals before
 //! the task lock use a URL on the discard port, where nothing listens: they
 //! never connect. Each test sets the source in its own copy of the app
 //! context, because config/test.yaml configures none.
@@ -294,6 +295,13 @@ fn empty_tables() -> Value {
                 "V1": "passed", "V2": "passed", "V3": "passed", "V4": "passed", "V7": "passed",
             },
             "files": { "checked": 0, "missing": [] }, "digests": digests,
+        },
+        {
+            "table": "colleagues", "source_table": "colleagues_data", "source_rows": 0,
+            "rows": 0, "dropped": [], "dropped_rows": 0, "merged": [], "refused": [],
+            "exempted": [], "next_id": 1,
+            "checks": { "V1": "passed", "V2": "passed", "V3": "passed", "V7": "passed" },
+            "files": { "checked": 0, "missing": [] }, "digests": null,
         },
     ])
 }
@@ -924,7 +932,7 @@ async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> T
 #[tokio::test]
 async fn a_dry_run_leaves_the_target_empty_and_apply_its_activity_entries() {
     with_importable_source("", |ctx, _url| async move {
-        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 6)] {
+        for (mode, entries) in [("dry-run", 0), ("dry-run", 0), ("apply", 7)] {
             let paths = Paths::new();
             let mut arguments = paths.arguments();
             arguments.insert("mode".to_owned(), mode.to_owned());

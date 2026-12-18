@@ -140,6 +140,22 @@ impl<'r> LegacyRow<'r> {
             .transpose()
     }
 
+    /// The number in the `smallint unsigned` column `column`, unchanged, or
+    /// `None` for NULL: a code such as `colleagues_data.category`, which
+    /// data-migration.md §5.3 copies as a `smallint` and which must be one
+    /// that the target knows. That is the step's rule: a code that the target
+    /// does not know, like a NULL for a `NOT NULL` target column, refuses only
+    /// its row, which a dry run collects (ADR 0047 §2).
+    ///
+    /// - `column`: a `smallint unsigned` column that admits NULL.
+    ///
+    /// # Errors
+    ///
+    /// A column that is missing or of another type.
+    pub fn optional_code(&self, column: &'static str) -> Result<Option<u16>> {
+        self.value(column)
+    }
+
     /// The instant in the `TIMESTAMP` column `column`, or `None` for NULL,
     /// which the step replaces with `snapshot_at` and counts in the report
     /// (data-migration.md §5.2).

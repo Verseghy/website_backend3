@@ -212,7 +212,7 @@ The steps write their tables through one writer
 (`src/tasks/import_mysql/writer.rs`), so far `users`, `user_roles` and
 `user_permissions` from the legacy accounts, `authors` from `posts_authors`,
 `labels` from `posts_labels`, whose duplicate names D8 merges as the
-resolution list says, and `posts` from `posts_data` without the bodies and
+resolution list says, `posts` from `posts_data` without the bodies and
 labels (`src/tasks/import_mysql/posts.rs`: object galleries become arrays in
 numeric key order, legacy preview tokens stay byte for byte, one of another
 form than data-migration.md §6.1's refuses its row, and a missing one is
@@ -221,7 +221,9 @@ generated; D1 and D5, the post dates one day early and the 1970 sentinel
 gives), are resolved first by `src/domain/import_mysql/post_dates.rs`; the
 posts' `import` revisions are written with the table and cannot be amended
 later, so the step that adds the labels must hand their label ids in
-first): bulk inserts with every value explicit, an `import`
+first), and `colleagues` from `colleagues_data`, whose category code
+outside 0 to 4 refuses its row (`src/tasks/import_mysql/colleagues.rs`):
+bulk inserts with every value explicit, an `import`
 revision per row, one `import` activity entry per table, also for an empty
 one, the identity sequence above every id MySQL issued, the checks V1 to V3
 of data-migration.md §10, V4 for a step that hands over its expected column

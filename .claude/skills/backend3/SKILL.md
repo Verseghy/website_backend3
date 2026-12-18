@@ -667,8 +667,9 @@ is its specification; each slice adds the step for its own tables.
    locked source session
    (`src/tasks/import_mysql/session.rs`): the step adds a field to
    `SourceRead`, which `session::read` fills on `SourceSession::connection`
-   before the session closes, so every row is read under the one `LOCK
-   TABLES` (only the task reads `ctx` and the source setting
+   before the session closes (a table keyed by its own `id` in one line,
+   with `SourceSession::rows_by_id`), so every row is read under the one
+   `LOCK TABLES` (only the task reads `ctx` and the source setting
    `settings.import.source_database_url`, which production and development
    fill from `IMPORT_SOURCE_DATABASE_URL`; data-migration.md section 4.1),
    and only with `tasks::import_mysql::source::select_rows`, the source
@@ -701,7 +702,10 @@ is its specification; each slice adds the step for its own tables.
    in UTC), `optional_date` (a `DATE`), `json` and `boolean` apply the global
    rules of section 5.3
    (`domain::import_mysql::values`) and stop the run, naming table, row and
-   column; a new kind of value gets its rule and its method there. Read a
+   column; a new kind of value gets its rule and its method there.
+   `optional_code` reads a nullable `smallint unsigned` code as it stands
+   (section 5.3, "Codes"): the step's domain rule checks that the target
+   knows it, so an unknown code refuses only its row. Read a
    legacy column that admits NULL with an `optional_` method, whatever its
    target column is, and another row's id never with `id`: a NULL for a
    `NOT NULL` target column and a reference to no row refuse only their row,

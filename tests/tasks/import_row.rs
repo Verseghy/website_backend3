@@ -166,14 +166,16 @@ async fn a_join_table_s_row_is_named_by_both_of_its_ids() {
 }
 
 /// The legacy column types, `int unsigned`, `tinyint(1)`, `varchar`, a
-/// nullable `longtext` and a `TIMESTAMP`, read through the source layer.
+/// nullable `longtext`, a nullable `smallint unsigned` and a `TIMESTAMP`,
+/// read through the source layer.
 #[tokio::test]
 async fn the_legacy_column_types_decode() {
     with_legacy_rows(
         "INSERT INTO users (id, name, email, password, created_at) VALUES (5, 'Próba Elek', \
          'elek@example.test', '', '2024-10-27 00:30:15'); \
          INSERT INTO posts_labels (id, name, color) VALUES (4294967295, 'Őszi hír', '#1e88E5'); \
-         INSERT INTO colleagues_data (id, name, jobs, category) VALUES (7, NULL, 'tanár', 1); \
+         INSERT INTO colleagues_data (id, name, jobs, category) VALUES (7, NULL, 'tanár', 1), \
+         (8, 'Próba Péter', NULL, 65535), (9, 'Más Mária', NULL, NULL); \
          INSERT INTO posts_data (id, title, color, images, created_at, updated_at, featured, \
          published) VALUES (9, 'Hír', '#000000', '[]', '2021-01-01', '2021-01-01', 2, 1);",
         |url| async move {
@@ -189,7 +191,7 @@ async fn the_legacy_column_types_decode() {
             assert_eq!(label.id("id").expect("the greatest id").get(), u32::MAX);
             assert_eq!(label.text("name").expect("varchar"), "Őszi hír");
 
-            let row = read("colleagues_data", &["id", "name", "jobs"]).await;
+            let row = read("colleagues_data", &["id", "name", "jobs", "category"]).await;
             let colleague = LegacyRow::new(table("colleagues_data"), &row, &["id"]).expect("a key");
             // `colleagues.name` is NOT NULL: the step refuses the row.
             let name = colleague.optional_text("name").expect("NULL");
@@ -203,6 +205,21 @@ async fn the_legacy_column_types_decode() {
                 colleague.optional_text("jobs").expect("longtext"),
                 Some("tanár".to_owned())
             );
+            // A code is read as it stands, the greatest included; whether the
+            // target knows it is the step's rule.
+            let codes: Vec<Option<u16>> =
+                select_rows(&source, "colleagues_data", &["id", "category"], &["id"])
+                    .await
+                    .unwrap_or_else(|error| panic!("{error}"))
+                    .iter()
+                    .map(|row| {
+                        LegacyRow::new(table("colleagues_data"), row, &["id"])
+                            .expect("a key")
+                            .optional_code("category")
+                            .expect("smallint unsigned")
+                    })
+                    .collect();
+            assert_eq!(codes, [Some(1), Some(u16::MAX), None]);
 
             let row = read("posts_data", &["id", "featured", "published"]).await;
             let post = LegacyRow::new(table("posts_data"), &row, &["id"]).expect("a key");
