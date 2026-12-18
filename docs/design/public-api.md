@@ -106,14 +106,16 @@ Every image or file field is an absolute URL:
 {media.public_base_url}/{disk}/{stored path}
 ```
 
+A field that names a file of the media library stores the file's whole path below `media.root`, its disk `uploads/` included: the `id` of the library's entry, which the admin's picker hands over ([ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md) §5). Its URL is therefore `{media.public_base_url}/{stored path}`: the disk is not added a second time.
+
 | Field | `{disk}` | Stored path today |
 |---|---|---|
 | `Post.indexImage` | `posts_images` | `index/<32 hex>.<ext>` on all 575 non-NULL legacy values |
 | `Post.images[]` | `posts_images` | `<32 hex>.<ext>` |
 | `Author.image` | `authors_images` | `<32 hex>.<ext>` |
 | `Colleague.image` | `colleagues_images` | `<32 hex>.<ext>` |
-| `Banner.image`, `DiaktollIssue.coverImage` | `uploads` or another media-library folder | free UTF-8 paths ([ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md)) |
-| `DiaktollIssue.pdf` | `uploads` | `diaktoll/<file name>`: every Diáktoll PDF lives under `/storage/uploads/diaktoll/` ([ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) §5) |
+| `Banner.image`, `DiaktollIssue.coverImage` | `uploads`, part of the stored path | `uploads/<path>`, free UTF-8 paths in any folder of the library ([ADR 0015](adr/0015-media-separate-static-server-media-library-image-optimisatio.md)) |
+| `DiaktollIssue.pdf` | `uploads`, part of the stored path | `uploads/diaktoll/<path>`: every Diáktoll PDF lives under `/storage/uploads/diaktoll/` ([ADR 0019](adr/0019-scope-parity-tracking-retired-features-release-1-additions.md) §5) |
 
 Rules:
 

@@ -29,6 +29,13 @@
 //!   the database knows which records are live, so the model checks it
 //!   (`models::posts` is the first) and refuses with the shared rule
 //!   [`FieldRule::UnavailableRecord`].
+//! - **A field that names a file of the media library names one by its
+//!   path** (ADR 0015 §5, ADR 0019 §5): `super::library_refs` checks the
+//!   path's shape and folder ([`FieldRule::InvalidLibraryImage`],
+//!   [`FieldRule::InvalidLibraryPdf`], [`FieldRule::OutsideLibraryFolder`]),
+//!   and what the file holds where a rule needs it
+//!   ([`FieldRule::MissingLibraryFile`], [`FieldRule::NotPdf`]), from the
+//!   first bytes that the model reads.
 //! - **Every column limit is checked here first** (SHR-13): a value that the
 //!   database would refuse is refused with a field error before any
 //!   statement runs, so the editor sees a message at the input and never a
@@ -101,6 +108,31 @@ pub enum FieldRule {
     UnknownImage,
     /// The field names a record that does not exist or is in the trash.
     UnavailableRecord,
+    /// The text is no path of an image of the media library: `uploads/`,
+    /// then the folders and the file name, whose extension is an image's
+    /// (`super::library_refs::library_image`). A Diáktoll issue's cover is
+    /// the first such field (ADR 0019 §5); a partner banner's image takes the
+    /// same rule.
+    InvalidLibraryImage,
+    /// The text is no path of a PDF file of the media library: `uploads/`,
+    /// then the folders and a file name that ends in `.pdf`
+    /// (`super::library_refs::library_pdf`). A Diáktoll issue's PDF is the
+    /// first such field (ADR 0019 §5).
+    InvalidLibraryPdf,
+    /// The path of the media library is not in the folder that the field
+    /// takes its files from, `folder` or one below it: a Diáktoll issue's PDF
+    /// comes from `uploads/diaktoll` (ADR 0019 §5).
+    OutsideLibraryFolder {
+        /// The folder's path below `media.root`, such as `uploads/diaktoll`.
+        folder: &'static str,
+    },
+    /// The media library has no regular file at the path, or reaches it
+    /// only through a symbolic link. Only the model can tell
+    /// (`models::media_library::file_head`).
+    MissingLibraryFile,
+    /// The file's content is not a PDF, whatever its name says: it does not
+    /// start with `%PDF-` (`super::library_types::DocumentExtension::starts`).
+    NotPdf,
 }
 
 impl fmt::Display for FieldRule {
@@ -136,6 +168,24 @@ impl fmt::Display for FieldRule {
             Self::UnavailableRecord => {
                 formatter.write_str("names a record that does not exist or is in the trash")
             }
+            Self::InvalidLibraryImage => formatter.write_str(
+                "is not the path of an image of the media library, uploads/ followed by its \
+                 folders and its name",
+            ),
+            Self::InvalidLibraryPdf => formatter.write_str(
+                "is not the path of a PDF file of the media library, uploads/ followed by its \
+                 folders and a name that ends in .pdf",
+            ),
+            Self::OutsideLibraryFolder { folder } => {
+                write!(
+                    formatter,
+                    "is not a file of the media library's {folder} folder"
+                )
+            }
+            Self::MissingLibraryFile => formatter.write_str(
+                "names no file of the media library: none is there, or only a symbolic link",
+            ),
+            Self::NotPdf => formatter.write_str("names a file whose content is not a PDF"),
         }
     }
 }
@@ -837,6 +887,34 @@ mod tests {
         assert_eq!(
             FieldError::new("author_id", FieldRule::UnavailableRecord).to_string(),
             "author_id names a record that does not exist or is in the trash"
+        );
+        assert_eq!(
+            FieldError::new("cover_image", FieldRule::InvalidLibraryImage).to_string(),
+            "cover_image is not the path of an image of the media library, uploads/ followed by \
+             its folders and its name"
+        );
+        assert_eq!(
+            FieldError::new("pdf", FieldRule::InvalidLibraryPdf).to_string(),
+            "pdf is not the path of a PDF file of the media library, uploads/ followed by its \
+             folders and a name that ends in .pdf"
+        );
+        assert_eq!(
+            FieldError::new(
+                "pdf",
+                FieldRule::OutsideLibraryFolder {
+                    folder: "uploads/diaktoll"
+                }
+            )
+            .to_string(),
+            "pdf is not a file of the media library's uploads/diaktoll folder"
+        );
+        assert_eq!(
+            FieldError::new("pdf", FieldRule::MissingLibraryFile).to_string(),
+            "pdf names no file of the media library: none is there, or only a symbolic link"
+        );
+        assert_eq!(
+            FieldError::new("pdf", FieldRule::NotPdf).to_string(),
+            "pdf names a file whose content is not a PDF"
         );
         assert_eq!(
             FieldError::new("starts_at", FieldRule::InvalidTime).to_string(),

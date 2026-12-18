@@ -5,6 +5,7 @@ mod authors;
 mod authz;
 mod canteen_days;
 mod colleagues;
+mod diaktoll_issues;
 mod dishes;
 mod events;
 mod labels;

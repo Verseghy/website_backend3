@@ -7,6 +7,7 @@ pub mod authors;
 pub mod canteen_day_dishes;
 pub mod canteen_days;
 pub mod colleagues;
+pub mod diaktoll_issues;
 pub mod dishes;
 pub mod events;
 pub mod labels;

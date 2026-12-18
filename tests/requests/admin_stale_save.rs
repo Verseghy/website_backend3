@@ -4,7 +4,8 @@
 //! unless it says `overwrite: true`.
 //!
 //! What every resource shares is checked for each of them in turn (labels,
-//! authors, posts, pages, menu items, dishes, colleagues, accounts, events):
+//! authors, posts, pages, menu items, dishes, colleagues, accounts, events,
+//! Diáktoll issues):
 //! the record's answers carry its stored version, a save based on it goes
 //! through and answers the next one, a save based on an older one is refused,
 //! a save that changes no field included, and an overwrite on purpose replaces
@@ -42,6 +43,7 @@ use super::{
     account::with_own_version,
     admin_authors_image::{assert_uploads, files},
     admin_authors_write::{assert_envelope, granted, send_raw, write},
+    admin_diaktoll_issues_write::place_file,
     admin_media_upload::{post_parts, session_cookie, use_volume},
     admin_posts_image::{assert_nothing_staged, still_gif, while_the_file_arrives},
     admin_posts_write::{create as create_post, writer as post_writer},
@@ -67,10 +69,11 @@ enum Resource {
     Colleagues,
     Users,
     Events,
+    DiaktollIssues,
 }
 
 impl Resource {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Labels,
         Self::Authors,
         Self::Posts,
@@ -80,6 +83,7 @@ impl Resource {
         Self::Colleagues,
         Self::Users,
         Self::Events,
+        Self::DiaktollIssues,
     ];
 
     /// The resource's table.
@@ -94,6 +98,7 @@ impl Resource {
             Self::Colleagues => "colleagues",
             Self::Users => "users",
             Self::Events => "events",
+            Self::DiaktollIssues => "diaktoll_issues",
         }
     }
 
@@ -106,7 +111,7 @@ impl Resource {
     /// The member that [`Self::edited`] changes.
     const fn text_field(self) -> &'static str {
         match self {
-            Self::Posts | Self::Pages | Self::Events => "title",
+            Self::Posts | Self::Pages | Self::Events | Self::DiaktollIssues => "title",
             _ => "name",
         }
     }
@@ -149,6 +154,7 @@ impl Resource {
             ],
             Self::Users => &["name", "email", "roles", "extra_permissions"],
             Self::Events => &["title", "description", "color", "starts_at", "ends_at"],
+            Self::DiaktollIssues => &["title", "date", "pdf", "cover_image", "published"],
         };
         let mut body = serde_json::Map::new();
         for member in members {
@@ -195,6 +201,16 @@ impl Resource {
                 json!({"title": "Tanévnyitó", "description": null, "color": "#1E88E5",
                        "starts_at": "2026-09-01 08:00:00", "ends_at": "2026-09-01 09:00:00"}),
             ),
+            // A create reads its PDF, so the file comes first.
+            Self::DiaktollIssues => {
+                place_file(ctx, "uploads/diaktoll/proba.pdf", b"%PDF-1.7");
+                (
+                    "/api/admin/diaktoll-issues",
+                    json!({"title": "Ősz", "date": "2021-11-15",
+                           "pdf": "uploads/diaktoll/proba.pdf", "cover_image": null,
+                           "published": false}),
+                )
+            }
         };
         let response = send_raw(
             server,

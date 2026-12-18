@@ -179,8 +179,8 @@ use crate::{
     },
     log_writer::{DroppedLines, LogWriter},
     models::{
-        authors, canteen_day_dishes, canteen_days, colleagues, dishes, events, labels,
-        login_throttle_accounts, login_throttle_addresses, menu_items, pages,
+        authors, canteen_day_dishes, canteen_days, colleagues, diaktoll_issues, dishes, events,
+        labels, login_throttle_accounts, login_throttle_addresses, menu_items, pages,
         password_hashing::PasswordHashing,
         post_labels, posts,
         sign_in_connections::SignInConnections,
@@ -912,13 +912,13 @@ impl Hooks for App {
     ///
     /// The entity tables so far: `post_labels`, `posts`, `labels`, `authors`,
     /// `menu_items`, `pages`, `colleagues`, `events`, `canteen_day_dishes`,
-    /// `canteen_days`, `dishes` and `site_settings`, each before the tables it
-    /// references: a menu item references its page, and its parent in its own
-    /// table, which one `DELETE` empties together (the `RESTRICT` key is
-    /// checked at the end of the statement), and a canteen day's dish link
-    /// references its day and its dish. All but the two join tables also
-    /// reference `users` (the audit columns), which this leaves alone. The
-    /// sign-in throttle's `login_throttle_accounts` and
+    /// `canteen_days`, `dishes`, `site_settings` and `diaktoll_issues`, each
+    /// before the tables it references: a menu item references its page, and
+    /// its parent in its own table, which one `DELETE` empties together (the
+    /// `RESTRICT` key is checked at the end of the statement), and a canteen
+    /// day's dish link references its day and its dish. All but the two join
+    /// tables also reference `users` (the audit columns), which this leaves
+    /// alone. The sign-in throttle's `login_throttle_accounts` and
     /// `login_throttle_addresses` go too: they reference nothing, and without
     /// their rows every lock is simply over.
     async fn truncate(ctx: &AppContext) -> Result<()> {
@@ -934,6 +934,7 @@ impl Hooks for App {
         truncate_table(&ctx.db, canteen_days::Entity).await?;
         truncate_table(&ctx.db, dishes::Entity).await?;
         truncate_table(&ctx.db, site_settings::Entity).await?;
+        truncate_table(&ctx.db, diaktoll_issues::Entity).await?;
         truncate_table(&ctx.db, login_throttle_accounts::Entity).await?;
         truncate_table(&ctx.db, login_throttle_addresses::Entity).await?;
         Ok(())

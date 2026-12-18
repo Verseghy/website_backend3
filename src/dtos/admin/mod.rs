@@ -13,6 +13,7 @@ pub mod canteen_days;
 pub mod colleagues;
 pub mod content;
 pub mod credentials;
+pub mod diaktoll;
 pub mod dishes;
 pub mod error;
 pub mod events;

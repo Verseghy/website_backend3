@@ -31,13 +31,18 @@
 //!   `uploads/` that is created on the way is no editor's folder and has no
 //!   entry.
 //!
+//! - **A record that names a file of the library** reads its first bytes
+//!   with [`file_head`], by the same rules: a Diáktoll issue checks that its
+//!   PDF is one (ADR 0019 §5).
+//!
 //! The calls run on a blocking thread, like every file-system call of an
 //! upload. [`upload`] adds a file.
 
 pub mod upload;
 
 use std::{
-    io,
+    fs::File,
+    io::{self, Read as _},
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
 };
@@ -153,6 +158,36 @@ pub async fn list(media: &MediaSettings, folder: &UploadsPath) -> Result<Vec<Ent
     let root = media.root.clone();
     let folder = folder.clone();
     blocking(move || list_blocking(&Volume { root }, &folder)).await
+}
+
+/// The first `len` bytes of the regular file at `path`, all of a shorter
+/// file, or `None` when the media library has no regular file there: a save
+/// that names a file of the library reads what it holds with it, such as a
+/// Diáktoll issue's PDF (`crate::domain::library_refs::pdf_content`).
+///
+/// - `media`: the media settings; `root` is used.
+/// - `path`: the file's path, below `uploads/`.
+/// - `len`: how many leading bytes to read.
+///
+/// The file is reached like every folder of the library, segment by segment
+/// without following a symbolic link, so a link, in its folders or as the
+/// file itself, is answered as no file. Only a regular file is read: the
+/// file is opened without blocking and checked before any read, so a named
+/// pipe or a device in its place never holds up the request.
+///
+/// # Errors
+///
+/// [`LibraryError::Storage`] when the media root is missing, `uploads` is a
+/// file or a link, or the file system fails, and
+/// [`LibraryError::Interrupted`] when the blocking work does not finish.
+pub async fn file_head(
+    media: &MediaSettings,
+    path: &UploadsPath,
+    len: usize,
+) -> Result<Option<Vec<u8>>, LibraryError> {
+    let root = media.root.clone();
+    let path = path.clone();
+    blocking(move || file_head_blocking(&Volume { root }, &path, len)).await
 }
 
 /// Creates the folder `name` in `parent`, records it in the activity log and
@@ -463,4 +498,59 @@ fn create_blocking(
     // Always a folder: it was opened as one.
     let entry = Entry::new(path, &stat).ok_or(LibraryError::NotFound)?;
     Ok((created, entry))
+}
+
+/// How a file of the library is opened for [`file_head`]: never through a
+/// link, never as the controlling terminal, and without blocking, so that
+/// opening a named pipe returns at once (its type then refuses it).
+const FILE_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::CLOEXEC);
+
+/// The work of [`file_head`].
+fn file_head_blocking(
+    volume: &Volume,
+    path: &UploadsPath,
+    len: usize,
+) -> Result<Option<Vec<u8>>, LibraryError> {
+    // The file's folder: the path without its last segment, which a prefix
+    // of a checked path always is. `uploads` alone has no folder in it, and
+    // so names no file.
+    let Some(folder) = path
+        .as_str()
+        .rsplit_once('/')
+        .and_then(|(folder, _)| UploadsPath::parse(folder).ok())
+    else {
+        return Ok(None);
+    };
+    let dir = match volume.open(volume.open_root()?, &folder) {
+        Ok(dir) => dir,
+        Err(LibraryError::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let file = match at::openat(&dir, path.name(), FILE_FLAGS, Mode::empty()) {
+        Ok(file) => file,
+        // Missing, a symbolic link (LOOP), or a socket (NXIO).
+        Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR | Errno::NXIO) => return Ok(None),
+        Err(errno) => {
+            return Err(volume.failed("cannot open a media library file", Some(path), errno));
+        }
+    };
+    let stat = at::fstat(&file)
+        .map_err(|errno| volume.failed("cannot read a media library file", Some(path), errno))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Ok(None);
+    }
+    let mut head = Vec::with_capacity(len);
+    File::from(file)
+        .take(u64::try_from(len).unwrap_or(u64::MAX))
+        .read_to_end(&mut head)
+        .map_err(|source| LibraryError::Storage {
+            action: "cannot read a media library file",
+            path: volume.root.join(path.as_str()),
+            source,
+        })?;
+    Ok(Some(head))
 }

@@ -39,7 +39,17 @@ ADR 0005 (bindings) before changing anything here.
   A form that needs a file of the library opens
   `src/resources/media/MediaLibraryPicker.tsx` with the kinds it takes, and
   stores the picked entry's `src`, never its `public_url` (ADR 0015 §3). Its
-  `refuse` shows why a file of those kinds cannot be used.
+  `refuse` shows why a file of those kinds cannot be used. A record field
+  that names a file of the library (a Diáktoll issue's PDF and cover) is a
+  `LibraryFileInput` (`src/resources/LibraryFileInput.tsx`) instead, which
+  stores the entry's `id`, its path below `uploads/`, as the server's
+  `domain::library_refs` takes it, and shows it, an image or a link that
+  opens the file, through `libraryFileSrc` of
+  `src/resources/library-files.ts`. It offers the picker only to an account
+  that may list the library (`manage media`, ADR 0019 §5); without it, the
+  field shows the stored file and keeps it, and an empty one, as on a create
+  page, can say that such an account cannot add the record
+  (`noPickerEmptyHelperText`).
   Beside ra-core's methods the provider has backend3's own (ADR 0011 §8),
   so far a record's history, `getRevisions`, `getRevisionFields` and
   `getActivity` (`src/data-provider/history-methods.ts`), registered with
