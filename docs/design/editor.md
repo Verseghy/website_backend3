@@ -368,9 +368,10 @@ A `style` entry is `{property, grammar, role, presence, provisional}`. `grammar`
 
 ### 4.1 Packages and pins
 
-- Every `@tiptap/*` package is **3.32.0** (MIT, published 2026-10-13): `core`, `react`, `pm`, `starter-kit`, `extension-document` (for `Document.extend`, §4.2; StarterKit does not re-export it), `extension-heading` (for `Heading.extend`, §4.3 row 1a; not re-exported either), `extensions` (Placeholder, §4.3 row 14), `extension-table`, `extension-text-style`, `extension-text-align`, `extension-list`, `extension-link`, `extension-subscript`, `extension-superscript`.
+- Every `@tiptap/*` package is **3.35.2** (MIT, published 2026-12-07): `core`, `react`, `pm`, `starter-kit`, `extension-document` (for `Document.extend`, §4.2; StarterKit does not re-export it), `extension-heading` (for `Heading.extend`, §4.3 row 1a; not re-exported either), `extensions` (Placeholder, §4.3 row 14), `extension-table`, `extension-text-style`, `extension-text-align`, `extension-list`, `extension-link`, `extension-subscript`, `extension-superscript`.
 - They sit on prosemirror-view 1.42.7, prosemirror-model 1.25.12 and prosemirror-tables 1.8.5, all MIT, through `@tiptap/pm`. `@tiptap/pm` only requires caret ranges (`^1.42.6`, `^1.25.12`, `^1.8.5`), so these three are pinned exactly through the package manager's overrides and the lockfile.
 - Versions are pinned exactly. A Renovate or Dependabot PR for `@tiptap/*` or `prosemirror-*` must pass the private corpus job (§13.4), because the serialiser relies on a prosemirror-model internal (§6) and the paste filter relies on prosemirror-view's paste order (§5.1).
+- The corpus job is not built yet. Until it is, the maintainer decides at review whether an update may merge on stand-ins. 3.35.2 was accepted on these: the Contract job regenerated the golden files of all 429 committed fixtures with no drift, the paste tests passed in Chromium, Firefox and WebKit, and the published diff was read for changes to the schema, the HTML parse rules, the serialiser and the paste order (there were none).
 
 ### 4.2 Document and the media group
 
@@ -421,7 +422,7 @@ A `style` entry is `{property, grammar, role, presence, provisional}`. `grammar`
 
 | Package | Licence | Used? |
 |---|---|---|
-| The `@tiptap/*` 3.32.0 packages of §4.1 | MIT | yes |
+| The `@tiptap/*` 3.35.2 packages of §4.1 | MIT | yes |
 | `@tiptap/extension-youtube`, `-image`, `-highlight`, `-font-family`, `-typography`, `-code-block-lowlight`, `-file-handler`; Code; LineHeight | MIT | no. Own nodes replace YouTube, Image and FileHandler. A `span` `background-color` mark replaces Highlight. Typography's quote rules are English-style, while Hungarian uses „…”. |
 | `@tiptap-pro/extension-paste-handler` (Word, Excel and Google paste) | **paid**: Tiptap Team plan and up, from a private registry (read 2026-10-24, research: editor design §7.2) | no |
 | Tiptap Conversion (DOCX import and export) | **paid**: Start plan and up, in beta | no (DOCX import is a non-goal) |
