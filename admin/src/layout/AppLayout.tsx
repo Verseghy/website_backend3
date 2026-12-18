@@ -23,6 +23,11 @@
  * (`useConfirmedSignOut`), which needs ra-core's context, so the layout
  * builds that one at render.
  *
+ * The kit's layout stands inside `NotificationClearanceProvider`
+ * (`src/components/notification-clearance/`), which its notices and the
+ * toolbar of a list's selected rows share: while a page shows that toolbar
+ * at the bottom centre, the notices stand above it.
+ *
  * When the signed-in pages are left, the layout closes every open notice.
  * sonner keeps them in its module and shows them again in the next
  * `Toaster`, the sign-in page's and then the next account's: a notice can
@@ -43,6 +48,7 @@ import {
 } from "@/auth/SessionKeepAlive"
 import { useConfirmedSignOut } from "@/auth/use-sign-out"
 import { Layout } from "@/components/admin/layout"
+import { NotificationClearanceProvider } from "@/components/notification-clearance/NotificationClearance"
 
 import { AccountMenuItem } from "./AccountMenuItem"
 import { AppFooter } from "./AppFooter"
@@ -94,17 +100,19 @@ export function createAppLayout(
           resume={signInAgain.resume}
           signOut={signOut}
         />
-        <Layout
-          footer={<AppFooter sourceCommit={sourceCommit} />}
-          userMenu={
-            <AppUserMenu>
-              <AccountMenuItem />
-              <ChangePasswordMenuItem />
-            </AppUserMenu>
-          }
-        >
-          {children}
-        </Layout>
+        <NotificationClearanceProvider>
+          <Layout
+            footer={<AppFooter sourceCommit={sourceCommit} />}
+            userMenu={
+              <AppUserMenu>
+                <AccountMenuItem />
+                <ChangePasswordMenuItem />
+              </AppUserMenu>
+            }
+          >
+            {children}
+          </Layout>
+        </NotificationClearanceProvider>
       </>
     )
   }

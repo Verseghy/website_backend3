@@ -166,6 +166,15 @@ ADR 0005 (bindings) before changing anything here.
   `post.published_locked`: `FORBIDDING_CODES`) reaches
   `checkError`, which reads `/auth/me` again, only if the caller passes it on
   (`useBulkTrashStep`, which also deactivates the selected accounts).
+  The toolbar of the selected rows, the kit's `BulkActionsToolbar`, and the
+  notices share the bottom centre of the screen, so the notices stand above
+  the toolbar while it is shown (`src/components/notification-clearance/`):
+  the toolbar passes `useClearedBar()` as its `ref`, which measures it, and
+  the kit's `Notification` raises the bottom offset of sonner's `Toaster` by
+  that much (`useNoticeOffsets`, under the `NotificationClearanceProvider`
+  of `src/layout/AppLayout.tsx`). A list needs nothing for it, and a notice
+  at the top (`LASTING_NOTICE`) does not move. Another bar fixed to the
+  bottom of the screen passes the same `ref`.
 - **Forms.** A resource's create and edit pages are `ResourceCreate` and
   `ResourceEdit` of `src/resources/ResourceForms.tsx` around a
   `ResourceForm`, never the kit's `Create`, `Edit` and `SimpleForm`: the
