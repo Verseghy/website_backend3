@@ -81,7 +81,8 @@ const WRITE_REFUSAL_PARAMS = {
   field_out_of_range: ["max", "min"],
   field_invalid_link: [],
   // A file of the media library that a record names by its path
-  // (src/dtos/admin/diaktoll.rs; tests/requests/admin_diaktoll_issues_write.rs).
+  // (src/dtos/admin/diaktoll.rs; tests/requests/admin_diaktoll_issues_write.rs;
+  // a partner banner's image: tests/requests/admin_banners.rs).
   field_invalid_library_image: [],
   field_invalid_library_pdf: [],
   field_outside_library_folder: ["folder"],

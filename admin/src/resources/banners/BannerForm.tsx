@@ -5,20 +5,29 @@
  * shows it.
  *
  * Both pages show the one form, since `POST` and `PUT` take the same
- * `BannerRequest`. The image is a `LibraryImageInput`: the media library's
- * picker, images only, offered to an account that also has `manage media`
- * (ADR 0007 §4). The alternative text and the link are required, which
- * `required()` marks (SHR-07) and checks before a request; every other rule
- * is the server's alone, shown at its input in Hungarian (SHR-13, SHR-18):
- * the lengths, which the server counts in characters, a link that is
- * neither a path of the site nor an `http(s)` address, and a height outside
- * 1 to 1000. The height takes digits only, and an empty height is `null`,
- * the image's own height: the kit's `NumberInput` would send 0 for it, and
- * its `TextInput` would hand the `parse` function to the DOM, so the height
- * has an input of its own here (`HeightInput`). A new
- * banner is shown on the home page until the editor says otherwise
- * (SHR-08: explicit defaults), and goes last in the list; a save never moves
- * a banner, „Fel” and „Le” of the list do (`./BannerList.tsx`).
+ * `BannerRequest`. The image is a `LibraryFileInput` of images: the media
+ * library's picker, images only, offered to an account that also has
+ * `manage media` (ADR 0007 §4, §8; ADR 0019 §5, a reading that the
+ * maintainer confirmed: research: DECISIONS R59 (D271)). The alternative
+ * text and the link are required, which `required()` marks (SHR-07) and
+ * checks before a request; every other rule is the server's alone, shown at
+ * its input in Hungarian (SHR-13, SHR-18): the lengths, which the server
+ * counts in characters, a link that is neither a path of the site nor an
+ * `http(s)` address, and a height outside 1 to 1000. The height takes digits
+ * only, and an empty height is `null`, the image's own height: the kit's
+ * `NumberInput` would send 0 for it, and its `TextInput` would hand the
+ * `parse` function to the DOM, so the height has an input of its own here
+ * (`HeightInput`). A new banner is shown on the home page until the editor
+ * says otherwise (SHR-08: explicit defaults), and goes last in the list; a
+ * save never moves a banner, „Fel” and „Le” of the list do
+ * (`./BannerList.tsx`).
+ *
+ * „Visszaállítás erre a változatra” loads every field of the revision but
+ * `visible`, which keeps what the form holds, as a post's and a page's
+ * publishing switches do (ADR 0092, which extends ADR 0063 and ADR 0073 to
+ * the banners): restoring an old text never shows or hides a banner on the
+ * home page by itself, and the notice above the form names the switch when
+ * the revision had it otherwise.
  */
 import { FieldTitle, required, useInput, useResourceContext } from "ra-core"
 
@@ -33,7 +42,8 @@ import {
 } from "@/components/admin"
 import { InputHelperText } from "@/components/admin/input-helper-text"
 import { Input } from "@/components/ui/input"
-import { LibraryImageInput } from "@/resources/LibraryImageInput"
+import type { KeptField } from "@/resources/history/LoadedRevision"
+import { LibraryFileInput } from "@/resources/LibraryFileInput"
 import {
   ResourceCreate,
   ResourceEdit,
@@ -55,6 +65,13 @@ const DEFAULT_VALUES = {
   height: null,
   visible: true,
 } as const satisfies Partial<BannerRequest>
+
+/**
+ * The field that a revert leaves as the form holds it: whether the home page
+ * shows the banner, which says who sees it, not what it holds (ADR 0092).
+ * Its input's own label, „Látható a honlapon”, names it in the notice.
+ */
+const KEEP_ON_REVERT: readonly KeptField[] = [{ source: "visible" }]
 
 /**
  * Reads the height input's text.
@@ -121,9 +138,10 @@ function HeightInput() {
  */
 function BannerForm() {
   return (
-    <ResourceForm defaultValues={DEFAULT_VALUES}>
-      <LibraryImageInput
+    <ResourceForm defaultValues={DEFAULT_VALUES} keepOnRevert={KEEP_ON_REVERT}>
+      <LibraryFileInput
         source="image"
+        kind="image"
         validate={REQUIRED}
         helperText="resources.banners.help.image"
         noPickerHelperText="resources.banners.help.image_no_picker"

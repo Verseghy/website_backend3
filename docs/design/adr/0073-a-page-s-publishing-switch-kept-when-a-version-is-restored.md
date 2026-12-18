@@ -1,6 +1,6 @@
 # 0073. A page's publishing switch kept when a version is restored
 
-- Status: Accepted (2026-12-10)
+- Status: Amended by [0092](0092-banners-and-diaktoll-issues-public-switches-kept-on-restore.md) (2026-12-18)
 - Decision questions: none: records the maintainer's answer of 2026-12-09 to item D223 of the third decision register (research: DECISIONS R51 (D223)), on whether restoring an old version of an information page also brings back whether it was published then. It amends [ADR 0063](0063-a-post-s-publishing-switches-kept-when-a-version-is-restored.md) §2 and, for pages, the "Revert" bullet of [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §4.
 
 ## Context

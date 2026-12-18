@@ -358,8 +358,9 @@ export const hu = {
           "A mentés sikerült, de a kép feltöltése nem. A képet a szerkesztőoldalon újra kiválaszthatod. %{reason}",
       },
       // A file of the media library that a record names by its path, such as
-      // a Diáktoll issue's PDF and cover (`LibraryFileInput`); `path` is the
-      // path. Nothing is uploaded here: the picker offers the library's files.
+      // a Diáktoll issue's PDF and cover or a partner banner's image
+      // (`LibraryFileInput`); `path` is the path. Nothing is uploaded here: the
+      // picker offers the library's files.
       library_file: {
         choose: "Választás a médiatárból",
         replace: "Csere a médiatárból",
@@ -380,14 +381,6 @@ export const hu = {
           "A beírt adatok megmaradtak. Az „Újabb változat betöltése” megmutatja az elmentett változatot, de elveti, amit beírtál. A „Mentés így is” a beírt adatokkal felülírja az újabb változatot.",
         load: "Újabb változat betöltése",
         overwrite: "Mentés így is",
-      },
-      // An image of the media library that a record names by its path, such
-      // as a partner banner's (`LibraryImageInput`); `path` is the path.
-      library_image: {
-        choose: "Kép kiválasztása a médiatárból",
-        replace: "Másik kép választása a médiatárból",
-        current: "A kiválasztott kép",
-        path: "Fájl: %{path}",
       },
       // The list of a record's images, such as a post's gallery.
       gallery: {
@@ -858,9 +851,9 @@ export const hu = {
         // For an account without „Médiatár kezelése”: on the edit page, which
         // holds an image, and on the create page, which holds none.
         image_no_picker:
-          "Kötelező. Másik képet csak a »Médiatár kezelése« jogosultsággal lehet választani.",
+          "Kötelező. Másik képet csak a „Médiatár kezelése” jogosultsággal lehet választani.",
         image_no_picker_empty:
-          "Kötelező. Képet csak a »Médiatár kezelése« jogosultsággal lehet választani, ezért új partnerbannert is csak azzal lehet felvenni.",
+          "Kötelező. Képet csak a „Médiatár kezelése” jogosultsággal lehet választani, ezért új partnerbannert is csak azzal lehet felvenni.",
         alt: "Ezt olvassa fel a képernyőolvasó, és ez látszik, ha a kép nem töltődik be: általában a partner neve.",
         link: "A honlap egy címe perjellel kezdve, például /pages/partnereink, vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel.",
         height:
@@ -1806,9 +1799,10 @@ export const hu = {
     field_invalid_link:
       "A link a honlap egy címe legyen, „/” jellel kezdve (például /pages/partnereink), vagy egy másik weboldal teljes címe http:// vagy https:// kezdettel.",
     // A file of the media library that a record names by its path, such as
-    // a Diáktoll issue's PDF and cover (`LibraryFileInput`). The first two
-    // come only from a stale form or a script, since the picker offers
-    // nothing else; `folder` is the folder whose files the field takes.
+    // a Diáktoll issue's PDF and cover or a partner banner's image
+    // (`LibraryFileInput`). The first two come only from a stale form or a
+    // script, since the picker offers nothing else; `folder` is the folder
+    // whose files the field takes.
     field_invalid_library_image:
       "Ez nem a médiatár egyik képe. Válassz egy képet a médiatárból!",
     field_invalid_library_pdf:

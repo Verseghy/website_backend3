@@ -2439,10 +2439,12 @@ one revision. The handlers are generic over the entity
    when that differs from `resources.<resource>.fields.<field>`, and the
    notice names it while the form holds another value than the revision.
    Only the post form does, for `published` and `featured` (ADR 0063;
-   research: DECISIONS R49 (D209)), and the page form, for `published`
-   (ADR 0073; research: DECISIONS R51 (D223)); keeping a field of another
-   resource out needs the maintainer's answer and an ADR, since ADR 0011 §4
-   loads every field.
+   research: DECISIONS R49 (D209)), the page form, for `published`
+   (ADR 0073; research: DECISIONS R51 (D223)), the partner banner form, for
+   `visible`, and the Diáktoll issue form, for `published` with the label
+   „Közzétéve” (ADR 0092; research: DECISIONS R59 (D270)); keeping a field
+   of another resource out needs the maintainer's answer and an ADR, since
+   ADR 0011 §4 loads every field.
 5. **Tests**: call `assert_history_routes` of `tests/support/history.rs` in
    the resource's request tests, or, for a single record without a trash,
    `assert_single_record_history_routes`, which checks the same of that
@@ -2454,4 +2456,5 @@ one revision. The handlers are generic over the entity
    or a picker in its form tests that a revert fills it, in the list's order,
    and one with `keepOnRevert` tests that a revert leaves those fields as the
    form holds them and fills the others (`posts/PostForm.test.tsx`,
-   `pages/PageForm.test.tsx`).
+   `pages/PageForm.test.tsx`, `banners/BannerForm.test.tsx`,
+   `diaktoll/DiaktollIssueForm.test.tsx`).

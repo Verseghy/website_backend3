@@ -1,7 +1,7 @@
 # 0082. The partner banners' order kept dense, not a content update
 
-- Status: Proposed (2026-12-18)
-- Decision questions: one, for the maintainer, raised with the pull request that builds the partner banners: whether to accept, for the banners' order, the reading that [ADR 0080](0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) gave the move of a menu item among its siblings. Until a maintainer answers, it stays Proposed ([ADR 0001](0001-record-architecture-decisions.md) §6). It would amend [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2 and §4 for the steps that change a banner's place, and [ADR 0019](0019-scope-parity-tracking-retired-features-release-1-additions.md) §5 for the rules of the banners' `position`. Those steps contradict ADR 0011 §2 and §4 as written, so the pull request that builds them is not merged until this ADR is Accepted (ADR 0001 §6).
+- Status: Accepted (2026-12-18)
+- Decision questions: none: records the maintainer's answer of 2026-12-18 to item D269 of the third decision register (research: DECISIONS R59 (D269)), on whether the partner banners' order follows the reading that [ADR 0080](0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) gave the move of a menu item among its siblings. D269: "Yes, accept ADR 0082". It amends [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2 and §4 for the steps that change a banner's place, and [ADR 0019](0019-scope-parity-tracking-retired-features-release-1-additions.md) §5 for the rules of the banners' `position`.
 
 ## Context
 
@@ -18,6 +18,10 @@
 | backend1 had no banner screen: the three current banners took code deploys. | ADR 0019, Context |
 
 The partner banners are a flat list whose order the editors set by hand, with „Fel” and „Le” in the admin list, as the menu items' tree does for one list of siblings. The slice that builds them needs the rules of that order, which ADR 0019 does not give, and it builds them as ADR 0080 reads the same questions for the menu. That reading changes ADR 0011 §2 and §4 for the banners as it did for the menu, which only a maintainer's answer may do.
+
+The maintainer answered on 2026-12-18, with the recommended option:
+
+- **D269**, on whether to accept this reading for the partner banners' order, under which a move records one reorder entry in the activity log but no new version of any banner: "Yes, accept ADR 0082" (research: DECISIONS R59 (D269)).
 
 ## Decision
 
@@ -60,7 +64,7 @@ Everything else in ADR 0011 holds for the banners: a create and an edit write a 
 
 - Positive: the banners' order works like the menu's, with the same locks and the same history, so an editor and a reader of the code meet one rule. The places stay dense, so „Fel” and „Le” always move a banner by one place, and a move never makes an open form refuse its save.
 - Negative: a banner's „last changed” time and author do not show a move, nor a place that a delete changed; the activity log shows the move, with the account and the instant. A restored banner does not get its old place back, and an editor moves it there with „Fel”.
-- Follow-up work: the public endpoint of the banners (ADR 0019 §5, PLT-30) serves the visible live banners by position, then id; it is out of this slice. The pull request that builds the banners waits for the maintainer's answer (ADR 0001 §6): if the answer rejects this reading, that pull request is changed before it merges, to write the revisions and set the audit columns that the answer asks for.
+- Follow-up work: the public endpoint of the banners (ADR 0019 §5, PLT-30) serves the visible live banners by position, then id; it is out of the slice that builds the banners.
 - What must be true in code and tests:
   - the live banners hold `0..n-1` after every create, move, delete and restore, and two of them at the same time leave them so;
   - a move and a delete run at `READ COMMITTED` whatever the database's default, and lock every live banner `FOR NO KEY UPDATE`, in the order of the ids, before they read the positions; a create and a restore take the table lock first;
@@ -72,13 +76,14 @@ Everything else in ADR 0011 holds for the banners: a create and an edit write a 
 
 | Option | Source | Why not |
 |---|---|---|
-| Write a revision and set the audit columns on every change of place | ADR 0011 §2, §4 as written | Not proposed: it is the history that ADR 0080 §2 left out for the menu. An open form of a banner would be refused after a move of another banner, and the „Előzmények” panel would show a version with a field that no form edits. |
+| Write a revision and set the audit columns on every change of place, the register's other option, "No, a move writes versions" | ADR 0011 §2, §4 as written; research: DECISIONS R59 (D269) | Not chosen: "Yes, accept ADR 0082". It is the history that ADR 0080 §2 left out for the menu. An open form of a banner would be refused after a move of another banner, and the „Előzmények” panel would show a version with a field that no form edits. |
 | Leave gaps: a delete keeps the other places, and a restore takes its old place back | — | Not proposed: a restored banner's place may be another's by then, and with gaps „Fel” and „Le” would have to skip them, or move a banner by no visible place. |
 | A position field in the banner's form | — | Not proposed: an editor would type numbers that collide with other banners', and the server would have to move the others to make room, which is the move of section 1 without its buttons. |
 | Lock the whole table for a move | ADR 0080, Alternatives | Not proposed: an edit that holds its row and waits for the table lock with its `UPDATE` would wait for the move, and the move for the edit's row. |
 
 ## References
 
+- research: DECISIONS R59 (D269)
 - Reads: [ADR 0080](0080-a-menu-move-locked-to-its-own-list-not-a-content-update.md) §1, §2 for the partner banners
-- Would amend: [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2, §4; [ADR 0019](0019-scope-parity-tracking-retired-features-release-1-additions.md) §5
+- Amends: [ADR 0011](0011-safety-net-soft-delete-revisions-and-an-activity-log-for-eve.md) §2, §4; [ADR 0019](0019-scope-parity-tracking-retired-features-release-1-additions.md) §5
 - Related: [ADR 0001](0001-record-architecture-decisions.md) §6; [ADR 0018](0018-content-model-publishing-pages-menu-tree-canteen-week-editor.md) §3.3; [ADR 0064](0064-saves-refused-when-the-record-changed-meanwhile.md) §1 to §4; [parity.md](../parity.md) NEW-02, PLT-30

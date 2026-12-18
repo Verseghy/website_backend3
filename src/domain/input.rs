@@ -975,11 +975,6 @@ mod tests {
             "link is neither a path of the public site that starts with a single / nor an \
              absolute http:// or https:// address, without white space"
         );
-        assert_eq!(
-            FieldError::new("image", FieldRule::InvalidLibraryImage).to_string(),
-            "image is not the path of an image of the media library, uploads/ followed by its \
-             folders and its name"
-        );
     }
 
     #[test]

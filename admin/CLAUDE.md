@@ -222,10 +222,12 @@ ADR 0005 (bindings) before changing anything here.
   with its input's `label` when that is not the field's own: the post form
   keeps `published` and `featured`, which say who sees the post, so that a
   restore never takes a post off the website (ADR 0063; research: DECISIONS
-  R49 (D209)), and the page form keeps `published` (ADR 0073; research:
-  DECISIONS R51 (D223)). Such a field keeps what the form holds, „Betöltés
-  visszavonása” leaves it alone, and the notice above the form names those
-  whose value differs from the revision's.
+  R49 (D209)), the page form keeps `published` (ADR 0073; research:
+  DECISIONS R51 (D223)), and the partner banner form keeps `visible` and the
+  Diáktoll issue form `published`, which decide whether the public site shows
+  the record (ADR 0092; research: DECISIONS R59 (D270)). Such a field keeps
+  what the form holds, „Betöltés visszavonása” leaves it alone, and the
+  notice above the form names those whose value differs from the revision's.
   `ResourceForm` brings the `SaveToolbar` („Mentés és vissza”, „Mentés és
   szerkesztés”, „Mentés és új”, parity SHR-06), whose buttons sit behind the
   access gates. A single record that cannot be created or deleted, the site

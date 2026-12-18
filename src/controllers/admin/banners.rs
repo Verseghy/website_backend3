@@ -93,7 +93,8 @@ use crate::{
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
-        banners::{BannerInput, LIST, image_src},
+        banners::{BannerInput, LIST},
+        library_refs::file_src,
         list_query, v1_params,
     },
     dtos::admin::{
@@ -115,7 +116,8 @@ pub const READ: Requirement = Requirement::Permission(Permission::EditBanners);
 /// form's image picker asks, through the media library's routes. So in the
 /// admin an account without it may still change a banner's other fields and
 /// keep its image, but is offered no image to choose, and so no way to add a
-/// banner, which needs one.
+/// banner, which needs one. The maintainer confirmed this reading on
+/// 2026-12-18 (research: DECISIONS R59 (D271)).
 pub const WRITE: Requirement = Requirement::Permission(Permission::EditBanners);
 
 /// What a banner's history asks of the account: `edit banners`, the
@@ -134,7 +136,7 @@ pub const PURGE: Requirement = Requirement::AdminRole;
 fn response(banner: banners::Model) -> BannerResponse {
     BannerResponse {
         id: banner.id,
-        image_src: image_src(&banner.image),
+        image_src: file_src(&banner.image),
         image: banner.image,
         alt: banner.alt,
         link: banner.link,

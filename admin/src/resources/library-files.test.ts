@@ -20,6 +20,12 @@ describe("libraryFileSrc", () => {
       "/storage/uploads/K%C3%A9pek/bor%C3%ADt%C3%B3.jpg",
     ],
     ["uploads/a#b?.png", "/storage/uploads/a%23b%3F.png"],
+    // A per cent sign is a character of the name, not an escape.
+    ["uploads/100%.png", "/storage/uploads/100%25.png"],
+    [
+      "uploads/partnerek/régi logó.png",
+      "/storage/uploads/partnerek/r%C3%A9gi%20log%C3%B3.png",
+    ],
   ])("gives %s the address %s", (path, src) => {
     expect(libraryFileSrc(path)).toBe(src)
   })
@@ -31,6 +37,8 @@ describe("libraryFileSrc", () => {
     "/uploads/a.pdf",
     "uploads//a.pdf",
     "uploads/.rejtett/a.pdf",
+    "uploads/.rejtett.png",
+    "uploads/a/",
     "uploads/../titok.pdf",
     "authors_images/a.jpg",
     "https://example.test/a.pdf",

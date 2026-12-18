@@ -1,8 +1,9 @@
 /**
  * The partner banners, „Partnerbannerek”, in a real browser against backend3
  * (parity NEW-02, NEW-05; ADR 0011 §3, §8, ADR 0015 §5, ADR 0082): a banner
- * created with its image picked from the media library, edited, and shown
- * in the list with that image from `/storage`; „Fel” and „Le” in the list's
+ * created with its image picked from the media library, edited, an earlier
+ * version restored, which keeps the banner hidden (ADR 0092), and shown in
+ * the list with that image from `/storage`; „Fel” and „Le” in the list's
  * own order; and a banner deleted from the list, brought back with
  * „Visszavonás”, which puts it last, restored from the list's „Lomtár”, and
  * deleted for good from the global trash.
@@ -23,6 +24,7 @@ import { fileURLToPath } from "node:url"
 import type { Page } from "@playwright/test"
 
 import { expect, signIn, test } from "./fixtures.ts"
+import { expectNewestInHistory } from "./history.ts"
 import { imageFixture } from "./image-field.ts"
 import { SEED_ACCOUNT } from "./seed-account.ts"
 
@@ -149,8 +151,10 @@ async function createBanners(page: Page, alts: string[]): Promise<void> {
 }
 
 /**
- * Deletes a banner with its row's „Törlés” and the question's, and closes
- * the notice, so that its „Visszavonás” is the only one on screen.
+ * Deletes a banner with its row's „Törlés” and the question's, and waits
+ * until the question has closed, which it does once the server has answered:
+ * while it is open, the list is hidden from the page's accessibility tree, so
+ * the row would count as gone before the delete.
  *
  * @param page - the test's page, on the list.
  * @param alt - the banner's alternative text.
@@ -165,13 +169,14 @@ async function deleteFromList(page: Page, alt: string) {
     dialog.getByRole("heading", { name: `Törlöd ezt: „${alt}”?` })
   ).toBeVisible()
   await dialog.getByRole("button", { name: "Törlés", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
   await expect(rowOf(page, alt)).toHaveCount(0)
   return page
     .locator("[data-sonner-toast]")
     .filter({ hasText: "A lomtárba került:" })
 }
 
-test("an admin creates a banner with an image of the media library, and edits it", async ({
+test("an admin creates a banner with an image of the media library, edits it and restores its first version", async ({
   page,
 }) => {
   await signIn(page)
@@ -181,7 +186,7 @@ test("an admin creates a banner with an image of the media library, and edits it
     page.getByRole("heading", { name: "Partnerbanner létrehozása" })
   ).toBeVisible()
 
-  await button(page, "Kép kiválasztása a médiatárból").click()
+  await button(page, "Választás a médiatárból").click()
   const picker = page.getByRole("dialog")
   await picker.getByRole("button", { name: FOLDER, exact: true }).click()
   await picker.getByRole("button", { name: new RegExp(`^${FILE}`) }).click()
@@ -216,19 +221,49 @@ test("an admin creates a banner with an image of the media library, and edits it
   const height = page.getByRole("textbox", { name: /^Magasság/ })
   await height.fill("12x0")
   await expect(height).toHaveValue("120")
-  await page.getByRole("switch", { name: "Látható a honlapon" }).click()
-  const saved = page.waitForResponse(
-    (response) =>
-      response.url().endsWith(`/api/admin/banners/${String(id)}`) &&
-      response.request().method() === "PUT"
-  )
-  await button(page, "Mentés és vissza").click()
-  expect((await saved).status()).toBe(200)
+  const visible = page.getByRole("switch", { name: "Látható a honlapon" })
+  await visible.click()
+  /**
+   * Saves the form with „Mentés és szerkesztés” and answers the banner that
+   * the server stored.
+   */
+  const save = async () => {
+    const saved = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/admin/banners/${String(id)}`) &&
+        response.request().method() === "PUT"
+    )
+    await button(page, "Mentés és szerkesztés").click()
+    const answer = await saved
+    expect(answer.status()).toBe(200)
+    return (await answer.json()) as { height: number | null; visible: boolean }
+  }
+  expect(await save()).toMatchObject({ height: 120, visible: false })
+
+  // The first version had the image's own height and was shown: the restore
+  // brings the height back and keeps the banner hidden, and says so
+  // (ADR 0092).
+  await button(page, "Előzmények").click()
+  await page
+    .getByRole("button", {
+      name: "Visszaállítás erre a változatra: 1. változat",
+    })
+    .click()
+  await expect(
+    page.getByText(
+      "Ez a mező a betöltött változatban másként állt, de a mostani értéke maradt: Látható a honlapon."
+    )
+  ).toBeVisible()
+  await expect(height).toHaveValue("")
+  await expect(visible).not.toBeChecked()
+  expect(await save()).toMatchObject({ height: null, visible: false })
+  // The restore wrote revision 3, which the panel reads last.
+  await expectNewestInHistory(page, 3)
 
   const filter = encodeURIComponent(JSON.stringify({ q: alt }))
   await page.goto(`/admin/banners?filter=${filter}`)
   const row = rowOf(page, alt)
-  await expect(row).toContainText("120 px")
+  await expect(row).toContainText("Eredeti")
   await expect(row).toContainText("Nem")
   await expect(row.getByRole("img", { name: alt })).toHaveJSProperty(
     "complete",

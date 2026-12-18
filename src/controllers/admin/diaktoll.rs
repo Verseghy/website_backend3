@@ -84,8 +84,9 @@ use crate::{
     domain::{
         activity::Actor,
         authz::{Permission, Requirement},
-        diaktoll::{DiaktollInput, LIST, file_src},
+        diaktoll::{DiaktollInput, LIST},
         input::FieldError,
+        library_refs::file_src,
         list_query, v1_params,
     },
     dtos::{

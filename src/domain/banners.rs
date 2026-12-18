@@ -8,13 +8,14 @@
 //!   (public-api.md §7.15).
 //! - The fields of a banner save ([`BannerInput::check`]), in the order of the
 //!   banner form: the image, a path of the media library whose file is an
-//!   image ([`check_image`]); the alternative text, 1 to [`ALT_MAX_CHARS`]
-//!   characters; the link, 1 to [`LINK_MAX_CHARS`] characters, a path of the
-//!   public site or an absolute `http` or `https` address ([`check_link`]);
-//!   the display height, none or [`HEIGHT_MIN`] to [`HEIGHT_MAX`] pixels; and
-//!   whether the home page shows the banner. Every limit and CHECK of the
-//!   `banners` table is checked here, so a value that the database would
-//!   refuse is a field error first, never a server error (SHR-13).
+//!   image (`super::library_refs::library_image`); the alternative text, 1
+//!   to [`ALT_MAX_CHARS`] characters; the link, 1 to [`LINK_MAX_CHARS`]
+//!   characters, a path of the public site or an absolute `http` or `https`
+//!   address ([`check_link`]); the display height, none or [`HEIGHT_MIN`] to
+//!   [`HEIGHT_MAX`] pixels; and whether the home page shows the banner.
+//!   Every limit and CHECK of the `banners` table is checked here, so a value
+//!   that the database would refuse is a field error first, never a server
+//!   error (SHR-13).
 //! - The revision snapshot of a banner ([`BannerRevision`], version 1), which
 //!   every create and update writes (ADR 0011 §4).
 //!
@@ -32,12 +33,13 @@
 //! **The image is a media-library file**, not an owned file (ADR 0011 §6,
 //! ADR 0015 §5): the banner stores the file's path below `media.root`, the
 //! `id` of the media library's entry (`uploads/partnerek/logo.png`), which
-//! the admin's picker hands over, and no purge removes it. The path is kept
-//! byte for byte, never trimmed or normalised, because it names a file
-//! whose name the library keeps as the volume has it
-//! (`super::media_paths`). Whether the file is still there is not a rule of
-//! the save: the library may rename or delete it later whatever the save
-//! saw, as it may every file that content links to.
+//! the admin's picker hands over, and no purge removes it. Its rules are
+//! those of every field that names an image of the library, a Diáktoll
+//! issue's cover included (`super::library_refs`): the path is kept byte for
+//! byte, and the file is not read, so whether it is still there is not a
+//! rule of the save; the library may rename or delete it later whatever the
+//! save saw, as it may every file that content links to. The admin API
+//! answers its address with `super::library_refs::file_src`.
 //!
 //! The terms are ADR 0021 §6's: the screen is „Partnerbannerek”, a banner a
 //! „partnerbanner”.
@@ -45,13 +47,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    input::{self, FieldError, FieldRule, NUL},
+    input::{self, FieldError, FieldRule},
+    library_refs,
     list_query::{Direction, FilterKey, ListSpec, SortKey},
-    media_paths::UploadsPath,
-    media_rules::ImageExtension,
     menu,
     revision::RevisionSnapshot,
-    storage_rules::library_file_url,
 };
 
 /// The image field of a banner save, as the request DTO spells it
@@ -75,11 +75,6 @@ pub const VISIBLE_FIELD: &str = "visible";
 /// live banners, from 0 (`dtos::admin::banners::BannerMoveRequest`).
 pub const MOVE_INDEX_FIELD: &str = "index";
 
-/// The most characters of an image's path: Linux's `PATH_MAX`, 4096 bytes,
-/// which no path that the volume holds exceeds, and so no character count
-/// either. The column is `text`, so the domain sets the limit (SHR-13).
-pub const IMAGE_MAX_CHARS: usize = 4096;
-
 /// The most characters of the alternative text, once trimmed: a short
 /// description of the image, the limit of the other one-line texts of the
 /// admin (ADR 0009, "Column types").
@@ -95,49 +90,6 @@ pub const HEIGHT_MIN: i64 = 1;
 /// The greatest display height in CSS pixels (`banners_height_in_range`):
 /// above any banner of the home page, whose tallest today is far below it.
 pub const HEIGHT_MAX: i64 = 1000;
-
-/// Checks the image of a banner save: the path of an image of the media
-/// library, kept as sent.
-///
-/// - `raw`: the path as the request sent it, such as
-///   `uploads/partnerek/logo.png`: the `id` of a media-library entry.
-///
-/// A path that is empty or only white space is missing. Otherwise it is
-/// checked untrimmed (the module documentation says why), so a path with
-/// white space at an end that names no file of the library is refused.
-///
-/// # Errors
-///
-/// The [`FieldError`] on [`IMAGE_FIELD`] of the first rule that the path
-/// breaks: [`FieldRule::Required`] for an empty one,
-/// [`FieldRule::InvalidCharacter`] for one with [`NUL`],
-/// [`FieldRule::TooLong`] above [`IMAGE_MAX_CHARS`] characters, and
-/// [`FieldRule::InvalidLibraryImage`] for one that the media library cannot
-/// hold (`super::media_paths::UploadsPath`), that is `uploads` itself, or
-/// whose file name has no image's extension
-/// (`super::media_rules::ImageExtension`).
-pub fn check_image(raw: &str) -> Result<String, FieldError> {
-    let refused = |rule| Err(FieldError::new(IMAGE_FIELD, rule));
-    if input::trim(raw).is_empty() {
-        return refused(FieldRule::Required);
-    }
-    if raw.contains(NUL) {
-        return refused(FieldRule::InvalidCharacter);
-    }
-    if input::char_count(raw) > IMAGE_MAX_CHARS {
-        return refused(FieldRule::TooLong {
-            max: IMAGE_MAX_CHARS,
-        });
-    }
-    let Ok(path) = UploadsPath::parse(raw) else {
-        return refused(FieldRule::InvalidLibraryImage);
-    };
-    // `uploads` alone is the library's folder, not a file in it.
-    if path.segments().count() < 2 || ImageExtension::from_file_name(path.name()).is_err() {
-        return refused(FieldRule::InvalidLibraryImage);
-    }
-    Ok(raw.to_owned())
-}
 
 /// Checks the link of a banner save: a path of the public site or an
 /// absolute `http` or `https` address, trimmed.
@@ -165,23 +117,6 @@ pub fn check_link(raw: &str) -> Result<String, FieldError> {
     }
 }
 
-/// The root-relative address of a banner's image, `/storage/uploads/...`,
-/// which the admin shows (ADR 0015 §3, "Media URLs in the admin API"): each
-/// segment of the stored path percent-encoded
-/// (`super::storage_rules::library_file_url`).
-///
-/// - `image`: the stored path, such as `uploads/partnerek/logo.png`.
-///
-/// `None` for a stored value that is no path of the media library, which
-/// [`check_image`] keeps out of every save; the admin then shows the image
-/// as missing rather than an address that leads nowhere.
-#[must_use]
-pub fn image_src(image: &str) -> Option<String> {
-    UploadsPath::parse(image)
-        .ok()
-        .map(|path| library_file_url(&path))
-}
-
 /// The fields of a banner save, checked: what a create or an update writes,
 /// and nothing else (parity SHR-10). A create's position is the model's to
 /// choose (last), and an update keeps it.
@@ -191,7 +126,8 @@ pub fn image_src(image: &str) -> Option<String> {
 /// reason.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BannerInput {
-    /// The media library's path of the image ([`check_image`]).
+    /// The media library's path of the image
+    /// (`super::library_refs::library_image`).
     image: String,
     /// The trimmed alternative text, 1 to [`ALT_MAX_CHARS`] characters.
     alt: String,
@@ -207,7 +143,8 @@ impl BannerInput {
     /// Checks the fields of a banner save, in the order the banner form shows
     /// them, and returns the values to store.
     ///
-    /// - `image`: the image's path as the request sent it ([`check_image`]).
+    /// - `image`: the image's path as the request sent it
+    ///   (`super::library_refs::library_image` on [`IMAGE_FIELD`]).
     /// - `alt`: the alternative text as the request sent it.
     /// - `link`: the link as the request sent it ([`check_link`]).
     /// - `height`: the display height in CSS pixels, `None` for the image's
@@ -217,8 +154,8 @@ impl BannerInput {
     /// # Errors
     ///
     /// The [`FieldError`] of the first field that breaks a rule: the image
-    /// ([`check_image`]), the alternative text when it is empty, holds
-    /// U+0000 or is longer than [`ALT_MAX_CHARS`] characters
+    /// (`super::library_refs::library_image`), the alternative text when it
+    /// is empty, holds U+0000 or is longer than [`ALT_MAX_CHARS`] characters
     /// (`super::input::required_text`), the link ([`check_link`]), then a
     /// height outside [`HEIGHT_MIN`] to [`HEIGHT_MAX`]
     /// ([`FieldRule::OutOfRange`]).
@@ -229,7 +166,7 @@ impl BannerInput {
         height: Option<i64>,
         visible: bool,
     ) -> Result<Self, FieldError> {
-        let image = check_image(image)?;
+        let image = library_refs::library_image(IMAGE_FIELD, image)?;
         let alt = input::required_text(ALT_FIELD, alt, ALT_MAX_CHARS)?;
         let link = check_link(link)?;
         let height = height
@@ -362,8 +299,9 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        input::{char_count, trim},
+        input::trim,
         list_query::{Collation, FilterValue, ListQueryError, OrderTerm, TIE_BREAK, parse},
+        media_rules::ImageExtension,
         revision::{check_snapshot_type, read_snapshot, snapshot_object},
     };
 
@@ -403,106 +341,42 @@ mod tests {
     }
 
     #[test]
-    fn the_image_is_an_image_of_the_media_library() {
-        for path in [
-            "uploads/a.jpg",
-            "uploads/a.JPEG",
-            "uploads/régi/b.jfif",
-            "uploads/x/y/z.png",
-            "uploads/c.gif",
-            "uploads/d.webp",
-            "uploads/100%.png",
-        ] {
-            assert_eq!(check_image(path), Ok(path.to_owned()), "{path}");
-        }
-        for path in [
-            // The library's folder itself, and paths outside it.
-            "uploads",
-            "uploads/",
-            "posts_images/a.jpg",
-            "/uploads/a.jpg",
-            "/storage/uploads/a.jpg",
-            "https://example.org/uploads/a.jpg",
-            // Paths that the library never holds.
-            "uploads//a.jpg",
-            "uploads/../a.jpg",
-            "uploads/.hidden.png",
-            "uploads/a%2Fb.png",
-            "uploads\\a.png",
-            // Files that are no images.
-            "uploads/a.pdf",
-            "uploads/a.svg",
-            "uploads/png",
-            "uploads/a.png/",
-            // White space at an end is part of the path, which the
-            // library does not hold.
-            " uploads/a.png",
-        ] {
+    fn the_image_is_an_image_of_the_media_library_on_the_image_field() {
+        // `super::library_refs` holds the rules and their own tests; these
+        // show that a save checks its image with them, on its own field.
+        for path in ["uploads/a.jpg", "uploads/x/y/z.PNG", "uploads/100%.webp"] {
             assert_eq!(
-                check_image(path),
-                refused(IMAGE_FIELD, FieldRule::InvalidLibraryImage),
+                check_with(path, "a", "/", None).map(|input| input.image().to_owned()),
+                Ok(path.to_owned()),
                 "{path}"
             );
         }
-    }
-
-    #[test]
-    fn the_image_is_required_holds_no_nul_and_has_at_most_4096_characters() {
-        for path in ["", "   ", "\u{feff}"] {
+        for (path, rule) in [
+            ("", FieldRule::Required),
+            ("   ", FieldRule::Required),
+            ("uploads/a\0.png", FieldRule::InvalidCharacter),
+            ("uploads/a.svg", FieldRule::InvalidLibraryImage),
+            ("uploads/a.pdf", FieldRule::InvalidLibraryImage),
+            ("uploads", FieldRule::InvalidLibraryImage),
+            ("/storage/uploads/a.jpg", FieldRule::InvalidLibraryImage),
+            (" uploads/a.png", FieldRule::InvalidLibraryImage),
+        ] {
             assert_eq!(
-                check_image(path),
-                refused(IMAGE_FIELD, FieldRule::Required),
+                check_with(path, "a", "/", None),
+                refused(IMAGE_FIELD, rule),
                 "{path:?}"
             );
         }
+        let too_long = format!("uploads/{}.png", "a".repeat(library_refs::PATH_MAX_CHARS));
         assert_eq!(
-            check_image("uploads/a\0.png"),
-            refused(IMAGE_FIELD, FieldRule::InvalidCharacter)
-        );
-        // 4,096 characters, in segments of at most 255 bytes.
-        let segment = "é".repeat(100);
-        let mut longest = String::from("uploads");
-        while char_count(&longest) + 1 + 100 + 4 <= IMAGE_MAX_CHARS {
-            longest.push('/');
-            longest.push_str(&segment);
-        }
-        let filler = IMAGE_MAX_CHARS - char_count(&longest) - 1 - 4;
-        longest.push('/');
-        longest.push_str(&"a".repeat(filler));
-        longest.push_str(".png");
-        assert_eq!(char_count(&longest), IMAGE_MAX_CHARS);
-        assert_eq!(check_image(&longest), Ok(longest.clone()));
-        let too_long = longest.replacen(".png", "a.png", 1);
-        assert_eq!(
-            check_image(&too_long),
+            check_with(&too_long, "a", "/", None),
             refused(
                 IMAGE_FIELD,
                 FieldRule::TooLong {
-                    max: IMAGE_MAX_CHARS
+                    max: library_refs::PATH_MAX_CHARS
                 }
             )
         );
-    }
-
-    #[test]
-    fn the_image_address_is_root_relative_and_percent_encoded() {
-        assert_eq!(
-            image_src("uploads/partnerek/logo.png").as_deref(),
-            Some("/storage/uploads/partnerek/logo.png")
-        );
-        assert_eq!(
-            image_src("uploads/régi képek/Logó (új).PNG").as_deref(),
-            Some("/storage/uploads/r%C3%A9gi%20k%C3%A9pek/Log%C3%B3%20%28%C3%BAj%29.PNG")
-        );
-        // A stored value that no save writes shows as a missing image.
-        for stored in [
-            "",
-            "posts_images/a.png",
-            "uploads/../a.png",
-            "/uploads/a.png",
-        ] {
-            assert_eq!(image_src(stored), None, "{stored}");
-        }
     }
 
     #[test]
@@ -785,39 +659,15 @@ mod tests {
 
     proptest! {
         #[test]
-        fn a_library_image_path_is_kept_byte_for_byte(path in library_image_path()) {
-            prop_assert_eq!(check_image(&path), Ok(path.clone()));
+        fn a_save_checks_its_image_with_the_library_rule(raw in any_image_text()) {
+            let checked = check_with(&raw, "a", "/", None).map(|input| input.image().to_owned());
+            prop_assert_eq!(checked, library_refs::library_image(IMAGE_FIELD, &raw));
         }
 
         #[test]
-        fn an_accepted_image_is_a_library_path_of_an_image(raw in any_image_text()) {
-            if let Ok(image) = check_image(&raw) {
-                prop_assert_eq!(&image, &raw);
-                let path = UploadsPath::parse(&image).expect("a library path");
-                prop_assert!(path.segments().count() >= 2);
-                prop_assert!(ImageExtension::from_file_name(path.name()).is_ok());
-            }
-        }
-
-        #[test]
-        fn an_image_address_decodes_to_the_stored_path(raw in any_image_text()) {
-            if UploadsPath::parse(&raw).is_ok() {
-                let src = image_src(&raw).expect("a library path has an address");
-                let rest = src.strip_prefix("/storage/").expect("root-relative");
-                let decoded = rest
-                    .split('/')
-                    .map(|segment| {
-                        percent_encoding::percent_decode_str(segment)
-                            .decode_utf8()
-                            .expect("UTF-8")
-                            .into_owned()
-                    })
-                    .collect::<Vec<_>>()
-                    .join("/");
-                prop_assert_eq!(decoded, raw);
-            } else {
-                prop_assert_eq!(image_src(&raw), None);
-            }
+        fn a_library_image_path_is_saved_byte_for_byte(path in library_image_path()) {
+            let checked = check_with(&path, "a", "/", None).map(|input| input.image().to_owned());
+            prop_assert_eq!(checked, Ok(path));
         }
 
         #[test]
