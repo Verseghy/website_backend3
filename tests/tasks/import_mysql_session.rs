@@ -463,11 +463,15 @@ async fn no_statement_of_the_session_names_a_table_the_import_never_reads() {
                       `images`, `date`, `created_at`, `updated_at`, `featured`, `published`, \
                       `previewToken` FROM `posts_data` ORDER BY `id`";
     assert!(!text.contains("`content`"), "the body in the log:\n{text}");
+    // The colleagues step reads every column of `colleagues_data` (§6.5).
+    let colleagues_read = "SELECT `id`, `name`, `jobs`, `subjects`, `roles`, `awards`, `image`, \
+                           `category` FROM `colleagues_data` ORDER BY `id`";
     for read in [
         "FROM information_schema.TABLES",
         "SELECT MAX(`created_at`), MAX(`updated_at`) FROM `posts_data`",
         "OVER (PARTITION BY `name` COLLATE utf8mb4_unicode_ci)",
         posts_read,
+        colleagues_read,
     ] {
         let at = position(read);
         assert!(

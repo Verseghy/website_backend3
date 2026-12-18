@@ -8,6 +8,8 @@ mod import_accounts;
 #[cfg(feature = "import-mysql")]
 mod import_authors;
 #[cfg(feature = "import-mysql")]
+mod import_colleagues;
+#[cfg(feature = "import-mysql")]
 mod import_defects;
 #[cfg(feature = "import-mysql")]
 mod import_labels;
